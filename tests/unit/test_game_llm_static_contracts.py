@@ -15,6 +15,7 @@ from config.prompts.prompts_soccer import (
 from main_routers.game_router import runtime as gr_runtime
 from scripts import check_no_temperature
 from tests.node_harness import run_node_stdin
+from tests.support.websocket_source_harness import read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -588,7 +589,7 @@ def test_soccer_voice_mix_uses_50_percent_as_neutral_without_mutating_global_vol
     template = ROOT.joinpath("templates/soccer_demo.html").read_text(encoding="utf-8")
     script = SOCCER_SCRIPT_PATH.read_text(encoding="utf-8")
     playback = ROOT.joinpath("static/app/app-audio-playback.js").read_text(encoding="utf-8")
-    websocket = ROOT.joinpath("static/app/app-websocket.js").read_text(encoding="utf-8")
+    websocket = read_websocket_source()
 
     assert 'id="game-voice-volume"' in template
     assert 'value="50"' in template
@@ -1020,14 +1021,14 @@ def test_game_voice_stt_gate_freezes_route_session_and_restores_mic():
 
 @pytest.mark.unit
 def test_game_voice_route_end_avoids_double_mic_restore():
-    websocket_js = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    websocket_js = read_websocket_source()
 
     assert "window.stopGameVoiceSttGate({ restoreOrdinaryMic: false });" in websocket_js
 
 
 @pytest.mark.unit
 def test_game_voice_unknown_backend_mode_falls_back_instead_of_disabling_transcription():
-    websocket_js = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    websocket_js = read_websocket_source()
     capture_js = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
 
     assert "GAME_VOICE_TRANSCRIPTION_MODES.indexOf(transcriptionMode) === -1" in websocket_js
@@ -1039,12 +1040,12 @@ def test_game_voice_unknown_backend_mode_falls_back_instead_of_disabling_transcr
 @pytest.mark.unit
 def test_game_voice_transcription_contract_is_host_owned_and_capability_based():
     app_state_js = (ROOT / "static" / "app" / "app-state.js").read_text(encoding="utf-8")
-    websocket_js = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    websocket_js = read_websocket_source()
     host_bridge_js = (ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
     capture_js = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
 
     assert "gameVoiceTranscriptionMode: 'unavailable'" in app_state_js
-    assert "function setGameVoiceTranscriptionState(next)" in websocket_js
+    assert "function setGameVoiceTranscriptionState(next: Payload)" in websocket_js
     for mode in (
         "backend_pending",
         "native_core",

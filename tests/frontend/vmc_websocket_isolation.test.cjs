@@ -1,3 +1,4 @@
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +11,6 @@ const path = require('node:path');
 const fileRoot = path.resolve(__dirname, '..', '..');
 const projectRoot = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
 const vmcSenderPath = path.join(projectRoot, 'static/vrm/vrm-vmc-sender.js');
-const appWebsocketPath = path.join(projectRoot, 'static/app/app-websocket.js');
 
 test('vrm-vmc-sender uses iframe-borrowed WebSocket constructor to avoid Electron preload cross-wiring', () => {
   const source = fs.readFileSync(vmcSenderPath, 'utf8');
@@ -136,7 +136,7 @@ test('vrm-vmc-sender does not directly reference window.WebSocket constants afte
 });
 
 test('chat socket recovers a VMC enable it missed, without breaking lazy loading', () => {
-  const source = fs.readFileSync(appWebsocketPath, 'utf8');
+  const source = readWebSocketSource();
 
   // Contract 1: onopen runs the recovery, so a page that loaded after the
   // one-shot vmc_state_changed broadcast still learns the sender is enabled.

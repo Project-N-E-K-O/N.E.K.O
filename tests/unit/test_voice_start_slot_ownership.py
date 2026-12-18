@@ -34,10 +34,12 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import WEBSOCKET_DIR
 
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
 APP_STATE_PATH = _STATIC_APP / "app-state.js"
-START_FLOW_PATHS = (_STATIC_APP / "app-buttons.js", _STATIC_APP / "app-websocket.js")
+START_FLOW_PATHS = (_STATIC_APP / "app-buttons.js", WEBSOCKET_DIR / "handlers/status.ts")
+START_FLOWS = {path.name: path for path in START_FLOW_PATHS}
 
 _HARNESS = r"""
 const fs = require('node:fs');
@@ -279,12 +281,12 @@ _MODE_TEST = "_pendingSessionStartMode !== 'audio'"
 # app-buttons.js:   after ensureWebSocketOpen, after the start promise, after
 #                   getUserMedia, after the proactive-vision acquisition, and in
 #                   the outer catch.
-# app-websocket.js: before the claim, after ensureWebSocketOpen, after the start
+# status.ts: before the claim, after ensureWebSocketOpen, after the start
 #                   promise, after showCurrentModel, after the capture awaits,
 #                   and in the catch.
 STAND_DOWN_CHECKS = {
     "app-buttons.js": ("micStartMustStandDown", 5),
-    "app-websocket.js": ("restartMustStandDown", 6),
+    "status.ts": ("restartMustStandDown", 6),
 }
 
 
@@ -447,9 +449,9 @@ def test_a_cancelled_start_does_not_unwind_over_the_goodbye_ui():
     """
     for path, signals in (
         ("app-buttons.js", ("isNekoGoodbyeModeActive", "voiceStartEpochIsCurrent")),
-        ("app-websocket.js", ("voiceStartEpochIsCurrent",)),
+        ("status.ts", ("voiceStartEpochIsCurrent",)),
     ):
-        source = (_STATIC_APP / path).read_text(encoding="utf-8")
+        source = START_FLOWS[path].read_text(encoding="utf-8")
         name = STAND_DOWN_CHECKS[path][0]
         body = _region(source, f"function {name}()", "try {", path)
         unwind = body.find("abortVoiceStartForBlockedRoute()")
@@ -503,8 +505,8 @@ def test_every_start_promise_has_a_handler_from_the_moment_it_exists():
     Mutation-verified: drop the handler from any claim site and this reddens
     with the count for that file.
     """
-    for path, claims in (("app-buttons.js", 3), ("app-websocket.js", 1)):
-        source = (_STATIC_APP / path).read_text(encoding="utf-8")
+    for path, claims in (("app-buttons.js", 3), ("status.ts", 1)):
+        source = START_FLOWS[path].read_text(encoding="utf-8")
         found = source.count("= window.claimSessionStart(")
         assert found == claims, (
             f"{path}: expected {claims} claim sites, found {found} -- if a flow was added "
@@ -582,9 +584,9 @@ def test_the_automatic_restart_stands_down_at_every_resumption_point():
     Mutation-verified: drop either stand-down call, or either half of the
     predicate, and this reddens.
     """
-    source = (_STATIC_APP / "app-websocket.js").read_text(encoding="utf-8")
+    source = START_FLOWS["status.ts"].read_text(encoding="utf-8")
     helper_body = _region(
-        source, "function restartMustStandDown()", "try {", "app-websocket.js"
+        source, "function restartMustStandDown()", "try {", "status.ts"
     )
     for signal in (
         "sessionStartSuperseded",
@@ -593,15 +595,15 @@ def test_the_automatic_restart_stands_down_at_every_resumption_point():
         "audioStartsSince",
     ):
         assert signal in helper_body, (
-            f"app-websocket.js: the restart's stand-down check ignores {signal}, so a "
+            f"status.ts: the restart's stand-down check ignores {signal}, so a "
             f"takeover it cannot see reaches the microphone.\n{helper_body}"
         )
 
     resumption = _region(
-        source, "await sessionStartPromise;", "window.startMicCapture()", "app-websocket.js"
+        source, "await sessionStartPromise;", "window.startMicCapture()", "status.ts"
     )
     assert resumption.count("restartMustStandDown()") >= 2, (
-        "app-websocket.js: the automatic restart resumes twice before opening the "
+        "status.ts: the automatic restart resumes twice before opening the "
         "microphone -- from its start promise and from showCurrentModel -- and must "
         f"stand down at both.\n{resumption}"
     )
@@ -620,7 +622,7 @@ def test_the_restart_takes_both_snapshots_before_the_delay():
 
     Mutation-verified: move either snapshot inside the callback and this reddens.
     """
-    source = (_STATIC_APP / "app-websocket.js").read_text(encoding="utf-8")
+    source = START_FLOWS["status.ts"].read_text(encoding="utf-8")
     helper = source.find("function restartMustStandDown()")
     assert helper != -1, "the automatic restart's stand-down check has been renamed"
     scheduled = source.rfind("setTimeout(async function ()", 0, helper)
@@ -633,7 +635,7 @@ def test_the_restart_takes_both_snapshots_before_the_delay():
         snapshot = source.find(marker)
         assert snapshot != -1, f"the automatic restart no longer snapshots the {what}"
         assert snapshot < scheduled, (
-            f"app-websocket.js: the {what} snapshot sits inside the delayed callback, so "
+            f"status.ts: the {what} snapshot sits inside the delayed callback, so "
             "whatever happened during the delay becomes its own baseline and every check "
             "against it passes."
         )

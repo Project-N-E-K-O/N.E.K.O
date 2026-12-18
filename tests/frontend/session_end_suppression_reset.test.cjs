@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const fileRoot = path.resolve(__dirname, '..', '..');
 const PROJECT_ROOT = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
 const stateSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static', 'app', 'app-state.js'), 'utf8');
-const websocketSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static', 'app', 'app-websocket.js'), 'utf8');
+const { initWebSocketInContext } = require(path.join(PROJECT_ROOT, 'tests/support/websocket-source.cjs'));
 
 const DISCARD_LOG = '[App] discard assistant chunk after session ended by server';
 
@@ -73,7 +73,7 @@ function loadWebsocket() {
         clearInterval() {},
     };
     vm.runInNewContext(stateSource, context);
-    vm.runInNewContext(websocketSource, context);
+    initWebSocketInContext(context);
     const S = window.appState;
 
     function open(socket) {

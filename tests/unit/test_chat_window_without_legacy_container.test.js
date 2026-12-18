@@ -1,3 +1,4 @@
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -1071,7 +1072,9 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
 
   const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
   for (const rel of fullFileTargets) {
-    const src = rel.startsWith('static/app/app-ui/')
+    const src = rel === 'static/app/app-websocket.js'
+      ? readWebSocketSource()
+      : rel.startsWith('static/app/app-ui/')
       ? readMigratedPartSource(rel, { repoRoot: ROOT })
       : fs.readFileSync(path.join(ROOT, rel), 'utf8');
     for (const pattern of forbiddenPatterns) {

@@ -1,3 +1,4 @@
+const { readWebSocketSource } = require('../tests/support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -136,10 +137,7 @@ function interactionTurnMeta(interactionId) {
 }
 
 test('assistant lifecycle forwards legacy and mirror response metadata', () => {
-  const websocketSource = fs.readFileSync(
-    path.join(__dirname, 'app/app-websocket.js'),
-    'utf8',
-  );
+  const websocketSource = readWebSocketSource();
   assert.match(
     websocketSource,
     /var assistantResponseMeta = response\.meta !== undefined\s*\? response\.meta\s*:\s*response\.metadata;/,

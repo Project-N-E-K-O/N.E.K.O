@@ -1,5 +1,6 @@
 'use strict';
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -118,7 +119,7 @@ test('only the successful-start hides keep the local-model notice', () => {
   const read = (name) => fs.readFileSync(path.resolve(__dirname, '../../static/app', name), 'utf8');
   const keeps = (text) => (text.match(/hideVoicePreparingToast\(\{ keepLocalAsrNotice: true \}\)/g) || []).length;
   const buttons = read('app-buttons.js');
-  const websocket = read('app-websocket.js');
+  const websocket = readWebSocketSource();
   assert.equal(keeps(buttons), 1);
   assert.equal(keeps(websocket), 1);
   // The start succeeded: the preparing toast gives way to "ready".
@@ -128,7 +129,7 @@ test('only the successful-start hides keep the local-model notice', () => {
 });
 
 test('local ASR fallback guidance remains actionable without translations', () => {
-  const websocket = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-websocket.js'), 'utf8');
+  const websocket = readWebSocketSource();
   const helper = websocket.match(/function independentAsrReasonToastText\(reason\) \{[\s\S]*?\n    \}/)[0];
   const context = vm.createContext({ window: {} });
   vm.runInContext(helper, context);
@@ -143,7 +144,7 @@ test('local ASR fallback guidance remains actionable without translations', () =
 });
 
 test('ASR blocked and dependency notices keep the existing toast durations', () => {
-  const websocket = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-websocket.js'), 'utf8');
+  const websocket = readWebSocketSource();
   const helpers = ['independentAsrReasonToastText', 'independentAsrFailureToastText'].map(name =>
     websocket.match(new RegExp('function ' + name + '\\(reason\\) \\{[\\s\\S]*?\\n    \\}'))[0]
   ).join('\n');

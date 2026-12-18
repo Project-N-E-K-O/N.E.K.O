@@ -47,11 +47,11 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import WEBSOCKET_DIR
 
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
 APP_STATE_PATH = _STATIC_APP / "app-state.js"
 APP_BUTTONS_PATH = _STATIC_APP / "app-buttons.js"
-APP_WEBSOCKET_PATH = _STATIC_APP / "app-websocket.js"
 APP_AUDIO_CAPTURE_PATH = _STATIC_APP / "app-audio-capture.js"
 APP_SETTINGS_PATH = _STATIC_APP / "app-settings.js"
 
@@ -92,7 +92,7 @@ function liftStandDown(path, name) {
 }
 
 const MIC_STAND_DOWN = liftStandDown(__APP_BUTTONS_PATH__, 'micStartMustStandDown');
-const RESTART_STAND_DOWN = liftStandDown(__APP_WEBSOCKET_PATH__, 'restartMustStandDown');
+const RESTART_STAND_DOWN = liftStandDown(__STATUS_HANDLER_PATH__, 'restartMustStandDown');
 
 // The onclose cleanup is a plain block inside S.socket.onclose rather than a
 // named function, so it is taken by its markers. Lifted for the same reason as
@@ -110,7 +110,7 @@ function liftRegion(path, from, to, what) {
 }
 
 const ONCLOSE_CLEANUP = liftRegion(
-  __APP_WEBSOCKET_PATH__,
+  __LIFECYCLE_PATH__,
   '// Clean up session Promise',
   '// Clear audio queue',
   'the onclose session cleanup'
@@ -669,7 +669,8 @@ def _harness(*sections: str) -> str:
     return (
         script.replace("__APP_STATE_PATH__", json.dumps(str(APP_STATE_PATH)))
         .replace("__APP_BUTTONS_PATH__", json.dumps(str(APP_BUTTONS_PATH)))
-        .replace("__APP_WEBSOCKET_PATH__", json.dumps(str(APP_WEBSOCKET_PATH)))
+        .replace("__STATUS_HANDLER_PATH__", json.dumps(str(WEBSOCKET_DIR / "handlers/status.ts")))
+        .replace("__LIFECYCLE_PATH__", json.dumps(str(WEBSOCKET_DIR / "connection-lifecycle.ts")))
     )
 
 

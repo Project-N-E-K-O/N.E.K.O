@@ -121,7 +121,8 @@ window.addEventListener('chat-avatar-preview-updated', event => window.__modelEv
 <script src="/static/app/app-chat-avatar-state.js"></script>
 <script src="/static/app/app-chat-avatar-editor.js"></script>
 <script src="/static/app/app-chat-avatar.js"></script>
-<script src="/static/app/app-websocket.js"></script>
+<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="websocket"></script>
 <script>
 window.appChatAvatar.init();
 window.appChatAvatarState.initialize();

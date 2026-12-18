@@ -1,5 +1,6 @@
 'use strict';
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +11,6 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const APP_MUSIC_DISPATCH_PATH = path.join(ROOT, 'static', 'app', 'app-music-dispatch.js');
 const APP_BUTTONS_PATH = path.join(ROOT, 'static', 'app', 'app-buttons.js');
 const APP_CHARACTER_PATH = path.join(ROOT, 'static', 'app', 'app-character.js');
-const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
 const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
@@ -18,7 +18,7 @@ const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 's
 const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
 const APP_CHARACTER_SOURCE = fs.readFileSync(APP_CHARACTER_PATH, 'utf8');
-const APP_WEBSOCKET_SOURCE = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
+const APP_WEBSOCKET_SOURCE = readWebSocketSource();
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
 
@@ -1945,7 +1945,7 @@ test('app-buttons waitForAssistantTurnEnd uses AssistantTurnPipeline without set
     assert.ok(clearPendingStart >= 0 && clearPendingEnd > clearPendingStart, 'failed to slice clearPendingAssistantTurnStart');
     const clearPendingSlice = APP_WEBSOCKET_SOURCE.slice(clearPendingStart, clearPendingEnd);
 
-    const discardAnchor = "} else if (response.type === 'response_discarded') {";
+    const discardAnchor = "response_discarded(response, _thisSocket) {";
     const discardStart = APP_WEBSOCKET_SOURCE.indexOf(discardAnchor);
     const discardBodyStart = discardStart + discardAnchor.length;
     const discardEnd = APP_WEBSOCKET_SOURCE.indexOf('var _isResponseTooLong = false;', discardBodyStart);
@@ -3244,12 +3244,7 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     assert.ok(wsStartFnStart >= 0 && wsStartFnEnd > wsStartFnStart, 'failed to slice ensureAssistantTurnStarted');
     const wsStartFnSlice = APP_WEBSOCKET_SOURCE.slice(wsStartFnStart, wsStartFnEnd);
 
-    const wsGeminiStartAnchor = "                if (response.type === 'gemini_response') {";
-    const wsGeminiEndAnchor = '                // -------- response_discarded --------';
-    const wsGeminiStart = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiStartAnchor);
-    const wsGeminiEnd = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiEndAnchor, wsGeminiStart);
-    assert.ok(wsGeminiStart >= 0 && wsGeminiEnd > wsGeminiStart, 'failed to slice gemini_response handler');
-    const wsGeminiSlice = APP_WEBSOCKET_SOURCE.slice(wsGeminiStart, wsGeminiEnd);
+    const wsGeminiSlice = handlerBody(APP_WEBSOCKET_SOURCE, 'gemini_response');
 
     const turnStartEvents = [];
     h.window.addEventListener('neko-assistant-turn-start', (ev) => {
@@ -3282,7 +3277,6 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
             ${wsStartFnSlice}
             function handleGeminiFrame(response) {
                 ${wsGeminiSlice}
-                }
             }
             return { handleGeminiFrame: handleGeminiFrame };
         })()`,
@@ -3333,12 +3327,12 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
 });
 
 test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end prevents rollback from resurrecting unsealed active turn', () => {
-    const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
-    const onMsgEndAnchor = '            // Binary audio data';
+    const onMsgStartAnchor = 'return function dispatchMessage(event, _thisSocket) {';
+    const onMsgEndAnchor = '        // Binary audio data';
     const onMsgStart = APP_WEBSOCKET_SOURCE.indexOf(onMsgStartAnchor);
     const onMsgEnd = APP_WEBSOCKET_SOURCE.indexOf(onMsgEndAnchor, onMsgStart);
     assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart, 'failed to slice retired-socket guard from app-websocket.js');
-    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart, onMsgEnd);
+    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart + onMsgStartAnchor.length, onMsgEnd);
 
     const fnStartAnchor = '        const restorePreviousChatUi = () => {';
     const fnEndAnchor = '        // try 体里 line 486';
@@ -3356,7 +3350,7 @@ test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end p
         vm.runInNewContext(
             `(function () {
                 var _thisSocket = S.socket;
-                ${onMsgGuardSlice}
+                S.socket.onmessage = function (event) { ${onMsgGuardSlice}
                 };
             })()`,
             {
@@ -3607,8 +3601,8 @@ test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end p
 });
 
 test('CodeRabbit Minor pc=4960427571: pre-retirement response_discarded(!will_retry) during config await blocks rollback resurrection in both early and post-clear paths', () => {
-    const discardAnchor = '                    if (!response.will_retry) {';
-    const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+    const discardAnchor = '            if (!response.will_retry) {';
+    const discardEndAnchor = '            window.realisticGeminiCurrentTurnId = null;';
     const discardStart = APP_WEBSOCKET_SOURCE.indexOf(discardAnchor);
     const discardEnd = APP_WEBSOCKET_SOURCE.indexOf(discardEndAnchor, discardStart);
     assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice live response_discarded handler');
@@ -3802,12 +3796,12 @@ test('CodeRabbit Minor pc=4960427571: pre-retirement response_discarded(!will_re
 });
 
 test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed revokes closed game caption on rollback without leaking to new session', () => {
-    const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
-    const onMsgEndAnchor = '            // Binary audio data';
+    const onMsgStartAnchor = 'return function dispatchMessage(event, _thisSocket) {';
+    const onMsgEndAnchor = '        // Binary audio data';
     const onMsgStart = APP_WEBSOCKET_SOURCE.indexOf(onMsgStartAnchor);
     const onMsgEnd = APP_WEBSOCKET_SOURCE.indexOf(onMsgEndAnchor, onMsgStart);
     assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart);
-    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart, onMsgEnd);
+    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart + onMsgStartAnchor.length, onMsgEnd);
 
     const fnStartAnchor = '        const restorePreviousChatUi = () => {';
     const fnEndAnchor = '        // try 体里 line 486';
@@ -3847,7 +3841,7 @@ test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed
     vm.runInNewContext(
         `(function () {
             var _thisSocket = S.socket;
-            ${onMsgGuardSlice}
+            S.socket.onmessage = function (event) { ${onMsgGuardSlice}
             };
         })()`,
         {

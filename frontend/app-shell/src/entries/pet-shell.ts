@@ -7,6 +7,7 @@ import { registerChatHostCoreDomain } from '../chat-host';
 import { registerChatHostSurfaceDomain } from '../chat-host/surface';
 import { registerChatHostInteractionDomains } from '../chat-host/interactions';
 import { registerInterpageDomain } from '../interpage/listeners-and-api';
+import { registerWebSocketDomain } from '../websocket';
 import { registerUiDomain } from '../ui/wrapup-final-guards';
 
 // Main desktop/web pet window (`templates/index.html`) shell entry.
@@ -23,3 +24,4 @@ registerChatHostSurfaceDomain(registry);
 registerChatHostInteractionDomains(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);
+registerWebSocketDomain(registry);

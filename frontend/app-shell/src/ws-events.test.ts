@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -19,27 +19,17 @@ function visitSource(path: string, inspect: (node: ts.Node) => void) {
 
 function registeredHandlers(): Set<string> {
   const result = new Set<string>();
-  if (existsSync(tableDir)) {
-    for (const name of readdirSync(tableDir).filter(file => file.endsWith('.ts'))) {
-      visitSource(join(tableDir, name), node => {
-        if (!ts.isSatisfiesExpression(node) || !ts.isTypeReferenceNode(node.type)
-            || !ts.isIdentifier(node.type.typeName) || node.type.typeName.text !== 'WsHandlers'
-            || !ts.isObjectLiteralExpression(node.expression)) return;
-        for (const property of node.expression.properties) {
-          if (property.name && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) {
-            expect(result.has(property.name.text), 'duplicate handler ' + property.name.text).toBe(false);
-            result.add(property.name.text);
-          }
+  for (const name of readdirSync(tableDir).filter(file => file.endsWith('.ts'))) {
+    visitSource(join(tableDir, name), node => {
+      if (!ts.isSatisfiesExpression(node) || !ts.isTypeReferenceNode(node.type)
+          || !ts.isIdentifier(node.type.typeName) || node.type.typeName.text !== 'WsHandlers'
+          || !ts.isObjectLiteralExpression(node.expression)) return;
+      for (const property of node.expression.properties) {
+        if (property.name && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) {
+          expect(result.has(property.name.text), 'duplicate handler ' + property.name.text).toBe(false);
+          result.add(property.name.text);
         }
-      });
-    }
-  } else {
-    // Keep the contract executable while the classic dispatcher migrates to the TS tables.
-    visitSource(join(root, 'static/app/app-websocket.js'), node => {
-      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
-          && ts.isPropertyAccessExpression(node.left) && ts.isIdentifier(node.left.expression)
-          && node.left.expression.text === 'response' && node.left.name.text === 'type'
-          && ts.isStringLiteral(node.right)) result.add(node.right.text);
+      }
     });
   }
   return result;

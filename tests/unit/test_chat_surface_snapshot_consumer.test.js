@@ -10,6 +10,7 @@
  * - Complete removal of legacy 908+ line inline script from `templates/chat.html`
  */
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -2000,7 +2001,7 @@ function extractBracedFunctionFromSource(source, signature) {
 }
 
 function mountRealWsGameRouteReconcileHelpers(w) {
-  const wsSource = read('static/app/app-websocket.js');
+  const wsSource = readWebSocketSource();
   const snippets = [
     'var S = window.appState;',
     'var _gameRouteReconciliationGeneration = 0;',

@@ -424,7 +424,7 @@
     <script src="/static/app/app-plugin-views.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="websocket"></script>
     <script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>
     <!-- 串门（docs/design/visit-infrastructure.md §5 PR-13）：已播进度回报、估时口型、设置分组；chat.html 不加载 -->
     <script src="/static/visit/visit-pacer.js?v={{ static_asset_version }}"></script>
@@ -546,7 +546,7 @@
     </script>
     <!-- 游戏窗口联动：mini-game 路由激活时隐藏 live2d/vrm/mmd 容器（CSS class
          开关，避免 pet 透明窗口在 mini-game 进行时挡屏）。事件源是
-         app-websocket.js dispatch 的 ``neko-game-window-state-change``，与
+         websocket dispatch 的 ``neko-game-window-state-change``，与
          chat.html 的折叠联动同源；多窗口模式下 RAW_MESSAGE forwarding 让
          pet 主窗 + chat.html follower 各自独立响应。 -->
     <script>

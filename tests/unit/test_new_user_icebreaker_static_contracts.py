@@ -6,6 +6,7 @@ from pathlib import Path
 from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 from tests.yui_guide_director_parts import read_director_source
+from tests.support.websocket_source_harness import read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,7 +17,6 @@ SCRIPTS_PATH = ROOT / "static" / "tutorial" / "icebreaker" / "icebreaker_scripts
 LOCALE_PATH = ROOT / "static" / "tutorial" / "icebreaker" / "locales" / "zh-CN.json"
 LOCALES_DIR = ROOT / "static" / "tutorial" / "icebreaker" / "locales"
 CHAT_HOST_PATH = ROOT / "static" / "app" / "app-react-chat-window"
-APP_WEBSOCKET_PATH = ROOT / "static" / "app" / "app-websocket.js"
 APP_PROACTIVE_PATH = ROOT / "static" / "app" / "app-proactive.js"
 SEVEN_DAY_STATE_PATH = ROOT / "static" / "tutorial" / "core" / "seven-day-state.js"
 UNIVERSAL_TUTORIAL_MANAGER_PATH = ROOT / "static" / "tutorial" / "core" / "universal-manager.js"
@@ -365,7 +365,7 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
     chat_host = read_js_parts(CHAT_HOST_PATH)
-    app_websocket = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    app_websocket = read_websocket_source()
     index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
 
     assert "new_user_icebreaker" in runtime
@@ -1580,7 +1580,7 @@ def test_icebreaker_bridge_events_use_monotonic_timestamps_for_deduping():
 
 
 def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
-    app_websocket = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    app_websocket = read_websocket_source()
     app_proactive = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
 
@@ -1588,7 +1588,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
         assert "NEW_USER_ICEBREAKER_STORAGE_KEY = 'neko.new_user_icebreaker.v1'" in source
         assert "NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS = 2 * 60 * 60 * 1000" in source
         assert "function isNewUserIcebreakerPeriodActive()" in source
-        assert "function isRecentNewUserIcebreakerEntry(entry)" in source
+        assert re.search(r"function isRecentNewUserIcebreakerEntry\(entry(?:: Payload)?\)", source)
         assert "Date.now() - latest <= NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS" in source
         assert "isRecentNewUserIcebreakerEntry(entry)" in source
         assert "days['7']" in source
@@ -1618,7 +1618,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
             assert "hasRuntimeState" not in active_body
             assert "return isNewUserIcebreakerActiveForGreeting();" in period_body
             entry_body = re.search(
-                r"function isNewUserIcebreakerEntryBlocking\(entry\) \{(?P<body>.*?)\n    \}",
+                r"function isNewUserIcebreakerEntryBlocking\(entry(?:: Payload)?\) \{(?P<body>.*?)\n    \}",
                 source,
                 flags=re.S,
             ).group("body")
@@ -1631,7 +1631,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
             assert "state.isPeriodActive()" in period_body
             assert "isNewUserIcebreakerEntryBlocking(entry)" in period_body
             entry_body = re.search(
-                r"function isNewUserIcebreakerEntryBlocking\(entry\) \{(?P<body>.*?)\n    \}",
+                r"function isNewUserIcebreakerEntryBlocking\(entry(?:: Payload)?\) \{(?P<body>.*?)\n    \}",
                 source,
                 flags=re.S,
             ).group("body")

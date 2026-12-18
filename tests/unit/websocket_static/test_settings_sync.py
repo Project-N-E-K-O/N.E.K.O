@@ -5,8 +5,8 @@ import pytest
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
+from tests.support.websocket_source_harness import read_websocket_source
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
 APP_SETTINGS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-settings.js"
 
@@ -40,7 +40,7 @@ def test_independent_asr_toggle_awaits_server_sync_before_next_session():
     # locally, runs the POST itself, and publishes the in-flight promise for
     # the session-start path to await.
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     persist_block = capture_source.split(
         "function persistVoiceSettingChange() {", 1
@@ -60,7 +60,7 @@ def test_independent_asr_toggle_awaits_server_sync_before_next_session():
     gate_block = websocket_source.split(
         "function ensureWebSocketOpen(timeoutMs = 5000)",
         1,
-    )[1].split("function ensureWebSocketOpenNow(timeoutMs)", 1)[0]
+    )[1].split("function ensureWebSocketOpenNow(timeoutMs: number)", 1)[0]
     assert "S.pendingSettingsSyncPromise" in gate_block
     # Negative: only thenables gate; anything else falls through immediately.
     assert "typeof pendingSync.then === 'function'" in gate_block
@@ -221,7 +221,7 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     # start_session handshake then stamps the user's choice.
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
     settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     # The toggle's direct sync call is user-initiated and still POSTs.
     toggle_block = _asr_toggle_write()
@@ -246,7 +246,7 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     # And the handshake stamp keys off exactly that flag, so the toggle's
     # pre-hydration change reaches the backend on the next start_session.
     wrapper = websocket_source.split(
-        "function attachStartSessionHandshake(ws)",
+        "function attachStartSessionHandshake(ws: WebSocket)",
         1,
     )[1].split("function connectWebSocket()", 1)[0]
     assert "msg.action === 'start_session' && S.settingsHydrated === true" in wrapper

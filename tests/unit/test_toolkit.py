@@ -26,6 +26,8 @@ from main_logic.tool_calling import ToolCall, ToolRegistry
 from main_logic.toolkit import music as toolkit_music
 from main_logic.toolkit import registry
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1128,12 +1130,12 @@ def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
 def test_the_page_no_longer_plays_songs_named_in_text():
     music_dispatch = (REPO_ROOT / "static" / "app" / "app-music-dispatch.js").read_text(encoding="utf-8")
     adapter = (REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
-    ws = (REPO_ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    ws = read_websocket_source()
     assert "processMusicCommands" not in music_dispatch
     assert "processMusicCommands" not in adapter
     assert "processMusicCommands" not in ws
     assert "response.action === 'music'" not in ws
-    assert "response.type === 'music_command'" in ws
+    assert "music_command(response)" in ws
     # Stray tags are still taken out of what is shown.
     assert "replace(/\\[play_music:[^\\]]*(\\]|$)/g, '')" in ws
 

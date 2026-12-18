@@ -1,26 +1,24 @@
 from pathlib import Path
 
 from tests.chat_styles import read_chat_styles
+from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_structured_passthrough_blocks_reach_the_react_chat_host() -> None:
-    websocket = (ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8")
+    websocket = read_websocket_source()
     adapter = (ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
 
     assert "hasStructuredResponseBlocks" in websocket
     assert "{ blocks: response.blocks }" in websocket
     assert "structuredResponseBlocks" in adapter
     assert "blocks: structuredResponseBlocks" in adapter
-    assert "response.type === 'chat_blocks'" in websocket
+    assert "chat_blocks(response)" in websocket
     assert "window.appendReactChatBlocks(response)" in websocket
     assert "function appendReactChatBlocks(payload, tailPlacement)" in adapter
-    chat_blocks_branch = websocket.split("if (response.type === 'chat_blocks')", 1)[1].split(
-        "// -------- gemini_response --------",
-        1,
-    )[0]
+    chat_blocks_branch = websocket_handlers()["chat_blocks"]
     # Deliberately NOT suppressed: that latch belongs to the assistant stream.
     # A plugin post claims no assistant identity and blind pushes render with no
     # model session at all, so gating them on session state dropped

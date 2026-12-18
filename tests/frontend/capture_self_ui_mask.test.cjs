@@ -4,6 +4,7 @@
 // All image data here is synthetic: the fake canvas encodes what was drawn
 // (source + filled rects) as JSON inside the data URL, so assertions read back
 // exactly which pixels were covered.
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -1208,7 +1209,7 @@ test('single-shot: avatar_position is pinned when the raw frame arrives, before 
 });
 
 test('single-shot consumers use the pinned avatar position (text guard only, not a behaviour test)', () => {
-    const ws = fs.readFileSync(path.join(repo, 'static/app/app-websocket.js'), 'utf8');
+    const ws = readWebSocketSource();
     assert.match(ws, /shot\.avatarPositionPinned === true/);
     assert.match(ws, /hasPinnedAvatarPos\s*\?\s*pinnedAvatarPos/);
     assert.match(proactiveSource, /screenshotResult\.avatarPositionPinned === true/);
@@ -1233,8 +1234,8 @@ test('mobile voice heartbeat: a backend desktop frame (labelled camera) is still
 });
 
 test('screenshot_response is only sent on the connection the request came in on (text guard only)', () => {
-    const ws = fs.readFileSync(path.join(repo, 'static/app/app-websocket.js'), 'utf8');
-    const handler = ws.split("response.type === 'request_screenshot'")[1].split('function replySuppressedScreenshot')[0];
+    const ws = readWebSocketSource();
+    const handler = ws.split("request_screenshot(response)")[1].split('function replySuppressedScreenshot')[0];
     assert.match(handler, /var requestSocket = S\.socket;/);
     assert.match(handler, /S\.socket !== requestSocket/);
 });
@@ -1950,7 +1951,7 @@ test('voice heartbeat: a superseded getDisplayMedia stream is not queried before
 });
 
 test('every getDisplayMedia call in the app goes through the numbered request (text guard only)', () => {
-    const websocketSource = fs.readFileSync(path.join(repo, 'static/app/app-websocket.js'), 'utf8');
+    const websocketSource = readWebSocketSource();
     for (const [name, src] of [['app-screen.js', screenSource], ['app-proactive.js', proactiveSource], ['app-websocket.js', websocketSource]]) {
         // Only the fallback branch of each wrapper may call it directly.
         const raw = src.split('\n').filter((line) => /\.getDisplayMedia\(/.test(line)

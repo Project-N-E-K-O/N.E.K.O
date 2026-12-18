@@ -5,8 +5,8 @@ from tests.unit.test_voice_start_failure_static import _mic_button_start_flow
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
+from tests.support.websocket_source_harness import read_websocket_source
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
 APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
 
@@ -27,7 +27,7 @@ def test_every_start_session_send_carries_a_request_id():
     # a NEW send site cannot slip past this.
     sources = {
         "app-buttons.js": APP_BUTTONS_PATH.read_text(encoding="utf-8"),
-        "app-websocket.js": APP_WEBSOCKET_PATH.read_text(encoding="utf-8"),
+        "app-websocket.js": read_websocket_source(),
     }
     found = 0
     for name, source in sources.items():
@@ -58,7 +58,7 @@ def test_pending_request_id_is_claimed_and_released_with_the_slot():
     # release, it would make the NEXT anonymous-or-foreign ack look mismatched
     # and strand a start that nothing else settles.
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     assert "_pendingSessionStartRequestId: null," in state_source
     claim = state_source.split("window.claimSessionStart = function (", 1)[1].split(
@@ -82,7 +82,7 @@ def test_startup_failure_runs_the_same_teardown_as_a_runtime_failure():
     # the only emitter. So the terminal ASR_INDEPENDENT_* codes used to show a
     # toast and nothing else, while the browser kept the hardware microphone
     # open for the rest of the session.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     status_block = source.split(
         "if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)", 1

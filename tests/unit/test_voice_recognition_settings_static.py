@@ -2,6 +2,8 @@ import json
 import re
 from pathlib import Path
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_STATE = ROOT / "static" / "app" / "app-state.js"
@@ -338,24 +340,18 @@ def test_local_asr_toggle_follows_the_independent_asr_gate() -> None:
     assert "'neko:core-api-capability-changed'" in card
     assert "'neko:conversation-settings-hydrated'" in card
     assert "localAsrAvailable: null" in APP_STATE.read_text(encoding="utf-8")
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    )
+    websocket = read_websocket_source()
     assert "data.localAsrAvailable" in websocket
 
 
 def test_dependency_missing_status_has_its_own_toast() -> None:
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    )
+    websocket = read_websocket_source()
     assert "statusCode === 'ASR_INDEPENDENT_DEPENDENCY_MISSING'" in websocket
     assert "window.t('microphone.localAsrDependencyMissing')" in websocket
 
 
 def _independent_asr_status_block() -> str:
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    ).replace(chr(13) + chr(10), chr(10))
+    websocket = read_websocket_source().replace(chr(13) + chr(10), chr(10))
     return websocket.split(
         "if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)", 1
     )[1].split("if (statusCode === 'TTS_CONNECTION_FAILED')", 1)[0]
@@ -374,10 +370,8 @@ def test_preparing_status_informs_without_tearing_the_route_down() -> None:
 
 
 def _toast_helper(name: str) -> str:
-    websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
-        encoding="utf-8"
-    ).replace(chr(13) + chr(10), chr(10))
-    return websocket.split(f"function {name}(reason) {{", 1)[1].split(
+    websocket = read_websocket_source().replace(chr(13) + chr(10), chr(10))
+    return websocket.split(f"function {name}(reason: string) {{", 1)[1].split(
         chr(10) + "    }", 1
     )[0]
 

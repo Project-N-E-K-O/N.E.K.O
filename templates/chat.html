@@ -362,7 +362,7 @@
     })();</script>
 
     <div id="status-toast"></div>
-    <!-- 空壳 DOM：防止 app-ui / app-websocket.js 中 getElementById 返回 null -->
+    <!-- 空壳 DOM：防止 app-ui / websocket 中 getElementById 返回 null -->
     <div id="live2d-container" style="display:none;"><canvas id="live2d-canvas"></canvas></div>
     <div id="vrm-container" style="display:none;"><canvas id="vrm-canvas"></canvas></div>
     <div id="subtitle-display" class="hidden" style="display:none;"><span id="subtitle-text"></span></div>
@@ -540,7 +540,7 @@
     <!-- Match index.html: install the adapter before app.js opens the WebSocket. -->
     <script src="/static/app/app-chat-adapter.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-reply-tail.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="websocket"></script>
     <script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/display-relay.js?v={{ static_asset_version }}"></script>
     <script src="/static/vrm/motion/bridge.js?v={{ static_asset_version }}"></script>
