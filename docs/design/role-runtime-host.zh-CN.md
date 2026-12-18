@@ -1,6 +1,6 @@
 # 角色运行时 · 首次接入
 
-本阶段将 PR01 的会话内核绑定到常驻角色管理器。环境变量 `NEKO_ROLE_RUNTIME` 缺省关闭。启动前设置为 `1`、`on`、`yes` 或 `true` 后启用，忽略大小写和首尾空格。关闭时保留原有聊天入口。去掉该变量并重启即可回到原有路径，无需迁移角色资料。
+本阶段将 PR01 的会话内核绑定到常驻角色管理器。环境变量 `NEKO_ROLE_RUNTIME` 缺省关闭。启动前设置为 `1`、`on`、`yes` 或 `true` 后启用，忽略大小写和首尾空格。关闭时保留原有聊天入口。将开关设为 `0` 并重启即可回到原有对话路径，无需迁移角色资料。试用与回退步骤见[在源码版试用角色运行时](role-runtime-preview.zh-CN.md)。
 
 ## 生命周期
 
@@ -11,7 +11,7 @@
 
 ## 功能接入
 
-`composition.install(owner)` 是显式装配入口，基础版本为空。组件可用 `owner.attach(key, component)` 注册并通过 `owner.component(key)` 获取。注册期间 `owner.current()` 已可用。键和对象不可重复。业务组件按需实现同步的 `interrupt()`、`revoke()` 和异步的 `aclose()`。安装出错会撤销已注册组件并向上报告异常。
+`composition.install(owner)` 统一装配表达、工作台、作品、游戏与共看，并按开关装配独立判断。组件可用 `owner.attach(key, component)` 注册并通过 `owner.component(key)` 获取。注册期间 `owner.current()` 已可用。键和对象不可重复。业务组件按需实现同步的 `interrupt()`、`revoke()` 和异步的 `aclose()`。安装出错会撤销已注册组件并向上报告异常。
 
 `NEKO_DELIBERATION=1` 与 `NEKO_DELIBERATION_PROPOSALS=1` 依次受父开关约束。可在[独立判断设置](role-deliberation.zh-CN.md#开关与模型)中选择专用模型或当前文字实例。宿主通过 `settings.configure_reasoner_factory` 提供的工厂优先。装配阶段不创建外部连接，默认只做进程内角色隔离和退出清理。
 
