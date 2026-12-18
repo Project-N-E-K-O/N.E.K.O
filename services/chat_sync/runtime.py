@@ -451,6 +451,23 @@ class DesktopSyncState:
             conn.commit()
             return dict(updated) if updated else None
 
+    def clear_role_intents(self, character_uid: str) -> bool:
+        """Drop saved choices and new-role requests for an unbound deleted role."""
+        with closing(self._connect()) as conn:
+            has_intent = (
+                conn.execute("SELECT 1 FROM sync_new_roles WHERE character_uid=?", (character_uid,)).fetchone()
+                is not None
+                or conn.execute("SELECT 1 FROM sync_choices WHERE character_uid=?", (character_uid,)).fetchone()
+                is not None
+            )
+            if not has_intent:
+                return False
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM sync_new_roles WHERE character_uid=?", (character_uid,))
+            conn.execute("DELETE FROM sync_choices WHERE character_uid=?", (character_uid,))
+            conn.commit()
+            return True
+
     def mark_local_deleted(
         self, character_uid: str, deleted_at: int, *, expected_binding: dict | None = None,
     ) -> dict | None:
@@ -1103,6 +1120,8 @@ class DesktopChatSyncRuntime:
                     return None
                 current = self.state.binding(uid)
                 if current is None:
+                    if expected_binding is None:
+                        self.state.clear_role_intents(uid)
                     return None
                 if expected_binding is not None and current != expected_binding:
                     return None

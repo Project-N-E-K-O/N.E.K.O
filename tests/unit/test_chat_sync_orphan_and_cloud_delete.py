@@ -718,3 +718,35 @@ async def test_unexpected_runtime_error_and_non_authoritative_disk_config_fail_c
             await aload_authoritative_characters(LegacyDiskConfig())
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_unbound_local_delete_clears_saved_role_intents_without_spurious_writes(tmp_path, config):
+    """Deleting an unbound role clears sync_new_roles/sync_choices and skips writes when no intent exists."""
+    runtime, _service, _session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        unbound_uid = "d" * 32
+        other_unbound_uid = "e" * 32
+        epoch = runtime.writer.epoch()
+        runtime.state.save_choice(unbound_uid, True)
+        runtime.state.queue_new_role(
+            unbound_uid,
+            {"requestId": "req-1", "displayName": "Draft", "canonical": "{}", "epoch": list(epoch)},
+        )
+        assert runtime.state.new_role(unbound_uid) is not None
+        assert runtime.state.choices().get(unbound_uid) is True
+
+        # Deleting the unbound role removes both saved intent rows.
+        assert await runtime.on_character_deleted(unbound_uid) is False
+        assert runtime.state.new_role(unbound_uid) is None
+        assert unbound_uid not in runtime.state.choices()
+
+        # Deleting an unrelated unbound role with no intents does not advance the writer head.
+        head_before = runtime.writer.check()["heads"]["state.sqlite3"]
+        assert await runtime.on_character_deleted(other_unbound_uid) is False
+        head_after = runtime.writer.check()["heads"]["state.sqlite3"]
+        assert head_after == head_before
+    finally:
+        await runtime.close()
