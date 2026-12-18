@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.unit.test_visit_chat_assembly_node import (
     CHAT_PATH,
     HARNESS,
@@ -17,8 +18,8 @@ from tests.visit_js_harness import BRIDGE_FILES, run_visit_js
 
 ROOT = Path(__file__).resolve().parents[2]
 DISPLAY_RELAY = ROOT / "static/visit/display-relay.js"
-BUTTONS = ROOT / "static/app/app-buttons.js"
-CAPTURE = ROOT / "static/app/app-audio-capture.js"
+BUTTONS = resolve_migrated_part_path(ROOT / "static/app/app-buttons.js")
+CAPTURE = resolve_migrated_part_path(ROOT / "static/app/app-audio-capture.js")
 
 
 def _prelude():

@@ -1,6 +1,7 @@
 'use strict';
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // static/app/app-terminal-control.js: the controller's pre-handover check
 // (unsaved child windows are asked about one by one, and a window that is busy
 // with a memory import is never closed) and the model check on promotion.
@@ -1067,7 +1068,7 @@ function screenModule(readonly, { electron = false } = {}) {
   };
   window.window = window;
   vm.createContext(window);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-screen.js'), 'utf8'), window);
+  vm.runInContext(flatDomainScript('static/app/app-screen.js'), window);
   // Electron: a source picked earlier, opened with getUserMedia (no
   // enumeration). Set after loading: the module resets it on load.
   if (electron) S.selectedScreenSourceId = 'screen:1';
@@ -1322,7 +1323,7 @@ function cropModule(readonly = false) {
   };
   const context = { window, document: doc, navigator: {}, Promise, setTimeout, clearTimeout, console };
   vm.createContext(context);
-  const source = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-crop.js'), 'utf8');
+  const source = flatDomainScript('static/app/app-crop.js');
   vm.runInContext(source, context, { filename: 'app-crop.js' });
   return window.appCrop;
 }

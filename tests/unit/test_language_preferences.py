@@ -18,7 +18,7 @@ from main_logic import cross_server
 from main_logic.core.lifecycle import LifecycleMixin
 from tests.node_harness import run_node_script
 from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
-from tests.static_app_parts import read_path_or_parts
+from tests.static_app_parts import read_path_or_parts, resolve_migrated_part_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -311,7 +311,7 @@ def test_language_preference_events_are_strictly_character_scoped():
 @pytest.mark.unit
 def test_game_voice_stt_follows_interface_locale_not_character_template_preference():
     source = (
-        PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
+        resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-audio-capture.js")
     ).read_text(encoding="utf-8")
     recognition_locale_source = _slice_between(
         source,

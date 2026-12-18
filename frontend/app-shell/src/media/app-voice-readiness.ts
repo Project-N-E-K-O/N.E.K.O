@@ -1,24 +1,109 @@
-(function (root) {
-    'use strict';
+interface OwnerState {
+    socket: WebSocket | null;
+    isRecording: boolean;
+    stream?: MediaStream | null;
+    voiceSessionActivationIdentity: string;
+    voiceSessionActivationRevision: number;
+    voiceSessionActivationState: string;
+}
+interface CaptureIdentity { sessionId: string; revision: string }
+interface CaptureRegistration extends CaptureIdentity { recording: boolean }
+interface PreviewRequest extends Partial<CaptureIdentity> {
+    operationId: string;
+    event?: string;
+    token?: string;
+}
+interface PreviewResult extends Partial<CaptureIdentity> {
+    stopped: boolean;
+    token?: string;
+    ttl_seconds?: number;
+    physicalStopped?: boolean;
+    noise_reduction_enabled?: boolean;
+    isolationDenied?: boolean;
+    reason?: string;
+}
+type Child = Window & { nekoBeforeWindowClose?(): Promise<void> };
+interface Isolation {
+    operationId: string;
+    token: string | null;
+    expiry: number | null;
+    child?: Child;
+    releaseWaiters?: Set<() => void>;
+    releasePending?: Promise<void> | null;
+}
+interface Activation {
+    session_id: string;
+    revision: number;
+    state: string;
+    reason?: string;
+    microphone_generation: number;
+    route_generation: number;
+    profile_revision: number;
+    permission_revision: number;
+}
+type ControlEvent = 'preview_begin' | 'preview_end' | 'activation_retry';
+interface ControlResult {
+    event: ControlEvent;
+    request_id: string;
+    ok: boolean;
+    reason?: string;
+    token?: string;
+    ttl_seconds?: number;
+    noise_reduction_enabled?: boolean;
+}
+type ControlError = Error & { voiceControlConfirmed?: boolean };
+interface PendingControl {
+    socket: WebSocket;
+    event: ControlEvent;
+    resolve(details: ControlResult): void;
+    reject(error: Error): void;
+    timeout: number;
+}
+interface EnrollmentBridge {
+    onStopCapture(handler: (request: PreviewRequest) => Promise<PreviewResult>): void;
+    onOpen(handler: (request: CaptureIdentity & { url: string }) => void): void;
+    registerCapture(current: CaptureRegistration): Promise<{ accepted: boolean }>;
+    close?(): Promise<{ closed: boolean }>;
+}
+interface VoiceReadinessHost extends Window {
+    t?(key: string): string;
+    nekoMicrophoneInput?: { operationId(): string };
+    nekoVoiceEnrollment?: EnrollmentBridge;
+    createVoiceCaptureReadiness(state: OwnerState, stop: () => Promise<void>): {
+        register(recording: boolean): Promise<CaptureRegistration>;
+        prepareCapture(): Promise<void>;
+        reset(): void;
+        controlResult(details: ControlResult, sourceSocket: WebSocket): void;
+        activationStatus(details: Activation, sourceSocket: WebSocket): boolean;
+        blocked(): boolean;
+        disconnected(): void;
+        stopped(): void;
+    };
+}
+
+declare const window: VoiceReadinessHost;
+
+export function init(): void {
+    const root = window;
     root.createVoiceCaptureReadiness = function (S, stop) {
         const makeId = () => root.nekoMicrophoneInput ? root.nekoMicrophoneInput.operationId() : root.crypto.randomUUID();
-        let socket = null;
+        let socket: WebSocket | null = null;
         let localSession = makeId();
         let revision = 0;
-        let isolation = null;
-        let activation = null;
-        let retiredSessions = new Set();
-        const waiting = new Map();
-        const children = new Set();
-        const closingChildren = new WeakSet();
+        let isolation: Isolation | null = null;
+        let activation: Activation | null = null;
+        const retiredSessions = new Set<string>();
+        const waiting = new Map<string, PendingControl>();
+        const children = new Set<Child>();
+        const closingChildren = new WeakSet<Child>();
         const bridge = root.nekoVoiceEnrollment;
-        let panel = null;
-        let label = null;
-        let retry = null;
-        let restart = null;
+        let panel: HTMLElement | null = null;
+        let label: HTMLSpanElement;
+        let retry: HTMLButtonElement;
+        let restart: HTMLButtonElement;
         let restartRequired = false;
-        let retryOperation = null;
-        function clearIsolation(owned) {
+        let retryOperation: object | null = null;
+        function clearIsolation(owned: Isolation | null) {
             if (!owned) return;
             if (owned.expiry !== null) root.clearTimeout(owned.expiry);
             owned.expiry = null;
@@ -28,18 +113,19 @@
                 owned.releaseWaiters.clear();
             }
         }
-        function boundIsolation(owned, milliseconds) {
+        function boundIsolation(owned: Isolation, milliseconds: number) {
             if (owned.expiry !== null) root.clearTimeout(owned.expiry);
             owned.expiry = root.setTimeout(() => clearIsolation(owned), milliseconds);
         }
-        async function releasePreview(owned, token) {
+        async function releasePreview(owned: Isolation | null, token: string) {
             if (owned && owned.releasePending) return owned.releasePending;
             const releasing = control('preview_end', { token }).then(() => clearIsolation(owned));
             if (owned) owned.releasePending = releasing;
             try { await releasing; }
             finally { if (owned && owned.releasePending === releasing) owned.releasePending = null; }
         }
-        async function compensatePreview(details) {
+        async function compensatePreview(details: Pick<ControlResult, 'request_id' | 'token' | 'ttl_seconds'>) {
+            if (!details.token) return;
             const owned = isolation && isolation.operationId === details.request_id ? isolation : null;
             if (owned) {
                 owned.token = details.token;
@@ -48,10 +134,10 @@
             try { await releasePreview(owned, details.token); }
             catch (_) { /* The matching ticket expiry bounds an uncertain release. */ }
         }
-        function t(key, fallback) { const text = root.t && root.t(key); return text && text !== key ? text : fallback; }
+        function t(key: string, fallback: string) { const text = root.t && root.t(key); return text && text !== key ? text : fallback; }
         function reset() {
             if (activation && activation.session_id) retiredSessions.add(activation.session_id);
-            if (retiredSessions.size > 32) retiredSessions.delete(retiredSessions.values().next().value);
+            if (retiredSessions.size > 32) retiredSessions.delete(retiredSessions.values().next().value!);
             activation = null;
             restartRequired = false;
             retryOperation = null;
@@ -68,12 +154,12 @@
             if (!activation) return;
             label.textContent = t('voiceIdentity.activation_' + activation.state, activation.state);
             if (activation.state === 'waiting') {
-                const waitingHints = {
+                const waitingHints: Record<string, [string, string]> = {
                     speech_too_short: ['voiceIdentity.activationHint_speech_too_short', 'Not enough speech. Say a longer, complete sentence.'],
                     owner_not_confirmed: ['voiceIdentity.activationHint_owner_not_confirmed', 'Voice did not match. Keep speaking naturally; verification will continue.'],
                     verification_insufficient: ['voiceIdentity.activationHint_verification_insufficient', 'This audio could not be verified. Keep speaking naturally to try again.']
                 };
-                const hint = Object.prototype.hasOwnProperty.call(waitingHints, activation.reason) && waitingHints[activation.reason];
+                const hint = activation.reason && Object.prototype.hasOwnProperty.call(waitingHints, activation.reason) && waitingHints[activation.reason];
                 if (hint) label.textContent = t(hint[0], hint[1]);
             }
             if (activation.reason && activation.state === 'unavailable') label.textContent += ' — ' + t('voiceIdentity.activationReason_' + activation.reason, t('voiceIdentity.activationRepair', 'Check resources and retry voice activation.'));
@@ -97,7 +183,8 @@
                 const ownedRetry = {};
                 retryOperation = ownedRetry;
                 retry.disabled = true;
-                try { await control('activation_retry', { ...current }); } catch (error) { if (retryOperation === ownedRetry && S.socket === requestSocket && S.isRecording && activation && activation.session_id === current.session_id && activation.microphone_generation === current.microphone_generation) {
+                try { await control('activation_retry', { ...current }); } catch (failure) { if (retryOperation === ownedRetry && S.socket === requestSocket && S.isRecording && activation && activation.session_id === current.session_id && activation.microphone_generation === current.microphone_generation) {
+                    const error = failure as ControlError;
                     restartRequired = error.message === 'voice_session_restart_required' || (!error.voiceControlConfirmed && error.message === 'voice_control_timeout');
                     render();
                     label.textContent = restartRequired ? t('voiceIdentity.activationRestartRequired', 'Close and reopen the microphone to start a new voice session.') : t('voiceIdentity.activationRetryFailed', 'Retry failed. Check the connection and resources.');
@@ -108,7 +195,7 @@
             panel.append(label, retry, restart);
             document.body.appendChild(panel);
         }
-        async function register(recording) {
+        async function register(recording: boolean) {
             if (socket !== S.socket) {
                 socket = S.socket; localSession = makeId(); revision = 0;
                 reset();
@@ -129,7 +216,7 @@
                 const closedPages = await Promise.allSettled([...children].map(async child => {
                     if (!child.closed) {
                         closingChildren.add(child);
-                        let timer;
+                        let timer: number | undefined;
                         try {
                             await Promise.race([
                                 typeof child.nekoBeforeWindowClose === 'function' ? child.nekoBeforeWindowClose() : Promise.resolve(),
@@ -143,7 +230,7 @@
                         }
                     }
                 }));
-                let failure = closedPages.find(result => result.status === 'rejected');
+                let failure: { reason: unknown } | undefined = closedPages.find(result => result.status === 'rejected');
                 // postMessage may have queued the token without the child ever
                 // receiving it. Only release after its bound page is closed,
                 // sharing any release already started by that page.
@@ -162,23 +249,23 @@
             if (isolation) {
                 const owned = isolation;
                 const waiters = owned.releaseWaiters || (owned.releaseWaiters = new Set());
-                let releaseWaiter;
-                let timer;
+                let releaseWaiter: (() => void) | undefined;
+                let timer: number | undefined;
                 try {
-                    await new Promise((resolve, reject) => {
+                    await new Promise<void>((resolve, reject) => {
                         releaseWaiter = resolve;
                         waiters.add(resolve);
                         timer = root.setTimeout(() => reject(new Error('voice_control_timeout')), 13000);
                     });
                 } finally {
                     root.clearTimeout(timer);
-                    waiters.delete(releaseWaiter);
+                    if (releaseWaiter) waiters.delete(releaseWaiter);
                 }
             }
             if (atSocket !== S.socket) throw new Error('capture_owner_unavailable');
             for (const child of children) if (child.closed) children.delete(child);
         }
-        function control(event, extra, requestId) {
+        function control(event: ControlEvent, extra: object, requestId?: string): Promise<ControlResult> {
             const ownerSocket = S.socket;
             if (!ownerSocket || ownerSocket.readyState !== 1) return Promise.reject(new Error('capture_owner_unavailable'));
             const id = requestId || makeId();
@@ -192,7 +279,7 @@
                 catch (error) { root.clearTimeout(timeout); waiting.delete(id); reject(error); }
             });
         }
-        function controlResult(details, sourceSocket) {
+        function controlResult(details: ControlResult, sourceSocket: WebSocket) {
             const pending = details && waiting.get(details.request_id);
             // Electron fans a server acknowledgement out to multiple windows.
             // Only the window still waiting for its own late begin may release
@@ -208,12 +295,12 @@
             // awaiting prepare continuation has had a chance to store its token.
             if (details.ok === true && details.event === 'preview_begin' && isolation && isolation.operationId === details.request_id) isolation.token = details.token || null;
             if (details.ok === true) pending.resolve(details); else {
-                const error = new Error(details.reason || 'voice_control_failed');
+                const error: ControlError = new Error(details.reason || 'voice_control_failed');
                 error.voiceControlConfirmed = true;
                 pending.reject(error);
             }
         }
-        async function prepare(request, child) {
+        async function prepare(request: PreviewRequest, child?: Child): Promise<PreviewResult> {
             if (request.event === 'release') {
                 // Release owns its token even when a newer local operation has
                 // replaced it; the server matches the token without touching the
@@ -229,7 +316,7 @@
             if (isolation) throw new Error('capture_owner_busy');
             const atSocket = S.socket;
             const identity = { sessionId: localSession, revision: String(revision) };
-            const owned = { operationId: request.operationId, token: null, expiry: null, child };
+            const owned: Isolation = { operationId: request.operationId, token: null, expiry: null, child };
             isolation = owned;
             // A lost begin/release acknowledgement must never leave the client
             // permanently fenced. This includes the begin response budget and
@@ -246,14 +333,15 @@
                 physicalStopped = true;
                 beginSent = true;
                 const result = await control('preview_begin', {}, request.operationId);
-                if (isolation !== owned || atSocket !== S.socket || identity.sessionId !== localSession || identity.revision !== String(revision) || !result.token || !(result.ttl_seconds > 0 && result.ttl_seconds <= 60)) {
+                if (isolation !== owned || atSocket !== S.socket || identity.sessionId !== localSession || identity.revision !== String(revision) || !result.token || !result.ttl_seconds || !(result.ttl_seconds > 0 && result.ttl_seconds <= 60)) {
                     if (result.token) compensatePreview(result);
                     throw new Error('capture_cancelled');
                 }
                 owned.token = result.token;
                 boundIsolation(owned, result.ttl_seconds * 1000);
                 return { ...identity, stopped: true, physicalStopped: true, token: result.token, ttl_seconds: result.ttl_seconds, noise_reduction_enabled: result.noise_reduction_enabled };
-            } catch (error) {
+            } catch (failure) {
+                const error = failure as ControlError;
                 if (!beginSent || error.voiceControlConfirmed) clearIsolation(owned);
                 const hasLiveTrack = S.stream && typeof S.stream.getAudioTracks === 'function' && S.stream.getAudioTracks().some(track => track.readyState === 'live');
                 if (physicalStopped && atSocket === S.socket && identity.sessionId === localSession && identity.revision === String(revision) && !S.isRecording && !hasLiveTrack) {
@@ -266,7 +354,7 @@
                 throw error;
             }
         }
-        function activationStatus(details, sourceSocket) {
+        function activationStatus(details: Activation, sourceSocket: WebSocket) {
             if (!details || sourceSocket !== S.socket || S.isRecording !== true || restartRequired || retiredSessions.has(details.session_id)) return false;
             if (!['disabled', 'preparing', 'waiting', 'verifying', 'replaying', 'active', 'unavailable', 'closed'].includes(details.state)) return false;
             if (activation) {
@@ -275,11 +363,12 @@
                     // old active/unavailable notification cannot claim the new mic.
                     if (details.state !== 'preparing') return false;
                     retiredSessions.add(activation.session_id);
-                    if (retiredSessions.size > 32) retiredSessions.delete(retiredSessions.values().next().value);
+                    if (retiredSessions.size > 32) retiredSessions.delete(retiredSessions.values().next().value!);
                 } else {
-                    const generations = ['microphone_generation', 'route_generation', 'profile_revision', 'permission_revision'];
-                    if (generations.some(key => Number(details[key]) < Number(activation[key]))) return false;
-                    const sameGeneration = generations.every(key => details[key] === activation[key]);
+                    const generations = ['microphone_generation', 'route_generation', 'profile_revision', 'permission_revision'] as const;
+                    const previous = activation;
+                    if (generations.some(key => Number(details[key]) < Number(previous[key]))) return false;
+                    const sameGeneration = generations.every(key => details[key] === previous[key]);
                     if (sameGeneration && Number(details.revision) <= Number(activation.revision)) return false;
                 }
             }
@@ -298,28 +387,29 @@
         }
         root.addEventListener('message', async event => {
             if (event.origin !== root.location.origin || !event.source || !event.data || typeof event.data.operationId !== 'string') return;
-            if (event.data.type === 'neko-voice-enrollment-release' && children.has(event.source)) {
+            const child = event.source as Child;
+            if (event.data.type === 'neko-voice-enrollment-release' && children.has(child)) {
                 prepare({ ...event.data, event: 'release' }).catch(() => {});
                 return;
             }
-            if (event.data.type === 'neko-voice-enrollment-opened' && event.source.opener === root) {
-                children.add(event.source);
+            if (event.data.type === 'neko-voice-enrollment-opened' && child.opener === root) {
+                children.add(child);
                 return;
             }
-            if (event.source.opener !== root || event.data.type !== 'neko-voice-enrollment-prepare') return;
-            if (event.source.closed || closingChildren.has(event.source)) return;
-            children.add(event.source);
-            if (children.size > 32) children.delete(children.values().next().value);
-            let result;
-            try { result = await prepare(event.data, event.source); } catch (_) { result = { stopped: false }; }
+            if (child.opener !== root || event.data.type !== 'neko-voice-enrollment-prepare') return;
+            if (child.closed || closingChildren.has(child)) return;
+            children.add(child);
+            if (children.size > 32) children.delete(children.values().next().value!);
+            let result: PreviewResult;
+            try { result = await prepare(event.data, child); } catch (_) { result = { stopped: false }; }
             // The page can close while preview_begin is still in flight. Its
             // opener must release that late ticket instead of handing it to a
             // page that can no longer acknowledge or clean it up.
-            if (event.source.closed || closingChildren.has(event.source)) {
+            if (child.closed || closingChildren.has(child)) {
                 if (result.token) await compensatePreview({ request_id: event.data.operationId, token: result.token, ttl_seconds: result.ttl_seconds });
                 return;
             }
-            event.source.postMessage({ type: 'neko-voice-enrollment-stopped', operationId: event.data.operationId, ...result }, root.location.origin);
+            child.postMessage({ type: 'neko-voice-enrollment-stopped', operationId: event.data.operationId, ...result }, root.location.origin);
         });
         root.addEventListener('localechange', render);
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
@@ -330,4 +420,4 @@
             stopped: () => { reset(); if (bridge && !isolation) register(false).catch(() => {}); }
         };
     };
-})(window);
+}

@@ -1293,7 +1293,6 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
     react_assets = (
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
-        "/static/app/app-buttons.js",
     )
     assert not Path("static/app/app-react-chat-window").exists()
     assert not list(Path("static/app/app-interpage").glob("*.js"))
@@ -1312,7 +1311,7 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
         source = expand_init_domains(Path(template_path).read_text(encoding="utf-8"))
         assert "window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};" in source
         assert "/static/app/app-interpage/" not in source
-        for domain in ("app-chat-adapter", "app-reply-tail"):
+        for domain in ("app-chat-adapter", "app-reply-tail", "app-buttons"):
             assert f'/static/dist/app-shell/init.js?v={static_version}" data-init-domain="{domain}"' in source
         for asset_path in shell_assets:
             assert f"{asset_path}?v={static_version}" in source
@@ -1329,8 +1328,7 @@ def test_pages_router_react_chat_asset_version_tracks_avatar_tool_resources():
     assert '*sorted(_PROJECT_ROOT.glob("static/assets/avatar-tools/**/*.png"))' in source
     assert '*sorted(_PROJECT_ROOT.glob("static/sounds/avatar-tools/**/*.mp3"))' in source
     assert '_PROJECT_ROOT / "static/app/app-chat-adapter.js"' not in source
-    assert "*_APP_SHELL_ASSET_VERSION_PATHS" in source.split("_REACT_CHAT_ASSET_VERSION_PATHS = (", 1)[1].split("\n)", 1)[0]
-    assert '_PROJECT_ROOT / "static/app/app-buttons.js"' in source
+    assert '_PROJECT_ROOT / "static/app/app-buttons.js"' not in source
     react_paths = source.split("_REACT_CHAT_ASSET_VERSION_PATHS = (", 1)[1].split("\n)", 1)[0]
     assert "*_APP_SHELL_ASSET_VERSION_PATHS" in react_paths
     assert "static/app/app-react-chat-window" not in source

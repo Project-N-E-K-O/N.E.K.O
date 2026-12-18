@@ -15,19 +15,19 @@ LOCALES = ("en", "ja", "ko", "zh-CN", "zh-TW", "ru", "pt", "es")
 
 
 def read_text(relative_path: str) -> str:
-    return (ROOT / relative_path).read_text(encoding="utf-8")
+    return read_path_or_parts(ROOT / relative_path)
 
 
 def test_templates_install_desktop_capture_provider_before_consumers() -> None:
     index_html = read_text("templates/index.html")
     chat_html = read_text("templates/chat.html")
 
-    provider_script = "/static/app/desktop-capture-provider.js"
+    provider_script = 'data-init-domain="desktop-capture-provider"'
     assert index_html.index(provider_script) < index_html.index(
         "/static/avatar/avatar-ui-popup.js"
     )
     assert chat_html.index(provider_script) < chat_html.index(
-        "/static/app/app-screen.js"
+        'data-init-domain="app-screen"'
     )
     assert index_html.index(provider_script) < index_html.index(
         'data-init-domain="websocket"'
@@ -110,10 +110,11 @@ def test_provider_timeout_executes_electron_bridge_without_changing_its_contract
     if node_executable is None:
         pytest.skip("Node.js is required for the desktop capture provider contract")
 
-    provider_source = json.dumps(read_text("static/app/desktop-capture-provider.js"))
+    helper = json.dumps(str(ROOT / "tests/helpers/flat-domain-source.cjs"))
     node_harness = f"""
 global.window = {{}};
-eval({provider_source});
+const source = require({helper}).flatDomainScript('static/app/desktop-capture-provider.js');
+require('node:vm').runInThisContext(source);
 
 (async () => {{
   const electronProvider = {{

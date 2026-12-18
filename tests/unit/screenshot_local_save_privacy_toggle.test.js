@@ -1,5 +1,6 @@
 'use strict';
 
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
@@ -16,7 +17,7 @@ const LOCALES_DIR = path.join(REPO_ROOT, 'static/locales');
 const LANGS = ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW'];
 
 const POPUP_SOURCE = fs.readFileSync(POPUP_PATH, 'utf8');
-const BUTTONS_SOURCE = fs.readFileSync(BUTTONS_PATH, 'utf8');
+const BUTTONS_SOURCE = flatDomainScript(BUTTONS_PATH);
 
 function deferred() {
     let resolve;

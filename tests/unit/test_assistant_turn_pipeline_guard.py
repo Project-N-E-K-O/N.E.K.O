@@ -633,7 +633,7 @@ def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
     )
 
     buttons_code = _strip_js_comments_and_mask_literals(
-        (STATIC_APP_DIR / "app-buttons.js").read_text(encoding="utf-8")
+        resolve_migrated_part_path(STATIC_APP_DIR / "app-buttons.js").read_text(encoding="utf-8")
     )
     fn_start = buttons_code.index("function waitForAssistantTurnEnd(")
     brace_open = buttons_code.index("{", fn_start)

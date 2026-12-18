@@ -1,6 +1,7 @@
 'use strict';
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -759,7 +760,7 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
         setTimeout: fakeSetTimeout,
         clearTimeout: fakeClearTimeout,
     });
-    const code = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
+    const code = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(code, ctx);
     win.appButtons.init();
 
@@ -1108,7 +1109,7 @@ test('PR3976 #7 & #8: optimistic React message reconciles removed screenshots on
         },
         clearTimeout,
     });
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-buttons.js'), ctx);
     win.appButtons.init();
 
     // Case A (#7): text + screenshot -> screenshot removed during start_session -> blocks updated to text-only

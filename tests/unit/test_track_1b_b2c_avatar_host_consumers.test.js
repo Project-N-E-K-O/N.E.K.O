@@ -1,6 +1,7 @@
 'use strict';
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,6 +14,9 @@ const {
 } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
 
 function readRepoFile(relPath) {
+    if (relPath === 'static/app/app-buttons.js' || relPath === 'static/app/app-audio-playback.js') {
+        return flatDomainScript(relPath);
+    }
     return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 
@@ -3733,7 +3737,7 @@ test('16. R12 cloud-pr-review R3 fixes: roll-forward resumes paused PNGTuber ren
             gbVm.cleanup();
         }
         // Sidebar return action must also clear _isInReturnState for MMD & VRM symmetrically alongside PNGTuber.
-        const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-buttons.js'), 'utf8');
+        const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
         assert.ok(
             buttonsSrc.includes("if (kind === 'pngtuber' || kind === 'mmd' || kind === 'vrm')"),
             'handleReturnSessionAction must reset _isInReturnState symmetrically for pngtuber, mmd, and vrm'

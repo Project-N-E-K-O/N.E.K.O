@@ -2,7 +2,7 @@
  * app-screen.js — Screen sharing, video streaming, and desktop source selector
  *
  * Extracted from the monolithic app.js.
- * Follows the IIFE + window global pattern used by all app-*.js modules.
+ * Publishes the existing window globals when the host initializes this domain.
  *
  * Exports: window.appScreen
  * Backward-compat globals:
@@ -11,7 +11,7 @@
  *   window.selectScreenSource, window.getSelectedScreenSourceId,
  *   window.renderFloatingScreenSourceList
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -4551,4 +4551,4 @@
 
     // ======================== Export module ========================
     window.appScreen = mod;
-})();
+}

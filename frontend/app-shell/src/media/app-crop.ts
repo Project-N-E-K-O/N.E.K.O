@@ -1,5 +1,5 @@
 /**
- * app-crop.js — Full-screen screenshot crop tool
+ * app-crop.ts — Full-screen screenshot crop tool
  *
  * Flow: capture full screen → show overlay → user selects region →
  *       confirm (✓) saves to clipboard + returns dataUrl, cancel (×) clears selection,
@@ -16,40 +16,66 @@
  *     opts.selectionOnly: true  (hide annotation/save/pin controls)
  *     opts.copyToClipboard: false  (return the crop without replacing clipboard contents)
  */
-(function () {
+import type {
+    Annotation, CropController, CropOptions, CropRect, CropResult, Draft, Point, Shape, TextAnnotation, Tool,
+} from './crop-contract';
+
+type PointMap = (x: number, y: number) => Point;
+type PointerPosition = Pick<MouseEvent, 'clientX' | 'clientY'>;
+type MoveEvent = PointerPosition & Pick<MouseEvent, 'preventDefault'>;
+type CropTab = 'screenshot' | 'hideNeko';
+type ColorButton = HTMLButtonElement & { _color: string };
+type WidthButton = HTMLButtonElement & { _width: number };
+
+interface TextEditor extends HTMLTextAreaElement {
+    _imgX: number;
+    _imgY: number;
+    _fontSizeImage: number;
+    _color: string;
+    _original: TextAnnotation | null;
+    _originalIndex?: number;
+}
+
+declare const window: Window & {
+    t?(key: string): string;
+    nekoTerminalControl?: { isReadonly(): boolean };
+    appCrop: CropController;
+};
+
+export function init(): void {
     'use strict';
 
-    var mod = {};
+    var mod = {} as CropController;
 
     // ======================== State ========================
-    var overlay = null;
-    var canvas = null;
-    var ctx = null;
-    var imgEl = null;
-    var resolvePromise = null;
-    var sourceDataUrl = null;
+    var overlay: HTMLDivElement;
+    var canvas: HTMLCanvasElement;
+    var ctx: CanvasRenderingContext2D | null = null;
+    var imgEl: HTMLImageElement;
+    var resolvePromise: ((result: CropResult) => void) | null = null;
+    var sourceDataUrl: string | null = null;
     // 会话开始时的原始截图，"隐藏NEKO" 重截图只更新 sourceDataUrl，
     // 这样切回"截图"页签可以恢复回最初的图，而不是停留在隐藏后的版本。
-    var originalDataUrl = null;
-    var recaptureFn = null;
-    var onRecaptureImageReady = null;
+    var originalDataUrl: string | null = null;
+    var recaptureFn: NonNullable<CropOptions['recaptureFn']> | null = null;
+    var onRecaptureImageReady: NonNullable<CropOptions['onRecaptureImageReady']> | null = null;
     var rightClickCancelsAll = false;
     var allowPin = false;
     var selectionOnly = false;
     var copyCropToClipboard = true;
-    var selectionBox = null;
-    var selectionBadge = null;
-    var crosshairX = null;
-    var crosshairY = null;
-    var pointerBadge = null;
+    var selectionBox: HTMLDivElement;
+    var selectionBadge: HTMLDivElement;
+    var crosshairX: HTMLDivElement;
+    var crosshairY: HTMLDivElement;
+    var pointerBadge: HTMLDivElement;
     // 单调递增 token：防止旧 recaptureFn 异步返回时把结果灌进新一轮 crop 会话，
     // 或在 finally 里把新会话刚显示的"隐藏NEKO"按钮文案/disabled 状态错误重置。
     var recaptureRunId = 0;
     var renderQueued = false;
-    var pointerPos = null;
+    var pointerPos: Point | null = null;
 
     // Selection rectangle (canvas coords, always normalized: x,y = top-left)
-    var sel = null; // { x, y, w, h } or null
+    var sel: CropRect | null = null; // { x, y, w, h } or null
 
     // Interaction mode
     var MODE_NONE = 0;
@@ -60,7 +86,7 @@
 
     // Drag bookkeeping
     var dragStartX = 0, dragStartY = 0;
-    var dragOrigSel = null; // snapshot of sel at drag start
+    var dragOrigSel: CropRect | null = null; // snapshot of sel at drag start
     var resizeHandle = '';  // 'nw','n','ne','e','se','s','sw','w'
 
     // Image display metrics
@@ -69,11 +95,11 @@
     var imgNaturalWidth = 0, imgNaturalHeight = 0;
 
     // DOM refs
-    var topBar = null;
+    var topBar: HTMLDivElement;
     // (旧的独立 ✓/× actionBtns 已并入标注工具栏 toolbarEl)
-    var tabScreenshot = null;
-    var tabHideNeko = null;
-    var activeTab = 'screenshot'; // 'screenshot' | 'hideNeko'
+    var tabScreenshot: HTMLButtonElement;
+    var tabHideNeko: HTMLButtonElement;
+    var activeTab: CropTab = 'screenshot'; // 'screenshot' | 'hideNeko'
 
     var HANDLE_SIZE = 8;
     var MIN_SEL = 10;
@@ -81,30 +107,30 @@
     // ======================== Annotation state ========================
     // 标注全部以"图片自然坐标"存储，渲染时经 mapFn 映射到目标画布。
     // 这样窗口 resize、选区 resize 都不破坏标注，烤制时只是坐标平移。
-    var currentTool = 'select'; // 'select'|'rect'|'ellipse'|'arrow'|'pen'|'highlighter'|'text'|'mosaic'|'watermark'
-    var DRAW_TOOLS = { rect: 1, ellipse: 1, arrow: 1, pen: 1, highlighter: 1, text: 1, mosaic: 1, watermark: 1 };
+    var currentTool: Tool = 'select'; // 'select'|'rect'|'ellipse'|'arrow'|'pen'|'highlighter'|'text'|'mosaic'|'watermark'
+    var DRAW_TOOLS: Partial<Record<Tool, 1>> = { rect: 1, ellipse: 1, arrow: 1, pen: 1, highlighter: 1, text: 1, mosaic: 1, watermark: 1 };
     // 选中后会浮出上下文选项条的工具（每个工具有各自可调属性）
-    var OPTION_TOOLS = { text: 1, highlighter: 1, mosaic: 1, watermark: 1 };
+    var OPTION_TOOLS: Partial<Record<Tool, 1>> = { text: 1, highlighter: 1, mosaic: 1, watermark: 1 };
     var currentColor = '#ff3b30';
     var currentStrokeWidth = 4; // 图片自然坐标下的线宽基准
-    var annotations = [];       // 当前工作数组（渲染/命中测试都读它，始终等于 history[historyIndex] 的内容）
+    var annotations: Annotation[] = [];       // 当前工作数组（渲染/命中测试都读它，始终等于 history[historyIndex] 的内容）
     // 快照式撤销历史：每次提交存一份 annotations 浅拷贝；undo/redo 切快照。
     // 标注对象提交后视为不可变（改水印=替换为新对象，不原地改），所以浅拷贝即安全。
     // 相比 pop 式，能正确表达"撤销栈中间某个标注的编辑/删除"。
-    var history = [[]];         // 快照栈，初始一份空快照
+    var history: Annotation[][] = [[]];         // 快照栈，初始一份空快照
     var historyIndex = 0;       // 当前快照下标
-    var lastHistoryTag = null;  // 上一步的类型标签，用于合并连续同类编辑（如水印逐字输入）
-    var annoDraft = null;       // 正在绘制的草稿（独立于 mode 选区状态机）
-    var textEditor = null;      // 文字工具的 <textarea> DOM
-    var workspaceEl = null;     // .crop-workspace 容器（textarea 挂这里）
-    var toolbarEl = null;       // 标注工具栏 DOM
-    var annotationToolbarGroups = [];
-    var pinBtn = null;          // PC 独立截图层才显示的“贴图”动作
-    var optionsBarEl = null;    // 上下文选项条 DOM（随当前工具刷新内容）
-    var toolBtns = {};          // name -> button，用于切换 active 态
-    var colorSwatches = [];     // 调色板按钮
-    var widthBtns = [];         // 线宽按钮
-    var undoBtn = null, redoBtn = null;
+    var lastHistoryTag: string | null = null;  // 上一步的类型标签，用于合并连续同类编辑（如水印逐字输入）
+    var annoDraft: Draft | null = null;       // 正在绘制的草稿（独立于 mode 选区状态机）
+    var textEditor: TextEditor | null = null;      // 文字工具的 <textarea> DOM
+    var workspaceEl: HTMLDivElement;     // .crop-workspace 容器（textarea 挂这里）
+    var toolbarEl: HTMLDivElement;       // 标注工具栏 DOM
+    var annotationToolbarGroups: HTMLElement[] = [];
+    var pinBtn: HTMLButtonElement;          // PC 独立截图层才显示的“贴图”动作
+    var optionsBarEl: HTMLDivElement;    // 上下文选项条 DOM（随当前工具刷新内容）
+    var toolBtns: Record<string, HTMLButtonElement> = {};          // name -> button，用于切换 active 态
+    var colorSwatches: ColorButton[] = [];     // 调色板按钮
+    var widthBtns: WidthButton[] = [];         // 线宽按钮
+    var undoBtn: HTMLButtonElement, redoBtn: HTMLButtonElement;
 
     // 各工具的可调属性（默认值见下方常量）。文字/水印字号以"屏幕显示 px"为基准，
     // 提交时按 displayScale 换算成图片自然坐标 px 存进标注，保证抗 resize。
@@ -133,7 +159,7 @@
     var HIGHLIGHT_WIDTH_MULT = 4;
 
     // ======================== i18n helpers ========================
-    function tr(key, fallback) {
+    function tr(key: string, fallback: string) {
         try {
             if (typeof window.t === 'function') {
                 var v = window.t(key);
@@ -282,7 +308,7 @@
                 cancelAll();
                 return;
             }
-            var target = e.target;
+            var target = e.target as HTMLElement | null;
             if (
                 target
                 && (
@@ -341,7 +367,7 @@
     }
 
     // ======================== Tab switching ========================
-    function switchTab(tab) {
+    function switchTab(tab: CropTab) {
         if (tab === activeTab) return;
         activeTab = tab;
         tabScreenshot.classList.toggle('crop-tab-active', tab === 'screenshot');
@@ -424,14 +450,14 @@
         }
     }
 
-    function canvasToImage(cx, cy) {
+    function canvasToImage(cx: number, cy: number) {
         var ix = (cx - imgDisplayLeft) / imgDisplayWidth * imgNaturalWidth;
         var iy = (cy - imgDisplayTop) / imgDisplayHeight * imgNaturalHeight;
         return { x: ix, y: iy };
     }
 
     // 逆映射：图片自然坐标 -> 遮罩 canvas 显示坐标
-    function imageToCanvas(ix, iy) {
+    function imageToCanvas(ix: number, iy: number) {
         return {
             x: imgDisplayLeft + ix / imgNaturalWidth * imgDisplayWidth,
             y: imgDisplayTop + iy / imgNaturalHeight * imgDisplayHeight
@@ -444,12 +470,12 @@
         return imgDisplayWidth / imgNaturalWidth;
     }
 
-    function getPointerPos(e) {
+    function getPointerPos(e: PointerPosition) {
         var rect = canvas.getBoundingClientRect();
         return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     }
 
-    function clampPointToImage(x, y) {
+    function clampPointToImage(x: number, y: number) {
         var right = imgDisplayLeft + imgDisplayWidth;
         var bottom = imgDisplayTop + imgDisplayHeight;
         return {
@@ -459,7 +485,7 @@
     }
 
     // 把指针 clamp 到当前选区范围内（绘图草稿用，超出选区即贴边）
-    function clampPointToSel(x, y) {
+    function clampPointToSel(x: number, y: number) {
         if (!sel) return clampPointToImage(x, y);
         return {
             x: Math.max(sel.x, Math.min(sel.x + sel.w, x)),
@@ -467,14 +493,14 @@
         };
     }
 
-    function isPointWithinImage(x, y) {
+    function isPointWithinImage(x: number, y: number) {
         return x >= imgDisplayLeft
             && x <= imgDisplayLeft + imgDisplayWidth
             && y >= imgDisplayTop
             && y <= imgDisplayTop + imgDisplayHeight;
     }
 
-    function clampSel(s) {
+    function clampSel(s: CropRect | null) {
         if (!s) return null;
         var x = s.x, y = s.y, w = s.w, h = s.h;
         var right = imgDisplayLeft + imgDisplayWidth;
@@ -488,7 +514,7 @@
     }
 
     // ======================== Hit testing ========================
-    function hitTestHandle(px, py) {
+    function hitTestHandle(px: number, py: number) {
         if (!sel) return '';
         var hs = HANDLE_SIZE + 4; // generous hit area
         var cx = sel.x, cy = sel.y, cw = sel.w, ch = sel.h;
@@ -509,21 +535,21 @@
         return '';
     }
 
-    function hitTestInside(px, py) {
+    function hitTestInside(px: number, py: number) {
         if (!sel) return false;
         return px >= sel.x && px <= sel.x + sel.w &&
                py >= sel.y && py <= sel.y + sel.h;
     }
 
-    function getCursorForHandle(h) {
-        var map = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize',
+    function getCursorForHandle(h: string) {
+        var map: Record<string, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize',
                     n: 'ns-resize', s: 'ns-resize', w: 'ew-resize', e: 'ew-resize' };
         return map[h] || 'crosshair';
     }
 
     // ======================== Annotation rendering ========================
     // 规范化 rect 型标注（x0,y0,x1,y1 -> x,y,w,h，自然坐标）
-    function normAnno(a) {
+    function normAnno(a: Shape) {
         return {
             x: Math.min(a.x0, a.x1),
             y: Math.min(a.y0, a.y1),
@@ -534,7 +560,7 @@
 
     // 把图片区域 (ix,iy,iw,ih 自然坐标) 像素化进一张自然分辨率缓存 canvas。
     // 用于马赛克：源永远取 imgEl（自然分辨率），不取被遮罩压暗的显示 canvas。
-    function buildMosaicCache(ix, iy, iw, ih, block) {
+    function buildMosaicCache(ix: number, iy: number, iw: number, ih: number, block?: number) {
         iw = Math.round(iw); ih = Math.round(ih);
         if (iw < 1 || ih < 1) return null;
         var blk = block || MOSAIC_BLOCK;
@@ -544,12 +570,14 @@
             var small = document.createElement('canvas');
             small.width = smallW; small.height = smallH;
             var sctx = small.getContext('2d');
+            if (!sctx) return null;
             sctx.imageSmoothingEnabled = true;
             sctx.drawImage(imgEl, Math.round(ix), Math.round(iy), iw, ih, 0, 0, smallW, smallH);
 
             var cache = document.createElement('canvas');
             cache.width = iw; cache.height = ih;
             var cctx = cache.getContext('2d');
+            if (!cctx) return null;
             cctx.imageSmoothingEnabled = false;
             cctx.drawImage(small, 0, 0, smallW, smallH, 0, 0, iw, ih);
             return cache;
@@ -560,7 +588,7 @@
         }
     }
 
-    function renderOneAnnotation(c, a, map, scale) {
+    function renderOneAnnotation(c: CanvasRenderingContext2D, a: Annotation, map: PointMap, scale: number) {
         var col = a.color || currentColor;
         var lw = (a.width || currentStrokeWidth) * scale;
         if (a.type === 'pen' || a.type === 'highlighter') {
@@ -704,7 +732,7 @@
         }
     }
 
-    function renderAnnotations(c, map, scale) {
+    function renderAnnotations(c: CanvasRenderingContext2D, map: PointMap, scale: number) {
         for (var i = 0; i < annotations.length; i++) {
             renderOneAnnotation(c, annotations[i], map, scale);
         }
@@ -716,7 +744,7 @@
     // ======================== Snapshot history (undo / redo) ========================
     // 提交一步历史：存当前 annotations 的浅拷贝。tag 用于合并连续同类编辑——传入相同 tag
     // 且仍在栈顶时，原地替换栈顶快照而非新增（水印逐字输入合成一步，不刷爆 undo）。
-    function pushHistory(tag) {
+    function pushHistory(tag?: string) {
         if (tag && tag === lastHistoryTag && historyIndex > 0 && historyIndex === history.length - 1) {
             history[historyIndex] = annotations.slice();
         } else {
@@ -745,7 +773,7 @@
         updateUndoRedoButtons();
     }
 
-    function commitAnnotation(a) {
+    function commitAnnotation(a: Draft) {
         if (a.type === 'mosaic') {
             var n = normAnno(a);
             a._cache = buildMosaicCache(n.x, n.y, n.w, n.h, a.block);
@@ -795,20 +823,21 @@
         updateOptionsBar();
     }
 
-    function makeDraft(ip) {
-        var base = { type: currentTool, color: currentColor, width: currentStrokeWidth };
+    function makeDraft(ip: Point): Draft | null {
+        var base = { color: currentColor, width: currentStrokeWidth };
         if (currentTool === 'pen' || currentTool === 'highlighter') {
-            base.points = [{ x: ip.x, y: ip.y }];
-        } else {
-            base.x0 = ip.x; base.y0 = ip.y; base.x1 = ip.x; base.y1 = ip.y;
+            var line: Draft = { ...base, type: currentTool, points: [{ x: ip.x, y: ip.y }] };
+            if (currentTool === 'highlighter') line.alpha = currentHighlightAlpha;
+            return line;
         }
-        if (currentTool === 'highlighter') base.alpha = currentHighlightAlpha;
-        if (currentTool === 'mosaic') base.block = currentMosaicBlock;
-        return base;
+        if (currentTool === 'select' || currentTool === 'text' || currentTool === 'watermark') return null;
+        var shape: Shape = { ...base, type: currentTool, x0: ip.x, y0: ip.y, x1: ip.x, y1: ip.y };
+        if (currentTool === 'mosaic') shape.block = currentMosaicBlock;
+        return shape;
     }
 
-    function isDraftValid(d) {
-        if (d.type === 'pen' || d.type === 'highlighter') return d.points && d.points.length >= 2;
+    function isDraftValid(d: Draft) {
+        if ('points' in d) return d.points.length >= 2;
         if (d.type === 'arrow') return Math.hypot(d.x1 - d.x0, d.y1 - d.y0) >= 5;
         var n = normAnno(d);
         return n.w >= 3 && n.h >= 3;
@@ -816,14 +845,14 @@
 
     // ======================== Text tool ========================
     // existing：再次编辑已提交文字标注时传入（沿用其字号/颜色/文本），见 issue 文字可二次编辑。
-    function beginTextEdit(pos, ip, existing) {
+    function beginTextEdit(pos: Point, ip: Point, existing?: TextAnnotation) {
         commitTextEdit(); // 收掉上一个未提交的
         var scale = displayScale() || 1;
         var fontSizeImage = existing
             ? (existing.fontSize || Math.max(8, Math.round(currentFontSizePx / scale)))
             : Math.max(8, Math.round(currentFontSizePx / scale));
         var col = existing ? (existing.color || currentColor) : currentColor;
-        var ta = document.createElement('textarea');
+        var ta = document.createElement('textarea') as TextEditor;
         ta.className = 'crop-text-editor';
         ta.rows = 1;
         ta.wrap = 'off';
@@ -848,7 +877,7 @@
             // 焦点移到"样式控件"（选项条字号滑块、调色板、线宽）时不要提交——否则刚点一下
             // textarea 就 blur 提交、编辑器被移除，setColor/字号回调拿到的 textEditor 已是 null，
             // 改动只作用于后续文字而非当前正在编辑的标注（Codex P2）。切工具/确认等会另行提交。
-            var next = e.relatedTarget || document.activeElement;
+            var next = (e.relatedTarget as Element | null) || document.activeElement;
             if (next && (
                 (optionsBarEl && optionsBarEl.contains(next)) ||
                 (next.classList && (next.classList.contains('crop-color-swatch')
@@ -868,7 +897,7 @@
     }
 
     // 估算文字标注在图片自然坐标下的包围盒（用于"点中已有文字 → 二次编辑"命中测试）
-    function measureTextAnno(a) {
+    function measureTextAnno(a: TextAnnotation, ctx: CanvasRenderingContext2D) {
         var fs = a.fontSize || 20;
         var lines = (a.text || '').split('\n');
         var maxw = 0;
@@ -882,11 +911,12 @@
     }
 
     // 返回命中的文字标注下标（从最上层往下找），无命中返回 -1。ix/iy 为图片自然坐标。
-    function hitTestText(ix, iy) {
+    function hitTestText(ix: number, iy: number) {
+        if (!ctx) return -1;
         for (var i = annotations.length - 1; i >= 0; i--) {
             var a = annotations[i];
             if (a.type !== 'text') continue;
-            var b = measureTextAnno(a);
+            var b = measureTextAnno(a, ctx);
             var pad = Math.max(4, (a.fontSize || 20) * 0.35);
             if (ix >= b.x - pad && ix <= b.x + b.w + pad &&
                 iy >= b.y - pad && iy <= b.y + b.h + pad) {
@@ -898,8 +928,9 @@
 
     // 把已提交的文字标注重新拉回编辑框：从工作数组摘掉（编辑期间不重复绘制），
     // 但不动历史快照——当前快照仍持有它，取消/无改动时 restoreFromHistory 即可原样复原。
-    function reopenTextAnnotation(idx) {
+    function reopenTextAnnotation(idx: number) {
         var a = annotations[idx];
+        if (a.type !== 'text') return;
         annotations.splice(idx, 1); // 仅改工作数组；快照是独立副本，不受影响
         requestRender();
         // 同步字号滑块到被编辑文字的真实字号（存的是图片坐标，换算回屏幕 px 并夹到滑块范围），
@@ -920,7 +951,7 @@
         var text = ta.value.replace(/[\s]+$/, '');
         if (ta.parentNode) ta.parentNode.removeChild(ta);
         if (text) {
-            var anno = {
+            var anno: TextAnnotation = {
                 type: 'text', text: text,
                 x: ta._imgX, y: ta._imgY,
                 fontSize: ta._fontSizeImage, color: ta._color
@@ -949,7 +980,7 @@
 
     // restoreOriginal=true 仅用于"按 Esc 取消二次编辑"：工作数组回到当前快照（原对象、原层级、redo 分支都保留）。
     // clearAnnotations / close 等全局清空路径传 false（不复原，随后 resetHistory 整体清空）。
-    function cancelTextEdit(restoreOriginal) {
+    function cancelTextEdit(restoreOriginal?: boolean) {
         if (!textEditor) return;
         var ta = textEditor;
         textEditor = null;
@@ -959,7 +990,7 @@
     }
 
     // ======================== Toolbar ========================
-    var ICONS = {
+    var ICONS: Record<string, string> = {
         select: '<path d="M5 3l13 6.4-5.4 1.6L9.6 18z"/>',
         rect: '<rect x="4" y="6" width="16" height="12" rx="1.5"/>',
         ellipse: '<ellipse cx="12" cy="12" rx="8" ry="6"/>',
@@ -976,7 +1007,7 @@
         cancel: '<path d="M6 6l12 12M18 6L6 18"/>'
     };
 
-    function svgIcon(name) {
+    function svgIcon(name: string) {
         var filled = (name === 'select' || name === 'mosaic');
         var fill = filled ? 'currentColor' : 'none';
         var stroke = filled ? 'none' : 'currentColor';
@@ -992,7 +1023,7 @@
         return d;
     }
 
-    function makeToolButton(cls, html, titleKey, fb, onClick) {
+    function makeToolButton(cls: string, html: string, titleKey: string, fb: string, onClick: () => void) {
         var b = document.createElement('button');
         b.type = 'button';
         b.className = cls;
@@ -1028,7 +1059,7 @@
         bar.addEventListener('mousedown', function (e) { e.stopPropagation(); });
         bar.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
 
-        var TOOLS = [
+        var TOOLS: Array<[Tool, string, string]> = [
             ['select', 'chat.cropToolSelect', '选择/移动'],
             ['rect', 'chat.cropToolRect', '矩形'],
             ['ellipse', 'chat.cropToolEllipse', '椭圆'],
@@ -1054,7 +1085,7 @@
         var colGrp = document.createElement('div');
         colGrp.className = 'crop-tool-group crop-color-group';
         PALETTE.forEach(function (col, idx) {
-            var sw = document.createElement('button');
+            var sw = document.createElement('button') as ColorButton;
             sw.type = 'button';
             sw.className = 'crop-color-swatch';
             sw.style.background = col;
@@ -1074,7 +1105,7 @@
         wGrp.className = 'crop-tool-group crop-width-group';
         var WLABEL = ['S', 'M', 'L'];
         WIDTH_PRESETS.forEach(function (w, i) {
-            var b = document.createElement('button');
+            var b = document.createElement('button') as WidthButton;
             b.type = 'button';
             b.className = 'crop-width-btn';
             b.textContent = WLABEL[i];
@@ -1129,7 +1160,7 @@
         updateUndoRedoButtons();
     }
 
-    function setTool(name) {
+    function setTool(name: Tool) {
         if (name !== 'text') commitTextEdit(); // 切走文字工具先提交
         currentTool = name;
         for (var k in toolBtns) {
@@ -1149,7 +1180,7 @@
         requestRender();
     }
 
-    function setColor(col) {
+    function setColor(col: string) {
         // 水印工具：改的是水印独立颜色，不碰全局绘图色 currentColor
         if (currentTool === 'watermark') {
             currentWatermarkColor = col;
@@ -1162,7 +1193,7 @@
         if (textEditor) { textEditor.style.color = col; textEditor._color = col; }
     }
 
-    function setWidth(w) {
+    function setWidth(w: number) {
         currentStrokeWidth = w;
         syncColorWidthActive();
     }
@@ -1177,21 +1208,21 @@
         };
     }
 
-    function clampPanelCoord(value, panelSize, viewportSize) {
+    function clampPanelCoord(value: number, panelSize: number, viewportSize: number) {
         var min = FLOATING_PANEL_MARGIN;
         var max = viewportSize - panelSize - FLOATING_PANEL_MARGIN;
         if (max < min) return min;
         return Math.max(min, Math.min(max, value));
     }
 
-    function prepareFloatingPanel(panel) {
+    function prepareFloatingPanel(panel: HTMLElement) {
         var size = getOverlayClientSize();
         panel.style.maxWidth = Math.max(1, size.w - FLOATING_PANEL_MARGIN * 2) + 'px';
         // 先恢复内容自身宽度再测量，避免上一次 left 位置影响 absolute auto-width 的换行结果。
         panel.style.width = 'max-content';
     }
 
-    function measureFloatingPanel(panel, fallbackW, fallbackH) {
+    function measureFloatingPanel(panel: HTMLElement, fallbackW: number, fallbackH: number) {
         var rect = panel.getBoundingClientRect ? panel.getBoundingClientRect() : null;
         var overlaySize = getOverlayClientSize();
         var maxW = Math.max(1, overlaySize.w - FLOATING_PANEL_MARGIN * 2);
@@ -1213,7 +1244,7 @@
         };
     }
 
-    function pickPanelLeft(anchorX, anchorW, panelW) {
+    function pickPanelLeft(anchorX: number, anchorW: number, panelW: number) {
         var size = getOverlayClientSize();
         var min = FLOATING_PANEL_MARGIN;
         var max = size.w - panelW - FLOATING_PANEL_MARGIN;
@@ -1228,7 +1259,7 @@
         return clampPanelCoord(anchorX, panelW, size.w);
     }
 
-    function pickPanelTop(anchorY, anchorH, panelH) {
+    function pickPanelTop(anchorY: number, anchorH: number, panelH: number) {
         var size = getOverlayClientSize();
         var below = anchorY + anchorH + FLOATING_PANEL_GAP;
         var above = anchorY - panelH - FLOATING_PANEL_GAP;
@@ -1247,7 +1278,7 @@
         return clampPanelCoord(spaceAbove > spaceBelow ? above : below, panelH, size.h);
     }
 
-    function placeFloatingPanel(panel, anchor, fallbackW, fallbackH) {
+    function placeFloatingPanel(panel: HTMLElement, anchor: CropRect, fallbackW: number, fallbackH: number) {
         prepareFloatingPanel(panel);
         var panelSize = measureFloatingPanel(panel, fallbackW, fallbackH);
         panel.style.width = panelSize.w + 'px';
@@ -1268,7 +1299,7 @@
         };
     }
 
-    function positionToolbar(cs) {
+    function positionToolbar(cs: CropRect) {
         if (!toolbarEl) return;
         annotationToolbarGroups.forEach(function (group) {
             group.style.display = selectionOnly ? 'none' : '';
@@ -1279,7 +1310,7 @@
     }
 
     // 选项条贴着主工具栏：默认浮在工具栏下方（仿 QQ），下方放不下则翻到上方（随屏幕边缘自适应）。
-    function positionOptionsBar(toolbarRect) {
+    function positionOptionsBar(toolbarRect: CropRect) {
         if (!optionsBarEl || optionsBarEl.style.display === 'none') return;
         placeFloatingPanel(optionsBarEl, toolbarRect, 240, 40);
     }
@@ -1296,7 +1327,7 @@
     }
 
     // 标签 + 滑块 + 数值的一行
-    function makeSlider(labelKey, fb, min, max, value, onInput) {
+    function makeSlider(labelKey: string, fb: string, min: number, max: number, value: number, onInput: (value: number) => void) {
         var row = document.createElement('label');
         row.className = 'crop-opt-row';
         var label = document.createElement('span');
@@ -1305,10 +1336,10 @@
         var input = document.createElement('input');
         input.type = 'range';
         input.className = 'crop-opt-slider';
-        input.min = min; input.max = max; input.value = value;
+        input.min = String(min); input.max = String(max); input.value = String(value);
         var val = document.createElement('span');
         val.className = 'crop-opt-value';
-        val.textContent = value;
+        val.textContent = String(value);
         input.addEventListener('input', function () {
             val.textContent = input.value;
             onInput(Number(input.value));
@@ -1398,7 +1429,7 @@
         };
         var scale = displayScale() || 1;
         var fontImg = Math.max(12, Math.round(currentWatermarkSizePx / scale));
-        var anno = {
+        var anno: Annotation = {
             type: 'watermark', x: rect.x, y: rect.y, w: rect.w, h: rect.h,
             text: currentWatermarkText || tr('chat.cropWatermarkDefault', '水印'),
             color: currentWatermarkColor, fontSize: fontImg, alpha: 0.26
@@ -1406,6 +1437,7 @@
         var idx = findWatermarkIndex();
         if (idx >= 0) {
             var old = annotations[idx];
+            if (old.type !== 'watermark') return;
             if (old.text === anno.text && old.color === anno.color && old.fontSize === anno.fontSize
                 && old.x === anno.x && old.y === anno.y && old.w === anno.w && old.h === anno.h) {
                 return; // 无变化（如重复点工具），不记历史
@@ -1427,6 +1459,7 @@
         var idx = findWatermarkIndex();
         if (idx >= 0) {
             var wm = annotations[idx];
+            if (wm.type !== 'watermark') return;
             currentWatermarkText = wm.text || '';
             var scale = displayScale() || 1;
             currentWatermarkSizePx = Math.max(16, Math.min(96, Math.round((wm.fontSize || 30) * scale)));
@@ -1442,6 +1475,7 @@
         if (idx < 0) return;
         var scale = displayScale() || 1;
         var old = annotations[idx];
+        if (old.type !== 'watermark') return;
         annotations = annotations.slice();
         annotations[idx] = {
             type: 'watermark', x: old.x, y: old.y, w: old.w, h: old.h,
@@ -1587,7 +1621,7 @@
     }
 
     // ======================== Pointer events ========================
-    function onPointerDown(e) {
+    function onPointerDown(e: MoveEvent & Pick<MouseEvent, 'button'>) {
         if (e.button === 2) return; // right-click handled by contextmenu
         e.preventDefault();
         if (overlay) {
@@ -1625,7 +1659,7 @@
 
         // 1. Check handle hit
         var handle = hitTestHandle(pos.x, pos.y);
-        if (handle) {
+        if (sel && handle) {
             mode = MODE_RESIZE;
             resizeHandle = handle;
             dragStartX = pos.x;
@@ -1635,7 +1669,7 @@
         }
 
         // 2. Check inside hit → move
-        if (hitTestInside(pos.x, pos.y)) {
+        if (sel && hitTestInside(pos.x, pos.y)) {
             mode = MODE_MOVE;
             dragStartX = pos.x;
             dragStartY = pos.y;
@@ -1653,7 +1687,7 @@
         requestRender();
     }
 
-    function onPointerMove(e) {
+    function onPointerMove(e: MoveEvent) {
         if (!canvas || !overlay || overlay.style.display === 'none') return;
         var pos = getPointerPos(e);
         pointerPos = pos;
@@ -1663,7 +1697,7 @@
             e.preventDefault();
             var cp = clampPointToSel(pos.x, pos.y);
             var ip = canvasToImage(cp.x, cp.y);
-            if (annoDraft.points) {
+            if ('points' in annoDraft) {
                 annoDraft.points.push({ x: ip.x, y: ip.y });
             } else {
                 annoDraft.x1 = ip.x; annoDraft.y1 = ip.y;
@@ -1698,7 +1732,7 @@
 
         if (mode === MODE_NEW) {
             sel = normRect(dragStartX, dragStartY, pos.x, pos.y);
-        } else if (mode === MODE_MOVE) {
+        } else if (mode === MODE_MOVE && dragOrigSel) {
             sel = {
                 x: dragOrigSel.x + dx,
                 y: dragOrigSel.y + dy,
@@ -1710,14 +1744,14 @@
             if (sel.y < imgDisplayTop) sel.y = imgDisplayTop;
             if (sel.x + sel.w > imgDisplayLeft + imgDisplayWidth) sel.x = imgDisplayLeft + imgDisplayWidth - sel.w;
             if (sel.y + sel.h > imgDisplayTop + imgDisplayHeight) sel.y = imgDisplayTop + imgDisplayHeight - sel.h;
-        } else if (mode === MODE_RESIZE) {
+        } else if (mode === MODE_RESIZE && dragOrigSel) {
             sel = resizeSel(dragOrigSel, resizeHandle, dx, dy);
         }
 
         requestRender();
     }
 
-    function onPointerUp(e) {
+    function onPointerUp(e: PointerPosition) {
         // 绘图草稿收尾（独立于选区状态机）
         if (annoDraft) {
             var d = annoDraft;
@@ -1753,7 +1787,7 @@
         updatePointerUI();
     }
 
-    function onDoubleClick(e) {
+    function onDoubleClick(e: MouseEvent) {
         if (!sel) return;
         if (currentTool !== 'select') return; // 绘图工具下双击不触发确认
         var pos = getPointerPos(e);
@@ -1764,32 +1798,32 @@
     }
 
     // Touch adapters
-    function onTouchStart(e) {
+    function onTouchStart(e: TouchEvent) {
         if (e.touches.length !== 1) return;
         e.preventDefault();
         var t = e.touches[0];
         onPointerDown({ button: 0, preventDefault: function () {}, clientX: t.clientX, clientY: t.clientY });
     }
-    function onTouchMove(e) {
+    function onTouchMove(e: TouchEvent) {
         if (e.touches.length !== 1) return;
         e.preventDefault();
         var t = e.touches[0];
         onPointerMove({ preventDefault: function () {}, clientX: t.clientX, clientY: t.clientY });
     }
-    function onTouchEnd(e) {
+    function onTouchEnd(e: TouchEvent) {
         var t = e.changedTouches[0];
         onPointerUp({ clientX: t.clientX, clientY: t.clientY });
     }
 
     // ======================== Rect helpers ========================
-    function normRect(x1, y1, x2, y2) {
+    function normRect(x1: number, y1: number, x2: number, y2: number) {
         return {
             x: Math.min(x1, x2), y: Math.min(y1, y2),
             w: Math.abs(x2 - x1), h: Math.abs(y2 - y1)
         };
     }
 
-    function resizeSel(orig, handle, dx, dy) {
+    function resizeSel(orig: CropRect, handle: string, dx: number, dy: number) {
         var x = orig.x, y = orig.y, w = orig.w, h = orig.h;
         if (handle.indexOf('w') !== -1) { x += dx; w -= dx; }
         if (handle.indexOf('e') !== -1) { w += dx; }
@@ -1801,7 +1835,7 @@
         return { x: x, y: y, w: w, h: h };
     }
 
-    function moveSelectionBy(dx, dy) {
+    function moveSelectionBy(dx: number, dy: number) {
         if (!sel) return;
         sel = {
             x: sel.x + dx,
@@ -1852,6 +1886,7 @@
         tmpCanvas.width = cw;
         tmpCanvas.height = ch;
         var tmpCtx = tmpCanvas.getContext('2d');
+        if (!tmpCtx) return null;
         tmpCtx.drawImage(imgEl, cx, cy, cw, ch, 0, 0, cw, ch);
 
         // 烤进标注：与实时预览共用 renderAnnotations，映射为"减去裁剪原点"，
@@ -1870,7 +1905,7 @@
         return tmpCanvas.toDataURL('image/png');
     }
 
-    function copyToClipboard(dataUrl) {
+    function copyToClipboard(dataUrl: string) {
         try {
             var byteStr = atob(dataUrl.split(',')[1]);
             var mimeStr = dataUrl.split(',')[0].split(':')[1].split(';')[0];
@@ -1904,7 +1939,7 @@
         close(null);
     }
 
-    function close(result) {
+    function close(result: CropResult) {
         // 任何已 in-flight 的 recapture promise 在 then/catch/finally 里都会发现
         // runId 已过期，从而不会再触碰 sourceDataUrl / 按钮文案。
         recaptureRunId++;
@@ -1967,7 +2002,7 @@
     }
 
     // ======================== Image loading ========================
-    function loadImage(dataUrl, onLoaded) {
+    function loadImage(dataUrl: string, onLoaded?: () => void) {
         imgEl.onload = function () {
             sizeCanvas();
             computeImgMetrics();
@@ -1995,8 +2030,8 @@
         if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
             return Promise.resolve(null);
         }
-        var sessionResizeHandler = null;
-        return new Promise(function (resolve) {
+        var sessionResizeHandler: (() => void) | null = null;
+        return new Promise<CropResult>(function (resolve) {
             ensureOverlay();
             if (resolvePromise) close(null);
 
@@ -2057,4 +2092,4 @@
 
     // ======================== Export ========================
     window.appCrop = mod;
-})();
+}

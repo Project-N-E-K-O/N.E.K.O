@@ -253,7 +253,7 @@ export function createCaptureHandlers(services: WebSocketServices) {
 
         // Screen inspection remains lazy and separate from the capture bridge.
         request_screen_inspection(response, _thisSocket) {
-            const inspectionModule: string = '/static/app/app-screen-inspection.js';
+            const inspectionModule: string = '/static/dist/app-shell/neko-screen-inspection.js';
             import(/* @vite-ignore */ inspectionModule)
                 .then(mod => mod.handleScreenInspection(response, S, _thisSocket))
                 .catch(() => {

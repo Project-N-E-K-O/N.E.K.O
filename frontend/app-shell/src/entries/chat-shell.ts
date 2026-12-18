@@ -1,6 +1,7 @@
 import { registerChatFeatures } from '../features';
 import { ensureAppShellRegistry } from '../runtime-registry';
 import { registerFoundationDomains } from '../foundation';
+import { registerMediaDomains } from '../media';
 import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-registry';
 import { registerChatDomains } from '../chat';
 import { registerChatHostCoreDomain } from '../chat-host';
@@ -23,3 +24,4 @@ registerInterpageDomain(registry);
 registerUiDomain(registry);
 registerWebSocketDomain(registry);
 registerChatFeatures(registry);
+registerMediaDomains(registry);

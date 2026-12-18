@@ -30,7 +30,43 @@
  *
  * Privacy: never log image data or chat text from this module.
  */
-(function () {
+import type {
+    BrowserGeometry, CaptureMask, LocalSample, MaskContext, MaskGeometry, MaskHint, MaskRect, MaskSession,
+} from './capture-mask-contract';
+
+interface ShellMaskRequest {
+    version: number;
+    surface: 'backend' | 'source';
+    sourceId: string | null;
+}
+interface ShellMaskBridge {
+    getSelfUiCaptureMask?(request: ShellMaskRequest): Promise<{ ok: boolean; rects: MaskRect[] }>;
+}
+interface MaskReport {
+    version: number;
+    visible: boolean;
+    viewport: { width: number; height: number };
+    rects: MaskRect[];
+}
+interface CaptureHandleDevices extends MediaDevices {
+    setCaptureHandleConfig?(config: { handle: string; exposeOrigin: boolean; permittedOrigins: string[] }): void;
+}
+interface CaptureHandleTrack extends MediaStreamTrack {
+    getCaptureHandle?(): { handle?: string } | null;
+}
+type MaskHost = Window & {
+    __NEKO_MULTI_WINDOW__?: boolean;
+    appScreen?: { isKnownMultiDisplay?(): boolean };
+    appState?: { captureSelfUiMaskEnabled?: boolean };
+    captureSelfUiMaskEnabled?: boolean;
+    electronScreen?: ShellMaskBridge;
+    nekoCaptureMask?: { report(payload: MaskReport): Promise<unknown> | void };
+    MutationObserver?: typeof MutationObserver;
+    appCaptureMask: CaptureMask & Record<string, unknown>;
+};
+declare const window: MaskHost;
+
+export function init(): void {
     'use strict';
 
     var MASK_ATTRIBUTE = 'data-neko-capture-mask';
@@ -43,14 +79,14 @@
     var JPEG_REENCODE_QUALITY = 0.85;
     var PIXEL_EPSILON = 1e-6;
 
-    function isFiniteNumber(value) {
+    function isFiniteNumber(value: unknown): value is number {
         return typeof value === 'number' && isFinite(value);
     }
 
     // ======================== Region collection (local DOM) ========================
 
-    function isEffectivelyVisible(el, win) {
-        var node = el;
+    function isEffectivelyVisible(el: Element, win: Window) {
+        var node: Element | null = el;
         while (node && node.nodeType === 1) {
             var style = null;
             try { style = win.getComputedStyle(node); } catch (e) { style = null; }
@@ -65,11 +101,11 @@
         return true;
     }
 
-    function clipsOverflow(value) {
+    function clipsOverflow(value: string) {
         return value === 'hidden' || value === 'auto' || value === 'scroll' || value === 'clip';
     }
 
-    function clipToOverflowAncestors(el, win, rect) {
+    function clipToOverflowAncestors(el: Element, win: Window, rect: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>) {
         var r = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
         var node = el.parentElement;
         while (node && node.nodeType === 1) {
@@ -96,8 +132,8 @@
      * to the viewport. Elements that are absent, collapsed to zero size,
      * hidden or fully transparent produce nothing.
      */
-    function collectLocalMaskRects(doc, win, options) {
-        var rects = [];
+    function collectLocalMaskRects(doc: Document, win: Window, options?: { includeHiddenDocument: boolean }) {
+        var rects: MaskRect[] = [];
         if (!doc || typeof doc.querySelectorAll !== 'function' || !win) return rects;
         // A hidden tab is not on screen. The desktop-shell reporter passes
         // includeHiddenDocument: the shell keeps the last report of a hidden
@@ -156,10 +192,10 @@
     // (best effort: a very narrow window at 110% can stay under it).
     var MAX_SIDE_CHROME_CSS_PX = 40;
 
-    function mapViewportRectsToCapture(rects, captureType, geom) {
+    function mapViewportRectsToCapture(rects: MaskRect[], captureType: MaskContext['captureType'], geom: BrowserGeometry): MaskGeometry {
         if (!rects || rects.length === 0) return { known: true, rects: [] };
         if (!geom) return { known: false, rects: [] };
-        var originX = 0, originY = 0, refW, refH;
+        var originX = 0, originY = 0, refW: number, refH: number;
         if (captureType === 'viewport') {
             refW = Number(geom.innerWidth);
             refH = Number(geom.innerHeight);
@@ -201,8 +237,8 @@
         return { known: true, rects: clipNormalizedRects(mapped) };
     }
 
-    function clipNormalizedRects(rects) {
-        var out = [];
+    function clipNormalizedRects(rects: MaskRect[]) {
+        var out: MaskRect[] = [];
         for (var i = 0; i < (rects || []).length; i++) {
             var r = rects[i];
             if (!r) continue;
@@ -218,8 +254,8 @@
         return out;
     }
 
-    function readBrowserGeometry(win) {
-        var scr = win.screen || {};
+    function readBrowserGeometry(win: MaskHost): BrowserGeometry {
+        var scr: Partial<Screen> & { isExtended?: boolean } = win.screen || {};
         // true: several displays; false: known single display; null: unknown
         // (no Screen.isExtended, e.g. Firefox / Safari). Unknown counts as
         // "position unknown" for whole-screen captures: when unsure, mask less.
@@ -244,17 +280,17 @@
 
     // ======================== Desktop shell (contract C2) ========================
 
-    function isDesktopMultiWindow(win) {
+    function isDesktopMultiWindow(win: MaskHost) {
         return win.__NEKO_MULTI_WINDOW__ === true;
     }
 
-    function surfaceForContext(ctx) {
+    function surfaceForContext(ctx: MaskHint): ShellMaskRequest['surface'] {
         // 'backend': the backend's own desktop screenshot; the shell knows
         // which display(s) that covers on this platform.
         return ctx && ctx.via === 'backend' ? 'backend' : 'source';
     }
 
-    function withTimeout(promise, ms) {
+    function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
         return new Promise(function (resolve) {
             var done = false;
             var timer = setTimeout(function () {
@@ -276,12 +312,12 @@
         });
     }
 
-    async function queryShellMask(win, ctx) {
-        var bridge = win.electronScreen;
+    async function queryShellMask(win: MaskHost, ctx: MaskHint): Promise<MaskGeometry> {
+        const bridge: ShellMaskBridge | undefined = win.electronScreen;
         if (!bridge || typeof bridge.getSelfUiCaptureMask !== 'function') {
             return { known: false, rects: [], reason: 'shell_api_missing' };
         }
-        var request = {
+        var request: ShellMaskRequest = {
             version: CONTRACT_VERSION,
             sourceId: (ctx && typeof ctx.sourceId === 'string' && ctx.sourceId) ? ctx.sourceId : null,
             surface: surfaceForContext(ctx)
@@ -305,7 +341,7 @@
     // multi-window mode) can change it, and app-settings.js applies that
     // change here through the shared settings snapshot. Only an explicit
     // false turns masking off.
-    function isMaskEnabled(win) {
+    function isMaskEnabled(win: MaskHost) {
         try {
             var S = win.appState;
             var value = S && typeof S.captureSelfUiMaskEnabled === 'boolean'
@@ -330,14 +366,14 @@
     // a request is open, are position unknown without asking.
     var displayMediaRequestSeq = 0;
     var displayMediaRequestsOpen = 0;
-    var displayMediaStreamSeqs = typeof WeakMap === 'function' ? new WeakMap() : null;
+    var displayMediaStreamSeqs = typeof WeakMap === 'function' ? new WeakMap<MediaStream, number>() : null;
 
     /**
      * getDisplayMedia, numbered. Call it in place of
      * mediaDevices.getDisplayMedia(): it calls that synchronously (user
      * activation is kept) and resolves to the same stream.
      */
-    function requestDisplayMedia(mediaDevices, constraints) {
+    function requestDisplayMedia(mediaDevices: MediaDevices, constraints: DisplayMediaStreamOptions) {
         displayMediaRequestsOpen += 1;
         var finished = false;
         function finish() {
@@ -371,7 +407,7 @@
     // Why a query that would name no source for a display-media stream must
     // not be made, or null when it may: the stream is no longer this
     // window's latest finished request, or a request is still open.
-    function displayMediaStreamUnknownReason(ctx) {
+    function displayMediaStreamUnknownReason(ctx: MaskHint) {
         if (!ctx || ctx.sourceId || ctx.via === 'backend' || !ctx.stream || !displayMediaStreamSeqs) return null;
         if (displayMediaRequestsOpen > 0) return 'display_media_request_open';
         var seq = displayMediaStreamSeqs.get(ctx.stream);
@@ -386,7 +422,7 @@
     // Same captured surface as far as the shell query is concerned: the C2
     // request only carries sourceId and surface, so captureType (decided from
     // the frame after capture) must not be part of the comparison.
-    function sameMaskTarget(a, b) {
+    function sameMaskTarget(a: MaskHint, b: MaskHint) {
         if (!a || !b) return false;
         return (a.sourceId || null) === (b.sourceId || null)
             && surfaceForContext(a) === surfaceForContext(b);
@@ -400,7 +436,7 @@
      * @param {{sourceId?: string|null, via?: string, captureType?: string|null}} [ctxHint]
      *        best guess of what is about to be captured
      */
-    function beginMaskSession(ctxHint) {
+    function beginMaskSession(ctxHint?: MaskHint): MaskSession {
         var win = window;
         var hint = ctxHint || {};
         // Switched off: no sample, no shell query. The session still records
@@ -427,7 +463,7 @@
     // One sample of this page's regions. Regions of a background tab are
     // collected too: whether they can be in the frame depends on what is
     // captured (see mapLocalSample).
-    function sampleLocal(win) {
+    function sampleLocal(win: MaskHost): LocalSample {
         var doc = win.document;
         var focused = false;
         try { focused = !!doc && typeof doc.hasFocus === 'function' && doc.hasFocus() === true; } catch (e) { focused = false; }
@@ -441,7 +477,7 @@
         };
     }
 
-    function mapLocalSample(sample, ctx, geom) {
+    function mapLocalSample(sample: LocalSample, ctx: MaskContext, geom: BrowserGeometry): MaskGeometry {
         var captureType = ctx && ctx.captureType;
         if (captureType === 'viewport') {
             var tabKind = classifyTabCapture(ctx && ctx.stream);
@@ -479,9 +515,9 @@
     var OWN_CAPTURE_HANDLE = OWN_CAPTURE_HANDLE_PREFIX + Math.random().toString(36).slice(2) + Date.now().toString(36);
     var ownCaptureHandleConfigured = false;
 
-    function configureOwnCaptureHandle(win) {
+    function configureOwnCaptureHandle(win: Window) {
         try {
-            var md = win.navigator && win.navigator.mediaDevices;
+            var md: CaptureHandleDevices = win.navigator && win.navigator.mediaDevices;
             if (!md || typeof md.setCaptureHandleConfig !== 'function') return;
             var origin = win.location && win.location.origin;
             md.setCaptureHandleConfig({
@@ -503,12 +539,12 @@
      *          this page cannot know); 'other': some other tab; null: cannot tell
      *          (no Capture Handle support, or no stream passed).
      */
-    function classifyTabCapture(stream) {
+    function classifyTabCapture(stream?: MediaStream | null) {
         if (!ownCaptureHandleConfigured) return null;
         // Only the stream the frame came from can answer; the cached stream
         // may have been swapped while the frame was being captured.
         if (!stream) return null;
-        var track = null;
+        var track: CaptureHandleTrack | null = null;
         try {
             var tracks = typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
             track = tracks && tracks[0];
@@ -541,12 +577,12 @@
      *          captures another tab, including another N.E.K.O page (use
      *          classifyTabCapture() to tell those apart); null: cannot tell.
      */
-    function isOwnTabCapture(stream) {
+    function isOwnTabCapture(stream: MediaStream) {
         var kind = classifyTabCapture(stream);
         return kind === null ? null : kind === 'own';
     }
 
-    async function resolveGeometry(session, ctx) {
+    async function resolveGeometry(session: MaskSession | null | undefined, ctx: MaskContext): Promise<MaskGeometry> {
         var win = window;
         if (isDesktopMultiWindow(win)) {
             var postUnknown = displayMediaStreamUnknownReason(ctx);
@@ -594,12 +630,12 @@
      * (no pre-capture sample, or one taken for a different target) leaves the
      * other side as is.
      */
-    function intersectGeometry(pre, post) {
+    function intersectGeometry(pre: MaskGeometry | null, post: MaskGeometry): MaskGeometry {
         if (!pre) return post || { known: false, rects: [] };
         if (!post) return pre;
         if (!pre.known || !post.known) return { known: false, rects: [] };
-        var rects = [];
-        var seen = {};
+        var rects: MaskRect[] = [];
+        var seen: Record<string, boolean> = {};
         (pre.rects || []).forEach(function (a) {
             (post.rects || []).forEach(function (b) {
                 var left = Math.max(a.x, b.x);
@@ -646,13 +682,13 @@
      * @param {object} ctx the frame context passed to maskFrameForModel()
      * @param {'position_unknown'|'paint_failed'} reason
      */
-    function decideWhenGeometryUnavailable(ctx, reason) {
+    function decideWhenGeometryUnavailable(_ctx: MaskContext, _reason: string): 'send-unmasked' | 'drop' {
         return 'send-unmasked';
     }
 
     // ======================== Painting ========================
 
-    function paintMaskRects(ctx2d, width, height, rects) {
+    function paintMaskRects(ctx2d: CanvasRenderingContext2D, width: number, height: number, rects: MaskRect[]) {
         ctx2d.fillStyle = MASK_FILL_STYLE;
         for (var i = 0; i < rects.length; i++) {
             var r = rects[i];
@@ -667,7 +703,7 @@
         }
     }
 
-    function loadImage(dataUrl) {
+    function loadImage(dataUrl: string): Promise<HTMLImageElement> {
         return new Promise(function (resolve, reject) {
             var img = new Image();
             img.onload = function () { resolve(img); };
@@ -680,7 +716,7 @@
      * Paint the normalized rects onto a copy of the image. The image keeps
      * its pixel size and encoding (JPEG stays JPEG, PNG stays PNG).
      */
-    async function paintMaskOnDataUrl(dataUrl, rects, jpegQuality) {
+    async function paintMaskOnDataUrl(dataUrl: string, rects: MaskRect[], jpegQuality: number) {
         var img = await loadImage(dataUrl);
         var width = img.naturalWidth || img.width;
         var height = img.naturalHeight || img.height;
@@ -716,7 +752,7 @@
      * @param {object} [session] from beginMaskSession(), taken before capture
      * @returns {Promise<string|null>} the frame to send, or null to send nothing
      */
-    async function maskFrameForModel(dataUrl, ctx, session) {
+    async function maskFrameForModel(dataUrl: string, ctx: MaskContext, session?: MaskSession | null) {
         if (!dataUrl) return dataUrl;
         // Switched off: the frame goes out as captured, without reading any
         // region or asking the desktop shell.
@@ -737,7 +773,7 @@
                     ? ctx.jpegQuality : JPEG_REENCODE_QUALITY;
                 return await paintMaskOnDataUrl(dataUrl, geometry.rects, quality);
             } catch (e) {
-                console.warn('[CaptureMask] masking failed:', e && e.message);
+                console.warn('[CaptureMask] masking failed:', (e as { message?: string } | null)?.message);
             }
         }
         return decideWhenGeometryUnavailable(ctx, reason) === 'drop' ? null : dataUrl;
@@ -752,7 +788,7 @@
     // treats the window as unknown), so larger sets are merged first.
     var REPORT_MAX_RECTS = 16;
 
-    function unionRect(a, b) {
+    function unionRect(a: MaskRect, b: MaskRect) {
         var left = Math.min(a.x, b.x);
         var top = Math.min(a.y, b.y);
         var right = Math.max(a.x + a.width, b.x + b.width);
@@ -768,7 +804,7 @@
      * shell rejects more than REPORT_MAX_RECTS rects (and would then send
      * the frame unmasked), and it only kicks in past that count.
      */
-    function limitRectCount(rects, max) {
+    function limitRectCount(rects: MaskRect[], max: number) {
         var list = (rects || []).slice();
         if (list.length <= max) return list;
         if (list.length > 128) {
@@ -801,7 +837,7 @@
      * the stored report is current the moment the window is shown again.
      * Nothing to mask -> visible:false with no rects.
      */
-    function buildReportPayload(doc, win) {
+    function buildReportPayload(doc: Document, win: Window): MaskReport {
         var rects = limitRectCount(collectLocalMaskRects(doc, win, { includeHiddenDocument: true }), REPORT_MAX_RECTS);
         return {
             version: CONTRACT_VERSION,
@@ -811,13 +847,13 @@
         };
     }
 
-    function startShellReporter(win, doc) {
-        var reporter = win.nekoCaptureMask;
+    function startShellReporter(win: MaskHost, doc: Document) {
+        const reporter = win.nekoCaptureMask;
         if (!reporter || typeof reporter.report !== 'function') return null;
-        var lastJson = null;
-        var timer = null;
+        var lastJson: string | null = null;
+        var timer: ReturnType<typeof setTimeout> | null = null;
 
-        function flush() {
+        const flush = function flush() {
             timer = null;
             var payload = buildReportPayload(doc, win);
             var json = JSON.stringify(payload);
@@ -829,7 +865,7 @@
             } catch (e) {
                 lastJson = null;
             }
-        }
+        };
 
         function schedule() {
             if (timer) return;
@@ -867,7 +903,7 @@
             startShellReporter(window, document);
         }
     } catch (e) {
-        console.warn('[CaptureMask] reporter init failed:', e && e.message);
+        console.warn('[CaptureMask] reporter init failed:', (e as { message?: string } | null)?.message);
     }
 
     window.appCaptureMask = {
@@ -890,4 +926,4 @@
         classifyTabCapture: classifyTabCapture,
         OWN_CAPTURE_HANDLE: OWN_CAPTURE_HANDLE
     };
-})();
+}

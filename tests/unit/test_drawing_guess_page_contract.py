@@ -6,6 +6,8 @@ import pytest
 
 from main_routers import pages_router
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 from tests.support.shell_template import expand_init_domains
 
@@ -412,8 +414,8 @@ def test_drawing_guess_static_route_contract():
     )
     assert html.index('data-init-domain="avatar-ui-buttons-base"') < html.index("/static/mmd/mmd-init.js")
     assert "/static/dist/app-shell/neko-drawing-guess.iife.js?v=" in html
-    assert 'data-init-domain="app-state"' in expand_init_domains(html)
-    assert "/static/app/app-audio-playback.js" in html
+    expanded = expand_init_domains(html)
+    assert expanded.index("neko-drawing-guess.iife.js") < expanded.index('data-init-domain="app-state"') < expanded.index('data-init-domain="app-audio-playback"')
     assert "/static/live2d/live2d-emotion.js" in html
     assert "/static/live2d/live2d-interaction.js" in html
     assert "/static/live2d/live2d-model.js" in html
@@ -594,7 +596,7 @@ def test_drawing_guess_static_route_contract():
     # (COMMAND_TIMEOUT_MS, which only begins once the command arrives) plus
     # the reply's way back, or the SDK rejects before a start_pending reply can
     # land and the catch reports a failure.
-    host_bridge = (ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
+    host_bridge = resolve_migrated_part_path(ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
     host_wait = int(re.search(r"var COMMAND_TIMEOUT_MS = (\d+);", host_bridge).group(1))
     toggle_budget = int(script.split("client.voice.toggle({ timeoutMs: ", 1)[1].split(" ", 1)[0])
     assert toggle_budget >= host_wait + 2000, (toggle_budget, host_wait)

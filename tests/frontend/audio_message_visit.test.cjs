@@ -2,6 +2,7 @@
 // visit line (same path as typed visit input), not as ordinary chat text.
 //   - static/app/app-buttons.js            sendAudioMessagePayload routes to the visit
 //   - frontend/app-shell/src/chat-host/visit-chat-messages.ts  submitVisitAudioTranscript
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -9,7 +10,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '../..');
-const buttonsSource = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js');
 const { chatHostContext, runMigratedPartInContext } = require('../../static/app-part-test-utils.cjs');
 const VID = 'AAAAAAAAAAAAAAAAAAAAAA';
 

@@ -123,6 +123,8 @@ _REQUIRED_ASSETS: tuple[tuple[str, str | None], ...] = (
     ("static/dist/app-shell", "neko-visit-persona.iife.js"),
     ("static/dist/app-shell", "neko-prompt-shared.iife.js"),
     ("static/dist/app-shell", "neko-agent-hud.iife.js"),
+    ("static/dist/app-shell", "neko-crop-overlay.iife.js"),
+    ("static/dist/app-shell", "neko-screen-inspection.js"),
     ("static/dist/app-shell", "init.js"),
     ("templates", None),
     ("templates", "emote_template_license.html"),

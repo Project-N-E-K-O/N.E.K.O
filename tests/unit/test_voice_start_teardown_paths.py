@@ -49,10 +49,12 @@ import pytest
 from tests.node_harness import run_node_script
 from tests.support.websocket_source_harness import WEBSOCKET_DIR
 
+from tests.static_app_parts import production_frontend_script_paths, resolve_migrated_part_path
+
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
 APP_STATE_PATH = _STATIC_APP.parents[1] / "frontend/app-shell/src/foundation/app-state.ts"
-APP_BUTTONS_PATH = _STATIC_APP / "app-buttons.js"
-APP_AUDIO_CAPTURE_PATH = _STATIC_APP / "app-audio-capture.js"
+APP_BUTTONS_PATH = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js")
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(_STATIC_APP / "app-audio-capture.js")
 APP_SETTINGS_PATH = _STATIC_APP / "app-settings.js"
 
 # Shared prologue: the real ownership helpers, the two real stand-down checks,
@@ -814,12 +816,7 @@ def test_the_epoch_is_minted_at_exactly_one_call_site():
     ``claimSessionStart`` instead and the enclosing-function check reddens.
     """
     found = Counter()
-    # Scan source modules once, excluding generated copies in static/dist.
-    static_root = _STATIC_APP.parent
-    shell_src = static_root.parent / "frontend/app-shell/src"
-    sources = [p for p in static_root.rglob("*.js") if not p.is_relative_to(static_root / "dist")]
-    sources.extend(p for p in shell_src.rglob("*.ts") if not p.name.endswith(".test.ts"))
-    for path in sorted(sources):
+    for path in production_frontend_script_paths():
         source = path.read_text(encoding="utf-8", errors="replace")
         for match in _EPOCH_WRITE.finditer(source):
             line = source[source.rfind("\n", 0, match.start()) + 1:

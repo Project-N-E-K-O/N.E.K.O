@@ -22,7 +22,9 @@ the player publishes is unchanged.
 import re
 from pathlib import Path
 
-PLAYBACK = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-playback.js"
+from tests.static_app_parts import resolve_migrated_part_path
+
+PLAYBACK = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-playback.js")
 
 ORIGINAL_FIELDS = {
     "active", "speechId", "turnId", "playbackTurnId", "playbackStartAudioTime",

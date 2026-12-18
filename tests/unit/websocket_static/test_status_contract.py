@@ -3,13 +3,14 @@ import re
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.support.websocket_source_harness import (
     _run_settings_node_harness,
     read_websocket_js,
     read_websocket_source,
 )
 
-APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js"
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js")
 
 LOCALES_PATH = Path(__file__).resolve().parents[3] / "static" / "locales"
 

@@ -214,6 +214,8 @@ def test_pages_router_removed_legacy_glob_and_tracks_all_app_shell_bundles():
         REPO_ROOT / "static/dist/app-shell/neko-visit-persona.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-prompt-shared.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-agent-hud.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-screen-inspection.js",
         REPO_ROOT / "static/dist/app-shell/init.js",
     }
     assert set(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == expected_app_shell_paths

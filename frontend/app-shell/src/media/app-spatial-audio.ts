@@ -12,7 +12,43 @@
  *   2) electron-display-changed 事件
  *   3) 兜底轮询（SPATIAL_AUDIO_POLL_MS）—— 拖拽/程序化移动均覆盖
  */
-(function () {
+interface SourceBounds {
+    x?: number; y?: number; left?: number; top?: number;
+    width: number; height: number; centerX?: number; centerY?: number;
+}
+interface DisplayInfo {
+    bounds: { x: number; y: number; width: number; height: number };
+    workArea?: SourceBounds;
+}
+interface SpatialAudio {
+    attach(): void;
+    setEnabled(enabled: boolean): void;
+    getEnabled(): boolean;
+    refresh(): void;
+}
+declare const window: Window & {
+    appState: {
+        spatialAudioEnabled: boolean;
+        spatialPrimaryDisplay?: DisplayInfo | null;
+        spatialPannerNode?: StereoPannerNode;
+        spatialDistanceGainNode?: GainNode;
+        spatialPollTimer?: ReturnType<typeof setInterval> | null;
+    };
+    appConst: {
+        DEFAULT_SPATIAL_AUDIO_ENABLED: boolean;
+        SPATIAL_AUDIO_MAX_PAN: number;
+        SPATIAL_AUDIO_MIN_GAIN: number;
+        SPATIAL_AUDIO_FALLOFF_RATE: number;
+        SPATIAL_AUDIO_POLL_MS: number;
+        SPATIAL_AUDIO_RAMP_SECONDS: number;
+    };
+    electronScreen?: { getPrimaryDisplayInfo(): Promise<DisplayInfo | null> };
+    nekoPetDrag?: { getBounds(): Promise<SourceBounds | null> };
+    nekoSpatialAudio?: { getSourceBounds(): Promise<SourceBounds | null> };
+    appSpatialAudio: SpatialAudio;
+};
+
+export function init(): void {
     'use strict';
 
     var S = window.appState;
@@ -36,7 +72,7 @@
         }
     }
 
-    function saveEnabledSetting(enabled) {
+    function saveEnabledSetting(enabled: boolean) {
         try {
             localStorage.setItem(STORAGE_KEY, enabled ? 'true' : 'false');
         } catch (_) { /* noop */ }
@@ -47,7 +83,7 @@
     // 主屏信息缓存。Electron 下通过 IPC 拉取；非 Electron / 浏览器环境下用 window.screen 兜底。
     function refreshPrimaryDisplay() {
         if (window.electronScreen && typeof window.electronScreen.getPrimaryDisplayInfo === 'function') {
-            return window.electronScreen.getPrimaryDisplayInfo().then(function (info) {
+            return window.electronScreen.getPrimaryDisplayInfo().then(function (info: DisplayInfo | null) {
                 if (info && info.bounds) {
                     S.spatialPrimaryDisplay = info;
                 }
@@ -66,11 +102,11 @@
         return Promise.resolve(S.spatialPrimaryDisplay);
     }
 
-    function hasUsableBounds(bounds) {
+    function hasUsableBounds(bounds: SourceBounds | null): bounds is SourceBounds {
+        if (!bounds) return false;
         var hasPosition = (Number.isFinite(Number(bounds.x)) && Number.isFinite(Number(bounds.y))) ||
             (Number.isFinite(Number(bounds.left)) && Number.isFinite(Number(bounds.top)));
-        return !!bounds &&
-            hasPosition &&
+        return hasPosition &&
             Number.isFinite(Number(bounds.width)) &&
             Number.isFinite(Number(bounds.height)) &&
             Number(bounds.width) > 0 &&
@@ -106,7 +142,7 @@
         return getFallbackWindowBounds();
     }
 
-    function clamp(v, lo, hi) {
+    function clamp(v: number, lo: number, hi: number) {
         if (v < lo) return lo;
         if (v > hi) return hi;
         return v;
@@ -119,7 +155,7 @@
      *   - 距离 ≤ 1.0 ref：gain = 1（主屏内不衰减）
      *   - 距离 > 1.0 ref：每 1 ref 衰减 SPATIAL_AUDIO_FALLOFF_RATE，floor = SPATIAL_AUDIO_MIN_GAIN
      */
-    function computePanAndGain(sourceBounds, primary) {
+    function computePanAndGain(sourceBounds: SourceBounds | null, primary?: DisplayInfo | null) {
         if (!sourceBounds || !primary || !primary.bounds) {
             return { pan: 0, gain: 1 };
         }
@@ -152,7 +188,7 @@
         return { pan: pan, gain: gain };
     }
 
-    function applyPanAndGain(pan, gain) {
+    function applyPanAndGain(pan: number, gain: number) {
         if (!S.spatialPannerNode || !S.spatialDistanceGainNode) return;
         if (!S.spatialAudioEnabled) {
             // 关闭时：pan=0 / gain=1，等同 passthrough
@@ -202,7 +238,7 @@
 
     // ======================== 公共 API ========================
 
-    var mod = {};
+    var mod = {} as SpatialAudio;
 
     /** 由 initializeGlobalAnalyser 在节点创建后调用 */
     mod.attach = function () {
@@ -241,4 +277,4 @@
     if (S.spatialPannerNode && S.spatialDistanceGainNode && !S.spatialPollTimer) {
         mod.attach();
     }
-})();
+}

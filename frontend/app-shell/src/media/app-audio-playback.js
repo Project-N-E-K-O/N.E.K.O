@@ -9,7 +9,7 @@
  *   - app-state.js           → window.appState  (S), window.appConst (C), window.appUtils
  *   - ogg-opus-decoder-wrapper.js → resetOggOpusDecoder(), decodeOggOpusChunk()
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -2749,4 +2749,4 @@
     window.addEventListener('load', function () { setTimeout(syncTtsMute, 3000); }, { once: true });
 
     window.appAudioPlayback = mod;
-})();
+}

@@ -138,7 +138,7 @@ describe('WebSocket app-shell registration', () => {
 
     it('keeps the inspection module lazy and excludes the socket from lightweight surfaces', () => {
         for (const file of ['neko-pet-shell.iife.js', 'neko-chat-shell.iife.js']) {
-            expect(bundles.get(file)).toMatch(/import\(["']\/static\/app\/app-screen-inspection\.js["']\)/);
+            expect(bundles.get(file)).toMatch(/import\(["']\/static\/dist\/app-shell\/neko-screen-inspection\.js["']\)/);
         }
         for (const file of ['neko-avatar-buttons-base.iife.js', 'neko-minimized-preview.iife.js']) {
             const host: { __NEKO_APP_SHELL__?: AppShellRegistry } = {};

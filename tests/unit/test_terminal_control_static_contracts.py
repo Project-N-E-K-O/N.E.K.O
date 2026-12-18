@@ -17,6 +17,7 @@ from pathlib import Path
 from main_routers import terminal_control
 
 from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
+from tests.static_app_parts import production_frontend_script_paths
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,7 +35,7 @@ def _frontend_sources() -> dict[str, str]:
     # source as well, without counting generated bundle copies a second time.
     mapped = {value: key for key, value in load_domain_sources_manifest()["files"].items()}
     sources: dict[str, str] = {}
-    for path in sorted((ROOT / "static").rglob("*.js")):
+    for path in production_frontend_script_paths():
         relative = path.relative_to(ROOT).as_posix()
         if relative.startswith("static/dist/") or "/libs/" in relative or ".min." in relative:
             continue
@@ -142,7 +143,10 @@ def test_typed_text_is_sent_from_one_place() -> None:
         for path, text in _frontend_sources().items()
         if _STREAM_DATA_SEND_RE.search(text)
     }
-    assert sends == {"static/app/app-buttons.js": 3, "static/app/app-screen.js": 1}
+    assert sends == {
+        "frontend/app-shell/src/media/app-buttons.js": 3,
+        "frontend/app-shell/src/media/app-screen.js": 1,
+    }
 
     buttons = _read("static/app/app-buttons.js")
     text_sends = re.findall(r"action:\s*'stream_data',\s*data:\s*text,\s*input_type:\s*'text'", buttons)

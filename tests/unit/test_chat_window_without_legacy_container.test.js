@@ -308,7 +308,7 @@ test('Live2D and PNGTuber main-page probes rely solely on #react-chat-window-roo
 });
 
 test('full appButtons.init() binds React host, compresses screenshots to 720p, and sends attachments without #chat-container', async () => {
-  const buttonsSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
+  const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
 
   function makeFakeElement(tag) {
     let innerHtmlVal = '';

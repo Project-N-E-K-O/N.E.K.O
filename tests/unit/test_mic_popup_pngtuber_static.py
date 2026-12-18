@@ -7,10 +7,11 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
+CAPTURE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
 POPUP = ROOT / "static" / "avatar" / "avatar-popup-common.js"
 
 

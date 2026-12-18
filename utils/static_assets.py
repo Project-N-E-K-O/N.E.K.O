@@ -79,13 +79,23 @@ LEGACY_STATIC_ASSET_ALIASES: dict[str, str] = {
 }
 
 
+# Unlike the checked-in cat resources, these assets are built by app-shell.
+# Older desktop overlays load crop as a classic script. A cached WebSocket
+# handler may also request its inspection module after a frontend upgrade.
+LEGACY_APP_SHELL_ALIASES: dict[str, str] = {
+    "app/app-crop.js": "dist/app-shell/neko-crop-overlay.iife.js",
+    "app/app-screen-inspection.js": "dist/app-shell/neko-screen-inspection.js",
+}
+
+
 def resolve_legacy_static_asset_path(path: str) -> str:
     """Return the current path for a retired ``static/`` asset path.
 
     ``path`` is the mount-relative path Starlette hands to ``get_response``
     (OS separators on Windows). Unknown paths are returned unchanged.
     """
-    return LEGACY_STATIC_ASSET_ALIASES.get(str(path).replace("\\", "/"), path)
+    key = str(path).replace("\\", "/")
+    return LEGACY_STATIC_ASSET_ALIASES.get(key) or LEGACY_APP_SHELL_ALIASES.get(key, path)
 
 
 class BuiltinStaticFilesMixin:

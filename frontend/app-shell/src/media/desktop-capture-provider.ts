@@ -6,7 +6,33 @@
  * backend page. Consumers must resolve the provider at call time because the
  * Tauri bridge is not present while the startup document is loading.
  */
-(function installDesktopCaptureProviderResolver() {
+export interface CaptureSource { id: string; name?: string }
+export interface CaptureProvider {
+    sourceEnumerationMayPrompt?: boolean;
+    getSources?(options: {
+        types: Array<'window' | 'screen'>; thumbnailSize: { width: number; height: number };
+    }): Promise<CaptureSource[]>;
+    captureSourceAsDataUrl?(sourceId: string): Promise<{ success: boolean; dataUrl?: string } | null>;
+    [name: string]: unknown;
+}
+type CaptureMethod = (...args: unknown[]) => unknown;
+
+declare const window: Window & {
+    tauriDesktopCapturer?: CaptureProvider;
+    electronDesktopCapturer?: CaptureProvider;
+    getDesktopCaptureProvider(): CaptureProvider | null;
+    desktopSourceEnumerationMayPrompt(provider?: CaptureProvider | null): boolean;
+    invokeDesktopCaptureWithTimeout(
+        provider: CaptureProvider | null, methodName: string,
+        methodArgs: readonly unknown[], timeoutMs?: number,
+    ): Promise<unknown>;
+    captureDesktopSourceWithTimeout(
+        provider: CaptureProvider | null, methodName: string, sourceId: string,
+        options: unknown, timeoutMs?: number,
+    ): Promise<unknown>;
+};
+
+export function init(): void {
     'use strict';
 
     var DESKTOP_CAPTURE_TIMEOUT_MS = 3000;
@@ -62,15 +88,15 @@
             effectiveTimeoutMs = DESKTOP_CAPTURE_TIMEOUT_MS;
         }
 
-        var timeoutId = null;
+        var timeoutId: ReturnType<typeof setTimeout> | null = null;
         try {
             return await Promise.race([
                 Promise.resolve().then(function () {
-                    return provider[methodName].apply(provider, args);
+                    return (provider[methodName] as CaptureMethod).apply(provider, args);
                 }),
                 new Promise(function (_, reject) {
                     timeoutId = setTimeout(function () {
-                        var error = new Error('Desktop capture timeout: ' + methodName);
+                        var error: Error & { code?: string } = new Error('Desktop capture timeout: ' + methodName);
                         error.code = 'DESKTOP_CAPTURE_TIMEOUT';
                         reject(error);
                     }, effectiveTimeoutMs);
@@ -95,4 +121,4 @@
             timeoutMs
         );
     };
-})();
+}

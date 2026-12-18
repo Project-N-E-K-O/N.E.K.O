@@ -2,8 +2,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 
-APP_SCREEN_JS = Path(__file__).resolve().parents[2] / "static" / "app" / "app-screen.js"
+
+APP_SCREEN_JS = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-screen.js")
 
 
 @pytest.mark.unit

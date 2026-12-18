@@ -9,7 +9,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
-const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+const read = name => name === 'static/app/app-audio-playback.js' || name === 'static/app/app-muted-lipsync.js'
+    ? flatDomainScript(name) : fs.readFileSync(path.join(root, name), 'utf8');
 
 function fixture({ paced = false, playbackTransform = source => source } = {}) {
     const frames = new Map(), timers = new Map(), listeners = new Map();

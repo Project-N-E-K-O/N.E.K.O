@@ -36,6 +36,8 @@ APP_SHELL_REQUIRED_FILES: tuple[str, ...] = (
     "neko-visit-persona.iife.js",
     "neko-prompt-shared.iife.js",
     "neko-agent-hud.iife.js",
+    "neko-crop-overlay.iife.js",
+    "neko-screen-inspection.js",
     "init.js",
 )
 

@@ -14,9 +14,16 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const repo = path.resolve(__dirname, '..', '..');
-const maskSource = fs.readFileSync(path.join(repo, 'static/app/app-capture-mask.js'), 'utf8');
+const maskSource = flatDomainScript('static/app/app-capture-mask.js');
+
+// Inject a policy decision into either Node's stripped TS or esbuild's output.
+function withMaskDecision(decision) {
+    const source = maskSource.replace(/return ['"]send-unmasked['"];/, decision);
+    assert.notEqual(source, maskSource);
+    return source;
+}
 const proactiveSource = flatDomainScript('static/app/app-proactive.js');
-const screenSource = fs.readFileSync(path.join(repo, 'static/app/app-screen.js'), 'utf8');
+const screenSource = flatDomainScript('static/app/app-screen.js');
 
 const RAW_FRAME = 'data:image/jpeg;base64,UkFXRlJBTUU=';
 
@@ -347,7 +354,7 @@ test('browser: visible chat but unknown position (several displays) -> fallback 
 test('browser: the fallback decision is the single switch (drop -> null)', async () => {
     const { w } = makeWindow({ elements: chatElements({ galOpen: true }), geom: { isExtended: true } });
     // Simulate the policy being changed to "drop": the entry point honours it.
-    const src = maskSource.replace("return 'send-unmasked';", "return 'drop';");
+    const src = withMaskDecision("return 'drop';");
     vm.runInContext(src, w);
     assert.equal(await w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'screen' }), null);
 });
@@ -430,7 +437,7 @@ test('shell: ok:true with no rects -> untouched; ok:false / missing API / timeou
     let decided = 0;
     const original = legacy.w.appCaptureMask.decideWhenGeometryUnavailable;
     assert.equal(original({}), 'send-unmasked');
-    const src = maskSource.replace("return 'send-unmasked';", "globalThis.__decided = (globalThis.__decided || 0) + 1; return 'send-unmasked';");
+    const src = withMaskDecision("globalThis.__decided = (globalThis.__decided || 0) + 1; return 'send-unmasked';");
     vm.runInContext(src, legacy.w);
     assert.equal(await legacy.w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'screen' }), RAW_FRAME);
     decided = legacy.w.__decided;
@@ -959,9 +966,8 @@ test('stream_data: masked frames are re-encoded at the capture quality (0.8)', a
 
 test('fallback policy is told why: position unknown vs painting failed', async () => {
     const seen = [];
-    const src = maskSource.replace("    function decideWhenGeometryUnavailable(ctx, reason) {\n",
-        "    function decideWhenGeometryUnavailable(ctx, reason) {\n        globalThis.__reasons = (globalThis.__reasons || []).concat([reason]);\n");
-    assert.notEqual(src, maskSource);
+    const src = withMaskDecision(
+        "globalThis.__reasons = (globalThis.__reasons || []).concat([_reason]); return 'send-unmasked';");
     const unknown = makeWindow({ elements: chatElements({ galOpen: true }), geom: { isExtended: true } });
     vm.runInContext(src, unknown.w);
     assert.equal(await unknown.w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'screen' }), RAW_FRAME);
@@ -1036,7 +1042,7 @@ test('browser tab share of ANOTHER N.E.K.O page: its chat UI is in the frame at 
     // Same result as today's policy (send unmasked), but it goes through the fallback decision...
     assert.equal(await env.w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'viewport', via: 'stream', stream: otherNeko }), RAW_FRAME);
     // ...so switching the policy to "drop" drops it, unlike a share of a non-N.E.K.O tab.
-    vm.runInContext(maskSource.replace("return 'send-unmasked';", "return 'drop';"), env.w);
+    vm.runInContext(withMaskDecision("return 'drop';"), env.w);
     assert.equal(await env.w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'viewport', via: 'stream', stream: otherNeko }), null);
     assert.equal(await env.w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'viewport', via: 'stream', stream: tabStream('someone-else') }), RAW_FRAME);
 });
@@ -1057,7 +1063,7 @@ test('no Capture Handle API: a tab share cannot be tied to this page -> position
         assert.equal(await env.w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'viewport', stream }), RAW_FRAME, visibility);
     }
     // It goes through the fallback decision (a "drop" policy would drop it).
-    vm.runInContext(maskSource.replace("return 'send-unmasked';", "return 'drop';"), env.w);
+    vm.runInContext(withMaskDecision("return 'drop';"), env.w);
     env.w.document.visibilityState = 'visible';
     assert.equal(await env.w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'viewport', stream }), null);
 });
@@ -1322,7 +1328,7 @@ test('browser: whole-screen share with an unknown display count (no Screen.isExt
         imageSizes: { [RAW_FRAME]: [1000, 1000] },
     });
     assert.equal(await w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'screen', via: 'stream' }), RAW_FRAME);
-    vm.runInContext(maskSource.replace("return 'send-unmasked';", "return 'drop';"), w);
+    vm.runInContext(withMaskDecision("return 'drop';"), w);
     assert.equal(await w.appCaptureMask.maskFrameForModel(RAW_FRAME, { captureType: 'screen', via: 'stream' }), null, 'goes through the fallback decision');
 });
 
@@ -1467,9 +1473,8 @@ const stateSource = foundationScript('app-state');
 const settingsSource = fs.readFileSync(path.join(repo, 'static/app/app-settings.js'), 'utf8');
 
 function spyReasons(w) {
-    const src = maskSource.replace("    function decideWhenGeometryUnavailable(ctx, reason) {\n",
-        "    function decideWhenGeometryUnavailable(ctx, reason) {\n        globalThis.__reasons = (globalThis.__reasons || []).concat([reason]);\n");
-    assert.notEqual(src, maskSource);
+    const src = withMaskDecision(
+        "globalThis.__reasons = (globalThis.__reasons || []).concat([_reason]); return 'send-unmasked';");
     vm.runInContext(src, w);
 }
 

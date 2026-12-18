@@ -28,6 +28,7 @@ import shutil
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -646,7 +647,7 @@ def _function_body(source: str, marker: str, length: int = 1400) -> str:
 
 def test_ordinary_text_drop_and_avatar_entries_share_the_theater_guard():
     """Every ordinary entry point consults the local-or-peer theater check before sending."""
-    source = (ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
     helper = _function_body(source, "function isOrdinaryChatBlockedByTheater()", 400)
     assert "theaterRuntime.blocksOrdinaryChat()" in helper
     assert "theater.chatUnavailable" in source
