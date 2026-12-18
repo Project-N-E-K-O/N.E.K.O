@@ -13,7 +13,11 @@
  *
  * 浏览器里直接打开这个地址（没有壳的接口）：这一页只给桌面端用，回到主页，从她身边的「设置」打开。
  */
-(function () {
+import type { SettingsHost, SettingsSnapshot, ShellProvider } from './desktop-contracts';
+
+declare const window: SettingsHost;
+
+export function init(): void {
     'use strict';
 
     if (typeof window === 'undefined' || window.NekoSettingsWindow) return;
@@ -33,13 +37,20 @@
     const REIGNITING_RESET_CLASS = 'nk-settings-window--reigniting-reset';
 
     const bridge = window.nekoDesktopSettings;
-    const state = { provider: null, sectionRequest: null, section: null, closing: false, started: false, enterDisarm: null };
+    const state: {
+        provider: ShellProvider | null;
+        sectionRequest: number | null | undefined;
+        section: string | null;
+        closing: boolean;
+        started: boolean;
+        enterDisarm: (() => void) | null;
+    } = { provider: null, sectionRequest: null, section: null, closing: false, started: false, enterDisarm: null };
 
     function goHome() {
         try { window.location.replace('/'); } catch (_) {}
     }
 
-    function applyTheme(snapshot) {
+    function applyTheme(snapshot: SettingsSnapshot) {
         if (!snapshot || typeof snapshot.darkMode !== 'boolean') return;
         const root = document.documentElement;
         root.setAttribute('data-theme', snapshot.darkMode ? 'dark' : 'light');
@@ -51,7 +62,7 @@
         return SECTIONS.indexOf(raw) !== -1 ? raw : null;
     }
 
-    function knownSection(value) {
+    function knownSection(value: unknown) {
         return typeof value === 'string' && SECTIONS.indexOf(value) !== -1 ? value : null;
     }
 
@@ -60,7 +71,7 @@
         const ready = () => typeof window.t === 'function' && !!window.i18n
             && (window.i18n.isInitialized === true || typeof window.i18n.isInitialized === 'undefined');
         if (ready()) return Promise.resolve();
-        return new Promise((resolve) => {
+        return new Promise<void>((resolve) => {
             let done = false;
             const finish = () => {
                 if (done) return;
@@ -111,10 +122,10 @@
         }
         let released = false;
         let replayed = false;
-        let timerId = null;
-        let settleTimerId = null;
-        let replayExpireTimerId = null;
-        let rafId = null;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        let settleTimerId: ReturnType<typeof setTimeout> | null = null;
+        let replayExpireTimerId: ReturnType<typeof setTimeout> | null = null;
+        let rafId: number | null = null;
 
         const clearInitialWait = () => {
             if (timerId !== null) {
@@ -176,7 +187,7 @@
             if (!document.hidden) onLatePresent();
         };
 
-        const release = (viaFallback) => {
+        const release = (viaFallback: boolean) => {
             if (released) return;
             released = true;
             clearInitialWait();
@@ -219,7 +230,7 @@
         timerId = setTimeout(() => release(false), ENTER_VISIBLE_FALLBACK_MS);
     }
 
-    function open(section) {
+    function open(section: string) {
         const menu = window.NekoAvatarMenu;
         if (!menu || typeof menu.openSettings !== 'function') throw new Error('the settings UI is not loaded');
         state.section = section;
@@ -227,15 +238,15 @@
     }
 
     // 壳要求换分区：点导航里对应的那一项（窗口里的其他状态不动）；那个分区在这台环境里没有就不动
-    function showSection(section) {
-        const button = document.querySelector(`.nk-set__navbtn[data-nk-nav="${section}"]`);
+    function showSection(section: string) {
+        const button = document.querySelector<HTMLButtonElement>(`.nk-set__navbtn[data-nk-nav="${section}"]`);
         if (!button) return false;
         button.click();
         state.section = section;
         return true;
     }
 
-    function onSnapshot(snapshot) {
+    function onSnapshot(snapshot: SettingsSnapshot) {
         applyTheme(snapshot);
         if (!state.started || !snapshot) return;
         if (snapshot.sectionRequest !== state.sectionRequest) {
@@ -245,9 +256,9 @@
         }
     }
 
-    function invoke(action, payload) {
+    function invoke(action: string, payload?: unknown) {
         try {
-            return Promise.resolve(bridge.invoke(action, payload)).catch(() => ({ ok: false }));
+            return Promise.resolve(bridge!.invoke(action, payload)).catch(() => ({ ok: false }));
         } catch (_) {
             return Promise.resolve({ ok: false });
         }
@@ -263,7 +274,7 @@
         // 界面换了分区（neko-settings-section-changed）：告诉壳，下次打开回到这里。
         // 刚打开窗口时停在哪一项也会发一次（previous 为空），那一项本来就是壳给的或地址里带的，不用再告诉壳
         window.addEventListener('neko-settings-section-changed', (event) => {
-            const detail = (event && event.detail) || {};
+            const detail = (event as CustomEvent<{ previous?: string; section?: string }>)?.detail || {};
             if (!detail.previous) return;
             const section = knownSection(detail.section);
             if (!section) return;
@@ -278,7 +289,7 @@
         if (!store || typeof store.use !== 'function' || !factory || typeof factory.create !== 'function') {
             return Promise.reject(new Error('the settings store or the shell provider is not loaded'));
         }
-        const provider = factory.create(bridge, { onSnapshot });
+        const provider = factory.create(bridge!, { onSnapshot });
         state.provider = provider;
         return provider.start().then((snapshot) => {
             store.use(provider);
@@ -294,7 +305,7 @@
             armInitialEnter();
             open(section);
             state.started = true;
-            bridge.ready();
+            bridge!.ready();
             scheduleInitialEnterRelease();
         });
     }
@@ -318,4 +329,4 @@
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run, { once: true });
     else run();
-})();
+}

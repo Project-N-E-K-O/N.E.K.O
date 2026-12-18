@@ -10,7 +10,7 @@ export const OUT_DIR = path.resolve(REPO_ROOT, 'static/dist/app-shell');
 const SHARED_CONTRACTS_DIR = path.resolve(PACKAGE_ROOT, '../shared-contracts');
 
 /**
- * All 5 IIFE bundles emitted by frontend/app-shell.
+ * All IIFE bundles emitted by frontend/app-shell.
  *
  * Rollup/Vite does not support multiple entries in a single `format: 'iife'`
  * build (it errors on code-splitting). We invoke Vite's programmatic `build()`
@@ -41,6 +41,24 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     entry: 'src/entries/minimized-preview.ts',
     globalName: '__NEKO_APP_SHELL_MINIMIZED_PREVIEW_BUNDLE__',
     fileName: 'neko-minimized-preview.iife.js',
+  }),
+  Object.freeze({
+    id: 'settings-window',
+    entry: 'src/entries/settings-window.ts',
+    globalName: '__NEKO_APP_SHELL_SETTINGS_WINDOW_BUNDLE__',
+    fileName: 'neko-settings-window.iife.js',
+  }),
+  Object.freeze({
+    id: 'character-profile-sync',
+    entry: 'src/entries/character-profile-sync.ts',
+    globalName: '__NEKO_APP_SHELL_CHARACTER_PROFILE_SYNC_BUNDLE__',
+    fileName: 'neko-character-profile-sync.iife.js',
+  }),
+  Object.freeze({
+    id: 'storage-location',
+    entry: 'src/entries/storage-location.ts',
+    globalName: '__NEKO_APP_SHELL_STORAGE_LOCATION_BUNDLE__',
+    fileName: 'neko-storage-location.iife.js',
   }),
   Object.freeze({
     id: 'init',

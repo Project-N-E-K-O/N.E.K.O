@@ -1,4 +1,4 @@
-(function () {
+export function init() {
     if (window.appStorageLocation) return;
 
     var STORAGE_APP_FOLDER_NAME = 'N.E.K.O';
@@ -2818,4 +2818,4 @@
         window.__nekoStorageLocationStartupBarrier = init();
         scheduleEarlyInit();
     }
-})();
+}
