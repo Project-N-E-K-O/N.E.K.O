@@ -1,5 +1,5 @@
 // Contract and behavior tests for the Wave 3 modular split of
-// static/js/model_manager/page-controller.js into four cohesive submodules.
+// static/js/model_manager/page-controller.js into domain-specific factories.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,6 +16,11 @@ const SUBMODULES = [
     { file: 'mmd-delete-modals.js', exportName: 'createModelManagerMmdDeleteModals' },
     { file: 'vrm-expression-controls.js', exportName: 'createModelManagerVrmExpressionControls' },
     { file: 'lighting-mmd-controls.js', exportName: 'createModelManagerLightingMmdControls' },
+    { file: 'status-notifications.js', exportName: 'createModelManagerStatusNotifications' },
+    { file: 'idle-animation-picker.js', exportName: 'createModelManagerIdleAnimationPicker' },
+    { file: 'idle-material-fade.js', exportName: 'createModelManagerIdleMaterialFade' },
+    { file: 'idle-rotation.js', exportName: 'createModelManagerIdleRotation' },
+    { file: 'live2d-selection.js', exportName: 'createModelManagerLive2DSelection' },
 ];
 
 function createClassList(initial = []) {
@@ -201,6 +206,11 @@ test('templates/model_manager.html loads extracted submodules in strict dependen
         'mmd-delete-modals.js',
         'vrm-expression-controls.js',
         'lighting-mmd-controls.js',
+        'status-notifications.js',
+        'idle-animation-picker.js',
+        'idle-material-fade.js',
+        'idle-rotation.js',
+        'live2d-selection.js',
         'page-controller.js',
     ];
     const scriptRegex = /<script\s+[^>]*src=(?:"([^"]+)"|'([^']+)')/g;
@@ -224,7 +234,7 @@ test('templates/model_manager.html loads extracted submodules in strict dependen
     }
 });
 
-test('all four extracted submodules register expected factories on window in browser-like vm and avoid trailing API slashes', () => {
+test('all extracted submodules register expected factories on window in browser-like vm and avoid trailing API slashes', () => {
     const win = loadSubmodulesInVm();
     for (const mod of SUBMODULES) {
         assert.equal(
@@ -620,24 +630,212 @@ test('lighting-mmd-controls guards non-VRM lighting apply, preserves popup-ui MM
     assert.equal(elements['mmd-tonemapping-select'].value, '4');
 });
 
-test('page-controller.js initializes all submodules before switchModelDisplay is called to prevent TDZ', () => {
-    const controllerSource = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
-    const initVrm = controllerSource.indexOf('window.createModelManagerVrmExpressionControls(');
-    const initFocus = controllerSource.indexOf('window.createModelManagerDeleteModalFocus(');
-    const initMmd = controllerSource.indexOf('window.createModelManagerMmdDeleteModals(');
-    const initLighting = controllerSource.indexOf('window.createModelManagerLightingMmdControls(');
-    
-    // The first actual invocation of switchModelDisplay during page load
-    const firstSwitchCall = controllerSource.indexOf('await switchModelDisplay(savedModelType, savedSubType);');
-    
-    assert.ok(initVrm > 0, 'vrmExpressionControls init missing');
-    assert.ok(initFocus > 0, 'deleteModalFocus init missing');
-    assert.ok(initMmd > 0, 'mmdDeleteModals init missing');
-    assert.ok(initLighting > 0, 'lightingMmdControls init missing');
-    assert.ok(firstSwitchCall > 0, 'first switchModelDisplay call missing');
-    
-    assert.ok(initVrm < firstSwitchCall, 'vrmExpressionControls must initialize before first switchModelDisplay call');
-    assert.ok(initFocus < firstSwitchCall, 'deleteModalFocus must initialize before first switchModelDisplay call');
-    assert.ok(initMmd < firstSwitchCall, 'mmdDeleteModals must initialize before first switchModelDisplay call');
-    assert.ok(initLighting < firstSwitchCall, 'lightingMmdControls must initialize before first switchModelDisplay call');
+test('all page factories are available before the first asynchronous loading step', () => {
+    const source = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+    const pixiReady = source.indexOf('await window.live2dManager.ensurePIXIReady(');
+    const firstSwitch = source.indexOf('await switchModelDisplay(savedModelType, savedSubType);');
+    assert.ok(pixiReady > 0 && firstSwitch > pixiReady);
+    for (const { exportName } of SUBMODULES) {
+        const init = source.indexOf('window.' + exportName + '(');
+        assert.ok(init > 0 && init < pixiReady, exportName + ' must be ready before loading starts');
+    }
+});
+
+function timerWindow() {
+    const timers = new Map();
+    let sequence = 0;
+    return {
+        timers,
+        setTimeout(callback, delay) {
+            timers.set(++sequence, { callback, delay });
+            return sequence;
+        },
+        clearTimeout(id) { timers.delete(id); },
+        run() {
+            for (const [id, { callback }] of [...timers]) {
+                timers.delete(id);
+                callback();
+            }
+        },
+    };
+}
+
+test('status reset belongs to both the current message and its MMD canvas session', () => {
+    const win = timerWindow();
+    const text = createFakeElement('span');
+    const status = createFakeElement('div');
+    status.appendChild(createFakeElement('span', { classes: ['nk-status-dot'] }));
+    const doc = createFakeDocument({ status, 'status-text': text });
+    const controls = loadSubmodulesInVm().createModelManagerStatusNotifications({
+        window: win, document: doc, t: (_k, _f, args) => args.model,
+        getCurrentModelInfo: () => ({ name: 'current' }),
+    });
+    const canvas = createFakeElement('canvas');
+    controls.markMMDCanvasLoadingSession(canvas, 1);
+    assert.equal(canvas.style.visibility, 'hidden');
+    assert.equal(controls.showStatusForMMDLoadingSession(canvas, 1, 'loading', 50), true);
+    controls.markMMDCanvasLoadingSession(canvas, 2);
+    assert.equal(controls.restoreMMDCanvasForLoadingSession(canvas, 1), false);
+    assert.equal(controls.showStatusForMMDLoadingSession(canvas, 1, 'old', 50), false);
+    win.run();
+    assert.equal(text.textContent, 'loading');
+    assert.equal(controls.restoreMMDCanvasForLoadingSession(canvas, 2), true);
+    assert.equal(canvas.style.visibility, 'visible');
+    controls.showStatus('busy', 50);
+    controls.showStatus('failed', 0, 'error');
+    assert.equal(status.dataset.tone, 'error');
+    win.run();
+    assert.equal(text.textContent, 'failed');
+    controls.showStatus('notice', 50);
+    win.run();
+    assert.equal(text.textContent, 'current');
+    assert.equal(status.dataset.tone, 'ok');
+});
+
+test('idle picker normalizes saved paths and closes the other picker before opening', () => {
+    const item = { value: '/idle/1.vrma.gz', checked: false, closest: () => null };
+    const header = createFakeElement('button', { classes: ['multiselect-header'] });
+    const picker = createFakeElement('div');
+    picker.appendChild(header);
+    picker.getBoundingClientRect = () => ({ bottom: 480 });
+    picker._querySelectorAllOverride = sel => sel.endsWith(':checked') && !item.checked ? [] : [item];
+    const other = createFakeElement('div', { classes: ['active', 'open-down'] });
+    const document = createFakeDocument({ idle: picker });
+    document.querySelectorAll = () => [other, picker];
+    const api = loadSubmodulesInVm().createModelManagerIdleAnimationPicker({
+        window: { innerHeight: 600 }, document, t: key => key,
+        normalizeBundledVrmAnimationUrl: (path, available) => available.has(path + '.gz') ? path + '.gz' : path,
+    });
+    api.setSelectedIdleAnimations('idle', ['/idle/1.vrma']);
+    assert.deepEqual([...api.getSelectedIdleAnimations('idle')], [item.value]);
+    assert.equal(header.children[0].textContent, '1.vrma.gz');
+    api.toggleIdleMultiselect({ currentTarget: { closest: () => picker }, stopPropagation() {} });
+    assert.equal(picker.classList.contains('open-up'), true);
+    assert.equal(other.classList.contains('active'), false);
+    assert.equal(header.getAttribute('aria-expanded'), 'true');
+    api.closeIdleMultiselects();
+    assert.equal(header.getAttribute('aria-expanded'), 'false');
+});
+
+test('material fade cancellation resolves its waiter and restores the original opacity and blending', async () => {
+    const frames = new Map();
+    const win = {
+        performance: { now: () => 0 },
+        requestAnimationFrame(cb) { frames.set(1, cb); return 1; },
+        cancelAnimationFrame(id) { frames.delete(id); },
+    };
+    const mat = { opacity: 0.7, transparent: false };
+    const scene = { uuid: 'one', traverse: cb => cb({ material: mat }) };
+    const api = loadSubmodulesInVm().createModelManagerIdleMaterialFade({
+        window: win, getVrmManager: () => ({ currentModel: { vrm: { scene } } }),
+    });
+    const faded = api.fadeAlpha('vrm', 0, 150);
+    assert.equal(mat.transparent, true);
+    frames.get(1)(75);
+    assert.equal(mat.opacity, 0.35);
+    api.restore('vrm');
+    await faded;
+    assert.equal(frames.size, 0);
+    assert.deepEqual(mat, { opacity: 0.7, transparent: false });
+});
+
+function rotationFixture(type) {
+    const win = timerWindow();
+    const listeners = new Set();
+    const mixer = {
+        addEventListener: (_event, cb) => listeners.add(cb),
+        removeEventListener: (_event, cb) => listeners.delete(cb),
+    };
+    const played = [];
+    const vrm = {
+        animation: { vrmaMixer: mixer }, currentModel: {},
+        async playVRMAAnimation(url) { played.push(url); return true; },
+    };
+    win.mmdManager = {
+        currentModel: {}, animationModule: { mixer }, async loadAnimation() {},
+        playAnimation() { played.push('mmd'); },
+    };
+    const fade = { async fadeAlpha() {}, restore() {} };
+    const state = { idle: false, manual: false, type };
+    const api = loadSubmodulesInVm().createModelManagerIdleRotation({
+        window: win, getVrmManager: () => vrm, getCurrentModelType: () => 'live3d',
+        getCurrentLive3dSubType: () => state.type,
+        isVrmAnimationPlaying: () => state.manual, isMmdAnimationPlaying: () => state.manual,
+        getMmdIdlePlaying: () => state.idle, setMmdIdlePlaying: value => { state.idle = value; },
+        getSelectedIdleAnimations: () => ['a', 'b'], materialFade: fade,
+    });
+    return { api, win, state, listeners, played, fade, vrm };
+}
+
+for (const type of ['vrm', 'mmd']) {
+    test(type + ' idle playback keeps a single loop listener and clears its fallback timer on stop', async () => {
+        const { api, win, listeners, played } = rotationFixture(type);
+        api.startIdleRotation(type, ['a', 'b']);
+        await new Promise(setImmediate);
+        assert.equal(played.length, 1);
+        assert.equal(listeners.size, 1);
+        assert.equal([...win.timers.values()].filter(timer => timer.delay === 20000).length, 1);
+        api.stopIdleRotation(type);
+        assert.equal(listeners.size, 0);
+        assert.equal(win.timers.size, 0);
+    });
+
+    test(type + ' retired idle work cannot start playback or reattach a listener after stop', async () => {
+        const { api, win, listeners, played, fade } = rotationFixture(type);
+        let complete;
+        const blocked = () => new Promise(resolve => { complete = resolve; });
+        if (type === 'mmd') win.mmdManager.loadAnimation = blocked;
+        else fade.fadeAlpha = blocked;
+        api.startIdleRotation(type, ['a']);
+        api.stopIdleRotation(type);
+        complete();
+        await new Promise(setImmediate);
+        assert.deepEqual(played, []);
+        assert.equal(listeners.size, 0);
+        assert.equal(win.timers.size, 0);
+    });
+}
+
+test('retiring a VRM playback promise leaves the next fade and listener untouched', async () => {
+    const { api, vrm, listeners, fade, win } = rotationFixture('vrm');
+    let firstStarted;
+    let finish;
+    const started = new Promise(resolve => { firstStarted = resolve; });
+    vrm.playVRMAAnimation = async url => {
+        if (url === 'a') {
+            firstStarted();
+            return new Promise(resolve => { finish = resolve; });
+        }
+        return true;
+    };
+    const alphas = [];
+    fade.fadeAlpha = async (_type, alpha) => { alphas.push(alpha); };
+    api.startIdleRotation('vrm', ['a']);
+    await started;
+    api.startIdleRotation('vrm', ['b']);
+    await new Promise(setImmediate);
+    assert.equal(listeners.size, 1);
+    assert.deepEqual(alphas, [0, 0, 1]);
+    finish(true);
+    await new Promise(setImmediate);
+    assert.equal(listeners.size, 1);
+    assert.deepEqual(alphas, [0, 0, 1]);
+    assert.equal(win.timers.size, 1);
+    api.stopIdleRotation('vrm');
+    assert.equal(listeners.size, 0);
+    assert.equal(win.timers.size, 0);
+});
+
+test('replacing the current MMD model invalidates its pending animation', async () => {
+    const { api, win, played, state, listeners } = rotationFixture('mmd');
+    let finish;
+    win.mmdManager.loadAnimation = () => new Promise(resolve => { finish = resolve; });
+    api.startIdleRotation('mmd', ['a']);
+    win.mmdManager.currentModel = {};
+    finish();
+    await new Promise(setImmediate);
+    assert.deepEqual(played, []);
+    assert.equal(state.idle, false);
+    assert.equal(listeners.size, 0);
+    assert.equal(win.timers.size, 0);
 });

@@ -454,8 +454,10 @@ def test_current_catgirl_fallback_syncs_the_panel_triggers():
     start = source.index("const response = await fetch('/api/characters/current_catgirl');")
     branch = source[start:source.index("} catch (error) {", start)]
     assert branch.index("currentCatName = current.current_catgirl || '';") < branch.index("updateExternalImportButton();")
-    sync = source[source.index("function updateExternalImportButton() {"):]
-    assert "syncVisitMemoryTrigger();" in sync[:sync.index("\n    }\n")]
+    form = read(JS_PATH.with_suffix("") / "import-form.js")
+    sync = form.split("function updateExternalImportButton() {", 1)[1].split("function bytesToBase64(", 1)[0]
+    assert "const currentCatName = getCurrentCatName();" in sync
+    assert "syncVisitMemoryTrigger();" in sync
 
 
 def test_history_row_renders_frontend_peer_cat_fallback_without_duplicate_short_code():
