@@ -899,7 +899,7 @@
         "copy": "Copiar código",
         "copied": "Copiado",
         "manualCopy": "Selecione o código e copie-o manualmente.",
-        "paired": "Navegador emparelhado. Digite /neko watch no chat para convidar o personagem atual para assistir com você.",
+        "paired": "Pareamento concluído neste dispositivo. Aguarde a extensão confirmar o pareamento antes de digitar /neko watch no chat para convidar o personagem atual.",
         "forget": "Desemparelhar",
         "confirmForget": "Ao desemparelhar, o compartilhamento será interrompido. Para assistir juntos de novo, será preciso refazer o emparelhamento.",
         "forgetFailed": "Não foi possível remover o emparelhamento anterior. Clique em “Desemparelhar” de novo ou ele poderá ser restaurado ao reiniciar.",

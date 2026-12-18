@@ -52,6 +52,7 @@ it('opens the invitation prompt without creating a code and clears it on success
   receive({ state: 'paired' });
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(screen.getByRole('status')).toHaveTextContent('/neko watch');
+  expect(screen.getByRole('status')).toHaveTextContent(/Wait for the extension.*\/neko watch/);
   click('Unpair');
   click('Cancel');
   expect(send.mock.calls.map(([op]) => op)).toEqual(['begin']);

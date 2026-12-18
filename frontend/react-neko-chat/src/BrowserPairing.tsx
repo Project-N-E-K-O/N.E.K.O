@@ -151,7 +151,7 @@ export default function BrowserPairing() {
     disabled: tr('disabled', 'Enable browser co-watching and configure the extension ID first.'),
     unpaired: tr('intro', 'Generate a code below. You only need to pair this browser once.'),
     pending: tr('instructions', 'Within 5 minutes, paste the code in the N.E.K.O. extension and click Pair. Wait for confirmation in the extension before returning to chat. Do not share this code.'),
-    paired: tr('paired', 'Paired. Enter /neko watch in chat to invite this character.'),
+    paired: tr('paired', 'Paired on this device. Wait for the extension to confirm pairing before typing /neko watch in chat to invite this character.'),
     forget_failed: tr('forgetFailed', 'Could not clear the old pairing. Select Unpair again or the old pairing may return after a restart.'),
     expired: tr('expired', 'The code expired. Generate a new one.'),
     error: tr('error', 'Could not pair. Check that this window is connected and can send messages, then try again.'),

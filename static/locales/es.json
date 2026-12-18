@@ -899,7 +899,7 @@
         "copy": "Copiar código",
         "copied": "Copiado",
         "manualCopy": "Selecciona el código y cópialo manualmente.",
-        "paired": "Navegador vinculado. Escribe /neko watch en el chat para invitar al personaje actual a ver vídeos contigo.",
+        "paired": "Vinculación completada en este dispositivo. Espera a que la extensión también la confirme antes de escribir /neko watch en el chat para invitar al personaje actual.",
         "forget": "Desvincular",
         "confirmForget": "Se detendrá el uso compartido. Para volver a ver vídeos juntos, tendrás que vincular el navegador de nuevo.",
         "forgetFailed": "No se pudo eliminar la vinculación anterior. Pulsa «Desvincular» otra vez o la vinculación podría restablecerse al reiniciar.",

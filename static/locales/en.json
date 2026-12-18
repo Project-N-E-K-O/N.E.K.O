@@ -899,7 +899,7 @@
         "copy": "Copy code",
         "copied": "Copied",
         "manualCopy": "Select the code and copy it manually.",
-        "paired": "Paired. Type /neko watch in chat to invite the current character to watch with you.",
+        "paired": "Paired on this device. Wait for the extension to confirm pairing before typing /neko watch in chat to invite this character.",
         "forget": "Unpair",
         "confirmForget": "Unpairing stops sharing. You’ll need to pair again next time you watch together.",
         "forgetFailed": "Couldn’t clear the old pairing. Select “Unpair” again or the old pairing may return after a restart.",

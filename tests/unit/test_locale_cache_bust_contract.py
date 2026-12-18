@@ -913,6 +913,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-18-browser-pairing",
         "2026-12-18-game-handbook-and-album",
         "2026-12-18-browser-pairing-merge",
+        "2026-12-18-browser-pairing-retry",
     }
 )
 
