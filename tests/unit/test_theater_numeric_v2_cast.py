@@ -980,15 +980,15 @@ def test_a_queued_retraction_stops_the_queue_once_the_character_stops_resolving(
     assert len(store.pending_retract_intents(character_id=_CAST_ID)) == 2
 
 
-def test_forget_refuses_when_the_current_character_was_renamed_while_waiting(tmp_path, monkeypatch):
-    """A rename keeps the character id, so the unlocked by-name forget must compare the name too."""
+def test_forget_uses_the_name_a_rename_moved_to_after_the_drain(tmp_path, monkeypatch):
+    """A rename that keeps the character id must neither keep the old name nor refuse the new one."""
 
     manager = _RenamableCurrentManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager)
     posted: list[str] = []
 
     async def post(url, **kwargs):
-        posted.append(url)
+        posted.append(unquote(url))
         return SimpleNamespace(
             is_success=True, content=b"{}", json=lambda: {"ok": True, "forget_marker": "marker_1"}
         )
@@ -1006,14 +1006,14 @@ def test_forget_refuses_when_the_current_character_was_renamed_while_waiting(tmp
 
     monkeypatch.setattr(numeric_theater_router, "_drain_queued_retractions", renaming_drain)
     with client:
-        blocked = client.post(
+        forgotten = client.post(
             f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
         )
 
-    assert blocked.status_code == 409, blocked.text
-    assert blocked.json()["reason"] == "catgirl_changed_requires_refresh"
-    # Nothing was deleted under the name the character has already left.
-    assert posted == []
+    assert forgotten.status_code == 200, forgotten.text
+    # The forget follows the rename instead of deleting under the old name or refusing the new one.
+    assert len(posted) == 1, posted
+    assert posted[0].endswith("/internal/memory/改后的猫娘/theater/forget"), posted
 
 def test_a_carried_retraction_follows_the_rename_the_queue_already_found(tmp_path, monkeypatch):
     """A drain that discovered a rename must hand it to the caller's own retractions."""
@@ -1397,8 +1397,8 @@ def test_a_queued_retraction_is_not_completed_under_a_name_that_changed_again(tm
     assert len(store.pending_retract_intents(character_id=_CAST_ID)) == 1
 
 
-def test_forget_rechecks_identity_before_retracting_in_flight_attempts(tmp_path, monkeypatch):
-    """An empty queue hands the old binding back, so the check must precede those retractions."""
+def test_forget_retracts_in_flight_attempts_under_the_name_a_rename_moved_to(tmp_path, monkeypatch):
+    """A rename landing before the in-flight retractions must redirect them and the forget alike."""
 
     manager = _RenamableCurrentManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager)
@@ -1426,14 +1426,15 @@ def test_forget_rechecks_identity_before_retracting_in_flight_attempts(tmp_path,
         ended = _end_current_session(client, "forget_in_flight_turn")
         # An unresolved archive attempt gives the forget something to retract by name.
         _carry_a_pending_retraction(tmp_path, ended)
-        blocked = client.post(
+        forgotten = client.post(
             f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
         )
 
-    assert blocked.status_code == 409, blocked.text
-    assert blocked.json()["reason"] == "catgirl_changed_requires_refresh"
-    # Neither the retraction nor the forget may be addressed under the name already left.
-    assert posted == []
+    assert forgotten.status_code == 200, forgotten.text
+    # Neither the retraction nor the forget is addressed under the name already left.
+    assert len(posted) == 2, posted
+    assert posted[0].endswith("/internal/memory/改后的猫娘/theater/retract"), posted
+    assert posted[1].endswith("/internal/memory/改后的猫娘/theater/forget"), posted
 
 
 def test_archiving_a_cast_session_settles_a_write_the_memory_service_already_confirmed(
@@ -1831,3 +1832,279 @@ def test_memory_stories_keeps_the_local_forget_list_when_the_memory_service_is_d
         "character_id": _CURRENT_ID,
         "memory_available": False,
     }
+
+
+def test_forget_follows_a_rename_that_lands_while_retracting_its_attempts(tmp_path, monkeypatch):
+    """A rename during one retraction must carry the next retraction and the forget to the new name."""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    posted: list[str] = []
+    retractions = 0
+
+    async def post(url, **kwargs):
+        nonlocal retractions
+        posted.append(unquote(url))
+        if url.endswith("/theater/retract"):
+            retractions += 1
+            if retractions == 1:
+                # The rename lands while the first in-flight attempt is retracted.
+                manager.current_name = "改后的猫娘"
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"ok": True, "forget_marker": "marker_1"}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    with client:
+        ended = _end_current_session(client, "forget_mid_retract_turn")
+        _carry_a_pending_retraction(tmp_path, ended)
+        receipt_path = (
+            tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+        )
+        carried = json.loads(receipt_path.read_text(encoding="utf-8"))
+        carried["pending_retractions"].append(
+            {
+                "archive_request_id": "theater_archive_earlier_second",
+                "archive_attempt": 2,
+                "archive_through_revision": 1,
+            }
+        )
+        receipt_path.write_text(json.dumps(carried, ensure_ascii=False), encoding="utf-8")
+        forgotten = client.post(
+            f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
+        )
+
+    assert forgotten.status_code == 200, forgotten.text
+    # The old name is never addressed again after the rename, and the forget is not refused with it.
+    assert len(posted) == 3, posted
+    assert posted[0].endswith("/internal/memory/测试猫娘/theater/retract"), posted
+    assert posted[1].endswith("/internal/memory/改后的猫娘/theater/retract"), posted
+    assert posted[2].endswith("/internal/memory/改后的猫娘/theater/forget"), posted
+
+
+def test_forget_stops_retracting_attempts_once_the_character_no_longer_resolves(tmp_path, monkeypatch):
+    """A character that vanished mid-retraction leaves the rest to the story tombstone."""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    posted: list[str] = []
+    removed = False
+
+    async def post(url, **kwargs):
+        nonlocal removed
+        posted.append(unquote(url))
+        if url.endswith("/theater/retract"):
+            removed = True
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"ok": True, "forget_marker": "marker_1"}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    with client:
+        ended = _end_current_session(client, "forget_removed_mid_retract_turn")
+        _carry_a_pending_retraction(tmp_path, ended)
+        receipt_path = (
+            tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+        )
+        carried = json.loads(receipt_path.read_text(encoding="utf-8"))
+        carried["pending_retractions"].append(
+            {
+                "archive_request_id": "theater_archive_earlier_second",
+                "archive_attempt": 2,
+                "archive_through_revision": 1,
+            }
+        )
+        receipt_path.write_text(json.dumps(carried, ensure_ascii=False), encoding="utf-8")
+        loading = manager.load_characters
+
+        def without_the_character(*, require_authoritative=False):
+            if removed:
+                return {"当前猫娘": "", "猫娘": {}, "主人": {"昵称": "哥哥"}}
+            return loading(require_authoritative=require_authoritative)
+
+        monkeypatch.setattr(manager, "load_characters", without_the_character)
+        blocked = client.post(
+            f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
+        )
+
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["reason"] == "catgirl_changed_requires_refresh"
+    # Only the attempt already in flight was sent; the second one and the forget waited for no stale name.
+    assert len(posted) == 1, posted
+    assert posted[0].endswith("/internal/memory/测试猫娘/theater/retract"), posted
+
+
+def test_carried_and_staged_retractions_follow_a_rename_between_attempts(tmp_path, monkeypatch):
+    """Each inherited attempt and the staged archive retract resolve the cast name right before sending."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            if len(retractions) == 1:
+                # The rename lands while the first carried attempt is retracted.
+                manager.cast_name = "改后的猫娘"
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        # The archive attempt fails, leaving the summary staged as possibly written.
+        return SimpleNamespace(is_success=False, content=b"{}", json=lambda: {"ok": False})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        assert client.post(f"{_BASE}/session/archive", json=body).status_code == 502
+        receipt_path = (
+            tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+        )
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        # Two inherited attempts, so a missing per-attempt refresh is observable.
+        receipt["pending_retractions"] = [
+            {
+                "archive_request_id": "theater_archive_earlier_first",
+                "archive_attempt": 1,
+                "archive_through_revision": 1,
+            },
+            {
+                "archive_request_id": "theater_archive_earlier_second",
+                "archive_attempt": 2,
+                "archive_through_revision": 1,
+            },
+        ]
+        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 200, skipped.text
+    # First carried attempt under the old name, then the second attempt and the staged archive
+    # retract under the name the character answers to after the rename.
+    assert len(retractions) == 3, retractions
+    assert "/internal/memory/新猫娘/theater/retract" in retractions[0], retractions
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1], retractions
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[2], retractions
+
+
+def test_carried_retractions_stop_when_the_character_is_removed_between_attempts(tmp_path, monkeypatch):
+    """Once the cast character resolves to no name, the remaining inherited attempts are not sent."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            if len(retractions) == 1:
+                # The character is removed while the first carried attempt is retracted.
+                manager.installed = ["测试猫娘"]
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        _carry_a_pending_retraction(tmp_path, ended)
+        receipt_path = (
+            tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+        )
+        carried = json.loads(receipt_path.read_text(encoding="utf-8"))
+        carried["pending_retractions"].append(
+            {
+                "archive_request_id": "theater_archive_earlier_second",
+                "archive_attempt": 2,
+                "archive_through_revision": 1,
+            }
+        )
+        receipt_path.write_text(json.dumps(carried, ensure_ascii=False), encoding="utf-8")
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 409, skipped.text
+    assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
+    # Only the attempt already in flight was sent; the second one waited for no response.
+    assert len(retractions) == 1, retractions
+    assert _receipt_of(tmp_path, ended)["status"] == "pending"
+
+
+def test_a_failed_last_queued_retraction_still_hands_back_the_current_name(tmp_path, monkeypatch):
+    """A queued failure is not an archive failure, but the caller's own forget uses the refreshed name."""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(unquote(url))
+        if url.endswith("/theater/retract"):
+            # The rename lands while the queued retraction is sent, which then fails.
+            manager.current_name = "改后的猫娘"
+            return SimpleNamespace(is_success=False, content=b"{}", json=lambda: {"ok": False})
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"ok": True, "forget_marker": "marker_1"}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    with client:
+        ended = _end_current_session(client, "forget_queue_failure_turn")
+        store = numeric_theater_router._archive_store(manager)
+        queued_receipt = {
+            "receipt_id": ended["end_receipt_id"],
+            "story_id": _STORY_ID,
+            "session_id": "current_session",
+            "character_id": _CURRENT_ID,
+            "catgirl_name": "测试猫娘",
+            "pending_retractions": [
+                {
+                    "archive_request_id": "theater_archive_queued_failing",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 1,
+                }
+            ],
+        }
+        assert store.queue_retractions(queued_receipt) == 1
+        forgotten = client.post(
+            f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
+        )
+        remaining = store.pending_retract_intents(character_id=_CURRENT_ID)
+
+    assert forgotten.status_code == 200, forgotten.text
+    # The failed intent stays queued, while the forget itself follows the renamed character.
+    assert len(remaining) == 1, remaining
+    assert len(posted) == 2, posted
+    assert posted[0].endswith("/internal/memory/测试猫娘/theater/retract"), posted
+    assert posted[1].endswith("/internal/memory/改后的猫娘/theater/forget"), posted
