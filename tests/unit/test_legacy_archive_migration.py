@@ -211,7 +211,8 @@ def test_replaced_legacy_source_is_never_removed(tmp_path, monkeypatch, during_p
     else:
         monkeypatch.setattr(shards, "atomic_write_json", stage)
     migrated, _, _ = shards.migrate_fact_archive_to_shards_sync(str(tmp_path))
-    assert migrated is during_publication
+    assert not migrated
+    assert not (folder / shards.MIGRATION_SENTINEL_FILENAME).exists()
     assert json.loads(flat.read_text(encoding="utf-8")) == restored
     assert _rows(folder) == (original if during_publication else [])
 
@@ -261,3 +262,67 @@ def test_interrupted_publication_retries_scoped_facts_without_growth(tmp_path, m
     assert _copies(_rows(folder)) == _copies(rows)
     assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
     assert _copies(_rows(folder)) == _copies(rows)
+
+
+@pytest.mark.parametrize("change", ["remove_shard", "remove_directory", "replace_shard"])
+def test_migration_rechecks_previous_copies_after_staging(tmp_path, monkeypatch, change):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    target = folder / "2025-03-01_12345678.json"
+    row = {"id": "x", "text": "keep this row"}
+    atomic_write_json(flat, [row])
+    atomic_write_json(target, [row])
+    original = flat.read_bytes()
+
+    def staged(path, data, **kwargs):
+        atomic_write_json(path, data, **kwargs)
+        if Path(path).name == shards.MIGRATION_SENTINEL_FILENAME:
+            if change == "remove_directory":
+                folder.rename(tmp_path / "prior-directory")
+            else:
+                target.rename(tmp_path / "prior-shard.json")
+                if change == "replace_shard":
+                    atomic_write_json(target, [{"id": "independent"}])
+
+    with monkeypatch.context() as before_publish:
+        before_publish.setattr(shards, "atomic_write_json", staged)
+        assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+
+    assert flat.read_bytes() == original
+    assert row in shards.read_fact_archive_sync(str(tmp_path), strict=True, identity_fn=_fact_scoped_identity)
+    assert not (folder / shards.MIGRATION_SENTINEL_FILENAME).exists()
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (True, 1, 1)
+    assert row in _rows(folder)
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+
+
+@pytest.mark.parametrize("replaced_marker", [False, True])
+def test_missing_copy_after_marker_publish_keeps_source_and_foreign_marker(tmp_path, monkeypatch, replaced_marker):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    target = folder / "2025-03-01_12345678.json"
+    marker = folder / shards.MIGRATION_SENTINEL_FILENAME
+    row = {"id": "x"}
+    atomic_write_json(flat, [row])
+    atomic_write_json(target, [row])
+    original = flat.read_bytes()
+    link = shards.os.link
+
+    def publish(source, destination):
+        link(source, destination)
+        if Path(destination) == marker:
+            target.rename(tmp_path / "prior-shard.json")
+            if replaced_marker:
+                marker.rename(tmp_path / "prior-marker")
+                atomic_write_json(marker, {"source": "other"})
+
+    with monkeypatch.context() as during_publish:
+        during_publish.setattr(shards.os, "link", publish)
+        assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+    assert flat.read_bytes() == original
+    if replaced_marker:
+        assert json.loads(marker.read_text(encoding="utf-8")) == {"source": "other"}
+    else:
+        assert not marker.exists()

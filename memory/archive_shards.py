@@ -35,6 +35,7 @@ any newer shards until a complete migration succeeds.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -599,7 +600,7 @@ def _migration_pending_rows(
     rows: list[dict],
     archive_dir: str,
     identity_fn: Callable[[dict], object] | None,
-) -> list[dict]:
+) -> tuple[list[dict], dict[str, bytes]]:
     """Plan a retry without mutating the source or any existing shard.
 
     Scoped facts read as one row per identity. An identical fact with the
@@ -613,8 +614,6 @@ def _migration_pending_rows(
         return json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False,
                           separators=(",", ":")).encode("utf-8")
 
-    if not rows:
-        return []
     keys = [copy_key(row) for row in rows]
     identities = {}
     if identity_fn is not None:
@@ -626,9 +625,11 @@ def _migration_pending_rows(
                 raise ValueError("conflicting legacy facts")
 
     remaining = Counter(keys)
+    observed = {}
     for filename, _, _ in _list_shard_files(archive_dir):
-        path = os.path.join(archive_dir, filename)
-        existing = json.loads(read_bytes_tolerating_replace(path).decode("utf-8"), object_pairs_hook=_migration_object)
+        raw = read_bytes_tolerating_replace(os.path.join(archive_dir, filename))
+        observed[filename] = hashlib.sha256(raw).digest()
+        existing = json.loads(raw.decode("utf-8"), object_pairs_hook=_migration_object)
         if not isinstance(existing, list):
             raise ValueError("invalid archive shard")
         for row in existing:
@@ -646,7 +647,77 @@ def _migration_pending_rows(
         if remaining[key]:
             pending.append(row)
             remaining[key] -= 1
-    return pending
+    return pending, observed
+
+
+def _migration_snapshot(folder: str) -> dict[str, bytes]:
+    """Detect both replaced shards and a changed set of archive files."""
+    return {
+        name: hashlib.sha256(read_bytes_tolerating_replace(os.path.join(folder, name))).digest()
+        for name, _, _ in _list_shard_files(folder)
+    }
+
+
+def _publish_migration(
+    flat_path: str,
+    source: bytes,
+    archive_dir: str,
+    observed: dict[str, bytes],
+    staged: str,
+    shard_count: int,
+) -> bool:
+    """Revalidate the evidence for retiring the source before and after publishing."""
+    staged_marker = os.path.join(staged, MIGRATION_SENTINEL_FILENAME)
+    marker = os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)
+    marker_stat = os.stat(staged_marker)
+    marker_content = read_bytes_tolerating_replace(staged_marker)
+    fresh = _migration_snapshot(staged)
+    if len(fresh) != shard_count or _migration_snapshot(archive_dir) != observed:
+        return False
+    if read_bytes_tolerating_replace(flat_path) != source or os.path.lexists(marker):
+        return False
+
+    if not os.path.lexists(archive_dir):
+        os.rename(staged, archive_dir)
+    else:
+        # Link without replacing any file, including a concurrent writer's.
+        # Unsupported filesystems or interrupted publication retain the flat
+        # file. An ambiguous prefix blocks further imports.
+        for name in fresh:
+            os.link(os.path.join(staged, name), os.path.join(archive_dir, name))
+        os.link(staged_marker, marker)
+
+    # A restore can move the entire previous directory without changing
+    # the source. Never retire it on the strength of the preflight alone.
+    def own_marker() -> bool:
+        try:
+            return (
+                os.path.samestat(os.stat(marker, follow_symlinks=False), marker_stat)
+                and read_bytes_tolerating_replace(marker) == marker_content
+            )
+        except OSError:
+            return False
+
+    try:
+        valid = (
+            _migration_snapshot(archive_dir) == (observed | fresh)
+            and read_bytes_tolerating_replace(flat_path) == source
+            and own_marker()
+        )
+    except OSError:
+        valid = False
+    if not valid:
+        if own_marker():
+            os.remove(marker)
+        return False
+
+    try:
+        os.remove(flat_path)
+    except OSError as exc:
+        # The committed archive is complete. Keep the sentinel so another
+        # startup does not publish the same rows a second time.
+        logger.warning("[ArchiveShard] Retaining migrated legacy archive (%s)", type(exc).__name__)
+    return True
 
 
 def migrate_flat_archive_to_shards_sync(
@@ -684,7 +755,7 @@ def migrate_flat_archive_to_shards_sync(
         data = json.loads(source.decode("utf-8"), object_pairs_hook=_migration_object)
         if not isinstance(data, list):
             raise ValueError("invalid legacy archive")
-        pending = _migration_pending_rows(data, archive_dir, identity_fn)
+        pending, observed = _migration_pending_rows(data, archive_dir, identity_fn)
     except (OSError, ValueError, RecursionError) as exc:
         logger.warning("[ArchiveShard] Deferring legacy archive migration (%s)", type(exc).__name__)
         return False, 0, 0
@@ -710,31 +781,8 @@ def migrate_flat_archive_to_shards_sync(
             "shards": total_shards,
         })
 
-        # A restore can replace the flat source during a long import.
-        if read_bytes_tolerating_replace(flat_path) != source:
+        if not _publish_migration(flat_path, source, archive_dir, observed, staged, total_shards):
             return False, 0, 0
-        if not os.path.lexists(archive_dir):
-            os.rename(staged, archive_dir)
-        else:
-            # A restored archive may already contain live shards. Publish
-            # without replacing any file, including a concurrent writer's.
-            # On unsupported filesystems or interrupted publication, retain
-            # the flat file. An ambiguous prefix blocks further imports.
-            for filename, _, _ in _list_shard_files(staged):
-                os.link(os.path.join(staged, filename), os.path.join(archive_dir, filename))
-            os.link(staged_sentinel, sentinel_path)
-
-    try:
-        if read_bytes_tolerating_replace(flat_path) == source:
-            os.remove(flat_path)
-        else:
-            logger.warning("[ArchiveShard] Retaining changed legacy archive after migration")
-    except OSError as e:
-        # Sentinel is in place; the leftover flat file is harmless until
-        # an operator removes it manually. Log loud so it's noticed.
-        logger.warning(
-            f"[ArchiveShard] 迁移成功但删除旧 flat 文件 {flat_path} 失败: {e}"
-        )
 
     logger.info(
         f"[ArchiveShard] 迁移 {flat_path} → {archive_dir}: "
