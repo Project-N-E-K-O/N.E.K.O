@@ -18,6 +18,7 @@
  *
  * Exposes window.nekoReadonlyLock = { lock, unlock, isLocked }.
  */
+import type * as T from './terminal-types';
 import type { FoundationWindow } from './window';
 
 declare const window: FoundationWindow;
@@ -56,17 +57,17 @@ export function initAppReadonlyLock(): void {
     var allowedDialogs: Element[] = [];
     var lastToastAt = 0;
     var styleInstalled = false;
-    var originals: any = null;
-    var loggedBlockedWrites = Object.create(null);
+    var originals: T.WriteOriginals | null = null;
+    var loggedBlockedWrites: Record<string, boolean> = Object.create(null);
 
-    function closestMatch(target: any, selector: string) {
-        var node = target;
+    function closestMatch(target: EventTarget | null, selector: string) {
+        var node = target as Element | null;
         if (node && node.nodeType !== 1) node = node.parentElement;
         if (!node || typeof node.closest !== 'function') return null;
         try { return node.closest(selector); } catch (_) { return null; }
     }
 
-    function isAllowedKey(event: any) {
+    function isAllowedKey(event: T.InputEvent) {
         var key = event.key || '';
         var mod = event.ctrlKey || event.metaKey;
         if (mod && (key === 'c' || key === 'C' || key === 'Insert')) return true; // copy
@@ -78,7 +79,7 @@ export function initAppReadonlyLock(): void {
         return false;
     }
 
-    function showLockedHint(event: any) {
+    function showLockedHint(event: T.InputEvent) {
         var eventType = event.type;
         // The terminal-control module shows a card with a "get control" button
         // (in the desktop pet window: a hint, and a second click asks).
@@ -98,7 +99,7 @@ export function initAppReadonlyLock(): void {
         }
     }
 
-    function onUserEvent(event: any) {
+    function onUserEvent(event: T.InputEvent) {
         if (!locked) return;
         var target = event.target;
         if (closestMatch(target, ALLOW_SELECTOR)) return;
@@ -176,15 +177,15 @@ export function initAppReadonlyLock(): void {
                     noteBlockedWrite(method, url);
                     return Promise.reject(new TypeError('Failed to fetch (read-only terminal)'));
                 }
-                return originals.fetch.apply(this, arguments);
+                return originals!.fetch.apply(this, arguments as T.ForwardedArgs<Window['fetch']>);
             };
         }
         if (originals.xhrOpen && originals.xhrSend) {
-            window.XMLHttpRequest.prototype.open = function (method: string, url: string | URL | Request) {
+            window.XMLHttpRequest.prototype.open = function (this: T.GuardedRequest, method: string, url: string | URL | Request) {
                 this.__nekoReadonlyRequest = { method: method, url: url };
-                return originals.xhrOpen.apply(this, arguments);
+                return originals!.xhrOpen!.apply(this, arguments as T.ForwardedArgs<XMLHttpRequest['open']>);
             };
-            window.XMLHttpRequest.prototype.send = function () {
+            window.XMLHttpRequest.prototype.send = function (this: T.GuardedRequest) {
                 var request = this.__nekoReadonlyRequest;
                 if (request && isSameOriginWrite(request.method, request.url)) {
                     noteBlockedWrite(request.method, request.url);
@@ -195,7 +196,7 @@ export function initAppReadonlyLock(): void {
                     }, 0);
                     return undefined;
                 }
-                return originals.xhrSend.apply(this, arguments);
+                return originals!.xhrSend!.apply(this, arguments as T.ForwardedArgs<XMLHttpRequest['send']>);
             };
         }
         if (typeof originals.sendBeacon === 'function') {
@@ -204,7 +205,7 @@ export function initAppReadonlyLock(): void {
                     noteBlockedWrite('BEACON', url);
                     return false;
                 }
-                return originals.sendBeacon.apply(navigator, arguments);
+                return originals!.sendBeacon.apply(navigator, arguments as T.ForwardedArgs<Navigator['sendBeacon']>);
             };
         }
     }
@@ -225,8 +226,8 @@ export function initAppReadonlyLock(): void {
     // handle. A capture asked for before the page locked is left to the code
     // that asked for it (the screen share checks the role when it arrives).
 
-    var CAPTURE_CALLS = ['getUserMedia', 'getDisplayMedia'];
-    var captureOriginals: Record<string, any> | null = null;
+    var CAPTURE_CALLS: T.CaptureName[] = ['getUserMedia', 'getDisplayMedia'];
+    var captureOriginals: T.CaptureOriginals | null = null;
 
     function refusedCapture() {
         try {
@@ -239,9 +240,9 @@ export function initAppReadonlyLock(): void {
     }
 
     function installCaptureGuard() {
-        var devices: any = navigator.mediaDevices;
+        var devices: Partial<MediaDevices> = navigator.mediaDevices;
         if (captureOriginals || !devices) return;
-        const installed: Record<string, { fn: unknown; own: boolean }> = {};
+        const installed: T.CaptureOriginals = {};
         captureOriginals = installed;
         CAPTURE_CALLS.forEach(function (name) {
             if (typeof devices[name] !== 'function') return;
@@ -261,10 +262,10 @@ export function initAppReadonlyLock(): void {
 
     function removeCaptureGuard() {
         if (!captureOriginals) return;
-        var devices: any = navigator.mediaDevices;
+        var devices: Partial<MediaDevices> = navigator.mediaDevices;
         const installed = captureOriginals;
-        Object.keys(installed).forEach(function (name) {
-            var original = installed[name];
+        (Object.keys(installed) as T.CaptureName[]).forEach(function (name) {
+            var original = installed[name]!;
             try {
                 if (original.own) devices[name] = original.fn;
                 else delete devices[name];
@@ -286,11 +287,11 @@ export function initAppReadonlyLock(): void {
     // inert, card included, and its own buttons are locked: one asked for
     // while locked opens once the page has control again.
 
-    var dialogOriginals: Record<string, any> | null = null;
+    var dialogOriginals: T.DialogOriginals | null = null;
     var deferredModals: HTMLDialogElement[] = [];
     var deferredPrompts: Array<() => void> = [];
 
-    function openDialogOverlays() {
+    function openDialogOverlays(): HTMLElement[] {
         try {
             return Array.prototype.slice.call(document.querySelectorAll(DIALOG_SELECTOR));
         } catch (_) {
@@ -312,7 +313,7 @@ export function initAppReadonlyLock(): void {
             dialogOriginals.showAlert = { fn: showAlert, own: Object.prototype.hasOwnProperty.call(window, 'showAlert') };
             window.showAlert = function () {
                 var before = openDialogOverlays();
-                var result = showAlert.apply(this, arguments);
+                var result = showAlert!.apply(this, arguments as T.ForwardedArgs<NonNullable<T.TerminalGlobals['showAlert']>>);
                 openDialogOverlays().forEach(function (overlay) {
                     if (before.indexOf(overlay) === -1) allowDialog(overlay);
                 });
@@ -327,10 +328,10 @@ export function initAppReadonlyLock(): void {
             };
             window.showDecisionPrompt = function () {
                 var self = this;
-                var args = arguments;
+                var args = arguments as T.ForwardedArgs<NonNullable<T.TerminalGlobals['showDecisionPrompt']>>;
                 return new Promise(function (resolve, reject) {
                     deferredPrompts.push(function () {
-                        try { resolve(showDecisionPrompt.apply(self, args)); } catch (error) { reject(error); }
+                        try { resolve(showDecisionPrompt!.apply(self, args)); } catch (error) { reject(error); }
                     });
                 });
             };
@@ -346,7 +347,7 @@ export function initAppReadonlyLock(): void {
                 // Given up before it opened: it must not open later.
                 var index = deferredModals.indexOf(this);
                 if (index !== -1) deferredModals.splice(index, 1);
-                return close.apply(this, arguments);
+                return close.apply(this, arguments as T.ForwardedArgs<HTMLDialogElement['close']>);
             };
         }
     }
@@ -422,7 +423,7 @@ export function initAppReadonlyLock(): void {
     // chat sync settings) only clean up locally on close: close them.
     function closeNativeDialogs() {
         try {
-            Array.prototype.forEach.call(document.querySelectorAll('dialog[open]'), function (dialog) {
+            Array.prototype.forEach.call(document.querySelectorAll('dialog[open]'), function (dialog: HTMLDialogElement) {
                 try { dialog.close(); } catch (_) { /* noop */ }
             });
         } catch (_) { /* noop */ }

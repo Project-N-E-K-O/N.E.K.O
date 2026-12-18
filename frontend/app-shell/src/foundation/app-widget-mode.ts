@@ -1,6 +1,7 @@
 /**
  * app-widget-mode.ts -- browser client for the Widget Mode enabled state.
  */
+import type * as W from './widget-types';
 import type { FoundationWindow } from './window';
 
 declare const window: FoundationWindow;
@@ -40,7 +41,7 @@ export function initAppWidgetMode(): void {
     const clientState = {
         enabled: false,
         stealthEnabled: false,
-        backendState: null as Record<string, unknown> | null,
+        backendState: null as W.WidgetState | null,
     };
 
     function t(key: string, fallback: string, params?: Record<string, unknown>) {
@@ -53,12 +54,12 @@ export function initAppWidgetMode(): void {
         // The pre-init fallback t() echoes the key back; never show a raw key.
         if (text === key) text = fallback;
         if (!params) return text || fallback;
-        return String(text || fallback).replace(/\{(\w+)\}/g, function (_, name) {
+        return String(text || fallback).replace(/\{(\w+)\}/g, function (_, name: string) {
             return Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : _;
         });
     }
 
-    function showNotice(message: any, durationMs?: number) {
+    function showNotice(message: string, durationMs?: number) {
         if (!message) return;
         if (typeof window.showStatusToast === 'function') {
             window.showStatusToast(message, durationMs || 6000, { priority: 70 });
@@ -83,7 +84,7 @@ export function initAppWidgetMode(): void {
         } catch (_) {}
     }
 
-    function applyBackendState(state: Record<string, unknown>) {
+    function applyBackendState(state: W.WidgetState | undefined) {
         if (!state || typeof state !== 'object') return;
         clientState.backendState = state;
         clientState.enabled = state.enabled === true;
@@ -112,7 +113,7 @@ export function initAppWidgetMode(): void {
         return headers;
     }
 
-    async function postJson(url: any, payload: any) {
+    async function postJson(url: string, payload: { enabled: boolean }): Promise<W.WidgetReply> {
         const response = await fetch(url, {
             method: 'POST',
             headers: await getMutationHeaders(),
@@ -126,7 +127,7 @@ export function initAppWidgetMode(): void {
         try {
             const response = await fetch(API_STATE, { cache: 'no-store' });
             if (!response.ok) return null;
-            const data = await response.json();
+            const data: W.WidgetReply = await response.json();
             if (data && data.success && data.state) {
                 applyBackendState(data.state);
                 return data.state;
@@ -137,7 +138,7 @@ export function initAppWidgetMode(): void {
         return null;
     }
 
-    async function setEnabled(enabled: boolean, options: Record<string, any>) {
+    async function setEnabled(enabled: boolean, options?: W.ToggleOptions) {
         const next = enabled === true;
         const silent = !!(options && options.silent === true);
         try {
@@ -160,7 +161,7 @@ export function initAppWidgetMode(): void {
         }
     }
 
-    async function setStealthEnabled(enabled: boolean, options: Record<string, any>) {
+    async function setStealthEnabled(enabled: boolean, options?: W.ToggleOptions) {
         const next = enabled === true;
         const silent = !!(options && options.silent === true);
         try {
@@ -228,7 +229,7 @@ export function initAppWidgetMode(): void {
         return typeof showStatusToast === 'function' && showStatusToast.__nekoDomStatusToast !== true;
     }
 
-    function isStatusToastShowing(message: any) {
+    function isStatusToastShowing(message: string) {
         if (typeof window.showStatusToast !== 'function') return true;
         try {
             const textEl = document.getElementById('status-toast-text');
@@ -241,8 +242,8 @@ export function initAppWidgetMode(): void {
     // Sends the notice through the bridge and waits for the toast window's
     // receipt. Resolves true once confirmed, false on timeout, and null when the
     // receipt channel is unavailable (nothing can confirm the hand-off).
-    function showBridgeNoticeAndAwaitReceipt(message: any) {
-        let channel = null;
+    function showBridgeNoticeAndAwaitReceipt(message: string) {
+        let channel: BroadcastChannel | null = null;
         try {
             if (typeof BroadcastChannel === 'function') {
                 channel = new BroadcastChannel(STATUS_TOAST_SHOWN_CHANNEL);
@@ -254,16 +255,16 @@ export function initAppWidgetMode(): void {
             if (!trySendNotice(message)) return Promise.resolve(false);
             return Promise.resolve(null);
         }
-        return new Promise((resolve) => {
+        return new Promise<boolean>((resolve) => {
             let timer: ReturnType<typeof setTimeout> | null = null;
-            const finish = (value: any) => {
+            const finish = (value: boolean) => {
                 if (timer !== null) clearTimeout(timer);
                 timer = null;
                 try { channel.close(); } catch (_) {}
                 resolve(value);
             };
             // Listen before sending: the receipt can arrive right after the send.
-            channel.onmessage = (event) => {
+            channel.onmessage = (event: MessageEvent<{ message?: string }>) => {
                 const data = event && event.data;
                 if (data && data.message === message) finish(true);
             };
@@ -279,7 +280,7 @@ export function initAppWidgetMode(): void {
 
     // A bridge send that throws counts as not shown instead of rejecting the
     // caller's promise.
-    function trySendNotice(message: any) {
+    function trySendNotice(message: string) {
         try {
             showNotice(message, FIRST_PEEK_NOTICE_DURATION_MS);
             return true;
@@ -288,7 +289,7 @@ export function initAppWidgetMode(): void {
         }
     }
 
-    async function showFirstPeekNoticeViaBridge(message: any) {
+    async function showFirstPeekNoticeViaBridge(message: string) {
         firstPeekNoticePending = true;
         // Counted before sending, so a reload mid-attempt still spends it.
         recordFirstPeekNoticeAttempt();
@@ -305,7 +306,7 @@ export function initAppWidgetMode(): void {
         }
     }
 
-    function showFirstPeekNotice(event: any) {
+    function showFirstPeekNotice(event: W.DetailEvent<{ active?: boolean; reason?: string }>) {
         const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
         // Only a freshly created anchor is a real peek; visibility toggles of an
         // existing anchor (stealth, interaction) are not.

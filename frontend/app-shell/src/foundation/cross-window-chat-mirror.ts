@@ -24,6 +24,7 @@
  *   - window.__nekoMirrorChatAppend(host, message)
  *   - window.__nekoMirrorChatUpdate(host, messageId, patch)
  */
+import type * as M from './messaging-types';
 import type { FoundationWindow } from './window';
 
 declare const window: FoundationWindow;
@@ -60,25 +61,25 @@ export function initCrossWindowChatMirror(): void {
     // Resolve at event time. This script runs before page configuration and
     // avatar identity arrive, and both can change without a page reload.
     const roleScoped = window.document?.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
-    const visibleIds = new Map();
+    const visibleIds = new Map<string, M.AvatarIdentity>();
     let switchedAt = 0;
     let committedEpoch = 0;
 
-    function isInlineDataUrl(value: any) {
+    function isInlineDataUrl(value: unknown): value is string {
         return typeof value === 'string'
             && /^\s*data:(?:[\w.+-]+\/[\w.+-]+(?:;[^,\s]*)*|;base64),/i.test(value);
     }
 
-    function isSafeHttpOrRelativeUrl(value: any) {
+    function isSafeHttpOrRelativeUrl(value: unknown): value is string {
         return typeof value === 'string' && /^(?:\/(?!\/)|https?:\/\/)/i.test(value.trim());
     }
 
-    function extractDataUrlMime(dataUrl: any) {
+    function extractDataUrlMime(dataUrl: string) {
         const match = /^\s*data:([^;,\s]+)/i.exec(String(dataUrl || ''));
         return match && match[1] ? match[1].toLowerCase() : 'application/octet-stream';
     }
 
-    function buildAvatarRef(sourceObj: any) {
+    function buildAvatarRef(sourceObj: Record<string, unknown>): M.AvatarRef {
         if (sourceObj && sourceObj.role === 'user') {
             return { kind: 'user-avatar-ref' };
         }
@@ -103,7 +104,7 @@ export function initCrossWindowChatMirror(): void {
         if (uid) {
             const url = '/api/characters/by-uid/' + encodeURIComponent(String(uid)) + '/chat-avatar'
                 + (revision ? '?rev=' + encodeURIComponent(revision) : '');
-            const ref: Record<string, string> = {
+            const ref: Extract<M.AvatarRef, {kind: 'character-chat-avatar'}> = {
                 kind: 'character-chat-avatar',
                 url: url,
                 uid: String(uid),
@@ -117,10 +118,10 @@ export function initCrossWindowChatMirror(): void {
         };
     }
 
-    function findFallbackHttpUrl(obj: any) {
+    function findFallbackHttpUrl(obj: object) {
         if (!obj || typeof obj !== 'object') return '';
         for (let i = 0; i < FALLBACK_HTTP_URL_KEYS.length; i += 1) {
-            const candidate = obj[FALLBACK_HTTP_URL_KEYS[i]];
+            const candidate = (obj as Record<string, unknown>)[FALLBACK_HTTP_URL_KEYS[i]];
             if (isSafeHttpOrRelativeUrl(candidate)) {
                 return candidate.trim();
             }
@@ -128,7 +129,7 @@ export function initCrossWindowChatMirror(): void {
         return '';
     }
 
-    function buildAttachmentRef(obj: any, fieldName: string, dataUrl: any, indexHint: number) {
+    function buildAttachmentRef(obj: Record<string, unknown>, fieldName: string, dataUrl: string, indexHint: number): M.AttachmentRef {
         const rawKey = (obj && (obj.attachmentKey || obj.attachmentId || obj.attachment_id || obj.id))
             || ('inline-' + fieldName + '-' + String(indexHint));
         return {
@@ -138,11 +139,11 @@ export function initCrossWindowChatMirror(): void {
         };
     }
 
-    function sanitizeWireValue(value: any, indexHint: number, depth: number): unknown {
+    function sanitizeWireValue(value: unknown, indexHint: number, depth: number): M.JsonValue | undefined {
         if (depth > 32) return undefined;
         if (value === null || value === undefined) return value;
         const valueType = typeof value;
-        if (valueType === 'boolean' || valueType === 'number') return value;
+        if (valueType === 'boolean' || valueType === 'number') return value as boolean | number;
         if (valueType === 'string') {
             if (isInlineDataUrl(value)) {
                 return {
@@ -151,11 +152,11 @@ export function initCrossWindowChatMirror(): void {
                     mimeType: extractDataUrlMime(value),
                 };
             }
-            return value;
+            return value as string;
         }
         if (valueType !== 'object') return undefined;
         if (Array.isArray(value)) {
-            const next = [];
+            const next: M.JsonValue[] = [];
             for (let i = 0; i < value.length; i += 1) {
                 const sanitizedItem = sanitizeWireValue(value[i], i, depth + 1);
                 if (sanitizedItem !== undefined) {
@@ -164,16 +165,16 @@ export function initCrossWindowChatMirror(): void {
             }
             return next;
         }
-        const out: Record<string, any> = {};
+        const out: Record<string, M.JsonValue> = {};
         const keys = Object.keys(value);
         for (let i = 0; i < keys.length; i += 1) {
             const key = keys[i];
-            const prop = value[key];
+            const prop = (value as Record<string, unknown>)[key];
             if (prop === undefined) continue;
             if (typeof prop === 'string') {
                 if (AVATAR_DATA_URL_KEYS[key] && isInlineDataUrl(prop)) {
                     if (!out.avatarRef) {
-                        out.avatarRef = buildAvatarRef(value);
+                        out.avatarRef = buildAvatarRef(value as Record<string, unknown>);
                     }
                     continue;
                 }
@@ -182,7 +183,7 @@ export function initCrossWindowChatMirror(): void {
                     if (fallbackUrl) {
                         out[key] = fallbackUrl;
                     } else if (!out.attachmentRef) {
-                        out.attachmentRef = buildAttachmentRef(value, key, prop, indexHint);
+                        out.attachmentRef = buildAttachmentRef(value as Record<string, unknown>, key, prop, indexHint);
                     }
                     continue;
                 }
@@ -197,12 +198,12 @@ export function initCrossWindowChatMirror(): void {
         return out;
     }
 
-    function sanitizeMirrorPayloadForWire(payload: any) {
+    function sanitizeMirrorPayloadForWire(payload: M.MirrorPayload) {
         if (!payload || typeof payload !== 'object') return {};
         return sanitizeWireValue(payload, 0, 0) || {};
     }
 
-    function resolveLocalAvatarFromRef(avatarRef: any, role: string) {
+    function resolveLocalAvatarFromRef(avatarRef: M.AvatarRef | undefined, role?: string) {
         if (!avatarRef || typeof avatarRef !== 'object' || role === 'user' || avatarRef.kind === 'user-avatar-ref') {
             return '';
         }
@@ -212,8 +213,8 @@ export function initCrossWindowChatMirror(): void {
                 const state = window.appChatAvatarState;
                 const identity = state && typeof state.getIdentity === 'function' ? state.getIdentity() : null;
                 if (!identity || identity.uid !== avatarRef.uid) return '';
-                if (typeof state.getDataUrl === 'function') {
-                    const customUrl = state.getDataUrl();
+                if (typeof state!.getDataUrl === 'function') {
+                    const customUrl = state!.getDataUrl();
                     if (customUrl) return customUrl;
                 }
                 if (window.appChatAvatar && typeof window.appChatAvatar.getCurrentAvatarDataUrl === 'function') {
@@ -238,9 +239,9 @@ export function initCrossWindowChatMirror(): void {
         return '';
     }
 
-    function hydrateMessageEntry(entry: any) {
+    function hydrateMessageEntry(entry: M.MirrorEntry): M.MirrorEntry {
         if (!entry || typeof entry !== 'object') return entry;
-        let cloned = null;
+        let cloned: M.MirrorEntry | null = null;
         if (entry.avatarRef) {
             cloned = Object.assign({}, entry);
             if (!cloned.avatarUrl) {
@@ -255,11 +256,11 @@ export function initCrossWindowChatMirror(): void {
         if (Array.isArray(target.blocks)) {
             let blocksChanged = false;
             const hasResolver = typeof window.__nekoResolveMirrorAttachment === 'function';
-            const hydratedBlocks = target.blocks.map(function (block: any) {
+            const hydratedBlocks = target.blocks.map(function (block: M.MirrorBlock) {
                 if (!block || typeof block !== 'object' || block.url || !block.attachmentRef) return block;
                 if (hasResolver) {
                     try {
-                        const resolvedUrl = window.__nekoResolveMirrorAttachment(block.attachmentRef);
+                        const resolvedUrl = window.__nekoResolveMirrorAttachment!(block.attachmentRef);
                         if (typeof resolvedUrl === 'string' && resolvedUrl.trim()) {
                             blocksChanged = true;
                             const nextBlock = Object.assign({}, block, { url: resolvedUrl.trim() });
@@ -292,7 +293,7 @@ export function initCrossWindowChatMirror(): void {
         return cloned || entry;
     }
 
-    function hydrateMirroredData(data: any) {
+    function hydrateMirroredData(data: M.MirrorPayload) {
         if (!data || typeof data !== 'object') return data;
         let next = data;
         if (data.message && typeof data.message === 'object') {
@@ -309,7 +310,7 @@ export function initCrossWindowChatMirror(): void {
         }
         if (Array.isArray(data.messages)) {
             let changed = false;
-            const hydratedMessages = data.messages.map(function (msg: any) {
+            const hydratedMessages = data.messages.map(function (msg: M.MirrorEntry) {
                 const hydrated = hydrateMessageEntry(msg);
                 if (hydrated !== msg) changed = true;
                 return hydrated;
@@ -321,7 +322,7 @@ export function initCrossWindowChatMirror(): void {
         return next;
     }
 
-    function measureWireBytes(value: any) {
+    function measureWireBytes(value: unknown) {
         try {
             const serialized = JSON.stringify(value);
             if (typeof serialized !== 'string') return Infinity;
@@ -352,21 +353,21 @@ export function initCrossWindowChatMirror(): void {
 
     // Epochs are local to each window. Only the stable UID and current name
     // travel with a mirror. A patch without an author belongs to its append.
-    function differentPageRole(name: string) {
+    function differentPageRole(name?: string) {
         const page = window.lanlan_config?.lanlan_name;
         const pin = window.nekoWindowRole?.pinnedName;
         return name && ((page && page !== name) || (pin && pin !== name));
     }
 
-    function changedOwner(id: string, identity: any) {
+    function changedOwner(id: string, identity: M.AvatarIdentity | null) {
         const previous = visibleIds.get(id);
         return previous && (differentPageRole(previous.name)
             || (identity && (identity.uid !== previous.uid || identity.identityEpoch !== previous.identityEpoch)));
     }
 
-    function belongsHere(data: any, identity: any, fromPeer = false) {
+    function belongsHere(data: M.MirrorPayload, identity: M.AvatarIdentity | null, fromPeer = false): identity is M.AvatarIdentity {
         if (!identity || !data || (data.character && data.character !== identity.name)) return false;
-        const matches = (msg: any) => !msg?.author || msg.role === 'user' || msg.author === identity.name;
+        const matches = (msg?: M.MirrorEntry) => !msg?.author || msg.role === 'user' || msg.author === identity.name;
         if (!matches(data.message) || !matches(data.patch)) return false;
         if (Array.isArray(data.messages) && !data.messages.every(matches)) return false;
         if (data.type === 'update') {
@@ -382,11 +383,11 @@ export function initCrossWindowChatMirror(): void {
         if (data.type === 'recommendation_snapshot' && Array.isArray(data.messages)) {
             for (const message of data.messages.slice(-128)) if (message?.id) visibleIds.set(message.id, identity);
         }
-        while (visibleIds.size > 512) visibleIds.delete(visibleIds.keys().next().value);
+        while (visibleIds.size > 512) visibleIds.delete(visibleIds.keys().next().value!);
         return true;
     }
 
-    function prepareMirror(data: any) {
+    function prepareMirror(data: M.MirrorPayload): M.MirrorPayload | null {
         if (!roleScoped) return data;
         const identity = currentIdentity();
         if (!belongsHere(data, identity)) return null;
@@ -398,7 +399,7 @@ export function initCrossWindowChatMirror(): void {
         return (bus && typeof bus.publish === 'function' && typeof bus.subscribe === 'function') ? bus : null;
     }
 
-    function isElectronCrossWindowBus(bus: any) {
+    function isElectronCrossWindowBus(bus: M.CrossWindowBus | null) {
         return !!(bus && typeof bus.getTransportMode === 'function' && bus.getTransportMode() === 'electron-ipc');
     }
 
@@ -407,7 +408,7 @@ export function initCrossWindowChatMirror(): void {
         return (bridge && typeof bridge.send === 'function') ? bridge : null;
     }
 
-    function applyChatMirror(rawData: any) {
+    function applyChatMirror(rawData: M.MirrorPayload) {
         if (!rawData || typeof rawData !== 'object') return;
         const data = hydrateMirroredData(rawData);
         if (data.target && data.target !== CHAT_MIRROR_SENDER_ID) return;
@@ -456,8 +457,8 @@ export function initCrossWindowChatMirror(): void {
     let chatMirrorChannel: BroadcastChannel | null = null;
 
     if (useUnifiedBus) {
-        busUnsubscribe = activeBus.subscribe(CHAT_MIRROR_TOPIC, (envelope: { payload?: { sender?: string } }) => {
-            const data = envelope && envelope.payload;
+        busUnsubscribe = activeBus.subscribe(CHAT_MIRROR_TOPIC, (envelope: M.BusEnvelope) => {
+            const data = envelope && envelope.payload as M.MirrorPayload | undefined;
             if (!data || typeof data !== 'object') return;
             if (!data.sender || data.sender === CHAT_MIRROR_SENDER_ID) return;
             applyChatMirror(data);
@@ -466,7 +467,7 @@ export function initCrossWindowChatMirror(): void {
         try {
             if (typeof BroadcastChannel !== 'undefined') {
                 chatMirrorChannel = new BroadcastChannel(CHAT_MIRROR_CHANNEL_NAME);
-                chatMirrorChannel.onmessage = (event) => {
+                chatMirrorChannel.onmessage = (event: MessageEvent<M.MirrorPayload>) => {
                     const data = event && event.data;
                     if (!data || typeof data !== 'object') return;
                     if (!data.sender || data.sender === CHAT_MIRROR_SENDER_ID) return;
@@ -478,7 +479,7 @@ export function initCrossWindowChatMirror(): void {
         }
     }
 
-    function onElectronBridgeEvent(e: any) {
+    function onElectronBridgeEvent(e: Event & { detail?: M.MirrorBridgeEvent }) {
         if (useElectronBus) return;
         const event = e && e.detail;
         if (!event || typeof event !== 'object') return;
@@ -493,7 +494,7 @@ export function initCrossWindowChatMirror(): void {
             window.addEventListener(ELECTRON_BRIDGE_EVENT_NAME, onElectronBridgeEvent);
         }
         if (roleScoped) {
-            window.addEventListener('chat-avatar-display-updated', ({ detail }: Event & { detail?: any }) => {
+            window.addEventListener('chat-avatar-display-updated', ({ detail }: Event & { detail?: { reason: string; identityEpoch: number } }) => {
                 if (detail?.reason === 'identity') committedEpoch = detail.identityEpoch;
             });
             window.addEventListener('neko-character-switch-settled', () => {
@@ -522,7 +523,7 @@ export function initCrossWindowChatMirror(): void {
         });
     }
 
-    const sendMirror = (payload: any) => {
+    const sendMirror = (payload: M.MirrorPayload) => {
         const sanitizedPayload = sanitizeMirrorPayloadForWire(payload);
         if (useUnifiedBus) {
             const busPayload = Object.assign({ sender: CHAT_MIRROR_SENDER_ID, ts: Date.now() }, sanitizedPayload);
@@ -536,7 +537,7 @@ export function initCrossWindowChatMirror(): void {
         }
         const bridge = getElectronBridge();
         if (bridge) {
-            const bridgeEnvelope = {
+            const bridgeEnvelope: Parameters<typeof bridge.send>[0] = {
                 sender: CHAT_MIRROR_SENDER_ID,
                 type: 'chat_mirror',
                 payload: sanitizedPayload,
@@ -564,12 +565,12 @@ export function initCrossWindowChatMirror(): void {
 
     // 对外暴露的"本地 append + 广播镜像"两合一 helper —— 供 app-proactive.js、
     // app-recommendations.js、music_ui.js 等在需要跨窗口同步 React chat 时调用。
-    const broadcastChatMirror = (data: any) => {
+    const broadcastChatMirror = (data: M.MirrorPayload) => {
         const payload = prepareMirror(data);
         if (payload) sendMirror(payload);
     };
 
-    const mirrorHostAppend = (host: any, message: any) => {
+    const mirrorHostAppend = (host: M.MirrorHost | null, message: M.MirrorEntry) => {
         if (!message) return;
         // The local React host is usable before the cross-window identity is ready.
         const payload = prepareMirror({ type: 'append', message });
@@ -580,7 +581,7 @@ export function initCrossWindowChatMirror(): void {
         if (payload) sendMirror(payload);
     };
 
-    const mirrorHostUpdate = (host: any, messageId: string, patch: any) => {
+    const mirrorHostUpdate = (host: M.MirrorHost | null, messageId: string, patch: M.MirrorEntry) => {
         if (!messageId) return;
         const payload = prepareMirror({ type: 'update', messageId, patch: patch || {} });
         if (!payload && changedOwner(messageId, currentIdentity())) return;
