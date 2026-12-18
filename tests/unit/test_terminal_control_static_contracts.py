@@ -174,6 +174,7 @@ READONLY_DROPPED = {
     "capture_bridge_response": "screen capture comes from the controller only",
     "capture_bridge_region_response": "screen capture comes from the controller only",
     "capture_bridge_computer_use_response": "screen capture comes from the controller only",
+    "browser_pairing": "pairing belongs only to the local controlling window",
     "reviewed_input_activity": "controller's own input bookkeeping",
     "proactive_vision_invalidate": "proactive vision follows the controller",
     # Connect-time handshakes: re-sent by the page when it takes control.

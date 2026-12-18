@@ -362,8 +362,10 @@ class HostOriginGuardMiddleware:
         *,
         trusted_hosts: str | None = None,
         trusted_origins: str | None = None,
+        paired_extension=None,
     ):
         self.app = app
+        self.paired_extension = paired_extension
         self.use_saved_trusted_hosts = trusted_hosts is None
         self.trusted_hosts = _read_trusted_hosts(
             os.getenv(TRUSTED_HOSTS_ENV) if trusted_hosts is None else trusted_hosts
@@ -440,6 +442,10 @@ class HostOriginGuardMiddleware:
         if not origin_values:
             return True
 
+        if (self.paired_extension is not None and host.is_loopback
+                and origin_values[0].startswith("chrome-extension://")
+                and self.paired_extension(scope)):
+            return True
         origin = _parse_origin(origin_values[0])
         if origin is None:
             return False

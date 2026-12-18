@@ -890,6 +890,28 @@
             "anti_slack": "Vamos a concentrarnos un rato."
         }
     },
+    "browserPairing": {
+        "title": "Vincular la extensión del navegador",
+        "intro": "Pulsa el botón de abajo para generar un código. Solo tienes que vincular este navegador una vez.",
+        "begin": "Generar código",
+        "instructions": "En los próximos 5 minutos, pega el código en la extensión de N.E.K.O. para ver vídeos juntos y pulsa «Vincular». Espera a que la extensión confirme la vinculación antes de volver al chat. No compartas el código.",
+        "code": "Código de vinculación",
+        "copy": "Copiar código",
+        "copied": "Copiado",
+        "manualCopy": "Selecciona el código y cópialo manualmente.",
+        "paired": "Vinculación completada en este dispositivo. Espera a que la extensión también la confirme antes de escribir /neko watch en el chat para invitar al personaje actual.",
+        "forget": "Desvincular",
+        "confirmForget": "Se detendrá el uso compartido. Para volver a ver vídeos juntos, tendrás que vincular el navegador de nuevo.",
+        "forgetFailed": "No se pudo eliminar la vinculación anterior. Pulsa «Desvincular» otra vez o la vinculación podría restablecerse al reiniciar.",
+        "changed": "La vinculación ha cambiado. Actualiza el estado antes de decidir si quieres desvincular el navegador.",
+        "refresh": "Actualizar estado",
+        "expired": "El código ha caducado. Genera otro.",
+        "error": "No se pudo vincular el navegador. Comprueba que esta ventana está conectada y te permite escribir, e inténtalo de nuevo.",
+        "disabled": "Primero activa la opción de ver vídeos juntos en el navegador y configura el ID de la extensión.",
+        "cancel": "Cancelar",
+        "close": "Cerrar",
+        "connecting": "Comprobando la vinculación…"
+    },
     "chat": {
         "noCompletedJournal": "Todavía no ha terminado ningún cuento.",
         "noCompletedCover": "Todavía no ha terminado ninguna portada de lista de reproducción.",
