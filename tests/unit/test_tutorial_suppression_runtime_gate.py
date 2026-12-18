@@ -28,6 +28,8 @@ of "tutorial ends with every proactive toggle off". Therefore:
 import re
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 ROOT = Path(__file__).resolve().parents[2]
 HOME_TUTORIAL_RUNTIME_PATH = ROOT / "static" / "tutorial" / "core" / "home-tutorial-runtime.js"
 RELOAD_CONTROLLER_PATH = ROOT / "static" / "tutorial" / "avatar" / "reload-controller.js"
@@ -35,9 +37,9 @@ DIRECTOR_CORE_PATH = ROOT / "static" / "tutorial" / "yui-guide" / "director" / "
 APP_PROACTIVE_PATH = ROOT / "static" / "app" / "app-proactive.js"
 APP_CONTEXT_PROMPT_PATH = ROOT / "static" / "app" / "app-context-prompt.js"
 APP_SETTINGS_PATH = ROOT / "static" / "app" / "app-settings.js"
-APP_SCREEN_PATH = ROOT / "static" / "app" / "app-screen.js"
-APP_BUTTONS_PATH = ROOT / "static" / "app" / "app-buttons.js"
-APP_AUDIO_CAPTURE_PATH = ROOT / "static" / "app" / "app-audio-capture.js"
+APP_SCREEN_PATH = resolve_migrated_part_path(ROOT / "static" / "app" / "app-screen.js")
+APP_BUTTONS_PATH = resolve_migrated_part_path(ROOT / "static" / "app" / "app-buttons.js")
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
 
 PROACTIVE_KEYS = (
     "proactiveChatEnabled",

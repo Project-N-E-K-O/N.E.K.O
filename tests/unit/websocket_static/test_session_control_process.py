@@ -1,6 +1,7 @@
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.unit.test_voice_start_failure_static import _mic_button_start_flow
 from tests.unit.websocket_static._scenarios import (
     _block_after,
@@ -10,10 +11,10 @@ APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "a
 
 APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
 
-APP_BUTTONS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-buttons.js"
+APP_BUTTONS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-buttons.js")
 
 APP_GAME_VOICE_CONTROL_PATH = (
-    Path(__file__).resolve().parents[3] / "static" / "app" / "app-game-voice-control.js"
+    resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-game-voice-control.js")
 )
 
 pytestmark = pytest.mark.integration_serial
@@ -130,7 +131,9 @@ def test_game_voice_command_commits_its_teardown_before_it_can_yield():
         "so it can land on a capture the command never opened"
     )
 
-    handler = _block_after(source, "async function handleRequest(request) {")
+    handler = _block_after(
+        source, "async function handleRequest(request: VoiceRequest | null | undefined) {"
+    )
     admit_at = handler.index("if (!routeMatches(request))")
     dispatch_at = handler.index("await startOfficialVoiceSession(startAttempt)")
     admitted_segment = handler[admit_at:dispatch_at]

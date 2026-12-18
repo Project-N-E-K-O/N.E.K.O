@@ -15,7 +15,7 @@ app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 let server, win;
 const watchdog = setTimeout(() => { console.error('INTERCEPTION_CAPTURE_ELECTRON_TIMEOUT'); app.exit(2); }, 40000);
-const html = `<!doctype html><html><body>
+const captureHtml = (shell) => `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <script src="/static/app/app-state.js"></script>
 <script src="/static/js/microphone-input.js"></script>
 <script>
@@ -40,7 +40,8 @@ window.appState.socket = { readyState: 1, send(data) {
     }
 } };
 </script>
-<script src="/static/app/app-audio-capture.js"></script>
+<script src="/static/dist/app-shell/neko-${shell}-shell.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-audio-capture"></script>
 </body></html>`;
 
 async function runCaptureCase(origin, mobile, fallback = false, flip = false, normalEnd = true, host = "/") {
@@ -48,6 +49,9 @@ async function runCaptureCase(origin, mobile, fallback = false, flip = false, no
     const result = await win.webContents.executeJavaScript(`(async () => {
         captureMobile = ${mobile}; flipPlatformDuringPermission = ${flip};
         appState.selectedMicrophoneId = ${fallback ? "'nonexistent-controlled-device'" : 'null'};
+        if (!window.__NEKO_APP_SHELL__?.isDomainInitialized('app-audio-capture')) {
+            throw new Error('app-audio-capture did not initialize');
+        }
         setMicMuted(false);
         if (!await startMicCapture()) throw new Error('capture did not start');
         await new Promise((resolve, reject) => {
@@ -89,7 +93,8 @@ app.whenReady().then(async () => {
     server = http.createServer((request, response) => {
         const url = new URL(request.url, 'http://localhost');
         if (url.pathname === '/' || url.pathname === '/chat') {
-            response.writeHead(200, { 'Content-Type': 'text/html' }); return response.end(html);
+            response.writeHead(200, { 'Content-Type': 'text/html' });
+            return response.end(captureHtml(url.pathname === '/chat' ? 'chat' : 'pet'));
         }
         if (url.pathname.startsWith('/static/')) {
             const filename = path.resolve(root, '.' + decodeURIComponent(url.pathname));

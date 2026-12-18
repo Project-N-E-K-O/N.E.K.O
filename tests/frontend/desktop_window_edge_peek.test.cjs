@@ -271,7 +271,7 @@ test('edge-peek runner loads after the selector and stays independent from scree
   const source = readMigratedPartSource(runnerLegacyPath, { repoRoot: projectRoot, transpile: true });
   const domainEntry = fs.readFileSync(desktopWindowIndexPath, 'utf8');
   const css = fs.readFileSync(cssPath, 'utf8');
-  const ownerIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
+  const ownerIndex = template.indexOf('data-init-domain="app-desktop-window-sensing"');
   const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');
   const selectorCallIndex = domainEntry.indexOf('initIdleDesktopWindowInteractions();');
   const runnerCallIndex = domainEntry.indexOf('initIdleDesktopWindowEdgePeek();');

@@ -10,12 +10,12 @@ export const OUT_DIR = path.resolve(REPO_ROOT, 'static/dist/app-shell');
 const SHARED_CONTRACTS_DIR = path.resolve(PACKAGE_ROOT, '../shared-contracts');
 
 /**
- * All 5 IIFE bundles emitted by frontend/app-shell.
+ * Host and initializer bundles, plus the lazy screen-inspection ES module.
  *
  * Rollup/Vite does not support multiple entries in a single `format: 'iife'`
  * build (it errors on code-splitting). We invoke Vite's programmatic `build()`
- * once per entry in sequence so every target produces a self-contained,
- * synchronous IIFE under `static/dist/app-shell/`.
+ * once per entry in sequence. The inspection entry keeps its named export
+ * and is only loaded when a WebSocket request needs it.
  */
 export const APP_SHELL_ENTRIES = Object.freeze([
   Object.freeze({
@@ -41,6 +41,24 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     entry: 'src/entries/minimized-preview.ts',
     globalName: '__NEKO_APP_SHELL_MINIMIZED_PREVIEW_BUNDLE__',
     fileName: 'neko-minimized-preview.iife.js',
+  }),
+  Object.freeze({
+    id: 'drawing-guess',
+    entry: 'src/entries/drawing-guess.ts',
+    globalName: '__NEKO_APP_SHELL_DRAWING_GUESS_BUNDLE__',
+    fileName: 'neko-drawing-guess.iife.js',
+  }),
+  Object.freeze({
+    id: 'crop-overlay',
+    entry: 'src/entries/crop-overlay.ts',
+    globalName: '__NEKO_APP_SHELL_CROP_OVERLAY_BUNDLE__',
+    fileName: 'neko-crop-overlay.iife.js',
+  }),
+  Object.freeze({
+    id: 'screen-inspection',
+    entry: 'src/media/app-screen-inspection.ts',
+    format: 'es',
+    fileName: 'neko-screen-inspection.js',
   }),
   Object.freeze({
     id: 'init',
@@ -73,7 +91,7 @@ export function createEntryViteConfig(
       watch: watch ? {} : null,
       lib: {
         entry: path.resolve(PACKAGE_ROOT, spec.entry),
-        formats: ['iife'],
+        formats: [spec.format ?? 'iife'],
         name: spec.globalName,
         fileName: () => spec.fileName,
       },

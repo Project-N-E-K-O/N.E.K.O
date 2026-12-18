@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // The real queue/parser wrapper runs against a stateful decoder double here.
 // Codec fidelity is separately checked with the vendored WASM in Chromium.
 const assert = require('node:assert/strict');
@@ -59,7 +60,9 @@ function harness(withPlayback = false, crypto = undefined) {
         CustomEvent: Event, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout };
     vm.createContext(box);
     for (const file of ['static/app/app-state.js', 'static/ogg-opus-decoder-wrapper.js', ...(withPlayback ? ['static/app/app-audio-playback.js'] : [])]) {
-        vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), box, { filename: path.join(root, file) });
+        const source = file === 'static/app/app-audio-playback.js'
+            ? flatDomainScript(file) : fs.readFileSync(path.join(root, file), 'utf8');
+        vm.runInContext(source, box, { filename: path.join(root, file) });
     }
     const S = win.appState, A = win.appAudioPlayback;
     if (withPlayback) {

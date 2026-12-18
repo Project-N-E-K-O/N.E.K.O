@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,7 +24,7 @@ function loadAppButtons(options = {}) {
   };
   vm.createContext(context);
   vm.runInContext(
-    fs.readFileSync(path.join(__dirname, 'app/app-buttons.js'), 'utf8'),
+    flatDomainScript('static/app/app-buttons.js'),
     context,
   );
   return context.window.appButtons;

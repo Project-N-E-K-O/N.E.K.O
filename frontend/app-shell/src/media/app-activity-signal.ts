@@ -28,7 +28,32 @@
  * desktop UI (``templates/index.html``), not from the chat popup —
  * the chat window comes and goes, the desktop pet stays.
  */
-(function () {
+interface ActivityPayload {
+    lanlan_name?: string;
+    window_title?: string;
+    process_name?: string;
+    idle_seconds?: number;
+    cpu_avg_30s?: number;
+    gpu_utilization?: number;
+}
+interface CharacterIdentity { lanlan_name?: string }
+declare const window: Window & {
+    appState?: CharacterIdentity;
+    lanlan_config?: CharacterIdentity;
+    nekoActivitySignal: { read(): Promise<Record<string, unknown> | null> };
+    nekoLocalMutationSecurity?: {
+        getMutationHeaders?(): Promise<Record<string, string>>;
+        refreshToken?(): Promise<unknown>;
+    };
+    nekoActivitySignalClient: {
+        start(): void;
+        stop(): void;
+        _resolveLanlanName(): string;
+        _hasBridge(): boolean;
+    };
+};
+
+export function init(): void {
     'use strict';
 
     // ── tuning ──────────────────────────────────────────────────────
@@ -54,7 +79,7 @@
     var MAX_CONSECUTIVE_CSRF_FAILURES = 6;
     var ENDPOINT = '/api/activity_signal';
 
-    var heartbeatTimer = null;
+    var heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     var inFlight = false;            // re-entrancy guard if the previous POST is still running
     var consecutiveFailures = 0;
     var consecutiveCsrfFailures = 0; // dedicated counter for 403 — separate from generic failures so transient 5xx don't trip the stop-the-heartbeat gate
@@ -112,7 +137,7 @@
             if (!snapshot || typeof snapshot !== 'object') {
                 return null;
             }
-            var payload = {};
+            var payload: ActivityPayload = {};
             // Bridge keys are camelCase (Node convention); backend
             // expects snake_case. Each field is independently optional —
             // a partial snapshot is still better than no push.
@@ -190,7 +215,7 @@
      * if they need to (and so the original ``Response.bodyUsed`` flag
      * doesn't trip on a second consumer).
      */
-    async function isCsrfValidationFailure(resp) {
+    async function isCsrfValidationFailure(resp: Response) {
         if (!resp || resp.status !== 403) return false;
         try {
             var cloned = typeof resp.clone === 'function' ? resp.clone() : resp;
@@ -204,7 +229,8 @@
         }
     }
 
-    async function pushOnce(lanlanName) {
+    async function pushOnce(lanlanName: string) {
+        let resp: Response | undefined;
         // Set the in-flight latch BEFORE the bridge read so two ticks
         // can't both clear the ``if (inFlight)`` check while one is
         // mid-await. On a slow IPC (Linux xprop, macOS Screen Recording
@@ -260,7 +286,7 @@
                 });
             }
 
-            var resp = await sendOnce();
+            resp = await sendOnce();
             // CodeRabbit Major on PR #1532: only the unified-guard's
             // ``csrf_validation_failed`` rejection should drive the
             // refresh / retry / stop-the-heartbeat path. Other 403s
@@ -481,4 +507,4 @@
             start();
         }
     });
-})();
+}

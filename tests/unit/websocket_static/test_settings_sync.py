@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
@@ -10,7 +11,7 @@ APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "a
 
 APP_SETTINGS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-settings.js"
 
-APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js"
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js")
 
 APP_SETTINGS_STORE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-settings-store.js"
 

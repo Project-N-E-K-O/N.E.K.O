@@ -16,6 +16,8 @@ from pathlib import Path
 
 from main_routers import terminal_control
 
+from tests.static_app_parts import production_frontend_script_paths
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -27,7 +29,7 @@ def _read(relative: str) -> str:
 
 def _frontend_sources() -> dict[str, str]:
     sources: dict[str, str] = {}
-    for path in sorted((ROOT / "static").rglob("*.js")):
+    for path in production_frontend_script_paths():
         relative = path.relative_to(ROOT).as_posix()
         if "/libs/" in relative or ".min." in relative:
             continue
@@ -144,7 +146,10 @@ def test_typed_text_is_sent_from_one_place() -> None:
         for path, text in _frontend_sources().items()
         if _STREAM_DATA_SEND_RE.search(text)
     }
-    assert sends == {"static/app/app-buttons.js": 3, "static/app/app-screen.js": 1}
+    assert sends == {
+        "frontend/app-shell/src/media/app-buttons.js": 3,
+        "frontend/app-shell/src/media/app-screen.js": 1,
+    }
 
     buttons = _read("static/app/app-buttons.js")
     text_sends = re.findall(r"action:\s*'stream_data',\s*data:\s*text,\s*input_type:\s*'text'", buttons)

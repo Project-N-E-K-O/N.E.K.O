@@ -1,9 +1,11 @@
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_BUTTONS = (ROOT / "static" / "app" / "app-buttons.js").read_text(encoding="utf-8")
-APP_CROP = (ROOT / "static" / "app" / "app-crop.js").read_text(encoding="utf-8")
+APP_BUTTONS = resolve_migrated_part_path(ROOT / "static" / "app" / "app-buttons.js").read_text(encoding="utf-8")
+APP_CROP = resolve_migrated_part_path(ROOT / "static" / "app" / "app-crop.js").read_text(encoding="utf-8")
 CHAT_TEMPLATE = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
 
 

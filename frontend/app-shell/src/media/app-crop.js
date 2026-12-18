@@ -16,7 +16,7 @@
  *     opts.selectionOnly: true  (hide annotation/save/pin controls)
  *     opts.copyToClipboard: false  (return the crop without replacing clipboard contents)
  */
-(function () {
+export function init() {
     'use strict';
 
     var mod = {};
@@ -2057,4 +2057,4 @@
 
     // ======================== Export ========================
     window.appCrop = mod;
-})();
+}

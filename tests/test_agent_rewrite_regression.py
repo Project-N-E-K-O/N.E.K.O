@@ -1282,7 +1282,6 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
         "/static/app/app-chat-adapter.js",
-        "/static/app/app-buttons.js",
     )
     react_host_assets = tuple(
         "/static/app/app-react-chat-window/" + path.name
@@ -1305,6 +1304,7 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
         source = Path(template_path).read_text(encoding="utf-8")
         assert "window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};" in source
         assert "/static/app/app-interpage/" not in source
+        assert f'/static/dist/app-shell/init.js?v={static_version}" data-init-domain="app-buttons"' in source
         for asset_path in shell_assets:
             assert f"{asset_path}?v={static_version}" in source
             assert f"{asset_path}?v={react_version}" not in source
@@ -1319,7 +1319,8 @@ def test_pages_router_react_chat_asset_version_tracks_avatar_tool_resources():
     assert '*sorted(_PROJECT_ROOT.glob("static/assets/avatar-tools/**/*.png"))' in source
     assert '*sorted(_PROJECT_ROOT.glob("static/sounds/avatar-tools/**/*.mp3"))' in source
     assert '_PROJECT_ROOT / "static/app/app-chat-adapter.js"' in source
-    assert '_PROJECT_ROOT / "static/app/app-buttons.js"' in source
+    assert '_PROJECT_ROOT / "static/app/app-buttons.js"' not in source
+    assert '*_APP_SHELL_ASSET_VERSION_PATHS' in source
     assert 'glob("static/app/app-react-chat-window/*.js")' in source
 
     for legacy_name in ("chat_sugar", "cat_claw", "chat_hammer", "cat_moneny", "_cursor.png"):

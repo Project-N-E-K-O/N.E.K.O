@@ -1,10 +1,11 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-audio-capture.js'), 'utf8');
+const source = flatDomainScript('static/app/app-audio-capture.js');
 const websocketSource = fs.readFileSync(path.join(__dirname, '../../static/app/app-websocket.js'), 'utf8');
 const stateSource = fs.readFileSync(path.join(__dirname, '../../static/app/app-state.js'), 'utf8');
 

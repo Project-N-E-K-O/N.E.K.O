@@ -92,7 +92,7 @@ def _template_static_asset_version_paths() -> tuple[Path, ...]:
     return tuple(sorted(paths))
 
 
-# App shell IIFE outputs are built into a gitignored directory. Register their
+# App shell outputs are built into a gitignored directory. Register their
 # absolute paths explicitly rather than relying on template scans (which skip
 # files that do not yet exist at import time) so rebuilding refreshes versions.
 _APP_SHELL_ASSET_VERSION_PATHS = (
@@ -100,6 +100,9 @@ _APP_SHELL_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-drawing-guess.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-screen-inspection.js",
     _PROJECT_ROOT / "static/dist/app-shell/init.js",
 )
 _TEMPLATE_STATIC_ASSET_VERSION_PATHS = _template_static_asset_version_paths()
@@ -220,7 +223,6 @@ _REACT_CHAT_ASSET_VERSION_PATHS = (
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
     _PROJECT_ROOT / "static/app/app-chat-adapter.js",
     _PROJECT_ROOT / "static/app/app-reply-tail.js",
-    _PROJECT_ROOT / "static/app/app-buttons.js",
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/assets/neko-idle/thought-items/cat1-chat-angry.gif",
     *sorted(_PROJECT_ROOT.glob("static/assets/avatar-tools/**/*.png")),

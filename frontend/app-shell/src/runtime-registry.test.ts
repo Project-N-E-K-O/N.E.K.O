@@ -16,7 +16,8 @@ interface BuildModule {
   APP_SHELL_ENTRIES: ReadonlyArray<{
     id: string;
     entry: string;
-    globalName: string;
+    globalName?: string;
+    format?: 'es' | 'iife';
     fileName: string;
   }>;
   buildAllEntries(options?: {
@@ -250,13 +251,16 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     };
   }
 
-  it('emits all 5 expected IIFE bundles', () => {
+  it('emits every expected app-shell entry', () => {
     const fileNames = buildMod.APP_SHELL_ENTRIES.map((spec) => spec.fileName);
     expect(fileNames).toEqual([
       'neko-pet-shell.iife.js',
       'neko-chat-shell.iife.js',
       'neko-avatar-buttons-base.iife.js',
       'neko-minimized-preview.iife.js',
+      'neko-drawing-guess.iife.js',
+      'neko-crop-overlay.iife.js',
+      'neko-screen-inspection.js',
       'init.js',
     ]);
     for (const fileName of fileNames) {
@@ -271,6 +275,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     'neko-chat-shell.iife.js',
     'neko-avatar-buttons-base.iife.js',
     'neko-minimized-preview.iife.js',
+    'neko-drawing-guess.iife.js',
   ])(
     '%s evaluates in a bare window={} with 0 DOM/network/timer/global side effects',
     (fileName) => {
@@ -295,6 +300,79 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       expect(typeof registry.initDomain).toBe('function');
     },
   );
+
+  it('keeps media activation local to each host and out of other bundles', () => {
+    const shared = [
+      'desktop-capture-provider',
+      'app-audio-playback',
+      'app-spatial-audio',
+      'app-voice-readiness',
+      'app-audio-capture',
+      'app-capture-mask',
+      'app-screen',
+      'app-crop',
+      'app-buttons',
+    ];
+    const petOnly = [
+      'app-muted-lipsync',
+      'app-desktop-window-sensing',
+      'app-activity-signal',
+      'app-game-voice-control',
+    ];
+    const media = [...shared, ...petOnly];
+    for (const [entry, domains] of [
+      ['pet-shell', media],
+      ['chat-shell', shared],
+      ['drawing-guess', ['app-audio-playback']],
+      ['avatar-buttons-base', []],
+      ['minimized-preview', []],
+    ] as const) {
+      const bundlePath = path.join(tempOutDir, `neko-${entry}.iife.js`);
+      const code = fs.readFileSync(bundlePath, 'utf8');
+      const env = createStrictBareWindowSandbox();
+      vm.runInContext(code, env.context, { filename: bundlePath });
+      const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+      expect(media.filter(name => registry.hasDomain(name))).toEqual(domains);
+      expect(registry.listInitializedDomains()).toEqual([]);
+      expect(code).not.toContain('capturehandlechange');
+      if (entry === 'pet-shell' || entry === 'chat-shell') {
+        expect(registry.initDomain('desktop-capture-provider')).toBe(true);
+        expect(registry.initDomain('desktop-capture-provider')).toBe(false);
+        expect(env.backing.getDesktopCaptureProvider).toBeTypeOf('function');
+        expect(registry.initDomain('app-voice-readiness')).toBe(true);
+        expect(env.backing.createVoiceCaptureReadiness).toBeTypeOf('function');
+        expect(() => registry.initDomain('app-audio-capture')).toThrow(/appState/);
+      }
+      expect(env.forbiddenHits).toEqual([]);
+    }
+  });
+
+  it('exposes the standalone desktop crop API synchronously without loading a host', () => {
+    const bundlePath = path.join(tempOutDir, 'neko-crop-overlay.iife.js');
+    const source = fs.readFileSync(bundlePath, 'utf8');
+    expect(source).not.toMatch(/\beval\s*\(|\bnew\s+Function\s*\(/);
+    const env = createStrictBareWindowSandbox();
+    vm.runInContext(source, env.context, { filename: bundlePath });
+    expect(env.forbiddenHits).toEqual([]);
+    expect(env.windowWrites).toEqual(['appCrop']);
+    expect(env.backing.appCrop).toMatchObject({
+      cropImage: expect.any(Function),
+      cancel: expect.any(Function),
+    });
+  });
+
+  it('delivers screen inspection as a lazy standalone ES module', async () => {
+    const modulePath = path.join(tempOutDir, 'neko-screen-inspection.js');
+    const source = fs.readFileSync(modulePath, 'utf8');
+    expect(source).not.toMatch(/\beval\s*\(|\bnew\s+Function\s*\(/);
+    const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+    const inspection = await import(/* @vite-ignore */ moduleUrl);
+    expect(inspection.handleScreenInspection).toBeTypeOf('function');
+    const sent: string[] = [];
+    const socket = { readyState: 1, send: (message: string) => sent.push(message) };
+    await inspection.handleScreenInspection({ operation: 'overview' }, { socket: null }, socket);
+    expect(sent).toEqual([]);
+  });
 
   it('init.js is a safe no-op without document or currentScript and activates data-init-domain synchronously', () => {
     const petBundlePath = path.join(tempOutDir, 'neko-pet-shell.iife.js');

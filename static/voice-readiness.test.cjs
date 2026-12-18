@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +9,7 @@ const crypto = require('node:crypto').webcrypto;
 const input = require('./js/microphone-input.js');
 const { createSessionControlStore } = require('./app/session-control-store.js');
 const readinessSource = fs.readFileSync(path.join(__dirname, 'js/voice-identity-readiness.js'), 'utf8');
-const ownerSource = fs.readFileSync(path.join(__dirname, 'app/app-voice-readiness.js'), 'utf8');
+const ownerSource = flatDomainScript('static/app/app-voice-readiness.js');
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
 function trackStream(readyState = 'live') {
     const track = { readyState, label: 'Actual device', enabled: true, stop() { this.readyState = 'ended'; }, getSettings() { return { deviceId: 'actual-device' }; } };
@@ -1175,7 +1176,7 @@ for (const timeoutFirst of [false, true]) {
 
 for (const cancelled of [false, true]) {
     test(`the microphone button waits for enrollment cleanup before starting the server${cancelled ? ' and honors cancellation' : ''}`, async () => {
-        const source = fs.readFileSync(path.join(__dirname, 'app/app-buttons.js'), 'utf8');
+        const source = flatDomainScript('static/app/app-buttons.js');
         const marker = "async function handleStartVoiceAction() {";
         const start = source.indexOf(marker) + marker.length;
         const end = source.indexOf('// Timeout (15s)', start);

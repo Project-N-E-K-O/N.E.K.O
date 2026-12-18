@@ -34,10 +34,11 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
 
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
 APP_STATE_PATH = _STATIC_APP / "app-state.js"
-START_FLOW_PATHS = (_STATIC_APP / "app-buttons.js", _STATIC_APP / "app-websocket.js")
+START_FLOW_PATHS = (resolve_migrated_part_path(_STATIC_APP / "app-buttons.js"), _STATIC_APP / "app-websocket.js")
 
 _HARNESS = r"""
 const fs = require('node:fs');
@@ -449,7 +450,7 @@ def test_a_cancelled_start_does_not_unwind_over_the_goodbye_ui():
         ("app-buttons.js", ("isNekoGoodbyeModeActive", "voiceStartEpochIsCurrent")),
         ("app-websocket.js", ("voiceStartEpochIsCurrent",)),
     ):
-        source = (_STATIC_APP / path).read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(_STATIC_APP / path).read_text(encoding="utf-8")
         name = STAND_DOWN_CHECKS[path][0]
         body = _region(source, f"function {name}()", "try {", path)
         unwind = body.find("abortVoiceStartForBlockedRoute()")
@@ -478,7 +479,7 @@ def test_the_mic_flow_rechecks_cancellation_after_proactive_vision():
 
     Mutation-verified: drop either call and this reddens.
     """
-    source = (_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
     region = _region(
         source, "acquireProactiveVisionStream", "hideVoicePreparingToast", "app-buttons.js"
     )
@@ -504,7 +505,7 @@ def test_every_start_promise_has_a_handler_from_the_moment_it_exists():
     with the count for that file.
     """
     for path, claims in (("app-buttons.js", 3), ("app-websocket.js", 1)):
-        source = (_STATIC_APP / path).read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(_STATIC_APP / path).read_text(encoding="utf-8")
         found = source.count("= window.claimSessionStart(")
         assert found == claims, (
             f"{path}: expected {claims} claim sites, found {found} -- if a flow was added "
@@ -530,7 +531,7 @@ def test_a_displaced_start_is_abandoned_quietly_not_reported_as_a_failure():
 
     Mutation-verified: remove either quiet-abandon branch and this reddens.
     """
-    source = (_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
     catches = [
         ("console.askHerBackFailed", "textStartOwner"),
         ("console.startTextSessionFailed", "composerStartOwner"),
@@ -558,7 +559,7 @@ def test_the_mic_failure_cleanup_stands_down_before_ending_the_session():
 
     Mutation-verified: remove the stand-down call and this reddens.
     """
-    source = (_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
     guard_region = _region(
         source, "var micStartStillOurs", "action: 'end_session'", "app-buttons.js"
     )

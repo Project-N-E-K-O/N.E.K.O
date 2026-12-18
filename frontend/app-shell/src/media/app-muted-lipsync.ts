@@ -2,7 +2,48 @@
  * Estimate mouth movement from streamed reply text while the voice channel is silent.
  * Keep this separate from audio playback state so it doesn't look like audible speech.
  */
-(function () {
+import type { AvatarKind } from '@neko/shared-contracts';
+
+type TurnId = string | number | null | undefined;
+interface PngTuber { setSpeaking(active: boolean): void }
+interface MouthSession {
+    type: AvatarKind;
+    model: object;
+    owner: object;
+    turnId: TurnId;
+    startedAt: number;
+    endAt: number;
+    mouthOpen: number;
+    epoch: number;
+}
+
+declare const window: Window & {
+    appState: { incomingAudioEpoch: number; lipSyncActive: boolean; assistantSpeechActiveTurnId?: TurnId };
+    appVolume: { voice: { isSilent(): boolean; subscribe(listener: () => void): void } };
+    nekoVisitTextMouth?: { isDriving(): boolean };
+    LanLan1: {
+        live2dModel?: object;
+        beginLipSync(owner: object): boolean;
+        setMouth(amount: number, owner: object): boolean | void;
+        endLipSync(owner: object): void;
+    };
+    live2dManager?: { hasActiveLipSync(): boolean };
+    vrmManager: {
+        currentModel?: object;
+        animation?: { resetMouthExpressions(): void; updateMouthExpressionMapping(): void };
+    };
+    mmdManager: { currentModel?: object; expression?: { resetAllLipMorphs(): void } };
+    pngtuberManager?: PngTuber;
+    appAudioPlayback: { getActiveAvatarModelType(): AvatarKind };
+    nekoFramePacing: { requestPacedFrame(tick: () => void): () => void };
+    appMutedLipSync: {
+        appendText(text: string, turnId?: TurnId, startsSegment?: boolean): void;
+        stopForPNGTuber(model: object): void;
+        mouthOpenFor(type: AvatarKind, model: object): number | null;
+    };
+};
+
+export function init(): void {
     'use strict';
 
     const MS_PER_CHAR = 125;
@@ -11,8 +52,8 @@
     const MOUTH_PERIOD_MS = 180;
     const FADE_MS = 180;
 
-    let session = null;
-    let cancelFrame = null;
+    let session: MouthSession | null = null;
+    let cancelFrame: (() => void) | null = null;
 
     function realSpeechActive() {
         return window.appState.lipSyncActive || !!window.appState.assistantSpeechActiveTurnId;
@@ -23,7 +64,7 @@
             !window.nekoVisitTextMouth?.isDriving();
     }
 
-    function getModel(type) {
+    function getModel(type: AvatarKind): object | undefined {
         switch (type) {
             case 'live2d': return window.LanLan1?.live2dModel;
             case 'vrm': return window.vrmManager?.currentModel;
@@ -32,7 +73,7 @@
         }
     }
 
-    function isCurrent(current, type, model) {
+    function isCurrent(current: MouthSession, type: AvatarKind, model: object | undefined) {
         return current.type === type && current.model === model &&
             current.epoch === window.appState.incomingAudioEpoch;
     }
@@ -52,7 +93,7 @@
         if (getModel(type) !== model || audioTookOver) return;
         if (type === 'vrm') window.vrmManager.animation?.resetMouthExpressions();
         if (type === 'mmd') window.mmdManager.expression?.resetAllLipMorphs();
-        if (type === 'pngtuber') model.setSpeaking(false);
+        if (type === 'pngtuber') (model as PngTuber).setSpeaking(false);
     }
 
     function tick() {
@@ -77,7 +118,7 @@
         cancelFrame = window.nekoFramePacing.requestPacedFrame(tick);
     }
 
-    function appendText(text, turnId, startsSegment) {
+    function appendText(text: string, turnId?: TurnId, startsSegment?: boolean) {
         if (session && (startsSegment || session.turnId !== turnId)) stop(realSpeechActive());
         if (!canDrive()) return;
 
@@ -95,7 +136,7 @@
                 if (window.live2dManager?.hasActiveLipSync() || !window.LanLan1.beginLipSync(owner)) return;
             }
             if (type === 'vrm') window.vrmManager.animation?.updateMouthExpressionMapping();
-            if (type === 'pngtuber') model.setSpeaking(true);
+            if (type === 'pngtuber') (model as PngTuber).setSpeaking(true);
 
             session = {
                 type, model, owner, turnId, startedAt: now, endAt: now, mouthOpen: 0,
@@ -112,11 +153,11 @@
 
     window.addEventListener('neko-assistant-speech-start', () => stop(true));
     window.addEventListener('neko-assistant-speech-cancel', (event) => {
-        const turnId = event.detail?.turnId;
+        const turnId = (event as CustomEvent<{ turnId?: TurnId }>).detail?.turnId;
         if (!turnId || !session?.turnId || turnId === session.turnId) stop();
     });
     window.addEventListener('neko-assistant-turn-start', (event) => {
-        if (session && session.turnId !== event.detail?.turnId) stop(realSpeechActive());
+        if (session && session.turnId !== (event as CustomEvent<{ turnId?: TurnId }>).detail?.turnId) stop(realSpeechActive());
     });
     window.appVolume.voice.subscribe(() => {
         if (!window.appVolume.voice.isSilent()) stop(realSpeechActive());
@@ -132,4 +173,4 @@
             return session?.type === type && session.model === model ? session.mouthOpen : null;
         }
     };
-})();
+}
