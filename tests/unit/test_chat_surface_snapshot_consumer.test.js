@@ -359,6 +359,17 @@ test('folding and unfolding decided by a snapshot still tells the desktop bridge
   // 藏着的时候模式变了：先不说（桥收到会以为聊天打开了），再亮出来时补上。
   assert.deepEqual(await push({ ...ball, visible: false, suppressions: ['hide-all'] }), []);
   assert.deepEqual(await push(ball), ['compact -> minimized while ball']);
+
+  // 模式这时已经是条了，球还画着：照样在原地钉一颗替身，条从它的位置放线。
+  const rect = { left: 300, top: 40, right: 358, bottom: 98, width: 58, height: 58, x: 300, y: 40, toJSON() {} };
+  w.Element.prototype.getBoundingClientRect = () => rect;
+  seq += 1;
+  w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: makeSnapshot({ seq }) }));
+  const pinned = w.document.querySelector('.react-chat-minimized-ghost');
+  assert.ok(pinned, 'the ball stays where it was until the bar has drawn itself');
+  assert.equal(pinned.style.left, '300px');
+  const { x, y } = page.props.compactUnfoldFrom;
+  assert.deepEqual([x, y], [329, 69]);
 });
 
 test('all 6 MinimizedImplementation values (including packaged Win/macOS external ball carriers) are accepted as first-class values', async (t) => {
