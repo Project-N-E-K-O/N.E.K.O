@@ -614,6 +614,17 @@ async def test_review_all_intervening_cues_and_questions_are_not_reinstatements(
 
 @pytest.mark.parametrize("middle,changes,accept", [
     (("Cancelled.", "Reinstated."), [-1, 1], True),
+    (("Cancelled", "Reinstated"), [-1, 1], True),
+    (("Cancelled", "Reinstated?"), [-1, 1], False),
+    (("Cancelled", "Reinstated"), [1], False),
+    (("Cancelled", "Reinstated..."), [-1, 1], False),
+    (("Cancelled", "…"), [-1, 1], False),
+    (("Cancelled", "!!!"), [-1, 1], False),
+    (("作废", "恢复原约定"), [-1, 1], True),
+    (("作废", "恢复原约定？"), [-1, 1], False),
+    (("作废", "主持人：还在考虑……"), [-1, 1], False),
+    (("作废\nCancelled", "恢复原约定\nReinstated"), [-1, 1], True),
+    (("作废\nCancelled", "恢复原约定\nReinstated?"), [-1, 1], False),
     (("Cancelled.", "Reinstated?"), [-1, 1], False),
     (("Cancelled.", "Are we back?\nWieder da."), [-1, 1], False),
     (("Cancelled.", "Reinstated.", "Cut to black."), [-1, 1, 0], True),

@@ -151,9 +151,11 @@ def _live_premise(changes, intervening) -> bool:
         if type(change) is not int or change not in (-1, 0, 1):
             return False
         if change:
-            rows = cue.splitlines()
-            if (not any(sentence_end(row) == "statement" for row in rows)
-                    or any(sentence_end(row) == "question" for row in rows)):
+            # Missing terminal punctuation is common in subtitles. Explicit
+            # questions, unfinished fragments and punctuation alone are not evidence.
+            rows = [dialogue_body(row) for row in cue.splitlines() if row.strip()]
+            if not rows or any(not _words(row) or sentence_end(row) == "question"
+                               or suspended_answer(row) for row in rows):
                 return False
             active = change > 0
     return active
