@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.chat_styles import read_chat_styles
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_script
 from tests.static_app_parts import resolve_migrated_part_path
 from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
@@ -20,11 +21,7 @@ DOMAIN_HELPER = ROOT / "tests/helpers/flat-domain-source.cjs"
 
 def _install_chat_sync(page, domain: str = "app-chat-sync") -> None:
     """Unit shards can run without a prebuilt frontend. Compile the registered leaf in Node."""
-    source = json.dumps(f"static/app/{domain}.js")
-    script = f"process.stdout.write(require({json.dumps(str(DOMAIN_HELPER))}).flatDomainScript({source}));"
-    result = run_node_script("node", script, cwd=ROOT, capture_output=True, timeout=10)
-    assert result.returncode == 0, result.stderr
-    page.add_script_tag(content=result.stdout)
+    page.add_script_tag(content=flat_domain_source(f"static/app/{domain}.js"))
 
 
 def run_script(assertions: str) -> None:
