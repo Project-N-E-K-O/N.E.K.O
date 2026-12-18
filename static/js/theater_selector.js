@@ -248,13 +248,12 @@
         var requestEpoch = castOptionsEpoch;
         // 角色世代：切换角色后，切换之前发出的读取不得再改写页面绑定。
         var requestCharacterEpoch = characterEpoch;
+        // 保存期间发出的读取一定会被作废（保存开始和结束各递增一次保存世代），无论它早于还是晚于
+        // 保存收尾返回，保存收尾都得按服务端再读一次；在发起时就记下，晚返回的那次才不会被漏掉。
+        if (castSaveInFlight) castOptionsRereadPending = true;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
-        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) {
-            // 结果被作废：保存期间丢掉的这份可能是切角色之前的状态，保存收尾要按服务端再读一次。
-            if (castSaveInFlight) castOptionsRereadPending = true;
-            return false;
-        }
+        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) return false;
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
         // 只有成功的读取才占位：后发的那次读失败时，先发那次的结果仍可采用，页面不会停在旧值。
         if (readSeq < castOptionsAppliedSeq) return false;

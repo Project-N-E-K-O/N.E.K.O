@@ -362,6 +362,56 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_LATE_SWITCH_READ_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  // 切换发出的读取晚于保存收尾才返回：补读需求要在发起读取时就记下，否则它返回时保存已经结束，
+  // 那个「保存中」的条件不再成立，下拉就一直停在切换前的列表。
+  const isRead = request => /\/cast\/options$/.test(request.url) && request.options.method !== 'POST';
+  const isSave = request => /\/cast\/options$/.test(request.url) && request.options.method === 'POST';
+  function readIndexes() {
+    return requests.map((request, index) => (isRead(request) ? index : -1)).filter(index => index >= 0);
+  }
+  async function settleAt(index, status, data) {
+    const [request] = requests.splice(index, 1);
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle(predicate, status, data) {
+    for (let i = 0; i < 8 && !requests.some(predicate); i += 1) await tick();
+    const index = requests.findIndex(predicate);
+    assert.ok(index >= 0, '缺少预期的请求');
+    await settleAt(index, status, data);
+  }
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  assert.equal(readIndexes().length, 1, '切换应发出一次读取');
+  // 切换那次读取先挂着：保存先结束。
+  await settle(isSave, 200, { ok: true, enabled: true, character_id: 'cast_c' });
+  for (let i = 0; i < 60 && readIndexes().length < 2; i += 1) {
+    const index = requests.findIndex(request => !/\/cast\/options$/.test(request.url));
+    if (index < 0) { await tick(); await tick(); continue; }
+    const [request] = requests.splice(index, 1);
+    request.resolve({ status: 200, ok: true, json: async () => ({ ok: true, session: null, stories: [], archives: [] }) });
+    await tick();
+  }
+  assert.equal(readIndexes().length, 2, '保存收尾时必须补读一次，即使切换那次读取还没回来');
+  // 补读先返回：新的可登台角色进入下拉。
+  await settleAt(readIndexes()[1], 200, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_a', name: '测试猫娘' },
+  ] });
+  assert.match(element('#theater-cast-select').textContent, /测试猫娘/);
+  // 切换那次读取最后才返回：过期，不得把列表改回切换前的样子。
+  await settleAt(readIndexes()[0], 200, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.match(element('#theater-cast-select').textContent, /测试猫娘/, '晚返回的切换读取不得覆盖补读结果');
+  assert.equal(element('#theater-cast-select').value, 'cast_c');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
 _CAST_ACTIVE_SCENARIO = "async function run() {\n" + _CAST_LOADING.replace(
     "{ ok: true, session: null }",
     "{ ok: true, session: { session_id: 'session_a', status: 'active', revision: 3 } }",
@@ -623,6 +673,10 @@ def test_selector_ignores_a_cast_options_read_that_lands_during_the_save():
 
 def test_selector_rereads_the_cast_options_when_the_character_switched_during_a_save():
     _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_SAVE_SCENARIO)
+
+
+def test_selector_rereads_when_the_switched_read_returns_after_the_save():
+    _run_node(_OPTIONS_HARNESS + _CAST_LATE_SWITCH_READ_SCENARIO)
 
 
 def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():
