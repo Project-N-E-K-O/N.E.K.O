@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'frontend/app-shell/**'
+      - 'docs/design/ui-overhaul/playground/**'
+      - 'docs/design/ui-overhaul/tools/design-lint.cjs'
       - 'frontend/shared-contracts/**'
       - 'frontend/shared-yui-guide/**'
       - 'frontend/react-neko-chat/**'
@@ -48,6 +50,10 @@ jobs:
       - name: Typecheck
         working-directory: frontend/app-shell
         run: npm run typecheck
+
+      - name: Check offline playground settings
+        working-directory: frontend/app-shell
+        run: npm run check:playground
 
       - name: Run app-shell unit suite
         working-directory: frontend/app-shell

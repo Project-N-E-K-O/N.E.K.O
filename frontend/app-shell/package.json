@@ -9,6 +9,8 @@
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
+    "playground": "node scripts/build-playground.mjs",
+    "check:playground": "node scripts/build-playground.mjs --check",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
