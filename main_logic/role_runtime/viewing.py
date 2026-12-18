@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -48,6 +50,9 @@ class Invitation:
         self.session = getattr(owner.manager, "session", None)
         self.generation = owner.reload_generation
         self.extension = browser_extension()
+        self.role = owner.manager.lanlan_name
+        self.identifier = uuid.uuid4().hex
+        self.retired = asyncio.Event()
         self.expires = time.monotonic() + 60
 
     def current(self):
@@ -56,6 +61,7 @@ class Invitation:
         manager = self.owner.manager
         return (
             self.owner.current() and self.owner.reload_generation == self.generation
+            and manager.lanlan_name == self.role
             and self.controller is not None and self.controller is getattr(manager, "websocket", None)
             and self.session is not None and self.session is getattr(manager, "session", None)
             and self.extension and self.extension == browser_extension()
@@ -78,8 +84,13 @@ class Viewing:
         self.invitation = self.browser = None
         self._invited_at = None
 
+    def withdraw_invitation(self):
+        if self.invitation is not None:
+            self.invitation.retired.set()
+            self.invitation = None
+
     def stop_sharing(self):
-        self.invitation = None
+        self.withdraw_invitation()
         if self.browser is not None:
             self.browser.close()
 

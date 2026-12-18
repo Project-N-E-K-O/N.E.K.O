@@ -13,6 +13,7 @@ from starlette.requests import HTTPConnection
 from main_logic.role_runtime import expression, resources, runtime
 from main_logic.watch_together import caption_reader
 from main_routers import browser_viewing as browser
+from main_routers.browser_pairing import Pairing
 from main_routers import shared_state, terminal_control
 from utils.host_origin_guard import HostOriginGuardMiddleware
 
@@ -34,7 +35,7 @@ def say(owner, text):
 
 
 @pytest.fixture
-def desk(monkeypatch, request):
+def desk(monkeypatch, request, tmp_path):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_BROWSER_VIEWING", "1")
     monkeypatch.setenv("NEKO_BROWSER_CAPTION_LIMIT", "360")
@@ -67,11 +68,18 @@ def desk(monkeypatch, request):
         return runtime.get_runtime(manager)
 
     alice, bob = create("Alice"), create("Bob")
-    host = browser.BrowserHost()
+    # Business cases begin after pairing. Persistence and the two-way
+    # exchange have separate tests with their own temporary state.
+    host = browser.BrowserHost(state_dir=tmp_path / "desk", pair=paired)
+    host._book._paired = Pairing(_ID, bytes(32))
     yield alice, bob, host
     alice.revoke()
     bob.revoke()
     terminal_control.reset_for_tests()
+
+
+async def paired(socket, _key):
+    return socket
 
 
 class Socket:
@@ -94,9 +102,19 @@ class Socket:
         assert body["kind"] == kind
         return body
 
-    async def start(self, host):
-        self.inbox.put_nowait(_START)
+    async def preview(self, host):
         task = asyncio.create_task(host.serve(self))
+        offer = await self.next("preview")
+        assert set(offer) == {"kind", "invitation", "role", "expiresIn"}
+        assert 0 < offer["expiresIn"] <= 60000
+        return task, offer
+
+    def confirm(self, offer, **options):
+        self.inbox.put_nowait({**_START, "invitation": offer["invitation"], **options})
+
+    async def start(self, host):
+        task, offer = await self.preview(host)
+        self.confirm(offer)
         await self.next("ready")
         return task
 
@@ -146,8 +164,15 @@ async def test_selection_requires_a_single_live_invitation(desk, reason, monkeyp
     if reason == "no_budget":
         monkeypatch.setenv("NEKO_BROWSER_CAPTION_LIMIT", "0")
     sock = Socket()
-    sock.inbox.put_nowait({**_START, "analysis": reason != "no_analysis"})
-    await host.serve(sock)
+    if reason == "no_analysis":
+        task, offer = await sock.preview(host)
+        sock.confirm(offer, analysis=False)
+        await task
+        assert alice.component("viewing").invitation is not None
+    else:
+        await host.serve(sock)
+    if reason != "not_enabled":
+        assert await sock.next("reselect") == {"kind": "reselect"}
     assert sock.outbox.empty() and host.active is None
     alice.manager._config_manager.aget_model_api_config.assert_not_awaited()
 
@@ -170,14 +195,17 @@ async def test_only_an_observed_browser_player_replaces_the_builtin_video(desk, 
         sock.inbox.put_nowait({"kind": "revoke"})
         await task
     elif outcome != "pending":
+        task, offer = await sock.preview(host)
         if outcome == "expired":
             view.invitation.expires = 0
         if outcome == "no_model":
             alice.manager._config_manager.aget_model_api_config.return_value = {}
         if outcome == "send_timeout":
             sock.send_json = AsyncMock(side_effect=TimeoutError)
-        sock.inbox.put_nowait({**_START, "analysis": outcome != "declined"})
-        await host.serve(sock)
+        sock.confirm(offer, analysis=outcome != "declined")
+        await task
+        if outcome in {"expired", "declined"}:
+            await sock.next("reselect")
         assert sock.outbox.empty()
 
     # A successful handoff also rejects late reports from the old video.
@@ -435,3 +463,154 @@ async def test_independent_asr_owns_only_its_own_speech_rotation(desk, other_spe
     finally:
         sock.inbox.put_nowait({"kind": "revoke"})
         await task
+
+
+@pytest.mark.parametrize("change", ["same_role", "new_role", "two", "reopened", "role_session"])
+async def test_preview_requires_confirmation_for_the_same_invitation(desk, change):
+    alice, bob, host = desk
+    say(alice, "/neko watch")
+    sock = Socket()
+    task, offer = await sock.preview(host)
+    assert offer["role"] == "Alice"
+    assert host.active is None and host.budget is None
+    assert alice.component("viewing").invitation.identifier == offer["invitation"]
+    if change == "same_role":
+        say(alice, "/neko watch")
+    elif change == "new_role":
+        say(alice, "/neko work")
+        say(bob, "/neko watch")
+    elif change == "two":
+        say(bob, "/neko watch")
+    elif change == "reopened":
+        alice.manager.websocket = None
+    else:
+        alice.manager.session = SimpleNamespace()
+    sock.confirm(offer)
+    await sock.next("reselect")
+    await task
+    assert host.active is None and host.budget is None
+    for owner in alice, bob:
+        owner.manager._config_manager.aget_model_api_config.assert_not_awaited()
+    if change in {"new_role", "same_role"}:
+        second = Socket()
+        task, fresh = await second.preview(host)
+        assert fresh["role"] == ("Bob" if change == "new_role" else "Alice")
+        assert fresh["invitation"] != offer["invitation"]
+        second.confirm(fresh)
+        await second.next("ready")
+        second.inbox.put_nowait({"kind": "revoke"})
+        await task
+
+
+async def test_replacement_ends_open_preview_before_user_clicks(desk):
+    alice, _, host = desk
+    say(alice, "/neko watch")
+    sock = Socket()
+    task, offer = await sock.preview(host)
+    say(alice, "/neko watch")
+    await sock.next("reselect")
+    await task
+    assert alice.component("viewing").invitation.identifier != offer["invitation"]
+
+
+async def test_local_setup_is_separate_from_inviting_and_can_be_forgotten(desk, tmp_path):
+    alice, _, _ = desk
+    controller = alice.manager.websocket
+    controller.send_json = AsyncMock()
+    directory = tmp_path / "first"
+    host = browser.BrowserHost(state_dir=directory, pair=paired)
+
+    async def command(host, op):
+        await host.control(alice.manager, controller, {"action": "browser_pairing", "op": op})
+        return controller.send_json.await_args.args[0]
+
+    assert not terminal_control._is_mirrored_type("browser_pairing")
+    assert await host.guide(alice.manager, controller, "first-watch")
+    assert controller.send_json.await_args.args[0] == {
+        "type": "browser_pairing", "state": "unpaired", "prompt": True, "request_id": "first-watch",
+    }
+    assert not directory.exists()
+    assert alice.component("viewing").invitation is None
+    pending = await command(host, "begin")
+    assert pending["state"] == "pending" and pending["expiresIn"] == 300000
+    assert len(pending["code"]) == 43
+    assert "code" not in await command(host, "status")
+    assert not directory.exists()
+    assert (await command(host, "cancel"))["state"] == "unpaired"
+    assert not directory.exists()
+    assert (await command(host, "begin"))["state"] == "pending"
+    host.depart(controller)
+    assert (await command(host, "status"))["state"] == "unpaired"
+    assert (await command(host, "begin"))["state"] == "pending"
+    sock = Socket()
+    await host.serve(sock)
+    assert await sock.next("reselect") == {"kind": "reselect"}
+    assert controller.send_json.await_args.args[0] == {"type": "browser_pairing", "state": "paired"}
+    assert host.active is None and not await host.guide(alice.manager, controller)
+    host = browser.BrowserHost(state_dir=directory, pair=paired)
+    assert (await command(host, "status"))["state"] == "paired"
+    say(alice, "/neko watch")
+    sock = Socket()
+    task = await sock.start(host)
+    assert (await command(host, "forget"))["state"] == "unpaired"
+    await task
+    assert host.active is None
+    restarted = browser.BrowserHost(state_dir=directory, pair=paired)
+    assert (await command(restarted, "status"))["state"] == "unpaired"
+
+
+async def test_unpaired_host_never_previews_or_consumes_an_invitation(desk, tmp_path):
+    alice, _, _ = desk
+    say(alice, "/neko watch")
+    invite = alice.component("viewing").invitation
+    assert invite is not None
+    host = browser.BrowserHost(state_dir=tmp_path / "unpaired", pair=paired)
+    sock = Socket()
+    await host.serve(sock)
+    assert sock.outbox.empty() and host.active is None
+    assert alice.component("viewing").invitation is invite
+    alice.manager._config_manager.aget_model_api_config.assert_not_awaited()
+
+
+@pytest.mark.parametrize("finish", ["cancel", "pair"])
+async def test_first_watch_guidance_stays_local_and_next_chat_is_ordinary(monkeypatch, tmp_path, finish):
+    from tests.unit.test_terminal_control import _close, _two_terminals
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_BROWSER_VIEWING", "1")
+    monkeypatch.setenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", _ID)
+    monkeypatch.delenv("NEKO_BEHIND_PROXY", raising=False)
+    terminal_control.reset_for_tests()
+    host = browser.BrowserHost(state_dir=tmp_path / "state", pair=paired)
+    monkeypatch.setattr(browser, "browser_host", host)
+    manager, _, sender, sender_task, reader, reader_task = await _two_terminals(monkeypatch)
+    manager.lanlan_name = "Lan"
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Lan": manager})
+    connection = HTTPConnection(scope(path="/ws/Lan", origin="http://127.0.0.1:48911"))
+    sender.client, sender.url, sender.headers = connection.client, connection.url, connection.headers
+
+    def notices(window):
+        return [frame for frame in window.frames() if frame.get("type") == "browser_pairing"]
+
+    try:
+        chat = dict(action="stream_data", input_type="text", source="react-chat-window")
+        sender.push({**chat, "data": "/neko watch", "request_id": "first-watch"})
+        await until(lambda: notices(sender))
+        assert notices(sender) == [{
+            "type": "browser_pairing", "state": "unpaired", "prompt": True, "request_id": "first-watch",
+        }]
+        sender.push({"action": "browser_pairing", "op": "begin"})
+        await until(lambda: notices(sender)[-1]["state"] == "pending")
+        if finish == "cancel":
+            sender.push({"action": "browser_pairing", "op": "cancel"})
+            await until(lambda: notices(sender)[-1]["state"] == "unpaired")
+        else:
+            await host.serve(Socket())
+            await until(lambda: notices(sender)[-1]["state"] == "paired")
+        sender.push({**chat, "data": "你好", "request_id": "next-chat"})
+        await until(lambda: any(kind == "stream_data" for kind, _ in manager.calls))
+        assert [data["data"] for kind, data in manager.calls if kind == "stream_data"] == ["你好"]
+        assert not notices(reader)
+    finally:
+        await _close((reader, reader_task), (sender, sender_task))
+        terminal_control.reset_for_tests()

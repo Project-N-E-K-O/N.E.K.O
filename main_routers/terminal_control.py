@@ -91,6 +91,7 @@ UNMIRRORED_TYPES = frozenset({
     # Status codes change local state (e.g. stop recording).
     "status",
     # The controller's own input, microphone and screenshots.
+    "browser_pairing",
     "activity_context_prompt",
     "avatar_interaction_ack",
     "reviewed_input_activity",

@@ -20,6 +20,7 @@ from utils.theater_activity import is_theater_active
 from utils.token_tracker.call_context import llm_call_context
 
 from . import shared_state, terminal_control
+from .browser_pairing import PairingBook
 
 
 def _local(socket):
@@ -115,8 +116,9 @@ class _ReadingWindow:
 class Viewing:
     """A page can only publish a quip that was visible through a readable gap."""
 
-    def __init__(self, socket, invite, budget):
+    def __init__(self, socket, channel, invite, budget):
         self.socket = socket
+        self.channel = channel
         self.invitation = invite
         self.manager = invite.owner.manager
         self.view = invite.owner.component("viewing")
@@ -281,7 +283,7 @@ class Viewing:
         observing = False
         first = True
         while self.current():
-            body = await _receive(self.socket, 15 if first else 25 if self.paused else 2)
+            body = await _receive(self.channel, 15 if first else 25 if self.paused else 2)
             first = False
             if body.get("kind") == "revoke" or not self.current():
                 break
@@ -297,7 +299,7 @@ class Viewing:
         # cancellation behind that write without blocking the user's turn.
         async with asyncio.timeout(0.25), self._sending:
             if not self.closed:
-                await self.socket.send_json(body)
+                await self.channel.send_json(body)
 
     async def _receipt(self, body, seq, at):
         now = time.monotonic()
@@ -402,28 +404,157 @@ class Viewing:
             await self.send({"kind": "line", "seq": seq, "line": item.line})
 
 
+async def _paired(socket, key):
+    from .paired_channel import open_paired_channel
+
+    return await open_paired_channel(socket, key)
+
+
+def _control_current(manager, socket):
+    if (not settings.browser_extension() or is_remote_backend_deployment() or is_behind_proxy()
+            or not _local(socket)):
+        return False
+    holder = terminal_control.current_viewing_controller(manager)
+    return (
+        holder is not None and holder.websocket is socket
+        and shared_state.get_session_manager().get(manager.lanlan_name) is manager
+    )
+
+
+async def _notify(controller, **fields):
+    # A dedicated, unmirrored message. Never put a pairing into chat history.
+    try:
+        async with asyncio.timeout(1):
+            await controller.send_json({"type": "browser_pairing", **fields})
+    except (TimeoutError, WebSocketDisconnect, RuntimeError, OSError):
+        # The user can check pairing status after reopening their controller.
+        return
+
+
 class BrowserHost:
     """One observer and one rolling analysis allowance per desktop process."""
 
-    def __init__(self):
+    def __init__(self, *, state_dir=None, pair=_paired):
         self.active = None
         self.budget = None
+        self._pair = pair
+        self._book = PairingBook(state_dir)
+
+    def _revoke(self):
+        if self.active:
+            self.active.close()
+        for manager in shared_state.get_session_manager().values():
+            owner = getattr(manager, "_role_runtime", None)
+            view = owner and owner.component("viewing")
+            if view:
+                view.stop_sharing()
+
+    async def control(self, manager, socket, message):
+        op = message.get("op")
+        if op not in ("status", "begin", "cancel", "forget"):
+            return
+        if not _control_current(manager, socket):
+            await _notify(socket, state="disabled")
+            return
+        try:
+            status = await self._book.control(
+                settings.browser_extension(), manager, socket, op, _control_current, self._revoke,
+            )
+        except (OSError, ValueError, RuntimeError):
+            status = {"state": "error"}
+        if not _control_current(manager, socket):
+            return
+        await _notify(socket, **status)
+
+    def depart(self, socket):
+        self._book.depart(socket)
+        if self.active and self.active.invitation.controller is socket:
+            self.active.close()
+        for manager in shared_state.get_session_manager().values():
+            owner = getattr(manager, "_role_runtime", None)
+            view = owner and owner.component("viewing")
+            if view and view.invitation and view.invitation.controller is socket:
+                view.withdraw_invitation()
+
+    async def guide(self, manager, socket, request_id=None) -> bool:
+        """Intercept only an unpaired /neko watch before chat submission."""
+        if not settings.browser_extension():
+            return False
+        if not _control_current(manager, socket):
+            return True
+        try:
+            info = await self._book.control(
+                settings.browser_extension(), manager, socket, "status", _control_current, self._revoke,
+            )
+        except (OSError, ValueError, RuntimeError):
+            info = {"state": "error"}
+        if not _control_current(manager, socket):
+            return True
+        if info["state"] == "paired":
+            return False
+        if isinstance(request_id, str) and request_id:
+            info["request_id"] = request_id
+        await _notify(socket, prompt=True, **info)
+        return True
+
+    async def _preview(self, channel, pair):
+        invite = _target()
+        if invite is None or self.active is not None or not resources.caption_limit():
+            return None
+        remaining = invite.expires - time.monotonic()
+        if remaining <= 0:
+            return None
+        async with asyncio.timeout(1):
+            await channel.send_json({
+                "kind": "preview", "role": invite.role, "invitation": invite.identifier,
+                "expiresIn": max(1, int(remaining * 1000)),
+            })
+        # End stale previews immediately when the invitation or pairing changes.
+        reply = asyncio.create_task(_receive(channel, remaining))
+        tasks = (reply, asyncio.create_task(invite.retired.wait()), asyncio.create_task(pair.retired.wait()))
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if reply.cancelled() or pair.retired.is_set() or invite.retired.is_set():
+            return None
+        try:
+            body = reply.result()
+        except TimeoutError:
+            return None
+        if (body.keys() != {"kind", "invitation", "captions", "analysis"} or body["kind"] != "start"
+                or body["captions"] is not True or body["analysis"] is not True
+                or body["invitation"] != invite.identifier or self.active is not None
+                or _target() is not invite):
+            return None
+        return invite
 
     async def serve(self, socket: WebSocket):
         view = None
         code = 1008
         try:
-            if self.active is not None or not paired_caption_extension(socket.scope):
+            if not paired_caption_extension(socket.scope):
                 return
-            invite = _target()
-            if invite is None:
+            pair = await self._book.candidate(settings.browser_extension(), _control_current)
+            if pair is None or pair.retired.is_set():
                 return
             await socket.accept()
-            body = await _receive(socket, 5)
-            if (body.keys() != {"kind", "captions", "analysis"} or body["kind"] != "start"
-                    or body["captions"] is not True or body["analysis"] is not True
-                    or invite is not _target() or self.active is not None
-                    or not paired_caption_extension(socket.scope)):
+            channel = await self._pair(socket, pair.key)
+            if channel is None or not paired_caption_extension(socket.scope):
+                return
+            notify = await self._book.confirm(pair, _control_current)
+            if notify and _control_current(*notify):
+                await _notify(notify[1], state="paired")
+            if pair.retired.is_set():
+                return
+            invite = await self._preview(channel, pair)
+            if pair.retired.is_set() or not paired_caption_extension(socket.scope):
+                return
+            if invite is None:
+                async with asyncio.timeout(1):
+                    await channel.send_json({"kind": "reselect"})
                 return
             limit = resources.caption_limit()
             if not limit:
@@ -432,8 +563,8 @@ class BrowserHost:
                 self.budget = ReadingBudget(limit)
             else:
                 self.budget.limit = limit
-            view = Viewing(socket, invite, self.budget)
-            view.view.invitation = None
+            view = Viewing(socket, channel, invite, self.budget)
+            view.view.withdraw_invitation()
             self.active = view.view.browser = view
             await view.start()
             code = 1000
