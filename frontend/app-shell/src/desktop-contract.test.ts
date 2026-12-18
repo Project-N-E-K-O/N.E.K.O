@@ -5,9 +5,12 @@ import ts from 'typescript';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import contract from '@neko/shared-contracts/desktop-contract.v1.json';
 import {
-  type ChatRendererCommand, CHAT_SURFACE_PROTOCOL_VERSION, CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
+  type ChatRendererCommand, type ChatSurfaceSnapshot, type MinimizedImplementation,
+  CHAT_SURFACE_PROTOCOL_VERSION, CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
   CHAT_RENDERER_COMMAND_KINDS, CHAT_SURFACE_COMMAND_KINDS,
+  CURRENT_MINIMIZED_IMPLEMENTATIONS, LEGACY_MINIMIZED_IMPLEMENTATIONS,
   VALID_COMPACT_CHAT_STATES, VALID_HOST_KINDS, VALID_MINIMIZED_IMPLEMENTATIONS,
+  isValidMinimizedImplementation,
   VALID_SUPPRESSION_REASONS,
 } from '@neko/shared-contracts/chat-surface-protocol';
 
@@ -75,12 +78,26 @@ describe('desktop contract v1', () => {
     expect(surface.rendererCommands).toEqual([...CHAT_RENDERER_COMMAND_KINDS]);
     for (const [declared, implemented] of [
       [surface.compactStates, VALID_COMPACT_CHAT_STATES],
-      [surface.minimizedImplementations, VALID_MINIMIZED_IMPLEMENTATIONS],
+      [surface.minimizedImplementations, CURRENT_MINIMIZED_IMPLEMENTATIONS],
+      [surface.legacyMinimizedImplementations, LEGACY_MINIMIZED_IMPLEMENTATIONS],
       [surface.hosts, VALID_HOST_KINDS],
       [surface.suppressionReasons, VALID_SUPPRESSION_REASONS],
     ] as const) {
       expect([...declared].sort()).toEqual([...implemented].sort());
     }
+  });
+
+  it('accepts both current and older desktop v1 snapshots without accepting other carriers', () => {
+    type Accepted = typeof CURRENT_MINIMIZED_IMPLEMENTATIONS[number]
+      | typeof LEGACY_MINIMIZED_IMPLEMENTATIONS[number];
+    expectTypeOf<MinimizedImplementation>().toEqualTypeOf<Accepted>();
+    expectTypeOf<ChatSurfaceSnapshot['minimizedImplementation']>().toEqualTypeOf<Accepted | null | undefined>();
+    const { minimizedImplementations, legacyMinimizedImplementations } = contract.surface;
+    const accepted = [...minimizedImplementations, ...legacyMinimizedImplementations];
+    expect(new Set(accepted).size).toBe(accepted.length);
+    expect([...VALID_MINIMIZED_IMPLEMENTATIONS].sort()).toEqual(accepted.sort());
+    for (const value of accepted) expect(isValidMinimizedImplementation(value), value).toBe(true);
+    expect(isValidMinimizedImplementation('unknown-carrier')).toBe(false);
   });
 
   it('keeps page exports, preload consumers and surface calls connected', () => {

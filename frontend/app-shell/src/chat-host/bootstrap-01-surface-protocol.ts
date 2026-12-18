@@ -11,9 +11,8 @@
  *   runs: eagerly attaches `neko:chat-surface-state-snapshot` listener ->
  *   synchronously hydrates `getLatestSnapshot()` -> falls back to
  *   `dispatchCommand({ kind: 'get-snapshot' })` when no snapshot has arrived yet.
- * - Accepts all 6 first-class `MinimizedImplementation` variants (including
- *   Win/macOS packaged default `external-ball-opacity-carrier` and
- *   `external-ball-shape-carrier`).
+ * - Accepts current desktop snapshots and the two legacy Windows/macOS
+ *   external ball carriers used by older v1 desktop releases.
  * - Enforces cross-repo same-window convention: ALWAYS `hostKind !== 'standalone'`
  *   (never hardcode `hostKind === 'pet'`).
  * - Enforces A6.2: consumes accompanying `snapshot` from command replies

@@ -185,9 +185,11 @@
       "toggle-mic-mute"
     ],
     "compactStates": ["default", "options", "input"],
-    "minimizedImplementations": [
+    "legacyMinimizedImplementations": [
       "external-ball-opacity-carrier",
-      "external-ball-shape-carrier",
+      "external-ball-shape-carrier"
+    ],
+    "minimizedImplementations": [
       "external-ball-x11-dom-carrier",
       "external-ball-niri-shape-carrier",
       "native-wayland-self-ball",
