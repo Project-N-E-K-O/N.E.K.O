@@ -3091,6 +3091,25 @@ def test_tts_layering_holds_on_the_real_tree(contract_checker) -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("module", ["tts_runtime.py", "tts_pipeline.py"])
+def test_microphone_ingress_cannot_migrate_to_synthesis(contract_checker, tmp_path, module) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / module
+    probe.write_text(
+        "from main_logic.asr_client import runtime\n"
+        "def _enqueue_audio_stream_data(self, message):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    messages = [
+        violation.message for violation in contract_checker.run(tmp_path)
+        if violation.path == probe and violation.code == "ASR_LAYERING"
+    ]
+    assert any("must not import main_logic.asr_client" in message for message in messages)
+    assert any("_enqueue_audio_stream_data" in message for message in messages)
+
+
+@pytest.mark.unit
 def test_run_wires_tts_layering_on_core_package(contract_checker, tmp_path) -> None:
     _write_minimal_core_layout(tmp_path)
     probe = tmp_path / "main_logic" / "core" / "tts_runtime.py"

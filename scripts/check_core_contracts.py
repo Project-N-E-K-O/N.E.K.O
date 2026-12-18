@@ -164,6 +164,7 @@ ASR_BRIDGE_OWNER_SUBMODULES = (
     "asr_turn_dispatch",
 )
 SESSION_COLLABORATOR_OWNER_SUBMODULES = (
+    "tts_pipeline",
     "reply_turn",
     "tool_dispatch",
     "session_shutdown",
@@ -3012,7 +3013,7 @@ def run(root: Path) -> list[Violation]:
     # -- ASR_LAYERING: keep microphone ingress, Core integration, and provider
     # runtime ownership on their explicit sides of the composition boundary.
     asr_bridge_path = core_dir / "asr_runtime.py"
-    tts_path = core_dir / "tts_runtime.py"
+    tts_paths = (core_dir / "tts_runtime.py", core_dir / "tts_pipeline.py")
     streaming_path = core_dir / "streaming.py"
     asr_client_dir = root / "main_logic" / "asr_client"
     asr_component_path = asr_client_dir / "runtime.py"
@@ -3028,7 +3029,7 @@ def run(root: Path) -> list[Violation]:
     speaker_shadow_runtime = speaker_shadow_dir / "runtime.py"
     for required, violation_code in (
         (asr_bridge_path, "ASR_LAYERING"),
-        (tts_path, "ASR_LAYERING"),
+        *((path, "ASR_LAYERING") for path in tts_paths),
         (streaming_path, "ASR_LAYERING"),
         (asr_client_dir, "ASR_LAYERING"),
         (asr_component_path, "ASR_LAYERING"),
@@ -3050,7 +3051,9 @@ def run(root: Path) -> list[Violation]:
                 f"required layering path is missing ({violation_code})",
             ))
 
-    if tts_path.exists():
+    for tts_path in tts_paths:
+        if not tts_path.exists():
+            continue
         tts_tree = parse(tts_path)
         tts_pkg = ".".join(tts_path.relative_to(root).parts[:-1])
         tts_alias_paths = module_alias_paths(tts_tree, tts_pkg)
@@ -3072,7 +3075,7 @@ def run(root: Path) -> list[Violation]:
                     node.lineno,
                     node.col_offset,
                     "ASR_LAYERING",
-                    "tts_runtime.py must not import main_logic.asr_client",
+                    f"{tts_path.name} must not import main_logic.asr_client",
                 ))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
                 node.name in forbidden_ingress_methods
@@ -3086,7 +3089,7 @@ def run(root: Path) -> list[Violation]:
                 ))
         violations.extend(_dynamic_import_violations(
             tts_path, tts_tree, tts_alias_paths,
-            "main_logic.asr_client", "tts_runtime.py",
+            "main_logic.asr_client", tts_path.name,
         ))
 
     if asr_client_dir.exists():

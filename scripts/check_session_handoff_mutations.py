@@ -58,10 +58,10 @@ def run_mutant(name):
 
     isolate_test_process()
 
-    from main_logic.core.tts_runtime import TtsRuntimeMixin
+    from main_logic.core.tts_pipeline import TtsPipelineCoordinator
     from main_logic.core.tts_lifecycle import TtsLifecycleMixin
     from main_logic.core.session_lifecycle import SessionOwnershipMixin
-    import main_logic.core.tts_runtime as tts_module
+    import main_logic.core.tts_pipeline as tts_module
     import main_logic.core.tts_lifecycle as tts_lifecycle_module
     import main_logic.core.session_lifecycle as session_module
     for module in (tts_module, tts_lifecycle_module, session_module):
@@ -74,16 +74,16 @@ def run_mutant(name):
     elif name == "capacity":
         TtsLifecycleMixin._tts_capacity_limit = lambda self, worker=None: 99
     elif name == "cleanup_shield":
-        replace_method(TtsRuntimeMixin, "_teardown_tts_runtime", tts_module.__dict__,
+        replace_method(TtsPipelineCoordinator, "_teardown_tts_runtime", tts_module.__dict__,
                        "asyncio.shield(runtime.cleanup_task)", "runtime.cleanup_task")
     elif name == "notification_owner":
-        replace_method(TtsRuntimeMixin, "tts_response_handler", tts_module.__dict__,
-                       "await self.send_status(data[1])", "self._fire_task(self.send_status(data[1]))")
+        replace_method(TtsPipelineCoordinator, "tts_response_handler", tts_module.__dict__,
+                       "await host.send_status(data[1])", "host._fire_task(host.send_status(data[1]))")
     elif name == "hot_swap_callbacks":
         replace_method(SessionOwnershipMixin, "_close_connection_record", session_module.__dict__,
                        "callbacks = tuple(record.callbacks - {initiating_task})", "callbacks = ()")
     elif name == "queue_consumer":
-        replace_method(TtsRuntimeMixin, "tts_response_handler", tts_module.__dict__,
+        replace_method(TtsPipelineCoordinator, "tts_response_handler", tts_module.__dict__,
                        "while not pending_get.done():\n"
                        "                    try:\n"
                        "                        await asyncio.shield(pending_get)\n"

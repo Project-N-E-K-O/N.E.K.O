@@ -38,6 +38,7 @@ import path ``main_logic.core`` is unchanged):
 - ``client_bootstrap``: client construction, lifecycle callbacks and listener recovery.
 - ``reply_turn``: reply ownership, continuation links and deferred turn completion.
 - ``tool_dispatch``: tool invocation, result routing and registry synchronization.
+- ``tts_pipeline``: TTS worker lifecycle, interrupt acknowledgements and response delivery.
 - ``manager``: ``LLMSessionManager`` -- ``__init__`` (the single home of
   every instance attribute) assembled from the domain mixin modules
   (``context_append``, ``focus``, ``tts_runtime``, ``turn``,
@@ -273,6 +274,7 @@ from .session_shutdown import SessionShutdownCoordinator  # noqa: F401
 from .client_bootstrap import ClientBootstrapCoordinator  # noqa: F401
 from .reply_turn import ReplyTurnCoordinator  # noqa: F401
 from .tool_dispatch import ToolDispatchCoordinator  # noqa: F401
+from .tts_pipeline import TtsPipelineCoordinator  # noqa: F401
 from .task_outcome import (  # noqa: F401
     ManagerTaskOutcomeHost,
     TaskOutcomeCoordinator,

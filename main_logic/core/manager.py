@@ -30,6 +30,7 @@ from main_logic.proactive_delivery import ProactiveDeliveryManager
 from config import MEMORY_SERVER_PORT, AVATAR_INTERACTION_DEDUPE_MAX_ITEMS
 from utils.config_manager import get_config_manager
 from queue import Queue
+from threading import Thread
 import soxr
 from ._shared import logger, ContextAppendResult
 
@@ -41,6 +42,7 @@ from .session_shutdown import SessionShutdownCoordinator
 from .client_bootstrap import ClientBootstrapCoordinator
 from .reply_turn import ReplyTurnCoordinator
 from .tool_dispatch import ToolDispatchCoordinator
+from .tts_pipeline import TtsPipelineCoordinator
 from .context_append import ContextAppendMixin
 from .focus import FocusMixin
 from .tts_runtime import TtsRuntimeMixin
@@ -288,6 +290,7 @@ class LLMSessionManager(
         self._task_outcome = self._init_task_outcome_coordinator()
         self._session_start_guard = self._init_session_start_guard_coordinator()
         self._session_renewal = self._init_session_renewal_coordinator()
+        self._tts_pipeline = TtsPipelineCoordinator(self)
         self._reply_turn = ReplyTurnCoordinator(self)
         self._tool_dispatch = ToolDispatchCoordinator(self)
         self._session_shutdown = SessionShutdownCoordinator(self)
