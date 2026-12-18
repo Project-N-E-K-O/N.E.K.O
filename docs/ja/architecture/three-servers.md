@@ -85,6 +85,8 @@ Main Server は公開 `/api/agent/*` surface をこれら内部 service へ prox
 
 Agent は対応 SUB/PULL/PUSH mirror socket に connect します。Bridge は synchronous ZeroMQ socket を background receive thread で扱います。Agent → Main delivery に HTTP fallback はありません。タスクについての報告はホストの outbox に残り、bridge が受け取るまで再試行されます。
 
+上表は既定の通信方式です。統合プロセスを起動する前に `NEKO_AGENT_EVENT_TRANSPORT=inprocess` を設定すると、3 サービスのヘルスチェック完了後にターンの確認要求と Agent からの応答が共有イベントループで配信されます。JSON スナップショット、ACK と再試行、終了時に配信先サービスが処理中のタスクを待つ仕組みは維持されます。このモードでは `:48963` をバインドしません。セッション配信には引き続き `:48961` の PUB/SUB を使い、プラグインからのメッセージは `:48962` の PULL で受信します。環境変数を解除するか `zmq` に設定すると既定の方式に戻ります。独立プロセスでは常に ZeroMQ が使われます。
+
 ### Task execution path
 
 1. メインの対話モデルが `dispatch_task` ツールを呼びます。`main_logic/core/tool_calling.py` がその一文を `:48915` の `/nekopower/dispatch` へ POST し、レシートをモデルへ返します。

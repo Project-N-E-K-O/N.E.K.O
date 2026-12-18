@@ -13,7 +13,11 @@
 # limitations under the License.
 
 """
-ZeroMQ event bus for main_server <-> agent_server communication.
+Event bus for main_server <-> agent_server communication.
+
+ZeroMQ remains the default and always serves session broadcasts and external
+plugin events. A launcher-owned merged loop can opt into local handoff for
+point-to-point turn checks and Agent replies.
 
 Important: this uses the **synchronous** zmq.Context + zmq.Socket, running
 recv on a background daemon thread. The reason is that zmq.asyncio.Socket.recv
@@ -34,6 +38,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 import orjson
 
+from main_logic.agent_event_transport import InProcessEndpoint, Submit, merged_event_bus
 from utils.logger_config import get_module_logger
 
 try:
@@ -148,15 +153,16 @@ _ack_waiters_lock = threading.Lock()
 # ---------------------------------------------------------------------------
 
 class MainServerAgentBridge:
-    """Runs inside the main_server process; binds PUB, PUSH(analyze), PULL(agent→main).
+    """Binds session PUB and plugin PULL, plus analysis PUSH outside direct mode.
 
-    The PUSH socket is the acknowledged request channel. It still carries the
+    The analysis lane carries acknowledged requests. It still carries the
     name of the analyzer it was built for; what travels on it now is the
     request to check a finished turn (``publish_turn_check_reliably``).
     """
 
     def __init__(self, on_agent_event: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
         self.on_agent_event = on_agent_event
+        self._direct: InProcessEndpoint | None = None
         self.ctx: Any = None
         self.pub: Any = None
         self.analyze_push: Any = None
@@ -178,10 +184,14 @@ class MainServerAgentBridge:
         self.pub.setsockopt(zmq.LINGER, 1000)
         self.pub.bind(SESSION_PUB_ADDR)
 
-        self.analyze_push = self.ctx.socket(zmq.PUSH)
-        self.analyze_push.setsockopt(zmq.LINGER, 1000)
-        self.analyze_push.bind(ANALYZE_PUSH_ADDR)
+        direct_bus = merged_event_bus()
+        if direct_bus is None:
+            self.analyze_push = self.ctx.socket(zmq.PUSH)
+            self.analyze_push.setsockopt(zmq.LINGER, 1000)
+            self.analyze_push.bind(ANALYZE_PUSH_ADDR)
 
+        # plugin.server.messaging.proactive_bridge is a separate process
+        # even in merged mode. Keep its receiver and normal dispatch intact.
         self.pull = self.ctx.socket(zmq.PULL)
         self.pull.setsockopt(zmq.LINGER, 1000)
         self.pull.setsockopt(zmq.RCVTIMEO, 1000)
@@ -189,6 +199,8 @@ class MainServerAgentBridge:
 
         self.owner_loop = asyncio.get_running_loop()
         self.owner_thread_id = threading.get_ident()
+        if direct_bus is not None:
+            self._direct = direct_bus.connect("main", self._receive_direct)
         self.ready = True
 
         self._recv_thread = threading.Thread(
@@ -198,6 +210,10 @@ class MainServerAgentBridge:
         logger.info("[EventBus] Main bridge started (pid=%s)", os.getpid())
 
     # -- Background reception (agent -> main) -------------------------------------------
+
+    def _receive_direct(self, event: Dict[str, Any], submit: Submit) -> bool:
+        submit(self.on_agent_event(event))
+        return True
 
     def _recv_thread_fn(self) -> None:
         while not self._stop.is_set():
@@ -226,7 +242,11 @@ class MainServerAgentBridge:
             return False
 
     async def publish_analyze_request(self, event: Dict[str, Any]) -> bool:
-        if not self.ready or self.analyze_push is None:
+        if not self.ready:
+            return False
+        if self._direct is not None:
+            return await self._direct.send(event)
+        if self.analyze_push is None:
             return False
         try:
             self.analyze_push.send(orjson.dumps(event), zmq.NOBLOCK)
@@ -238,6 +258,9 @@ class MainServerAgentBridge:
         """Shut down ZMQ resources and background thread."""
         self._stop.set()
         self.ready = False
+        if self._direct is not None:
+            self._direct.close()
+            self._direct = None
         if self._recv_thread is not None:
             await asyncio.to_thread(self._recv_thread.join, 2.0)
         for sock in (self.pull, self.analyze_push, self.pub):
@@ -273,11 +296,15 @@ class MainServerAgentBridge:
 # agent_server-side bridge.
 # ---------------------------------------------------------------------------
 
+_Handoff = concurrent.futures.Future[Any] | asyncio.Future[Any]
+
+
 class AgentServerEventBridge:
-    """Runs inside the agent_server process; connects SUB, PULL(analyze), PUSH(agent→main)."""
+    """Receives session broadcasts and pairs the request and reply transports."""
 
     def __init__(self, on_session_event: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
         self.on_session_event = on_session_event
+        self._direct: InProcessEndpoint | None = None
         self.ctx: Any = None
         self.sub: Any = None
         self.analyze_pull: Any = None
@@ -294,7 +321,7 @@ class AgentServerEventBridge:
         # tracked: they are lossy by contract, while everything else arriving on
         # these sockets (acks, lifecycle signals, analyze requests, conversation
         # turns) is small and must not be dropped.
-        self._inflight_frames: set["concurrent.futures.Future[Any]"] = set()
+        self._inflight_frames: set[_Handoff] = set()
         self._inflight_lock = threading.Lock()
         self.frame_handoff_drops = 0
 
@@ -311,14 +338,18 @@ class AgentServerEventBridge:
         self.sub.connect(SESSION_PUB_ADDR)
         self.sub.setsockopt_string(zmq.SUBSCRIBE, "")
 
-        self.analyze_pull = self.ctx.socket(zmq.PULL)
-        self.analyze_pull.setsockopt(zmq.LINGER, 1000)
-        self.analyze_pull.setsockopt(zmq.RCVTIMEO, 1000)
-        self.analyze_pull.connect(ANALYZE_PUSH_ADDR)
+        direct_bus = merged_event_bus()
+        if direct_bus is None:
+            self.analyze_pull = self.ctx.socket(zmq.PULL)
+            self.analyze_pull.setsockopt(zmq.LINGER, 1000)
+            self.analyze_pull.setsockopt(zmq.RCVTIMEO, 1000)
+            self.analyze_pull.connect(ANALYZE_PUSH_ADDR)
 
-        self.push = self.ctx.socket(zmq.PUSH)
-        self.push.setsockopt(zmq.LINGER, 1000)
-        self.push.connect(AGENT_PUSH_ADDR)
+            self.push = self.ctx.socket(zmq.PUSH)
+            self.push.setsockopt(zmq.LINGER, 1000)
+            self.push.connect(AGENT_PUSH_ADDR)
+        else:
+            self._direct = direct_bus.connect("agent", self._submit_to_loop)
 
         self._owner_loop = asyncio.get_running_loop()
         self.ready = True
@@ -328,16 +359,20 @@ class AgentServerEventBridge:
         )
         self._recv_thread.start()
 
-        self._analyze_recv_thread = threading.Thread(
-            target=self._recv_analyze_fn, name="zmq-agent-analyze", daemon=True,
-        )
-        self._analyze_recv_thread.start()
+        if self.analyze_pull is not None:
+            self._analyze_recv_thread = threading.Thread(
+                target=self._recv_analyze_fn, name="zmq-agent-analyze", daemon=True,
+            )
+            self._analyze_recv_thread.start()
         logger.info("[EventBus] Agent bridge started (pid=%s)", os.getpid())
 
     async def stop(self) -> None:
         """Shut down ZMQ resources and receiver threads."""
         self._stop.set()
         self.ready = False
+        if self._direct is not None:
+            self._direct.close()
+            self._direct = None
 
         recv_threads = [
             thread
@@ -380,12 +415,12 @@ class AgentServerEventBridge:
     # -- Cross-thread delivery (receive thread -> agent event loop) ---------------------------
 
     def _discard_inflight_frame(
-        self, fut: "concurrent.futures.Future[Any]",
+        self, fut: _Handoff,
     ) -> None:
         with self._inflight_lock:
             self._inflight_frames.discard(fut)
 
-    def _submit_to_loop(self, msg: Dict[str, Any]) -> bool:
+    def _submit_to_loop(self, msg: Dict[str, Any], submit: Submit | None = None) -> bool:
         """Hand one received event to the agent loop. ``False`` means dropped.
 
         Frames are capped and everything else is not, and that asymmetry is the
@@ -407,8 +442,13 @@ class AgentServerEventBridge:
         if loop is None:
             return False
 
+        def schedule(coro) -> _Handoff:
+            if submit is not None:
+                return submit(coro)
+            return asyncio.run_coroutine_threadsafe(coro, loop)
+
         if msg.get("event_type") != PROVIDER_FRAME_OBSERVED_EVENT:
-            asyncio.run_coroutine_threadsafe(self.on_session_event(msg), loop)
+            schedule(self.on_session_event(msg))
             return True
 
         should_log = False
@@ -426,7 +466,7 @@ class AgentServerEventBridge:
                 # created and then dropped is an un-awaited coroutine warning.
                 coro = self.on_session_event(msg)
                 try:
-                    fut = asyncio.run_coroutine_threadsafe(coro, loop)
+                    fut = schedule(coro)
                 except Exception as exc:
                     coro.close()
                     logger.debug("[EventBus] frame handoff submit failed: %s", exc)
@@ -485,7 +525,11 @@ class AgentServerEventBridge:
     # -- Sending helpers (called in the asyncio thread) -------------------------------
 
     async def emit_to_main(self, event: Dict[str, Any]) -> bool:
-        if not self.ready or self.push is None:
+        if not self.ready:
+            return False
+        if self._direct is not None:
+            return await self._direct.send(event)
+        if self.push is None:
             return False
         try:
             self.push.send(orjson.dumps(event), zmq.NOBLOCK)
@@ -648,7 +692,7 @@ async def _publish_analyze_reliably(
     ack_timeout_s: float = 0.8,
     retries: int = 1,
 ) -> bool:
-    """Publish a reliable request on ZMQ ``:48963`` and wait for ``turn_check_ack``."""
+    """Publish a reliable request and wait for the matching turn-check ACK."""
     sent_at = time.perf_counter()
 
     for attempt in range(max(retries, 0) + 1):
@@ -805,9 +849,9 @@ async def publish_turn_check_fallback_reliably(
     ack_timeout_s: float = 0.8,
     retries: int = 1,
 ) -> bool:
-    """Reliably bounce an unmatched settings turn check back to ``agent_server`` over ZMQ ``:48963``.
+    """Reliably bounce an unmatched settings turn check back to ``agent_server``.
 
-    Reuses ``turn_check_ack`` on ``:48962`` for delivery acknowledgement and
+    Reuses ``turn_check_ack`` for delivery acknowledgement and
     carries ``dispatch_generation``, ``looked_up_status``, and ``created_at``
     so ``TaskBrain.complete_external_turn_check`` can enforce stop fences,
     60s TTL, and status-lookup preservation without re-judging.

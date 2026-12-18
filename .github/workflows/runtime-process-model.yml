@@ -26,6 +26,12 @@ on:
       - 'utils/port_utils.py'
       - 'launcher.py'
       - 'launcher_core/**'
+      - 'utils/merged_runtime.py'
+      - 'main_logic/agent_event_bus.py'
+      - 'main_logic/agent_event_transport.py'
+      - 'tests/unit/test_merged_runtime.py'
+      - 'tests/unit/test_merged_shutdown_connections.py'
+      - 'tests/unit/test_agent_event_transport.py'
       - 'tests/unit/test_launcher_foreground_residency.py'
       - 'tests/unit/test_launcher_job_object.py'
       - 'tests/unit/test_launcher_shutdown_request.py'
@@ -41,6 +47,12 @@ on:
       - 'utils/port_utils.py'
       - 'launcher.py'
       - 'launcher_core/**'
+      - 'utils/merged_runtime.py'
+      - 'main_logic/agent_event_bus.py'
+      - 'main_logic/agent_event_transport.py'
+      - 'tests/unit/test_merged_runtime.py'
+      - 'tests/unit/test_merged_shutdown_connections.py'
+      - 'tests/unit/test_agent_event_transport.py'
       - 'tests/unit/test_launcher_foreground_residency.py'
       - 'tests/unit/test_launcher_job_object.py'
       - 'tests/unit/test_launcher_shutdown_request.py'
@@ -98,6 +110,9 @@ jobs:
           tests/unit/test_launcher_job_object.py
           tests/unit/test_launcher_shutdown_request.py
           tests/unit/test_single_instance_lock.py
+          tests/unit/test_merged_runtime.py
+          tests/unit/test_merged_shutdown_connections.py
+          tests/unit/test_agent_event_transport.py
           -q
 
       - name: Report whether a spawned interpreter is the process the spawner sees
