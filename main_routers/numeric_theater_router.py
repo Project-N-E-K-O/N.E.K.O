@@ -667,14 +667,14 @@ def _ensure_current_catgirl(session: Any, config_manager: Any) -> dict[str, str]
 def _resolved_retraction_binding(
     config_manager: Any,
     receipt: Mapping[str, Any],
-    *,
-    fallback: Mapping[str, str],
-) -> dict[str, str]:
+) -> dict[str, str] | None:
     """Name the receipt's character answers to right now, so a rename mid-retraction is followed.
 
     The memory service is addressed by character name and the round trip deliberately runs
-    without the character lock, so the name can change while a retraction is in flight. Falls
-    back to the name the retraction already used once the character no longer resolves.
+    without the character lock, so the name can change while a retraction is in flight. Returns
+    ``None`` once the character no longer resolves (removed, or the switch turned off after a
+    rename): the name the retraction used may already belong to someone else, so callers must
+    not keep addressing memory with it.
     """  # noqa: DOCSTRING_CJK
 
     try:
@@ -683,7 +683,7 @@ def _resolved_retraction_binding(
             str(receipt.get("character_id") or ""),
         )
     except ValueError:
-        return dict(fallback)
+        return None
 
 
 async def _json_object(request: Request) -> dict[str, Any]:
@@ -2323,11 +2323,14 @@ async def archive_numeric_session(request: Request):
                         await _reset_writing_archive_receipt(config_manager, store, receipt)
                         receipt = None
                         return _error("numeric_archive_memory_failed", 502)
-                    renamed = _resolved_retraction_binding(
-                        config_manager,
-                        receipt,
-                        fallback=retraction_binding,
-                    )
+                    renamed = _resolved_retraction_binding(config_manager, receipt)
+                    if renamed is None:
+                        # The character answers to no name now (removed, or the switch turned off
+                        # after a rename): its old name may already belong to someone else, so the
+                        # summary must not be written under it. Keep the receipt retryable.
+                        await _reset_writing_archive_receipt(config_manager, store, receipt)
+                        receipt = None
+                        return _error("catgirl_changed_requires_new_session", 409)
                     if renamed["catgirl_name"] == retraction_binding["catgirl_name"]:
                         break
                     retraction_binding = renamed
@@ -2513,11 +2516,12 @@ async def skip_numeric_session_archive(request: Request):
                             # Nothing changed locally: the receipt keeps its status and
                             # staged copy, so retrying skip (or choosing to remember) is safe.
                             return _error("numeric_archive_memory_failed", 502)
-                        renamed = _resolved_retraction_binding(
-                            config_manager,
-                            receipt,
-                            fallback=retraction_binding,
-                        )
+                        renamed = _resolved_retraction_binding(config_manager, receipt)
+                        if renamed is None:
+                            # The character answers to no name now, so neither the receipt nor
+                            # the retraction can be finished under a name that may be someone
+                            # else's: keep the receipt pending and report the conflict.
+                            return _error("numeric_end_receipt_character_mismatch", 409)
                         if renamed["catgirl_name"] == retraction_binding["catgirl_name"]:
                             break
                         retraction_binding = renamed
