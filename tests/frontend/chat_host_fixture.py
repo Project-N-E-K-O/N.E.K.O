@@ -2,16 +2,20 @@
 
 from functools import cache
 from pathlib import Path
-import subprocess
+
+from tests.node_harness import run_node_stdin
 
 
 @cache
 def chat_host_fixture() -> bytes:
     """Build in memory with the same aliases, target and IIFE format as app-shell."""
-    return subprocess.run(
-        ["node", "--input-type=module", "-e", """
-            import { build } from 'vite';
-            import { createEntryViteConfig } from './scripts/build.mjs';
+    # The stdin entry resolves both imports relative to the app-shell package.
+    return run_node_stdin(
+        "node",
+        """
+        (async () => {
+            const { build } = await import('vite');
+            const { createEntryViteConfig } = await import('./scripts/build.mjs');
             const config = createEntryViteConfig({
                 entry: '../../tests/frontend/chat_host_fixture.ts',
                 globalName: 'chatHostFixture',
@@ -20,9 +24,10 @@ def chat_host_fixture() -> bytes:
             config.build.write = false;
             const result = await build(config);
             process.stdout.write((Array.isArray(result) ? result[0] : result).output[0].code);
-        """],
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+        """,
         check=True,
-        stdout=subprocess.PIPE,
+        capture_output=True,
         cwd=Path(__file__).resolve().parents[2] / "frontend" / "app-shell",
         timeout=60,
-    ).stdout
+    ).stdout.encode("utf-8")

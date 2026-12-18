@@ -1,4 +1,5 @@
 from functools import cache
+import json
 import re
 import shutil
 import subprocess
@@ -44,10 +45,10 @@ def read_websocket_js() -> str:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is required to execute WebSocket JS fragments")
-    return subprocess.run(
-        [node, "-e", "process.stdout.write(require(process.argv[1]).readWebSocketSource())",
-         str(SOCKET_SOURCE_HELPER)],
-        cwd=ROOT, check=True, encoding="utf-8", capture_output=True, timeout=60,
+    return run_node_script(
+        node,
+        f"process.stdout.write(require({json.dumps(str(SOCKET_SOURCE_HELPER))}).readWebSocketSource());",
+        cwd=ROOT, check=True, capture_output=True, timeout=60,
     ).stdout
 
 

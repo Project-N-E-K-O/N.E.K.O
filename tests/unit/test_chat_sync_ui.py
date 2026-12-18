@@ -9,7 +9,7 @@ import pytest
 
 from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
-from tests.static_app_parts import add_migrated_domain_bundle, resolve_migrated_part_path
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
 from tests.support.shell_template import expand_init_domains
 
@@ -18,10 +18,11 @@ ROOT = Path(__file__).resolve().parents[2]
 DOMAIN_HELPER = ROOT / "tests/helpers/flat-domain-source.cjs"
 
 
-def _install_chat_sync(page) -> None:
+def _install_chat_sync(page, domain: str = "app-chat-sync") -> None:
     """Unit shards can run without a prebuilt frontend. Compile the registered leaf in Node."""
-    script = f"process.stdout.write(require({json.dumps(str(DOMAIN_HELPER))}).flatDomainScript('static/app/app-chat-sync.js'));"
-    result = run_node_script("node", script, capture_output=True, timeout=10)
+    source = json.dumps(f"static/app/{domain}.js")
+    script = f"process.stdout.write(require({json.dumps(str(DOMAIN_HELPER))}).flatDomainScript({source}));"
+    result = run_node_script("node", script, cwd=ROOT, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
     page.add_script_tag(content=result.stdout)
 
@@ -1270,7 +1271,8 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
                 page.evaluate("async () => await window.nekoChatSync.openSettings()")
                 modal = page.locator("#chat-sync-dialog")
             else:
-                add_migrated_domain_bundle(page, "app-character-profile-sync")
+                assert 'data-init-domain="app-character-profile-sync"' in expand_init_domains(template)
+                _install_chat_sync(page, "app-character-profile-sync")
                 page.evaluate("""async () => {
                     const profile = {schemaVersion: 1, name: 'Synthetic', nickname: '', systemPrompt: '', fields: [], persona: null};
                     await window.nekoCharacterProfileSync.review('a'.repeat(32), {local: profile, head: profile,
