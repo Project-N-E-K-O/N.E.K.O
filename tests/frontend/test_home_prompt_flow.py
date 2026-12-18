@@ -11776,6 +11776,27 @@ def test_day2_to_day7_first_line_externalized_chat_uses_capsule_input_spotlight_
         assert "cursor:capsule-input::0" in result[day]
 
 
+# Keep the original scene rejection visible even when the milestone never arrives.
+_GUIDE_EVENT_WAIT_JS = """
+() => {
+    window.waitForGuideEvent = async (name, event, playback) => {
+        let timer;
+        try {
+            await Promise.race([
+                event,
+                playback.then(() => { throw new Error(`Scene finished before ${name}`); }),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${name}`)), 5000);
+                }),
+            ]);
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+}
+"""
+
+
 @pytest.mark.frontend
 def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
     mock_page: Page,
@@ -11794,6 +11815,7 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
                 </div>
             `;
         """,
+        init_js=_GUIDE_EVENT_WAIT_JS,
         script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
     )
 
@@ -11841,7 +11863,7 @@ def test_day3_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
             };
 
             const playPromise = director.playAvatarFloatingScene(scene, 3, 1, 8);
-            await clickStarted;
+            await window.waitForGuideEvent('clickStarted', clickStarted, playPromise);
             const beforeRelease = events.slice();
             releaseClick();
             await playPromise;
@@ -11882,6 +11904,7 @@ def test_day3_avatar_tools_externalized_moves_to_toggle_and_opens_tool_fan_on_cl
             window.__NEKO_MULTI_WINDOW__ = true;
             document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
         """,
+        init_js=_GUIDE_EVENT_WAIT_JS,
         script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
     )
 
@@ -11944,7 +11967,7 @@ def test_day3_avatar_tools_externalized_moves_to_toggle_and_opens_tool_fan_on_cl
             director.enableInterrupts = () => {};
 
             const playPromise = director.playAvatarFloatingScene(scene, 3, 1, 8);
-            await toolFanOpened;
+            await window.waitForGuideEvent('toolFanOpened', toolFanOpened, playPromise);
             const beforeRelease = events.slice();
             await playPromise;
             return {
@@ -12725,6 +12748,7 @@ def test_day3_avatar_tools_props_externalized_uses_single_cursor_click_and_opens
             window.__NEKO_MULTI_WINDOW__ = true;
             document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
         """,
+        init_js=_GUIDE_EVENT_WAIT_JS,
         script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
     )
 
@@ -12788,7 +12812,7 @@ def test_day3_avatar_tools_props_externalized_uses_single_cursor_click_and_opens
             director.enableInterrupts = () => {};
 
             const playPromise = director.playAvatarFloatingScene(scene, 3, 2, 8);
-            await avatarMenuOpened;
+            await window.waitForGuideEvent('avatarMenuOpened', avatarMenuOpened, playPromise);
             const beforeRelease = events.slice();
             await playPromise;
             return {
