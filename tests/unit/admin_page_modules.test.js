@@ -110,3 +110,122 @@ test('API help chooses the roomier side and clamps its arrow and width to the vi
     assert.equal(tooltip.style.left, '360px');
     assert.equal(tooltip.style['--arrow-left'], '105px');
 });
+
+function memoryBrowser() {
+    return loadPage('memory_browser', [
+        'row-transitions.js', 'sheet.js', 'toggle-settings.js', 'tutorial-settings.js', 'import-form.js',
+    ]);
+}
+
+test('memory page keeps its legacy bridge and safe sheet rendering for dependent panels', () => {
+    const { ctx, document } = memoryBrowser();
+    assert.equal(ctx._memoryHasUnsavedChanges, false);
+    for (const key of ['resetClickGuide', 'showTutorialResetNotice', 'closeMemoryBrowser']) {
+        assert.equal(typeof ctx[key], 'function', key);
+    }
+    document.createElement = name => ({ name });
+    const node = ctx.nekoMemorySheet.element('span', 'name', '<img src="invalid">');
+    assert.equal(node.textContent, '<img src="invalid">');
+    assert.equal(node.innerHTML, undefined);
+});
+
+test('toggle saves honor the current storage lock and confirm uncertain writes with one read', async () => {
+    const { ctx, document } = memoryBrowser();
+    const requests = [];
+    let blocked = true;
+    ctx.AbortController = AbortController;
+    ctx.console = { error() {} };
+    ctx.fetch = async (_endpoint, { method = 'GET' }) => {
+        requests.push(method);
+        const reply = method === 'POST' ? {} : { enabled: true };
+        return { ok: true, json: async () => reply };
+    };
+    const api = ctx.createMemoryBrowserToggleSettings({
+        window: ctx, document, isLocationLimited: () => blocked, isMemoryStorageLimited: () => blocked,
+    });
+    const setting = { id: 'review', phase: 'ready', enabled: false };
+    await api.saveMemoryToggleConfig(setting, true);
+    assert.deepEqual(requests, []);
+    blocked = false;
+    await api.saveMemoryToggleConfig(setting, true);
+    assert.deepEqual(requests, ['POST', 'GET']);
+    assert.equal(setting.enabled, true);
+    assert.equal(setting.saveFailed, false);
+    assert.equal(setting.phase, 'ready');
+});
+
+test('late tutorial persona replies cannot overwrite a newer panel title', async () => {
+    const { ctx, document } = memoryBrowser();
+    const pending = [];
+    const titles = [];
+    ctx.fetch = () => new Promise(resolve => pending.push(resolve));
+    const api = ctx.createMemoryBrowserTutorialSettings({
+        window: ctx, document, translate: (_key, _default, { name }) => name,
+        setElementText: (_id, text) => titles.push(text),
+    });
+    const first = api.refreshTutorialPersonaName();
+    const next = api.refreshTutorialPersonaName();
+    pending[1]({ json: async () => ({ current_catgirl: 'second' }) });
+    await next;
+    pending[0]({ json: async () => ({ current_catgirl: 'first' }) });
+    await first;
+    assert.deepEqual(titles, ['second']);
+});
+
+test('import form follows the active character, keeps inputs frozen and snapshots the chosen target', async () => {
+    const { ctx, document, elements } = memoryBrowser();
+    let current = '';
+    const trigger = {};
+    const input = { files: [{ name: 'memo.md', size: 4, text: async () => 'test' }] };
+    const button = { querySelector: () => null };
+    elements.set('external-memory-files', input);
+    elements.set('external-memory-import-btn', button);
+    elements.set('memory-import-trigger', trigger);
+    const visits = [];
+    const api = ctx.createMemoryBrowserImportForm({
+        window: ctx, document, getCurrentCatName: () => current,
+        syncVisitMemoryTrigger: () => visits.push(current), setElementText() {}, translate: key => key,
+    });
+    api.updateExternalImportButton();
+    assert.equal(trigger.disabled, true);
+    current = 'first';
+    api.updateExternalImportButton();
+    assert.equal(trigger.disabled, false);
+    assert.equal(button.disabled, false);
+    ctx._memoryImportInProgress = true;
+    api.freezeExternalImportChoices(true);
+    const payload = api.buildExternalImportPayload(current);
+    current = 'second';
+    api.updateExternalImportButton();
+    assert.equal(button.disabled, true);
+    assert.equal(input.disabled, true);
+    assert.deepEqual(visits, ['', 'first', 'second']);
+    assert.equal((await payload).character_name, 'first');
+    api.freezeExternalImportChoices(false);
+    assert.equal(input.disabled, false);
+    input.files.push({ name: 'other.zip', size: 1 });
+    await assert.rejects(api.buildExternalImportPayload(current), /externalImportZipOnly/);
+});
+
+test('pagehide retires a pending exit animation before it can change the restored rows', async () => {
+    const { ctx, document, elements } = memoryBrowser();
+    elements.set('memory-chat-edit', { querySelector: () => null });
+    ctx.Element = class { animate() {} };
+    let release;
+    const finished = new Promise(resolve => { release = resolve; });
+    let repaints = 0;
+    let completed = 0;
+    const row = { classList: { add() {} }, animate: () => ({ finished, cancel: release }) };
+    const api = ctx.createMemoryBrowserRowTransitions({
+        window: ctx, document, renderChatEdit: () => { repaints++; },
+    });
+    assert.equal(api.getMemoryChatRowKey(row), api.getMemoryChatRowKey(row));
+    assert.notEqual(api.getMemoryChatRowKey(row), api.getMemoryChatRowKey({}));
+    api.exitChatItems([row], () => { completed++; });
+    assert.equal(api.isExiting(), true);
+    api.teardownMemoryRowExit();
+    await new Promise(setImmediate);
+    assert.equal(api.isExiting(), false);
+    assert.equal(repaints, 1);
+    assert.equal(completed, 0);
+});
