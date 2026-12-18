@@ -41,7 +41,8 @@ RELAY_SAMPLES = [
     "\t\n", "\u2028", "\u00ad", "\U0001F468\u200d\U0001F469", "\u061c", "x",
 ]
 
-HARNESS = r"""
+CHAT_PRELUDE = (
+    r"""
 'use strict';
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -239,9 +240,15 @@ function createHarness(opts) {
   function buttonsOf(node) { return node.all((n) => n.tagName === 'BUTTON'); }
   function lineMessage(id) { return messages.find((x) => x.id.indexOf('visit-line-') === 0 && x.id.endsWith(':' + id)); }
   function lineText(id) { const m = lineMessage(id); return m ? m.blocks.map((b) => b.text).join('|') : null; }
-  return { win, I, chat, sent, fetches, messages, rollbacks, toasts, sendCalls, relayFrames, restoreFrames, socket, body, advance, settle, frame, state, dialogs, buttonsOf, lineText, lineMessage, timers, pressKey, appendFocusNode, appendOverlay, activeElement: () => documentShim.activeElement, listeners };
+  return { sandbox, win, I, chat, sent, fetches, messages, rollbacks, toasts, sendCalls, relayFrames, restoreFrames, socket, body, advance, settle, frame, state, dialogs, buttonsOf, lineText, lineMessage, timers, pressKey, appendFocusNode, appendOverlay, activeElement: () => documentShim.activeElement, listeners };
 }
+"""
+    .replace("__UTILS_PATH__", json.dumps(str(UTILS_PATH)))
+    .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
+    .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES))
+)
 
+HARNESS = CHAT_PRELUDE + r"""
 const report = {};
 
 (async () => {
@@ -2550,9 +2557,7 @@ def _run(script: str) -> dict:
 
 @pytest.fixture(scope="module")
 def report() -> dict:
-    return _run(HARNESS.replace("__UTILS_PATH__", json.dumps(str(UTILS_PATH)))
-                .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
-                .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES)))
+    return _run(HARNESS)
 
 
 def test_partial_invitation_bridges_keep_initialization_and_legacy_recovery(report):
