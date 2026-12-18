@@ -108,29 +108,43 @@ async def run_research(
                     if close is not None:
                         await close()
 
+    async def read_text(key):
+        doc = found.get(key)
+        if doc is not None and key not in bodies and session.active() and session.remaining:
+            bodies[key] = ""
+            body = doc.body if read_body is None else await read_body(doc)
+            if session.active():
+                bodies[key] = body[:3000]
+        return bodies.get(key, "")
+
     async def search(tool_call_id, arguments, signal=None, on_update=None):
         query = str(arguments.get("query") or "").strip()
         rows = []
+        # After reading, a follow-up search may leave only the synthesis turn.
+        # Read one new result now through the same page budget and citation cache.
+        supplement = read_body is not None and bool(bodies) and session.remaining == 1
         if query and session.active() and session.remaining:
             for doc in await lookup(query):
                 try:
                     key = session.observe({"title": doc.title, "url": doc.url, "type": doc.kind})
                 except ValueError:
                     continue
-                found.setdefault(key, doc)
-                rows.append({"id": key, "title": found[key].title[:160]})
+                new = key not in found
+                source = found.setdefault(key, doc)
+                row = {"id": key, "title": source.title[:160]}
+                if supplement and new:
+                    supplement = False
+                    text = await read_text(key)
+                    if text.strip():
+                        row["body"] = text
+                rows.append(row)
                 if len(rows) == 6:
                     break
         return AgentToolResult(content=[TextContent(text=json.dumps(rows, ensure_ascii=False))])
 
     async def read(tool_call_id, arguments, signal=None, on_update=None):
-        key = str(arguments.get("id"))
-        doc = found.get(key)
-        if doc is not None and key not in bodies and session.active() and session.remaining:
-            bodies[key] = ""
-            body = doc.body if read_body is None else await read_body(doc)
-            bodies[key] = body[:3000]
-        return AgentToolResult(content=[TextContent(text=bodies.get(key, ""))])
+        text = await read_text(str(arguments.get("id")))
+        return AgentToolResult(content=[TextContent(text=text)])
 
     def tool(name, description, key, callback):
         return AgentTool(

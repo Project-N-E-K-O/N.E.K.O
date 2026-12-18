@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -11,7 +12,7 @@ from main_logic.proactive_delivery import (
     ProactiveDeliveryManager,
     resolve_callback_delivery_ack,
 )
-from main_logic.research.session import Brief
+from main_logic.research.session import Brief, Source
 from main_logic.research.store import ResearchStore
 from main_logic.role_runtime import resources
 from main_logic.role_runtime.runtime import get_runtime, interrupt
@@ -30,7 +31,7 @@ from tests.unit.test_topic_research_prepared import (
 pytestmark = pytest.mark.asyncio
 
 
-async def _deliver_interrupted_report(application, monkeypatch, expected_sources):
+async def _deliver_interrupted_report(application, monkeypatch, expected_sources, summary=REPORT.summary):
     managers, path, derive, enrich = application
     owner = managers["A"]
     released = asyncio.Queue()
@@ -71,7 +72,7 @@ async def _deliver_interrupted_report(application, monkeypatch, expected_sources
             await pool.process_now("A")
             first = await released.get()
             assert writes == [True]
-            assert first["detail"].count(REPORT.summary) == 1
+            assert first["detail"].count(summary) == 1
             (candidate,) = pool.get_ready_materials("A")
             links = candidate["material_hint"]["links"]
             assert [link["url"] for link in links] == [doc.url for doc in expected_sources]
@@ -127,38 +128,61 @@ async def test_normal_app_uses_one_temporary_familiar_for_research_and_redeliver
         usage = usage_from_metadata({"prompt_tokens": 8, "completion_tokens": 3})
         return [assistant_done(AssistantMessage(content=content, model="fake", usage=usage))]
 
+    archive = replace(DOCS[2], body="Only take two was released.")
+    report = replace(
+        REPORT, summary="Lea played piano on Winter. Only take two was released.",
+        sources=(*REPORT.sources, Source(archive.title, archive.url)),
+    )
     provider = FakeProvider([
         step([ToolCall(id="a", name="search", arguments={"query": "Winter"})]),
         step([ToolCall(id="b", name="read", arguments={"id": "1"}),
               ToolCall(id="c", name="read", arguments={"id": "2"})]),
         step([ToolCall(id="d", name="search", arguments={"query": "Lea"})]),
-        step(json.dumps({"summary": REPORT.summary, "online_angle": REPORT.online_angle,
-                         "source_ids": ["1", "2"]})),
+        step(json.dumps({"summary": report.summary, "online_angle": report.online_angle,
+                         "source_ids": ["1", "2", "3"]})),
     ])
     provider.aclose = AsyncMock()
     construct = Mock(return_value=provider)
     monkeypatch.setattr("nekopower.runtime.model.LLMClientProvider", construct)
 
+    queries = []
+    pages = []
+
     async def search(query, **kwargs):
-        docs = {"Winter": DOCS[:2], "Lea": DOCS[2:]}[query]
+        queries.append(query)
+        # The top hit is an existing source. Only the new page settles which take was released.
+        docs = {"Winter": DOCS[:2], "Lea": (DOCS[1], archive)}[query]
         return {"success": True, "results": [{"title": doc.title, "url": doc.url} for doc in docs]}
 
-    async def fetch(url):
-        doc = next(doc for doc in DOCS if doc.url == url)
+    async def fetch(url, *, skip_proxied=False):
+        pages.append(url)
+        doc = next(doc for doc in (*DOCS[:2], archive) if doc.url == url)
         return FetchedPage(url=url, status=200, kind="text", content=doc.body, truncated=False)
 
     monkeypatch.setattr("utils.web_scraper.search_gateway.search_via_plugin", search)
     monkeypatch.setattr("nekopower.runtime.tools.web.fetch_page", fetch)
     # No install_local_research or custom research_resolver: the application's
     # ordinary manager lookup must supply a fresh, temporary executor here.
-    await _deliver_interrupted_report(application, monkeypatch, DOCS[:2])
+    await _deliver_interrupted_report(application, monkeypatch, report.sources, report.summary)
+    fresh = TopicHookPool(signal_store_path=path)
+    candidate = {"interest": "Winter", "keywords": ["Winter"]}
+    assert await fresh._deepen_material("A", candidate, "en") == "cached"
+    assert candidate["material_hint"]["summary"] == report.summary
     model.assert_awaited_once_with("memory")
     construct.assert_called_once()
     provider.aclose.assert_awaited_once()
     assert len(provider.calls) == 4
     bodies = [row.text for row in provider.calls[2][2][-2:]]
     assert all(any(doc.body in text for text in bodies) for doc in DOCS[:2])
-    assert DOCS[2].title in provider.calls[3][2][-1].text
+    initial = json.loads(provider.calls[1][2][-1].text)
+    assert all("body" not in row for row in initial)
+    supplement = json.loads(provider.calls[3][2][-1].text)
+    assert supplement == [
+        {"id": "2", "title": DOCS[1].title},
+        {"id": "3", "title": archive.title, "body": archive.body},
+    ]
+    assert queries == ["Winter", "Lea"]
+    assert sorted(pages) == sorted(source.url for source in report.sources)
     runtime = get_runtime(manager)
     assert runtime.component("local_research") is None
     assert len(runtime.kernel.list_sessions()) == 1
@@ -166,4 +190,4 @@ async def test_normal_app_uses_one_temporary_familiar_for_research_and_redeliver
     assert counts["attempts"] == counts["usage_reports"] == tracker.record.call_count == 4
     assert counts["active"] == 0
     store = ResearchStore(path.with_suffix(".research.sqlite3"))
-    assert store.read("A", runtime.kernel.role_id, Brief("Winter", "en", ("Winter",))) == REPORT
+    assert store.read("A", runtime.kernel.role_id, Brief("Winter", "en", ("Winter",))) == report
