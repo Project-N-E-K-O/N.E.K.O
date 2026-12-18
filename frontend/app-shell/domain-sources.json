@@ -302,6 +302,6 @@
     "static/app/app-character-profile-sync.js": "frontend/app-shell/src/settings/app-character-profile-sync.ts",
     "static/app/app-character.js": "frontend/app-shell/src/settings/app-character.js",
     "static/app/app-settings.js": "frontend/app-shell/src/settings/app-settings.js",
-    "static/app/app-storage-location.js": "frontend/app-shell/src/settings/app-storage-location.js"
+    "static/app/app-storage-location.js": "frontend/app-shell/src/settings/app-storage-location.ts"
   }
 }

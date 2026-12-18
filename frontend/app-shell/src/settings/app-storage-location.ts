@@ -1,4 +1,224 @@
-export function init() {
+// Storage settings are initialized from either the startup barrier or the memory browser.
+type StoragePhase = 'hidden' | 'loading' | 'selection_intro' | 'selection_required' | 'maintenance' | 'error';
+
+interface StartupDecision {
+    canContinue: true;
+    reason: 'status_ready' | 'continue_current_session';
+}
+
+interface RetainedCopies {
+    retained_hobby_paths?: string[];
+    unverified_hobby_paths?: string[];
+}
+
+interface CompletionNotice extends RetainedCopies {
+    completed?: boolean;
+    completed_at?: string;
+    accepted_existing_target?: boolean;
+    copiesOnly?: boolean;
+    target_root?: string;
+    retained_root?: string;
+    retained_root_exists?: boolean;
+    source_root?: string;
+    selection_source?: string;
+    cleanup_available?: boolean;
+    v1_catch_up_skipped?: string[];
+}
+
+interface StorageMigration extends RetainedCopies {
+    txid?: string;
+    status?: string;
+    source_root?: string;
+    target_root?: string;
+    transaction_root?: string;
+    error_code?: string;
+    can_accept_target?: boolean;
+}
+
+interface StorageFlags {
+    selection_required?: boolean;
+    recovery_required?: boolean;
+    migration_pending?: boolean;
+    blocking_reason?: string;
+}
+
+interface StorageProblem {
+    error_code?: string;
+    error?: string;
+    blocking_error_code?: string;
+}
+
+interface Preflight {
+    target_root: string;
+    estimated_required_bytes: number;
+    target_free_bytes: number;
+    permission_ok: boolean;
+    warning_codes: string[];
+    restart_mode?: string | null;
+    target_has_existing_content: boolean;
+    target_work_revision?: string;
+    requires_existing_target_confirmation: boolean;
+    existing_target_confirmation_message: string;
+    blocking_error_code: string;
+    blocking_error_message: string;
+}
+
+// The system, bootstrap and polling endpoints supply different subsets of this status.
+interface StorageStatus extends StorageFlags, StorageProblem, Partial<Preflight> {
+    ok?: boolean;
+    ready?: boolean;
+    status?: string;
+    lifecycle_state?: string;
+    storage?: StorageFlags;
+    migration?: StorageMigration;
+    migration_stage?: string;
+    completion_notice?: CompletionNotice | null;
+    poll_interval_ms?: number;
+    recommended_root?: string;
+    current_root?: string;
+    effective_root?: string;
+    selected_root?: string;
+    selection_source?: string;
+    result?: string;
+}
+
+interface CleanupResult extends StorageProblem {
+    ok?: boolean;
+    remaining_entries?: string[];
+    retained_root_unlistable?: boolean;
+    retained_root_kept?: boolean;
+}
+
+interface DirectoryChoice extends StorageProblem {
+    ok: boolean;
+    cancelled: boolean;
+    selected_root: string;
+}
+
+interface StorageHost {
+    closeWindow?(): Promise<{ ok: boolean }>;
+    pickDirectory?(options: { startPath: string; title: string }): Promise<Partial<DirectoryChoice>>;
+    openPath?(options: { path: string }): Promise<{ ok: boolean; error?: string }>;
+}
+
+interface RestartMessage {
+    type?: string;
+    sender_id?: string;
+    payload?: StorageStatus;
+}
+
+interface MaintenanceProgress {
+    percent: number;
+    activeIndex: number;
+    hasError: boolean;
+    label: string;
+    steps: string[];
+}
+
+interface StorageController {
+    formatError(payload: StorageProblem | null, fallbackText: string): string;
+    buildCleanupIncompleteMessage(payload: CleanupResult): string;
+    describeV1CatchUpSkipped(notice?: CompletionNotice | null): string;
+    buildCompletionNoticeDismissKey(notice?: CompletionNotice | null): string;
+    buildMaintenanceProgressModel(status?: StorageStatus | null): MaintenanceProgress;
+    init(): Promise<StartupDecision>;
+    waitUntilMainUiAllowed(): Promise<StartupDecision>;
+    refreshCompletionNotice(): Promise<boolean>;
+    enterExternalMaintenanceMode(payload?: StorageStatus | null): void;
+    STORAGE_RESTART_MESSAGE_TYPE: string;
+    STORAGE_RESTART_CHANNEL: string;
+}
+
+declare const window: Window & {
+    appStorageLocation?: StorageController;
+    __nekoStorageLocationPageId?: string;
+    __nekoStorageLocationStartupBarrier?: Promise<StartupDecision>;
+    waitForStorageLocationStartupBarrier?: () => Promise<StartupDecision>;
+    nekoHost?: StorageHost;
+    showStatusToast?(message: string, duration: number): void;
+    safeT?(key: string, fallback: string): string;
+    t?(key: string, options: { defaultValue: string }): string;
+};
+
+interface CompletionView {
+    card: HTMLElement;
+    title: HTMLElement;
+    paths: HTMLElement;
+    skipped: HTMLElement;
+    target: HTMLElement;
+    retained: HTMLElement;
+    retainedLabel: HTMLElement;
+    openTargetButton: HTMLButtonElement;
+    openRetainedButton: HTMLButtonElement;
+    cleanupButton: HTMLButtonElement;
+}
+
+interface StorageState {
+    initialized: boolean;
+    initPromise: Promise<StartupDecision> | null;
+    startupDecision: { promise: Promise<StartupDecision>; resolve(value: StartupDecision): void };
+    submitting: boolean;
+    phase: StoragePhase;
+    systemStatus: StorageStatus | null;
+    bootstrap: StorageStatus | null;
+    overlay: HTMLElement | null;
+    loadingView: HTMLElement | null;
+    loadingTitle: HTMLElement | null;
+    loadingSubtitle: HTMLElement | null;
+    maintenanceView: HTMLElement | null;
+    maintenanceTitle: HTMLElement | null;
+    maintenanceSubtitle: HTMLElement | null;
+    maintenanceProgressBar: HTMLElement | null;
+    maintenanceProgressFill: HTMLElement | null;
+    maintenanceProgressLabel: HTMLElement | null;
+    maintenanceProgressValue: HTMLElement | null;
+    maintenanceProgressSteps: HTMLElement[];
+    maintenanceAcceptTargetButton: HTMLButtonElement | null;
+    maintenanceAcceptTargetMessage: HTMLElement | null;
+    acceptTargetInFlight: boolean;
+    acceptTargetResult: { txid?: string } & (
+        { accepted: true; retainedRoot?: string } | { accepted?: false; error: string }
+    ) | null;
+    lastMaintenanceProgressPayload: StorageStatus | null;
+    selectionStatusI18nKey: string;
+    selectionStatusI18nFallback: string;
+    errorTextI18nKey: string;
+    errorTextI18nFallback: string;
+    maintenancePollPromise: Promise<void> | null;
+    retryMaintenanceRead: (() => void) | null;
+    completionPollTimer: number | null;
+    completionPollGeneration: number;
+    completionNotice: CompletionNotice | null;
+    completionNoticeStartupReleased: boolean;
+    completionNoticeDeferredKey: string;
+    completionView: CompletionView | null;
+    externalMaintenanceNoticeKey: string;
+    selectionIntroView: HTMLElement | null;
+    selectionView: HTMLElement | null;
+    errorView: HTMLElement | null;
+    banner: HTMLElement | null;
+    recommendedPath: HTMLElement | null;
+    currentPath: HTMLElement | null;
+    recommendedButton: HTMLButtonElement | null;
+    customInput: HTMLInputElement | null;
+    pickFolderButton: HTMLButtonElement | null;
+    useOtherButton: HTMLButtonElement | null;
+    selectionActions: HTMLElement | null;
+    previewPanel: HTMLElement | null;
+    previewText: HTMLElement | null;
+    previewEstimated: HTMLElement | null;
+    previewFreeSpace: HTMLElement | null;
+    previewBlocking: HTMLElement | null;
+    previewConfirmButton: HTMLButtonElement | null;
+    previewActions: HTMLElement | null;
+    selectionStatus: HTMLElement | null;
+    errorText: HTMLElement | null;
+    actionButtons: HTMLButtonElement[];
+    pendingSelection: { path: string; source: string; preflight: Preflight | null };
+    otherSelection: { key: string; path: string };
+}
+
+export function init(): void {
     if (window.appStorageLocation) return;
 
     var STORAGE_APP_FOLDER_NAME = 'N.E.K.O';
@@ -15,13 +235,13 @@ export function init() {
         && document.currentScript.getAttribute('data-storage-location-auto-start') === 'false'
     );
 
-    var state = {
+    var state: StorageState = {
         initialized: false,
         initPromise: null,
         submitting: false,
         phase: 'hidden',
         systemStatus: null,
-        startupDecision: null,
+        startupDecision: createDeferred(),
         bootstrap: null,
         overlay: null,
         loadingView: null,
@@ -54,15 +274,7 @@ export function init() {
         completionNotice: null,
         completionNoticeStartupReleased: false,
         completionNoticeDeferredKey: '',
-        completionCard: null,
-        completionTitle: null,
-        completionPaths: null,
-        completionTarget: null,
-        completionRetained: null,
-        completionRetainedLabel: null,
-        completionOpenTargetButton: null,
-        completionOpenRetainedButton: null,
-        completionCleanupButton: null,
+        completionView: null,
         externalMaintenanceNoticeKey: '',
         selectionIntroView: null,
         selectionView: null,
@@ -96,25 +308,17 @@ export function init() {
         },
     };
 
-    function createDeferred() {
-        var deferred = {
-            settled: false,
-            promise: null,
-            resolve: null,
-        };
-        deferred.promise = new Promise(function (resolve) {
-            deferred.resolve = function (value) {
-                if (deferred.settled) return;
-                deferred.settled = true;
-                resolve(value);
-            };
-        });
-        return deferred;
+    function createDeferred(): StorageState['startupDecision'] {
+        let fulfill: (value: StartupDecision) => void;
+        const promise = new Promise<StartupDecision>(resolve => { fulfill = resolve; });
+        return { promise, resolve: value => fulfill(value) };
     }
 
-    state.startupDecision = createDeferred();
+    function problemMessage(error: unknown): unknown {
+        return error && typeof error === 'object' && 'message' in error ? error.message : undefined;
+    }
 
-    function translate(key, fallback) {
+    function translate(key: string, fallback: string) {
         try {
             if (typeof window.safeT === 'function') {
                 var safeTranslated = window.safeT(key, fallback);
@@ -131,14 +335,14 @@ export function init() {
         return fallback || key;
     }
 
-    function createElement(tag, className, text) {
+    function createElement<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, className?: string, text?: string) {
         var element = document.createElement(tag);
         if (className) element.className = className;
         if (typeof text === 'string') element.textContent = text;
         return element;
     }
 
-    function readStorageItem(key) {
+    function readStorageItem(key: string) {
         try {
             if (!window.localStorage) return '';
             return String(window.localStorage.getItem(key) || '');
@@ -147,14 +351,14 @@ export function init() {
         }
     }
 
-    function writeStorageItem(key, value) {
+    function writeStorageItem(key: string, value: string) {
         try {
             if (!window.localStorage) return;
             window.localStorage.setItem(key, String(value || ''));
         } catch (_) {}
     }
 
-    function retainedHobbyPaths(migration, key) {
+    function retainedHobbyPaths(migration?: RetainedCopies | null, key?: keyof RetainedCopies): string[] {
         var paths = migration && migration[key || 'retained_hobby_paths'];
         if (!Array.isArray(paths)) return [];
         return Array.from(new Set(paths.filter(function (path) {
@@ -162,7 +366,7 @@ export function init() {
         })));
     }
 
-    function withRetainedHobbyPaths(message, migration) {
+    function withRetainedHobbyPaths(message: string, migration?: RetainedCopies | null) {
         var paths = retainedHobbyPaths(migration);
         var locations = retainedHobbyPaths(migration, 'unverified_hobby_paths');
         var lines = [message];
@@ -173,11 +377,11 @@ export function init() {
         return lines.filter(Boolean).join('\n');
     }
 
-    function buildCompletionNoticeDismissKey(notice) {
+    function buildCompletionNoticeDismissKey(notice?: CompletionNotice | null) {
         if (!notice || typeof notice !== 'object') {
             return '';
         }
-        var parts = [
+        var parts: (string | string[] | { unverified: string[] })[] = [
             notice.completed_at,
             notice.target_root,
             notice.retained_root,
@@ -202,7 +406,7 @@ export function init() {
         return JSON.stringify(parts);
     }
 
-    function isCompletionNoticeDismissed(notice) {
+    function isCompletionNoticeDismissed(notice: CompletionNotice) {
         var key = buildCompletionNoticeDismissKey(notice);
         return !!key && readStorageItem(STORAGE_COMPLETION_NOTICE_DISMISSED_KEY) === key;
     }
@@ -214,24 +418,24 @@ export function init() {
                 buildCompletionNoticeDismissKey(state.completionNotice)
             );
         }
-        if (state.completionCard) {
-            state.completionCard.hidden = true;
+        if (state.completionView) {
+            state.completionView.card.hidden = true;
         }
     }
 
     function deferCompletionNoticeForSession() {
         state.completionNoticeDeferredKey = buildCompletionNoticeDismissKey(state.completionNotice);
-        if (state.completionCard) {
-            state.completionCard.hidden = true;
+        if (state.completionView) {
+            state.completionView.card.hidden = true;
         }
     }
 
-    function isCompletionNoticeDeferredForSession(notice) {
+    function isCompletionNoticeDeferredForSession(notice: CompletionNotice) {
         var key = buildCompletionNoticeDismissKey(notice);
         return !!key && state.completionNoticeDeferredKey === key;
     }
 
-    function trimPathTrailingSeparators(value) {
+    function trimPathTrailingSeparators(value: string) {
         var pathText = String(value || '').trim();
         if (/^[A-Za-z]:[\\/]*$/.test(pathText)) {
             return pathText.replace(/[\\/]*$/, '\\');
@@ -242,18 +446,18 @@ export function init() {
         return pathText.replace(/[\\/]+$/, '');
     }
 
-    function getPathLeafName(pathText) {
+    function getPathLeafName(pathText: string) {
         var normalized = trimPathTrailingSeparators(pathText);
         if (!normalized || normalized === '/') return '';
         var parts = normalized.split(/[\\/]+/);
         return parts.length ? parts[parts.length - 1] : '';
     }
 
-    function pathEndsWithAppFolder(pathText) {
+    function pathEndsWithAppFolder(pathText: string) {
         return getPathLeafName(pathText).toLowerCase() === STORAGE_APP_FOLDER_NAME.toLowerCase();
     }
 
-    function normalizeCustomStorageRootForDisplay(pathText) {
+    function normalizeCustomStorageRootForDisplay(pathText: string) {
         var normalized = trimPathTrailingSeparators(pathText);
         if (!normalized || pathEndsWithAppFolder(normalized)) {
             return normalized;
@@ -268,7 +472,7 @@ export function init() {
         return normalized + separator + STORAGE_APP_FOLDER_NAME;
     }
 
-    function applyCustomStorageRootDisplay(pathText) {
+    function applyCustomStorageRootDisplay(pathText: string) {
         var normalized = normalizeCustomStorageRootForDisplay(pathText);
         if (state.customInput) {
             state.customInput.value = normalized;
@@ -298,7 +502,7 @@ export function init() {
             }
         });
 
-        var payload = null;
+        var payload: StorageStatus | null = null;
         try {
             payload = await response.json();
         } catch (_) {}
@@ -340,7 +544,7 @@ export function init() {
         await closeHostWindowOnly();
     }
 
-    function buildStorageLocationCloseButton(onClick) {
+    function buildStorageLocationCloseButton(onClick?: () => void) {
         var closeButton = createElement('button', 'storage-location-close nk-winbtn nk-winbtn--close');
         closeButton.type = 'button';
         closeButton.setAttribute('aria-label', translate('common.close', '关闭'));
@@ -350,7 +554,7 @@ export function init() {
         return closeButton;
     }
 
-    function buildTitleHeading(text) {
+    function buildTitleHeading(text: string) {
         var row = createElement('div', 'storage-location-title-row');
         var star = createElement('span', 'nk-star nk-star--mark nk-star--idle');
         star.setAttribute('aria-hidden', 'true');
@@ -360,18 +564,11 @@ export function init() {
         return { row: row, heading: heading };
     }
 
-    function pathEquals(left, right) {
+    function pathEquals(left?: string, right?: string) {
         return String(left || '').trim() === String(right || '').trim();
     }
 
-    function clearChildren(element) {
-        if (!element) return;
-        while (element.firstChild) {
-            element.removeChild(element.firstChild);
-        }
-    }
-
-    function formatBytes(value) {
+    function formatBytes(value: number) {
         var size = Number(value || 0);
         if (!Number.isFinite(size) || size <= 0) {
             return translate('storage.unknownBytes', '暂未估算');
@@ -387,7 +584,7 @@ export function init() {
         return size.toFixed(digits) + ' ' + units[index];
     }
 
-    function normalizeWarningCodes(value) {
+    function normalizeWarningCodes(value?: string[]): string[] {
         return Array.isArray(value) ? value.filter(Boolean) : [];
     }
 
@@ -405,7 +602,7 @@ export function init() {
         );
     }
 
-    function translateResponseErrorCode(code, fallbackText) {
+    function translateResponseErrorCode(code: string, fallbackText: string) {
         switch (String(code || '').trim()) {
             case 'migration_already_pending':
                 return translate('storage.migrationAlreadyPending', '请先处理当前迁移或恢复状态，再变更存储位置。');
@@ -493,7 +690,7 @@ export function init() {
         }
     }
 
-    function translatePreflightBlocking(preflight) {
+    function translatePreflightBlocking(preflight: Preflight) {
         if (!preflight || !preflight.blocking_error_code) return '';
         return translateResponseErrorCode(
             preflight.blocking_error_code,
@@ -501,7 +698,7 @@ export function init() {
         );
     }
 
-    function translateMaintenanceSubtitle(statusPayload, fallbackText) {
+    function translateMaintenanceSubtitle(statusPayload: StorageStatus, fallbackText?: string) {
         var blockingReason = String(
             statusPayload && (
                 statusPayload.blocking_reason
@@ -521,7 +718,7 @@ export function init() {
         }
     }
 
-    function extractPreflightDetails(payload, fallbackTargetPath) {
+    function extractPreflightDetails(payload: StorageStatus | null, fallbackTargetPath: string): Preflight {
         if (!payload || typeof payload !== 'object') {
             return {
                 target_root: String(fallbackTargetPath || '').trim(),
@@ -553,25 +750,23 @@ export function init() {
         };
     }
 
-    function registerActionButton(button) {
+    function registerActionButton(button: HTMLButtonElement) {
         if (!button) return button;
         state.actionButtons.push(button);
         return button;
     }
 
-    function resolveStartupDecision(payload) {
-        if (!state.startupDecision) {
-            state.startupDecision = createDeferred();
-        }
+    function resolveStartupDecision(payload: StartupDecision) {
         state.startupDecision.resolve(payload || {
             canContinue: true,
             reason: 'continue_current_session',
         });
     }
 
-    function setPhase(phase) {
+    function setPhase(phase: StoragePhase) {
         state.phase = phase;
-        if (!state.overlay) return;
+        if (!state.overlay || !state.loadingView || !state.maintenanceView || !state.selectionIntroView
+                || !state.selectionView || !state.errorView) return;
 
         state.overlay.hidden = phase === 'hidden';
         document.body.classList.toggle('storage-location-modal-open', phase !== 'hidden');
@@ -589,7 +784,7 @@ export function init() {
         setPhase('hidden');
     }
 
-    function setSubmitting(submitting) {
+    function setSubmitting(submitting: boolean) {
         state.submitting = !!submitting;
         state.actionButtons.forEach(function (button) {
             button.disabled = state.submitting || !!button.dataset.forceDisabled;
@@ -599,7 +794,7 @@ export function init() {
         }
     }
 
-    function setSelectionStatus(message, isError, options) {
+    function setSelectionStatus(message: string, isError: boolean, options?: { i18nKey: string; i18nFallback: string }) {
         // options.i18nKey + options.i18nFallback 表示这条 status 是翻译出来的，
         // rebuildModalForLocale 切语言后会用 translate(key, fallback) 重新算文案。
         // 不传 options 则视作运行时动态文本（如后端 error.message），rebuild 时
@@ -618,14 +813,14 @@ export function init() {
         state.selectionStatus.classList.toggle('storage-location-note--error', !!isError && !!text);
     }
 
-    function setSelectionStatusByKey(key, fallback, isError) {
+    function setSelectionStatusByKey(key: string, fallback: string, isError: boolean) {
         setSelectionStatus(translate(key, fallback), isError, {
             i18nKey: key,
             i18nFallback: fallback,
         });
     }
 
-    function setLoadingCopy(title, subtitle) {
+    function setLoadingCopy(title: string, subtitle: string) {
         if (state.loadingTitle && typeof title === 'string' && title) {
             state.loadingTitle.textContent = title;
         }
@@ -634,7 +829,7 @@ export function init() {
         }
     }
 
-    function setMaintenanceCopy(title, subtitle, status) {
+    function setMaintenanceCopy(title: string | null, subtitle: string | null, status?: string) {
         if (state.maintenanceTitle && typeof title === 'string' && title) {
             state.maintenanceTitle.textContent = title;
         }
@@ -643,7 +838,7 @@ export function init() {
         }
     }
 
-    function buildMaintenanceSubtitleText(subtitle, status) {
+    function buildMaintenanceSubtitleText(subtitle: string | null, status?: string) {
         var subtitleText = String(subtitle || '').trim();
         var statusText = String(status || '').trim();
         if (!statusText || statusText === subtitleText || isRedundantMaintenanceStatus(statusText)) {
@@ -652,19 +847,19 @@ export function init() {
         return subtitleText ? subtitleText + ' ' + statusText : statusText;
     }
 
-    function isRedundantMaintenanceStatus(text) {
+    function isRedundantMaintenanceStatus(text: string) {
         var normalized = String(text || '').trim();
         return normalized === translate('storage.maintenanceWaitingStatus', '服务尚未恢复前，页面会继续停留在这里并自动重试连接。')
             || normalized === translate('storage.maintenanceClosingStatus', '正在关闭...');
     }
 
-    function sleep(ms) {
+    function sleep(ms: number): Promise<void> {
         return new Promise(function (resolve) {
             window.setTimeout(resolve, ms);
         });
     }
 
-    function shouldBlockMainUi(statusPayload) {
+    function shouldBlockMainUi(statusPayload: StorageStatus | null) {
         if (!statusPayload || typeof statusPayload !== 'object') {
             return true;
         }
@@ -677,7 +872,7 @@ export function init() {
             || !!storage.recovery_required;
     }
 
-    function shouldShowSelectionView(bootstrapPayload) {
+    function shouldShowSelectionView(bootstrapPayload: StorageStatus | null) {
         if (!bootstrapPayload || typeof bootstrapPayload !== 'object') {
             return false;
         }
@@ -689,7 +884,7 @@ export function init() {
             || !!bootstrapPayload.recovery_required;
     }
 
-    function shouldShowMaintenanceView(bootstrapPayload) {
+    function shouldShowMaintenanceView(bootstrapPayload: StorageStatus | null) {
         if (!bootstrapPayload || typeof bootstrapPayload !== 'object') {
             return false;
         }
@@ -699,7 +894,7 @@ export function init() {
             || (!!bootstrapPayload.migration_pending && !bootstrapPayload.recovery_required);
     }
 
-    async function fetchSystemStatus() {
+    async function fetchSystemStatus(): Promise<StorageStatus> {
         var response = await fetch('/api/system/status', {
             cache: 'no-store',
             headers: {
@@ -710,7 +905,7 @@ export function init() {
             throw new Error('system status request failed: ' + response.status);
         }
 
-        var payload = await response.json();
+        var payload: StorageStatus = await response.json();
         if (!payload || payload.ok !== true) {
             throw new Error(
                 translate('storage.systemStatusUnexpected', '存储启动状态接口返回了未识别的结果。')
@@ -720,7 +915,7 @@ export function init() {
         return payload;
     }
 
-    async function fetchStorageLocationStatus() {
+    async function fetchStorageLocationStatus(): Promise<StorageStatus> {
         var response = await fetch('/api/storage/location/status', {
             cache: 'no-store',
             headers: {
@@ -731,7 +926,7 @@ export function init() {
             throw new Error('storage location status request failed: ' + response.status);
         }
 
-        var payload = await response.json();
+        var payload: StorageStatus = await response.json();
         if (!payload || payload.ok !== true) {
             throw new Error(
                 translate('storage.statusUnexpected', '存储维护状态接口返回了未识别的结果。')
@@ -740,7 +935,7 @@ export function init() {
         return payload;
     }
 
-    async function fetchStorageLocationBootstrap() {
+    async function fetchStorageLocationBootstrap(): Promise<StorageStatus> {
         var response = await fetch('/api/storage/location/bootstrap', {
             cache: 'no-store',
             headers: {
@@ -790,9 +985,10 @@ export function init() {
         }
     }
 
-    function needsMigrationUpgrade(payload) {
-        var migration = payload && payload.migration;
-        var currentRoot = payload && (payload.current_root || payload.effective_root);
+    function needsMigrationUpgrade(payload?: StorageStatus | null) {
+        if (!payload) return false;
+        var migration = payload.migration;
+        var currentRoot = payload.current_root || payload.effective_root;
         return !!(migration && migration.status === 'failed'
             && migration.error_code === 'migration_requires_newer_version'
             && (!payload.migration_stage || payload.migration_stage === 'failed')
@@ -805,7 +1001,7 @@ export function init() {
     }
 
     function updateSelectionSummary() {
-        if (!state.bootstrap) return;
+        if (!state.bootstrap || !state.banner) return;
 
         var currentRoot = state.bootstrap.current_root || '';
         var recommendedRoot = state.bootstrap.recommended_root || '';
@@ -859,7 +1055,7 @@ export function init() {
         setPhase('selection_required');
     }
 
-    function shouldShowSelectionIntro(bootstrapPayload) {
+    function shouldShowSelectionIntro(bootstrapPayload: StorageStatus | null) {
         if (!shouldShowSelectionView(bootstrapPayload)) {
             return false;
         }
@@ -897,7 +1093,7 @@ export function init() {
         return '';
     }
 
-    async function pickDirectoryWithHostBridge(startPath) {
+    async function pickDirectoryWithHostBridge(startPath: string): Promise<DirectoryChoice | null> {
         var host = window.nekoHost;
         if (!host || typeof host.pickDirectory !== 'function') {
             return null;
@@ -933,7 +1129,7 @@ export function init() {
         }
     }
 
-    async function pickDirectoryWithBackend(startPath) {
+    async function pickDirectoryWithBackend(startPath: string): Promise<DirectoryChoice> {
         var response = await fetch('/api/storage/location/pick-directory', {
             method: 'POST',
             headers: {
@@ -945,7 +1141,7 @@ export function init() {
             })
         });
 
-        var payload = null;
+        var payload: DirectoryChoice | null = null;
         try {
             payload = await response.json();
         } catch (_) {}
@@ -967,7 +1163,7 @@ export function init() {
         return host && typeof host === 'object' ? host : null;
     }
 
-    async function openPathWithHostBridge(pathText) {
+    async function openPathWithHostBridge(pathText?: string | null) {
         var normalizedPath = String(pathText || '').trim();
         if (!normalizedPath) return;
 
@@ -1024,7 +1220,7 @@ export function init() {
             state.customInput.focus();
         } catch (error) {
             setSelectionStatus(
-                String((error && error.message) || error || translate('storage.pickFolderFailed', '打开文件夹选择器失败，请手动输入路径。')),
+                String((problemMessage(error)) || error || translate('storage.pickFolderFailed', '打开文件夹选择器失败，请手动输入路径。')),
                 true
             );
         } finally {
@@ -1032,10 +1228,10 @@ export function init() {
         }
     }
 
-    function updateRestartPreviewPreflight(preflight) {
+    function updateRestartPreviewPreflight(preflight: Preflight) {
         if (!preflight) return;
         if (state.previewText) {
-            state.previewText.textContent = buildRestartPreviewReminder(preflight);
+            state.previewText.textContent = buildRestartPreviewReminder();
         }
         if (state.previewEstimated) {
             state.previewEstimated.textContent = formatBytes(preflight.estimated_required_bytes);
@@ -1062,8 +1258,8 @@ export function init() {
     // 仅根据 preflight 填充预览面板的字段并显示预览面板，不切换 phase、
     // 不清空 selectionStatus。供 showRestartRequired 走完整流程，以及
     // rebuildModalForLocale 在快照恢复路径上单独使用。
-    function populateRestartPreview(payload, fallbackTargetPath, selectionSource) {
-        if (!state.bootstrap || !state.previewPanel) return null;
+    function populateRestartPreview(payload: StorageStatus, fallbackTargetPath: string, selectionSource: string) {
+        if (!state.bootstrap || !state.previewPanel || !state.previewText) return null;
 
         var preflight = extractPreflightDetails(payload, fallbackTargetPath);
         state.pendingSelection.path = preflight.target_root || '';
@@ -1078,7 +1274,7 @@ export function init() {
                 state.previewConfirmButton.textContent = translate('storage.confirmReconnect', '确认并重启到原路径');
             }
         } else {
-            state.previewText.textContent = buildRestartPreviewReminder(preflight);
+            state.previewText.textContent = buildRestartPreviewReminder();
             if (state.previewConfirmButton) {
                 state.previewConfirmButton.textContent = translate('storage.confirmRestart', '确认并重启');
             }
@@ -1091,13 +1287,13 @@ export function init() {
         return preflight;
     }
 
-    function showRestartRequired(payload, fallbackTargetPath, selectionSource) {
+    function showRestartRequired(payload: StorageStatus, fallbackTargetPath: string, selectionSource: string) {
         if (!populateRestartPreview(payload, fallbackTargetPath, selectionSource)) return;
         setSelectionStatus('', false);
         setPhase('selection_required');
     }
 
-    function buildMaintenanceStatusText(statusPayload) {
+    function buildMaintenanceStatusText(statusPayload: StorageStatus) {
         if (!statusPayload || typeof statusPayload !== 'object') {
             return translate('storage.maintenanceWaitingStatus', '服务尚未恢复前，页面会继续停留在这里并自动重试连接。');
         }
@@ -1108,11 +1304,11 @@ export function init() {
         return translate('storage.maintenanceWaitingStatus', '服务尚未恢复前，页面会继续停留在这里并自动重试连接。');
     }
 
-    function canAcceptTarget(migration) {
+    function canAcceptTarget(migration?: StorageMigration | null): migration is StorageMigration & { transaction_root: string } {
         return !!(migration && migration.can_accept_target === true && migration.transaction_root);
     }
 
-    function maintenanceTransactionPath(migration) {
+    function maintenanceTransactionPath(migration: StorageMigration) {
         if (migration.transaction_root) return migration.transaction_root;
         // Older launchers only supply the root and transaction ID. This
         // fallback is for display only, never for confirming an acceptance.
@@ -1123,7 +1319,7 @@ export function init() {
         return [root, '.smtx', prefix].join(separator);
     }
 
-    function buildMaintenanceProgressModel(statusPayload) {
+    function buildMaintenanceProgressModel(statusPayload?: StorageStatus | null): MaintenanceProgress {
         var lifecycleState = String(
             statusPayload && (statusPayload.lifecycle_state || statusPayload.status) || ''
         ).trim();
@@ -1205,10 +1401,10 @@ export function init() {
                         label = migrationUpgradeMessage();
                     } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_keep_failed') {
                         label = translate('storage.progressHobbyKeepFailed', '未能另存作品。请保留原件和下方事务目录，关闭占用相关文件的程序后重启应用重试。若仍无法恢复，请联系支持人员。');
-                        if (migrationPayload.transaction_root) label += '\n' + migrationPayload.transaction_root;
+                        if (migrationPayload?.transaction_root) label += '\n' + migrationPayload.transaction_root;
                     } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_stage_review') {
                         label = translate('storage.progressHobbyStageReview', '暂存的作品与原件不一致，迁移已暂停。请保留原件和下方事务目录，联系支持人员核对后再继续。')
-                            + ' ' + maintenanceTransactionPath(migrationPayload);
+                            + ' ' + maintenanceTransactionPath(migrationPayload || {});
                     } else if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
                         // Nothing is rolled back until the source is back; tell
                         // the user which directory that is instead of "waiting".
@@ -1224,7 +1420,7 @@ export function init() {
                         label = migrationPayload.error_code === 'migration_stage_unreadable'
                             ? translate('storage.progressStageUnreadable', '迁移暂存的数据无法读取，迁移已暂停，新旧两边的数据都原样保留。暂存数据在下面这个事务目录的 stage 里，请勿删除，检查它的读取权限后重启应用：')
                             : translate('storage.progressPublishConflict', '迁移时目标位置被其他程序重新创建，迁移已暂停，新旧数据都已保留。原来的数据在下面这个事务目录的 backup 里，请勿删除，确认后再手动处理：');
-                        label += ' ' + maintenanceTransactionPath(migrationPayload);
+                        label += ' ' + maintenanceTransactionPath(migrationPayload || {});
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
@@ -1254,7 +1450,7 @@ export function init() {
         };
     }
 
-    function applyMaintenanceProgress(statusPayload) {
+    function applyMaintenanceProgress(statusPayload: StorageStatus) {
         // 缓存最近一次驱动进度条渲染的 payload，供 rebuildModalForLocale 在
         // 语言切换重建后立刻按当前 locale 重渲一次进度条，避免等下一次轮询。
         state.lastMaintenanceProgressPayload = statusPayload || null;
@@ -1333,7 +1529,7 @@ export function init() {
                 },
                 body: JSON.stringify({ txid: migration.txid, confirmed: true })
             });
-            var payload = await response.json().catch(function () { return null; });
+            var payload: (StorageStatus & { retained_transaction_root?: string }) | null = await response.json().catch(function () { return null; });
             if (!response.ok || !payload || payload.result !== 'restart_initiated') {
                 throw new Error(extractResponseError(payload, failed));
             }
@@ -1341,15 +1537,15 @@ export function init() {
                 txid: migration.txid, accepted: true, retainedRoot: payload.retained_transaction_root
             };
         } catch (error) {
-            state.acceptTargetResult = { txid: migration.txid, error: String(error && error.message || failed) };
+            state.acceptTargetResult = { txid: migration.txid, error: String(problemMessage(error) || failed) };
         } finally {
             state.acceptTargetInFlight = false;
             renderAcceptTarget();
         }
     }
 
-    function buildCompletionNoticeCard() {
-        if (state.completionCard) return state.completionCard;
+    function buildCompletionNoticeCard(): CompletionView {
+        if (state.completionView) return state.completionView;
 
         var card = createElement('section', 'storage-location-completion-card nk nk-glass--sky nk-shell-enter');
         card.hidden = true;
@@ -1358,23 +1554,23 @@ export function init() {
         var title = createElement('h3', 'storage-location-panel-title', translate('storage.completionTitle', '存储迁移已完成'));
         var pathList = createElement('div', 'storage-location-path-list storage-location-completion-path-list nk-card');
 
-        var targetItem = buildInfoPathRow(translate('storage.targetLabel', '当前生效路径'), 'completionTarget', 'storage-location-completion-path-item');
-        var retainedItem = buildInfoPathRow(translate('storage.retainedRoot', '旧数据目录'), 'completionRetained', 'storage-location-completion-path-item');
+        var targetItem = buildInfoPathRow(translate('storage.targetLabel', '当前生效路径'), 'storage-location-completion-path-item');
+        var retainedItem = buildInfoPathRow(translate('storage.retainedRoot', '旧数据目录'), 'storage-location-completion-path-item');
         var openTargetButton = createElement('button', 'storage-location-completion-link', translate('storage.openTargetRoot', '打开当前路径'));
         openTargetButton.type = 'button';
         openTargetButton.addEventListener('click', function () {
             openPathWithHostBridge(state.completionNotice && state.completionNotice.target_root);
         });
-        targetItem.appendChild(openTargetButton);
+        targetItem.item.appendChild(openTargetButton);
 
         var openRetainedButton = createElement('button', 'storage-location-completion-link', translate('storage.openRetainedRoot', '打开旧数据目录'));
         openRetainedButton.type = 'button';
         openRetainedButton.addEventListener('click', function () {
             openPathWithHostBridge(state.completionNotice && state.completionNotice.retained_root);
         });
-        retainedItem.appendChild(openRetainedButton);
-        pathList.appendChild(targetItem);
-        pathList.appendChild(retainedItem);
+        retainedItem.item.appendChild(openRetainedButton);
+        pathList.appendChild(targetItem.item);
+        pathList.appendChild(retainedItem.item);
         var skippedNote = createElement('p', 'storage-location-completion-skipped', '');
         skippedNote.hidden = true;
 
@@ -1390,14 +1586,11 @@ export function init() {
         deferButton.addEventListener('click', deferCompletionNoticeForSession);
         actions.appendChild(deferButton);
 
-        state.completionCard = card;
-        state.completionTitle = title;
-        state.completionPaths = pathList;
-        state.completionRetainedLabel = retainedItem.children[0];
-        state.completionOpenTargetButton = openTargetButton;
-        state.completionOpenRetainedButton = openRetainedButton;
-        state.completionCleanupButton = cleanupButton;
-        state.completionSkipped = skippedNote;
+        state.completionView = {
+            card, title, paths: pathList, skipped: skippedNote,
+            target: targetItem.value, retained: retainedItem.value, retainedLabel: retainedItem.label,
+            openTargetButton, openRetainedButton, cleanupButton,
+        };
 
         title.classList.add('storage-location-panel-title--with-close');
         title.classList.add('storage-location-completion-drag-handle');
@@ -1407,21 +1600,21 @@ export function init() {
         card.appendChild(actions);
         document.body.appendChild(card);
         installCompletionCardDragging(card);
-        return card;
+        return state.completionView;
     }
 
-    function installCompletionCardDragging(card) {
-        var dragState = null;
+    function installCompletionCardDragging(card: HTMLElement) {
+        var dragState: { offsetX: number; offsetY: number; width: number; height: number } | null = null;
 
-        function isInteractiveTarget(target) {
+        function isInteractiveTarget(target: EventTarget | null) {
             return !!(
                 target
-                && target.closest
+                && 'closest' in target && typeof target.closest === 'function'
                 && target.closest('button, a, input, textarea, select, [role="button"], .storage-location-completion-skipped')
             );
         }
 
-        function moveCard(clientX, clientY) {
+        function moveCard(clientX: number, clientY: number) {
             if (!dragState) return;
             var nextLeft = clientX - dragState.offsetX;
             var nextTop = clientY - dragState.offsetY;
@@ -1443,7 +1636,7 @@ export function init() {
             document.removeEventListener('pointercancel', stopDragging);
         }
 
-        function onPointerMove(event) {
+        function onPointerMove(event: PointerEvent) {
             moveCard(event.clientX, event.clientY);
         }
 
@@ -1472,70 +1665,70 @@ export function init() {
         });
     }
 
-    function applyCompletionNotice(notice) {
+    function applyCompletionNotice(notice?: CompletionNotice | null) {
         state.completionNotice = notice && typeof notice === 'object' ? notice : null;
         var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
         var copiesOnly = state.completionNotice && state.completionNotice.copiesOnly;
-        if (!copiesOnly && (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists))) {
-            if (state.completionCard) {
-                state.completionCard.hidden = true;
+        if (!state.completionNotice || (!copiesOnly && (state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists)))) {
+            if (state.completionView) {
+                state.completionView.card.hidden = true;
             }
             return;
         }
         if (isCompletionNoticeDismissed(state.completionNotice)) {
-            if (state.completionCard) {
-                state.completionCard.hidden = true;
+            if (state.completionView) {
+                state.completionView.card.hidden = true;
             }
             return;
         }
         if (isCompletionNoticeDeferredForSession(state.completionNotice)) {
-            if (state.completionCard) {
-                state.completionCard.hidden = true;
+            if (state.completionView) {
+                state.completionView.card.hidden = true;
             }
             return;
         }
         if (!state.completionNoticeStartupReleased) {
-            if (state.completionCard) {
-                state.completionCard.hidden = true;
+            if (state.completionView) {
+                state.completionView.card.hidden = true;
             }
             return;
         }
 
-        var card = buildCompletionNoticeCard();
-        state.completionPaths.hidden = !!copiesOnly;
+        var view = buildCompletionNoticeCard();
+        view.paths.hidden = !!copiesOnly;
         if (copiesOnly) {
-            state.completionTitle.textContent = translate('storage.retainedHobbyTitle', '另存的作品副本');
-            state.completionSkipped.textContent = withRetainedHobbyPaths('', state.completionNotice);
-            state.completionSkipped.hidden = false;
-            state.completionCleanupButton.hidden = true;
-            card.hidden = false;
+            view.title.textContent = translate('storage.retainedHobbyTitle', '另存的作品副本');
+            view.skipped.textContent = withRetainedHobbyPaths('', state.completionNotice);
+            view.skipped.hidden = false;
+            view.cleanupButton.hidden = true;
+            view.card.hidden = false;
             return;
         }
-        state.completionTitle.textContent = targetAccepted
+        view.title.textContent = targetAccepted
             ? translate('storage.acceptTargetCompleted', '已使用目标目录的现有数据')
             : translate('storage.completionTitle', '存储迁移已完成');
-        state.completionRetainedLabel.textContent = targetAccepted
+        view.retainedLabel.textContent = targetAccepted
             ? translate('storage.acceptTargetRetained', '暂存和备份目录')
             : translate('storage.retainedRoot', '旧数据目录');
-        state.completionOpenRetainedButton.textContent = targetAccepted
+        view.openRetainedButton.textContent = targetAccepted
             ? translate('storage.openRetainedTransaction', '打开暂存和备份目录')
             : translate('storage.openRetainedRoot', '打开旧数据目录');
-        state.completionTarget.textContent = String(state.completionNotice.target_root || '').trim();
-        state.completionRetained.textContent = String(state.completionNotice.retained_root || '').trim();
-        state.completionOpenTargetButton.hidden = !String(state.completionNotice.target_root || '').trim();
-        state.completionOpenRetainedButton.hidden = !state.completionNotice.retained_root_exists
+        view.target.textContent = String(state.completionNotice.target_root || '').trim();
+        view.retained.textContent = String(state.completionNotice.retained_root || '').trim();
+        view.openTargetButton.hidden = !String(state.completionNotice.target_root || '').trim();
+        view.openRetainedButton.hidden = !state.completionNotice.retained_root_exists
             || !String(state.completionNotice.retained_root || '').trim();
-        state.completionCleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
+        view.cleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
         var skippedText = withRetainedHobbyPaths(describeV1CatchUpSkipped(state.completionNotice), state.completionNotice);
-        state.completionSkipped.textContent = skippedText;
-        state.completionSkipped.hidden = !skippedText;
-        card.hidden = false;
+        view.skipped.textContent = skippedText;
+        view.skipped.hidden = !skippedText;
+        view.card.hidden = false;
     }
 
     // Data an old (v1) migration left in the old directory that could not be
     // copied over later, because the current location had its own.
-    function describeV1CatchUpSkipped(notice) {
-        var entries = Array.isArray(notice && notice.v1_catch_up_skipped)
+    function describeV1CatchUpSkipped(notice?: CompletionNotice | null) {
+        var entries = Array.isArray(notice?.v1_catch_up_skipped)
             ? notice.v1_catch_up_skipped.map(function (entry) { return String(entry); }).filter(Boolean)
             : [];
         if (!entries.length) {
@@ -1545,7 +1738,7 @@ export function init() {
             + ' ' + entries.join(', ');
     }
 
-    function handleHomeTutorialStartupRelease(event) {
+    function handleHomeTutorialStartupRelease(event: Event & { detail?: { released?: boolean } }) {
         var detail = event && event.detail;
         if (!detail || typeof detail.released !== 'boolean') {
             return;
@@ -1555,8 +1748,8 @@ export function init() {
         // then follow the manager's teardown-safe release signal instead of tutorial-completed.
         state.completionNoticeStartupReleased = detail.released === true;
         if (!state.completionNoticeStartupReleased) {
-            if (state.completionCard) {
-                state.completionCard.hidden = true;
+            if (state.completionView) {
+                state.completionView.card.hidden = true;
             }
             return;
         }
@@ -1638,8 +1831,8 @@ export function init() {
             return;
         }
 
-        if (state.completionCleanupButton) {
-            state.completionCleanupButton.disabled = true;
+        if (state.completionView) {
+            state.completionView.cleanupButton.disabled = true;
         }
 
         try {
@@ -1653,13 +1846,13 @@ export function init() {
                     retained_root: retainedRoot
                 })
             });
-            var payload = null;
+            var payload: CleanupResult | null = null;
             try {
                 payload = await response.json();
             } catch (_) {}
             if (payload && payload.error_code === 'retained_source_cleanup_incomplete') {
-                if (state.completionCleanupButton) {
-                    state.completionCleanupButton.disabled = false;
+                if (state.completionView) {
+                    state.completionView.cleanupButton.disabled = false;
                 }
                 if (typeof window.showStatusToast === 'function') {
                     window.showStatusToast(buildCleanupIncompleteMessage(payload), 8000);
@@ -1681,12 +1874,12 @@ export function init() {
                 );
             }
         } catch (error) {
-            if (state.completionCleanupButton) {
-                state.completionCleanupButton.disabled = false;
+            if (state.completionView) {
+                state.completionView.cleanupButton.disabled = false;
             }
             if (typeof window.showStatusToast === 'function') {
                 window.showStatusToast(
-                    String((error && error.message) || error || translate('storage.cleanupRetainedRootFailed', '清理旧数据目录失败，请稍后重试。')),
+                    String((problemMessage(error)) || error || translate('storage.cleanupRetainedRootFailed', '清理旧数据目录失败，请稍后重试。')),
                     5000
                 );
             }
@@ -1695,11 +1888,11 @@ export function init() {
 
     // Part of the old directory is already gone; say so and name what was
     // kept instead of reporting a plain failure.
-    function buildCleanupIncompleteMessage(payload) {
-        var remainingEntries = Array.isArray(payload && payload.remaining_entries)
+    function buildCleanupIncompleteMessage(payload: CleanupResult) {
+        var remainingEntries = Array.isArray(payload.remaining_entries)
             ? payload.remaining_entries.map(function (entry) { return String(entry); }).join(', ')
             : '';
-        var parts = [];
+        var parts: string[] = [];
         if (remainingEntries) {
             parts.push(extractResponseError(payload, '') + ' ' + remainingEntries);
         }
@@ -1709,7 +1902,7 @@ export function init() {
         return parts.length ? parts.join(' ') : extractResponseError(payload, '');
     }
 
-    function extractResponseError(payload, fallbackText) {
+    function extractResponseError(payload: StorageProblem | null, fallbackText: string) {
         if (payload && typeof payload === 'object') {
             var rawError = typeof payload.error === 'string' ? String(payload.error).trim() : '';
             var code = String(payload.error_code || payload.blocking_error_code || '').trim();
@@ -1734,7 +1927,7 @@ export function init() {
         return fallbackText;
     }
 
-    async function submitSelection(targetPath, selectionSource) {
+    async function submitSelection(targetPath: string, selectionSource: string) {
         if (!state.bootstrap) return;
 
         var normalizedTargetPath = String(targetPath || '').trim();
@@ -1759,7 +1952,7 @@ export function init() {
                 })
             });
 
-            var payload = null;
+            var payload: StorageStatus | null = null;
             try {
                 payload = await response.json();
             } catch (_) {}
@@ -1806,7 +1999,7 @@ export function init() {
             console.warn('[storage-location] select failed', error);
             resetPreviewState();
             setSelectionStatus(
-                String((error && error.message) || error || translate('storage.selectionSubmitFailed', '提交存储位置选择失败，请稍后重试。')),
+                String((problemMessage(error)) || error || translate('storage.selectionSubmitFailed', '提交存储位置选择失败，请稍后重试。')),
                 true
             );
             setPhase('selection_required');
@@ -1815,7 +2008,7 @@ export function init() {
         }
     }
 
-    function waitForMaintenanceRetry(intervalMs) {
+    function waitForMaintenanceRetry(intervalMs: number): Promise<void> {
         return new Promise(function (resolve) {
             function retry() {
                 if (state.retryMaintenanceRead !== retry) return;
@@ -1828,14 +2021,14 @@ export function init() {
         });
     }
 
-    async function startMaintenancePolling() {
+    async function startMaintenancePolling(): Promise<void> {
         if (state.maintenancePollPromise) {
             return state.maintenancePollPromise;
         }
 
-        var poll = (async function () {
+        async function readUntilReady(): Promise<void> {
             var failureCount = 0;
-            var readRetryMs = null;
+            var readRetryMs: number | null = null;
 
             while (state.phase === 'maintenance' || (readRetryMs !== null && state.phase === 'error')) {
                 if (readRetryMs !== null) {
@@ -1951,13 +2144,15 @@ export function init() {
                 await sleep(pollIntervalMs);
                 if (state.maintenancePollPromise !== poll) return;
             }
-        })();
+        }
 
+        // Retain this exact promise as the ownership token across every network wait.
+        const poll = readUntilReady();
         state.maintenancePollPromise = poll;
         return state.maintenancePollPromise;
     }
 
-    function enterMaintenanceMode(payload) {
+    function enterMaintenanceMode(payload: StorageStatus) {
         setMaintenanceCopy(
             translate('storage.maintenanceTitle', '正在优化存储布局...'),
             translateMaintenanceSubtitle(payload),
@@ -1968,8 +2163,8 @@ export function init() {
         startMaintenancePolling();
     }
 
-    function enterExternalMaintenanceMode(payload) {
-        var normalizedPayload = payload && typeof payload === 'object' ? payload : {};
+    function enterExternalMaintenanceMode(payload?: StorageStatus | null) {
+        var normalizedPayload: StorageStatus = payload && typeof payload === 'object' ? payload : {};
         var migration = normalizedPayload.migration && typeof normalizedPayload.migration === 'object'
             ? normalizedPayload.migration
             : {};
@@ -1999,7 +2194,7 @@ export function init() {
         enterMaintenanceMode(normalizedPayload);
     }
 
-    function handleExternalStorageRestartMessage(message) {
+    function handleExternalStorageRestartMessage(message?: RestartMessage | null) {
         if (!message || typeof message !== 'object' || message.type !== STORAGE_RESTART_MESSAGE_TYPE) {
             return;
         }
@@ -2009,7 +2204,7 @@ export function init() {
         enterExternalMaintenanceMode(message.payload || {});
     }
 
-    function confirmExistingTargetContentForRestart(preflight) {
+    function confirmExistingTargetContentForRestart(_preflight: Preflight) {
         return window.confirm(existingTargetConfirmationText());
     }
 
@@ -2017,7 +2212,7 @@ export function init() {
         var selection = state.pendingSelection;
         var targetPath = selection.path;
         var source = selection.source;
-        function isCurrent(preflight) {
+        function isCurrent(preflight: Preflight) {
             return state.pendingSelection === selection && selection.preflight === preflight
                 && selection.path === targetPath && selection.source === source;
         }
@@ -2050,7 +2245,7 @@ export function init() {
                     })
                 });
 
-                var payload = null;
+                var payload: StorageStatus | null = null;
                 try {
                     payload = await response.json();
                 } catch (_) {}
@@ -2090,7 +2285,7 @@ export function init() {
         } catch (error) {
             console.warn('[storage-location] restart failed', error);
             setSelectionStatus(
-                String((error && error.message) || error || translate('storage.restartRequestFailed', '准备重启与迁移失败，请稍后重试。')),
+                String((problemMessage(error)) || error || translate('storage.restartRequestFailed', '准备重启与迁移失败，请稍后重试。')),
                 true
             );
             setPhase('selection_required');
@@ -2099,7 +2294,7 @@ export function init() {
         }
     }
 
-    function showRootStateError(payload) {
+    function showRootStateError(payload: StorageStatus) {
         var code = payload && payload.error_code;
         if (code !== 'storage_state_invalid' && code !== 'storage_state_unreadable') return false;
         // A failed state read cannot tell us which root to offer for recovery.
@@ -2107,13 +2302,14 @@ export function init() {
         return true;
     }
 
-    function showError(error, errorCode) {
+    function showError(error: unknown, errorCode?: string) {
+        if (!state.errorText) return;
         if (error) {
             // 运行时透传的错误（fetch / parse 失败等）。文案由调用方/异常自带，
             // 不打 i18n key，rebuild 切语言时按原文回填。
             state.errorTextI18nKey = '';
             state.errorTextI18nFallback = '';
-            state.errorText.textContent = String(error.message || error);
+            state.errorText.textContent = String(problemMessage(error) || error);
         } else {
             state.errorTextI18nKey = errorCode === 'storage_state_invalid'
                 ? 'storage.storageStateInvalid'
@@ -2124,13 +2320,13 @@ export function init() {
         setPhase('error');
     }
 
-    function buildInfoPathRow(labelText, targetRefName, modifierClass) {
+    function buildInfoPathRow(labelText: string, modifierClass: string) {
         var item = createElement('div', 'storage-location-path-item' + (modifierClass ? ' ' + modifierClass : ''));
-        item.appendChild(createElement('div', 'storage-location-label', labelText));
+        var label = createElement('div', 'storage-location-label', labelText);
+        item.appendChild(label);
         var value = createElement('div', 'storage-location-path');
-        state[targetRefName] = value;
         item.appendChild(value);
-        return item;
+        return { item, label, value };
     }
 
     function continueWithCurrentPath() {
@@ -2177,16 +2373,18 @@ export function init() {
         var pathsPanel = createElement('section', 'storage-location-panel storage-location-selection-panel nk-card');
         var pathList = createElement('div', 'storage-location-path-list');
 
-        pathList.appendChild(buildInfoPathRow(
+        var recommendedPath = buildInfoPathRow(
             translate('storage.recommendedPath', '推荐路径'),
-            'recommendedPath',
             'storage-location-path-item--recommended'
-        ));
-        pathList.appendChild(buildInfoPathRow(
+        );
+        state.recommendedPath = recommendedPath.value;
+        pathList.appendChild(recommendedPath.item);
+        var currentPath = buildInfoPathRow(
             translate('storage.currentPath', '当前路径'),
-            'currentPath',
             'storage-location-path-item--inline'
-        ));
+        );
+        state.currentPath = currentPath.value;
+        pathList.appendChild(currentPath.item);
 
         var selectedPathItem = createElement('div', 'storage-location-path-item storage-location-path-item--selection-input');
         selectedPathItem.appendChild(createElement('div', 'storage-location-label', translate('storage.selectedPath', '选择路径')));
@@ -2403,7 +2601,7 @@ export function init() {
         maintenanceProgress.appendChild(progressTrack);
 
         var progressSteps = createElement('div', 'storage-location-progress-steps');
-        var maintenanceStepItems = [];
+        var maintenanceStepItems: HTMLElement[] = [];
         [
             translate('storage.progressStepShutdown', '正在关闭'),
             translate('storage.progressStepTransfer', '处理存储目录'),
@@ -2507,43 +2705,8 @@ export function init() {
     // 当 i18next 加载完成或用户切换语言时，模态框里通过 translate(key, fallback)
     // 取到的静态文本不会自动刷新（DOM 在更早就已经构建出来）。这里把模态框
     // 拆掉重建，并把不依赖 DOM 的关键状态恢复回去，保证语言切换可见。
-    function rebuildModalForLocale() {
+    function clearModalDom() {
         if (!state.overlay) return;
-
-        var snapshot = {
-            phase: state.phase,
-            submitting: state.submitting,
-            previewPanelHidden: state.previewPanel ? state.previewPanel.hidden : true,
-            customInputValue: state.customInput ? state.customInput.value : '',
-            errorText: state.errorText ? state.errorText.textContent : '',
-            errorTextI18nKey: state.errorTextI18nKey,
-            errorTextI18nFallback: state.errorTextI18nFallback,
-            selectionStatusText: state.selectionStatus ? state.selectionStatus.textContent : '',
-            selectionStatusIsError: state.selectionStatus
-                ? state.selectionStatus.classList.contains('storage-location-note--error')
-                : false,
-            selectionStatusI18nKey: state.selectionStatusI18nKey,
-            selectionStatusI18nFallback: state.selectionStatusI18nFallback,
-            // 处于 maintenance 阶段时，下一次轮询可能要 ~900ms-1200ms 才到，
-            // 直接抓 DOM 文案先把视觉占住，避免重建瞬间退回构建期默认值。
-            maintenanceTitleText: state.maintenanceTitle ? state.maintenanceTitle.textContent : '',
-            maintenanceSubtitleText: state.maintenanceSubtitle ? state.maintenanceSubtitle.textContent : '',
-            lastMaintenanceProgressPayload: state.lastMaintenanceProgressPayload,
-            pendingSelection: {
-                path: state.pendingSelection.path,
-                source: state.pendingSelection.source,
-                preflight: state.pendingSelection.preflight
-                    ? Object.assign({}, state.pendingSelection.preflight)
-                    : null,
-            },
-            otherSelection: {
-                key: state.otherSelection.key,
-                path: state.otherSelection.path,
-            },
-            completionNotice: state.completionNotice,
-            completionCardVisible: !!(state.completionCard && !state.completionCard.hidden),
-        };
-
         if (state.overlay.parentNode) {
             state.overlay.parentNode.removeChild(state.overlay);
         }
@@ -2583,21 +2746,51 @@ export function init() {
         state.maintenanceAcceptTargetMessage = null;
         state.actionButtons = [];
 
-        if (state.completionCard && state.completionCard.parentNode) {
-            state.completionCard.parentNode.removeChild(state.completionCard);
+        if (state.completionView && state.completionView.card.parentNode) {
+            state.completionView.card.parentNode.removeChild(state.completionView.card);
         }
-        state.completionCard = null;
-        state.completionTitle = null;
-        state.completionPaths = null;
-        state.completionTarget = null;
-        state.completionRetained = null;
-        state.completionRetainedLabel = null;
-        state.completionOpenTargetButton = null;
-        state.completionOpenRetainedButton = null;
-        state.completionCleanupButton = null;
+        state.completionView = null;
+    }
 
+    function rebuildModalForLocale() {
+        if (!state.overlay) return;
+
+        var snapshot = {
+            phase: state.phase,
+            submitting: state.submitting,
+            previewPanelHidden: state.previewPanel ? state.previewPanel.hidden : true,
+            customInputValue: state.customInput ? state.customInput.value : '',
+            errorText: state.errorText ? state.errorText.textContent : '',
+            errorTextI18nKey: state.errorTextI18nKey,
+            errorTextI18nFallback: state.errorTextI18nFallback,
+            selectionStatusText: state.selectionStatus ? state.selectionStatus.textContent : '',
+            selectionStatusIsError: state.selectionStatus
+                ? state.selectionStatus.classList.contains('storage-location-note--error')
+                : false,
+            selectionStatusI18nKey: state.selectionStatusI18nKey,
+            selectionStatusI18nFallback: state.selectionStatusI18nFallback,
+            // 处于 maintenance 阶段时，下一次轮询可能要 ~900ms-1200ms 才到，
+            // 直接抓 DOM 文案先把视觉占住，避免重建瞬间退回构建期默认值。
+            maintenanceTitleText: state.maintenanceTitle ? state.maintenanceTitle.textContent : '',
+            maintenanceSubtitleText: state.maintenanceSubtitle ? state.maintenanceSubtitle.textContent : '',
+            lastMaintenanceProgressPayload: state.lastMaintenanceProgressPayload,
+            pendingSelection: {
+                path: state.pendingSelection.path,
+                source: state.pendingSelection.source,
+                preflight: state.pendingSelection.preflight
+                    ? Object.assign({}, state.pendingSelection.preflight)
+                    : null,
+            },
+            otherSelection: {
+                key: state.otherSelection.key,
+                path: state.otherSelection.path,
+            },
+            completionNotice: state.completionNotice,
+            completionCardVisible: !!(state.completionView && !state.completionView.card.hidden),
+        };
+
+        clearModalDom();
         buildModalDom();
-
         state.pendingSelection = snapshot.pendingSelection;
         state.otherSelection = snapshot.otherSelection;
 
@@ -2684,7 +2877,7 @@ export function init() {
         window.addEventListener('localechange', handleLocaleChange);
     }
 
-    async function fetchBootstrap(flowStartTime) {
+    async function fetchBootstrap(flowStartTime: number) {
         // 延迟显示 loading overlay，避免从状态确认到 bootstrap 请求整体很快完成时闪屏
         var elapsedTime = Date.now() - flowStartTime;
         var remainingDelay = Math.max(0, 150 - elapsedTime);
