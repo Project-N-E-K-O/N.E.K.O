@@ -22,24 +22,10 @@ import asyncio
 import json
 
 from main_logic import core as _core_facade
-from main_logic.omni_offline_client import _extract_safety_violation_error_code, _is_safety_violation_signal
-from main_logic.session_state import reset_manager_tts_done, set_manager_tts_done_flags
 
 from ._collaborator import SessionCollaborator
-from ._shared import (
-    IMMEDIATE_REPORT_TTS_CODES,
-    NO_RETRY_TTS_CODES,
-    TTS_RATE_LIMIT_DEADLINE_SLACK_SECONDS,
-    TTS_RATE_LIMIT_MAX_RESPAWN_DELAY_SECONDS,
-    TTS_RESPAWN_DELAY_SECONDS,
-    logger,
-)
-from .tts_records import (
-    MAX_LIVE_TTS_RUNTIMES,
-    TtsCapacityError,
-    TtsRuntimeRecord,
-    tts_output_runtime,
-)
+from ._shared import logger
+from .tts_records import TtsRuntimeRecord
 
 
 class TtsPipelineCoordinator(SessionCollaborator):
@@ -146,7 +132,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
         if not host._tts_output_is_current():
             return None
 
-        set_manager_tts_done_flags(host, queued=False)
+        bridge.set_manager_tts_done_flags(host, queued=False)
         # Interruption invalidates everything this turn, including not-yet-due idle soft flush; cancel synchronously before
         # first await too, atomically with __interrupt__ enqueue.
         host._cancel_tts_soft_flush()
@@ -222,6 +208,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
     async def _finish_tts_clear(self, interrupt, *, still_owned=None) -> None:
         """The last step of ``_clear_tts_pipeline``, given what
         ``_interrupt_tts_now`` returned: the pending caches."""
+        from . import tts_runtime as bridge
+
         host = self._host
         if interrupt is None:
             return
@@ -258,7 +246,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
             # preventing this retry turn's final sentinel. handle_new_message and related paths use callers
             # post-return resets to guard this, unlike discard/takeover paths; centralize the fallback
             # here so all five callers get the same guarantee.
-            reset_manager_tts_done(host)
+            bridge.reset_manager_tts_done(host)
             host._reset_tts_replay_state()
             # Drop only queued-but-unconfirmed TTS text. Already-confirmed
             # audio may still be echoed by STT shortly after an interrupt.
@@ -323,15 +311,17 @@ class TtsPipelineCoordinator(SessionCollaborator):
 
     def _start_tts_response_handler(self):
         """Start one handler and bind its ownership to the captured response queue."""
+        from . import tts_runtime as bridge
+
         host = self._host
         runtime = host._snapshot_tts_runtime()
         if not host._tts_runtime_is_current(runtime):
             raise RuntimeError("Cannot start a handler for retired TTS runtime")
-        token = tts_output_runtime.set(runtime)
+        token = bridge.tts_output_runtime.set(runtime)
         try:
             task = asyncio.create_task(host.tts_response_handler())
         finally:
-            tts_output_runtime.reset(token)
+            bridge.tts_output_runtime.reset(token)
         host.tts_handler_task = task
         host._tts_handler_response_queue = host.tts_response_queue
         if runtime is not None:
@@ -347,6 +337,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
         to wait at all (the handler picks up pending chunks once
         ``tts_ready`` flips).
         """
+        from . import tts_runtime as bridge
+
         host = self._host
         runtime = host._snapshot_tts_runtime()
         if not (host.tts_thread and host.tts_thread.is_alive()
@@ -377,7 +369,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     asyncio.get_running_loop().time() if recovering else deadline,
                     worker=worker,
                 )
-            except TtsCapacityError:
+            except bridge.TtsCapacityError:
                 if not recovering:
                     raise
                 host.tts_ready = False
@@ -398,7 +390,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                         getattr(host, "_tts_excluded_provider_keys", frozenset())
                     )
                 )
-            except TtsCapacityError:
+            except bridge.TtsCapacityError:
                 if not recovering:
                     raise
                 host.tts_ready = False
@@ -424,12 +416,12 @@ class TtsPipelineCoordinator(SessionCollaborator):
         # Admission before retirement only enforces the total resource cap.
         # Exclusive workers must first receive shutdown, then pass the
         # worker-specific check below after their physical exit.
-        if host._live_tts_runtime_count() >= MAX_LIVE_TTS_RUNTIMES:
+        if host._live_tts_runtime_count() >= bridge.MAX_LIVE_TTS_RUNTIMES:
             host._tts_capacity_exhausted = True
             notify_tts_state = getattr(host, "_notify_tts_state_changed", None)
             if callable(notify_tts_state):
                 notify_tts_state()
-            raise TtsCapacityError("TTS worker capacity is still occupied")
+            raise bridge.TtsCapacityError("TTS worker capacity is still occupied")
         old_runtime = host._snapshot_tts_runtime()
         if old_runtime is not None and not old_runtime.retired:
             host._retire_tts_runtime(old_runtime)
@@ -450,7 +442,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
             notify_tts_state = getattr(host, "_notify_tts_state_changed", None)
             if callable(notify_tts_state):
                 notify_tts_state(old_runtime)
-            raise TtsCapacityError("TTS worker requires prior runtime to exit")
+            raise bridge.TtsCapacityError("TTS worker requires prior runtime to exit")
         if disabled:
             logger.info("TTS 已被用户禁用, 使用 dummy worker")
         host._tts_completion_supported = host._tts_worker_supports_completion(
@@ -490,7 +482,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
         )
         host._tts_active_provider_key = provider_key
         host._tts_runtime_key = host._build_tts_runtime_key()
-        runtime = TtsRuntimeRecord(
+        runtime = bridge.TtsRuntimeRecord(
             host.tts_thread, host.tts_request_queue, host.tts_response_queue,
             supports_runtime_overlap=bool(getattr(tts_worker, "supports_runtime_overlap", True)),
         )
@@ -515,6 +507,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
 
     def _activate_configured_tts_fallback(self, failure_stage: str) -> bool:
         """Exclude a failed configured provider and restart with existing order."""
+        from . import tts_runtime as bridge
+
         host = self._host
         if not host._tts_output_is_current():
             return False
@@ -526,12 +520,12 @@ class TtsPipelineCoordinator(SessionCollaborator):
         if failed_provider in excluded:
             return False
 
-        if host._live_tts_runtime_count() >= MAX_LIVE_TTS_RUNTIMES:
+        if host._live_tts_runtime_count() >= bridge.MAX_LIVE_TTS_RUNTIMES:
             host._tts_capacity_exhausted = True
             notify_tts_state = getattr(host, "_notify_tts_state_changed", None)
             if callable(notify_tts_state):
                 notify_tts_state()
-            raise TtsCapacityError("TTS fallback cannot exceed live worker capacity")
+            raise bridge.TtsCapacityError("TTS fallback cannot exceed live worker capacity")
 
         # The ledger is authoritative after response.done: some realtime paths
         # rotate ``current_speech_id`` before trailing TTS audio has finished.
@@ -605,7 +599,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
         # voice ID/credentials. Character config stays unchanged; next session may retry the provider.
         host.tts_pending_chunks = replay_chunks + pending_chunks
         host._reset_tts_replay_state()
-        set_manager_tts_done_flags(host, queued=False, pending=bool(replay_done))
+        bridge.set_manager_tts_done_flags(host, queued=False, pending=bool(replay_done))
         host._reset_tts_stream_normalizer()
         host._start_tts_thread(preserve_provider_exclusions=True)
         logger.warning(
@@ -620,6 +614,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
         *, fallback_prepared: bool = False,
     ) -> bool:
         """Wait for real worker exits before retrying the existing fallback."""
+        from . import tts_runtime as bridge
+
         host = self._host
         expected_session = getattr(host, "session", None)
         expected_use_tts = getattr(host, "use_tts", None)
@@ -633,7 +629,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     host._start_tts_thread(preserve_provider_exclusions=True)
                     return True
                 return host._activate_configured_tts_fallback(failure_stage)
-            except TtsCapacityError:
+            except bridge.TtsCapacityError:
                 if (
                     getattr(host, "session", None) is not expected_session
                     or getattr(host, "use_tts", None) != expected_use_tts
@@ -647,7 +643,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     runtime is not None and runtime.retired
                     and getattr(host, "_tts_runtime", None) is runtime
                     and getattr(host, "tts_thread", None) is runtime.thread
-                    and tts_output_runtime.get() is runtime
+                    and bridge.tts_output_runtime.get() is runtime
                 ):
                     # A non-overlapping replacement may reject the old worker
                     # after fallback has already retired it and saved replay.
@@ -695,7 +691,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                         fallback_stage=failure_stage,
                         fallback_prepared=waiting_for_retirement,
                     )
-                    raise TtsCapacityError("TTS fallback capacity did not clear") from error
+                    raise bridge.TtsCapacityError("TTS fallback capacity did not clear") from error
                 finally:
                     if runtime is not None and runtime.fallback_task is fallback_task:
                         runtime.fallback_task = None
@@ -713,7 +709,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                 ):
                     return False
                 fallback_prepared = waiting_for_retirement
-        raise TtsCapacityError("TTS fallback capacity remained occupied")
+        raise bridge.TtsCapacityError("TTS fallback capacity remained occupied")
 
     def _reset_tts_retry_state(self):
         """Cancel pending TTS respawn task and clear error/cooldown state.
@@ -723,6 +719,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
         ``_tts_respawn_task`` is race-free; outside the lock the worst case
         is a harmless double-cancel.
         """
+        from . import tts_runtime as bridge
+
         host = self._host
         if host._tts_respawn_task and not host._tts_respawn_task.done():
             host._tts_respawn_task.cancel()
@@ -738,7 +736,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
         notified_error_keys = getattr(host, "_tts_notified_error_keys", None)
         if notified_error_keys is not None:
             notified_error_keys.clear()
-        reset_manager_tts_done(host)
+        bridge.reset_manager_tts_done(host)
         host._cancel_tts_soft_flush()
         host._tts_fallback_uses_default_voice = False
         host._reset_tts_replay_state()
@@ -748,6 +746,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
     async def _teardown_tts_runtime(self, handler_task_ref, thread_ref,
                                      req_queue_ref, resp_queue_ref):
         """Retire only the captured resources; caller cancellation leaves cleanup owned."""
+        from . import tts_runtime as bridge
+
         host = self._host
         host._init_tts_lifecycle_state()
         runtime = next((record for record in host._tts_runtimes
@@ -755,7 +755,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                         and record.request_queue is req_queue_ref
                         and record.response_queue is resp_queue_ref), None)
         if runtime is None:
-            runtime = TtsRuntimeRecord(thread_ref, req_queue_ref, resp_queue_ref)
+            runtime = bridge.TtsRuntimeRecord(thread_ref, req_queue_ref, resp_queue_ref)
             runtime.handler = handler_task_ref
             host._tts_runtimes.append(runtime)
         elif runtime.handler is None:
@@ -789,6 +789,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
         ``timed`` marks the scheduled backoff respawn itself, which alone gets
         a small tolerance for asyncio timers waking a clock tick early.
         """
+        from . import tts_runtime as bridge
+
         host = self._host
         if not host._tts_output_is_current() or getattr(host, "_tts_capacity_exhausted", False):
             return
@@ -799,7 +801,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
             return
 
         # Skip respawn directly if last error must not retry automatically.
-        if host._last_tts_error_code in NO_RETRY_TTS_CODES:
+        if host._last_tts_error_code in bridge.NO_RETRY_TTS_CODES:
             logger.warning(f"⚠️ _respawn_tts_worker: 上次错误为 {host._last_tts_error_code}，跳过自动重试")
             return
 
@@ -807,7 +809,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
         now = time.monotonic()
         if now - host._last_tts_respawn_time < 12.0:
             return  # Cooling down: preserve pending delayed task and error code state.
-        deadline_slack = TTS_RATE_LIMIT_DEADLINE_SLACK_SECONDS if timed else 0.0
+        deadline_slack = bridge.TTS_RATE_LIMIT_DEADLINE_SLACK_SECONDS if timed else 0.0
         if (
             host._last_tts_error_code == 'API_RATE_LIMIT'
             and now + deadline_slack < getattr(host, '_tts_rate_limit_retry_at', 0.0)
@@ -850,7 +852,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     getattr(host, "_tts_excluded_provider_keys", frozenset())
                 )
             )
-        except TtsCapacityError as error:
+        except bridge.TtsCapacityError as error:
             # Capacity is a normal transient state while a retired worker is
             # still draining.  Respawn is called from provider callbacks, so
             # letting this escape would abort the current text delivery.  The
@@ -870,6 +872,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
 
     def _schedule_tts_capacity_recovery(self, *, fallback_stage=None, fallback_prepared=False):
         """Retry the captured session once its retired workers physically exit."""
+        from . import tts_runtime as bridge
+
         host = self._host
         import time
         pending = getattr(host, "_tts_respawn_task", None)
@@ -925,7 +929,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     return
                 # The provider callback had the retired runtime in its
                 # context; this new attempt belongs to the current owner.
-                token = tts_output_runtime.set(expected_runtime if fallback_stage is not None else None)
+                token = bridge.tts_output_runtime.set(expected_runtime if fallback_stage is not None else None)
                 try:
                     if fallback_stage is None:
                         host._respawn_tts_worker()
@@ -934,12 +938,12 @@ class TtsPipelineCoordinator(SessionCollaborator):
                         fallback_prepared=fallback_prepared,
                     ):
                         host._start_tts_response_handler()
-                except TtsCapacityError as error:
+                except bridge.TtsCapacityError as error:
                     # A second admission deadline may transfer the reservation
                     # to another owned retry while physical cleanup continues.
                     logger.warning("TTS fallback recovery deferred: %s", error)
                 finally:
-                    tts_output_runtime.reset(token)
+                    bridge.tts_output_runtime.reset(token)
             finally:
                 if asyncio.current_task() is host._tts_respawn_task:
                     host._tts_respawn_task = None
@@ -982,11 +986,11 @@ class TtsPipelineCoordinator(SessionCollaborator):
         from . import tts_runtime as bridge
 
         host = self._host
-        runtime = tts_output_runtime.get() or host._snapshot_tts_runtime()
+        runtime = bridge.tts_output_runtime.get() or host._snapshot_tts_runtime()
         q = runtime.response_queue if runtime is not None else host.tts_response_queue
         if not host._tts_runtime_is_current(runtime):
             return
-        tts_output_runtime.set(runtime)
+        bridge.tts_output_runtime.set(runtime)
         pending_failed_speech_id = ""
         notified_error_keys = getattr(host, "_tts_notified_error_keys", None)
         if notified_error_keys is None:
@@ -1135,7 +1139,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                             if await host._activate_configured_tts_fallback_after_capacity("初始化", runtime):
                                 q = host.tts_response_queue
                                 runtime = host._snapshot_tts_runtime()
-                                tts_output_runtime.set(runtime)
+                                bridge.tts_output_runtime.set(runtime)
                                 if runtime is not None:
                                     runtime.handler = asyncio.current_task()
                                 host._tts_handler_response_queue = q
@@ -1144,7 +1148,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                                 return
                             # Use the code recorded by __error__ to decide retries.
                             _last_code = host._last_tts_error_code
-                            if _last_code in NO_RETRY_TTS_CODES:
+                            if _last_code in bridge.NO_RETRY_TTS_CODES:
                                 logger.warning(f"⚠️ TTS 未就绪且上次错误为 {_last_code}，跳过自动重试")
                                 # Cancel pending delayed retry to avoid bypassing no-retry policy.
                                 if host._tts_respawn_task and not host._tts_respawn_task.done():
@@ -1178,13 +1182,13 @@ class TtsPipelineCoordinator(SessionCollaborator):
                                 if _last_code == 'API_RATE_LIMIT':
                                     backoff_level = getattr(host, '_tts_rate_limit_backoff_level', 0)
                                     respawn_delay = min(
-                                        TTS_RESPAWN_DELAY_SECONDS * (2 ** backoff_level),
-                                        TTS_RATE_LIMIT_MAX_RESPAWN_DELAY_SECONDS,
+                                        bridge.TTS_RESPAWN_DELAY_SECONDS * (2 ** backoff_level),
+                                        bridge.TTS_RATE_LIMIT_MAX_RESPAWN_DELAY_SECONDS,
                                     )
                                     host._tts_rate_limit_backoff_level = backoff_level + 1
                                     host._tts_rate_limit_retry_at = bridge.time.monotonic() + respawn_delay
                                 else:
-                                    respawn_delay = TTS_RESPAWN_DELAY_SECONDS
+                                    respawn_delay = bridge.TTS_RESPAWN_DELAY_SECONDS
                                 logger.warning(f"⚠️ 收到TTS未就绪信号，{respawn_delay}秒后尝试重新拉起Worker")
                                 # Cancel previous delayed retry task, if any.
                                 if host._tts_respawn_task and not host._tts_respawn_task.done():
@@ -1245,7 +1249,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                         if await host._activate_configured_tts_fallback_after_capacity("运行时", runtime):
                             q = host.tts_response_queue
                             runtime = host._snapshot_tts_runtime()
-                            tts_output_runtime.set(runtime)
+                            bridge.tts_output_runtime.set(runtime)
                             if runtime is not None:
                                 runtime.handler = asyncio.current_task()
                             host._tts_handler_response_queue = q
@@ -1308,7 +1312,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                         if _parsed_code:
                             _details = {"msg": _display_msg}
                             if _parsed_code == 'API_POLICY_VIOLATION':
-                                _safety_code = _extract_safety_violation_error_code(_keyword_target)
+                                _safety_code = bridge._extract_safety_violation_error_code(_keyword_target)
                                 if _safety_code:
                                     _details["finish_reason"] = _safety_code
                             user_msg = json.dumps({"code": _parsed_code, "details": _details})
@@ -1325,8 +1329,8 @@ class TtsPipelineCoordinator(SessionCollaborator):
                             elif '429' in error_msg_lower or 'too many' in error_msg_lower:
                                 user_msg = json.dumps({"code": "API_RATE_LIMIT"})
                                 host._last_tts_error_code = 'API_RATE_LIMIT'
-                            elif _is_safety_violation_signal(error_msg_lower):
-                                _safety_code = _extract_safety_violation_error_code(error_msg_lower)
+                            elif bridge._is_safety_violation_signal(error_msg_lower):
+                                _safety_code = bridge._extract_safety_violation_error_code(error_msg_lower)
                                 _details = {"msg": _display_msg}
                                 if _safety_code:
                                     _details["finish_reason"] = _safety_code
@@ -1369,7 +1373,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                             # Telemetry is best effort and must never affect TTS retry/reporting flow.
                             pass
                         # Retryable errors: first two retries silent; report to frontend on the third failure.
-                        if host._last_tts_error_code not in IMMEDIATE_REPORT_TTS_CODES:
+                        if host._last_tts_error_code not in bridge.IMMEDIATE_REPORT_TTS_CODES:
                             host._tts_retry_notify_count += 1
                             if host._tts_retry_notify_count < 3:
                                 logger.info(f"TTS 错误重试 {host._tts_retry_notify_count}/3，暂不通知前端")
@@ -1439,7 +1443,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
                     bridge.GAME_SPEECH_AUDIO_CACHE.fail_capture(host, implicit_speech_id)
                     host._mark_game_speech_delivery_failed(implicit_speech_id)
                 host._discard_pending_ai_voice_echo()
-            except TtsCapacityError:
+            except bridge.TtsCapacityError:
                 # Capacity is transient while the retired worker drains. Do
                 # not latch the session into a permanent no-audio state; the
                 # next response or scheduled respawn must be allowed to retry.

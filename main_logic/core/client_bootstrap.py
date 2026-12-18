@@ -21,11 +21,9 @@ import asyncio
 
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
-from main_logic.session_state import set_manager_session_active, set_manager_session_ready
-from utils.game_route_state import get_active_game_route_generation_identity
 
 from ._collaborator import SessionCollaborator
-from ._shared import _ORPHAN_SESSION_REAPER_TASKS, logger
+from ._shared import logger
 
 
 class ClientBootstrapCoordinator(SessionCollaborator):
@@ -81,6 +79,8 @@ class ClientBootstrapCoordinator(SessionCollaborator):
         CAS fence so a concurrent end-session or hot swap cannot resurrect a
         listener for a session it already replaced.
         """
+        from . import lifecycle as bridge
+
         host = self._host
 
         if session_ref is not host.session or not host.is_active:
@@ -126,8 +126,8 @@ class ClientBootstrapCoordinator(SessionCollaborator):
                     ):
                         host.session = None
                         host.message_handler_task = None
-                        set_manager_session_active(host, False)
-                        set_manager_session_ready(host, False)
+                        bridge.set_manager_session_active(host, False)
+                        bridge.set_manager_session_ready(host, False)
                     else:
                         orphan_session = None
 
@@ -158,8 +158,8 @@ class ClientBootstrapCoordinator(SessionCollaborator):
                     reaper = asyncio.create_task(
                         _reap_reconnect_session_after_listener_exit()
                     )
-                    _ORPHAN_SESSION_REAPER_TASKS.add(reaper)
-                    reaper.add_done_callback(_ORPHAN_SESSION_REAPER_TASKS.discard)
+                    bridge._ORPHAN_SESSION_REAPER_TASKS.add(reaper)
+                    reaper.add_done_callback(bridge._ORPHAN_SESSION_REAPER_TASKS.discard)
                     # With no session, the microphone must not keep collecting PCM; standalone ASR would send transcripts
                     # into a nonexistent reply session. Follow handoff's
                     # listener_timeout_fail_closed behavior, only after winning CAS and actually
@@ -265,6 +265,8 @@ class ClientBootstrapCoordinator(SessionCollaborator):
         noise_reduction_enabled: bool,
     ) -> OmniRealtimeClient:
         """Bind identical voice callbacks for foreground and prewarmed sessions."""
+        from . import lifecycle as bridge
+
         host = self._host
         return client_type(
             base_url=realtime_config.get('base_url', ''),
@@ -281,7 +283,7 @@ class ClientBootstrapCoordinator(SessionCollaborator):
             get_host_turn_id=host.read_current_speech_id,
             on_input_transcript=host.handle_input_transcript,
             on_input_transcript_with_route=host.handle_input_transcript,
-            get_input_route_identity=lambda: get_active_game_route_generation_identity(
+            get_input_route_identity=lambda: bridge.get_active_game_route_generation_identity(
                 host.lanlan_name
             ),
             on_output_transcript=host.handle_output_transcript,

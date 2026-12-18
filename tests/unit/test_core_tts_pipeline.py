@@ -119,3 +119,13 @@ def test_worker_start_uses_the_same_late_bound_queue_factory_as_preloading(monke
     assert queues.call_count == 2
     thread.assert_not_called()
     assert not manager._tts_runtimes
+
+
+def test_worker_admission_reads_current_runtime_limit_before_retirement(monkeypatch):
+    host = SimpleNamespace(_live_tts_runtime_count=Mock(return_value=1), _snapshot_tts_runtime=Mock())
+    pipeline = core.TtsPipelineCoordinator.for_manager(host)
+    monkeypatch.setattr(tts_runtime, "MAX_LIVE_TTS_RUNTIMES", 1)
+    with pytest.raises(tts_runtime.TtsCapacityError):
+        pipeline._start_tts_thread()
+    assert host._tts_capacity_exhausted
+    host._snapshot_tts_runtime.assert_not_called()

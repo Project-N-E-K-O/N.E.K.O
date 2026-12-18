@@ -88,3 +88,23 @@ async def test_active_preview_blocks_route_before_connect_even_after_binding(mon
     registry.is_manager_isolated.assert_called_once_with(manager)
     assert "VOICE_INPUT_PREVIEW_BUSY" in manager._send_voice_control_status.await_args.args[0]
     manager._begin_asr_route_operation.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_asr_configuration_uses_the_current_bridge_factory(monkeypatch):
+    host = SimpleNamespace(
+        _ensure_asr_runtime_state=Mock(),
+        _begin_asr_route_operation=Mock(return_value=7),
+        _close_independent_asr=AsyncMock(),
+        _asr_route_operation_matches=Mock(return_value=True),
+        _capture_ingress_token=lambda: SimpleNamespace(session_epoch=2),
+        _voice_lease_connection_id="fixture",
+        _read_asr_config=Mock(side_effect=OSError("cannot read configuration")),
+    )
+    owner = core.AsrPipelineCoordinator.for_manager(host)
+    unreadable = Mock(side_effect=LookupError("stop before provider selection"))
+    monkeypatch.setattr(asr_runtime, "AsrConfigRead", unreadable)
+    monkeypatch.setattr(asr_runtime, "preview_isolation_registry", SimpleNamespace(is_manager_isolated=lambda _: False))
+    with pytest.raises(LookupError, match="stop before provider selection"):
+        await owner._start_independent_asr_if_enabled("audio")
+    unreadable.assert_called_once_with(config=None)

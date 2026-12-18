@@ -20,14 +20,6 @@ budgets. A disconnect must not revoke a replacement session or a new socket.
 import asyncio
 import json
 
-from fastapi import WebSocketDisconnect
-
-from main_logic.provider_failure_signals import (
-    CODES_REQUIRING_MSG_DETAIL,
-    classify_provider_failure_text,
-    extract_safety_violation_error_code,
-)
-
 from ._collaborator import SessionCollaborator
 from ._shared import logger
 
@@ -40,6 +32,8 @@ class SessionShutdownCoordinator(SessionCollaborator):
 
     async def handle_silence_timeout(self, *, expected_session=None):
         """Handle voice-input silence timeout: automatically close the session while keeping the Live2D display"""
+        from . import lifecycle as bridge
+
         host = self._host
         try:
             if expected_session is not None:
@@ -132,7 +126,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
             ):
                 try:
                     await host.websocket.send_json(auto_close_payload)
-                except WebSocketDisconnect:
+                except bridge.WebSocketDisconnect:
                     # Isolated: a display socket that dies between the CONNECTED
                     # check and the send must not skip the fan-out below, nor
                     # the end_session that follows it.
@@ -183,6 +177,8 @@ class SessionShutdownCoordinator(SessionCollaborator):
             logger.error(f"处理静默超时时出错: {e}")
 
     async def handle_connection_error(self, message=None, *, expected_session=None):
+        from . import lifecycle as bridge
+
         host = self._host
         message_text = str(message) if message is not None else ""
         try:
@@ -300,14 +296,14 @@ class SessionShutdownCoordinator(SessionCollaborator):
                 # upstream diagnostic and echo it, where a peer-controlled
                 # close reason is deliberately withheld.
                 status_code = (
-                    classify_provider_failure_text(message_text)
+                    bridge.classify_provider_failure_text(message_text)
                     or "API_UNKNOWN_ERROR"
                 )
                 status_payload = {"code": status_code}
-                if status_code in CODES_REQUIRING_MSG_DETAIL:
+                if status_code in bridge.CODES_REQUIRING_MSG_DETAIL:
                     status_payload["details"] = {"msg": message_text}
                 elif status_code == "API_POLICY_VIOLATION":
-                    safety_code = extract_safety_violation_error_code(message_text)
+                    safety_code = bridge.extract_safety_violation_error_code(message_text)
                     if safety_code:
                         status_payload["details"] = {"finish_reason": safety_code}
                 await host.send_status(json.dumps(status_payload))

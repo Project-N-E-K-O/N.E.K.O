@@ -14,13 +14,11 @@
 """Consent and request-scoped visual context for proactive turns."""
 
 import asyncio
-from uuid import uuid4
 
 from main_logic import core as _core_facade
-from utils.loopback import is_direct_loopback_peer
 
 from ._collaborator import SessionCollaborator
-from ._shared import FreshScreenshot, _PendingScreenshot, _screenshot_requests, logger
+from ._shared import FreshScreenshot, _PendingScreenshot, logger
 
 
 class ProactiveContextAssembler(SessionCollaborator):
@@ -153,7 +151,7 @@ class ProactiveContextAssembler(SessionCollaborator):
         # capture and a proactive round can wait side by side.
         scoped = request_id is not None
         if not scoped:
-            request_id = uuid4().hex
+            request_id = bridge.uuid4().hex
         records: list[_PendingScreenshot] = []
         try:
             return await bridge.ProactiveMixin._capture_fresh_screenshot(
@@ -194,19 +192,19 @@ class ProactiveContextAssembler(SessionCollaborator):
             )
 
         if not still_owned():
-            return FreshScreenshot(declined=True)
+            return bridge.FreshScreenshot(declined=True)
         if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
-            return FreshScreenshot(declined=True)
+            return bridge.FreshScreenshot(declined=True)
 
         # Strategy 1: frontend WebSocket screenshot.
         if host.websocket:
             pending = None
-            pending_requests = _screenshot_requests(host)
+            pending_requests = bridge._screenshot_requests(host)
             try:
                 loop = asyncio.get_running_loop()
                 # One record per request: its future and the avatar position
                 # that arrives with its reply. Another request never shares it.
-                pending = _PendingScreenshot(future=loop.create_future())
+                pending = bridge._PendingScreenshot(future=loop.create_future())
                 pending_requests[request_id] = pending
                 records.append(pending)
                 await host.websocket.send_json({
@@ -214,7 +212,7 @@ class ProactiveContextAssembler(SessionCollaborator):
                 })
                 reply = await asyncio.wait_for(pending.future, timeout=timeout)
                 if not still_owned():
-                    return FreshScreenshot(declined=True)
+                    return bridge.FreshScreenshot(declined=True)
                 if reply.declined:
                     return reply
                 b64 = reply.b64
@@ -242,8 +240,8 @@ class ProactiveContextAssembler(SessionCollaborator):
                         )
                     # Privacy may be enabled while waiting for the frontend or compressing; legacy clients must honor it too.
                     if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
-                        return FreshScreenshot(declined=True)
-                    return FreshScreenshot(
+                        return bridge.FreshScreenshot(declined=True)
+                    return bridge.FreshScreenshot(
                         b64=b64, source="websocket", avatar_position=ws_av_pos,
                     )
             except (asyncio.TimeoutError, Exception) as e:
@@ -254,13 +252,13 @@ class ProactiveContextAssembler(SessionCollaborator):
 
         # The initial request carries window constraints; frontend timeouts or disconnects must not expand capture to the desktop.
         if not still_owned():
-            return FreshScreenshot(declined=True)
+            return bridge.FreshScreenshot(declined=True)
         if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
-            return FreshScreenshot(declined=True)
+            return bridge.FreshScreenshot(declined=True)
         if not allow_backend_fallback:
             # No new desktop capture; an ordinary timeout may still reuse the
             # already validated Phase-1 window image. Only a decline forbids it.
-            return FreshScreenshot()
+            return bridge.FreshScreenshot()
 
         # Strategy 2: backend pyautogui fallback for local connections only; remote-server captures are meaningless.
         is_local = False
@@ -274,7 +272,7 @@ class ProactiveContextAssembler(SessionCollaborator):
                 # peer (dual-stack ::ffff:127.0.0.1 included), no proxy-forwarded
                 # connection in proxy mode, and never in remote deployments.
                 is_local = (
-                    is_direct_loopback_peer(ws.client.host, getattr(ws, 'headers', None) or {})
+                    bridge.is_direct_loopback_peer(ws.client.host, getattr(ws, 'headers', None) or {})
                     and not is_remote_backend_deployment()
                 )
         except Exception:
@@ -296,17 +294,17 @@ class ProactiveContextAssembler(SessionCollaborator):
 
                 jpg_bytes = await asyncio.to_thread(_capture_and_compress)
                 if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
-                    return FreshScreenshot(declined=True)
+                    return bridge.FreshScreenshot(declined=True)
                 b64_str = b64mod.b64encode(jpg_bytes).decode('utf-8')
                 logger.info("[%s] request_fresh_screenshot: 后端 pyautogui 兜底成功 (%dKB)", host.lanlan_name, len(jpg_bytes) // 1024)
                 # No watermark here: backend has no Avatar coordinates belonging to this image. Callers
                 # decide coordinate eligibility by source (see FreshScreenshot).
-                return FreshScreenshot(b64=b64_str, source="backend_fallback")
+                return bridge.FreshScreenshot(b64=b64_str, source="backend_fallback")
             except Exception as e2:
                 logger.warning("[%s] request_fresh_screenshot backend fallback failed: %s", host.lanlan_name, e2)
 
         # Recheck privacy after capture errors so a refusal is not treated as an ordinary failure that permits reusing an old image.
-        return FreshScreenshot(declined=(
+        return bridge.FreshScreenshot(declined=(
             await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned()
         ))
 
@@ -321,6 +319,8 @@ class ProactiveContextAssembler(SessionCollaborator):
         share frame arriving between this call and the requester waking up would
         silently swap the coordinates.
         """
+        from . import proactive as bridge
+
         host = self._host
         pending_requests = getattr(host, "_screenshot_requests", None) or {}
         active_id = getattr(host, "_proactive_screenshot_request_id", None)
@@ -357,7 +357,7 @@ class ProactiveContextAssembler(SessionCollaborator):
                 avatar_position if isinstance(avatar_position, dict) and avatar_position else None
             )
             # An explicit refusal takes precedence over image content; do not treat it as an empty image and capture again.
-            pending.future.set_result(FreshScreenshot(
+            pending.future.set_result(bridge.FreshScreenshot(
                 b64="" if declined else b64,
                 source="websocket",
                 declined=declined,

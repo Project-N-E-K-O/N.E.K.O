@@ -26,13 +26,27 @@ import os
 from main_logic import public_knowledge
 from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
-from main_logic.core._shared import (
+from ._shared import (
+    logger,
     _recall_memory_ids_sink,
     _reply_observation_owner,
     _tool_call_fallback_turn_id,
+    _toolkit_call_arrival_owner,  # noqa: F401 - late-bound by tool_dispatch
+    _toolkit_call_outcome_entry,  # noqa: F401 - late-bound by tool_dispatch
+    _toolkit_include_offline_only,  # noqa: F401 - late-bound by tool_dispatch
 )
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
-from main_logic.toolkit.turn_check import carry_user_turn_serial  # noqa: F401 - late-bound by reply_turn
+# Dispatch and reply continuations resolve these hooks through this module.
+from main_logic.omni_offline_client import OmniOfflineClient  # noqa: F401
+from main_logic.omni_realtime_client import OmniRealtimeClient  # noqa: F401
+from main_logic.toolkit.turn_check import (  # noqa: F401
+    carry_user_turn_serial,
+    INTERRUPTED,
+    NOT_COUNTED,
+    PENDING,
+    ToolkitCall,
+    user_turn_serial_of,
+)
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
     RECALL_MEMORY_TOOL_BUDGET_MS,
@@ -85,7 +99,6 @@ from config.prompts.prompts_turn_context import (
     RECALL_MEMORY_TIME_FALLBACK_HEADER,
     RECALL_MEMORY_WINDOW_LIST_HEADER,
 )
-from ._shared import logger
 from .reply_turn import ReplyTurnCoordinator
 from .tool_dispatch import ToolDispatchCoordinator
 

@@ -26,6 +26,7 @@ import json
 import re
 import time
 from collections import deque
+from datetime import datetime  # noqa: F401 - late-bound by reply_turn
 from typing import Any, Callable, Optional
 from fastapi import WebSocketDisconnect
 from config import (
@@ -42,6 +43,9 @@ from main_logic.session_state import (
     TurnOwner,
     reset_manager_tts_done,
     rotate_manager_speech_id,
+    set_manager_assistant_turn_speech_id,  # noqa: F401 - late-bound by reply_turn
+    set_manager_hot_swap_imminent,  # noqa: F401 - late-bound by reply_turn
+    set_manager_voice_turn_wrap_up_hold,  # noqa: F401 - late-bound by reply_turn
 )
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin, save_original
 from main_logic.agent_event_bus import (
@@ -67,6 +71,7 @@ from ._shared import (
     _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     _get_chat_locale_text,
+    _taken_over_reply_turn,  # noqa: F401 - late-bound by reply_turn
 )
 from main_logic.dialogue_output import DialogueOutput, WebSocketDialogueOutput
 from .callback_render import ws_supports_capability
