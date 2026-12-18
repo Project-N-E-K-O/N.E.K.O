@@ -1,10 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { appShellTestBuild } from '../test/built-shell';
+import { appShellTestBuild, repoPath } from '../test/built-shell';
 import {
   APP_SHELL_REGISTRY_GLOBAL,
   createAppShellRegistry,
@@ -330,8 +329,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     const isChatDomain = (name: string): name is Domain => Object.prototype.hasOwnProperty.call(globalByDomain, name);
     const expected = template === 'character_card_manager.html'
       ? ['app-chat-sync'] : Object.keys(globalByDomain);
-    const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-    const html = fs.readFileSync(path.join(repo, 'templates', template), 'utf8');
+    const html = fs.readFileSync(repoPath('templates', template), 'utf8');
     const slots = Array.from(html.matchAll(/<script\b[^>]*data-init-domain="([^"]+)"[^>]*>/g))
       .flatMap(match => match[1].split(',').map(name => name.trim()))
       .filter(isChatDomain);
@@ -479,7 +477,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     expect(registry.listInitializedDomains()).toEqual([]);
     expect(registry.listRegisteredDomains().filter(isFeature).sort()).toEqual([...slots].sort());
 
-    const template = fileURLToPath(new URL(`../../../templates/${page}.html`, import.meta.url));
+    const template = repoPath('templates', `${page}.html`);
     const html = fs.readFileSync(template, 'utf8');
     const activated: string[] = [];
     for (const script of html.matchAll(/<script\b[^>]*\bdata-init-domain="([^"]+)"[^>]*>/g)) {
@@ -568,7 +566,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     'loads storage once in the memory browser, retrying failed request %i without auto-start',
     async (failAt) => {
       const memoryBrowser = fs.readFileSync(
-        fileURLToPath(new URL('../../../static/js/memory_browser.js', import.meta.url)),
+        repoPath('static/js/memory_browser.js'),
         'utf8',
       );
       const start = memoryBrowser.indexOf('let standaloneStorageLoad = null;');

@@ -1,13 +1,12 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { expect, expectTypeOf, test } from 'vitest';
 import { WS_EVENTS, type WsAction, type WsEventType, type WsFrame } from '@neko/shared-contracts/ws-events';
+import { repoPath } from '../test/built-shell';
 import type { HandledEvent } from './websocket/message-dispatcher';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const tableDir = join(root, 'frontend/app-shell/src/websocket/handlers');
+const tableDir = repoPath('frontend/app-shell/src/websocket/handlers');
 
 function visitSource(path: string, inspect: (node: ts.Node) => void) {
   const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);

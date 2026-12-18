@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { repoPath } from '../test/built-shell';
 import contract from '@neko/shared-contracts/desktop-contract.v1.json';
 import {
   type ChatRendererCommand, type ChatSurfaceSnapshot, type MinimizedImplementation,
@@ -14,7 +14,6 @@ import {
   VALID_SUPPRESSION_REASONS,
 } from '@neko/shared-contracts/chat-surface-protocol';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
 const hostNames = new Set(['window', 'win', 'w', 'global', 'globalThis', 'root']);
 function isHost(node: ts.Node): boolean {
   if (ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
@@ -27,14 +26,14 @@ function isHost(node: ts.Node): boolean {
 // the snapshot itself are not evidence that a bridge is actually installed.
 function* pageFiles(): Generator<string> {
   for (const dir of ['frontend/app-shell/src', 'frontend/react-neko-chat/src', 'static/app']) {
-    const base = path.join(root, dir);
+    const base = repoPath(dir);
     if (dir === 'static/app' && !existsSync(base)) continue;
     for (const name of readdirSync(base, { recursive: true, encoding: 'utf8' })) {
       if (/\.[jt]sx?$/.test(name) && !/\.(?:test|spec|d)\.[jt]sx?$/.test(name)) yield path.join(base, name);
     }
   }
-  yield path.join(root, 'static/common_ui.js');
-  yield path.join(root, 'static/tutorial/yui-guide/common.js');
+  yield repoPath('static/common_ui.js');
+  yield repoPath('static/tutorial/yui-guide/common.js');
 }
 
 function scanBindings() {

@@ -1,15 +1,12 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import path from 'node:path';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { createAssistantTurn } from './assistant-turn';
-import { appShellTestBuild, readBuiltShell } from '../../test/built-shell';
+import { appShellTestBuild, readBuiltShell, repoPath } from '../../test/built-shell';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
-const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const bundles = new Map<string, string>();
 
 beforeAll(() => {
@@ -146,7 +143,7 @@ describe('Assistant turn diagnostics', () => {
 
 describe('WebSocket app-shell registration', () => {
     it.each(['index', 'chat'])('activates synchronously in the %s template at the old dependency boundary', page => {
-        const html = fs.readFileSync(path.join(root, 'templates', page + '.html'), 'utf8');
+        const html = fs.readFileSync(repoPath('templates', page + '.html'), 'utf8');
         const fragment: DocumentFragment = JSDOM.fragment(html);
         const dist = '/static/dist/app-shell/';
         const slots = [...fragment.querySelectorAll('script[src]')].flatMap(script => {
@@ -167,7 +164,7 @@ describe('WebSocket app-shell registration', () => {
         ];
         expect(slots.filter(slot => required.includes(slot))).toEqual(required);
         expect(html).not.toContain('/static/app/app-websocket.js');
-        expect(fs.existsSync(path.join(root, 'static/app/app-websocket.js'))).toBe(false);
+        expect(fs.existsSync(repoPath('static/app/app-websocket.js'))).toBe(false);
     });
 
     it('keeps the inspection module lazy and excludes the socket from lightweight surfaces', () => {
