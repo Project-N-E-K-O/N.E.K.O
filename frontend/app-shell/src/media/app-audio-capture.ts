@@ -1,14 +1,25 @@
 /**
- * app-audio-capture.js — 麦克风捕获 / 释放 / 增益 / 静音检测 / 音量可视化
+ * app-audio-capture.ts — 麦克风捕获 / 释放 / 增益 / 静音检测 / 音量可视化
  *
  * 依赖：app-state.js（window.appState / window.appConst / window.appUtils）
  *
  * 导出：window.appAudioCapture
  */
-export function init() {
+import type {
+    AutomaticRecoveryDetail, CaptureWindow, DeviceEnumeration, GameVoiceRoute, GameVoiceStopOptions,
+    MicAction, MicActionButton, MicLeaseOwner, MicPopupLayout, MicSubwindow, MicrophoneId,
+    MicrophoneOpenResult, OpenPanel, Point, RecoveryDetail, RecoveryState, RecoveryStatus, SessionControlKey,
+    SessionUpdates, SpeakerVolume, StopRecordingOptions, VoiceInputState, VoiceStartReceipt,
+    VolumeSample, VolumeTest, VolumeTestResult, VolumeTone,
+} from './audio-capture-contract';
+
+declare const window: CaptureWindow;
+
+type MicActionOptions = { openOnHover?: boolean | (() => boolean) };
+
+export function init(): void {
     'use strict';
 
-    const mod = {};
     const S = window.appState;
     S.voiceInputRecoveryState = S.voiceInputRecoveryState || 'idle';
     S.voiceInputRecoveryGeneration = S.voiceInputRecoveryGeneration || 0;
@@ -16,7 +27,9 @@ export function init() {
     S.voiceInputRecoveryLeaseGeneration = null;
     S.voiceInputRecoveryTimer = null;
     S.asrAutomaticRecovery = null;
-    function matchesAutomaticRecoveryIdentity(detail) {
+    function matchesAutomaticRecoveryIdentity(
+        detail: AutomaticRecoveryDetail | null | undefined
+    ): detail is AutomaticRecoveryDetail {
         return !!detail && S.independentAsrActive === true && S.isRecording === true
             && !S.isMicMuted && !S.gameVoiceSttGateActive
             && Number.isSafeInteger(detail.recovery_id)
@@ -25,7 +38,7 @@ export function init() {
             && detail.lease_generation != null
             && detail.lease_generation === S.voiceInputCurrentLeaseGeneration;
     }
-    function matchesAutomaticRecoveryOperation(detail) {
+    function matchesAutomaticRecoveryOperation(detail: AutomaticRecoveryDetail | null | undefined) {
         const current = S.asrAutomaticRecovery;
         return matchesAutomaticRecoveryIdentity(detail) && current != null
             && current.state !== 'retired'
@@ -37,7 +50,9 @@ export function init() {
     function retireAutomaticRecovery() {
         if (S.asrAutomaticRecovery) S.asrAutomaticRecovery.state = 'retired';
     }
-    function handleAutomaticRecoveryStatus(code, detail) {
+    function handleAutomaticRecoveryStatus(
+        code: RecoveryStatus, detail: AutomaticRecoveryDetail | null | undefined
+    ) {
         if (!matchesAutomaticRecoveryIdentity(detail)) return false;
         const current = S.asrAutomaticRecovery;
         if (code === 'ASR_RECOVERY_STARTED') {
@@ -51,7 +66,7 @@ export function init() {
             S.voiceInputRecoveryState = 'idle';
             updateRecoveryStatus('recovering');
         } else {
-            if (!matchesAutomaticRecoveryOperation(detail)) return false;
+            if (!current || !matchesAutomaticRecoveryOperation(detail)) return false;
             if (code === 'ASR_TURN_INCOMPLETE') {
                 if (current.incomplete) return false;
                 current.incomplete = true;
@@ -72,9 +87,7 @@ export function init() {
         }));
         return true;
     }
-    mod.handleAutomaticRecoveryStatus = handleAutomaticRecoveryStatus;
-    mod.matchesAutomaticRecoveryOperation = matchesAutomaticRecoveryOperation;
-    function handleAutomaticRecoveryBlocked(detail) {
+    function handleAutomaticRecoveryBlocked(detail: AutomaticRecoveryDetail | null | undefined) {
         if (!matchesAutomaticRecoveryIdentity(detail)
                 || !Number.isSafeInteger(detail.route_generation)) return false;
         const current = S.asrAutomaticRecovery;
@@ -108,7 +121,6 @@ export function init() {
         }));
         return true;
     }
-    mod.handleAutomaticRecoveryBlocked = handleAutomaticRecoveryBlocked;
     window.addEventListener('mic-mute-state-changed', event => {
         if (event.detail?.muted) retireAutomaticRecovery();
     });
@@ -119,11 +131,11 @@ export function init() {
     function recoveryStatusElement() {
         return document.getElementById('status-toast');
     }
-    function updateRecoveryStatus(state) {
+    function updateRecoveryStatus(state: RecoveryState) {
         const el = recoveryStatusElement();
         if (!el) return;
-        const messages = { recovering: '正在恢复语音识别…', ready: '语音识别已恢复', failed: '语音识别恢复失败，请重试' };
-        const keys = { recovering: 'microphone.voiceInputRecoveryRecovering', ready: 'microphone.voiceInputRecoveryReady', failed: 'microphone.voiceInputRecoveryFailed' };
+        const messages: Partial<Record<RecoveryState, string>> = { recovering: '正在恢复语音识别…', ready: '语音识别已恢复', failed: '语音识别恢复失败，请重试' };
+        const keys: Partial<Record<RecoveryState, string>> = { recovering: 'microphone.voiceInputRecoveryRecovering', ready: 'microphone.voiceInputRecoveryReady', failed: 'microphone.voiceInputRecoveryFailed' };
         const localized = keys[state] && typeof window.t === 'function' ? window.t(keys[state]) : null;
         if (messages[state] && typeof window.showStatusToast === 'function') {
             window.showStatusToast(localized && localized !== keys[state] ? localized : messages[state], state === 'ready' ? 1600 : 4000);
@@ -141,11 +153,10 @@ export function init() {
         S.voiceInputRecoveryLeaseGeneration = null;
         S.voiceInputRecoveryState = 'idle';
     }
-    mod.resetVoiceInputRecoveryState = resetVoiceInputRecoveryState;
     function isVoiceInputRecoveryPending() {
         return S.voiceInputRecoveryState === 'recovering' || S.voiceInputRecoveryState === 'timed_out';
     }
-    function matchesCurrentVoiceInputRecovery(detail) {
+    function matchesCurrentVoiceInputRecovery(detail?: RecoveryDetail) {
         const payload = detail || {};
         const generation = payload.generation;
         if (generation != null && generation !== S.voiceInputRecoveryGeneration) return false;
@@ -223,7 +234,7 @@ export function init() {
     // restore the composer or clear the recording affordance while a newer
     // attempt is still pending. The owner is released by that attempt's
     // finally block on every success, cancellation and failure path.
-    let pendingMicStartUiOwnerToken = null;
+    let pendingMicStartUiOwnerToken: number | null = null;
     // Device ids are not a sufficient change token: a rapid A -> B -> A
     // sequence ends at the same id while still superseding the in-flight
     // selection attempt. Increment this on every authoritative selection write
@@ -244,11 +255,11 @@ export function init() {
     // capture ever becomes live: neither startMicCapture's return value (a
     // superseded attempt returns true to protect the live winner) nor the
     // global S.isRecording can prove that THIS attempt committed.
-    let voiceStartReceiptHandoff = null;
-    const micStartReceipts = new Map();
+    let voiceStartReceiptHandoff: VoiceStartReceipt | null = null;
+    const micStartReceipts = new Map<number, VoiceStartReceipt>();
     let publishedMicStartToken = 0;
 
-    function offerVoiceStartReceipt(receipt) {
+    function offerVoiceStartReceipt(receipt: VoiceStartReceipt | null) {
         voiceStartReceiptHandoff = receipt && typeof receipt === 'object' ? receipt : null;
     }
 
@@ -300,7 +311,7 @@ export function init() {
         );
     }
 
-    function micStartTokenOwnsLiveCapture(token) {
+    function micStartTokenOwnsLiveCapture(token: unknown) {
         return (
             typeof token === 'number'
             && token > 0
@@ -315,13 +326,13 @@ export function init() {
         micStartGeneration += 1;
     }
 
-    function setSelectedMicrophoneId(deviceId) {
+    function setSelectedMicrophoneId(deviceId: MicrophoneId) {
         S.selectedMicrophoneId = deviceId;
         microphoneSelectionGeneration += 1;
     }
 
     // 正式录音和设置页试麦共用：试麦要预判正式录音实际能听到什么，两边必须同一套处理。
-    function micCaptureAudioConstraints(targetSampleRate = window.appUtils.isMobile() ? 16000 : 48000) {
+    function micCaptureAudioConstraints(targetSampleRate = window.appUtils.isMobile() ? 16000 : 48000): MediaTrackConstraints {
         const base = window.nekoMicrophoneInput ? window.nekoMicrophoneInput.constraints : {
             noiseSuppression: false,
             echoCancellation: true,
@@ -353,7 +364,7 @@ export function init() {
         };
     }
 
-    function sendVoiceInputControlState(force) {
+    function sendVoiceInputControlState(force?: boolean) {
         if (!S.socket || S.socket.readyState !== WebSocket.OPEN) return false;
         const state = currentVoiceInputControlState();
         const fingerprint = JSON.stringify(state);
@@ -377,7 +388,7 @@ export function init() {
         return true;
     }
 
-    function syncVoiceInputControlState(socket) {
+    function syncVoiceInputControlState(socket?: WebSocket) {
         if (socket && socket !== S.socket) return false;
         if (!S.socket || S.socket.readyState !== WebSocket.OPEN) return false;
 
@@ -387,7 +398,7 @@ export function init() {
         return sendVoiceInputControlState(true);
     }
 
-    function setVoiceInputLifecycleState(state) {
+    function setVoiceInputLifecycleState(state: VoiceInputState) {
         const allowed = new Set([
             'off', 'local_listen', 'prewarming', 'active', 'draining',
             'warm_idle', 'deep_sleep', 'backoff', 'blocked', 'suspended'
@@ -404,7 +415,7 @@ export function init() {
         syncVoiceInputControlState(event && event.detail && event.detail.socket);
     });
 
-    function setMicLeaseOwner(owner) {
+    function setMicLeaseOwner(owner: MicLeaseOwner) {
         if (!Object.values(MIC_LEASE).includes(owner)) {
             throw new Error(`Invalid microphone lease owner: ${owner}`);
         }
@@ -440,6 +451,12 @@ export function init() {
         return setMicLeaseOwner(resolveMicLeaseOwner());
     }
 
+    // The WebSocket can revoke a route during any await. Read the live flag at
+    // each commit gate instead of relying on its pre-await narrowing.
+    function voiceRouteBlockedNow() {
+        return S.voiceInputRouteBlocked === true;
+    }
+
     function canUploadOrdinaryMicFrame() {
         if (window.nekoVoiceCaptureReadiness && window.nekoVoiceCaptureReadiness.blocked()) return false;
         if (refreshMicLease() !== MIC_LEASE.CORE) return false;
@@ -454,20 +471,20 @@ export function init() {
 
     // ======================== DOM 辅助 ========================
 
-    function micButton()          { return document.getElementById('micButton'); }
-    function muteButton()         { return document.getElementById('muteButton'); }
-    function screenButton()       { return document.getElementById('screenButton'); }
-    function stopButton()         { return document.getElementById('stopButton'); }
-    function resetSessionButton() { return document.getElementById('resetSessionButton'); }
+    function micButton()          { return document.getElementById('micButton') as HTMLButtonElement | null; }
+    function muteButton()         { return document.getElementById('muteButton') as HTMLButtonElement | null; }
+    function screenButton()       { return document.getElementById('screenButton') as HTMLButtonElement | null; }
+    function stopButton()         { return document.getElementById('stopButton') as HTMLButtonElement | null; }
+    function resetSessionButton() { return document.getElementById('resetSessionButton') as HTMLButtonElement | null; }
     function statusElement()      { return document.getElementById('status'); }
 
-    function patchSessionControls(updates, reason) {
+    function patchSessionControls(updates: SessionUpdates, reason: string) {
         var sessionControl = window.nekoSessionControl;
         if (sessionControl && typeof sessionControl.patch === 'function') {
             sessionControl.patch(updates, reason);
             return;
         }
-        var pairs = [
+        var pairs: Array<[SessionControlKey, () => HTMLButtonElement | null]> = [
             ['mic', micButton],
             ['mute', muteButton],
             ['screen', screenButton],
@@ -567,7 +584,7 @@ export function init() {
         return window.SpeechRecognition || window.webkitSpeechRecognition || null;
     }
 
-    function publishGameVoiceBrowserTranscriptionState(ready, reason) {
+    function publishGameVoiceBrowserTranscriptionState(ready: boolean, reason: string) {
         if (
             window.appWebSocket
             && typeof window.appWebSocket.setGameVoiceTranscriptionState === 'function'
@@ -585,7 +602,12 @@ export function init() {
         return `game-voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     }
 
-    function logGameVoiceSttDiagnostics(reason) {
+    function diagnosticMessage(error: unknown) {
+        return error && typeof error === 'object' && 'message' in error && error.message
+            ? error.message : error;
+    }
+
+    function logGameVoiceSttDiagnostics(reason: string) {
         const tracks = S.stream instanceof MediaStream
             ? S.stream.getAudioTracks().map(track => ({
                 label: track.label || '',
@@ -607,10 +629,10 @@ export function init() {
             console.warn('[GameVoiceSTT][Diag] SpeechRecognition 不能指定 selectedMicrophoneId，会使用浏览器默认麦克风；若默认麦不是当前项目麦，可能 no-speech。');
         }
         if (navigator.permissions && typeof navigator.permissions.query === 'function') {
-            navigator.permissions.query({ name: 'microphone' }).then(function (status) {
+            navigator.permissions.query({ name: 'microphone' as PermissionName }).then(function (status) {
                 console.log('[GameVoiceSTT][Diag] microphone permission:', status && status.state);
-            }).catch(function (error) {
-                console.log('[GameVoiceSTT][Diag] microphone permission query unavailable:', error && error.message ? error.message : error);
+            }).catch(function (error: unknown) {
+                console.log('[GameVoiceSTT][Diag] microphone permission query unavailable:', diagnosticMessage(error));
             });
         }
         if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
@@ -623,8 +645,8 @@ export function init() {
                         groupId: device.groupId || ''
                     }));
                 console.log('[GameVoiceSTT][Diag] audio inputs:', audioInputs);
-            }).catch(function (error) {
-                console.log('[GameVoiceSTT][Diag] enumerate audio inputs failed:', error && error.message ? error.message : error);
+            }).catch(function (error: unknown) {
+                console.log('[GameVoiceSTT][Diag] enumerate audio inputs failed:', diagnosticMessage(error));
             });
         }
     }
@@ -637,7 +659,7 @@ export function init() {
         };
     }
 
-    async function submitGameVoiceSttTranscript(transcript, routeSnapshot) {
+    async function submitGameVoiceSttTranscript(transcript: string, routeSnapshot?: GameVoiceRoute) {
         const text = String(transcript || '').trim();
         if (!text) return;
 
@@ -657,7 +679,7 @@ export function init() {
         }
         const requestId = gameVoiceRequestId();
         console.log(`[GameVoiceSTT] 最终转写 | game=${gameType} request=${requestId} text="${text}"`);
-        async function getGameVoiceSttMutationHeaders(forceRefresh) {
+        async function getGameVoiceSttMutationHeaders(forceRefresh: boolean): Promise<Record<string, string>> {
             try {
                 const security = window.nekoLocalMutationSecurity;
                 if (security && typeof security.getMutationHeaders === 'function') {
@@ -672,7 +694,7 @@ export function init() {
             } catch (_) { /* fall back to page_config */ }
             try {
                 const cfgResp = await fetch('/api/config/page_config', { cache: 'no-store' });
-                const cfg = cfgResp && cfgResp.ok ? await cfgResp.json() : null;
+                const cfg: { autostart_csrf_token?: unknown } | null = cfgResp && cfgResp.ok ? await cfgResp.json() : null;
                 const token = cfg && cfg.autostart_csrf_token;
                 if (typeof token === 'string' && token) {
                     return { 'X-CSRF-Token': token };
@@ -690,7 +712,7 @@ export function init() {
                 request_id: requestId,
                 source: 'main_voice_stt_gate'
             });
-            async function sendOnce(forceRefresh) {
+            async function sendOnce(forceRefresh: boolean) {
                 const csrfHeaders = await getGameVoiceSttMutationHeaders(forceRefresh);
                 return fetch(url, {
                     method: 'POST',
@@ -702,14 +724,14 @@ export function init() {
             if (response.status === 403 && typeof response.clone === 'function') {
                 let shouldRetryCsrf = false;
                 try {
-                    const errPayload = await response.clone().json();
+                    const errPayload: { error_code?: unknown } | null = await response.clone().json();
                     shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
                 } catch (_) { /* keep original 403 */ }
                 if (shouldRetryCsrf) {
                     response = await sendOnce(true);
                 }
             }
-            const result = await response.json().catch(() => null);
+            const result: { handled?: boolean; reason?: string } | null = await response.json().catch(() => null);
             if (!response.ok) {
                 console.warn('[GameVoiceSTT] transcript route failed:', response.status, result);
                 return;
@@ -750,24 +772,24 @@ export function init() {
             const context = S.audioContext;
             S.audioContext = null;
             if (context.state !== 'closed') {
-                context.close().catch((error) => console.warn('[GameVoiceSTT] close ordinary audio context failed:', error));
+                context.close().catch((error: unknown) => console.warn('[GameVoiceSTT] close ordinary audio context failed:', error));
             }
         }
 
         stopSilenceDetection();
     }
 
-    function restoreOrdinaryMicCaptureAfterGameVoiceSttFailure(reason, error) {
+    function restoreOrdinaryMicCaptureAfterGameVoiceSttFailure(reason: string, error: unknown) {
         console.warn('[GameVoiceSTT] restoring ordinary mic capture after STT gate failure:', reason, error || '');
         stopGameVoiceSttGate({ restoreOrdinaryMic: false });
         if (S.isRecording && typeof startMicCapture === 'function') {
-            Promise.resolve(startMicCapture()).catch(function (restoreError) {
+            Promise.resolve(startMicCapture()).catch(function (restoreError: unknown) {
                 console.warn('[GameVoiceSTT] restore ordinary mic capture failed:', restoreError);
             });
         }
     }
 
-    function restoreOrdinaryMicCaptureAfterGameVoiceSttStop(reason) {
+    function restoreOrdinaryMicCaptureAfterGameVoiceSttStop(reason: string) {
         if (!S.isRecording || typeof startMicCapture !== 'function') {
             return;
         }
@@ -775,7 +797,7 @@ export function init() {
         if (ordinaryPipelineAlive) {
             return;
         }
-        Promise.resolve(startMicCapture()).catch(function (restoreError) {
+        Promise.resolve(startMicCapture()).catch(function (restoreError: unknown) {
             console.warn(`[GameVoiceSTT] restore ordinary mic capture after ${reason || 'stop'} failed:`, restoreError);
         });
     }
@@ -932,7 +954,7 @@ export function init() {
             console.log(`[GameVoiceSTT] STT gate 已启动 | game=${S.gameVoiceSttGameType || S.gameRouteGameType || '-'} recording=${!!S.isRecording} ordinary_mic=released`);
             return true;
         } catch (error) {
-            if (error && error.name === 'InvalidStateError') {
+            if (error && (error as { name?: unknown }).name === 'InvalidStateError') {
                 S.gameVoiceSttListening = true;
                 console.log('[GameVoiceSTT] STT gate 已在运行');
                 return true;
@@ -946,7 +968,7 @@ export function init() {
         }
     }
 
-    function stopGameVoiceSttGate(options) {
+    function stopGameVoiceSttGate(options?: GameVoiceStopOptions) {
         const keepActive = options && options.keepActive === true;
         const restoreOrdinaryMic = !(options && options.restoreOrdinaryMic === false);
         if (!keepActive) {
@@ -979,7 +1001,7 @@ export function init() {
 
     // ======================== 麦克风设备选择 ========================
 
-    async function selectMicrophone(deviceId) {
+    async function selectMicrophone(deviceId: MicrophoneId) {
         setSelectedMicrophoneId(deviceId);
 
         // 获取设备名称用于状态提示
@@ -998,7 +1020,7 @@ export function init() {
         }
 
         // 更新UI选中状态
-        const options = document.querySelectorAll('.mic-option');
+        const options = document.querySelectorAll<HTMLElement>('.mic-option');
         options.forEach(option => {
             if ((option.classList.contains('default') && deviceId === null) ||
                 (option.dataset.deviceId === deviceId && deviceId !== null)) {
@@ -1059,7 +1081,7 @@ export function init() {
                 // 清理 AudioContext 本地资源
                 if (S.audioContext) {
                     if (S.audioContext.state !== 'closed') {
-                        await S.audioContext.close().catch((e) => console.warn(window.t('console.audioContextCloseFailed'), e));
+                        await S.audioContext.close().catch((e: unknown) => console.warn(window.t('console.audioContextCloseFailed'), e));
                     }
                     S.audioContext = null;
                 }
@@ -1182,7 +1204,7 @@ export function init() {
 
                 if (S.audioContext) {
                     if (S.audioContext.state !== 'closed') {
-                        await S.audioContext.close().catch((err) => console.warn('AudioContext close 失败:', err));
+                        await S.audioContext.close().catch((err: unknown) => console.warn('AudioContext close 失败:', err));
                     }
                     S.audioContext = null;
                 }
@@ -1214,7 +1236,7 @@ export function init() {
     }
 
     // 保存选择的麦克风到服务器和 localStorage
-    async function saveSelectedMicrophone(deviceId) {
+    async function saveSelectedMicrophone(deviceId: MicrophoneId) {
         try {
             if (deviceId) {
                 localStorage.setItem('neko_selected_microphone', deviceId);
@@ -1316,7 +1338,7 @@ export function init() {
     }
 
     // 格式化增益显示（带正负号）
-    function formatGainDisplay(db) {
+    function formatGainDisplay(db: number) {
         if (db > 0) {
             return `+${db}dB`;
         } else if (db === 0) {
@@ -1327,14 +1349,14 @@ export function init() {
     }
 
     // 设置页的 15 秒试麦。和正式录音分开，结束时只关掉这次临时流。
-    let settingsMicVolumeTest = null;
+    let settingsMicVolumeTest: VolumeTest | null = null;
     // 每次 start / stop 都递增。start 跨 await 回来时比对一次：
     // 过期就只关掉自己拿到的流，不碰别人的 probe，也不再发布。
     let settingsMicVolumeGeneration = 0;
     // 设置页 15 秒后会自己发 stop；窗口被关、崩溃或重载时 stop 发不出来，
     // 主页面到点自己释放，不让麦克风一直被占着。
     const SETTINGS_MIC_VOLUME_TEST_MAX_MS = 20000;
-    let settingsMicVolumeWatchdog = null;
+    let settingsMicVolumeWatchdog: ReturnType<typeof setTimeout> | null = null;
 
     function clearSettingsMicVolumeWatchdog() {
         if (settingsMicVolumeWatchdog === null) return;
@@ -1391,7 +1413,7 @@ export function init() {
     }
 
     // 正式链路和设置页 probe 共用的增益写入，保证两边听到的音量一致。不做持久化。
-    function applyMicrophoneGainDb(gainDb) {
+    function applyMicrophoneGainDb(gainDb: number) {
         S.microphoneGainDb = gainDb;
         const linear = window.appUtils.dbToLinear(gainDb);
         if (S.micGainNode) {
@@ -1408,7 +1430,7 @@ export function init() {
             applyMicrophoneGainDb(gainDb);
             saveMicGainSetting();
             // 更新 UI 滑块（如果存在）
-            const slider = document.getElementById('mic-gain-slider');
+            const slider = document.getElementById('mic-gain-slider') as HTMLInputElement | null;
             const valueDisplay = document.getElementById('mic-gain-value');
             if (slider) slider.value = String(gainDb);
             if (valueDisplay) valueDisplay.textContent = formatGainDisplay(gainDb);
@@ -1537,10 +1559,10 @@ export function init() {
      * consumer is startMicCapture below (the module export exists for tests).
      */
     async function startAudioWorklet(
-        mediaStream,
-        startToken,
-        selectedMicrophoneIdAtStart,
-        microphoneSelectionGenerationAtStart,
+        mediaStream: MediaStream,
+        startToken: number,
+        selectedMicrophoneIdAtStart: MicrophoneId,
+        microphoneSelectionGenerationAtStart: number,
         captureTargetSampleRate = window.appUtils.isMobile() ? 16000 : 48000
     ) {
         // Entry gate, before ANY shared state is touched. An attempt can be
@@ -1657,9 +1679,9 @@ export function init() {
         const ownContext = new AudioContext({ sampleRate: 48000 });
         console.log("音频上下文采样率 (强制48kHz):", ownContext.sampleRate);
 
-        let source = null;
-        let ownGainNode = null;
-        let ownAnalyser = null;
+        let source: MediaStreamAudioSourceNode | null = null;
+        let ownGainNode: GainNode | null = null;
+        let ownAnalyser: AnalyserNode | null = null;
         try {
             // 创建媒体流源
             source = ownContext.createMediaStreamSource(mediaStream);
@@ -1692,7 +1714,7 @@ export function init() {
             throw graphError;
         }
 
-        let ownWorkletNode = null;
+        let ownWorkletNode: AudioWorkletNode | null = null;
 
         // Dispose of everything this attempt built. Shared by the supersede /
         // fail-closed gate and by the catch below: an attempt that never
@@ -1763,7 +1785,7 @@ export function init() {
             });
 
             // 监听处理器发送的消息
-            ownWorkletNode.port.onmessage = (event) => {
+            ownWorkletNode.port.onmessage = (event: MessageEvent<Int16Array | ArrayBuffer | number[]>) => {
                 const audioData = event.data;
 
                 if (!canUploadOrdinaryMicFrame()) {
@@ -1814,7 +1836,7 @@ export function init() {
             // lease the backend just revoked and feeds a blocked route.
             if (
                 startToken !== micStartGeneration
-                || S.voiceInputRouteBlocked === true
+                || voiceRouteBlockedNow()
                 || S.selectedMicrophoneId !== selectedMicrophoneIdAtStart
                 || microphoneSelectionGeneration !== microphoneSelectionGenerationAtStart
                 || (window.nekoVoiceCaptureReadiness && window.nekoVoiceCaptureReadiness.blocked())
@@ -1903,7 +1925,7 @@ export function init() {
             // Marked so startMicCapture's own catch does not stack a generic
             // "cannot access microphone" toast on top of the accurate one
             // already shown above.
-            err.voiceWorkletSetupFailed = true;
+            (err as Error & { voiceWorkletSetupFailed: boolean }).voiceWorkletSetupFailed = true;
             throw err;
         }
     }
@@ -1945,7 +1967,7 @@ export function init() {
         refreshMicLease();
     }
 
-    function stopMicrophoneStreamTracks(stream) {
+    function stopMicrophoneStreamTracks(stream: MediaStream | null) {
         try {
             if (stream && typeof stream.getTracks === 'function') {
                 stream.getTracks().forEach(track => track.stop());
@@ -1955,7 +1977,7 @@ export function init() {
         }
     }
 
-    function hasLiveMicrophoneTrack(stream) {
+    function hasLiveMicrophoneTrack(stream: MediaStream | null) {
         if (!stream || typeof stream.getAudioTracks !== 'function') {
             return false;
         }
@@ -1973,7 +1995,7 @@ export function init() {
         );
     }
 
-    function finishCancelledMicStart(micElement, micStartToken) {
+    function finishCancelledMicStart(micStartToken: number) {
         // A newer attempt may already own the shared pipeline and UI. In that
         // case the stale caller must report the live winner without repainting
         // the controls as stopped.
@@ -2004,7 +2026,7 @@ export function init() {
         return false;
     }
 
-    async function requestUsableMicrophoneStream(constraints) {
+    async function requestUsableMicrophoneStream(constraints: MediaStreamConstraints) {
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         if (window.nekoMicrophoneInput && !window.nekoMicrophoneInput.liveTrack(stream)) {
             window.nekoMicrophoneInput.stop(stream);
@@ -2022,8 +2044,8 @@ export function init() {
         throw error;
     }
 
-    function isSelectedMicrophoneFallbackEligibleError(error) {
-        const errorName = error && error.name;
+    function isSelectedMicrophoneFallbackEligibleError(error: unknown) {
+        const errorName = error && (error as { name?: unknown }).name;
         return (
             errorName === 'NotFoundError'
             || errorName === 'OverconstrainedError'
@@ -2049,11 +2071,11 @@ export function init() {
     }
 
     async function openMicrophoneStreamWithFallback(
-        baseAudioConstraints,
-        micStartToken,
-        selectedMicrophoneId,
-        microphoneSelectionGenerationAtStart
-    ) {
+        baseAudioConstraints: MediaTrackConstraints,
+        micStartToken: number,
+        selectedMicrophoneId: MicrophoneId,
+        microphoneSelectionGenerationAtStart: number
+    ): Promise<MicrophoneOpenResult> {
         const defaultConstraints = { audio: baseAudioConstraints };
         const startStillOwnsMicrophoneRequest = () => (
             micStartToken === micStartGeneration
@@ -2061,12 +2083,12 @@ export function init() {
             && S.selectedMicrophoneId === selectedMicrophoneId
             && microphoneSelectionGeneration === microphoneSelectionGenerationAtStart
         );
-        const cancelledOpenResult = () => ({
+        const cancelledOpenResult = (): MicrophoneOpenResult => ({
             stream: null,
             fallbackFromMicrophoneId: null,
             cancelled: true
         });
-        const requestOwnedMicrophoneStream = async (constraints) => {
+        const requestOwnedMicrophoneStream = async (constraints: MediaStreamConstraints) => {
             try {
                 const stream = await requestUsableMicrophoneStream(constraints);
                 if (!startStillOwnsMicrophoneRequest()) {
@@ -2202,7 +2224,7 @@ export function init() {
         // Blink caps at ~6 per document, the source/gain/analyser setup, or
         // the previous context's close()) NOTHING could stop its tracks: the
         // UI reported a failed start while the browser microphone stayed live.
-        let ownStream = null;
+        let ownStream: MediaStream | null = null;
         try {
             // Indexed inside the try so its finally always drops the entry,
             // even if something between here and the first await throws.
@@ -2231,18 +2253,19 @@ export function init() {
             }
             if (
                 micStartToken !== micStartGeneration
-                || S.voiceInputRouteBlocked === true
+                || voiceRouteBlockedNow()
             ) {
-                return finishCancelledMicStart(null, micStartToken);
+                return finishCancelledMicStart(micStartToken);
             }
 
-            if (S.audioPlayerContext.state === 'suspended') {
-                await S.audioPlayerContext.resume();
+            // Both paths above initialize the player before the cancellation gate.
+            if (S.audioPlayerContext!.state === 'suspended') {
+                await S.audioPlayerContext!.resume();
                 if (
                     micStartToken !== micStartGeneration
-                    || S.voiceInputRouteBlocked === true
+                    || voiceRouteBlockedNow()
                 ) {
-                    return finishCancelledMicStart(null, micStartToken);
+                    return finishCancelledMicStart(micStartToken);
                 }
             }
 
@@ -2274,7 +2297,7 @@ export function init() {
                 // getUserMedia. Its pipeline and UI are shared globals, so the
                 // late loser must report the live winner instead of painting
                 // "not recording" over it.
-                return finishCancelledMicStart(null, micStartToken);
+                return finishCancelledMicStart(micStartToken);
             }
             ownStream = microphoneOpenResult.stream;
 
@@ -2282,7 +2305,7 @@ export function init() {
             const audioTracks = ownStream.getAudioTracks();
             console.log(window.t('console.audioTrackCount'), audioTracks.length);
             console.log(window.t('console.audioTrackStatus'), audioTracks.map(track => {
-                const settings = typeof track.getSettings === 'function'
+                const settings: MediaTrackSettings = typeof track.getSettings === 'function'
                     ? track.getSettings()
                     : {};
                 return {
@@ -2327,7 +2350,7 @@ export function init() {
                 // A normal cancellation has no device/worklet error to
                 // propagate, but the outer voice starter must distinguish it
                 // from a committed capture before publishing session success.
-                return finishCancelledMicStart(null, micStartToken);
+                return finishCancelledMicStart(micStartToken);
             }
             if (
                 microphoneOpenResult.fallbackFromMicrophoneId
@@ -2379,7 +2402,7 @@ export function init() {
             // toast before rethrowing; do not stack "cannot access microphone"
             // on top of "AudioWorklet failed to load" -- microphone access
             // demonstrably succeeded in that case.
-            if (!(err && err.voiceWorkletSetupFailed)) {
+            if (!(err && (err as { voiceWorkletSetupFailed?: boolean }).voiceWorkletSetupFailed)) {
                 window.showStatusToast(window.t ? window.t('app.micAccessDenied') : '无法访问麦克风', 4000);
             }
 
@@ -2428,7 +2451,7 @@ export function init() {
     }
 
     // 闭麦，按钮on click
-    async function stopMicCapture(options = {}) {
+    async function stopMicCapture(options: StopRecordingOptions = {}) {
         S.isSwitchingMode = true;
 
         // 隐藏语音准备提示（防止残留）
@@ -2506,7 +2529,7 @@ export function init() {
     }
 
     // 停止录音（内部辅助，清理音频管道与后端通信）
-    function stopRecording(options) {
+    function stopRecording(options?: StopRecordingOptions) {
         if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.stopped();
         options = options || {};
         const notifyServer = options.notifyServer !== false;
@@ -2617,7 +2640,7 @@ export function init() {
     // 那个里面；只认前三种时，PNGTuber 菜单会一直停在「未录音」。
     var MIC_POPUP_IDS = ['live2d-popup-mic', 'vrm-popup-mic', 'mmd-popup-mic', 'pngtuber-popup-mic'];
 
-    function isMicPopupOpen(popup) {
+    function isMicPopupOpen(popup: HTMLElement | null) {
         return !!(popup && popup.isConnected && popup.style.display !== 'none' && popup.offsetParent);
     }
 
@@ -2639,9 +2662,9 @@ export function init() {
 
     // 音量条和它的宿主弹窗是一起渲染的。优先从条往上找，避免先命中另一个
     // 模型里已经 display:none 的同名弹窗。
-    function findMicPopupForVolume(barFill) {
+    function findMicPopupForVolume(barFill: HTMLElement) {
         if (barFill && typeof barFill.closest === 'function') {
-            var owner = barFill.closest('[id$="-popup-mic"]');
+            var owner = barFill.closest<HTMLElement>('[id$="-popup-mic"]');
             if (isMicPopupOpen(owner)) return owner;
         }
         return findOpenMicPopup();
@@ -2649,14 +2672,14 @@ export function init() {
 
     // 时域采样 buffer 提到闭包级复用，避免每帧分配 ~8KB Float32Array
     // 在 60fps 下产生 ~480KB/s 的 GC 抖动。
-    let micVolumeSampleBuffer = null;
+    let micVolumeSampleBuffer: Float32Array<ArrayBuffer> | null = null;
 
     // liveOnly：主页面弹窗只反映真正送给 AI 的音量，不借设置页试麦的 probe，
     // 否则没在录音时弹窗也会显示“正在收音”。
     // 采样本身不开关设备：probe 的让位 / 重建由正式录音的状态转换驱动。
     // 兜底：有些 teardown（WebSocket 断线等）直接改 S.isRecording，不经过那些转换点，
     // probe 会一直停在 live。这里只把恢复排进微任务，由 resume 自己再判断一次。
-    function sampleMicVolumeLevel(options) {
+    function sampleMicVolumeLevel(options?: { liveOnly?: boolean }): VolumeSample {
         const liveOnly = !!(options && options.liveOnly);
         if (
             !liveOnly
@@ -2666,7 +2689,7 @@ export function init() {
         ) {
             scheduleSettingsMicVolumeProbeResume();
         }
-        let analyser = null;
+        let analyser: AnalyserNode | null | undefined = null;
         if (S.isRecording && S.inputAnalyser) analyser = S.inputAnalyser;
         else if (!liveOnly && settingsMicVolumeTest) analyser = settingsMicVolumeTest.analyser;
         if (!analyser) {
@@ -2727,7 +2750,7 @@ export function init() {
         // 守住会让"等待中"被误判为"音量较高"。
         const high = hasSignal && !isClipping && peak > 0.85;
 
-        let tone = 'waiting';
+        let tone: VolumeTone = 'waiting';
         if (isClipping) tone = 'clipping';
         else if (high) tone = 'high';
         else if (lowVolume) tone = 'low';
@@ -2839,7 +2862,7 @@ export function init() {
 
         // 排下一帧：渲染后端在定时器驱动时跟随其周期（frame-pacing），否则 rAF；
         // 传 delayMs 时固定用该延时（弹窗不可见的低频探测）
-        function scheduleMicVolumeFrame(delayMs) {
+        function scheduleMicVolumeFrame(delayMs?: number) {
             cancelMicVolumeFrame();
             if (Number(delayMs) > 0) {
                 const id = setTimeout(updateVolumeDisplay, Number(delayMs));
@@ -2861,7 +2884,7 @@ export function init() {
     // 弹窗不可见时探测它重新出现的周期
     const MIC_VOLUME_HIDDEN_POLL_MS = 250;
     // 定时器驱动路径的取消句柄（rAF 路径用 S.micVolumeAnimationId）
-    let _micVolumePacedCancel = null;
+    let _micVolumePacedCancel: (() => void) | null = null;
 
     function cancelMicVolumeFrame() {
         if (S.micVolumeAnimationId) {
@@ -2880,7 +2903,7 @@ export function init() {
     }
 
     // 立即更新音量显示状态（用于录音状态变化时立即反映）
-    function updateMicVolumeStatusNow(recording) {
+    function updateMicVolumeStatusNow(recording: boolean) {
         const volumeBarFill = document.getElementById('mic-volume-bar-fill');
         const volumeStatus = document.getElementById('mic-volume-status');
         const volumeHint = document.getElementById('mic-volume-hint');
@@ -2911,13 +2934,13 @@ export function init() {
         }
     }
 
-    function settingsMicTestConstraints(deviceId, targetSampleRate) {
+    function settingsMicTestConstraints(deviceId: MicrophoneId, targetSampleRate: number) {
         const audio = micCaptureAudioConstraints(targetSampleRate);
         if (deviceId) audio.deviceId = { exact: deviceId };
         return { audio };
     }
 
-    async function startSettingsMicVolumeTest() {
+    async function startSettingsMicVolumeTest(): Promise<VolumeTestResult> {
         const generation = ++settingsMicVolumeGeneration;
         const captureTargetSampleRate = window.appUtils.isMobile() ? 16000 : 48000;
         const isCurrent = function () { return generation === settingsMicVolumeGeneration; };
@@ -2930,7 +2953,7 @@ export function init() {
         // 只有设备类错误才退回默认麦克风；权限拒绝 / 安全 / 中止类错误直接抛出。
         // 等授权 / 开设备期间用户又切了麦克风：此时还没有 probe，restart 找不到对象，
         // 由这里丢掉旧设备的流，按新选中的设备重开。
-        let stream = null;
+        let stream: MediaStream | null = null;
         let fellBack = false;
         for (;;) {
             const selectionGeneration = microphoneSelectionGeneration;
@@ -2972,8 +2995,8 @@ export function init() {
         // 和正式录音一样：选中的设备用不了、实际测的是系统默认麦克风时，把选中项改过去，
         // 否则设置页还显示原设备名，用户会以为那个设备是好的。
         if (fellBack) applySystemDefaultMicrophoneSelection();
-        let context = null;
-        let probe = null;
+        let context: AudioContext | null = null;
+        let probe: VolumeTest | null = null;
         try {
             const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
             context = new AudioContextConstructor();
@@ -2992,7 +3015,8 @@ export function init() {
             }
             if (settingsMicVolumeTest !== probe) {
                 // resume 期间正式录音接管：probe 已让位，正式录音的 analyser 可用，不算失败。
-                if (isCurrent() && settingsMicVolumeTest && settingsMicVolumeTest.mode === 'live') {
+                    // A live capture can replace this probe during resume().
+                if (isCurrent() && settingsMicVolumeTest && (settingsMicVolumeTest as VolumeTest).mode === 'live') {
                     return { ok: true, mode: 'live' };
                 }
                 // 被 stop / 新一轮 start 取代：probe 已由对方释放。
@@ -3017,7 +3041,7 @@ export function init() {
     // 所以不需要另设“重建中”标志。本代次的重建失败写入 failed 终态交给设置页，
     // 不在 80ms 的轮询里反复重试。
     // 最近一次内部重开：{ generation, pending }。设置页那次 start 被它越过时跟随它的结果。
-    let settingsMicVolumeReopen = null;
+    let settingsMicVolumeReopen: { generation: number; pending: Promise<VolumeTestResult> } | null = null;
 
     function reopenSettingsMicVolumeProbe() {
         const pending = startSettingsMicVolumeTest();
@@ -3065,16 +3089,16 @@ export function init() {
     // 设置页还不按这个字段区分“去授权”和“设备不可用”；字段先留给日志和后续接线。
     // start 期间被内部 reopen（切换设备）越过不算失败，跟随那次 reopen 的结果；
     // 被 stop 或设置页新一轮 start 越过才是过期。
-    async function startSettingsMicVolumeTestFromSettings() {
+    async function startSettingsMicVolumeTestFromSettings(): Promise<VolumeTestResult> {
         armSettingsMicVolumeWatchdog();
         let pending = startSettingsMicVolumeTest();
         let generation = settingsMicVolumeGeneration;
-        let result;
+        let result: VolumeTestResult;
         for (;;) {
             try {
                 result = await pending;
             } catch (error) {
-                result = { ok: false, error: (error && error.name) || 'Error' };
+                result = { ok: false, error: (error as { name?: string } | null)?.name || 'Error' };
             }
             const reopen = settingsMicVolumeReopen;
             if (
@@ -3227,50 +3251,15 @@ export function init() {
     };
     // setMicrophoneGain / getMicrophoneGain 已在上方直接定义为 window 属性
 
-    // ======================== 模块导出 ========================
-    mod.selectMicrophone = selectMicrophone;
-    mod.saveSelectedMicrophone = saveSelectedMicrophone;
-    mod.loadSelectedMicrophone = loadSelectedMicrophone;
-    mod.saveMicGainSetting = saveMicGainSetting;
-    mod.loadMicGainSetting = loadMicGainSetting;
-    mod.loadNoiseReductionSetting = loadNoiseReductionSetting;
-    mod.saveNoiseReductionSetting = saveNoiseReductionSetting;
-    mod.formatGainDisplay = formatGainDisplay;
-    mod.startSilenceDetection = startSilenceDetection;
-    mod.stopSilenceDetection = stopSilenceDetection;
-    mod.monitorInputVolume = monitorInputVolume;
-    mod.startAudioWorklet = startAudioWorklet;
-    mod.startMicCapture = startMicCapture;
-    mod.stopMicCapture = stopMicCapture;
-    mod.invalidatePendingMicStart = invalidatePendingMicStart;
-    mod.offerVoiceStartReceipt = offerVoiceStartReceipt;
-    mod.takeVoiceStartReceipt = takeVoiceStartReceipt;
-    mod.micStartTokenOwnsLiveCapture = micStartTokenOwnsLiveCapture;
-    mod.hostMicrophoneCaptureLive = hostMicrophoneCaptureLive;
-    mod.hostMicrophoneCaptureReopening = hostMicrophoneCaptureReopening;
-    mod.stopRecording = stopRecording;
-    mod.sampleMicVolumeLevel = sampleMicVolumeLevel;
-    mod.startSettingsMicVolumeTest = startSettingsMicVolumeTestFromSettings;
-    mod.stopSettingsMicVolumeTest = stopSettingsMicVolumeTest;
-    mod.startMicVolumeVisualization = startMicVolumeVisualization;
-    mod.stopMicVolumeVisualization = stopMicVolumeVisualization;
-    mod.updateMicVolumeStatusNow = updateMicVolumeStatusNow;
-    mod.startGameVoiceSttGate = startGameVoiceSttGate;
-    mod.stopGameVoiceSttGate = stopGameVoiceSttGate;
-    mod.refreshMicLease = refreshMicLease;
-    mod.sendVoiceInputControlState = sendVoiceInputControlState;
-    mod.canUploadOrdinaryMicFrame = canUploadOrdinaryMicFrame;
-    mod.setVoiceInputLifecycleState = setVoiceInputLifecycleState;
-
     // ======================== 麦克风设备列表 UI ========================
 
     var micPermissionGranted = false;
-    var cachedMicDevices = null;
-    var cachedSpeakerDevices = null;
+    var cachedMicDevices: MediaDeviceInfo[] | null = null;
+    var cachedSpeakerDevices: MediaDeviceInfo[] | null = null;
     var mediaDeviceChangeGeneration = 0;
     var mediaDeviceEnumerationGeneration = 0;
-    var latestMediaDeviceEnumerationPromise = Promise.resolve(null);
-    var disposeVoiceRecognitionPopover = null;
+    var latestMediaDeviceEnumerationPromise: Promise<DeviceEnumeration>;
+    var disposeVoiceRecognitionPopover: (() => void) | null = null;
     var voiceRecognitionPopoverRenderGeneration = 0;
 
     function ensureMicPopupScrollbarStyle() {
@@ -3405,7 +3394,7 @@ export function init() {
         S.pendingSettingsSyncPromise = syncPromise;
     }
 
-    function markVoiceSettingsPending(activeRouteSnapshot) {
+    function markVoiceSettingsPending(activeRouteSnapshot?: boolean) {
         var targetEpoch = (Number(S.voiceSessionStartEpoch) || 0) + 1;
         if (
             activeRouteSnapshot !== undefined
@@ -3442,8 +3431,9 @@ export function init() {
 
     /** 为浮动弹出框渲染麦克风列表 */
     window.renderFloatingMicList = async function (popupArg) {
-        var micPopup = popupArg || findDisplayedMicPopup();
-        if (!micPopup) return false;
+        const targetPopup = popupArg || findDisplayedMicPopup();
+        if (!targetPopup) return false;
+        const micPopup = targetPopup;
         var renderGeneration = ++voiceRecognitionPopoverRenderGeneration;
         if (disposeVoiceRecognitionPopover) {
             var previousDispose = disposeVoiceRecognitionPopover;
@@ -3479,22 +3469,23 @@ export function init() {
             if (!audioInputs || audioInputs.length === 0 || !micPermissionGranted) {
                 audioInputs = await ensureMicrophonePermission();
             }
-            var allMediaDevices = null;
+            var allMediaDevices: MediaDeviceInfo[] | null = null;
             if (!cachedSpeakerDevices) {
                 var enumerationResult = await enumerateAndCacheMediaDevices();
                 allMediaDevices = enumerationResult.devices;
             }
+            // A committed enumeration fills both device caches before resolving.
             if (typeof window.reconcileSelectedSpeakerDevices === 'function') {
                 await window.reconcileSelectedSpeakerDevices(
-                    allMediaDevices || cachedMicDevices.concat(cachedSpeakerDevices)
+                    allMediaDevices || cachedMicDevices!.concat(cachedSpeakerDevices!)
                 );
             }
             var defaultSpeakerDeviceId = C.DEFAULT_SPEAKER_DEVICE_ID || 'default';
-            function isPhysicalSpeakerDevice(device) {
+            function isPhysicalSpeakerDevice(device: MediaDeviceInfo) {
                 return device.deviceId !== defaultSpeakerDeviceId
                     && device.deviceId !== 'communications';
             }
-            var audioOutputs = cachedSpeakerDevices.filter(isPhysicalSpeakerDevice);
+            var audioOutputs = cachedSpeakerDevices!.filter(isPhysicalSpeakerDevice);
             if (
                 renderGeneration !== voiceRecognitionPopoverRenderGeneration
                 || !isPopupAvailable()
@@ -3535,7 +3526,7 @@ export function init() {
             Object.assign(speakerLabel.style, { fontSize: '13px', color: 'var(--neko-popup-text)', fontWeight: '500' });
 
             // 播放模块没加载的页面（只有测试用的空壳页）：直接读写页面状态，不保存
-            var speakerVolumeSource = (window.appVolume && window.appVolume.voice) || {
+            var speakerVolumeSource: SpeakerVolume = (window.appVolume && window.appVolume.voice) || {
                 max: C.MAX_SPEAKER_VOLUME, base: C.DEFAULT_SPEAKER_VOLUME, knee: C.SPEAKER_VOLUME_KNEE_RATIO,
                 get: function () { return S.speakerVolume; },
                 preview: function (volume) { S.speakerVolume = volume; },
@@ -3610,9 +3601,12 @@ export function init() {
             // （别处仍会派发 neko:toggle-visual-sync，这里不用接）。
             // 面板里原来唯一的胶囊开关是「独立语音识别」那一行的总开关，那一行已经挪进设置窗口。
             // 类名 neko-voice-setting-toggle-input 保留：面板里的其他代码和测试按它找这个开关。
-            function createVoiceSettingCheck(checked, onChange, labelKey, fallbackLabel, hintKey, fallbackHint) {
+            function createVoiceSettingCheck(
+                checked: boolean, onChange: (value: boolean) => void,
+                labelKey: string, fallbackLabel: string, hintKey: string, fallbackHint: string
+            ) {
                 // 文字和面板里别处一样：有 window.t 就用它给的（不另外回落到中文）
-                var text = function (key, fallback) {
+                var text = function (key: string, fallback: string) {
                     return key && window.t ? window.t(key) : fallback;
                 };
                 var control = window.NekoUI.createCheck({
@@ -3640,14 +3634,14 @@ export function init() {
                 };
             }
 
-            var voicePopupObserver = null;
+            var voicePopupObserver: MutationObserver | null = null;
             // 订阅 SessionControlStore 的屏幕共享状态（隔离测试无 store 时回落观测 #screenButton）
-            var screenShareStateObserver = null;
-            var unsubscribeScreenShareState = null;
+            var screenShareStateObserver: MutationObserver | null = null;
+            var unsubscribeScreenShareState: (() => void) | null = null;
             var voiceControlsDisposed = false;
-            var voiceWindowListeners = [];
+            var voiceWindowListeners: Array<[string, EventListener]> = [];
 
-            function addVoiceWindowListener(type, listener) {
+            function addVoiceWindowListener(type: string, listener: EventListener) {
                 voiceWindowListeners.push([type, listener]);
                 window.addEventListener(type, listener);
             }
@@ -3741,7 +3735,7 @@ export function init() {
             }
 
             gainSlider.addEventListener('input', function (e) {
-                var newGainDb = parseFloat(e.target.value);
+                var newGainDb = parseFloat((e.target as HTMLInputElement).value);
                 applyMicrophoneGainDb(newGainDb);
                 gainValueEl.textContent = formatGainDisplay(newGainDb);
             });
@@ -3800,29 +3794,29 @@ export function init() {
             // 习惯点击打开的人，鼠标移上去到按下之间子窗已经被悬停打开了，这时收回会变成「一点就没」
             var MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS = 600;
             // 现在展开的是哪一行（打开中也算）。只经 setActiveMicActionKey 改，行的底色跟着它
-            var activeMicActionKey = null;
+            var activeMicActionKey: MicAction | null = null;
             // 鼠标现在在哪一行上。行的底色 = 鼠标在这一行上，或者它的子窗展开着（syncMicActionRowSurfaces）
-            var hoveredMicActionKey = null;
-            var micActionHoverCollapseTimer = null;
+            var hoveredMicActionKey: MicAction | null = null;
+            var micActionHoverCollapseTimer: ReturnType<typeof setTimeout> | null = null;
             var micActionHoverOpenGeneration = 0;
-            var micHoverPointer = null;
+            var micHoverPointer: Point | null = null;
             var micHoverPointerTracking = false;
-            var micPopupLayout = null;
-            var micScreenReturnCloseTimer = null;
-            var micScreenReturnPointer = null;
+            var micPopupLayout: MicPopupLayout | null = null;
+            var micScreenReturnCloseTimer: ReturnType<typeof setTimeout> | null = null;
+            var micScreenReturnPointer: Point | null = null;
             var micScreenReturnTracking = false;
-            var cachedScreenMicSubwindow = null;
+            var cachedScreenMicSubwindow: MicSubwindow | null = null;
             // neko:screen-source-changed 的次数：缓存面板核对来源期间不在
             // 全局引用上，收不到那次丢弃，靠它在核对后补判。
             var screenSourceChangeCount = 0;
 
-            function rememberMicHoverPointer(event) {
+            function rememberMicHoverPointer(event: MouseEvent) {
                 micHoverPointer = { x: event.clientX, y: event.clientY };
             }
 
             // 指针离开整个窗口（或窗口失焦）后不会再有 pointermove，记录的
             // 位置会一直停在保持区里，收起复查就永远不会放行；清掉它。
-            function forgetMicHoverPointerOnExit(event) {
+            function forgetMicHoverPointerOnExit(event: MouseEvent | FocusEvent) {
                 if (event.type === 'blur' || !event.relatedTarget) micHoverPointer = null;
             }
 
@@ -3837,7 +3831,7 @@ export function init() {
             // 行↔面板的过渡走廊：面板可能被按钮禁区推离菜单（间隔较宽），
             // 用梯形连接两者的相对边，覆盖横穿途中的停留。与包围盒不同，
             // 梯形不会把远处的空白区也判定为悬停。
-            function isPointerInMicHoverBridge(point) {
+            function isPointerInMicHoverBridge(point: Point | null) {
                 var panel = getOwnedMicSubwindow();
                 var action = leftColumn.querySelector('[data-neko-mic-main-action="' + activeMicActionKey + '"]');
                 if (!panel || !action || !point) return false;
@@ -3845,8 +3839,11 @@ export function init() {
                 var b = panel.getBoundingClientRect();
                 var p = point;
                 var padding = MIC_ACTION_HOVER_KEEP_ZONE_PX;
-                function between(value, start, end) { return value >= start && value <= end; }
-                function corridor(value, cross, start, end, lowStart, highStart, lowEnd, highEnd) {
+                function between(value: number, start: number, end: number) { return value >= start && value <= end; }
+                function corridor(
+                    value: number, cross: number, start: number, end: number,
+                    lowStart: number, highStart: number, lowEnd: number, highEnd: number
+                ) {
                     if (!between(value, start - padding, end + padding)) return false;
                     var t = Math.max(0, Math.min(1, (value - start) / Math.max(1, end - start)));
                     return between(cross, lowStart + (lowEnd - lowStart) * t - padding,
@@ -3861,7 +3858,7 @@ export function init() {
 
             // 面板周边保持区：面板本体、外扩一圈（覆盖菜单漂移时的边缘停留）
             // 以及行↔面板过渡走廊，但不含菜单本体。
-            function isPointerNearMicPanelZone(point) {
+            function isPointerNearMicPanelZone(point: Point | null) {
                 if (!point) return false;
                 var panel = getOwnedMicSubwindow();
                 if (!panel || !panel.isConnected) return false;
@@ -3880,7 +3877,7 @@ export function init() {
 
             // 收起判定用：指针停在语音菜单本体上、贴着面板或仍在过渡走廊里，
             // 在离开后的短宽限内视为还在穿越，宽限结束就收起。
-            function isPointerInMicHoverKeepZone(point) {
+            function isPointerInMicHoverKeepZone(point: Point | null) {
                 if (!point) return false;
                 if (micPopup.isConnected && micHoverPointInRect(point, micPopup.getBoundingClientRect())) {
                     return true;
@@ -3892,10 +3889,10 @@ export function init() {
                 var ownerSelector = micPopup.id
                     ? '[data-neko-sidepanel-owner="' + micPopup.id + '"].neko-mic-subwindow'
                     : '.neko-mic-subwindow';
-                return document.querySelector(ownerSelector);
+                return document.querySelector<MicSubwindow>(ownerSelector);
             }
 
-            function isScreenMicSubwindowReusable(panel) {
+            function isScreenMicSubwindowReusable(panel: MicSubwindow | null) {
                 if (!panel || panel.dataset.nekoMicActionKey !== 'screen') return false;
                 // 只缓存渲染成功的面板（列表或 Linux 延迟枚举按钮）。枚举失败、
                 // 空列表同样会留下重试按钮，但缓存它们会让行间回来时不再自动
@@ -3931,7 +3928,7 @@ export function init() {
                 }
             }
 
-            function cacheScreenMicSubwindow(panel) {
+            function cacheScreenMicSubwindow(panel: MicSubwindow) {
                 // 屏幕源枚举是所有子面板里最重的一步。行间来回悬停会反复
                 // 拆掉屏幕面板，每次拆掉都触发整轮重新枚举（加载中 → 列表
                 // → 缩略图），看起来就是不停闪烁刷新。这里把已渲染完的屏
@@ -3947,8 +3944,8 @@ export function init() {
             // 缓存面板里的来源列表是缓存那一刻的快照，期间关掉的窗口还会列
             // 在里面；点它会走「来源不存在」的回退。复用前只取一次来源元数
             // 据（不带缩略图）核对 id，集合不变才复用（标题就地刷新），否则重建。
-            async function areCachedScreenSourcesCurrent(panel, changeCountBeforeCheck) {
-                var options = panel.querySelectorAll('.screen-source-option');
+            async function areCachedScreenSourcesCurrent(panel: MicSubwindow, changeCountBeforeCheck: number) {
+                var options = panel.querySelectorAll<HTMLElement>('.screen-source-option');
                 // 延迟枚举态（只有按钮）没有列表，不会过期。
                 if (options.length === 0) return true;
                 var provider = typeof window.getDesktopCaptureProvider === 'function'
@@ -3976,14 +3973,14 @@ export function init() {
                     // 数），标题不同就整块重建会让防闪烁形同虚设；名称在原卡片上
                     // 就地刷新，点选时还有一次标题确认兜底。屏幕按枚举顺序比：
                     // 卡片上的「屏幕 N」和点选用的序号都来自这个顺序。窗口只比集合。
-                    function idsOf(list, prefix, keepOrder) {
+                    function idsOf(list: string[], prefix: string, keepOrder: boolean) {
                         var ids = list.filter(function (id) { return id.indexOf(prefix) === 0; });
                         return keepOrder ? ids : ids.sort();
                     }
                     var currentAll = (sources || []).map(function (source) {
                         return String((source && source.id) || '');
                     });
-                    var cachedAll = Array.prototype.map.call(options, function (option) {
+                    var cachedAll = Array.from(options, function (option) {
                         return String(option.dataset.sourceId || '');
                     });
                     var currentIds = idsOf(currentAll, 'screen:', true)
@@ -4032,16 +4029,16 @@ export function init() {
             // 按最后的坐标复查下去；停掉它（指针回到菜单会重新安排）。只失焦
             // 不停：指针还在窗口上时照样有移动事件，停了反而会在切回窗口后
             // 挪到留白处时收不起来。
-            function stopMicScreenReturnWatchOnExit(event) {
+            function stopMicScreenReturnWatchOnExit(event: MouseEvent) {
                 if (!event.relatedTarget) cancelMicScreenReturnCloseTimer();
             }
 
-            function rememberMicScreenReturnPointer(event) {
+            function rememberMicScreenReturnPointer(event: MouseEvent) {
                 micScreenReturnPointer = { x: event.clientX, y: event.clientY };
             }
 
             // 几何命中：指针点位是否落在矩形内（不依赖 :hover——无头环境不维护）。
-            function micHoverPointInRect(point, rect) {
+            function micHoverPointInRect(point: Point | null, rect: Pick<DOMRectReadOnly, 'left' | 'top' | 'right' | 'bottom'>) {
                 return !!(
                     point && rect
                     && point.x >= rect.left && point.x <= rect.right
@@ -4070,7 +4067,7 @@ export function init() {
 
             // 三行入口的底色和 aria-expanded 只在这里写：从「展开的是哪一行」和「鼠标在哪一行上」推出来
             function syncMicActionRowSurfaces() {
-                leftColumn.querySelectorAll('[data-neko-mic-main-action]').forEach(function (button) {
+                leftColumn.querySelectorAll<MicActionButton>('[data-neko-mic-main-action]').forEach(function (button) {
                     var key = button.dataset.nekoMicMainAction;
                     var expanded = key === activeMicActionKey;
                     var surface = button._nekoMicActionRow || button;
@@ -4080,12 +4077,12 @@ export function init() {
                 });
             }
 
-            function setActiveMicActionKey(key) {
+            function setActiveMicActionKey(key: MicAction | null) {
                 activeMicActionKey = key;
                 syncMicActionRowSurfaces();
             }
 
-            function setHoveredMicActionKey(key) {
+            function setHoveredMicActionKey(key: MicAction | null) {
                 hoveredMicActionKey = key;
                 syncMicActionRowSurfaces();
             }
@@ -4097,7 +4094,7 @@ export function init() {
                 setActiveMicActionKey(null);
                 discardCachedScreenMicSubwindow();
                 var ownerSelector = micPopup.id ? '[data-neko-sidepanel-owner="' + micPopup.id + '"]' : '.neko-mic-subwindow';
-                document.querySelectorAll(ownerSelector + '.neko-mic-subwindow').forEach(function (panel) {
+                document.querySelectorAll<MicSubwindow>(ownerSelector + '.neko-mic-subwindow').forEach(function (panel) {
                     if (micPopupLayout) micPopupLayout.setPanel(null);
                     // 收起动效：子窗照旧马上摘掉（后面的逻辑都按「已经摘掉」写的），原地留一个替身淡出
                     window.NekoUI.leaveGhost(panel, {
@@ -4108,7 +4105,7 @@ export function init() {
                 });
             }
 
-            function scheduleMicActionHoverCollapse(event) {
+            function scheduleMicActionHoverCollapse(event?: MouseEvent) {
                 clearMicActionHoverCollapseTimer();
                 // Screen-source settings contain text input and OS-mediated
                 // interactions (for example IME candidate windows). Leaving
@@ -4192,7 +4189,7 @@ export function init() {
                 }, MIC_SCREEN_RETURN_CLOSE_DELAY_MS);
             });
 
-            function wireMicSubwindowHoverBridge(panel) {
+            function wireMicSubwindowHoverBridge(panel: MicSubwindow) {
                 if (!panel || panel._nekoMicHoverBridgeWired) return;
                 panel._nekoMicHoverBridgeWired = true;
                 panel.addEventListener('mouseenter', function () {
@@ -4203,7 +4200,7 @@ export function init() {
                 });
             }
 
-            function openMicActionPanel(actionKey, openFn, triggerEvent) {
+            function openMicActionPanel(actionKey: MicAction, openFn: OpenPanel, triggerEvent?: MouseEvent) {
                 clearMicActionHoverCollapseTimer();
                 var existing = getOwnedMicSubwindow();
                 if (activeMicActionKey === actionKey && existing && existing.isConnected) {
@@ -4229,7 +4226,7 @@ export function init() {
                 });
             }
 
-            function positionMicSubwindow(panel) {
+            function positionMicSubwindow(panel: MicSubwindow | null) {
                 if (!panel || !panel.isConnected || !micPopup || !micPopup.isConnected) return;
                 var anchor = leftColumn.querySelector('[data-neko-mic-main-action="' + activeMicActionKey + '"]') || micPopup;
                 if (window.AvatarPopupUI && typeof window.AvatarPopupUI.positionSidePanel === 'function') {
@@ -4254,7 +4251,7 @@ export function init() {
                     panel._originalOverflowY = panel.style.overflowY;
                 } else {
                     panel.style.maxHeight = panel._originalMaxHeight;
-                    panel.style.overflowY = panel._originalOverflowY;
+                    panel.style.overflowY = panel._originalOverflowY!;
                 }
                 var panelWidth = panel.offsetWidth || 320;
                 var panelHeight = panel.offsetHeight || 360;
@@ -4305,13 +4302,13 @@ export function init() {
 
             function teardownOwnedMicSubwindows() {
                 var ownerSelector = micPopup.id ? '[data-neko-sidepanel-owner="' + micPopup.id + '"]' : '.neko-mic-subwindow';
-                document.querySelectorAll(ownerSelector + '.neko-mic-subwindow').forEach(function (panel) {
+                document.querySelectorAll<MicSubwindow>(ownerSelector + '.neko-mic-subwindow').forEach(function (panel) {
                     if (micPopupLayout) micPopupLayout.setPanel(null);
                     if (!cacheScreenMicSubwindow(panel)) panel.remove();
                 });
             }
 
-            function createMicSubwindow(title, iconText, width) {
+            function createMicSubwindow(title: string, iconText: string | null, width: string) {
                 // Keep activeMicActionKey; only tear down the previous DOM panel.
                 clearMicActionHoverCollapseTimer();
                 cancelMicScreenReturnCloseTimer();
@@ -4322,7 +4319,7 @@ export function init() {
                 var isSameActionRerender = !!previousPanel
                     && previousPanel.getAttribute('data-nk-mic-action') === String(activeMicActionKey);
                 teardownOwnedMicSubwindows();
-                var panel = document.createElement('div');
+                var panel = document.createElement('div') as MicSubwindow;
                 panel.className = 'neko-mic-subwindow';
                 panel.setAttribute('data-nk-mic-action', String(activeMicActionKey));
                 if (!isSameActionRerender) panel.classList.add('nk-surface-enter');
@@ -4349,7 +4346,7 @@ export function init() {
                     color: 'var(--neko-popup-text)'
                 });
 
-                var stopSubwindowEvent = function (e) {
+                var stopSubwindowEvent = function (e: Event) {
                     if (document.body.classList.contains('neko-model-dragging')) return;
                     e.stopPropagation();
                 };
@@ -4399,7 +4396,7 @@ export function init() {
                     // A compact panel can cover its own opener. Removing it
                     // must not treat the newly exposed row as a fresh hover.
                     var hit = document.elementFromPoint(e.clientX, e.clientY);
-                    var action = hit && hit.closest('[data-neko-mic-main-action]');
+                    var action = hit && hit.closest<MicActionButton>('[data-neko-mic-main-action]');
                     if (action && leftColumn.contains(action)) action._nekoMicHoverDismissed = true;
                 });
 
@@ -4447,9 +4444,12 @@ export function init() {
                 return panel;
             }
 
-            function createMainActionButton(iconText, label, subLabel, actionKey, onClick, interactionOptions) {
+            function createMainActionButton(
+                iconText: string | null, label: string, subLabel: string, actionKey: MicAction,
+                onClick: OpenPanel, interactionOptions?: MicActionOptions
+            ) {
                 interactionOptions = interactionOptions || {};
-                var button = document.createElement('button');
+                var button: MicActionButton = document.createElement('button');
                 button.type = 'button';
                 button.dataset.nekoMicMainAction = actionKey;
                 Object.assign(button.style, {
@@ -4505,8 +4505,8 @@ export function init() {
                 button.appendChild(textWrap);
                 button.appendChild(arrow);
 
-                function openActionPanel(event) {
-                    return openMicActionPanel(actionKey, onClick, event).catch(function (error) {
+                function openActionPanel(event: MouseEvent) {
+                    return openMicActionPanel(actionKey, onClick, event).catch(function (error: unknown) {
                         console.error('[麦克风弹窗] 子窗口打开失败:', error);
                     });
                 }
@@ -4548,9 +4548,9 @@ export function init() {
                         openActionPanel(e);
                         return;
                     }
-                    var panel = getOwnedMicSubwindow();
+                    const panel = getOwnedMicSubwindow();
                     // 子窗建出来时就记着是哪一行的（data-nk-mic-action），挂在页面上的才算已经展开
-                    var shownForThisRow = !!(panel && panel.isConnected
+                    const shownForThisRow = !!(panel && panel.isConnected
                         && panel.getAttribute('data-nk-mic-action') === actionKey);
                     var awaitingExplicitOpen = shownForThisRow
                         && typeof panel._nekoIsAwaitingExplicitOpen === 'function'
@@ -4569,7 +4569,7 @@ export function init() {
             }
 
             // 三行入口（屏幕共享、选择麦克风设备、选择播放设备）外面的那一行：整行是悬停的范围
-            function createMainActionRow(actionButton) {
+            function createMainActionRow(actionButton: MicActionButton) {
                 var row = document.createElement('div');
                 row.className = 'neko-mic-main-action-row';
                 row.dataset.nekoMicMainActionRow = actionButton.dataset.nekoMicMainAction;
@@ -4588,7 +4588,7 @@ export function init() {
                 actionButton.style.width = '0';
                 actionButton.style.flex = '1 1 0%';
                 row.appendChild(actionButton);
-                var rowKey = actionButton.dataset.nekoMicMainAction;
+                var rowKey = actionButton.dataset.nekoMicMainAction as MicAction;
                 row.addEventListener('mouseenter', function () {
                     clearMicActionHoverCollapseTimer();
                     setHoveredMicActionKey(rowKey);
@@ -4602,7 +4602,7 @@ export function init() {
                 return row;
             }
 
-            function createMicDeviceOption(label, deviceId) {
+            function createMicDeviceOption(label: string, deviceId: MicrophoneId) {
                 var option = document.createElement('button');
                 option.type = 'button';
                 option.className = 'mic-option';
@@ -4625,7 +4625,7 @@ export function init() {
             }
 
             function updateSpeakerOptionSelection() {
-                document.querySelectorAll('.speaker-option').forEach(function (entry) {
+                document.querySelectorAll<HTMLElement>('.speaker-option').forEach(function (entry) {
                     var selected = entry.dataset.deviceId === S.selectedSpeakerId;
                     entry.classList.toggle('selected', selected);
                     entry.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -4635,7 +4635,7 @@ export function init() {
                 });
             }
 
-            function createSpeakerDeviceOption(label, deviceId) {
+            function createSpeakerDeviceOption(label: string, deviceId: string) {
                 var option = document.createElement('button');
                 option.type = 'button';
                 option.className = 'speaker-option';
@@ -4770,14 +4770,14 @@ export function init() {
             // 子窗开着的时候共享状态变了（比如用浏览器自带的「停止共享」条结束了共享），那颗按钮的文字跟着换
             function refreshBrowserShareButtonLabel() {
                 var panel = getOwnedMicSubwindow();
-                var button = panel && panel.querySelector('[data-neko-browser-screen-share]');
+                var button = panel && panel.querySelector<HTMLButtonElement>('[data-neko-browser-screen-share]');
                 var text = button && button.lastElementChild;
                 if (!text) return;
                 var nextLabel = browserShareButtonLabel();
                 if (text.textContent !== nextLabel) text.textContent = nextLabel;
             }
 
-            async function openScreenSourceSubwindow(triggerEvent) {
+            async function openScreenSourceSubwindow(triggerEvent?: MouseEvent) {
                 // 同一次语音菜单会话内复用已渲染的屏幕面板：行间来回悬停
                 // 不再重新枚举。点 × 或重开菜单（closeMicSubwindow）会丢弃
                 // 缓存，下次打开仍然重新枚举拿到新鲜列表。
@@ -4871,7 +4871,7 @@ export function init() {
                         closeMicSubwindow();
                         // Call in the same tick to keep the click gesture for
                         // the browser picker; voice gating and cancellation live there.
-                        toggleScreenSharingFromPanel().catch(function (error) {
+                        toggleScreenSharingFromPanel().catch(function (error: unknown) {
                             console.warn('[屏幕共享] 开始或停止失败:', error);
                         });
                     });
@@ -4900,7 +4900,7 @@ export function init() {
                     var rememberToggle = createVoiceSettingCheck(
                         window.isScreenSourceTitleMatchEnabled(),
                         function (enabled) {
-                            window.setScreenSourceTitleMatchEnabled(enabled);
+                            window.setScreenSourceTitleMatchEnabled!(enabled);
                         },
                         'app.screenSource.rememberWindow', '记住窗口', '', ''
                     );
@@ -4932,7 +4932,7 @@ export function init() {
                     var deferEnumeration = !!(triggerEvent && triggerEvent.type === 'mouseenter'
                         && window.desktopSourceEnumerationMayPrompt(provider));
                     panel._nekoOnExplicitOpen = function () {
-                        var loadButton = screenSourceList.querySelector(
+                        var loadButton = screenSourceList.querySelector<HTMLButtonElement>(
                             '[data-neko-screen-source-deferred-load]'
                         );
                         if (loadButton) loadButton.click();
@@ -4998,7 +4998,7 @@ export function init() {
             function getCurrentScreenSourceLabel() {
                 var sourceLabel = typeof window.getSelectedScreenSourceLabel === 'function'
                     ? window.getSelectedScreenSourceLabel() : '';
-                var text = function (key, fallback) { return window.t ? window.t(key) : fallback; };
+                var text = function (key: string, fallback: string) { return window.t ? window.t(key) : fallback; };
                 if (isScreenShareActive()) {
                     // 未选择来源时同样用单数的「屏幕」，不用来源列表的复数分组标题。
                     return text('app.screenSource.sharingPrefix', '当前共享：')
@@ -5025,7 +5025,7 @@ export function init() {
             // 这一行只选来源（行尾的箭头表示有子窗），和下面两行设备入口是同一种行；开始、停止共享不在这个面板里
             var screenActionRow = createMainActionRow(screenActionButton);
             leftColumn.insertBefore(screenActionRow, firstContent);
-            var screenSummary = screenActionButton.querySelector('.neko-mic-action-sub-label');
+            var screenSummary = screenActionButton.querySelector<HTMLElement>('.neko-mic-action-sub-label');
             if (screenSummary) {
                 screenSummary.setAttribute('aria-live', 'polite');
                 screenSummary.title = currentScreenSourceLabel;
@@ -5070,7 +5070,8 @@ export function init() {
             });
             // 屏幕共享行：标题允许换行显示（去掉省略号截断），
             // 保证葡语 "Compartilhamento de tela"、俄语 "Демонстрация экрана" 等长文案也能完整显示
-            var screenTextWrap = screenActionButton.querySelector('.neko-mic-action-text');
+            var screenTextWrap = screenActionButton.querySelector('.neko-mic-action-text') as
+                (HTMLSpanElement & { firstChild: HTMLSpanElement | null }) | null;
             if (screenTextWrap && screenTextWrap.firstChild) {
                 screenTextWrap.firstChild.style.whiteSpace = 'normal';
                 screenTextWrap.firstChild.style.lineHeight = '1.2';
@@ -5084,7 +5085,7 @@ export function init() {
                 openMicDeviceSubwindow
             );
             micActionButton.dataset.nekoMicAction = 'device';
-            var micActionRow = createMainActionRow(micActionButton, null);
+            var micActionRow = createMainActionRow(micActionButton);
             leftColumn.insertBefore(micActionRow, firstContent);
 
             var speakerActionButton = createMainActionButton(
@@ -5094,9 +5095,9 @@ export function init() {
                 'speaker-device',
                 openSpeakerDeviceSubwindow
             );
-            var speakerActionRow = createMainActionRow(speakerActionButton, null);
+            var speakerActionRow = createMainActionRow(speakerActionButton);
             leftColumn.insertBefore(speakerActionRow, firstContent);
-            var speakerSummary = speakerActionButton.querySelector('.neko-mic-action-sub-label');
+            var speakerSummary = speakerActionButton.querySelector<HTMLElement>('.neko-mic-action-sub-label');
             if (speakerSummary) {
                 speakerSummary.setAttribute('aria-live', 'polite');
                 speakerSummary.title = currentSpeakerLabel;
@@ -5117,16 +5118,16 @@ export function init() {
             // 分隔线只落在两块之间：排在最上面、最下面或者两条挨着的会被略过。
             // 所以挪某一块只改这个数组里它自己的位置，比如空间音频放到第一条分隔线和「她的音量」之间，
             // 只要把 spatialContainer 挪到那里，末尾剩下的那条分隔线自己就没了
-            var PANEL_SEPARATOR = 'separator';
+            const PANEL_SEPARATOR = 'separator';
             var separatorPending = false;
             var placedAnyBlock = false;
-            [
+            ([
                 screenActionRow, micActionRow, speakerActionRow,
                 PANEL_SEPARATOR,
                 speakerContainer, gainContainer, volumeContainer,
                 PANEL_SEPARATOR,
                 spatialContainer
-            ].forEach(function (node) {
+            ] as const).forEach(function (node) {
                 if (node === PANEL_SEPARATOR) {
                     separatorPending = placedAnyBlock;
                     return;
@@ -5170,7 +5171,7 @@ export function init() {
 
     /** 轻量级更新：仅更新选中状态 */
     function updateMicListSelection() {
-        var options = document.querySelectorAll('#live2d-popup-mic .mic-option, #vrm-popup-mic .mic-option, #mmd-popup-mic .mic-option, #pngtuber-popup-mic .mic-option, .neko-mic-device-subwindow .mic-option');
+        var options = document.querySelectorAll<HTMLElement>('#live2d-popup-mic .mic-option, #vrm-popup-mic .mic-option, #mmd-popup-mic .mic-option, #pngtuber-popup-mic .mic-option, .neko-mic-device-subwindow .mic-option');
         options.forEach(function (option) {
             var deviceId = option.dataset.deviceId;
             var isSelected = (deviceId === undefined && S.selectedMicrophoneId === null) ||
@@ -5206,8 +5207,46 @@ export function init() {
         window.renderFloatingMicList();
     }, 1500);
 
-    mod.ensureMicrophonePermission = ensureMicrophonePermission;
-    mod.updateMicListSelection = updateMicListSelection;
 
-    window.appAudioCapture = mod;
+    window.appAudioCapture = {
+        handleAutomaticRecoveryStatus,
+        matchesAutomaticRecoveryOperation,
+        handleAutomaticRecoveryBlocked,
+        resetVoiceInputRecoveryState,
+        selectMicrophone,
+        saveSelectedMicrophone,
+        loadSelectedMicrophone,
+        saveMicGainSetting,
+        loadMicGainSetting,
+        loadNoiseReductionSetting,
+        saveNoiseReductionSetting,
+        formatGainDisplay,
+        startSilenceDetection,
+        stopSilenceDetection,
+        monitorInputVolume,
+        startAudioWorklet,
+        startMicCapture,
+        stopMicCapture,
+        invalidatePendingMicStart,
+        offerVoiceStartReceipt,
+        takeVoiceStartReceipt,
+        micStartTokenOwnsLiveCapture,
+        hostMicrophoneCaptureLive,
+        hostMicrophoneCaptureReopening,
+        stopRecording,
+        sampleMicVolumeLevel,
+        startSettingsMicVolumeTest: startSettingsMicVolumeTestFromSettings,
+        stopSettingsMicVolumeTest,
+        startMicVolumeVisualization,
+        stopMicVolumeVisualization,
+        updateMicVolumeStatusNow,
+        startGameVoiceSttGate,
+        stopGameVoiceSttGate,
+        refreshMicLease,
+        sendVoiceInputControlState,
+        canUploadOrdinaryMicFrame,
+        setVoiceInputLifecycleState,
+        ensureMicrophonePermission,
+        updateMicListSelection,
+    };
 }

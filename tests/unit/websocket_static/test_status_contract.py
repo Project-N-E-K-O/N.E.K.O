@@ -98,7 +98,8 @@ def test_lease_resync_status_resends_snapshot_only_from_capturing_window():
     assert "return;" in resync_branch
     assert "setInterval" not in resync_branch
     assert "setTimeout" not in resync_branch
-    assert "mod.sendVoiceInputControlState = sendVoiceInputControlState;" in capture_source
+    exports = capture_source.split("window.appAudioCapture = {", 1)[1].split("};", 1)[0]
+    assert "sendVoiceInputControlState," in exports
 
 
 def test_independent_asr_provider_copy_resolves_via_provider_names():

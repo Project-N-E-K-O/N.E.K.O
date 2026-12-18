@@ -847,7 +847,7 @@
     "static/app/app-audio-playback.js": "frontend/app-shell/src/media/app-audio-playback.js",
     "static/app/app-spatial-audio.js": "frontend/app-shell/src/media/app-spatial-audio.ts",
     "static/app/app-voice-readiness.js": "frontend/app-shell/src/media/app-voice-readiness.ts",
-    "static/app/app-audio-capture.js": "frontend/app-shell/src/media/app-audio-capture.js",
+    "static/app/app-audio-capture.js": "frontend/app-shell/src/media/app-audio-capture.ts",
     "static/app/app-capture-mask.js": "frontend/app-shell/src/media/app-capture-mask.ts",
     "static/app/app-screen.js": "frontend/app-shell/src/media/app-screen.js",
     "static/app/app-crop.js": "frontend/app-shell/src/media/app-crop.ts",
