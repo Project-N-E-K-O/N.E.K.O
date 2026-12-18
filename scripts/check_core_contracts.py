@@ -164,6 +164,9 @@ ASR_BRIDGE_OWNER_SUBMODULES = (
     "asr_turn_dispatch",
 )
 SESSION_COLLABORATOR_OWNER_SUBMODULES = (
+    "_collaborator",
+    "proactive_context",
+    "proactive_stream",
     "session_renewal",
     "session_start_guard",
     "task_outcome",

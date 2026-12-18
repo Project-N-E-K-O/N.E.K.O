@@ -1070,7 +1070,8 @@ def test_every_turn_she_starts_records_its_speech_id():
     import ast
 
     sources = {
-        "proactive.py": ("prepare_proactive_delivery", "_deliver_agent_callbacks_text"),
+        "proactive_stream.py": ("prepare_proactive_delivery",),
+        "proactive.py": ("_deliver_agent_callbacks_text",),
         "greeting.py": (
             "handle_avatar_interaction", "trigger_greeting",
             "trigger_cat_greeting", "trigger_new_character_greeting",

@@ -35,6 +35,8 @@ from ._shared import logger, ContextAppendResult, _ReplyTurn
 
 from main_logic.dialogue_output import DialogueOutput
 
+from .proactive_context import ProactiveContextAssembler
+from .proactive_stream import ProactiveDeliveryCoordinator
 from .context_append import ContextAppendMixin
 from .focus import FocusMixin
 from .tts_runtime import TtsRuntimeMixin
@@ -282,6 +284,8 @@ class LLMSessionManager(
         self._task_outcome = self._init_task_outcome_coordinator()
         self._session_start_guard = self._init_session_start_guard_coordinator()
         self._session_renewal = self._init_session_renewal_coordinator()
+        self._proactive_context = ProactiveContextAssembler(self)
+        self._proactive_delivery = ProactiveDeliveryCoordinator(self)
         self.lifecycle_bus.subscribe("voice_play_start", self.proactive_manager.on_playback_start)
         self.lifecycle_bus.subscribe("voice_play_end", self.proactive_manager.on_playback_end)
         self.lifecycle_bus.subscribe("text_start", self.proactive_manager.on_text_start)

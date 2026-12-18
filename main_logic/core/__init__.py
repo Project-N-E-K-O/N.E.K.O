@@ -32,6 +32,8 @@ import path ``main_logic.core`` is unchanged):
   handling, failure classification, and circuit-breaker state transitions.
 - ``session_renewal``: composed collaborator owning pending-session preparation
   cleanup, explicit renewal orchestration, and memory settlement barriers.
+- ``proactive_context``: screen consent, capture requests and activity context.
+- ``proactive_stream``: proactive turn claims, output commits and playback gating.
 - ``manager``: ``LLMSessionManager`` -- ``__init__`` (the single home of
   every instance attribute) assembled from the domain mixin modules
   (``context_append``, ``focus``, ``tts_runtime``, ``turn``,
@@ -261,6 +263,8 @@ from .notices import (  # noqa: F401
     _notified_legacy_voices,
     enqueue_voice_migration_notice,
 )
+from .proactive_context import ProactiveContextAssembler  # noqa: F401
+from .proactive_stream import ProactiveDeliveryCoordinator  # noqa: F401
 from .task_outcome import (  # noqa: F401
     ManagerTaskOutcomeHost,
     TaskOutcomeCoordinator,
