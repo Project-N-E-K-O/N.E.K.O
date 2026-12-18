@@ -1,0 +1,216 @@
+{
+  "version": 1,
+  "http": [
+    { "path": "/api/agent/builtin/activity", "methods": ["GET"] },
+    {
+      "path": "/api/agent/builtin/stop",
+      "methods": ["POST"],
+      "request": ["group"]
+    },
+    { "path": "/api/agent/system_resume", "methods": ["POST"] },
+    { "path": "/api/agent/user_plugin/dashboard", "methods": ["GET"] },
+    { "path": "/api/auth/page", "methods": ["GET"] },
+    { "path": "/api/autostart-prompt/state", "methods": ["GET"] },
+    { "path": "/api/avatar-tools", "methods": ["GET"] },
+    { "path": "/api/card-drop/native-delegate", "methods": ["GET"] },
+    { "path": "/api/card-drop/oauth/callback", "methods": ["GET"] },
+    { "path": "/api/card-drop/oauth/logout", "methods": ["POST"] },
+    { "path": "/api/card-drop/oauth/profile", "methods": ["GET"] },
+    { "path": "/api/card-drop/oauth/remote-callback", "methods": ["POST"] },
+    { "path": "/api/card-drop/oauth/start", "methods": ["POST"] },
+    { "path": "/api/card-drop/oauth/status", "methods": ["GET"] },
+    { "path": "/api/card-drop/sync-ticket", "methods": ["GET"] },
+    {
+      "path": "/api/characters",
+      "methods": ["GET"],
+      "query": ["language"]
+    },
+    {
+      "path": "/api/config/core_api",
+      "methods": ["GET", "POST"],
+      "request": ["disableTts"]
+    },
+    {
+      "path": "/api/config/page_config",
+      "methods": ["GET"],
+      "response": ["autostart_csrf_token"]
+    },
+    { "path": "/api/config/set_proxy_mode", "methods": ["POST"] },
+    {
+      "path": "/api/config/steam_language",
+      "methods": ["GET"],
+      "response": ["success", "uiLanguage", "i18n_language"]
+    },
+    {
+      "path": "/api/config/ui-language",
+      "methods": ["PUT"],
+      "request": ["language"],
+      "response": ["success", "character_name"]
+    },
+    {
+      "path": "/api/config/user_language",
+      "methods": ["GET"],
+      "response": ["success", "language"]
+    },
+    { "path": "/api/forge/credits", "methods": ["GET"] },
+    { "path": "/api/forge/credits/drop-events/claim", "methods": ["POST"] },
+    {
+      "path": "/api/forge/credits/drop-events/{event_id}/ack",
+      "methods": ["POST"],
+      "request": ["installation_id", "lease_token"]
+    },
+    { "path": "/api/forge/credits/grant", "methods": ["POST"] },
+    {
+      "path": "/api/game/route/active",
+      "methods": ["GET"],
+      "query": ["lanlan_name"]
+    },
+    { "path": "/api/memory/farewell-summary", "methods": ["GET"] },
+    {
+      "path": "/api/memory/powerful_memory_config",
+      "methods": ["GET", "POST"],
+      "request": ["enabled"],
+      "response": ["success"]
+    },
+    {
+      "path": "/api/memory/review_config",
+      "methods": ["GET", "POST"],
+      "request": ["enabled"],
+      "response": ["success"]
+    },
+    { "path": "/api/notifications/stream", "methods": ["GET"] },
+    { "path": "/api/proactive/feedback/manage", "methods": ["GET"] },
+    {
+      "path": "/api/runtime/remote-access",
+      "methods": ["GET", "POST", "PUT"],
+      "request": ["hosts", "action"]
+    },
+    { "path": "/api/runtime/shutdown", "methods": ["POST"] },
+    {
+      "path": "/api/screenshot",
+      "methods": ["POST"],
+      "response": ["success", "data"]
+    },
+    { "path": "/api/seven-day-tutorial/state", "methods": ["GET"] },
+    { "path": "/api/storage/location/status", "methods": ["GET"] },
+    { "path": "/api/system/social/config", "methods": ["GET"] },
+    { "path": "/api/system/status", "methods": ["GET"] },
+    {
+      "path": "/api/token-usage",
+      "methods": ["GET"],
+      "query": ["days"]
+    },
+    {
+      "path": "/api/widget-mode/enabled",
+      "methods": ["POST"],
+      "request": ["enabled"],
+      "response": ["success", "state"]
+    },
+    {
+      "path": "/api/widget-mode/state",
+      "methods": ["GET"],
+      "response": ["success", "state"]
+    },
+    {
+      "path": "/api/widget-mode/stealth-enabled",
+      "methods": ["POST"],
+      "request": ["enabled"],
+      "response": ["success", "state"]
+    }
+  ],
+  "windows": {
+    "preload": [
+      "__NEKO_DESKTOP_RUNTIME__",
+      "__NEKO_MULTI_WINDOW__",
+      "__NEKO_SAME_WINDOW_CHAT__",
+      "nekoAgentHud",
+      "nekoDesktopHost",
+      "nekoPet",
+      "nekoPetDrag",
+      "nekoPetPowerSave",
+      "nekoWindowControl"
+    ],
+    "page": [
+      "NekoCatArtInput",
+      "__nekoGetCompactInteractionGeometry",
+      "captureProactiveChatScreenshot",
+      "isNekoGoodbyeResourceSuspendingOrSuspended",
+      "isNekoShortcutBlockedByTutorial",
+      "nekoWidgetMode",
+      "reactChatWindowHost",
+      "appState",
+      "appChatAvatar",
+      "appButtons",
+      "appSettings"
+    ]
+  },
+  "surface": {
+    "version": 1,
+    "channels": {
+      "STATE_SNAPSHOT": "neko:chat-surface-state-snapshot",
+      "COMMAND": "neko:chat-surface-command",
+      "SYNC_BOUNDS": "neko:chat-surface-sync-bounds",
+      "RENDERER_COMMAND": "neko:chat-renderer-command",
+      "RENDERER_COMMAND_ACK": "neko:chat-renderer-command-ack"
+    },
+    "commands": [
+      "get-snapshot",
+      "request-open",
+      "request-close",
+      "request-surface-mode",
+      "acquire-lease",
+      "renew-lease",
+      "release-lease",
+      "reconcile-game-state",
+      "request-bounds",
+      "report-input-rects",
+      "report-viewport-committed",
+      "report-pointer-held",
+      "client-capabilities"
+    ],
+    "rendererCommands": [
+      "probe-tutorial-active",
+      "compat-fade-out",
+      "compat-fade-in",
+      "focus-input",
+      "toggle-minimize",
+      "select-galgame-option",
+      "toggle-voice-session",
+      "toggle-screen-share",
+      "trigger-screenshot",
+      "toggle-mic-mute"
+    ],
+    "compactStates": ["default", "options", "input"],
+    "minimizedImplementations": [
+      "external-ball-opacity-carrier",
+      "external-ball-shape-carrier",
+      "external-ball-x11-dom-carrier",
+      "external-ball-niri-shape-carrier",
+      "native-wayland-self-ball",
+      "same-window-page-ball"
+    ],
+    "hosts": ["pet", "screen", "game", "standalone"],
+    "suppressionReasons": [
+      "auto-show-suppressed",
+      "full-selected",
+      "hide-all",
+      "user-closed",
+      "drawing-guess",
+      "cat-playground-ball",
+      "storage-gate"
+    ],
+    "busMaxBytes": 524288,
+    "methods": {
+      "getLatestSnapshot": 0,
+      "dispatchCommand": 1,
+      "syncBounds": 2,
+      "getGeometry": 0
+    },
+    "petHotkeys": {
+      "toggle-voice-session": "toggleVoiceSession",
+      "toggle-screen-share": "toggleScreenShare",
+      "trigger-screenshot": "triggerScreenshot",
+      "toggle-mic-mute": "toggleMicMute"
+    }
+  }
+}

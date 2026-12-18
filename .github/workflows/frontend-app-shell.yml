@@ -9,6 +9,9 @@ on:
       - 'frontend/shared-yui-guide/**'
       - 'frontend/react-neko-chat/**'
       - 'static/app-part-test-utils.cjs'
+      - 'static/app/**'
+      - 'static/common_ui.js'
+      - 'static/tutorial/yui-guide/common.js'
       - '.github/workflows/frontend-app-shell.yml'
   workflow_dispatch:
 
