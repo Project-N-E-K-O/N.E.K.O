@@ -11,7 +11,7 @@ import pytest
 
 from config.ws_events import WsEventType
 from scripts.check_ws_events import ROOT, SCHEMA, TYPES, check, read_registry, render_types, validate_event
-from scripts.ws_event_scan import scan_source
+from scripts.ws_event_scan import may_send, scan_source
 
 
 REGISTRY = read_registry(ROOT / SCHEMA)
@@ -101,6 +101,41 @@ def test_unregistered_event_is_flagged_at_the_wire_boundary(source):
     assert {event.name for event in events} == {"new_wire_value"}
     for event in events:
         assert "WS_UNKNOWN_TYPE WsEventType.new_wire_value" in validate_event(REGISTRY, SOURCE, event)
+
+
+@pytest.mark.parametrize(("name", "source"), [
+    ("session_started", """
+        await host._fail_closed_voice_route(
+            "text_session_active",
+            operation_generation=generation,
+            voice_owner_notice=(
+                {"type": "session_started", "input_mode": "text"}
+                if input_mode == "text" else None
+            ),
+        )
+    """),
+    ("visit_state_change", """
+        def bind_replay_frames(self):
+            frames: list[dict] = []
+            metadata = []
+            metadata.append({"type": "not_a_wire_frame"})
+            if self.ready:
+                frame = {"type": "visit_state_change", "visit_id": self.id,
+                         "action": "invite_ready", "metadata": metadata}
+                frames.append(frame)
+            return frames
+
+        def replay_for_bind(self):
+            for frame in self.bind_replay_frames():
+                self._post_display(frame)
+    """),
+])
+def test_voice_owner_notice_and_visit_replay_detect_wire_name_drift(name, source):
+    assert may_send(source.encode())
+    assert {event.name for event in _events(source)} == {name}
+    changed = source.replace(f'"{name}"', '"new_wire_value"')
+    (event,) = _events(changed)
+    assert "WS_UNKNOWN_TYPE WsEventType.new_wire_value" in validate_event(REGISTRY, SOURCE, event)
 
 
 def test_conditional_origins_and_discriminator_aliases_survive_the_branch_merge():

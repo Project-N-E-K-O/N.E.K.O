@@ -62,16 +62,22 @@ _SINKS = {
     "_broadcast_to_all_connected": 0, "_broadcast_payload": 0, "_post_display": 0,
 }
 
+# These keyword arguments carry frames independently of the positional payload.
+_KEYWORD_FRAMES = {
+    "send_turn_end": "desktop_payload",
+    "_fail_closed_voice_route": "voice_owner_notice",
+}
+
 # These factories have callers in another module or feed a queue. Look only at
 # their returned top-level envelopes, never nested plugin or message content.
 _FACTORIES = {
     "card_frame", "closed_frame", "chat_blocks_frame", "_control_frame",
     "visit_line_payload", "visit_line_payload_from_record", "_audio_chunk_header",
-    "build_credentials_message", "to_ws", "_stream_payload",
+    "build_credentials_message", "to_ws", "_stream_payload", "bind_replay_frames",
 }
 
 _MARKERS = tuple(name.encode() for name in (
-    *_SINKS, *_FACTORIES, ".send", "put_nowait", "_enqueue", "WsEventType",
+    *_SINKS, *_KEYWORD_FRAMES, *_FACTORIES, ".send", "put_nowait", "_enqueue", "WsEventType",
 ))
 
 
@@ -251,6 +257,13 @@ class _Flow(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
         self.calls.append(node)
+        # Visit replays send each item of the returned list to the display.
+        # Keep the append tied to its list so unrelated business data stays out.
+        if (self.function and self.function.name == "bind_replay_frames"
+                and isinstance(node.func, ast.Attribute) and node.func.attr == "append"):
+            for origin in self.origins(node.func.value):
+                if isinstance(origin, ast.List):
+                    self.updates[origin].extend(node.args)
         if isinstance(node.func, ast.Attribute) and node.func.attr in {"update", "setdefault"}:
             patches = list(node.args)
             if node.func.attr == "setdefault":
@@ -372,17 +385,17 @@ class _Flow(ast.NodeVisitor):
                 index = 0
             elif method == "_enqueue" and self.path.endswith("/terminal_control.py"):
                 index = 1
-            if index is None:
+            if receiver in {"push_sock", "pub_sock"}:  # ZeroMQ
                 continue
-            if receiver in {"push_sock", "pub_sock"}:  # ZeroMQ, not a WebSocket
+            if keyword := _KEYWORD_FRAMES.get(method):
+                for kw in call.keywords:
+                    if kw.arg == keyword:
+                        yield protocol, kw.value
+            if index is None:
                 continue
             payload = _arg(call, index, "data", "payload", "message", "text", "frame")
             if payload is not None:
                 yield protocol, payload
-            if method == "send_turn_end":
-                for kw in call.keywords:
-                    if kw.arg == "desktop_payload":
-                        yield protocol, kw.value
 
     def _frames(self, protocol: str, value: ast.expr, at: int, *,
                 bindings=None, calls=frozenset()) -> Iterator[Event]:
