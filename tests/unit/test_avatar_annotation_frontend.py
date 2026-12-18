@@ -25,12 +25,13 @@ of ``static/app/`` under node rather than asserting on source text:
 import json
 import re
 import shutil
+from functools import cache
 from pathlib import Path
 
 import pytest
 
 from tests.node_harness import run_node_stdin
-from tests.static_app_parts import read_path_or_parts, resolve_migrated_part_path
+from tests.static_app_parts import resolve_migrated_part_path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_SCREEN_PATH = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-screen.js")
@@ -117,6 +118,22 @@ def _run(script: str) -> dict:
     proc = run_node_stdin(_node(), script, capture_output=True)
     assert proc.returncode == 0, f"node failed:\n{proc.stdout}\n{proc.stderr}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+@cache
+def _proactive_src() -> str:
+    # The probes below extract executable function declarations, including async
+    # boundaries. Use the same compiler and manifest as the Node runtime tests.
+    module = json.dumps(APP_PROACTIVE_PATH.as_posix())
+    result = run_node_stdin(
+        _node(),
+        "const { flatDomainScript } = require('./tests/helpers/flat-domain-source.cjs');"
+        f"process.stdout.write(flatDomainScript({module}));",
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
 
 
 def _screen_src() -> str:
@@ -361,7 +378,7 @@ captureProactiveChatScreenshotWithSource().then((shot) => {
 
 
 def _helper_script(*, source_id: str, stream: str, native: str = _NATIVE_OK) -> str:
-    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
+    proactive_src = _proactive_src()
     return (
         _HELPER_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -413,7 +430,7 @@ def test_proactive_chat_discards_frames_when_remembered_identity_changes(mode: s
     ``fail-switched``: capture failed after the remembered window changed; the
     old Phase 1 image belongs to an unconfirmed window, so this is a decline.
     """
-    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
+    proactive_src = _proactive_src()
     script = """
 const mode = '__MODE__';
 const isHomeTutorialFeatureSuppressed = () => false;
@@ -1296,7 +1313,7 @@ captureProactiveChatScreenshotWithSource().then((shot) => {
 def _proactive_remembered_script(
     *, source_id: str, provider: str, native: str, prepare: str
 ) -> str:
-    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
+    proactive_src = _proactive_src()
     return (
         _PROACTIVE_REMEMBERED_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -1451,7 +1468,7 @@ def _frame_script(
     ),
 ) -> str:
     screen_src = _screen_src()
-    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
+    proactive_src = _proactive_src()
     return (
         _FRAME_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -1526,7 +1543,7 @@ def test_speech_time_frame_does_not_widen_remembered_window_to_backend_desktop()
 
 @pytest.mark.unit
 def test_proactive_vision_enable_does_not_accept_backend_for_remembered_window():
-    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
+    proactive_src = _proactive_src()
     script = """
 const results = { backendCalls: 0, streamCalls: 0 };
 const isHomeTutorialFeatureSuppressed = () => false;

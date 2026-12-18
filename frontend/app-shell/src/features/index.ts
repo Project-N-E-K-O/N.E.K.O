@@ -9,9 +9,9 @@ import { init as initContextPrompt } from './app-context-prompt';
 import { init as initMusicDispatch } from './app-music-dispatch';
 import { init as initNekopowerAsk } from './app-nekopower-ask';
 import { init as initPluginViews } from './app-plugin-views';
-import { init as initProactive } from './app-proactive.js';
+import { init as initProactive } from './app-proactive';
 import { init as initPromptShared } from './app-prompt-shared';
-import { init as initRecommendations } from './app-recommendations.js';
+import { init as initRecommendations } from './app-recommendations';
 import { init as initTheaterRuntime } from './app-theater-runtime';
 
 // The script slot, not the order below, decides when a browser API becomes live.

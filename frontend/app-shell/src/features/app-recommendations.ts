@@ -1,52 +1,168 @@
 /* Shared recommendation choices and evidence for web and Electron chat hosts. */
-export function init() {
+import type { MusicDispatch } from './app-music-dispatch';
+import type {
+    CaptureContext, CardDecision, CardState, ContentOffer, ContentRecommendations, FeedbackBinding,
+    MusicOffer, MusicRecommendations, OfferContext, PlaybackEvidence, PlaybackState,
+} from './recommendation-types';
+
+interface CaptureAnchor extends FeedbackBinding {
+    anchor_id: string;
+    anchor_token: string;
+}
+interface BoundCapture {
+    value: CaptureAnchor;
+    sendTick: number;
+    receiveTick: number;
+}
+interface FeedbackEvent extends PlaybackEvidence {
+    event_id: string;
+    kind: 'shown' | 'measurement' | PlaybackState | CardDecision;
+    occurred_at: number;
+    context?: CaptureContext;
+}
+interface QueueItem { id: string; event: FeedbackEvent }
+interface PendingDecision {
+    eventId: string;
+    occurredAt: number;
+    reason: 'countdown_elapsed' | '';
+    event?: FeedbackEvent;
+}
+interface FeedbackReceipt {
+    event_id: string;
+    payload_hash: string;
+    status: string;
+    reason: string;
+}
+interface SavedFeedback {
+    success: true;
+    state: CardState;
+    telemetry?: FeedbackReceipt;
+    playback_grant?: boolean;
+    action_grant?: boolean;
+}
+type FeedbackResult = SavedFeedback | { success: false; error_code?: string; telemetry?: FeedbackReceipt };
+interface FeedbackFailure {
+    code?: string;
+    telemetry?: FeedbackReceipt;
+    permanent?: boolean;
+}
+
+interface CardFields {
+    recommendationId: string;
+    state: CardState;
+    offer_context?: OfferContext;
+    error?: boolean;
+    expiresAt?: number;
+}
+type RecommendationBlock = CardFields & (
+    | { type: 'music_recommendation'; track: MusicOffer['track']; autoPlayAt?: number }
+    | { type: 'proactive_recommendation'; category: ContentOffer['category']; content: ContentOffer['content'];
+        directDelivery?: boolean; dismissed?: boolean; autoPlayAt?: never }
+);
+interface CardMessage {
+    id: string;
+    role: 'assistant';
+    author: string;
+    time: string;
+    turnId?: string;
+    blocks: [RecommendationBlock];
+}
+interface ChatHost {
+    appendMessage(message: CardMessage): void;
+    removeMessage?(id: string): void;
+    updateMessage(id: string, patch: Pick<CardMessage, 'blocks'>): void;
+}
+type SnapshotRequest = { type: 'recommendation_request'; requestId: string; character: string; sender?: string };
+type MirrorBroadcast = SnapshotRequest
+    | { type: 'recommendation_reset'; ids: string[] }
+    | { type: 'recommendation_snapshot'; requestId: string; character: string; target?: string; messages: CardMessage[] };
+type MirrorEvent = MirrorBroadcast | {
+    type?: 'append' | 'update';
+    message?: CardMessage;
+    patch?: Partial<CardMessage>;
+    messageId?: string;
+};
+interface CardAction {
+    message?: CardMessage;
+    action?: { action?: string; payload?: { recommendationId?: string; kind?: CardDecision } };
+}
+interface RetryTimer { handle: ReturnType<typeof setTimeout> | null }
+interface Countdown extends RetryTimer { deadline: number }
+type RoleChange = Event & { detail?: { reason?: string } };
+
+declare const window: Omit<Window, 'reactChatWindowHost'> & Partial<MusicDispatch> & {
+    reactChatWindowHost?: ChatHost;
+    appState?: { isSwitchingCatgirl?: boolean };
+    appChatAvatarState?: { getIdentity?(): { name: string; uid?: string } | undefined };
+    nekoWindowRole?: { pinnedName?: string };
+    lanlan_config?: { lanlan_name?: string };
+    pageConfigReady?: Promise<unknown>;
+    nekoLocalMutationSecurity?: {
+        getMutationHeaders(): Promise<Record<string, string>>;
+        refreshToken?(): Promise<unknown>;
+    };
+    nekoFeedbackCapture: {
+        capture(context?: OfferContext): CaptureContext;
+        refresh(): Promise<void | null>;
+    };
+    nekoMusicRecommendations: MusicRecommendations;
+    nekoRecommendations: ContentRecommendations;
+    electronShell?: { openExternal(href: string): Promise<unknown> };
+    __nekoBroadcastChatMirror?(data: MirrorBroadcast): void;
+    __nekoMirrorChatUpdate?(host: ChatHost | undefined, id: string, patch: Pick<CardMessage, 'blocks'>): void;
+    __nekoMirrorChatAppend?(host: ChatHost, message: CardMessage): void;
+};
+
+export function init(): void {
     'use strict';
     const KEY = 'neko.music-recommendation-event.v1.';
     const CAPTURE_KEY = 'neko.recommendation-capture.v2.';
     const MAX_QUEUE = 256;
-    const messages = new Map();
-    const inFlight = new Map();
-    const dispatched = new Set();
-    const decisionIds = new Map();
-    const musicCountdowns = new Map();
-    const countdownShown = new Set();
+    const messages = new Map<string, CardMessage>();
+    const inFlight = new Map<string, object>();
+    const dispatched = new Set<string>();
+    const decisionIds = new Map<string, PendingDecision>();
+    const musicCountdowns = new Map<string, Countdown>();
+    const countdownShown = new Set<string>();
     const MUSIC_COUNTDOWN_MS = 10000;
     let disposed = false;
     let lifecycleEpoch = 0;
     let autoplayVisibilityEpoch = 0;
-    const placeholders = new Map();
-    const retiredIds = new Set();
+    const placeholders = new Map<Window, string>();
+    const retiredIds = new Set<string>();
     let snapshotRequestId = '';
-    let pendingSnapshot = null;
-    let flushing = null;
-    let queue = [];
-    let retryTimer = null;
+    let pendingSnapshot: { character: string; uid?: string } | null = null;
+    let flushing: Promise<void> | null = null;
+    const queue: QueueItem[] = [];
+    let retryTimer: RetryTimer | null = null;
     let retryDelay = 1000;
     let evidenceEpoch = 0;
-    let observedPageConfig = null;
+    let observedPageConfig: Promise<unknown> | null = null;
     const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     const documentClockId = uid().replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
-    const offerContexts = new Map();
-    let captureBinding = null;
-    let captureRefresh = null;
+    const offerContexts = new Map<string, OfferContext>();
+    let captureBinding: BoundCapture | null = null;
+    let captureRefresh: Promise<void> | null = null;
     let captureSupported = false;
-    let captureOwner = null;
+    let captureOwner: string | null = null;
     let authorityEpoch = 0;
+    const isFiniteTick = (tick: number | null | undefined): tick is number => Number.isFinite(tick);
+    const bindingKeys = ['owner_key','account_incarnation','clear_generation','registration_id','registration_version','binding_revision'] as const;
     const captureTick = () => typeof performance !== 'undefined' && typeof performance.now === 'function'
         ? Math.floor(performance.now()) : null;
-    const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
-    function withoutProof(value) {
+    const copy = <T>(value: T): T => value == null ? value : JSON.parse(JSON.stringify(value));
+    function withoutProof(value: unknown): unknown {
         if (Array.isArray(value)) return value.map(withoutProof);
         if (!value || typeof value !== 'object') return value;
-        const result = {};
-        for (const key of Object.keys(value).sort()) if (key !== 'time_proof') result[key] = withoutProof(value[key]);
+        const result: Record<string, unknown> = {};
+        for (const key of Object.keys(value).sort()) if (key !== 'time_proof') result[key] = withoutProof((value as Record<string, unknown>)[key]);
         return result;
     }
-    const canonicalEvent = event => JSON.stringify(withoutProof(event));
-    const canonicalEventBytes = event => unescape(encodeURIComponent(canonicalEvent(event)));
+    const canonicalEvent = (event: FeedbackEvent) => JSON.stringify(withoutProof(event));
+    const canonicalEventBytes = (event: FeedbackEvent) => unescape(encodeURIComponent(canonicalEvent(event)));
     // Local handoff hashes use the original JSON, before Python adds schema defaults.
     // Keep the fallback synchronous for ordinary HTTP hosts without SubtleCrypto.
-    function eventHash(event) {
+    function eventHash(event: FeedbackEvent) {
         const input = canonicalEventBytes(event);
         const bytes = Array.from(input, c => c.charCodeAt(0));
         const bits = bytes.length * 8;
@@ -62,7 +178,7 @@ export function init() {
             0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
             0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
         const h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-        const rotate = (x, n) => (x >>> n) | (x << (32 - n));
+        const rotate = (x: number, n: number) => (x >>> n) | (x << (32 - n));
         for (let offset = 0; offset < bytes.length; offset += 64) {
             const w = new Array(64);
             for (let i = 0; i < 16; i++) w[i] = (bytes[offset+i*4]<<24)|(bytes[offset+i*4+1]<<16)|(bytes[offset+i*4+2]<<8)|bytes[offset+i*4+3];
@@ -80,19 +196,19 @@ export function init() {
         }
         return h.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');
     }
-    function handoffComplete(event, result) {
+    function handoffComplete(event: FeedbackEvent, result: { telemetry?: FeedbackReceipt }) {
         if (!event.context) return true; // Rolling compatibility with an older local backend.
         const receipt = result && result.telemetry;
         return !!receipt && receipt.event_id === event.event_id && receipt.payload_hash === eventHash(event)
             && ['durable', 'discarded'].includes(receipt.status);
     }
-    function eventStorageKey(event) { return (event.context ? CAPTURE_KEY : KEY) + event.event_id; }
-    function removeQueued(item) {
+    function eventStorageKey(event: FeedbackEvent) { return (event.context ? CAPTURE_KEY : KEY) + event.event_id; }
+    function removeQueued(item: QueueItem) {
         const index = queue.indexOf(item);
         if (index !== -1) queue.splice(index, 1);
         try { localStorage.removeItem(eventStorageKey(item.event)); } catch (_) {}
     }
-    function queueEvent(id, event) {
+    function queueEvent(id: string, event: FeedbackEvent) {
         const existing = queue.find(item => item.event.event_id === event.event_id);
         if (existing) return existing;
         if (queue.length >= MAX_QUEUE) return null;
@@ -111,7 +227,7 @@ export function init() {
         captureBinding = null;
         window.dispatchEvent(new CustomEvent('neko:feedback-capture-changed'));
     }
-    async function refreshCapture() {
+    async function refreshCapture(): Promise<void | null> {
         if (captureRefresh || disposed) return captureRefresh;
         const revision = evidenceEpoch;
         const operation = (async () => {
@@ -128,7 +244,7 @@ export function init() {
             // An authentication proxy may return an empty or HTML 401 body.
             // Its explicit status retires this identity before JSON decoding.
             if (response.status === 401) { invalidateCapture(true); return; }
-            const result = await response.json();
+            const result: { success: boolean; context?: CaptureAnchor; error_code: string } = await response.json();
             if (response.status === 426 && !disposed && revision === evidenceEpoch) {
                 window.dispatchEvent(new CustomEvent('neko:feedback-upgrade-required'));
             }
@@ -139,35 +255,35 @@ export function init() {
             }
             const value = result.context;
             if (typeof value.owner_key !== 'string' || !value.anchor_token || !value.anchor_id
-                || !Number.isFinite(sendTick) || !Number.isFinite(receiveTick)) { invalidateCapture(); return; }
+                || !isFiniteTick(sendTick) || !isFiniteTick(receiveTick)) { invalidateCapture(); return; }
             const previous = captureBinding && captureBinding.value;
             if (captureOwner !== null && captureOwner !== value.owner_key) authorityEpoch++;
             captureOwner = value.owner_key;
             captureBinding = { value: copy(value), sendTick, receiveTick };
-            if (!previous || ['owner_key','account_incarnation','clear_generation','registration_id','registration_version','binding_revision']
-                .some(key => previous[key] !== value[key])) {
+            if (!previous || bindingKeys.some(key => previous[key] !== value[key])) {
                 window.dispatchEvent(new CustomEvent('neko:feedback-capture-changed'));
             }
         })().catch(() => { if (!disposed && revision === evidenceEpoch) invalidateCapture(); });
         captureRefresh = operation;
         try { await operation; } finally { if (captureRefresh === operation) captureRefresh = null; }
     }
-    function captureContext(offerContext) {
+    function captureContext(offerContext?: OfferContext): CaptureContext {
         const tick = captureTick();
-        const result = { version: 'desktop-feedback-capture-v2',
+        const result: CaptureContext = { version: 'desktop-feedback-capture-v2',
             capture: { clock_session_id: documentClockId } };
-        if (Number.isFinite(tick)) result.capture.tick_ms = tick;
+        if (isFiniteTick(tick)) result.capture.tick_ms = tick;
         const bound = captureBinding;
         if (!bound || (offerContext && bound.value.owner_key !== offerContext.owner_key)) return result;
-        for (const key of ['owner_key','account_incarnation','clear_generation','registration_id','registration_version','binding_revision']) {
-            if (bound.value[key] !== undefined) result[key] = bound.value[key];
-        }
+        const captured: Partial<FeedbackBinding> = result;
+        bindingKeys.forEach(<K extends keyof FeedbackBinding>(key: K) => {
+            if (bound.value[key] !== undefined) captured[key] = bound.value[key];
+        });
         result.capture.anchor_id = bound.value.anchor_id;
         result.time_proof = { anchor_token: bound.value.anchor_token,
             send_tick_ms: bound.sendTick, receive_tick_ms: bound.receiveTick };
         return result;
     }
-    function rememberOfferContext(id, value) {
+    function rememberOfferContext(id: string, value?: OfferContext) {
         if (!value || typeof value.owner_key !== 'string' || value.offer_id !== id) return;
         if (JSON.stringify(offerContexts.get(id)) === JSON.stringify(value)) return;
         offerContexts.set(id, copy(value));
@@ -187,7 +303,7 @@ export function init() {
     }
     window.nekoFeedbackCapture = { capture: captureContext, refresh: refreshCapture };
     const roleScoped = window.document?.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
-    function sendSnapshotWhenReady(event) {
+    function sendSnapshotWhenReady(event?: RoleChange) {
         if (!pendingSnapshot || disposed) return;
         const { character } = pendingSnapshot;
         if (roleScoped) {
@@ -208,7 +324,7 @@ export function init() {
         }
         pendingSnapshot = null;
         snapshotRequestId = uid();
-        window.__nekoBroadcastChatMirror({ type: 'recommendation_request', requestId: snapshotRequestId, character });
+        window.__nekoBroadcastChatMirror!({ type: 'recommendation_request', requestId: snapshotRequestId, character });
     }
     function requestSnapshot() {
         if (disposed || !hasCharacter() || typeof window.__nekoBroadcastChatMirror !== 'function') return;
@@ -228,18 +344,19 @@ export function init() {
         observedPageConfig = ready;
         Promise.resolve(ready).then(requestSnapshot).catch(() => {});
     }
-    const isRecommendation = block => block && ['music_recommendation', 'proactive_recommendation'].includes(block.type);
+    const isRecommendation = (block?: { type: string }): block is RecommendationBlock =>
+        !!block && ['music_recommendation', 'proactive_recommendation'].includes(block.type);
     const hasCharacter = () => !!(window.lanlan_config && window.lanlan_config.lanlan_name);
     const currentCharacter = () => (window.lanlan_config && window.lanlan_config.lanlan_name) || 'Neko';
-    const belongsHere = message => hasCharacter() && message && message.author === currentCharacter();
-    function closePlaceholders(ids) {
+    const belongsHere = <T extends { author?: string }>(message: T | undefined): message is T => hasCharacter() && !!message && message.author === currentCharacter();
+    function closePlaceholders(ids?: ReadonlySet<string>) {
         for (const [popup, id] of placeholders) {
             if (ids && !ids.has(id)) continue;
             try { if (!popup.closed) popup.close(); } catch (_) {}
             placeholders.delete(popup);
         }
     }
-    function retire(ids) {
+    function retire(ids: string[]) {
         const retired = new Set(ids.slice(-128));
         const host = window.reactChatWindowHost;
         for (const id of retired) {
@@ -256,7 +373,7 @@ export function init() {
             if (message && host && typeof host.removeMessage === 'function') host.removeMessage(message.id);
         }
         // This is a short UI replay fence, not a persistent deletion ledger.
-        while (retiredIds.size > 256) retiredIds.delete(retiredIds.values().next().value);
+        while (retiredIds.size > 256) retiredIds.delete(retiredIds.values().next().value!);
         closePlaceholders(retired);
     }
     window.addEventListener('react-chat-window:messages-cleared', () => {
@@ -273,13 +390,13 @@ export function init() {
         // of the retired chat UI and must still reach its original recommendation.
     });
     const contentCategories = new Set(['news', 'community', 'video', 'personal', 'meme', 'vision', 'window', 'web', 'work_break', 'anti_slack']);
-    function contentUrl(value) {
+    function contentUrl(value?: string) {
         if (!value) return '';
         try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : ''; }
         catch (_) { return ''; }
     }
     window.addEventListener('neko:chat-mirror', event => {
-        const data = event.detail || {};
+        const data: MirrorEvent = (event as CustomEvent<MirrorEvent>).detail || {};
         if (data.type === 'recommendation_reset') {
             if (Array.isArray(data.ids)) retire(data.ids.filter(id => typeof id === 'string'));
             return;
@@ -311,7 +428,8 @@ export function init() {
         const previous = block && messages.get(block.recommendationId);
         if (block && (!hasCharacter() || retiredIds.has(block.recommendationId) || (data.message && !belongsHere(message)))) {
             const host = window.reactChatWindowHost;
-            if (host && typeof host.removeMessage === 'function') host.removeMessage(data.messageId || message.id);
+            const messageId = data.messageId || message.id;
+            if (messageId !== undefined && host && typeof host.removeMessage === 'function') host.removeMessage(messageId);
             return;
         }
         if (block && (data.message || previous)) remember(Object.assign({}, previous, message,
@@ -322,13 +440,13 @@ export function init() {
             const key = localStorage.key(i);
             if (!key || (!key.startsWith(KEY) && !key.startsWith(CAPTURE_KEY))) continue;
             try {
-                const item = JSON.parse(localStorage.getItem(key));
+                const item: QueueItem | null = JSON.parse(localStorage.getItem(key) ?? 'null');
                 if (item && typeof item.id === 'string' && item.event) queue.push(item);
             } catch (_) { /* Preserve a damaged item for diagnosis. */ }
         }
         queue.sort((a, b) => (a.event.occurred_at || 0) - (b.event.occurred_at || 0));
     } catch (_) { /* A damaged queue never enables playback. */ }
-    async function request(id, event, retry = true) {
+    async function request(id: string, event: FeedbackEvent, retry = true): Promise<SavedFeedback> {
         const security = window.nekoLocalMutationSecurity;
         if (!security || typeof security.getMutationHeaders !== 'function') throw new Error('feedback_security_not_ready');
         const headers = await security.getMutationHeaders();
@@ -337,7 +455,7 @@ export function init() {
                 event.context ? { 'X-NEKO-Feedback-Canonical': btoa(canonicalEventBytes(event)) } : {}),
             body: JSON.stringify(event), signal: AbortSignal.timeout(5000), keepalive: true
         });
-        const result = await response.json();
+        const result: FeedbackResult = await response.json();
         // The backend may learn a clear while the same audio keeps playing.
         // Retire only the original fact; refresh qualification for future captures.
         if (event.context && result.telemetry && ['binding_changed', 'binding_unavailable', 'control_unavailable', 'time_unproven']
@@ -347,16 +465,17 @@ export function init() {
             return request(id, event, false);
         }
         if (!response.ok || !result.success) {
-            const error = new Error(result.error_code || 'feedback_unavailable');
-            error.code = result.error_code;
+            const code = 'error_code' in result ? result.error_code : undefined;
+            const error: Error & FeedbackFailure = new Error(code || 'feedback_unavailable');
+            error.code = code;
             error.telemetry = result.telemetry;
             error.permanent = (response.status === 409 || response.status === 422)
-                && !['feedback_capacity_reached', 'feedback_upload_capacity_reached'].includes(result.error_code);
+                && !['feedback_capacity_reached', 'feedback_upload_capacity_reached'].includes(code ?? '');
             throw error;
         }
         return result;
     }
-    function update(id, state, error, fields) {
+    function update(id: string, state: CardState, error?: boolean, fields?: { autoPlayAt?: number; dismissed?: boolean }) {
         const message = messages.get(id);
         if (!message || disposed) return;
         const block = Object.assign({}, message.blocks[0], fields, { state: state, error: !!error });
@@ -366,7 +485,7 @@ export function init() {
         if (typeof window.__nekoMirrorChatUpdate === 'function') window.__nekoMirrorChatUpdate(host, message.id, { blocks: [block] });
         else if (host) host.updateMessage(message.id, { blocks: [block] });
     }
-    function remember(message) {
+    function remember(message: CardMessage) {
         const id = message.blocks[0].recommendationId;
         rememberOfferContext(id, message.blocks[0].offer_context);
         // Host rendering may sanitize the display author. Ownership remains the
@@ -377,17 +496,18 @@ export function init() {
         const incomingState = message.blocks[0].state;
         // unavailable is a local refusal, not a saved decision. An accepted
         // mirror can follow it when another window committed before a toggle.
-        const savedDecision = previous && !['pending', 'saving', 'unavailable'].includes(previousState);
-        const stateCorrected = previous && ((!['pending', 'saving'].includes(previousState)
+        const savedDecision = previous && !['pending', 'saving', 'unavailable'].includes(previous.blocks[0].state);
+        const stateCorrected = previous && ((!['pending', 'saving'].includes(previous.blocks[0].state)
             && ['pending', 'saving'].includes(incomingState))
             || (savedDecision && (incomingState === 'unavailable'
                 || (previousState !== 'accepted' && incomingState === 'accepted'))));
         if (stateCorrected) message = Object.assign({}, message, { blocks: [previous.blocks[0]] });
         let deadlineCorrected = false;
-        if (previous?.blocks[0].autoPlayAt > 0 && message.blocks[0].type === 'music_recommendation'
-            && message.blocks[0].state === 'pending' && Number.isFinite(message.blocks[0].autoPlayAt)) {
+        const previousDeadline = previous?.blocks[0].autoPlayAt;
+        if (previousDeadline !== undefined && previousDeadline > 0 && message.blocks[0].type === 'music_recommendation'
+            && message.blocks[0].state === 'pending' && isFiniteTick(message.blocks[0].autoPlayAt)) {
             const deadline = message.blocks[0].autoPlayAt > 0
-                ? Math.min(previous.blocks[0].autoPlayAt, message.blocks[0].autoPlayAt) : previous.blocks[0].autoPlayAt;
+                ? Math.min(previousDeadline, message.blocks[0].autoPlayAt) : previousDeadline;
             deadlineCorrected = deadline !== message.blocks[0].autoPlayAt;
             message = Object.assign({}, message, { blocks: [Object.assign({}, message.blocks[0], {
                 autoPlayAt: deadline
@@ -398,22 +518,22 @@ export function init() {
         // through the same host/broadcast path; equal deadlines do not echo.
         if (deadlineCorrected || stateCorrected) update(id, message.blocks[0].state, message.blocks[0].error);
         if (message.blocks[0].state !== 'pending' || message.blocks[0].error) cancelMusicCountdown(id);
-        else if (countdownShown.has(id) && message.blocks[0].autoPlayAt > 0) armMusicCountdown(id);
+        else if (countdownShown.has(id) && (message.blocks[0].autoPlayAt ?? 0) > 0) armMusicCountdown(id);
         // Only UI bookkeeping is evicted; pending evidence is kept separately.
         if (messages.size > 128) {
-            const oldest = messages.keys().next().value;
+            const oldest = messages.keys().next().value!;
             cancelMusicCountdown(oldest);
             countdownShown.delete(oldest);
             messages.delete(oldest);
             offerContexts.delete(oldest);
         }
     }
-    function cancelMusicCountdown(id) {
+    function cancelMusicCountdown(id: string) {
         const timer = musicCountdowns.get(id);
-        if (timer) clearTimeout(timer.handle);
+        if (timer?.handle != null) clearTimeout(timer.handle);
         musicCountdowns.delete(id);
     }
-    function armMusicCountdown(id) {
+    function armMusicCountdown(id: string) {
         const message = messages.get(id), block = message && message.blocks[0];
         if (disposed || document.visibilityState === 'hidden' || !belongsHere(message)
             || !block || block.type !== 'music_recommendation' || block.state !== 'pending'
@@ -423,10 +543,10 @@ export function init() {
         }
         const deadline = message.blocks[0].autoPlayAt;
         // Historical or resumed proposals never catch up by unexpectedly playing immediately.
-        if (deadline <= Date.now() || (block.expiresAt && deadline >= block.expiresAt)) return;
+        if (deadline === undefined || deadline <= Date.now() || (block.expiresAt && deadline >= block.expiresAt)) return;
         if (musicCountdowns.get(id)?.deadline === deadline) return;
         cancelMusicCountdown(id);
-        const timer = { deadline, handle: null };
+        const timer: Countdown = { deadline, handle: null };
         timer.handle = setTimeout(() => {
             if (musicCountdowns.get(id) !== timer) return;
             musicCountdowns.delete(id);
@@ -441,12 +561,12 @@ export function init() {
     }
     function cancelEvidenceRetry() {
         if (!retryTimer) return;
-        clearTimeout(retryTimer.handle);
+        if (retryTimer.handle !== null) clearTimeout(retryTimer.handle);
         retryTimer = null;
     }
     function scheduleEvidenceRetry() {
         if (disposed || !queue.length || retryTimer) return;
-        const timer = { handle: null };
+        const timer: RetryTimer = { handle: null };
         retryTimer = timer;
         timer.handle = setTimeout(() => {
             if (retryTimer !== timer) return;
@@ -455,11 +575,11 @@ export function init() {
         }, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30000);
     }
-    async function flush() {
+    async function flush(): Promise<void | null> {
         if (flushing || disposed) return flushing;
         const epoch = evidenceEpoch;
         const operation = (async () => {
-            const deferred = new Set();
+            const deferred = new Set<string>();
             // A bounded pass preserves order within each recommendation while
             // allowing the current account's facts past another account's item.
             for (const item of queue.slice(0, MAX_QUEUE)) {
@@ -472,7 +592,8 @@ export function init() {
                         continue;
                     }
                 }
-                catch (error) {
+                catch (cause) {
+                    const error = cause as FeedbackFailure;
                     if (item.event.context && handoffComplete(item.event, error)) {
                         removeQueued(item);
                         continue;
@@ -505,12 +626,12 @@ export function init() {
             }
         }
     }
-    function evidence(id, kind, fields) {
+    function evidence(id: string, kind: FeedbackEvent['kind'], fields?: PlaybackEvidence) {
         if (queue.length >= MAX_QUEUE) {
             console.warn('[Music recommendation] Evidence queue is full');
             return;
         }
-        const event = Object.assign({ event_id: uid(), kind, occurred_at: Date.now() / 1000 }, fields);
+        const event: FeedbackEvent = Object.assign({ event_id: uid(), kind, occurred_at: Date.now() / 1000 }, fields);
         const original = fields && fields.offer_context || offerContexts.get(id);
         if (original) {
             event.offer_context = copy(original);
@@ -519,12 +640,12 @@ export function init() {
         queueEvent(id, event);
         void flush();
     }
-    function offer(recommendation, turnId) {
+    function offer(recommendation: MusicOffer, turnId?: string) {
         if (!recommendation || !recommendation.id || disposed || retiredIds.has(recommendation.id)) return false;
         if (messages.has(recommendation.id)) return true;
         const host = window.reactChatWindowHost;
         if (!host || typeof host.appendMessage !== 'function') return false;
-        const message = {
+        const message: CardMessage = {
             id: 'music-recommendation-' + recommendation.id, role: 'assistant',
             author: currentCharacter(),
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -540,7 +661,7 @@ export function init() {
         else host.appendMessage(message);
         return true;
     }
-    function offerContent(recommendation, turnId) {
+    function offerContent(recommendation: ContentOffer, turnId?: string) {
         if (!recommendation || !recommendation.id || !recommendation.content || disposed || retiredIds.has(recommendation.id)) return false;
         if (!contentCategories.has(recommendation.category)) return false;
         const href = contentUrl(recommendation.content.url);
@@ -550,7 +671,7 @@ export function init() {
         if (messages.has(recommendation.id)) return true;
         const host = window.reactChatWindowHost;
         if (!host || typeof host.appendMessage !== 'function') return false;
-        const message = {
+        const message: CardMessage = {
             id: 'proactive-recommendation-' + recommendation.id, role: 'assistant',
             author: currentCharacter(),
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -571,12 +692,12 @@ export function init() {
     // keyed by card id so retries from any window count once and a changed
     // choice replaces the earlier one. Reported independent of whether the
     // evidence store accepts the event. Countdown auto-accepts are not a choice.
-    const reportedMusicChoices = new Map();
-    function reportMusicCardChoice(id, kind, character) {
+    const reportedMusicChoices = new Map<string, CardDecision>();
+    function reportMusicCardChoice(id: string, kind: CardDecision, character: string) {
         if (reportedMusicChoices.get(id) === kind) return;
         reportedMusicChoices.delete(id);
         reportedMusicChoices.set(id, kind);
-        if (reportedMusicChoices.size > 256) reportedMusicChoices.delete(reportedMusicChoices.keys().next().value);
+        if (reportedMusicChoices.size > 256) reportedMusicChoices.delete(reportedMusicChoices.keys().next().value!);
         const body = JSON.stringify({ lanlan_name: character || '', recommendation_id: id, decision: kind });
         void (async () => {
             const headers = { 'Content-Type': 'application/json' };
@@ -594,7 +715,7 @@ export function init() {
             } catch (_) { forget(); /* cooldown is best effort; the card decision itself is unaffected */ }
         })();
     }
-    async function decide(message, id, kind, automatic = false) {
+    async function decide(message: CardMessage, id: string, kind: CardDecision, automatic = false) {
         if (inFlight.has(id) || disposed) return;
         const previous = messages.get(id);
         if (!belongsHere(previous) || retiredIds.has(id) || !['pending', 'saving'].includes(previous.blocks[0].state)) return;
@@ -627,15 +748,19 @@ export function init() {
         const block = message.blocks[0];
         const href = block.type === 'proactive_recommendation' && block.category !== 'meme' && contentUrl(block.content.url);
         const shell = window.electronShell;
-        let placeholder = null;
+        let placeholder: Window | null = null;
         // Browser popup permission belongs to this click, before the durable decision await.
         if (kind === 'accepted' && href && !(shell && typeof shell.openExternal === 'function')) {
             try { placeholder = window.open('', '_blank'); if (placeholder) { placeholder.opener = null; placeholders.set(placeholder, id); } } catch (_) {}
         }
-        const closePlaceholder = () => { placeholders.delete(placeholder); try { if (placeholder && !placeholder.closed) placeholder.close(); } catch (_) {} };
+        const closePlaceholder = () => {
+            if (!placeholder) return;
+            placeholders.delete(placeholder);
+            try { if (!placeholder.closed) placeholder.close(); } catch (_) {}
+        };
         const key = id + ':' + kind;
         if (!decisionIds.has(key)) decisionIds.set(key, { eventId: uid(), occurredAt: Date.now() / 1000, reason: automatic ? 'countdown_elapsed' : '' });
-        const decision = decisionIds.get(key);
+        const decision = decisionIds.get(key)!;
         if (!decision.event) {
             decision.event = { event_id: decision.eventId, kind, occurred_at: decision.occurredAt };
             if (decision.reason) decision.event.reason = decision.reason;
@@ -657,13 +782,14 @@ export function init() {
                 || ['pending', 'saving', 'accepted'].includes(currentState)) update(id, result.state);
             if (event.context && kind === 'accepted' && (result.playback_grant || result.action_grant) && !dispatched.has(id)) {
                 const security = window.nekoLocalMutationSecurity;
+                if (!security) throw new Error('feedback_security_not_ready');
                 const headers = await security.getMutationHeaders();
                 if (!isCurrent()) return;
                 const response = await fetch('/api/proactive/recommendations/' + encodeURIComponent(id) + '/dispatch', {
                     method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
                     body: JSON.stringify({ event_id: event.event_id }), signal: AbortSignal.timeout(5000)
                 });
-                const claim = await response.json();
+                const claim: { success: boolean; dispatch_grant?: boolean } = await response.json();
                 if (!isCurrent()) return;
                 if (!response.ok || !claim.success || !claim.dispatch_grant) { closePlaceholder(); return; }
             }
@@ -699,7 +825,8 @@ export function init() {
                 update(id, 'failed');
                 evidence(id, 'failed', { playback_id: 'unstarted:' + id, reason: String(playback.reason || 'player_error').slice(0, 64) });
             }
-        } catch (error) {
+        } catch (cause) {
+            const error = cause as FeedbackFailure;
             closePlaceholder();
             if (pendingEvidence && handoffComplete(event, error)) removeQueued(pendingEvidence);
             if (!isCurrent()) return;
@@ -715,20 +842,21 @@ export function init() {
         } finally {
             if (!isCurrent()) closePlaceholder();
             if (!disposed && epoch === lifecycleEpoch && originalOffer && originalAuthorityKnown && originalAuthorityEpoch !== authorityEpoch
-                && belongsHere(messages.get(id)) && ['pending', 'saving', 'accepted'].includes(messages.get(id)?.blocks[0].state)) {
+                && belongsHere(messages.get(id)) && ['pending', 'saving', 'accepted'].includes(messages.get(id)?.blocks[0].state ?? 'unavailable')) {
                 update(id, 'unavailable');
             }
             if (inFlight.get(id) === operation) inFlight.delete(id);
-            if (dispatched.size > 128) dispatched.delete(dispatched.values().next().value);
-            if (decisionIds.size > 256) decisionIds.delete(decisionIds.keys().next().value);
+            if (dispatched.size > 128) dispatched.delete(dispatched.values().next().value!);
+            if (decisionIds.size > 256) decisionIds.delete(decisionIds.keys().next().value!);
             if (pendingEvidence && queue.includes(pendingEvidence)) scheduleEvidenceRetry();
         }
     }
     window.addEventListener('react-chat-window:action', event => {
-        const detail = event.detail || {};
+        const detail: CardAction = (event as CustomEvent<CardAction>).detail || {};
         const action = detail.action || {};
         const payload = action.payload || {};
-        const block = detail.message && detail.message.blocks && detail.message.blocks.find(isRecommendation);
+        if (!detail.message) return;
+        const block = detail.message.blocks && detail.message.blocks.find(isRecommendation);
         if (!block || block.recommendationId !== payload.recommendationId) return;
         if (retiredIds.has(block.recommendationId) || !belongsHere(messages.get(block.recommendationId))) return;
         if (action.action === 'music_recommendation_shown') {
@@ -737,11 +865,11 @@ export function init() {
             armMusicCountdown(block.recommendationId);
         }
         if (action.action === 'proactive_recommendation_shown') evidence(block.recommendationId, 'shown');
-        if (['proactive_recommendation_dismiss', 'proactive_recommendation_reveal'].includes(action.action) && block.type === 'proactive_recommendation' && (block.state === 'accepted' || block.directDelivery) && block.category === 'meme') {
+        if (['proactive_recommendation_dismiss', 'proactive_recommendation_reveal'].includes(action.action ?? '') && block.type === 'proactive_recommendation' && (block.state === 'accepted' || block.directDelivery) && block.category === 'meme') {
             remember(detail.message);
             update(block.recommendationId, block.state, false, { dismissed: action.action === 'proactive_recommendation_dismiss' });
         }
-        if (['music_recommendation_decision', 'proactive_recommendation_decision'].includes(action.action) && ['accepted', 'skipped'].includes(payload.kind)) {
+        if (['music_recommendation_decision', 'proactive_recommendation_decision'].includes(action.action ?? '') && payload.kind && ['accepted', 'skipped'].includes(payload.kind)) {
             void decide(detail.message, block.recommendationId, payload.kind);
         }
     });
@@ -787,7 +915,7 @@ export function init() {
             return Array.from(messages.values()).some(message => {
                 const block = message.blocks[0];
                 return belongsHere(message) && block.type === 'music_recommendation'
-                    && (block.state === 'pending' || block.state === 'saving') && Date.now() < block.expiresAt;
+                    && (block.state === 'pending' || block.state === 'saving') && Date.now() < (block.expiresAt ?? 0);
             });
         },
         recordPlayback(id, state, fields) {

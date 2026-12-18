@@ -1,11 +1,10 @@
 /**
- * app-proactive.js — 主动搭话（Proactive Chat）模块
+ * 主动搭话（Proactive Chat）模块
  *
  * 包含：
- *   - syncProactiveFlags (no-op, 由 app-state.js defineProperty 桥接代替)
  *   - hasAnyChatModeEnabled / canTriggerProactively
  *   - scheduleProactiveChat / stopProactiveChatSchedule
- *   - triggerProactiveChat / _showProactiveChatSourceLinks
+ *   - triggerProactiveChat / _showProactiveSourceCards
  *   - resetProactiveChatBackoff
  *   - getAvailablePersonalPlatforms
  *   - sendOneProactiveVisionFrame
@@ -15,12 +14,23 @@
  *   - captureCanvasFrame / captureFrameFromStream / acquireOrReuseCachedStream (screen-capture helpers)
  *   - fetchBackendScreenshot / scheduleScreenCaptureIdleCheck (screen-capture helpers)
  */
-export function init() {
+import type {
+    Attachment, AttachmentMessage, CaptureScope, CaptureType, CaptureVia, ElectionMessage,
+    IcebreakerDay, IcebreakerStore, InputActivity, Interval, LanguagePayload, MaskContext,
+    MaskHint, MaskOptions, MaskSession, PlatformStatus, ProactiveApi, ProactiveMode,
+    ProactivePeer, ProactiveWindow, RememberedCapture, RevocablePayload, Screenshot,
+    SourceId, StreamInput, TextPayload, Timer, TriggerResult, TurnId, VisionSwitch,
+    VoicePayload, WindowTitleResult,
+} from './proactive-types';
+
+declare const window: ProactiveWindow;
+declare const navigator: Navigator & { userAgentData?: { platform?: string } };
+
+export function init(): void {
     'use strict';
 
-    const mod = {};
+    const mod: Partial<ProactiveApi> = {};
     const S = window.appState;
-    const C = window.appConst;
     const NEW_USER_ICEBREAKER_STORAGE_KEY = 'neko.new_user_icebreaker.v1';
     const NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS = 2 * 60 * 60 * 1000;
 
@@ -41,7 +51,7 @@ export function init() {
 
     // ======================== proactive leader election ========================
     //
-    // 背景：index.html（Pet 主窗口）和 chat.html（聊天浮窗）共用 app-proactive.js，
+    // 背景：index.html（Pet 主窗口）和 chat.html（聊天浮窗）共用 app-proactive 域，
     // 各自跑 setTimeout 调度，会同时发 /api/proactive_chat 请求 / 推屏幕帧。
     // 后端把它们当两次独立请求处理，结果双倍 LLM 调用、双倍音乐推荐、双倍 vision 帧。
     //
@@ -62,7 +72,7 @@ export function init() {
 
     const PROACTIVE_SELF_ID = (Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
 
-    function _isElectronFullChatHost(path) {
+    function _isElectronFullChatHost(path: string) {
         const normalizedPath = path || '';
         if (normalizedPath !== '/chat_full' && normalizedPath !== '/chat_full/') return false;
         const body = document.body;
@@ -83,7 +93,7 @@ export function init() {
             // chat.html 浮窗 → 从节点
             if (path === '/chat') return 1;
             // 不参与 proactive 的页面（model_manager / jukebox / subtitle / agenthud / toast / cookies_login 等）
-            // 它们本来就不加载 app-proactive.js，但保险起见显式归类为不参与
+            // 这些页面没有启用 app-proactive 域，这里也明确排除。
             if (
                 path === '/model_manager' || path === '/l2d' ||
                 path === '/live2d_parameter_editor' || path === '/jukebox' ||
@@ -112,14 +122,14 @@ export function init() {
 
     let _leaderChannelName = _proactiveChannelName();
     // peer_id -> { rank, expireAt }
-    const _proactivePeers = new Map();
-    let _proactiveLeaderChannel = null;
-    let _proactiveLeaderHeartbeatTimer = null;
-    let _wasLeaderLastTick = null; // 用于 leader 状态切换时主动 reschedule
+    const _proactivePeers = new Map<string, ProactivePeer>();
+    let _proactiveLeaderChannel: BroadcastChannel | null = null;
+    let _proactiveLeaderHeartbeatTimer: Interval | null = null;
+    let _wasLeaderLastTick: boolean | null = null; // 用于 leader 状态切换时主动 reschedule
     let _chatInputSlowdownUntil = 0;
-    const _homeTutorialSuppressionSources = new Set();
+    const _homeTutorialSuppressionSources = new Set<string>();
 
-    function readSettingsStoreBoolean(key) {
+    function readSettingsStoreBoolean(key: VisionSwitch) {
         const store = window.NekoSettingsStore;
         if (!store || typeof store.get !== 'function') return null;
         try {
@@ -150,7 +160,7 @@ export function init() {
             try {
                 const raw = localStorage.getItem('project_neko_settings');
                 if (raw) {
-                    const settings = JSON.parse(raw);
+                    const settings: Partial<Record<VisionSwitch, boolean>> | null = JSON.parse(raw);
                     if (settings && typeof settings.proactiveVisionEnabled === 'boolean') {
                         return settings.proactiveVisionEnabled;
                     }
@@ -180,7 +190,7 @@ export function init() {
             && isSwitchOnNow('proactiveVisionChatEnabled');
     }
 
-    function isSwitchOnNow(key) {
+    function isSwitchOnNow(key: VisionSwitch) {
         if (!S[key]) return false;
         if (readSettingsStoreBoolean(key) === false) return false;
         var settingsApi = window.appSettings;
@@ -192,7 +202,7 @@ export function init() {
         try {
             var raw = localStorage.getItem('project_neko_settings');
             if (raw) {
-                var saved = JSON.parse(raw);
+                var saved: Partial<Record<VisionSwitch, boolean>> | null = JSON.parse(raw);
                 if (saved && saved[key] === false) return false;
             }
         } catch (_) { }
@@ -206,7 +216,7 @@ export function init() {
     // next save. Only this window's value or another window's explicit
     // write (with its write token, appSettings.sharedSwitchRevokedElsewhere)
     // turns it off. Without appSettings, falls back to isSwitchOnNow.
-    function isTriggerSwitchOnNow(key) {
+    function isTriggerSwitchOnNow(key: VisionSwitch) {
         if (!S[key]) return false;
         if (readSettingsStoreBoolean(key) === false) return false;
         var settingsApi = window.appSettings;
@@ -246,7 +256,7 @@ export function init() {
     // 开启，也不能随请求发出——后端只能察觉它收到请求之后的撤权。
     var proactiveVisionRevocationSeq = 0;
 
-    function noteProactiveVisionConsent(enabled) {
+    function noteProactiveVisionConsent(enabled: boolean) {
         if (enabled === false) proactiveVisionRevocationSeq += 1;
     }
 
@@ -255,7 +265,7 @@ export function init() {
     }
 
     // vision 与 window 同属视觉授权（见 latestModes），撤权时两者一起去掉。
-    function discardVisionRevokedSince(requestBody, seqAtCapture) {
+    function discardVisionRevokedSince(requestBody: RevocablePayload, seqAtCapture: number) {
         var modes = requestBody.enabled_modes || [];
         if (!requestBody.screenshot_data && !requestBody.window_title
             && modes.indexOf('vision') === -1 && modes.indexOf('window') === -1) return false;
@@ -308,14 +318,14 @@ export function init() {
             if (typeof localStorage === 'undefined') return null;
             const raw = localStorage.getItem(NEW_USER_ICEBREAKER_STORAGE_KEY);
             if (!raw) return null;
-            const parsed = JSON.parse(raw);
+            const parsed: IcebreakerStore | null = JSON.parse(raw);
             return parsed && typeof parsed === 'object' ? parsed : null;
         } catch (_) {
             return null;
         }
     }
 
-    function isRecentNewUserIcebreakerEntry(entry) {
+    function isRecentNewUserIcebreakerEntry(entry?: IcebreakerDay) {
         if (!entry || typeof entry !== 'object') return false;
         const timestamps = [
             Number(entry.triggeredAt || 0),
@@ -328,7 +338,7 @@ export function init() {
         return Date.now() - latest <= NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS;
     }
 
-    function isNewUserIcebreakerEntryBlocking(entry) {
+    function isNewUserIcebreakerEntryBlocking(entry?: IcebreakerDay) {
         return !!(entry && entry.completed !== true && isRecentNewUserIcebreakerEntry(entry));
     }
 
@@ -430,7 +440,7 @@ export function init() {
         if (typeof BroadcastChannel === 'undefined' || PROACTIVE_SELF_RANK === 99 || !_leaderChannelName) return;
         try {
             _proactiveLeaderChannel = new BroadcastChannel(_leaderChannelName);
-            _proactiveLeaderChannel.onmessage = function (event) {
+            _proactiveLeaderChannel.onmessage = function (event: MessageEvent<ElectionMessage>) {
                 if (_roleElection && _leaderChannelName !== _proactiveChannelName()) return;
                 const data = event && event.data;
                 if (!data || typeof data !== 'object') return;
@@ -509,7 +519,7 @@ export function init() {
         return !!(control && typeof control.blocksProactive === 'function' && control.blocksProactive());
     }
 
-    function _proactiveBroadcast(type, activity = {}) {
+    function _proactiveBroadcast(type: ElectionMessage['type'], activity: Partial<InputActivity> = {}) {
         if (!_proactiveLeaderChannel) return;
         if (_roleElection && type !== 'goodbye' && _leaderChannelName !== _proactiveChannelName()) return;
         try {
@@ -541,18 +551,18 @@ export function init() {
      * caller never recovers — proactive chat would silently stall until
      * a full page reload (CodeRabbit Major on PR #1530).
      */
-    async function _proactiveIsCsrfValidationFailure(resp) {
+    async function _proactiveIsCsrfValidationFailure(resp: Response) {
         if (!resp || resp.status !== 403) return false;
         try {
             var cloned = typeof resp.clone === 'function' ? resp.clone() : resp;
-            var body = await cloned.json();
+            var body: { error_code?: string } = await cloned.json();
             return Boolean(body && body.error_code === 'csrf_validation_failed');
         } catch (_) {
             return false;
         }
     }
 
-    function _applyProactiveLanguagePayload(payload, lanlanName) {
+    function _applyProactiveLanguagePayload(payload: LanguagePayload, lanlanName: string) {
         // Durable preference and request-only rendering fallback are deliberately
         // separate. In particular, never promote the latter to i18n_language.
         var explicitConversationLanguage = '';
@@ -576,7 +586,7 @@ export function init() {
         return payload;
     }
 
-    function _isChatInputElement(element) {
+    function _isChatInputElement(element: HTMLTextAreaElement | null) {
         if (!element || element.nodeType !== 1 || typeof element.matches !== 'function') {
             return false;
         }
@@ -606,7 +616,7 @@ export function init() {
     // 聚焦或每次实际输入都把截止时间刷新到 30 秒后，不论搭话间隔多长。
     // 已排好的定时器不重排：剩余时间不足 30 秒的，到点时由
     // _deferProactiveChatForInputSlowdown 补到窗口结束再判；本来就超过 30 秒的照原时间触发。
-    function _refreshChatInputSlowdown(options) {
+    function _refreshChatInputSlowdown(options?: { fromPeer?: boolean }) {
         if (!_chatInputSlowdownApplies()) return;
         _markChatInputSlowdownWindow();
         if (!options || options.fromPeer !== true) {
@@ -620,7 +630,7 @@ export function init() {
         return _chatInputSlowdownUntil - Date.now() > PROACTIVE_CHAT_INPUT_SLOWDOWN_SLACK_MS;
     }
 
-    function _deferProactiveChatForInputSlowdown(label, retry) {
+    function _deferProactiveChatForInputSlowdown(label: string, retry: () => Promise<void>) {
         const remaining = _chatInputSlowdownUntil - Date.now();
         if (remaining <= PROACTIVE_CHAT_INPUT_SLOWDOWN_SLACK_MS) {
             return false;
@@ -660,7 +670,7 @@ export function init() {
     var _proactiveTimerDueAt = 0;
     var _systemQuietUntil = 0;
 
-    function _noteProactiveTimerDue(delay) {
+    function _noteProactiveTimerDue(delay: number) {
         _proactiveTimerDueAt = Date.now() + Math.max(0, Number(delay) || 0);
     }
 
@@ -719,7 +729,7 @@ export function init() {
     // page lifecycle (or a debugger pause) for over the floor gets 60s of quiet.
     var _lastWallClockCheckAt = 0;
     var WALL_CLOCK_SAMPLE_MS = 15 * 1000;
-    var _wallClockSamplerTimer = null;
+    var _wallClockSamplerTimer: Interval | null = null;
 
     function _checkWallClockJump() {
         if (!_wallClockSamplerTimer) return;
@@ -732,7 +742,7 @@ export function init() {
         console.log('[ProactiveChat] Wall clock jumped ' + Math.round((now - last) / 1000) + 's (system sleep); staying quiet for ' + Math.round(_getSystemQuietDelay() / 1000) + 's');
     }
 
-    function _isSystemInactivePass(result) {
+    function _isSystemInactivePass(result: TriggerResult) {
         return !!(result && result.action === 'pass'
             && result.reason_code === PROACTIVE_REASON_PASS_SYSTEM_INACTIVE);
     }
@@ -756,9 +766,9 @@ export function init() {
 
     let reviewedInputAt = 0;
     let reviewedInputBroadcastAt = -Infinity;
-    let reviewedInputBroadcastTimer = null;
-    let reviewedInputPending = null;
-    function receiveReviewedInputActivity(message) {
+    let reviewedInputBroadcastTimer: Timer | null = null;
+    let reviewedInputPending: { name: string; socket: WebSocket | null; timestamp: number } | null = null;
+    function receiveReviewedInputActivity(message: ElectionMessage) {
         if (message?.type !== 'reviewed_input_activity') return;
         const name = window.lanlan_config?.lanlan_name || '';
         const timestamp = message.timestamp;
@@ -809,13 +819,13 @@ export function init() {
     });
 
     document.addEventListener('focusin', function (event) {
-        if (!_isChatInputElement(event.target)) return;
+        if (!_isChatInputElement(event.target as HTMLTextAreaElement | null)) return;
         recordReviewedInputActivity();
         _refreshChatInputSlowdown();
     }, true);
 
     document.addEventListener('input', function (event) {
-        if (!_isChatInputElement(event.target)) return;
+        if (!_isChatInputElement(event.target as HTMLTextAreaElement | null)) return;
         recordReviewedInputActivity();
         _refreshChatInputSlowdown();
     }, true);
@@ -993,15 +1003,15 @@ export function init() {
 
     // ======================== screen-capture helpers (delegate to app-screen.js) ========================
 
-    function captureCanvasFrame(video, jpegQuality, detectBlack) {
+    function captureCanvasFrame(video: HTMLVideoElement, jpegQuality?: number, detectBlack?: boolean) {
         return window.appScreen.captureCanvasFrame(video, jpegQuality, detectBlack);
     }
 
-    function captureFrameFromStream(stream, jpegQuality) {
+    function captureFrameFromStream(stream: MediaStream, jpegQuality: number) {
         return window.appScreen.captureFrameFromStream(stream, jpegQuality);
     }
 
-    function acquireOrReuseCachedStream(opts) {
+    function acquireOrReuseCachedStream(opts: { allowPrompt: boolean }) {
         return window.appScreen.acquireOrReuseCachedStream(opts);
     }
 
@@ -1013,15 +1023,15 @@ export function init() {
         return window.appScreen.scheduleScreenCaptureIdleCheck();
     }
 
-    function normalizeNativeCaptureDataUrlForStream(dataUrl) {
+    function normalizeNativeCaptureDataUrlForStream(dataUrl: string) {
         return window.appScreen.normalizeNativeCaptureDataUrlForStream(dataUrl);
     }
 
-    function buildStreamDataMessage(dataUrl, inputType, sourceId, explicitCaptureType) {
+    function buildStreamDataMessage(dataUrl: string, inputType: StreamInput, sourceId: SourceId, explicitCaptureType: CaptureType) {
         return window.appScreen.buildStreamDataMessage(dataUrl, inputType, sourceId, explicitCaptureType);
     }
 
-    async function buildMaskedStreamDataMessage(dataUrl, inputType, sourceId, explicitCaptureType, maskOptions) {
+    async function buildMaskedStreamDataMessage(dataUrl: string, inputType: StreamInput, sourceId: SourceId, explicitCaptureType: CaptureType, maskOptions: MaskOptions) {
         if (typeof window.appScreen.buildMaskedStreamDataMessage !== 'function') {
             // 遮罩入口缺失（部分加载 / 测试桩）：按「拿不到区域」处理，等同改动前。
             return buildStreamDataMessage(dataUrl, inputType, sourceId, explicitCaptureType);
@@ -1031,23 +1041,16 @@ export function init() {
 
     // ======================== self-UI mask (app-capture-mask.js, #3474) ========================
     // 模块缺失（加载顺序 / 旧测试桩）时按「拿不到区域」处理：原样返回，等同改动前。
-    function beginSelfUiMaskSession(hint) {
+    function beginSelfUiMaskSession(hint: MaskHint) {
         var mask = window.appCaptureMask;
         if (!mask || typeof mask.beginMaskSession !== 'function') return null;
         try { return mask.beginMaskSession(hint); } catch (e) { return null; }
     }
 
-    async function maskSelfUiInFrame(dataUrl, ctx, session) {
+    async function maskSelfUiInFrame(dataUrl: string, ctx: MaskContext, session: MaskSession | null) {
         var mask = window.appCaptureMask;
         if (!mask || typeof mask.maskFrameForModel !== 'function') return dataUrl;
         return mask.maskFrameForModel(dataUrl, ctx, session);
-    }
-
-    // ======================== syncProactiveFlags (no-op) ========================
-    // app-state.js 使用 Object.defineProperty 进行双向绑定，
-    // 因此不再需要手动同步 window.xxx <-> 本地变量。
-    function syncProactiveFlags() {
-        // no-op: bridged by app-state.js defineProperty
     }
 
     // ======================== proactive chat core ========================
@@ -1319,7 +1322,7 @@ export function init() {
                     return;
                 }
                 S.isProactiveChatRunning = true;
-                var voiceTriggered = false;
+                var voiceTriggered: boolean | undefined = false;
                 var voiceResetVersion = S._voiceProactiveBackoffResetVersion || 0;
                 try {
                     voiceTriggered = await triggerProactiveChat();
@@ -1391,7 +1394,7 @@ export function init() {
         var BACKOFF_P_SLOW = 0.09;
         var BACKOFF_HARD_CAP_MS = 3600 * 1000;
 
-        function computeBackoffCaps(baseIntervalSeconds) {
+        function computeBackoffCaps(baseIntervalSeconds: number) {
             var c1 = (baseIntervalSeconds >= BACKOFF_TARGET) ? 0
                 : Math.ceil(Math.log(BACKOFF_TARGET / baseIntervalSeconds) / Math.log(BACKOFF_M1));
             return { cap1: c1, cap2: c1 + BACKOFF_SLOW };
@@ -1403,7 +1406,7 @@ export function init() {
 
         var fixedMode = !!S.proactiveFixedScheduleMode;
         var level = S.proactiveChatBackoffLevel;
-        var delay;
+        var delay: number;
 
         if (fixedMode) {
             // 屏幕专注态：跳过 tier backoff，重置 level，按 baseInterval 等间隔
@@ -1495,7 +1498,7 @@ export function init() {
             console.log('触发主动搭话...');
             S.isProactiveChatRunning = true; // 加锁
 
-            var triggered = false;
+            var triggered: boolean | undefined = false;
             try {
                 triggered = await triggerProactiveChat();
             } finally {
@@ -1548,8 +1551,8 @@ export function init() {
             var response = await fetch('/api/auth/cookies/status');
             if (!response.ok) return [];
 
-            var result = await response.json();
-            var availablePlatforms = [];
+            var result: PlatformStatus = await response.json();
+            var availablePlatforms: string[] = [];
             var personalFeedPlatforms = new Set(['bilibili', 'douyin', 'kuaishou', 'weibo', 'reddit', 'twitter']);
 
             if (result.success && result.data) {
@@ -1576,7 +1579,7 @@ export function init() {
 
     async function triggerProactiveChat() {
         var requestSent = false;
-        var proactiveScreenTimeBeforeInputCancel = null;
+        var proactiveScreenTimeBeforeInputCancel: number | null = null;
         function restoreScreenCooldownAfterInputCancel() {
             if (proactiveScreenTimeBeforeInputCancel !== null) {
                 S._lastProactiveChatScreenTime = proactiveScreenTimeBeforeInputCancel;
@@ -1620,7 +1623,7 @@ export function init() {
             // ── 语音模式快速路径：直接发 voice_mode 请求，后端注入文本触发 ──
             if (S.isRecording) {
                 var lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-                var voiceModes = [];
+                var voiceModes: ProactiveMode[] = [];
                 if (canProactiveVisionRunDuringSpeech()) {
                     voiceModes.push('vision');
                     noteProactiveVisionInUse();
@@ -1632,7 +1635,7 @@ export function init() {
                 // 之前就早退；语音 scheduler 自己也是固定 baseInterval 不带 backoff。
                 // 既然两边都不读，发了也是冗余字段。
                 var voiceProactiveSec = window.nekoLocalMutationSecurity;
-                var voiceProactivePayload = {
+                var voiceProactivePayload: VoicePayload = {
                     lanlan_name: lanlanName,
                     enabled_modes: voiceModes,
                     voice_mode: true,
@@ -1717,7 +1720,7 @@ export function init() {
                     return false;
                 }
                 requestSent = true;
-                var result = await resp.json();
+                var result: TriggerResult = await resp.json();
                 if (_isSystemInactivePass(result)) {
                     // Local session asleep / locked / display off: not an attempt.
                     console.log('[ProactiveChat] 语音模式：系统处于非活动状态 (' + (result.system_inactive_reason || '-') + ')，不消耗 attempt');
@@ -1727,7 +1730,7 @@ export function init() {
                 }
                 if (result.success && result.action === 'chat' && canOfferRecommendations() && window.nekoRecommendations) {
                     (result.proactive_recommendations || []).slice(0, 3).forEach(function (item) {
-                        window.nekoRecommendations.offer(item, result.turn_id);
+                        window.nekoRecommendations!.offer(item, result.turn_id);
                     });
                 }
                 S._voiceProactiveLastResult = result.action || 'unknown';
@@ -1735,7 +1738,7 @@ export function init() {
                 return true;
             }
 
-            var availableModes = [];
+            var availableModes: ProactiveMode[] = [];
             // 收集所有启用的搭话方式
             // 视觉搭话：需要同时开启主动搭话和自主视觉
             // 同时触发 vision 和 window 模式
@@ -1805,7 +1808,7 @@ export function init() {
             console.log('主动搭话：启用模式 [' + availableModes.join(', ') + ']，将并行获取所有信息源');
 
             var lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-            var requestBody = {
+            var requestBody: TextPayload = {
                 lanlan_name: lanlanName,
                 enabled_modes: availableModes,
                 is_playing_music: (typeof window.isMusicPlaying === 'function') ? window.isMusicPlaying() : false,
@@ -1842,7 +1845,7 @@ export function init() {
 
             // 如果包含 vision 模式，需要在前端获取截图和窗口标题
             if (availableModes.includes('vision') || availableModes.includes('window')) {
-                var fetchTasks = [];
+                var fetchTasks: Array<Promise<Screenshot | WindowTitleResult>> = [];
                 var screenshotIndex = -1;
                 var windowTitleIndex = -1;
 
@@ -1856,7 +1859,7 @@ export function init() {
                 if (availableModes.includes('window')) {
                     windowTitleIndex = fetchTasks.length;
                     fetchTasks.push(fetch('/api/get_window_title')
-                        .then(function (r) { return r.json(); })
+                        .then(function (r): Promise<WindowTitleResult> { return r.json(); })
                         .catch(function () { return { success: false }; }));
                 }
 
@@ -1869,7 +1872,7 @@ export function init() {
                 }
 
                 // await 期间用户可能切换模式，重新过滤可用模式
-                var latestModes = [];
+                var latestModes: ProactiveMode[] = [];
                 if (holdsProactiveVisionStream()) {
                     latestModes.push('vision', 'window');
                 }
@@ -1907,7 +1910,7 @@ export function init() {
                 }
 
                 if (screenshotIndex !== -1 && availableModes.includes('vision')) {
-                    var screenshotResult = results[screenshotIndex] || {};
+                    var screenshotResult = (results[screenshotIndex] || {}) as Partial<Screenshot>;
                     var screenshotDataUrl = screenshotResult.dataUrl;
                     if (screenshotDataUrl) {
                         requestBody.screenshot_data = screenshotDataUrl;
@@ -1941,7 +1944,7 @@ export function init() {
                 }
 
                 if (windowTitleIndex !== -1 && availableModes.includes('window')) {
-                    var windowTitleResult = results[windowTitleIndex];
+                    var windowTitleResult = results[windowTitleIndex] as WindowTitleResult;
                     if (windowTitleResult && windowTitleResult.success && windowTitleResult.window_title) {
                         requestBody.window_title = windowTitleResult.window_title;
                         console.log('视觉搭话附加窗口标题:', windowTitleResult.window_title);
@@ -2070,7 +2073,7 @@ export function init() {
             }
             requestSent = true;
 
-            var result = await response.json();
+            var result: TriggerResult = await response.json();
 
             // 同步下一轮调度模式：后端在 propensity=restricted_screen_only
             // 时会把这个字段置 true，前端 scheduleProactiveChat 据此跳过
@@ -2103,7 +2106,7 @@ export function init() {
                     // A proactive recommendation never starts audio before the user accepts.
                     if (canOfferRecommendations() && window.nekoRecommendations) {
                         (result.proactive_recommendations || []).slice(0, 3).forEach(function (item) {
-                            window.nekoRecommendations.offer(item, result.turn_id);
+                            window.nekoRecommendations!.offer(item, result.turn_id);
                         });
                     }
                     if (canOfferRecommendations() && (result.source_mode === 'music' || result.source_mode === 'both')) {
@@ -2144,7 +2147,7 @@ export function init() {
     /**
      * 统一 flush 对应 turn_id 的主动搭话附件（表情包、来源卡片）
      */
-    function _flushProactiveAttachments(turnId) {
+    function _flushProactiveAttachments(turnId: TurnId) {
         if (!window._proactiveAttachmentBuffer || !window._proactiveAttachmentBuffer[turnId]) {
             return; // 没有待展示的附件
         }
@@ -2163,7 +2166,7 @@ export function init() {
                 if (_roleElection && (S.isSwitchingCatgirl || attempt !== S._switchAttemptCounter
                     || name !== window.lanlan_config?.lanlan_name
                     || (origin && !window.appChatAvatarState?.isCurrent?.(origin)))) return;
-                _showProactiveSourceCards(attachments.links, turnId, _roleElection && !origin);
+                _showProactiveSourceCards(attachments.links!, turnId, _roleElection && !origin);
             }, 3000);
         }
         
@@ -2177,12 +2180,12 @@ export function init() {
     /**
      * 在聊天区域临时显示来源链接卡片
      */
-    function _showProactiveSourceCards(otherLinks, targetTurnId, localOnly) {
+    function _showProactiveSourceCards(otherLinks: Attachment[], targetTurnId: TurnId, localOnly: boolean) {
         try {
             if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
             var host = window.reactChatWindowHost;
             if (!host || typeof host.appendMessage !== 'function' || !otherLinks.length) return;
-            var message = {
+            var message: AttachmentMessage = {
                 id: 'proactive-source-' + targetTurnId, role: 'assistant',
                 author: (window.lanlan_config && window.lanlan_config.lanlan_name) || 'Neko',
                 time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -2211,7 +2214,7 @@ export function init() {
      * 气泡，属既有限制。
      * 返回 false 表示 React host 未就绪。
      */
-    function _appendReactImageBubble(url, alt, turnId, idPrefix, logTag, logDetail) {
+    function _appendReactImageBubble(url: string, alt: string, turnId: string | undefined, idPrefix: string, logTag: string, logDetail?: string) {
         var host = window.reactChatWindowHost;
         if (!host || typeof host.appendMessage !== 'function') {
             return false;
@@ -2229,7 +2232,7 @@ export function init() {
         if (window.appChatAvatar && typeof window.appChatAvatar.getCurrentAvatarDataUrl === 'function') {
             avatarUrl = window.appChatAvatar.getCurrentAvatarDataUrl() || '';
         }
-        var msg = {
+        var msg: AttachmentMessage = {
             id: idPrefix + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
             role: 'assistant',
             author: assistantName,
@@ -2252,7 +2255,7 @@ export function init() {
     }
     mod._appendReactImageBubble = _appendReactImageBubble;
 
-    function _showMemeBubbles(memeLinks, targetTurnId) {
+    function _showMemeBubbles(memeLinks: Attachment[], targetTurnId: TurnId) {
         if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
         // [优化] 不再此处手动 addToHistory，因为正向的对话流(response_text) 已经由 finish_proactive_delivery 记录。
         // 表情包作为 UI 侧挂件展示，无需单独污染 LLM 上下文。
@@ -2298,7 +2301,7 @@ export function init() {
      * @param {Object} [opts]
      * @param {boolean} [opts._fromIpc] 标记本次调用源自 IPC 消息，避免回环广播。
      */
-    function resetProactiveChatBackoff(opts) {
+    function resetProactiveChatBackoff(opts?: { _fromIpc?: boolean }) {
         // 重置退避级别
         S.proactiveChatBackoffLevel = 0;
         // 语音模式：用户说话了，重置无回复计数
@@ -2352,7 +2355,7 @@ export function init() {
                     || offSeqAtStart !== _speechVisionOffSeq;
             };
 
-            var rememberedWindowCapture = { required: false, allowed: true };
+            var rememberedWindowCapture: RememberedCapture = { required: false, allowed: true };
             if (typeof window.prepareRememberedWindowCapture === 'function') {
                 rememberedWindowCapture = await window.prepareRememberedWindowCapture();
                 if (rememberedWindowCapture && rememberedWindowCapture.required
@@ -2362,18 +2365,18 @@ export function init() {
                 }
             }
 
-            var dataUrl = null;
+            var dataUrl: string | null = null;
             // 这一帧来自哪种画面来源，决定 Avatar 坐标怎么映射到截图坐标系。
             // 三条来源判据各不相同且逐级回退，必须在取到画面的那一步就定下来——
             // 发送时的 S.screenCaptureStream / S.selectedScreenSourceId 描述的是
             // 「本会话配置抓什么」，不是「这一帧抓到了什么」。
-            var captureType = null;
+            var captureType: CaptureType = null;
             // 遮罩（#3474）要知道这一帧来自哪个源、哪条路径，同 captureType 一样在取到画面时钉住。
-            var captureSourceId = null;
-            var captureVia = null;
-            var captureStream = null;
+            var captureSourceId: SourceId = null;
+            var captureVia: CaptureVia | null = null;
+            var captureStream: MediaStream | null = null;
             // 截图前那次取区域在每次抓帧前取（见 retargetScopeMaskSession）。
-            var maskScope = { maskSession: null };
+            var maskScope: CaptureScope = { maskSession: null };
 
             // 优先前端流（缓存流 → Electron源 → 不弹窗）
             var stream = await acquireOrReuseCachedStream({ allowPrompt: false });
@@ -2442,7 +2445,7 @@ export function init() {
                     } catch (directError) {
                         if (typeof window.maybeClearSourceOnNotFound === 'function') {
                             window.maybeClearSourceOnNotFound(
-                                { error: directError && directError.message },
+                                { error: directError && (directError as { message?: string }).message },
                                 '主动视觉原生捕获源已失效'
                             );
                         }
@@ -2498,7 +2501,7 @@ export function init() {
             // 遮罩是异步的，所以放在下面这组发送前复查之前，复查覆盖它。
             var visionMessage = null;
             if (dataUrl) {
-                var visionInputType = (window.appUtils && window.appUtils.isMobile) ? (window.appUtils.isMobile() ? 'camera' : 'screen') : 'screen';
+                var visionInputType: StreamInput = (window.appUtils && window.appUtils.isMobile) ? (window.appUtils.isMobile() ? 'camera' : 'screen') : 'screen';
                 visionMessage = await buildMaskedStreamDataMessage(
                     dataUrl, visionInputType, null, captureType,
                     { sourceId: captureSourceId, via: captureVia, session: maskScope.maskSession, stream: captureStream }
@@ -2646,7 +2649,7 @@ export function init() {
     // the screen stream so the capture indicator goes out and end in-flight
     // rounds' screen access on the backend. On: start it when in a call.
     // Settings are saved often, so this must be idempotent.
-    var _speechVisionAllowedLast = null;
+    var _speechVisionAllowedLast: boolean | null = null;
     // Bumped whenever a sync finds speech vision not allowed (a switch or
     // privacy mode went off), so a frame captured before an off -> on toggle
     // is dropped even though the gate is open again when it completes.
@@ -2710,7 +2713,7 @@ export function init() {
     // switch went off, and the captures that use it never prompt, so ask for
     // it here: for the speech heartbeat in a call and for text-chat
     // screenshots outside one (whichever switch was turned on last).
-    var _userEnableAcquireInFlight = null;
+    var _userEnableAcquireInFlight: Promise<boolean> | null = null;
     function acquireProactiveVisionAfterUserEnable() {
         if (!holdsProactiveVisionStream()) return;
         // A manual share picker, or one opened by an earlier click, is
@@ -2805,7 +2808,7 @@ export function init() {
      * 解释旧帧。原生帧的调用点传 stream=null——那条缓存流描述的是另一次捕获，
      * 源被清空时会替原生帧答出 'screen'，给一张窗口图叠上不存在的 Avatar。
      */
-    function resolveCaptureTypeFor(via, stream, sourceId) {
+    function resolveCaptureTypeFor(via: CaptureVia, stream: MediaStream | null, sourceId: SourceId): CaptureType {
         // pyautogui 抓的是整屏桌面，与流 / 已选源都无关。
         if (via === 'backend') return 'screen';
         if (typeof window.detectScreenshotCaptureType === 'function') {
@@ -2825,7 +2828,7 @@ export function init() {
         return isHomeTutorialFeatureSuppressed() || !isVisionConsentHeldNow();
     }
 
-    function declinedProactiveScreenshot() {
+    function declinedProactiveScreenshot(): Screenshot {
         // “不允许”必须保留到后端；普通空图仍表示技术失败、允许原有兜底。
         return { dataUrl: null, via: null, captureType: null, declined: true, allowDesktopFallback: false };
     }
@@ -2834,7 +2837,7 @@ export function init() {
     // 截图前后两次取交集，所以这次取得越贴近抓帧越准；取早了，中途移动或新出现的
     // 区域会让交集变小。每次抓帧尝试都重取，结果记在 captureScope 上由外层使用。
     // 单张截图和语音心跳共用。via 'backend'：后端整屏兜底图，按 backend 口径取（sourceId 恒为 null）。
-    function retargetScopeMaskSession(captureScope, sourceId, via, stream) {
+    function retargetScopeMaskSession(captureScope: CaptureScope, sourceId: SourceId, via?: CaptureVia, stream?: MediaStream) {
         if (!captureScope) return;
         captureScope.maskSession = beginSelfUiMaskSession({
             sourceId: sourceId || null,
@@ -2854,15 +2857,15 @@ export function init() {
     // getDisplayMedia handed this window. captureType (Avatar annotation)
     // still uses the pinned selected source; in the fallback case the two may
     // differ (captureType conservatively becomes null), which is intended.
-    function streamCaptureSourceId(stream) {
+    function streamCaptureSourceId(stream: MediaStream) {
         var screenMod = window.appScreen;
         var id = screenMod && typeof screenMod.getStreamCaptureSourceId === 'function'
             ? screenMod.getStreamCaptureSourceId(stream) : null;
         return id || null;
     }
 
-    async function captureProactiveChatScreenshotWithSourceInternal(captureScope) {
-        var rememberedWindowCapture = { required: false, allowed: true };
+    async function captureProactiveChatScreenshotWithSourceInternal(captureScope: CaptureScope): Promise<Screenshot> {
+        var rememberedWindowCapture: RememberedCapture = { required: false, allowed: true };
         if (typeof window.prepareRememberedWindowCapture === 'function') {
             rememberedWindowCapture = await window.prepareRememberedWindowCapture();
             if (isProactiveScreenshotBlocked()) return declinedProactiveScreenshot();
@@ -2885,7 +2888,7 @@ export function init() {
         // 外层在遮罩（异步）完成后还要再确认一次记忆窗口没换（#3474）。
         captureScope.rememberedCaptureStillCurrent = rememberedCaptureStillCurrent;
 
-        function discardSupersededRememberedFrame(path) {
+        function discardSupersededRememberedFrame(path: string) {
             if (rememberedCaptureStillCurrent()) return false;
             console.warn('[主动搭话截图] ' + path + ' 完成时记忆窗口已变化，丢弃旧帧');
             return true;
@@ -3056,13 +3059,13 @@ export function init() {
         console.warn('[主动搭话截图] 所有截图方式均失败');
         return { dataUrl: null, via: null, captureType: null };
     }
-    async function captureProactiveChatScreenshotWithSource() {
+    async function captureProactiveChatScreenshotWithSource(): Promise<Screenshot> {
         if (isProactiveScreenshotBlocked()) {
             return declinedProactiveScreenshot();
         }
         // 聊天记录 / 选项区的位置：抓帧前（内层每次抓帧前取，记在 captureScope 上）
         // 和遮罩时各取一次，取交集，只遮两次都覆盖到的部分（#3474，拿不准时少遮）。
-        var captureScope = { maskSession: null };
+        var captureScope: CaptureScope = { maskSession: null };
         var shot = await captureProactiveChatScreenshotWithSourceInternal(captureScope);
         // 遮罩必须在返回（即发送）之前完成：调用方拿到的就是要发的那张图。
         if (shot && shot.dataUrl) {
@@ -3121,7 +3124,7 @@ export function init() {
      */
     async function acquireProactiveVisionStream() {
         if (isHomeTutorialFeatureSuppressed()) return false;
-        var rememberedWindowCapture = { required: false, allowed: true };
+        var rememberedWindowCapture: RememberedCapture = { required: false, allowed: true };
         if (typeof window.prepareRememberedWindowCapture === 'function') {
             rememberedWindowCapture = await window.prepareRememberedWindowCapture();
             if (rememberedWindowCapture && rememberedWindowCapture.required
@@ -3182,7 +3185,7 @@ export function init() {
         var sessionControl = window.nekoSessionControl;
         var manualScreenShareActive = sessionControl && typeof sessionControl.isScreenSharing === 'function'
             ? sessionControl.isScreenSharing()
-            : !!(document.getElementById('screenButton') && document.getElementById('screenButton').classList.contains('active'));
+            : !!(document.getElementById('screenButton') && document.getElementById('screenButton')!.classList.contains('active'));
         if (manualScreenShareActive) {
             console.log('[主动视觉] 手动屏幕共享活跃中，不释放流');
             return;
@@ -3290,7 +3293,7 @@ export function init() {
     // locked:false（reason:'init'），那不是教程释放——彼时 app.js ready()
     // 还没过存储/页面配置屏障，提前武装会吃掉启动宽限（_proactiveStartupDelayApplied），
     // 甚至让定时器在 WebSocket 初始化前就挂着。
-    var _homeTutorialLockObserved = null;
+    var _homeTutorialLockObserved: boolean | null = null;
     window.addEventListener('neko:home-tutorial-lock-changed', function (event) {
         var detail = event && event.detail ? event.detail : {};
         var locked = detail.locked === true;
