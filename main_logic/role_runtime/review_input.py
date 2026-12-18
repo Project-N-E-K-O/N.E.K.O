@@ -131,13 +131,15 @@ def _dedicated_config():
     elif not url or not key:
         return None
     protocol = os.environ.get("NEKO_DELIBERATION_PROTOCOL", "").strip() or None
-    if provider == "anthropic" and not protocol:
+    config = dict(model=model, base_url=url, api_key=key, provider_type=provider, api_protocol=protocol)
+    if provider == "anthropic" and protocol is None:
+        # Existing Messages configurations only normalized the official base URL.
         try:
             if urlsplit(url).hostname == "api.anthropic.com":
-                protocol = "anthropic"  # The shared client handles the SDK's /v1 prefix.
+                config["normalize_sdk_base_url"] = True
         except ValueError:
             return None
-    return dict(model=model, base_url=url, api_key=key, provider_type=provider, api_protocol=protocol)
+    return config
 
 
 def _dedicated_reasoner(owner):
