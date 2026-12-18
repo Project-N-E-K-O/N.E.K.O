@@ -9,7 +9,8 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+
+from tests.env_overrides import override_environment
 
 _ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
@@ -109,8 +110,7 @@ class MaintenanceTests(unittest.TestCase):
         self.assertFalse((maintain.state_dir(self.repo) / "verified.json").exists())
 
     def setUp(self):
-        self.identity = patch.dict(
-            os.environ,
+        identity = override_environment(
             {
                 "GIT_AUTHOR_NAME": "Test",
                 "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -118,9 +118,8 @@ class MaintenanceTests(unittest.TestCase):
                 "GIT_COMMITTER_EMAIL": "test@example.invalid",
             },
         )
-        self.identity.start()
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.enterContext(identity)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.git("init", "-b", "local/test")
@@ -128,10 +127,6 @@ class MaintenanceTests(unittest.TestCase):
         (self.repo / "app").mkdir()
         (self.repo / "app/main.py").write_text("version = 1\n")
         self.commit("initial")
-
-    def tearDown(self):
-        self.temp.cleanup()
-        self.identity.stop()
 
     def git(self, *args):
         return (
@@ -361,21 +356,16 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(json.loads(stream.getvalue())["working_changes"], expected)
 
     def test_official_identity_allows_transport_rewrite_but_rejects_fork(self):
-        with patch.dict(
-            os.environ,
-            {
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": "url.git@github.com:.insteadOf",
-                "GIT_CONFIG_VALUE_0": "https://github.com/",
-            },
-        ):
-            self.assertTrue(self.git("remote", "get-url", "origin").startswith("git@"))
+        # Keep the rewrite in this disposable repo. The parent may already
+        # be using GIT_CONFIG_VALUE_0 with an inherited empty value.
+        self.git("config", "--local", "url.git@github.com:.insteadOf", "https://github.com/")
+        self.assertTrue(self.git("remote", "get-url", "origin").startswith("git@"))
+        maintain.official_required(self.repo)
+        self.git(
+            "remote", "set-url", "origin", "https://github.com/other/N.E.K.O.git"
+        )
+        with self.assertRaisesRegex(ValueError, "not the configured"):
             maintain.official_required(self.repo)
-            self.git(
-                "remote", "set-url", "origin", "https://github.com/other/N.E.K.O.git"
-            )
-            with self.assertRaisesRegex(ValueError, "not the configured"):
-                maintain.official_required(self.repo)
 
     @unittest.skipUnless(
         sys.platform.startswith("linux"), "Raw non-UTF-8 filenames require Linux"
