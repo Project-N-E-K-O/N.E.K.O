@@ -34,6 +34,13 @@ const MIGRATED_INIT_EXPORTS = {
   'static/app/app-react-chat-window/bootstrap-state-and-geometry.js': 'initBootstrapStateAndGeometry',
   'static/app/app-react-chat-window/standalone-window-adapter.js': 'initStandaloneWindowAdapter',
   'static/app/app-react-chat-window/game-lease-bridge.js': 'initGameLeaseBridge',
+  'static/app/app-react-chat-window/geometry-and-messages.js': 'initGeometryAndMessages',
+  'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js': 'initMessageBundleActionsAndPrompts',
+  'static/app/app-react-chat-window/minimize-and-idle-dock.js': 'initMinimizeAndIdleDock',
+  'static/app/app-react-chat-window/minimized-yarn-ball.js': 'initMinimizedYarnBall',
+  'static/app/app-react-chat-window/minimized-message-preview.js': 'initMinimizedMessagePreview',
+  'static/app/app-react-chat-window/same-window-host.js': 'initSameWindowHost',
+  'static/app/app-react-chat-window/legacy-desktop-shim.js': 'initLegacyDesktopShim',
 };
 function loadChatPart(dom, relPath) {
   const initExport = MIGRATED_INIT_EXPORTS[relPath];
@@ -227,6 +234,7 @@ async function createChatPage(t, options = {}) {
   }
   const vmContext = dom.getInternalVMContext();
   runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext, { repoRoot: ROOT }).initChatHostCoreDomain();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext, { repoRoot: ROOT }).initChatHostSurfaceDomain();
   runJsPartsInNewContext(PARTS_DIR, vmContext, { repoRoot: ROOT });
   await flush();
   return page;
@@ -1107,7 +1115,7 @@ test('legacy standalone chat toggles .neko-e-collapsed during 83x83 shrink witho
 
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
-  w.eval(read('static/app/app-react-chat-window/legacy-desktop-shim.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/legacy-desktop-shim.js');
   loadChatPart(dom, 'static/app/app-react-chat-window/game-lease-bridge.js');
   w.nekoLegacyDesktopShim.init();
   w.nekoGameLeaseBridge.init();
@@ -1153,7 +1161,7 @@ test('Pure Web full-mode async collapse tracks ownership across .is-collapsing a
 
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
-  w.eval(read('static/app/app-react-chat-window/legacy-desktop-shim.js'));
+  loadChatPart(dom, 'static/app/app-react-chat-window/legacy-desktop-shim.js');
   loadChatPart(dom, 'static/app/app-react-chat-window/game-lease-bridge.js');
 
   const machine = w.__appReactChatWindowParts.shellStateMachine;

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -12,25 +13,24 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import main_logic.omni_realtime_client as omni_pkg
-from main_logic.omni_realtime_client import (
-    OmniRealtimeClient,
-    RealtimeTransportCapabilities,
-    RealtimeTransportKind,
-    _arbiter_dispatch,
-    _arbiter_events,
-    _arbiter_recovery,
-    _arbiter_tracing,
-    _arbiter_types,
-    _response_arbiter,
-)
 from main_logic.omni_realtime_client._transport_contract import (
     GEMINI_LIVE_TRANSPORT_ADAPTER,
     GEMINI_LIVE_TRANSPORT_CAPABILITIES,
     WEBSOCKET_TRANSPORT_ADAPTER,
     WEBSOCKET_TRANSPORT_CAPABILITIES,
     RealtimeTransportAdapter,
+    RealtimeTransportCapabilities,
+    RealtimeTransportKind,
     resolve_realtime_transport_adapter,
 )
+
+OmniRealtimeClient = omni_pkg.OmniRealtimeClient
+_arbiter_dispatch = omni_pkg._arbiter_dispatch
+_arbiter_events = omni_pkg._arbiter_events
+_arbiter_recovery = omni_pkg._arbiter_recovery
+_arbiter_tracing = omni_pkg._arbiter_tracing
+_arbiter_types = omni_pkg._arbiter_types
+_response_arbiter = omni_pkg._response_arbiter
 
 _PKG_DIR = Path("main_logic/omni_realtime_client")
 _ARBITER_MIXIN_FILES = (
@@ -92,7 +92,8 @@ def _annotation_node_ids(tree: ast.AST) -> set[int]:
 
 @pytest.mark.unit
 def test_package_and_arbiter_facade_identity_exports():
-    assert omni_pkg.OmniRealtimeClient is OmniRealtimeClient
+    client_mod = importlib.import_module("main_logic.omni_realtime_client._client")
+    assert omni_pkg.OmniRealtimeClient is client_mod.OmniRealtimeClient
     assert omni_pkg.RealtimeTransportKind is RealtimeTransportKind
     assert omni_pkg.RealtimeTransportCapabilities is RealtimeTransportCapabilities
 
@@ -277,7 +278,8 @@ async def test_arbiter_late_binding_item_delete_confirm_timeout(monkeypatch):
         recorded_wait_timeouts.append(timeout)
         return await real_wait(fs, timeout=timeout, **kwargs)
 
-    monkeypatch.setattr(_response_arbiter, "_ITEM_DELETE_CONFIRM_TIMEOUT", 0.015)
+    # Use >= 0.08s so Windows 15.6ms timer granularity cannot exhaust the budget before asyncio.wait.
+    monkeypatch.setattr(_response_arbiter, "_ITEM_DELETE_CONFIRM_TIMEOUT", 0.08)
     monkeypatch.setattr(_response_arbiter.asyncio, "wait", _spy_wait)
 
     arbiter = _response_arbiter.RealtimeResponseArbiter(AsyncMock())
@@ -310,7 +312,7 @@ async def test_arbiter_late_binding_item_delete_confirm_timeout(monkeypatch):
 
     assert len(recorded_wait_timeouts) == 1
     assert recorded_wait_timeouts[0] is not None
-    assert 0.0 < recorded_wait_timeouts[0] <= 0.015 + 1e-6
+    assert 0.0 < recorded_wait_timeouts[0] <= 0.08 + 1e-6
 
 
 @pytest.mark.unit

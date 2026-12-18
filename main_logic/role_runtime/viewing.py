@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from weakref import WeakSet
 
 from main_logic.media_session import Evidence, MediaSession, Playback
 
@@ -37,6 +40,46 @@ class _Shown:
     expires: float
 
 
+class Invitation:
+    """One text invitation on this controller and this running session."""
+
+    # Pending previews share the single desktop selector. A new invitation
+    # invalidates their choice, never the already playing role or its video.
+    _previews: WeakSet[asyncio.Event] = WeakSet()
+
+    def watch_selection(self):
+        changed = asyncio.Event()
+        self._previews.add(changed)
+        return changed
+
+    def __init__(self, owner):
+        from .settings import browser_extension
+
+        self.owner = owner
+        self.controller = getattr(owner.manager, "websocket", None)
+        self.session = getattr(owner.manager, "session", None)
+        self.generation = owner.reload_generation
+        self.extension = browser_extension()
+        self.role = owner.manager.lanlan_name
+        self.identifier = uuid.uuid4().hex
+        self.retired = asyncio.Event()
+        self.expires = time.monotonic() + 60
+        for changed in tuple(self._previews):
+            changed.set()
+
+    def current(self):
+        from .settings import browser_extension
+
+        manager = self.owner.manager
+        return (
+            self.owner.current() and self.owner.reload_generation == self.generation
+            and manager.lanlan_name == self.role
+            and self.controller is not None and self.controller is getattr(manager, "websocket", None)
+            and self.session is not None and self.session is getattr(manager, "session", None)
+            and self.extension and self.extension == browser_extension()
+        )
+
+
 class Viewing:
     """A new selection replaces the previous one, regardless of the source."""
 
@@ -50,8 +93,31 @@ class Viewing:
         self._position: tuple[float, str, float] | None = None
         self._shown: _Shown | None = None
         self.unregister = None
+        self.invitation = self.browser = None
+        self._invited_at = None
+        self._browser_choice = self._browser_observed = 0
 
-    def _reset(self, identifier: str | None = None):
+    def withdraw_invitation(self):
+        if self.invitation is not None:
+            self.invitation.retired.set()
+            self.invitation = None
+
+    def stop_sharing(self):
+        self.withdraw_invitation()
+        if self.browser is not None:
+            self.browser.close()
+
+    def session_ended(self, session):
+        if ((self.browser is not None and self.browser.session is session)
+                or (self.invitation is not None and self.invitation.session is session)):
+            self.stop_sharing()
+
+    def _reset(self):
+        self.stop_sharing()
+        self.clear_local_source()
+
+    def clear_local_source(self, identifier: str | None = None):
+        """Retire only local playback. An ending report is not a new selection."""
         self._watch = identifier
         self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
         self.media.clear()
@@ -64,13 +130,40 @@ class Viewing:
 
     def interrupt(self):
         self.media.interrupt()
+        if self.browser is not None:
+            self.browser.interrupt()
         if self._shown and self._shown.revision + 1 != self.owner.input_revision:
             self._shown = None
 
-    def selected(self, identifier: str):
-        """After start_watch succeeds. Selection alone proves no playback."""
-        if self.owner.current():
-            self._reset(identifier)
+    def accept_browser(self, browser):
+        """Confirmation supersedes older choices, but is not yet playback."""
+        self.withdraw_invitation()
+        self._browser_choice += 1
+        self.browser = browser
+
+    def browser_started(self):
+        """Keep the last takeover even after the browser stops sharing."""
+        self._browser_observed = self._browser_choice
+        self.clear_local_source()
+
+    def selection_snapshot(self) -> tuple[int, Invitation | None]:
+        return self._browser_choice, self.invitation
+
+    def selected(self, identifier: str, *, started: tuple[int, Invitation | None] | None = None) -> bool:
+        """Return false only when newer browser playback superseded this pick."""
+        choice, invitation = started if started is not None else self.selection_snapshot()
+        if self._browser_observed > choice:
+            return False
+        if not self.owner.current():
+            return True  # standalone playback remains available without a role
+        if self.invitation is invitation:
+            self.withdraw_invitation()
+        if self.browser is not None and self._browser_choice == choice:
+            self.browser.close()
+        # A newer invitation or ready channel can still be declined. Keep
+        # this local movie until the browser's first actual playback sample.
+        self.clear_local_source(identifier)
+        return True
 
     def record(self, identifier: str, kind: str, position: float, observed: float):
         """After record_watch succeeds. Ignore stale writes and unconfirmed audio."""
@@ -81,10 +174,10 @@ class Viewing:
         if self._ended_at is not None and observed < self._ended_at:
             return
         if kind == "exit":
-            self._reset()
+            self.clear_local_source()
         elif kind == "ended":
             # Replay reuses the watch ID. A trailing progress event is not a replay.
-            self._reset(identifier)
+            self.clear_local_source(identifier)
             self._ended_at = observed
         elif kind in {"play", "pause", "seek", "progress", "rate"}:
             if self._ended_at is not None and (kind != "play" or observed <= self._ended_at):
@@ -131,6 +224,18 @@ class Viewing:
         if turn.owner is not self.owner or not turn.can_read_advice or not turn.current():
             return None
         text = turn.text.strip().rstrip("？?！!。").strip()
+        if turn.source == "text" and self._invited_at != turn.revision:
+            from main_logic import desk_intent
+            from .settings import browser_extension
+
+            intent = desk_intent.parse(turn.text)
+            if intent in desk_intent.MODE_INTENTS:
+                self.stop_sharing()
+            if intent == "watch" and browser_extension():
+                self._invited_at = turn.revision
+                self.invitation = Invitation(self.owner)
+        if self.browser is not None and len(text) <= 64 and _QUIP.fullmatch(text):
+            return self.browser.follow_up(turn)
         if len(text) > 64:
             return None
         if self._shown is not None and _QUIP.fullmatch(text):

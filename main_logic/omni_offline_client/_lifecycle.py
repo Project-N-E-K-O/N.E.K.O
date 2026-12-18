@@ -642,10 +642,12 @@ class _LifecycleMixin:
         images: Optional[list] = None,
         completion_mode: str = "proactive",
         persist_response: bool = True,
+        allow_tools: bool = True,
         on_committed: Optional[Callable[[], None]] = None,
         on_committed_text: Optional[Callable[[str], None]] = None,
         response_done_callback: Optional[Callable[[], Awaitable[None]]] = None,
         reply_owner: Any = None,
+        _before_request: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Send a fire-and-forget instruction to the LLM and stream the response.
 
@@ -1105,6 +1107,8 @@ class _LifecycleMixin:
                     async for chunk in self._astream_visible_with_tools(
                         _turn_messages,
                         _instruction=_ephemeral_msg,
+                        _allow_tools=allow_tools,
+                        **({"_before_request": _before_request} if _before_request is not None else {}),
                         _tool_rounds=_turn_tool_rounds,
                         # Like stream_text, survive across attempts and release centrally in finally
                         # below.

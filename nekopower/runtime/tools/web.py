@@ -408,8 +408,12 @@ async def _request_once(client: Any, parts: SplitResult, proxied: bool) -> Any:
     return await client.send(request, stream=True)
 
 
-async def fetch_page(raw_url: str) -> FetchedPage:
-    """Fetch one URL, following same-origin redirects only."""
+class ProxyRequired(ToolError):
+    """The selected route requires a proxy but this caller cannot use one."""
+
+
+async def fetch_page(raw_url: str, *, skip_proxied: bool = False) -> FetchedPage:
+    """Fetch a page, optionally declining a proxy route without changing it."""
     import httpx
 
     from utils.http_client import ensure_user_agent
@@ -419,6 +423,8 @@ async def fetch_page(raw_url: str) -> FetchedPage:
     # Redirects are followed within one origin only, so this holds for all of them.
     proxy = select_proxy(current)
     proxied = proxy is not None
+    if proxied and skip_proxied:
+        raise ProxyRequired("This source requires a proxy.")
     timeout = httpx.Timeout(FETCH_TIMEOUT_SECONDS)
     try:
         client = httpx.AsyncClient(

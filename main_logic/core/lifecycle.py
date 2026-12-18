@@ -25,6 +25,7 @@ import json
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Any
 from websockets import exceptions as web_exceptions
 from fastapi import WebSocket, WebSocketDisconnect
 from main_logic.omni_realtime_client import OmniRealtimeClient
@@ -35,7 +36,6 @@ from main_logic.session_state import (
     set_manager_hot_swap_imminent,
     set_manager_session_active,
     set_manager_session_ready,
-    set_manager_voice_turn_wrap_up_hold,
 )
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
@@ -54,7 +54,6 @@ from main_logic.proactive_delivery import (
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
 from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
-from utils.recent_file import next_recent_context
 from utils.game_route_state import get_active_game_route_generation_identity
 from queue import Empty
 from uuid import uuid4
@@ -89,9 +88,99 @@ from .multimodal_turn import (
     multimodal_turn_after_revocation,
     multimodal_turn_attachment_kwargs,
 )
+from .session_renewal import ManagerSessionRenewalHost, SessionRenewalCoordinator
+from .session_start_guard import ManagerSessionStartGuardHost, SessionStartGuardCoordinator
 
 class LifecycleMixin:
     """Session lifecycle methods (see module docstring)."""
+
+    @staticmethod
+    def _create_session_start_guard_coordinator(mgr: Any) -> SessionStartGuardCoordinator:
+        """Construct a ``SessionStartGuardCoordinator`` bound to ``mgr`` with late module hooks."""
+        host = ManagerSessionStartGuardHost(
+            mgr,
+            default_owner_cls=LifecycleMixin,
+            get_asyncio_module=lambda: asyncio,
+            get_frontend_start_timeout_s=lambda: float(FRONTEND_START_SESSION_TIMEOUT_SECONDS),
+            get_stage2_lifecycle=lambda: LifecycleMixin._get_stage2_lifecycle(mgr),
+        )
+        return SessionStartGuardCoordinator(host)
+
+    @staticmethod
+    def _ensure_session_start_guard_coordinator(mgr: Any) -> SessionStartGuardCoordinator:
+        """Return ``mgr``'s ``SessionStartGuardCoordinator``, lazily initializing bare stubs."""
+        mgr_dict = getattr(mgr, "__dict__", None)
+        if isinstance(mgr_dict, dict):
+            existing = mgr_dict.get("_session_start_guard")
+            if isinstance(existing, SessionStartGuardCoordinator):
+                return existing
+            coord = LifecycleMixin._create_session_start_guard_coordinator(mgr)
+            mgr_dict["_session_start_guard"] = coord
+            return coord
+        existing = getattr(mgr, "_session_start_guard", None)
+        if isinstance(existing, SessionStartGuardCoordinator):
+            return existing
+        coord = LifecycleMixin._create_session_start_guard_coordinator(mgr)
+        try:
+            setattr(mgr, "_session_start_guard", coord)
+        except AttributeError:
+            pass
+        return coord
+
+    def _init_session_start_guard_coordinator(self) -> SessionStartGuardCoordinator:
+        """Create and bind the explicit ``SessionStartGuardCoordinator`` collaborator."""
+        coord = LifecycleMixin._create_session_start_guard_coordinator(self)
+        self._session_start_guard = coord
+        return coord
+
+    @property
+    def session_start_guard_coordinator(self) -> SessionStartGuardCoordinator:
+        """Explicit collaborator owning session-start collision and circuit-breaker guards."""
+        return LifecycleMixin._ensure_session_start_guard_coordinator(self)
+
+    @staticmethod
+    def _create_session_renewal_coordinator(mgr: Any) -> SessionRenewalCoordinator:
+        """Construct a ``SessionRenewalCoordinator`` bound to ``mgr`` with late module hooks."""
+        host = ManagerSessionRenewalHost(
+            mgr,
+            default_owner_cls=LifecycleMixin,
+            get_stage2_lifecycle=lambda: LifecycleMixin._get_stage2_lifecycle(mgr),
+            get_memory_flush_wait_s=lambda: float(_MEMORY_FLUSH_WAIT_S),
+            get_hot_swap_new_dialog_timeout_s=lambda: float(_HOT_SWAP_NEW_DIALOG_TIMEOUT_S),
+        )
+        return SessionRenewalCoordinator(host)
+
+    @staticmethod
+    def _ensure_session_renewal_coordinator(mgr: Any) -> SessionRenewalCoordinator:
+        """Return ``mgr``'s ``SessionRenewalCoordinator``, lazily initializing bare stubs."""
+        mgr_dict = getattr(mgr, "__dict__", None)
+        if isinstance(mgr_dict, dict):
+            existing = mgr_dict.get("_session_renewal")
+            if isinstance(existing, SessionRenewalCoordinator):
+                return existing
+            coord = LifecycleMixin._create_session_renewal_coordinator(mgr)
+            mgr_dict["_session_renewal"] = coord
+            return coord
+        existing = getattr(mgr, "_session_renewal", None)
+        if isinstance(existing, SessionRenewalCoordinator):
+            return existing
+        coord = LifecycleMixin._create_session_renewal_coordinator(mgr)
+        try:
+            setattr(mgr, "_session_renewal", coord)
+        except AttributeError:
+            pass
+        return coord
+
+    def _init_session_renewal_coordinator(self) -> SessionRenewalCoordinator:
+        """Create and bind the explicit ``SessionRenewalCoordinator`` collaborator."""
+        coord = LifecycleMixin._create_session_renewal_coordinator(self)
+        self._session_renewal = coord
+        return coord
+
+    @property
+    def session_renewal_coordinator(self) -> SessionRenewalCoordinator:
+        """Explicit collaborator owning session renewal, preparation cleanup, and memory barriers."""
+        return LifecycleMixin._ensure_session_renewal_coordinator(self)
 
     def is_goodbye_silent(self) -> bool:
         """Whether cat-mode silence after being asked to leave is in effect."""
@@ -609,130 +698,23 @@ class LifecycleMixin:
             logger.info("⏭️ _teardown_pending: expected_session no longer matches pending_session, skipping")
 
     async def _reset_preparation_state(self, clear_main_cache=False, from_final_swap=False):
-        """[Hot-swap related] Helper to reset flags and pending components related to new session prep.
-        
-        async because we await cancelled tasks to guarantee they have exited
-        before clearing references — prevents >2 concurrent OmniRealtimeClient.
-        """
-        self.is_preparing_new_session = False
-        self._require_context_append_current_delivery = False
-        self.summary_triggered_time = None
-        self._memory_summary_boundary_id = None
-        self.initial_cache_snapshot_len = 0
-        self._primed_context_snapshot = None
-        
-        # Snapshot task refs, cancel, await completion, THEN clear.
-        # This ensures CancelledError handlers (e.g. _cleanup_pending_session_resources)
-        # finish before we drop references, preventing races with newly created tasks.
-        bg_task_ref = self.background_preparation_task
-        swap_task_ref = self.final_swap_task if not from_final_swap else None
-        # Self-reference guard: final_swap_task often calls this cleanup itself (swap abort handlers,
-        # entry guards, and prime-failure exits omit from_final_swap). Canceling the current task delivers
-        # CancelledError at gather below into the caller's except block, truncating all subsequent
-        # cleanup. Production-topology tests found swap fail-close/recovery tails unreachable this way;
-        # entry guards before try can also leave is_hot_swap_imminent stuck True after reset.
-        # Never cancel or await the current task, since awaiting oneself deadlocks.
-        _current_task = asyncio.current_task()
-        if bg_task_ref is _current_task:
-            bg_task_ref = None
-        if swap_task_ref is _current_task:
-            swap_task_ref = None
-
-        tasks_to_await = []
-        if bg_task_ref and not bg_task_ref.done():
-            bg_task_ref.cancel()
-            tasks_to_await.append(bg_task_ref)
-        if swap_task_ref and not swap_task_ref.done():
-            swap_task_ref.cancel()
-            tasks_to_await.append(swap_task_ref)
-        # Parallel wait: bg and swap tasks are canceled; sequential waits cost up to 4s, gather caps this at 2s.
-        if tasks_to_await:
-            async def _wait_one(t):
-                try:
-                    await asyncio.wait_for(t, timeout=2.0)
-                except (asyncio.CancelledError, asyncio.TimeoutError):
-                    # Cleanup path: canceled tasks necessarily raise one of these two; swallow them.
-                    pass
-                except Exception as e:
-                    # Unexpected exceptions must not block readiness reset; log debug for diagnosis.
-                    logger.debug(f"_wait_one: ignored unexpected exception: {e}")
-            await asyncio.gather(*(_wait_one(t) for t in tasks_to_await), return_exceptions=True)
-        
-        if self.background_preparation_task is bg_task_ref:
-            self.background_preparation_task = None
-        if not from_final_swap and self.final_swap_task is swap_task_ref:
-            self.final_swap_task = None
-        self.pending_session_warmed_up_event = None
-        self.pending_session_final_prime_complete_event = None
-        self.pending_use_tts = None
-        self._pending_tts_disabled = None
-
-        if clear_main_cache:
-            self.message_cache_for_new_session = []
-            self.initial_next_session_context_snapshot_len = 0
+        """[Hot-swap related] Helper to reset flags and pending components related to new session prep."""
+        await LifecycleMixin._ensure_session_renewal_coordinator(self).reset_preparation_state(
+            clear_main_cache=clear_main_cache,
+            from_final_swap=from_final_swap,
+        )
 
     async def _cleanup_pending_session_resources(self):
-        """[Hot-swap related] Safely cleans up ONLY PENDING connector and session if they exist AND are not the current main session.
-
-        The close runs as a task this manager owns and every caller awaits it
-        through ``shield``. Its usual caller is the background prep task's
-        CancelledError handler, and ``_reset_preparation_state`` caps its wait
-        at 2s by cancelling that same task a second time — which, when the
-        close was awaited directly, interrupted it after the reference had
-        already been dropped: nobody left to finish closing the socket, and
-        ``_wait_one`` swallows the timeout so the reset reports success. The
-        cap now bounds only how long the caller waits.
-        """
-        # Stop any listener specifically for the pending session (if different from main listener structure)
-        # The _listen_for_pending_session_response tasks are short-lived and managed by their callers.
-        session, self.pending_session = self.pending_session, None
-        if session:
-            task = asyncio.create_task(self._close_detached_pending_session(session))
-            self._pending_session_close_tasks.add(task)
-            task.add_done_callback(self._pending_session_close_tasks.discard)
-            await asyncio.shield(task)
+        """[Hot-swap related] Safely cleans up ONLY PENDING connector and session."""
+        await LifecycleMixin._ensure_session_renewal_coordinator(self).cleanup_pending_session_resources()
 
     async def _close_detached_pending_session(self, session):
         """Close a pending session that no longer has a slot to be cleared from."""
-        try:
-            logger.info("🧹 清理pending_session资源...")
-            await self._close_owned_session(session)
-            logger.info("✅ Pending session已关闭")
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.error(f"💥 清理pending_session时出错: {e}")
+        await LifecycleMixin._ensure_session_renewal_coordinator(self).close_detached_pending_session(session)
 
     async def _init_renew_status(self):
-        # Retire pending proactive HTTP work before teardown's first await.
-        self._proactive_screenshot_request_id = None
-        # A reply this end cut short whose completion is the session-level
-        # callback (an independent-ASR voice reply, a proactive one) never
-        # runs it: the retired connection's output callbacks are dropped
-        # (_bind_owned_output_callbacks). Close its AI turn here, or what it
-        # said rides the next session's first turn end into the tracker as
-        # part of that reply. cross_server needs nothing: the session end
-        # closes its turn. Done before this method's first await.
-        if getattr(self, "_current_ai_turn_text", "") or getattr(
-            self, "_discarded_turn_open", False
-        ):
-            self._flush_ai_turn_text_to_tracker()
-        await self._reset_preparation_state(True)
-        self.session_start_time = None
-        await self._cleanup_pending_session_resources()  # The manager owns closure, so cancellation cannot lose it.
-        set_manager_hot_swap_imminent(self, False)
-        self._turn_wrap_up_owed = False
-        set_manager_voice_turn_wrap_up_hold(self, None)
-        # The state machine is per-manager, reusing one instance across start_session/end_session.
-        # If the prior proactive turn's WebSocket disconnects during PHASE1/PHASE2 before PROACTIVE_DONE
-        # fires, phase/_preempted leaks into the new session and blocks can_start_proactive.
-        # Teardown must use force=True: default reset() no-ops during active phases to protect
-        # auto-start, but end_session ends the entire turn and must force cleanup.
-        await self.state.reset(force=True)
-        # Symmetric with SM.reset clearing focus: isolate scorer cadence baselines by session, preventing new sessions
-        # from inheriting previous message-length baselines. Master emotion profiles are session-isolated too.
-        self._focus_scorer.reset()
-        self._master_emotion.reset()
+        """Reset renewal/preparation state, flush open AI turns, and force-reset SM/scorers."""
+        await LifecycleMixin._ensure_session_renewal_coordinator(self).init_renew_status()
 
     def _realtime_base_url(self) -> str:
         """Read the realtime route's base_url, for the native voice routing host remap
@@ -746,163 +728,28 @@ class LifecycleMixin:
         self, e: BaseException, input_mode: str, diag_start: float,
         *, request_id=None, also_notify=None,
     ) -> None:
-        """Unified handling of session start failure: log, send the status code, send_session_failed, cleanup.
-
-        Used by start_session's outer except, covering both the prelude
-        (_cleanup_pending_session_resources / end_session etc.) and the gather
-        block, so the frontend doesn't get stuck on preparing.
-        """
-        self.session_start_failure_count += 1
-        self.session_start_last_failure_time = datetime.now()
-        logger.error(f"[语音会话诊断] start_session 失败 (总耗时: {time.time() - diag_start:.2f}秒): {e}")
-        # Telemetry: voice-session startup failure in a voice-first desktop pet means voice breaks before the user speaks,
-        # silently losing D1 users (currently invisible). Use exception class names as low-cardinality reason enums.
-        # Count **audio mode only**: this handler serves text/audio start_session; text startup failures must not
-        # pollute voice_setup_failed. Best-effort instrumentation must not block failure cleanup.
-        if input_mode == 'audio':
-            try:
-                from utils.instrument import counter as _instr_counter
-                _instr_counter("voice_setup_failed", reason=type(e).__name__[:32])
-            except Exception:
-                pass  # Best-effort telemetry: unavailable instrumentation must not block failure cleanup.
-        error_str = str(e) or ("Session startup timed out" if isinstance(e, TimeoutError) else "")
-
-        is_memory_server_error = isinstance(e, ConnectionError) and any(
-            kw in error_str.lower() for kw in ["memory server", "记忆服务"]
+        """Unified handling of session start failure: log, send the status code, send_session_failed, cleanup."""
+        await LifecycleMixin._ensure_session_start_guard_coordinator(self).handle_start_exception(
+            e,
+            input_mode,
+            diag_start,
+            request_id=request_id,
+            also_notify=also_notify,
         )
-
-        if is_memory_server_error:
-            logger.error(f"🧠 {error_str}")
-            await self.send_status(json.dumps({"code": "MEMORY_SERVER_NOT_RUNNING"}))
-            self._check_start_operation()
-            # Exclude Memory Server errors from failure counts: these are configuration issues, not network failures.
-            self.session_start_failure_count -= 1
-            self._memory_error_retry_after = time.time() + self._memory_error_cooldown_seconds
-        else:
-            error_message = f"Error starting session: {e}"
-            logger.exception(f"💥 {error_message} (失败次数: {self.session_start_failure_count})")
-
-            if self.session_start_failure_count >= self.session_start_max_failures:
-                # Emit CRITICAL + status only when the circuit **just trips**; subsequent failures
-                # are intercepted by start_session's early return (theoretically never reaching here), emitting CRITICAL once.
-                if not self._session_start_circuit_open:
-                    self._session_start_circuit_open = True
-                    critical_message = f"⛔ Session启动连续失败{self.session_start_failure_count}次，已停止自动重试。请检查网络连接和API配置，然后刷新页面重试。"
-                    logger.critical(critical_message)
-                    await self.send_status(json.dumps({"code": "SESSION_START_CRITICAL", "details": {"count": self.session_start_failure_count}}))
-                    self._check_start_operation()
-            else:
-                await self.send_status(json.dumps({"code": "SESSION_START_FAILED", "details": {"error": error_str, "count": self.session_start_failure_count}}))
-                self._check_start_operation()
-
-            if isinstance(e, TimeoutError):
-                await self.send_status(json.dumps({"code": "CONNECTION_TIMEOUT", "details": {"error": error_str}}))
-                self._check_start_operation()
-            elif 'WinError 10061' in error_str or 'WinError 10054' in error_str:
-                if str(self.memory_server_port) in error_str or '48912' in error_str:
-                    await self.send_status(json.dumps({"code": "MEMORY_SERVER_CRASHED", "details": {"port": self.memory_server_port}}))
-                    self._check_start_operation()
-                else:
-                    await self.send_status(json.dumps({"code": "CONNECTION_REFUSED"}))
-                    self._check_start_operation()
-            elif ('401' in error_str or 'unauthorized' in error_str.lower()
-                    or 'authentication' in error_str.lower()
-                    or 'incorrect api key' in error_str.lower()
-                    or 'invalid_api_key' in error_str.lower()
-                    or ('invalid' in error_str.lower() and 'key' in error_str.lower())):
-                await self.send_status(json.dumps({"code": "API_KEY_REJECTED"}))
-                self._check_start_operation()
-            elif '429' in error_str:
-                await self.send_status(json.dumps({"code": "API_RATE_LIMIT_SESSION"}))
-                self._check_start_operation()
-            elif 'HTTP 503' in error_str:
-                await self.send_status(json.dumps({"code": "UPSTREAM_SERVER_BUSY"}))
-                self._check_start_operation()
-            elif classify_provider_failure_text(error_str) == 'API_POLICY_VIOLATION':
-                safety_code = extract_safety_violation_error_code(error_str)
-                policy_payload = {"code": "API_POLICY_VIOLATION"}
-                if safety_code:
-                    policy_payload["details"] = {"finish_reason": safety_code}
-                await self.send_status(json.dumps(policy_payload))
-                self._check_start_operation()
-            elif classify_provider_failure_text(error_str) == 'API_QUOTA_TIME':
-                # Free servers reject a spent quota with a close frame right
-                # after the handshake, which can land inside start_session.
-                # Kept after 429 so "429 ... quota exceeded" stays a rate limit.
-                await self.send_status(json.dumps({"code": "API_QUOTA_TIME"}))
-                self._check_start_operation()
-            elif 'All connection attempts failed' in error_str:
-                await self.send_status(json.dumps({"code": "LLM_CONNECTION_FAILED"}))
-                self._check_start_operation()
-            else:
-                await self.send_status(json.dumps({"code": "CONNECTION_CLOSED_ABNORMAL", "details": {"error": error_str}}))
-                self._check_start_operation()
-
-        # Send before cleanup, which clears the websocket reference.
-        await self.send_session_failed(
-            input_mode, request_id=request_id, also_notify=also_notify,
-        )
-        self._check_start_operation()
-        if self._current_start_request() is not None:
-            # The frontend has a terminal result. Retirement owns the input
-            # clear, producers and physical close, and its barrier prevents the
-            # next start from using that state before handoff. Waiting for close
-            # here would extend an exhausted startup budget indefinitely.
-            self.request_end_session(by_server=True)
-            return
-        # reset_starting_count=False: called from failed start_session's except;
-        # that start_session's finally exclusively owns _starting_session_count guard
-        # and decrements it last. Clearing count here opens a window where the failed task
-        # has not fully finished but count is zero, allowing waiting cross-mode restarts to reenter and then be
-        # clobbered by residual cleanup clearing websocket and finally decrementing the guard (Codex P2).
-        self._check_start_operation()
-        await self.end_session(by_server=True, reset_starting_count=False)
-        self._check_start_operation()
-        # However reset_starting_count=False makes end_session's inactive-early path skip
-        # pending_input_data.clear(), coupled with guard release, leaving failed-start buffered input
-        # to be wrongly injected by the next successful startup's _flush_pending_input_data() (Codex P2).
-        # Explicitly clear this failed start's own input here: its finally still owns count (>0),
-        # so no concurrent start passes and the buffer can contain only this failed start's input; clearing is safe.
-        # Avoid changing end_session gating, preserving rebuild paths that also use reset_starting_count=False
-        # but require buffered-input replay.
-        async with self.input_cache_lock:
-            self._check_start_operation()
-            set_manager_session_ready(self, False)
-            self.pending_input_data.clear()
-            self._clear_pending_context_appends()
 
     @property
     def is_starting(self) -> bool:
-        """The window where the start_session coroutine is running but is_active isn't True yet.
-        Externals (e.g. the neko-switch path) use this to decide whether to keep
-        the current manager instance, avoiding replacing a manager mid-initialization
-        and leaking an orphan session.
-        """
-        return self._starting_session_count > 0
+        """The window where the start_session coroutine is running but is_active isn't True yet."""
+        return LifecycleMixin._ensure_session_start_guard_coordinator(self).is_starting
 
     @property
     def starting_input_mode(self):
         """Return the target mode being started, avoiding reads of an input_mode that hasn't finished switching."""
-        if self._starting_session_count <= 0:
-            return None
-        return self._starting_input_mode
+        return LifecycleMixin._ensure_session_start_guard_coordinator(self).starting_input_mode
 
     def reset_session_start_circuit(self) -> None:
-        """Clear the circuit breaker + failure counter + memory cooldown. Only for
-        websocket_router upon receiving an explicit user start_session action — that is
-        equivalent to "the user saw CRITICAL, chose to retry, and declares the config
-        fixed". So _memory_error_retry_after is cleared along the way; otherwise the
-        user would still wait an extra 10 seconds after starting the memory server.
-        Internal recovery paths must never call this, or the circuit breaker becomes
-        meaningless."""
-        if (self._session_start_circuit_open
-                or self.session_start_failure_count
-                or self._memory_error_retry_after):
-            logger.info(f"🔄 重置 session 启动熔断 (之前失败 {self.session_start_failure_count} 次)")
-        self._session_start_circuit_open = False
-        self.session_start_failure_count = 0
-        self.session_start_last_failure_time = None
-        self._memory_error_retry_after = 0
+        """Clear the circuit breaker + failure counter + memory cooldown."""
+        LifecycleMixin._ensure_session_start_guard_coordinator(self).reset_circuit()
 
     def shutdown(self) -> None:
         """Retire manager-owned tasks on replacement or character removal.
@@ -1227,238 +1074,20 @@ class LifecycleMixin:
         deadline=None,
         start_reload_generation=None,
     ):
-        """Handle a start request that collides with an in-flight start_session.
-
-        Returns True when the collision was fully handled here (same-mode dedup
-        ack, cross-mode restart, or drop) and the caller must return without
-        starting anything; False when no start is in flight.
-
-        NOTE: the no-collision fast path must stay await-free so the caller's
-        guard check -> increment sequence remains atomic on the event loop.
-        """
-        if self._starting_session_count <= 0:
-            return False
-        deadline = deadline or (asyncio.get_running_loop().time() + FRONTEND_START_SESSION_TIMEOUT_SECONDS)
-        inflight_operation = getattr(self, '_start_operation', None)
-        def inflight_is_current():
-            return inflight_operation is None or (
-                inflight_operation.valid
-                and getattr(self, '_start_operation', None) is inflight_operation
-            )
-        async def fail_deduped_request():
-            if request_id is not None:
-                await self.send_session_failed(
-                    input_mode, request_id=request_id, also_notify=websocket
-                )
-        # Another start_session, typically greeting auto-start, is in flight. Previously silently
-        # returning left frontend start_session awaiting a session_started acknowledgment
-        # that never arrived after deduplication, timing out and getting stuck after 15s. Race: user sends
-        # before greeting appears; greeting owns in-flight startup, then its acknowledgment precedes
-        # frontend waiting, leaving the frontend missing both paths.
-        #
-        # Resend acknowledgments only for **same-mode** deduplicated requests: in-flight startup uses its own mode.
-        # Reusing session_started(text) across modes (greeting starts text while another request asks for audio)
-        # would switch frontend UI to text and resolve its promise while the requested
-        # audio session never started (CodeRabbit).
-        if (self._starting_input_mode or input_mode) == input_mode:
-            logger.warning("⚠️ Session正在启动中，等 in-flight 启动落定后给本请求补发 session_started")
-            # Wait for in-flight startup to **settle itself**, returning _starting_session_count to zero.
-            # Do not predicate on session_ready: it may retain True from the previous session
-            # until in-flight start passes several awaits and resets it. The loop would skip
-            # immediately, falsely reporting started before actual readiness (Codex P1).
-            # Reserve time to deliver failure notifications for request_id-bearing frontend calls, preventing their
-            # 15s timeout from sending end_session and closing a session that completes afterward.
-            #
-            # Snapshot this request's voice-lease identity on entry: waiting may take over ten seconds, and a third
-            # audio start may claim the microphone meanwhile. Rerouting for that holder using **this displaced request's**
-            # handshake would misconfigure the new owner's route. The new holder follows this path itself
-            # with a matching snapshot, so skipping here loses nothing (Codex P2).
-            _lease_at_request = getattr(self, "_voice_lease_connection_id", "")
-            # Wall-clock baseline for frontend deadline remaining below. Do not use _waited:
-            # it accumulates nominal 50ms intervals, while event-loop stalls or oversleep can put real
-            # elapsed time seconds ahead, overestimating budget and permitting up to 12s of ASR
-            # connection work, delivering the replacement acknowledgment after frontend timeout (Codex P2).
-            response_deadline = deadline - (0.25 if request_id is not None else 0)
-            loop = asyncio.get_running_loop()
-            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
-            lifecycle_signal = lifecycle.lifecycle_changed if lifecycle is not None else None
-            if (
-                self._starting_session_count > 0
-                and inflight_is_current()
-                and loop.time() < response_deadline
-            ):
-                try:
-                    async with asyncio.timeout_at(response_deadline):
-                        while self._starting_session_count > 0 and inflight_is_current():
-                            if lifecycle_signal is not None:
-                                gen = lifecycle_signal.generation
-                                if self._starting_session_count <= 0 or not inflight_is_current():
-                                    break
-                                await lifecycle_signal.wait_change(gen)
-                            else:
-                                await asyncio.sleep(0.05)
-                except TimeoutError:
-                    pass
-            if not inflight_is_current():
-                await fail_deduped_request()
-                return True
-            # Resend session_started only when in-flight startup truly settled (count zero, loop exited
-            # by settlement rather than timeout) and the session is active, idempotent with
-            # in-flight startup's acknowledgment through the frontend's one-shot resolver. On timeout
-            # (count >0, startup unfinished), restart may leave self.session/is_active True from
-            # the previous session, making a resend falsely positive (Codex P1),
-            # so never send started then. Target failure only to this request_id, without
-            # canceling in-flight startup or failing other windows' requests.
-            if self._starting_session_count == 0 and self.session and self.is_active:
-                # Resent acknowledgments carry in-flight startup's routing decision (see
-                # send_session_started); this path never reruns decisions itself. That decision may be stale
-                # for this requester: claiming the voice lease invalidates the in-flight
-                # ASR start, which returns ASR_START_STALE, leaving routing at a blocked
-                # placeholder without status. Both windows then latch fail-closed and cannot reopen microphones
-                # during this session. Rerun routing before acknowledging so the acknowledgment
-                # carries this requester's actual route (see _rerun_route_for_deduped_start).
-                await self._rerun_route_for_deduped_start(
-                    input_mode,
-                    lease_connection_id=_lease_at_request,
-                    remaining_deadline_seconds=(
-                        deadline - asyncio.get_running_loop().time()
-                    ),
-                    handshake_override=handshake_override,
-                    resource_optimization_override=resource_optimization_override,
-                    provider_preference_override=provider_preference_override,
-                )
-                if not inflight_is_current():
-                    await fail_deduped_request()
-                    return True
-                # ``also_notify``: fail-closed rerouting revokes the lease, clearing
-                # _voice_lease_connection_id and the voice socket, removing this requester
-                # from every delivery surface (self.websocket may point to a newer window).
-                # It would await its 15s timeout, whose end_session tears down the newly started
-                # session. This request's ws is known; deliver directly too (Codex P2).
-                #
-                # Recheck microphone ownership **after** rerouting: provider connection awaits
-                # up to 12s, during which a third window can claim the microphone
-                # and settle a healthy route invisible to a pre-reroute snapshot (Codex P2).
-                # An empty lease does not mean ownership changed: this fail-closed attempt revoked it itself;
-                # routing is blocked and should be reported as such.
-                _lease_now = getattr(self, "_voice_lease_connection_id", "")
-                _lease_moved = bool(_lease_now) and _lease_now != _lease_at_request
-                #
-                # After ownership changes, acknowledgments must report blocked. Current _asr_route_mode
-                # belongs to the **new holder** and may already be native/independent;
-                # reporting that healthy route to this displaced requester would open its microphone,
-                # while server voice identity belongs to the new holder and every later PCM
-                # frame is discarded as stale, leaving another microphone speaking into nothing (Codex P2).
-                # Reporting blocked closes the UI cleanly fail-closed and permits retry.
-                await self.send_session_started(
-                    input_mode,
-                    request_id=request_id,
-                    also_notify=websocket,
-                    microphone_route_override="blocked" if _lease_moved else None,
-                )
-            else:
-                await fail_deduped_request()
-        elif user_initiated and _allow_cross_mode_restart:
-            # Cross-mode collision with explicit user startup: typically a proactive/greeting
-            # text auto-start is still in flight when the user requests voice conversation
-            # (audio). Previously silently returning discarded explicit audio intent,
-            # making the frontend wait 15s for an acknowledgment, then send end_session that also
-            # tears down proactive text startup and prevents its speech playback.
-            # Instead wait until in-flight startup settles (_starting_session_count zero),
-            # then recursively start a session in this mode, replacing the newly created old-mode session through
-            # _start_session_retire_previous cleanup. Do not reuse cross-mode
-            # acknowledgments, which switch UI to the wrong mode as explained above.
-            logger.warning("⚠️ Session正在启动中（跨模式），等 in-flight 落定后改起 %s 会话", input_mode)
-            # Snapshot user-abandonment count, incremented only by frontend/user end_session
-            # (see its beginning). True in-flight settlement clears count through its own finally,
-            # leaving abandon epoch unchanged; frontend timeout end_session clears count
-            # and increments abandon epoch. Restart only with count zero **and unchanged abandon epoch**,
-            # distinguishing actual settlement from abandoned startup cleared by end_session, avoiding orphan
-            # sessions after UI rejection (Codex P2). Never use _audio_stream_epoch:
-            # failed startup's by_server cleanup also increments it, wrongly treating still-awaited
-            # audio startup as abandoned and returning to the 15s empty wait (CodeRabbit).
-            _abandon_epoch = self._user_session_abandon_epoch
-            _expected_reload_gen = (
-                getattr(self, "_reload_generation", 0)
-                if start_reload_generation is None
-                else start_reload_generation
-            )
-            loop = asyncio.get_running_loop()
-            _wait_start = loop.time()
-            effective_deadline = min(
-                deadline,
-                _wait_start + _core_facade.CROSS_MODE_RESTART_WAIT_SECONDS,
-            )
-            if self._starting_session_count > 0 and _wait_start < effective_deadline:
-                try:
-                    async with asyncio.timeout_at(effective_deadline):
-                        while self._starting_session_count > 0:
-                            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
-                            if (
-                                lifecycle is not None
-                                and not lifecycle.start_settled_event.is_set()
-                            ):
-                                settled_event = lifecycle.start_settled_event
-                                if self._starting_session_count <= 0:
-                                    break
-                                await settled_event.wait()
-                            else:
-                                await asyncio.sleep(0.05)
-                except TimeoutError:
-                    pass
-            _waited = max(0.0, loop.time() - _wait_start)
-            # Both connection conditions must hold before restarting:
-            #   1) This request's ws parameter remains connected. Failed in-flight startup's
-            #      _handle_session_start_exception -> cleanup() clears self.websocket to
-            #      None while the browser connection remains open. Restart must still work here, avoiding a 15s audio wait
-            #      (Codex P2). Inspect parameter ws connection state, not self.websocket; actual browser refresh/disconnection
-            #      makes that parameter ws DISCONNECTED.
-            #   2) self.websocket still equals this connection or None. A different new connection
-            #      indicates reconnection; never restart with old ws and compete against the new connection (Codex P2 stale ws).
-            try:
-                _param_ws_connected = (
-                    websocket is not None
-                    and hasattr(websocket, 'client_state')
-                    and websocket.client_state == websocket.client_state.CONNECTED
-                )
-            except Exception:  # noqa: BLE001
-                _param_ws_connected = False
-            _self_ws_ok = (
-                not getattr(self, "_reload_pending", False)
-                and getattr(self, "_reload_generation", 0) == _expected_reload_gen
-                and (self.websocket is websocket or self.websocket is None)
-            )
-            if self._starting_session_count != 0:
-                logger.warning("⚠️ 跨模式等待 in-flight 启动超时（%.1fs，留余量给重启），放弃改起 %s", _waited, input_mode)
-            elif self._user_session_abandon_epoch != _abandon_epoch:
-                logger.warning("⚠️ 跨模式等待期间用户主动结束了启动（已放弃），不再改起 %s", input_mode)
-            elif not (_param_ws_connected and _self_ws_ok):
-                logger.warning("⚠️ 跨模式等待期间 websocket 已断连/被新连接替换，不再改起 %s", input_mode)
-            else:
-                # In-flight startup settled cleanly with a live connection: recursively start the target mode.
-                # Clear the circuit breaker first: explicit user requests should do so per websocket_router, but
-                # _starting_session_count>0 prevented it earlier. If failed in-flight startup tripped it,
-                # recursion silently returns at start_session's opening breaker check without session_failed, leaving frontend waiting
-                # 15s. Clear here so restart either succeeds or reports normal failure (Codex P2).
-                # Disable cross-mode restart on reentry (_allow_cross_mode_restart=False), limiting recursion to depth 1;
-                # a second collision returns silently instead of recursing unboundedly (greptile P2). No await precedes the
-                # _starting_session_count guard check, making count-zero detection through reentry atomic.
-                self.reset_session_start_circuit()
-                await self.start_session(
-                    websocket,
-                    new,
-                    input_mode,
-                    user_initiated=True,
-                    _allow_cross_mode_restart=False,
-                    request_id=request_id,
-                    handshake_override=handshake_override,
-                    resource_optimization_override=resource_optimization_override,
-                    provider_preference_override=provider_preference_override,
-                    _deadline=deadline,
-                )
-        else:
-            logger.warning("⚠️ Session正在启动中（跨模式重复请求），忽略")
-        return True
+        """Handle a start request that collides with an in-flight start_session."""
+        return await LifecycleMixin._ensure_session_start_guard_coordinator(self).handle_inflight(
+            websocket,
+            new,
+            input_mode,
+            user_initiated=user_initiated,
+            _allow_cross_mode_restart=_allow_cross_mode_restart,
+            request_id=request_id,
+            handshake_override=handshake_override,
+            resource_optimization_override=resource_optimization_override,
+            provider_preference_override=provider_preference_override,
+            deadline=deadline,
+            start_reload_generation=start_reload_generation,
+        )
 
     def _start_session_seed_turn_language(self):
         """Seed ``user_language`` and the conversation-turn language once.
@@ -1804,89 +1433,28 @@ class LifecycleMixin:
                     ) from exc
 
     def _new_dialog_request_kwargs(self, *, foreground: bool = True) -> dict:
-        """Share explicit-locale provenance across initial and hot-swap bootstrap.
-
-        A foreground caller (session start, Offline VLM handoff) reads recent
-        history directly from disk without waiting on background summaries.
-        Hot-swap preparation runs beside the live session: it passes
-        ``wait_summary=true`` (plus ``until``) with a longer timeout so the new
-        session starts from the finished summary, because a failure there only
-        postpones the swap.
-        """
-        params = {}
-        if getattr(self, "_user_language_explicit", False):
-            params["language"] = self.user_language
-        elif getattr(self, "_conversation_render_language", None):
-            params["render_language"] = self._conversation_render_language
-        if not foreground:
-            params["wait_summary"] = "true"
-            boundary_id = getattr(self, "_memory_summary_boundary_id", None)
-            if boundary_id:
-                params["until"] = boundary_id
-        request_kwargs = {
-            "timeout": 5.0 if foreground else _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
-        }
-        if params:
-            request_kwargs["params"] = params
-        return request_kwargs
+        """Share explicit-locale provenance across initial and hot-swap bootstrap."""
+        return LifecycleMixin._ensure_session_renewal_coordinator(self).new_dialog_request_kwargs(
+            foreground=foreground,
+        )
 
     @staticmethod
     def _summary_boundary_lost(response: httpx.Response, boundary_id: str | None) -> bool:
         """Only retire the exact preparation rejected by the memory server."""
-        if not boundary_id or response.status_code != 410:
-            return False
-        try:
-            payload = response.json()
-        except ValueError:
-            return False
-        return (
-            isinstance(payload, dict)
-            and payload.get("error_code") == "summary_boundary_lost"
-            and payload.get("boundary_id") == boundary_id
-        )
+        return SessionRenewalCoordinator.summary_boundary_lost(response, boundary_id)
 
     async def _wait_queued_memory_writes(self, lanlan_name) -> bool:
-        """Wait briefly for the connector to drain its queued memory writes.
-
-        Settlement endpoints always defer summary LLM calls to the background
-        worker, so queued writes only wait on fast local disk/DB operations.
-        Best effort: on a timeout /new_dialog may only miss those latest turns,
-        which still land later.
-        """
-        queue = getattr(self, "sync_message_queue", None)
-        if queue is None:
-            return False
-        done = asyncio.get_running_loop().create_future()
-        queue.put({'type': 'system', 'data': 'memory flush', '_memory_flush_done': done})
-        try:
-            drained = await asyncio.wait_for(asyncio.shield(done), timeout=_MEMORY_FLUSH_WAIT_S)
-        except asyncio.TimeoutError:
-            logger.warning(f"[{lanlan_name}] 等待记忆写入发出超时（{_MEMORY_FLUSH_WAIT_S}s），开场上下文可能缺最近几轮")
-            return False
-        if not drained:
-            logger.warning(f"[{lanlan_name}] 仍有记忆写入等待重试，开场上下文可能缺最近几轮")
-        return drained is True
+        """Wait briefly for the connector to drain its queued memory writes."""
+        return await LifecycleMixin._ensure_session_renewal_coordinator(self).wait_queued_memory_writes(
+            lanlan_name,
+        )
 
     async def _start_session_fetch_new_dialog(self, lanlan_name, port):
-        """Independent task: fetch the /new_dialog response. Kicked off before the gather,
-        deliberately avoiding the GIL contention window during TTS worker startup."""
-        from utils.internal_http_client import get_internal_http_client
-        _mem_client = get_internal_http_client()
-        await self._wait_queued_memory_writes(lanlan_name)
-        try:
-            resp = await _mem_client.get(
-                f"http://127.0.0.1:{port}/new_dialog/{lanlan_name}",
-                **self._new_dialog_request_kwargs(),
-            )
-        except httpx.ConnectError:
-            raise ConnectionError(f"❌ 记忆服务未启动！请先启动记忆服务 (端口 {port})")
-        except httpx.TimeoutException:
-            raise ConnectionError(f"❌ 记忆服务响应超时！请检查记忆服务是否正常运行 (端口 {port})")
-        except Exception as e:
-            raise ConnectionError(f"❌ 记忆服务连接失败: {e} (端口 {port})")
-        if not resp.is_success:
-            raise ConnectionError(f"❌ 记忆服务返回非2xx状态 {resp.status_code}: {resp.text[:200]}")
-        return resp.text
+        """Independent task: fetch the /new_dialog response."""
+        return await LifecycleMixin._ensure_session_renewal_coordinator(self).fetch_new_dialog(
+            lanlan_name,
+            port,
+        )
 
     def _create_offline_vlm_client(
         self,
@@ -3189,22 +2757,7 @@ class LifecycleMixin:
 
     async def _trigger_immediate_preparation_for_extra(self):
         """When extra prompts need injecting and preparation hasn't started yet, start preparing immediately and schedule the renew logic."""
-        try:
-            if not self.is_preparing_new_session:
-                logger.info("Extra Reply: Triggering preparation due to pending extra reply.")
-                self.is_preparing_new_session = True
-                self.summary_triggered_time = datetime.now()
-                self.message_cache_for_new_session = []
-                self._memory_summary_boundary_id = None
-                self.initial_cache_snapshot_len = 0
-                self._primed_context_snapshot = None
-                self.initial_next_session_context_snapshot_len = 0
-                # Start background warmup immediately without waiting ten seconds.
-                self.pending_session_warmed_up_event = asyncio.Event()
-                if not self.background_preparation_task or self.background_preparation_task.done():
-                    self.background_preparation_task = asyncio.create_task(self._background_prepare_pending_session())
-        except Exception as e:
-            logger.error(f"💥 Extra Reply: preparation trigger error: {e}")
+        await LifecycleMixin._ensure_session_renewal_coordinator(self).trigger_immediate_preparation_for_extra()
 
     @staticmethod
     def _get_stage2_lifecycle(manager):
@@ -3223,262 +2776,27 @@ class LifecycleMixin:
         fallback_seconds: float = 0.2,
         extra_tasks: tuple[asyncio.Task, ...] = (),
     ) -> None:
-        loop = asyncio.get_running_loop()
-        step_deadline = min(deadline, loop.time() + fallback_seconds)
-        if step_deadline <= loop.time():
-            return
-        watched = {task for task in extra_tasks if isinstance(task, asyncio.Future)}
-        helper_tasks = []
-        if lifecycle is not None:
-            if turn_gen is not None:
-                turn_wait = asyncio.create_task(lifecycle.turn_idle.wait_change(turn_gen))
-                watched.add(turn_wait)
-                helper_tasks.append(turn_wait)
-            if life_gen is not None:
-                life_wait = asyncio.create_task(lifecycle.lifecycle_changed.wait_change(life_gen))
-                watched.add(life_wait)
-                helper_tasks.append(life_wait)
-        if watched:
-            try:
-                try:
-                    async with asyncio.timeout_at(step_deadline):
-                        await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
-                except TimeoutError:
-                    pass
-            finally:
-                for task in helper_tasks:
-                    if not task.done():
-                        task.cancel()
-                if helper_tasks:
-                    await asyncio.gather(*helper_tasks, return_exceptions=True)
-        else:
-            try:
-                async with asyncio.timeout_at(step_deadline):
-                    await asyncio.sleep(max(0.0, step_deadline - loop.time()))
-            except TimeoutError:
-                pass
+        """Wait boundedly until Stage 2 turn/lifecycle signals or extra tasks settle."""
+        await SessionRenewalCoordinator.wait_renewal_signals(
+            deadline,
+            lifecycle=lifecycle,
+            turn_gen=turn_gen,
+            life_gen=life_gen,
+            fallback_seconds=fallback_seconds,
+            extra_tasks=extra_tasks,
+        )
 
     async def renew_session_now(self, *, wait_seconds: float = 60.0) -> bool:
-        """Swap in a session prepared now, with the opening prompt and tools as they are at this moment.
-
-        For a change the live session cannot take in by itself: the opening
-        prompt is built once per session, and Gemini Live fixes its tools at
-        connect (switching NekoPower on from the ``enable_nekopower`` card).
-        Uses the hot swap of session renewal: a pending session prepared
-        before the change is thrown away, a new one is prepared once nothing
-        is under way (``_can_release_proactive``) -- the new session is built
-        from what memory has of the conversation, which takes a turn in at
-        its end -- and the swap runs as soon as nothing is under way again,
-        or at the end of the turn that is. Each wait is fenced by the session
-        it began with: ended or replaced meanwhile, the renewal stops and
-        drops what it prepared.
-        Returns whether the session was swapped within ``wait_seconds``; with
-        no session up there is nothing to swap (the next start builds anew).
-        """
-        if self.session is None or not self.is_active:
-            return False
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + wait_seconds
-        swap = self.final_swap_task
-        if swap is not None and not swap.done():
-            # A swap under way: what it promotes was prepared earlier; renew after it.
-            try:
-                await asyncio.wait_for(asyncio.shield(swap), timeout=wait_seconds)
-            except Exception:
-                return False
-
-        def ended() -> bool:
-            return not self.is_active or self.session is None
-
-        async def drop_preparation() -> bool:
-            return await self._drop_renewal_preparation(closing_within=deadline - loop.time())
-
-        # A preparation made with the switches as they were goes first: left warm, the end
-        # of the turn under way would swap it in instead.
-        if not await drop_preparation():
-            return False
-        # The turn under way ends first, so that what it said is in memory for the new session.
-        while True:
-            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
-            turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
-            life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
-            if self._can_release_proactive():
-                break
-            if loop.time() >= deadline or ended():
-                return False
-            await LifecycleMixin._wait_renewal_signals(
-                deadline,
-                lifecycle=lifecycle,
-                turn_gen=turn_gen,
-                life_gen=life_gen,
-                fallback_seconds=0.2,
-            )
-        if ended():
-            return False
-        # Swapped meanwhile all the same (a renewal begun since): that one is what is renewed.
-        session = self.session
-
-        def still_up() -> bool:
-            return self.is_active and self.session is session
-
-        if not await drop_preparation():
-            return False
-        # A single flush can time out before the renewal does. Retry boundedly
-        # without disturbing the running background summary, even when the lane
-        # refuses immediately.
-        queue = getattr(self, "sync_message_queue", None)
-        retry_delay = 0.2
-        try:
-            async with asyncio.timeout_at(deadline):
-                while True:
-                    lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
-                    turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
-                    life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
-                    if loop.time() >= deadline or not still_up():
-                        return False
-                    if not self._can_release_proactive():
-                        await LifecycleMixin._wait_renewal_signals(
-                            deadline,
-                            lifecycle=lifecycle,
-                            turn_gen=turn_gen,
-                            life_gen=life_gen,
-                            fallback_seconds=0.2,
-                        )
-                        continue
-                    turn_end_version = getattr(queue, "turn_end_version", 0)
-                    drained = await self._wait_queued_memory_writes(self.lanlan_name)
-                    if loop.time() >= deadline or not still_up():
-                        return False
-                    if not drained:
-                        await asyncio.sleep(retry_delay)
-                        retry_delay = min(1.0, retry_delay * 2)
-                        continue
-                    # A whole turn can fit between the marker and its ack, leaving
-                    # us idle again while its write is still behind the marker.
-                    if self._can_release_proactive() and getattr(queue, "turn_end_version", 0) == turn_end_version:
-                        break
-        except asyncio.TimeoutError:
-            return False
-        await self._trigger_immediate_preparation_for_extra()
-        warmed = self.pending_session_warmed_up_event
-        if warmed is None:
-            return False
-        while not warmed.is_set():
-            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
-            life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
-            preparing = self.background_preparation_task
-            if not still_up():
-                await drop_preparation()
-                return False
-            if loop.time() >= deadline or preparing is None or (preparing.done() and not warmed.is_set()):
-                return False
-            warmed_wait = asyncio.create_task(warmed.wait())
-            try:
-                await LifecycleMixin._wait_renewal_signals(
-                    deadline,
-                    lifecycle=lifecycle,
-                    turn_gen=None,
-                    life_gen=life_gen,
-                    fallback_seconds=0.2,
-                    extra_tasks=(warmed_wait, preparing),
-                )
-            finally:
-                if not warmed_wait.done():
-                    warmed_wait.cancel()
-                await asyncio.gather(warmed_wait, return_exceptions=True)
-        while loop.time() < deadline:
-            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
-            turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
-            life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
-            swap_task = self.final_swap_task
-            swapping = swap_task is not None and not swap_task.done()
-            if self.session is not session:
-                if self.is_active and self.session is not None:
-                    if swapping:
-                        # A swap task may publish the candidate into self.session before
-                        # the passive media readiness barrier commits; wait for it to
-                        # settle (or deadline) without cancelling its cleanup.
-                        await LifecycleMixin._wait_renewal_signals(
-                            deadline,
-                            lifecycle=lifecycle,
-                            turn_gen=None,
-                            life_gen=life_gen,
-                            fallback_seconds=0.2,
-                            extra_tasks=(swap_task,),
-                        )
-                        continue
-                    return True
-                # Ended (or torn down) meanwhile: no swap is to bring a session back.
-                await drop_preparation()
-                return False
-            if not self.is_active:
-                await drop_preparation()
-                return False
-            spawned_here = False
-            if not swapping and not self.is_hot_swap_imminent and self._can_release_proactive():
-                # As the end of a turn does (turn.py), without waiting for one.
-                set_manager_hot_swap_imminent(self, True)
-                self.pending_session_final_prime_complete_event = asyncio.Event()
-                swap_task = asyncio.create_task(self._perform_final_swap_sequence())
-                self.final_swap_task = swap_task
-                swapping = True
-                spawned_here = True
-                if lifecycle is not None:
-                    life_gen = lifecycle.lifecycle_changed.generation
-            await LifecycleMixin._wait_renewal_signals(
-                deadline,
-                lifecycle=lifecycle,
-                turn_gen=turn_gen,
-                life_gen=life_gen,
-                fallback_seconds=0.2,
-                extra_tasks=(swap_task,) if swapping and swap_task is not None else (),
-            )
-            if (
-                spawned_here
-                and swap_task is not None
-                and swap_task.done()
-                and self.session is session
-                and self.is_active
-            ):
-                # Avoid a tight retry spin if our own swap attempt aborted
-                # without replacing the session while still active and idle.
-                backoff_deadline = min(deadline, loop.time() + 0.5)
-                if backoff_deadline > loop.time():
-                    try:
-                        async with asyncio.timeout_at(backoff_deadline):
-                            await asyncio.sleep(max(0.0, backoff_deadline - loop.time()))
-                    except TimeoutError:
-                        pass
-        swap_task = self.final_swap_task
-        swapping = swap_task is not None and not swap_task.done()
-        return (
-            not swapping
-            and self.session is not session
-            and self.is_active
-            and self.session is not None
+        """Swap in a session prepared now, with the opening prompt and tools as they are at this moment."""
+        return await LifecycleMixin._ensure_session_renewal_coordinator(self).renew_session_now(
+            wait_seconds=wait_seconds,
         )
 
     async def _drop_renewal_preparation(self, *, closing_within: "float | None" = None) -> bool:
-        """Drop the pending preparation for ``renew_session_now``; whether it was dropped.
-
-        A swap under way is not cut short (it may have closed the old connection already).
-        Closing a provider connection has no timeout of its own: with ``closing_within`` it
-        is waited for only that long, then left to finish by itself (not cancelled), and
-        nothing is reset after it -- a reset that late could take a newer preparation or swap.
-        """
-        swap = self.final_swap_task
-        if self.is_hot_swap_imminent or (swap is not None and not swap.done()):
-            return False
-        closing = asyncio.ensure_future(self._cleanup_pending_session_resources())
-        if closing_within is None:
-            await closing
-        else:
-            try:
-                await asyncio.wait_for(asyncio.shield(closing), timeout=max(0.0, closing_within))
-            except asyncio.TimeoutError:
-                return False
-        await self._reset_preparation_state()
-        return True
+        """Drop the pending preparation for ``renew_session_now``; whether it was dropped."""
+        return await LifecycleMixin._ensure_session_renewal_coordinator(self).drop_renewal_preparation(
+            closing_within=closing_within,
+        )
 
     @staticmethod
     def _swap_session_is_dead(session) -> bool:
@@ -5225,16 +4543,9 @@ class LifecycleMixin:
 
     def _queue_session_end_memory_barrier(self, callback):
         """Queue a terminal memory settlement followed by one local callback."""
-        completion = asyncio.get_running_loop().create_future()
-        self.sync_message_queue.put({
-            **self._session_end_message(),
-            '_after_memory_settlement': callback,
-            '_memory_settlement_done': completion,
-            # Allocate now, not when a delayed lane reaches this barrier.
-            # A later persona change can time out behind this one.
-            '_next_recent_context': next_recent_context(),
-        })
-        return completion
+        return LifecycleMixin._ensure_session_renewal_coordinator(self).queue_session_end_memory_barrier(
+            callback,
+        )
 
     async def _wait_for_session_end_memory_barrier(
         self,
@@ -5243,40 +4554,12 @@ class LifecycleMixin:
         *,
         timeout_seconds: float,
     ) -> None:
-        """Wait for connector settlement, with an idempotent immediate fallback.
-
-        The queue item retains the callback after a timeout.  Therefore a slow or
-        temporarily stopped connector will run it again *after* its eventual
-        memory write, closing the late-write window that motivated the barrier.
-        """
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(completion),
-                timeout=max(0.1, float(timeout_seconds)),
-            )
-            return
-        except asyncio.TimeoutError:
-            logger.warning(
-                "[%s] memory settlement barrier timed out; clearing recent "
-                "context now and leaving a queued post-settlement cleanup",
-                self.lanlan_name,
-            )
-
-            # The caller no longer awaits this future after the fallback. Consume
-            # a possible late callback exception to avoid an unhandled-future log;
-            # the connector logs the failure at its source as well.
-            def _consume_late_completion(future):
-                if future.cancelled():
-                    return
-                try:
-                    future.exception()
-                except Exception:
-                    pass
-
-            completion.add_done_callback(_consume_late_completion)
-            result = callback()
-            if inspect.isawaitable(result):
-                await result
+        """Wait for connector settlement, with an idempotent immediate fallback."""
+        await LifecycleMixin._ensure_session_renewal_coordinator(self).wait_for_session_end_memory_barrier(
+            completion,
+            callback,
+            timeout_seconds=timeout_seconds,
+        )
 
     async def settle_session_memory_if_idle(
         self,

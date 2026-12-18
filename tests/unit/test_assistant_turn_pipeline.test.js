@@ -13,8 +13,7 @@ const APP_CHARACTER_PATH = path.join(ROOT, 'static', 'app', 'app-character.js');
 const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
-const REACT_HOST_GEOMETRY_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'geometry-and-messages.js');
-const REACT_HOST_ACTIONS_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'message-bundle-actions-and-prompts.js');
+const { runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
 
 const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
@@ -22,8 +21,6 @@ const APP_CHARACTER_SOURCE = fs.readFileSync(APP_CHARACTER_PATH, 'utf8');
 const APP_WEBSOCKET_SOURCE = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
-const REACT_HOST_GEOMETRY_SOURCE = fs.readFileSync(REACT_HOST_GEOMETRY_PATH, 'utf8');
-const REACT_HOST_ACTIONS_SOURCE = fs.readFileSync(REACT_HOST_ACTIONS_PATH, 'utf8');
 
 const ALL_16_STREAMING_GLOBALS = [
     '_realisticGeminiQueue',
@@ -657,8 +654,8 @@ test('avatar update events are registered once (no duplicate listeners from app-
         setTimeout() { return 1; },
         clearTimeout() {},
     });
-    vm.runInContext(REACT_HOST_GEOMETRY_SOURCE, hostCtx, { filename: 'geometry-and-messages.js' });
-    vm.runInContext(REACT_HOST_ACTIONS_SOURCE, hostCtx, { filename: 'message-bundle-actions-and-prompts.js' });
+    runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', hostCtx, { repoRoot: ROOT }).initGeometryAndMessages();
+    runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', hostCtx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
     realHostI.renderWindow = () => {};
     realHostI.appendMessage({
         id: 'yui-guide-step-1',

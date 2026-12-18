@@ -35,8 +35,8 @@ function installClock(w) {
   const add = (fn, delay) => { const id = nextId; nextId += 1; timers.set(id, { at: now + Math.max(0, Number(delay) || 0), fn }); return id; };
   w.setTimeout = add;
   w.clearTimeout = (id) => timers.delete(id);
-  const clock = { frameMs: 16 };
-  w.requestAnimationFrame = (fn) => add(() => fn(now), clock.frameMs);
+  const clock = { frameMs: 16, noFrames: false };
+  w.requestAnimationFrame = (fn) => add(() => fn(now), clock.noFrames ? Infinity : clock.frameMs);
   w.cancelAnimationFrame = (id) => timers.delete(id);
   const intervals = [];
   w.setInterval = (fn) => { intervals.push(fn); return -intervals.length; };
@@ -44,6 +44,10 @@ function installClock(w) {
   return Object.assign(clock, {
     add,
     intervals,
+    resumeFrames() {
+      clock.noFrames = false;
+      for (const timer of timers.values()) if (timer.at === Infinity) timer.at = now + clock.frameMs;
+    },
     async advance(ms) {
       const end = now + ms;
       await flush();
@@ -140,9 +144,13 @@ function installLayout(w, page) {
 }
 
 // 桌面端藏、亮聊天不给页面任何事件，document.hidden 也不变，只有 isIdleTargetAvailable() 的回答变；
-// 页面自己要求的那种（你画我猜藏球）回答还要晚一点才变。
+// 页面自己要求的那种（你画我猜藏球）回答还要晚一点才变。例外是加载以后还没亮过：document.hidden 是真，也不出帧。
 function installWindowApi(w, page) {
   Object.assign(page, { closed: false, hideAll: false, ballHidden: false, windowCalls: [] });
+  let shownOnce = true;
+  Object.defineProperty(w.document, 'hidden', { configurable: true, get: () => !shownOnce });
+  page.notShownYet = () => { shownOnce = false; page.clock.noFrames = true; };
+  page.showFirstTime = () => { shownOnce = true; page.clock.resumeFrames(); };
   const record = (name) => (...args) => page.windowCalls.push([name, ...args]);
   w.nekoChatWindow = {
     getBounds: () => { page.windowCalls.push(['getBounds']); return Promise.resolve({ x: 10, y: 20, width: 446, height: 74 }); },
@@ -150,7 +158,7 @@ function installWindowApi(w, page) {
     getWorkArea: () => Promise.resolve({ x: 0, y: 0, width: 1920, height: 1040 }),
     hide: record('hide'),
     show: record('show'),
-    isIdleTargetAvailable: () => !(page.closed || page.hideAll || page.ballHidden),
+    isIdleTargetAvailable: () => !(page.closed || page.hideAll || page.ballHidden || w.document.hidden),
     setCompactChatBallTemporarilyHidden(hidden) {
       page.windowCalls.push(['ballHidden', hidden]);
       page.clock.add(() => { page.ballHidden = hidden; }, 50);
@@ -210,7 +218,9 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
       await flush();
     }
     if (host) {
-      runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', dom.getInternalVMContext()).initChatHostCoreDomain();
+      const vmContext = dom.getInternalVMContext();
+      runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
+      runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext).initChatHostSurfaceDomain();
       for (const file of SURFACE_SCRIPTS) w.eval(read(file));
     }
     await flush();
@@ -281,6 +291,25 @@ test('a bootstrap route fetch that resolves before gameLeaseBridge loads is repl
   assert.ok(isBall(page), 'early resolved bootstrap route must still fold chat on first auto-open');
   await page.game('closed');
   assert.ok(isBar(page));
+});
+
+test('a chat that has not been shown since it loaded is folded once it is, when a game is already running', async (t) => {
+  for (const opensFirst of [true, false]) {
+    const page = await createPage(t);
+    page.notShownYet();
+    // 「游戏开着」和聊天第一次打开，谁先到都一样。
+    if (!opensFirst) page.activeRoute = { active: true, lanlan_name: 'Lan', game_type: 'soccer', session_id: 'A' };
+    await page.start();
+    await page.open({ auto: true });
+    if (opensFirst) await page.game('opened');
+    await page.settle();
+    assert.deepEqual(page.modes, [], 'nothing is folded while the chat is out of sight');
+    page.showFirstTime();
+    await page.settle();
+    assert.ok(isBall(page), opensFirst ? 'opened first' : 'game seen first');
+    await page.game('closed');
+    assert.ok(isBar(page));
+  }
 });
 
 test('a game that closes before the chat opens leaves the chat open', async (t) => {

@@ -44,7 +44,9 @@ from ._parsing import (
     sanitize_text,
 )
 from ._resilience import (
+    RESEARCH_ORIGIN,
     SearchCoordinator,
+    SearchResults,
     SearchBusyError,
     SearchCooldownError,
     request_with_retry,
@@ -497,6 +499,8 @@ async def _search_anysearch(
     if not isinstance(raw_results, list):
         raise SearchResponseError("AnySearch 返回了无效结果")
 
+    # Record the origin of the result, independent of who requested it.
+    same_service = not api_key and not response.history and str(response.url) == _ANYSEARCH_SEARCH_URL
     results: List[Dict[str, str]] = []
     for item in raw_results[:_ANYSEARCH_MAX_RESULTS]:
         if not isinstance(item, dict):
@@ -512,7 +516,10 @@ async def _search_anysearch(
             sanitize_text(str(item.get("snippet") or item.get("content") or "")),
             MAX_SNIPPET_LEN,
         )
-        results.append({"title": title, "url": url, "snippet": snippet})
+        row = {"title": title, "url": url, "snippet": snippet}
+        if same_service:
+            row[RESEARCH_ORIGIN] = zone or ""
+        results.append(row)
         if len(results) >= result_limit:
             break
     return results
@@ -806,7 +813,8 @@ class WebSearchPlugin(NekoPluginBase):
         timeout: float,
         backend: Optional[str] = None,
         preferred_backend: Optional[str] = None,
-    ) -> List[Dict[str, str]]:
+        research_sources: bool = False,
+    ) -> SearchResults:
         defs = self._defaults()
         requested_backend = backend if backend in {"anysearch", "baidu", "duckduckgo"} else None
         hinted_backend = (
@@ -836,7 +844,7 @@ class WebSearchPlugin(NekoPluginBase):
         async def run_backend(
             backend: str,
             budget: float,
-        ) -> List[Dict[str, str]]:
+        ) -> SearchResults:
             key = (backend, normalized_query, max_results)
 
             async def fetch() -> List[Dict[str, str]]:
@@ -905,11 +913,19 @@ class WebSearchPlugin(NekoPluginBase):
             fetch_reserve = min(5.0, effective_budget * 0.3)
             max_wait = max(0.0, effective_budget - fetch_reserve)
             async with asyncio.timeout(effective_budget):
-                return await coordinator_for(backend).run(
-                    key,
-                    fetch,
-                    max_wait_seconds=max_wait,
-                )
+                rows = await coordinator_for(backend).run(key, fetch, max_wait_seconds=max_wait)
+            # Project only after coalescing. The coordinator gives each caller
+            # its own copy, so neither the cache nor ordinary results are marked.
+            for row in rows:
+                origin = row.pop(RESEARCH_ORIGIN, None)
+                if (
+                    research_sources and backend == "anysearch"
+                    and not self._anysearch_api_key and origin == (self._anysearch_zone or "")
+                ):
+                    row["research_backend"] = backend
+                else:
+                    row.pop("research_expires_at", None)
+            return rows
 
         try:
             async with asyncio.timeout(total_timeout):
@@ -1003,6 +1019,7 @@ class WebSearchPlugin(NekoPluginBase):
         max_results: int = 0,
         backend: str = "auto",
         preferred_backend: str = "",
+        research_sources: bool = False,
         **_,
     ):
         if not query or not query.strip():
@@ -1027,6 +1044,7 @@ class WebSearchPlugin(NekoPluginBase):
                 timeout,
                 backend=backend,
                 preferred_backend=preferred_backend,
+                research_sources=research_sources is True,
             )
         except (SearchBlockedError, SearchBusyError, SearchCooldownError) as e:
             return Err(_search_sdk_error(e))

@@ -33,7 +33,7 @@ EXPECTED_LAUNCH_SOURCE_PRIORITY = {
     "user": 6,
 }
 PASSTHROUGH_EXEMPTION = (
-    "static/app/app-react-chat-window/minimize-and-idle-dock.js",
+    "frontend/app-shell/src/chat-host/minimize-and-idle-dock.ts",
     "I.launchCoordinator.openWindow(options)",
 )
 EXPECTED_C4_FILE_SOURCES = {

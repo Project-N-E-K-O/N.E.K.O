@@ -1,0 +1,566 @@
+/* VRM lighting/outline controls and MMD lighting/rendering settings for model_manager. */
+(function (root) {
+    'use strict';
+
+    function createModelManagerLightingMmdControls(deps = {}) {
+        const doc = deps.document || root.document;
+        const win = deps.window || root;
+        const storage = deps.localStorage || root.localStorage;
+        const setTimer = deps.setTimeout || root.setTimeout.bind(root);
+        const requestHelper = deps.requestHelper
+            || (typeof RequestHelper !== 'undefined' ? RequestHelper : root.RequestHelper);
+        const getVrmManager = deps.getVrmManager || (() => null);
+        const getCurrentModelType = deps.getCurrentModelType || (() => '');
+        const getCurrentLive3dSubType = deps.getCurrentLive3dSubType || (() => '');
+        const getLanlanName = deps.getLanlanName || (async () => '');
+        const updateMmdOutlineStatusText = deps.updateMmdOutlineStatusText || (() => {});
+
+        let internalMmdSettingsLoadPromise = null;
+        const getMmdSettingsLoadPromise = deps.getMmdSettingsLoadPromise
+            || (() => internalMmdSettingsLoadPromise);
+        const setMmdSettingsLoadPromise = deps.setMmdSettingsLoadPromise
+            || ((promise) => { internalMmdSettingsLoadPromise = promise; });
+
+        const mmdAmbientIntensitySlider = deps.mmdAmbientIntensitySlider !== undefined
+            ? deps.mmdAmbientIntensitySlider
+            : doc.getElementById('mmd-ambient-intensity-slider');
+        const mmdAmbientColorPicker = deps.mmdAmbientColorPicker !== undefined
+            ? deps.mmdAmbientColorPicker
+            : doc.getElementById('mmd-ambient-color-picker');
+        const mmdDirectionalIntensitySlider = deps.mmdDirectionalIntensitySlider !== undefined
+            ? deps.mmdDirectionalIntensitySlider
+            : doc.getElementById('mmd-directional-intensity-slider');
+        const mmdDirectionalColorPicker = deps.mmdDirectionalColorPicker !== undefined
+            ? deps.mmdDirectionalColorPicker
+            : doc.getElementById('mmd-directional-color-picker');
+        const mmdTonemappingSelect = deps.mmdTonemappingSelect !== undefined
+            ? deps.mmdTonemappingSelect
+            : doc.getElementById('mmd-tonemapping-select');
+        const mmdExposureSlider = deps.mmdExposureSlider !== undefined
+            ? deps.mmdExposureSlider
+            : doc.getElementById('mmd-exposure-slider');
+        const mmdOutlineToggle = deps.mmdOutlineToggle !== undefined
+            ? deps.mmdOutlineToggle
+            : doc.getElementById('mmd-outline-toggle');
+
+        // VRM 描边粗细 — 共用 helper
+        function applyVrmOutlineWidth(scale) {
+            const label = doc.getElementById('vrm-outline-width-value');
+            if (label) label.textContent = scale.toFixed(2);
+            const vrmManager = getVrmManager();
+            if (vrmManager?.core?.applyOutlineWidth) {
+                vrmManager.core.applyOutlineWidth(scale);
+                return;
+            }
+            if (!vrmManager?.currentModel?.vrm?.scene) return;
+            vrmManager.currentModel.vrm.scene.traverse((object) => {
+                if (!object.isMesh && !object.isSkinnedMesh) return;
+                const mats = Array.isArray(object.material) ? object.material : [object.material];
+                mats.forEach(mat => {
+                    if (!mat || !(mat._isOutline || mat.isOutline)) return;
+                    if (mat._originalOutlineWidthFactor === undefined) {
+                        mat._originalOutlineWidthFactor = mat.outlineWidthFactor !== undefined ? mat.outlineWidthFactor : 0.002;
+                    }
+                    if (mat.outlineWidthFactor !== undefined) {
+                        mat.outlineWidthFactor = mat._originalOutlineWidthFactor * scale;
+                        mat.needsUpdate = true;
+                    }
+                });
+            });
+        }
+
+        function bindVrmLightingControls() {
+            // VRM 打光控制 (已简化)
+            const ambientLightSlider = doc.getElementById('ambient-light-slider');
+            const mainLightSlider = doc.getElementById('main-light-slider');
+            const exposureSlider = doc.getElementById('exposure-slider');
+            const tonemappingSelect = doc.getElementById('tonemapping-select');
+            const ambientLightValue = doc.getElementById('ambient-light-value');
+            const mainLightValue = doc.getElementById('main-light-value');
+            const exposureValue = doc.getElementById('exposure-value');
+
+            // 隐藏的辅助光控件 (保留引用以防报错，但不添加逻辑或保持静默)
+            const fillLightSlider = doc.getElementById('fill-light-slider');
+            const rimLightSlider = doc.getElementById('rim-light-slider');
+            const topLightSlider = doc.getElementById('top-light-slider');
+            const bottomLightSlider = doc.getElementById('bottom-light-slider');
+            const fillLightValue = doc.getElementById('fill-light-value');
+            const rimLightValue = doc.getElementById('rim-light-value');
+            const topLightValue = doc.getElementById('top-light-value');
+            const bottomLightValue = doc.getElementById('bottom-light-value');
+
+            // 环境光滑块
+            if (ambientLightSlider && ambientLightValue) {
+                ambientLightSlider.addEventListener('input', (e) => {
+                    const value = parseFloat(e.target.value);
+                    ambientLightValue.textContent = value.toFixed(2);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.ambientLight) {
+                        vrmManager.ambientLight.intensity = value;
+                    }
+                    win.hasUnsavedChanges = true;
+                });
+            }
+
+            // 主光源滑块
+            if (mainLightSlider && mainLightValue) {
+                mainLightSlider.addEventListener('input', (e) => {
+                    const value = parseFloat(e.target.value);
+                    mainLightValue.textContent = value.toFixed(2);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.mainLight) {
+                        vrmManager.mainLight.intensity = value;
+                    }
+                    win.hasUnsavedChanges = true;
+                });
+            }
+
+            // 补光滑块
+            if (fillLightSlider && fillLightValue) {
+                fillLightSlider.addEventListener('input', (e) => {
+                    const value = parseFloat(e.target.value);
+                    fillLightValue.textContent = value.toFixed(2);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.fillLight) {
+                        vrmManager.fillLight.intensity = value;
+                    }
+                });
+            }
+
+            // 轮廓光滑块
+            if (rimLightSlider && rimLightValue) {
+                rimLightSlider.addEventListener('input', (e) => {
+                    const value = parseFloat(e.target.value);
+                    rimLightValue.textContent = value.toFixed(2);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.rimLight) {
+                        vrmManager.rimLight.intensity = value;
+                    }
+                });
+            }
+
+            // 顶光滑块
+            if (topLightSlider && topLightValue) {
+                topLightSlider.addEventListener('input', (e) => {
+                    const value = parseFloat(e.target.value);
+                    topLightValue.textContent = value.toFixed(2);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.topLight) {
+                        vrmManager.topLight.intensity = value;
+                    }
+                });
+            }
+
+            // 底光滑块
+            if (bottomLightSlider && bottomLightValue) {
+                bottomLightSlider.addEventListener('input', (e) => {
+                    const value = parseFloat(e.target.value);
+                    bottomLightValue.textContent = value.toFixed(2);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.bottomLight) {
+                        vrmManager.bottomLight.intensity = value;
+                    }
+                });
+            }
+
+            // 曝光滑块
+            if (exposureSlider && exposureValue) {
+                exposureSlider.addEventListener('input', (e) => {
+                    const value = parseFloat(e.target.value);
+                    exposureValue.textContent = value.toFixed(2);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.renderer) {
+                        vrmManager.renderer.toneMappingExposure = value;
+                    }
+                    win.hasUnsavedChanges = true;
+                });
+            }
+
+            // 色调映射选择器
+            if (tonemappingSelect) {
+                tonemappingSelect.addEventListener('change', (e) => {
+                    const value = parseInt(e.target.value);
+                    const vrmManager = getVrmManager();
+                    if (vrmManager && vrmManager.renderer) {
+                        vrmManager.renderer.toneMapping = value;
+                        // 需要更新材质才能生效
+                        if (vrmManager.currentModel?.vrm?.scene) {
+                            vrmManager.currentModel.vrm.scene.traverse((obj) => {
+                                if (obj.material) {
+                                    obj.material.needsUpdate = true;
+                                }
+                            });
+                        }
+                    }
+                    // 无色调映射时禁用曝光滑块
+                    const isNoToneMapping = value === 0;
+                    if (exposureSlider) {
+                        exposureSlider.disabled = isNoToneMapping;
+                        exposureSlider.style.opacity = isNoToneMapping ? '0.5' : '1';
+                    }
+                    if (exposureValue) {
+                        exposureValue.style.opacity = isNoToneMapping ? '0.5' : '1';
+                    }
+                    win.hasUnsavedChanges = true;
+                });
+            }
+
+            const vrmOutlineWidthSlider = doc.getElementById('vrm-outline-width-slider');
+            if (vrmOutlineWidthSlider) {
+                vrmOutlineWidthSlider.addEventListener('input', (e) => {
+                    applyVrmOutlineWidth(parseFloat(e.target.value));
+                    win.hasUnsavedChanges = true;
+                });
+            }
+        }
+
+        // ==================== MMD 控件事件绑定 ====================
+        function setupMmdControlBindings() {
+            // --- MMD 光照 ---
+            const mmdLightSliders = [
+                { el: mmdAmbientIntensitySlider, valId: 'mmd-ambient-intensity-value', fmt: v => v.toFixed(1) },
+                { el: mmdDirectionalIntensitySlider, valId: 'mmd-directional-intensity-value', fmt: v => v.toFixed(1) },
+                { el: mmdExposureSlider, valId: 'mmd-exposure-value', fmt: v => v.toFixed(2) }
+            ];
+            mmdLightSliders.forEach(({ el, valId, fmt }) => {
+                if (el) {
+                    el.addEventListener('input', (e) => {
+                        const v = parseFloat(e.target.value);
+                        const valEl = doc.getElementById(valId);
+                        if (valEl) valEl.textContent = fmt ? fmt(v) : v;
+                        applyMmdSettings();
+                        win.hasUnsavedChanges = true;
+                    });
+                }
+            });
+
+            // 颜色选择器
+            [
+                { el: mmdAmbientColorPicker, valId: 'mmd-ambient-color-value' },
+                { el: mmdDirectionalColorPicker, valId: 'mmd-directional-color-value' }
+            ].forEach(({ el, valId }) => {
+                if (el) {
+                    el.addEventListener('input', (e) => {
+                        const valEl = doc.getElementById(valId);
+                        if (valEl) valEl.textContent = e.target.value;
+                        applyMmdSettings();
+                        win.hasUnsavedChanges = true;
+                    });
+                }
+            });
+
+            // 色调映射
+            if (mmdTonemappingSelect) {
+                mmdTonemappingSelect.addEventListener('change', (e) => {
+                    applyMmdSettings();
+                    // 无色调映射时禁用曝光滑块
+                    const value = parseInt(e.target.value);
+                    const isNoToneMapping = value === 0;
+                    if (mmdExposureSlider) {
+                        mmdExposureSlider.disabled = isNoToneMapping;
+                        mmdExposureSlider.style.opacity = isNoToneMapping ? '0.5' : '1';
+                    }
+                    const mmdExposureValue = doc.getElementById('mmd-exposure-value');
+                    if (mmdExposureValue) {
+                        mmdExposureValue.style.opacity = isNoToneMapping ? '0.5' : '1';
+                    }
+                    win.hasUnsavedChanges = true;
+                });
+            }
+
+            // 描边开关
+            if (mmdOutlineToggle) {
+                mmdOutlineToggle.addEventListener('change', () => {
+                    updateMmdOutlineStatusText();
+                    applyMmdSettings();
+                    win.hasUnsavedChanges = true;
+                });
+            }
+
+            // 像素比例、物理、鼠标跟踪 已移至 popup-ui 统一控制
+        }
+
+        function collectMmdSettings() {
+            return {
+                lighting: {
+                    ambientIntensity: mmdAmbientIntensitySlider ? parseFloat(mmdAmbientIntensitySlider.value) : 3,
+                    ambientColor: mmdAmbientColorPicker ? mmdAmbientColorPicker.value : '#aaaaaa',
+                    directionalIntensity: mmdDirectionalIntensitySlider ? parseFloat(mmdDirectionalIntensitySlider.value) : 2,
+                    directionalColor: mmdDirectionalColorPicker ? mmdDirectionalColorPicker.value : '#ffffff'
+                },
+                rendering: {
+                    toneMapping: mmdTonemappingSelect ? parseInt(mmdTonemappingSelect.value) : 0,
+                    exposure: mmdExposureSlider ? parseFloat(mmdExposureSlider.value) : 1.0,
+                    outline: mmdOutlineToggle ? mmdOutlineToggle.checked : true
+                }
+                // physics 和 cursorFollow 由 popup-ui 统一控制，不在此收集
+            };
+        }
+
+        function applyMmdSettings() {
+            const settings = collectMmdSettings();
+            if (win.mmdManager) {
+                if (typeof win.mmdManager.applySettings === 'function') {
+                    win.mmdManager.applySettings(settings);
+                }
+            }
+            // Merge into existing localStorage to preserve popup-ui fields (physics, pixelRatio, cursorFollow)
+            try {
+                const existing = JSON.parse(storage.getItem('mmdSettings') || '{}');
+                if (settings.lighting) existing.lighting = settings.lighting;
+                if (settings.rendering) {
+                    existing.rendering = Object.assign(existing.rendering || {}, settings.rendering);
+                }
+                storage.setItem('mmdSettings', JSON.stringify(existing));
+            } catch (e) { /* ignore */ }
+        }
+
+        function loadMmdSettingsToUI() {
+            try {
+                const saved = storage.getItem('mmdSettings');
+                if (!saved) return;
+                const s = JSON.parse(saved);
+                if (s.lighting) {
+                    if (mmdAmbientIntensitySlider && s.lighting.ambientIntensity != null) {
+                        mmdAmbientIntensitySlider.value = s.lighting.ambientIntensity;
+                        const el = doc.getElementById('mmd-ambient-intensity-value');
+                        if (el) el.textContent = s.lighting.ambientIntensity.toFixed ? s.lighting.ambientIntensity.toFixed(1) : s.lighting.ambientIntensity;
+                    }
+                    if (mmdAmbientColorPicker && s.lighting.ambientColor) {
+                        mmdAmbientColorPicker.value = s.lighting.ambientColor;
+                        const el = doc.getElementById('mmd-ambient-color-value');
+                        if (el) el.textContent = s.lighting.ambientColor;
+                    }
+                    if (mmdDirectionalIntensitySlider && s.lighting.directionalIntensity != null) {
+                        mmdDirectionalIntensitySlider.value = s.lighting.directionalIntensity;
+                        const el = doc.getElementById('mmd-directional-intensity-value');
+                        if (el) el.textContent = s.lighting.directionalIntensity.toFixed ? s.lighting.directionalIntensity.toFixed(1) : s.lighting.directionalIntensity;
+                    }
+                    if (mmdDirectionalColorPicker && s.lighting.directionalColor) {
+                        mmdDirectionalColorPicker.value = s.lighting.directionalColor;
+                        const el = doc.getElementById('mmd-directional-color-value');
+                        if (el) el.textContent = s.lighting.directionalColor;
+                    }
+                }
+                if (s.rendering) {
+                    if (mmdTonemappingSelect && s.rendering.toneMapping != null) {
+                        // 统一使用数值类型，避免字符串和数字混用
+                        const toneMappingValue = Number(s.rendering.toneMapping);
+                        mmdTonemappingSelect.value = toneMappingValue.toString();
+                        // 根据色调映射设置曝光滑块禁用状态
+                        const isNoToneMapping = toneMappingValue === 0;
+                        if (mmdExposureSlider) {
+                            mmdExposureSlider.disabled = isNoToneMapping;
+                            mmdExposureSlider.style.opacity = isNoToneMapping ? '0.5' : '1';
+                        }
+                        const mmdExposureValue = doc.getElementById('mmd-exposure-value');
+                        if (mmdExposureValue) {
+                            mmdExposureValue.style.opacity = isNoToneMapping ? '0.5' : '1';
+                        }
+                    }
+                    if (mmdExposureSlider && s.rendering.exposure != null) {
+                        mmdExposureSlider.value = s.rendering.exposure;
+                        const el = doc.getElementById('mmd-exposure-value');
+                        if (el) el.textContent = s.rendering.exposure.toFixed(2);
+                    }
+                    if (mmdOutlineToggle && s.rendering.outline != null) {
+                        mmdOutlineToggle.checked = s.rendering.outline;
+                        updateMmdOutlineStatusText();
+                    }
+                }
+                // physics 和 cursorFollow 由 popup-ui 统一控制，不在此加载
+            } catch (e) {
+                console.warn('[MMD Settings] 加载UI设置失败:', e);
+            }
+        }
+
+        /**
+         * 从服务器加载MMD设置并应用到UI和场景
+         * 在切换到MMD模式时调用
+         * @returns {Promise} 设置加载完成的 Promise
+         */
+        function loadMmdSettingsFromServer() {
+            // 如果已有进行中的加载，返回同一个 Promise，避免重复请求
+            const existingPromise = getMmdSettingsLoadPromise();
+            if (existingPromise) {
+                return existingPromise;
+            }
+            const nextPromise = (async () => {
+                try {
+                    // 优先使用 getLanlanName() 获取角色名，fallback 到 DOM
+                    let lanlanName = await getLanlanName();
+                    if (!lanlanName) {
+                        lanlanName = doc.getElementById('lanlan-name')?.textContent?.trim();
+                    }
+                    // 角色名仍然缺失时，应用本地缓存的设置而非静默返回
+                    if (!lanlanName) {
+                        console.warn('[MMD Settings] 角色名缺失，应用本地缓存设置');
+                        loadMmdSettingsToUI();
+                        setTimer(() => applyMmdSettings(), 100);
+                        return;
+                    }
+                    const result = await requestHelper.fetchJson(
+                        `/api/characters/catgirl/${encodeURIComponent(lanlanName)}/mmd_settings`
+                    );
+                    if (result.success && result.settings) {
+                        // 写入 localStorage 并应用到UI
+                        storage.setItem('mmdSettings', JSON.stringify(result.settings));
+                        loadMmdSettingsToUI();
+                        // 延迟应用到场景（等待 MMD 模型初始化）
+                        setTimer(() => applyMmdSettings(), 500);
+                        console.log('[MMD Settings] 已从服务器加载MMD设置');
+                    }
+                } catch (e) {
+                    console.warn('[MMD Settings] 从服务器加载MMD设置失败，使用本地缓存:', e);
+                    // 服务器加载失败时也尝试应用本地缓存
+                    loadMmdSettingsToUI();
+                    setTimer(() => applyMmdSettings(), 100);
+                } finally {
+                    setMmdSettingsLoadPromise(null);
+                }
+            })();
+            setMmdSettingsLoadPromise(nextPromise);
+            return nextPromise;
+        }
+
+        // 应用打光值到UI和场景
+        function applyLightingValues(lighting) {
+            // 【修复】非 VRM 子类型不应用 VRM 打光配置：
+            // MMD 子类型时 switchModelDisplay 会跳过 VRM 初始化（避免 sister1.0 闪现），
+            // 此时 vrmManager.ambientLight 等永远不存在，若继续执行会陷入每 100ms 的
+            // setTimeout 重试循环，造成后台定时器长期挂起。
+            if (getCurrentModelType() !== 'live3d' || getCurrentLive3dSubType() === 'mmd') {
+                return;
+            }
+            const ui = {
+                ambientLightSlider: doc.getElementById('ambient-light-slider'),
+                mainLightSlider: doc.getElementById('main-light-slider'),
+                exposureSlider: doc.getElementById('exposure-slider'),
+                tonemappingSelect: doc.getElementById('tonemapping-select'),
+                ambientLightValue: doc.getElementById('ambient-light-value'),
+                mainLightValue: doc.getElementById('main-light-value'),
+                exposureValue: doc.getElementById('exposure-value'),
+                fillLightSlider: doc.getElementById('fill-light-slider'),
+                rimLightSlider: doc.getElementById('rim-light-slider'),
+                topLightSlider: doc.getElementById('top-light-slider'),
+                bottomLightSlider: doc.getElementById('bottom-light-slider'),
+                fillLightValue: doc.getElementById('fill-light-value'),
+                rimLightValue: doc.getElementById('rim-light-value'),
+                topLightValue: doc.getElementById('top-light-value'),
+                bottomLightValue: doc.getElementById('bottom-light-value'),
+                vrmOutlineWidthSlider: doc.getElementById('vrm-outline-width-slider')
+            };
+
+            const vrmManager = getVrmManager();
+            // 确保光照已经初始化，如果没有则等待一小段时间
+            if (!vrmManager?.ambientLight || !vrmManager?.mainLight || !vrmManager?.fillLight || !vrmManager?.rimLight) {
+                // 如果光照未初始化，延迟重试
+                setTimer(() => {
+                    applyLightingValues(lighting);
+                }, 100);
+                return;
+            }
+
+            if (ui.ambientLightSlider && ui.ambientLightValue) {
+                ui.ambientLightSlider.value = lighting.ambient;
+                ui.ambientLightValue.textContent = lighting.ambient.toFixed(2);
+                if (vrmManager.ambientLight) {
+                    vrmManager.ambientLight.intensity = lighting.ambient;
+                }
+            }
+            if (ui.mainLightSlider && ui.mainLightValue) {
+                ui.mainLightSlider.value = lighting.main;
+                ui.mainLightValue.textContent = lighting.main.toFixed(2);
+                if (vrmManager.mainLight) {
+                    vrmManager.mainLight.intensity = lighting.main;
+                }
+            }
+            if (ui.fillLightSlider && ui.fillLightValue) {
+                const fillValue = lighting.fill ?? 0.0;
+                ui.fillLightSlider.value = fillValue;
+                ui.fillLightValue.textContent = fillValue.toFixed(2);
+                if (vrmManager.fillLight) {
+                    vrmManager.fillLight.intensity = fillValue;
+                }
+            }
+            if (ui.rimLightSlider && ui.rimLightValue) {
+                const rimValue = lighting.rim ?? 0.0;
+                ui.rimLightSlider.value = rimValue;
+                ui.rimLightValue.textContent = rimValue.toFixed(2);
+                if (vrmManager.rimLight) {
+                    vrmManager.rimLight.intensity = rimValue;
+                }
+            }
+            if (ui.topLightSlider && ui.topLightValue) {
+                const topValue = lighting.top ?? 0.0;
+                ui.topLightSlider.value = topValue;
+                ui.topLightValue.textContent = topValue.toFixed(2);
+                if (vrmManager.topLight) {
+                    vrmManager.topLight.intensity = topValue;
+                }
+            }
+            if (ui.bottomLightSlider && ui.bottomLightValue) {
+                const bottomValue = lighting.bottom ?? 0.0;
+                ui.bottomLightSlider.value = bottomValue;
+                ui.bottomLightValue.textContent = bottomValue.toFixed(2);
+                if (vrmManager.bottomLight) {
+                    vrmManager.bottomLight.intensity = bottomValue;
+                }
+            }
+            if (ui.exposureSlider && ui.exposureValue && lighting.exposure !== undefined) {
+                ui.exposureSlider.value = lighting.exposure;
+                ui.exposureValue.textContent = lighting.exposure.toFixed(2);
+                if (vrmManager.renderer) {
+                    vrmManager.renderer.toneMappingExposure = lighting.exposure;
+                }
+            }
+            if (ui.tonemappingSelect && lighting.toneMapping !== undefined) {
+                // 统一使用数值类型，避免字符串和数字混用
+                const toneMappingValue = Number(lighting.toneMapping);
+                ui.tonemappingSelect.value = toneMappingValue.toString();
+                if (vrmManager.renderer) {
+                    vrmManager.renderer.toneMapping = toneMappingValue;
+                }
+                // 根据色调映射设置曝光滑块禁用状态
+                const isNoToneMapping = toneMappingValue === 0;
+                if (ui.exposureSlider) {
+                    ui.exposureSlider.disabled = isNoToneMapping;
+                    ui.exposureSlider.style.opacity = isNoToneMapping ? '0.5' : '1';
+                }
+                if (ui.exposureValue) {
+                    ui.exposureValue.style.opacity = isNoToneMapping ? '0.5' : '1';
+                }
+            }
+
+            // 恢复描边粗细
+            if (ui.vrmOutlineWidthSlider && lighting.outlineWidthScale !== undefined) {
+                const scale = Number(lighting.outlineWidthScale);
+                if (!Number.isNaN(scale)) {
+                    ui.vrmOutlineWidthSlider.value = scale;
+                    applyVrmOutlineWidth(scale);
+                }
+            }
+
+            // 强制渲染一次，确保光照立即生效
+            if (vrmManager?.renderer && vrmManager?.scene && vrmManager?.camera) {
+                vrmManager.renderer.render(vrmManager.scene, vrmManager.camera);
+            }
+        }
+
+        return {
+            applyVrmOutlineWidth,
+            bindVrmLightingControls,
+            setupMmdControlBindings,
+            collectMmdSettings,
+            applyMmdSettings,
+            loadMmdSettingsToUI,
+            loadMmdSettingsFromServer,
+            applyLightingValues,
+        };
+    }
+
+    root.createModelManagerLightingMmdControls = createModelManagerLightingMmdControls;
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = { createModelManagerLightingMmdControls };
+    }
+})(typeof window !== 'undefined' ? window : globalThis);
