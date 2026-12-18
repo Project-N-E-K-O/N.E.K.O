@@ -1,4 +1,4 @@
-import re
+import json
 from pathlib import Path
 
 import pytest
@@ -2044,8 +2044,8 @@ def test_avatar_floating_open_agent_clears_button_highlight_for_panel(
     ]
 
 
-@pytest.mark.frontend
-def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page: Page):
+def _run_day6_plugin_flow(mock_page: Page, *, reach_toggle: bool) -> dict:
+    mock_page.route("**/*", lambda route: route.abort())
     _bootstrap_page(
         mock_page,
         setup_js="""
@@ -2062,9 +2062,10 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
         script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
 
-    result = mock_page.evaluate(
+    return mock_page.evaluate(
         """
-        async () => {
+        async (reachToggle) => {
+            let cursorTarget = null;
             const director = window.createYuiGuideDirector({ page: 'home' });
             const calls = [];
             director.waitForSceneDelay = async (durationMs) => {
@@ -2108,6 +2109,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                 };
             };
             director.moveCursorToElement = async (element, durationMs, options) => {
+                cursorTarget = element.id;
                 calls.push({
                     type: 'move',
                     id: element && element.id,
@@ -2120,6 +2122,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                 return true;
             };
             director.moveCursorToTrackedElement = async (element, durationMs, options) => {
+                cursorTarget = element.id;
                 calls.push({
                     type: 'trackedMove',
                     id: element && element.id,
@@ -2128,7 +2131,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                     recheckDelayMs: options && options.recheckDelayMs,
                     settleDelayMs: options && options.settleDelayMs,
                 });
-                return true;
+                return reachToggle;
             };
             director.waitForStableElementRect = async (element, timeoutMs) => {
                 calls.push({
@@ -2154,7 +2157,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                     });
                     return true;
                 },
-                click: (visibleMs) => calls.push({ type: 'click', visibleMs }),
+                click: (visibleMs) => calls.push({ type: 'click', target: cursorTarget, visibleMs }),
                 wobble: () => calls.push({ type: 'wobble' }),
                 cancel: () => {},
                 hide: () => calls.push({ type: 'cursor:hide' }),
@@ -2238,6 +2241,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
                 voiceKey: 'avatar_floating_day6_plugin_side_panel',
                 operation: 'day6-plugin-open-management-panel-flow',
             }, null, 1700000001000);
+            if (!openedManagement) return { openedAgent, openedManagement, calls };
             const dashboardHandoff = await director.runAvatarFloatingSceneOperation({
                 id: 'day6_plugin_dashboard',
                 text: '有了它们，我不光能看 B 站弹幕，还能帮你关灯开空调…… 本喵就是无所不能的超级猫猫神！哼哼！',
@@ -2246,9 +2250,29 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             }, null, 1700000002000);
             return { openedAgent, openedManagement, dashboardHandoff, calls };
         }
-        """
+        """,
+        reach_toggle,
     )
 
+
+@pytest.mark.frontend
+def test_day6_cancelled_toggle_move_does_not_open_plugin_management(mock_page: Page):
+    result = _run_day6_plugin_flow(mock_page, reach_toggle=False)
+    assert result["openedAgent"] is True
+    assert not result["openedManagement"]
+    calls = result["calls"]
+    assert [call["id"] for call in calls if call["type"] == "trackedMove"] == [
+        "live2d-toggle-agent-user-plugin"
+    ]
+    assert [call["target"] for call in calls if call["type"] == "click"] == ["live2d-btn-agent"]
+    assert not any(call["type"] in {
+        "api:ensureAgentSidePanel", "api:clickAgentSidePanelAction", "api:waitForPluginDashboardPerformance"
+    } for call in calls)
+
+
+@pytest.mark.frontend
+def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page: Page):
+    result = _run_day6_plugin_flow(mock_page, reach_toggle=True)
     assert result["openedAgent"] is True
     assert result["openedManagement"] is True
     assert result["dashboardHandoff"] is True
@@ -2265,7 +2289,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             "clamp": True,
             "inset": 4,
         },
-        {"type": "click", "visibleMs": 620},
+        {"type": "click", "target": "live2d-btn-agent", "visibleMs": 620},
         {"type": "api:openAgentPanel"},
         {"type": "api:openAgentPanel"},
         {"type": "stableRect", "id": "live2d-toggle-agent-user-plugin", "timeoutMs": 760},
@@ -2284,6 +2308,7 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             "recheckDelayMs": 120,
             "settleDelayMs": 40,
         },
+        {"type": "click", "target": "live2d-toggle-agent-user-plugin", "visibleMs": 480},
         {"type": "api:ensureAgentSidePanel", "toggleId": "user-plugin"},
         {
             "type": "api:ensureActionVisible",
@@ -2325,7 +2350,11 @@ def test_day6_status_and_plugin_lines_run_split_plugin_dashboard_flow(mock_page:
             "primaryId": "",
             "persistentId": None,
         },
-        {"type": "click", "visibleMs": 480},
+        {
+            "type": "click",
+            "target": "neko-sidepanel-action-agent-user-plugin-management-panel",
+            "visibleMs": 480,
+        },
         {"type": "api:waitForOpenedWindow", "windowName": "plugin_dashboard", "timeoutMs": 120},
         {
             "type": "api:clickAgentSidePanelAction",
@@ -4856,99 +4885,133 @@ def test_externalized_chat_cursor_reports_anchor_back_to_home(mock_page: Page):
     assert cursor_updates[-1].get("effectDurationMs") == 2000
 
 
-@pytest.mark.frontend
-def test_externalized_chat_spotlight_refresh_does_not_override_active_cursor_click(
-    mock_page: Page,
-):
+_PC_TOOL_BUTTON = (
+    '<div id="react-chat-window-root">'
+    '<button class="send-button-circle compact-input-tool-toggle" '
+    'style="position:fixed; left:600px; top:400px; width:42px; height:42px;"></button></div>'
+)
+
+
+def _bootstrap_pc_cursor(page: Page, *, chat: bool = False, body: str = "") -> None:
+    # Use the real interpage code in each window. Drive the native relay explicitly
+    # so BroadcastChannel cannot deliver a duplicate before the test advances time.
+    page.route("**/*", lambda route: route.abort())
+    scripts = ("tutorial/yui-guide/common.js", "app/app-interpage")
+    if not chat:
+        scripts += ("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS)
     _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__externalChatOverlayUpdates = [];
+        page,
+        setup_js=(
+            f"window.history.pushState({{}}, '', {json.dumps('/chat' if chat else '/')});"
+            f"document.body.innerHTML = {json.dumps(body)};"
+            """
+            window.__NEKO_MULTI_WINDOW__ = true;
+            const pc = window.__pc = { updates: [], clears: [], toPet: [], toChat: [], anchors: [] };
+            window.nekoCrossWindowBus = {
+                getTransportMode: () => 'electron-ipc',
+                publish: () => ({ ok: true }),
+                subscribe: () => () => {},
+            };
+            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
             window.nekoTutorialOverlay = {
                 getWindowMetricsSync: () => ({
                     bounds: { x: 100, y: 50, width: 1200, height: 800 },
                     contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
                     zoomFactor: 1,
                 }),
-                update: (payload) => {
-                    window.__externalChatOverlayUpdates.push({
-                        at: Date.now(),
-                        payload,
-                    });
-                    return Promise.resolve({ ok: true });
+                begin: async () => ({ ok: true }),
+                update: async (message) => {
+                    pc.updates.push({ at: Date.now(), ...structuredClone(message) });
+                    return { ok: true };
                 },
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-                relayToPet: () => {},
+                clear: async (message) => { pc.clears.push(message); return { ok: true }; },
+                relayToPet: message => { pc.toPet.push(structuredClone(message)); return true; },
+                relayToChat: message => { pc.toChat.push(structuredClone(message)); return true; },
             };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
-        """,
-        script_names=("app/app-interpage",),
+            window.addEventListener('neko:yui-guide:external-chat-cursor-anchor', event => {
+                pc.anchors.push(event.detail);
+            });
+            """
+        ),
+        script_names=scripts,
     )
 
-    result = mock_page.evaluate(
+
+def _deliver_pc_relay(page: Page, message: dict) -> None:
+    page.evaluate(
         """
-        async () => {
-            const sendRelay = (payload) => window.postMessage({
+        payload => new Promise(resolve => {
+            const delivered = event => {
+                if (event.source !== window || !event.data?.__nekoTutorialOverlayRelay) return;
+                if (event.data.payload?.action !== payload.action) return;
+                window.removeEventListener('message', delivered);
+                resolve();
+            };
+            window.addEventListener('message', delivered);
+            window.postMessage({
                 __nekoTutorialOverlayRelay: true,
-                payload: {
-                    tutorialRunId: 'test-run',
-                    timestamp: Date.now(),
-                    ...payload,
-                },
-            }, '*');
-
-            sendRelay({
-                action: 'yui_guide_set_chat_spotlight',
-                kind: 'tool-toggle',
-            });
-            await new Promise((resolve) => setTimeout(resolve, 30));
-
-            sendRelay({
-                action: 'yui_guide_set_chat_cursor',
-                kind: 'tool-toggle',
-                effect: 'click',
-                effectDurationMs: 420,
-            });
-            await new Promise((resolve) => setTimeout(resolve, 180));
-
-            const updates = window.__externalChatOverlayUpdates;
-            const clickIndex = updates.findIndex((entry) => (
-                entry.payload
-                && entry.payload.payload
-                && entry.payload.payload.cursor
-                && entry.payload.payload.cursor.effect === 'click'
-            ));
-            const clickAt = clickIndex >= 0 ? updates[clickIndex].at : 0;
-            const duringClick = clickIndex >= 0
-                ? updates.slice(clickIndex + 1).filter((entry) => entry.at - clickAt < 420)
-                : [];
-            return {
-                clickIndex,
-                duringClick,
-                updates,
-            };
-        }
-        """
+                payload: { tutorialRunId: 'test-run', timestamp: Date.now(), ...payload },
+            }, window.location.origin);
+        })
+        """,
+        message,
     )
 
-    assert result["clickIndex"] >= 0
-    assert all(
-        (
-            not entry.get("payload", {}).get("payload", {}).get("cursor")
-            or entry["payload"]["payload"]["cursor"].get("effect") == "click"
-        )
-        for entry in result["duringClick"]
+
+def _preserves_active_pc_click(click: dict, update: dict) -> bool:
+    # N.E.K.O.-PC/src/tutorial-global-overlay-service.js keeps a click only when
+    # the patch omits the cursor or refreshes the same visible point without
+    # a new effect. Replaying click itself would restart the animation.
+    original = click["payload"]["cursor"]
+    if (
+        update["tutorialRunId"] != click["tutorialRunId"]
+        or update["at"] - click["at"] >= original["effectDurationMs"]
+    ):
+        return False
+    if "cursor" not in update["payload"]:
+        return True
+    cursor = update["payload"]["cursor"]
+    return bool(
+        cursor and cursor.get("visible") is True and not cursor.get("effect")
+        and (cursor["x"], cursor["y"]) == (original["x"], original["y"])
     )
+
+
+@pytest.mark.frontend
+def test_externalized_chat_spotlight_refresh_does_not_override_active_cursor_click(
+    mock_page: Page,
+):
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(mock_page, chat=True, body=_PC_TOOL_BUTTON)
+    mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+    _deliver_pc_relay(mock_page, {"action": "yui_guide_set_chat_spotlight", "kind": "tool-toggle"})
+    mock_page.clock.run_for(30)
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_set_chat_cursor", "kind": "tool-toggle",
+        "effect": "click", "effectDurationMs": 420,
+    })
+    click = mock_page.evaluate("window.__pc.updates.at(-1)")
+    cursor = click["payload"]["cursor"]
+    assert cursor["effect"] == "click" and cursor["effectDurationMs"] == 420
+    assert (cursor["x"], cursor["y"]) == (721, 471)
+
+    # Observe several real spotlight ticks before expiration. A missing
+    # refresh must not turn this into a vacuous success.
+    mock_page.clock.run_for(419)
+    refreshes = mock_page.evaluate("since => window.__pc.updates.filter(update => update.at > since)", click["at"])
+    assert len(refreshes) >= 2
+    assert all(update["payload"]["spotlights"] for update in refreshes)
+    assert all(_preserves_active_pc_click(click, update) for update in refreshes)
+
+    # A new target must still be able to supersede the click before its deadline.
+    mock_page.evaluate("document.querySelector('.compact-input-tool-toggle').style.left = '660px'")
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_set_chat_cursor", "kind": "tool-toggle", "durationMs": 0,
+    })
+    moved = mock_page.evaluate("window.__pc.updates.at(-1)")
+    assert moved["at"] - click["at"] == 419
+    assert moved["payload"]["cursor"]["x"] == 781
+    assert not _preserves_active_pc_click(click, moved)
 
 
 @pytest.mark.frontend
@@ -5233,105 +5296,84 @@ def test_externalized_chat_cursor_preserves_click_when_first_placement_fails(moc
 def test_externalized_chat_cursor_anchor_reports_after_pc_move_duration(
     mock_page: Page,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__externalChatOverlayUpdates = [];
-            window.__externalChatAnchorRelays = [];
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: (payload) => {
-                    window.__externalChatOverlayUpdates.push(payload);
-                    return Promise.resolve({ ok: true });
-                },
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-                relayToPet: (payload) => window.__externalChatAnchorRelays.push(payload),
-            };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:fixed; left:600px; top:400px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
-        """,
-        script_names=("app/app-interpage",),
-    )
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(mock_page, chat=True, body=_PC_TOOL_BUTTON)
+    home = mock_page.context.new_page()
+    try:
+        _bootstrap_pc_cursor(home)
+        mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+        anchor_log = "window.__pc.toPet.filter(m => m.action === 'yui_guide_chat_cursor_anchor')"
+        stored = "JSON.parse(localStorage.getItem('neko_yui_guide_external_chat_cursor_screen_point_v1'))"
+        move = home.evaluate(
+            """
+            () => {
+                const director = window.createYuiGuideDirector({ page: 'home' });
+                director.currentSceneId = 'day2_intro_context';
+                director.interactionTakeover.setExternalizedChatCursor('tool-toggle', {
+                    effect: 'move', durationMs: 120,
+                });
+                return window.__pc.toChat.find(message => message.action === 'yui_guide_set_chat_cursor');
+            }
+            """
+        )
+        assert move["durationMs"] == 120
+        _deliver_pc_relay(mock_page, move)
+        [started] = mock_page.evaluate(anchor_log)
+        assert started["settled"] is False
+        assert (started["x"], started["y"]) == (721, 471)
+        assert started["kind"] == "tool-toggle" and started["effect"] == "move"
 
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_set_chat_cursor',
-                    kind: 'tool-toggle',
-                    effect: 'move',
-                    durationMs: 120,
-                    timestamp: Date.now(),
-                    tutorialRunId: 'test-run',
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 60));
-            const beforeMoveSettled = window.__externalChatAnchorRelays.filter(
-                (relay) => relay && relay.action === 'yui_guide_chat_cursor_anchor'
-            );
-            await new Promise((resolve) => setTimeout(resolve, 120));
-            const afterMoveSettled = window.__externalChatAnchorRelays.filter(
-                (relay) => relay && relay.action === 'yui_guide_chat_cursor_anchor'
-            );
-            const raw = window.localStorage.getItem('neko_yui_guide_external_chat_cursor_screen_point_v1');
-            return {
-                beforeMoveSettled,
-                afterMoveSettled,
-                stored: raw ? JSON.parse(raw) : null,
-            };
+        # Only the receiving Pet writes the handoff. The early target lets
+        # it track the cursor but cannot acknowledge a completed move.
+        assert home.evaluate(stored) is None
+        _deliver_pc_relay(home, started)
+        assert home.evaluate(stored)["settled"] is False
+        mock_page.clock.run_for(119)
+        assert mock_page.evaluate(anchor_log) == [started]
+        mock_page.clock.run_for(1)
+        [first, settled] = mock_page.evaluate(anchor_log)
+        assert first == started
+        assert settled["timestamp"] - started["timestamp"] == 120
+        assert settled["settled"] is True
+        for key in ("x", "y", "kind", "effect", "tutorialRunId"):
+            assert settled[key] == started[key]
+        assert not home.evaluate("window.__pc.updates.some(message => message.payload.cursor?.visible)")
+        _deliver_pc_relay(home, settled)
+        received = home.evaluate("window.__pc.anchors")
+        assert [point["settled"] for point in received] == [False, True]
+        assert home.evaluate(stored) == {
+            "x": 721, "y": 471, "kind": "tool-toggle", "source": "external-chat",
+            "effect": "move", "settled": True, "at": settled["timestamp"],
         }
-        """
-    )
 
-    assert result["beforeMoveSettled"] == []
-    assert result["afterMoveSettled"]
-    assert result["afterMoveSettled"][-1]["kind"] == "tool-toggle"
-    assert result["afterMoveSettled"][-1]["effect"] == ""
-    assert result["afterMoveSettled"][-1]["settled"] is True
-    assert result["stored"]["kind"] == "tool-toggle"
-    assert result["stored"]["settled"] is True
+        # "move" stays on the receipt as provenance. The home overlay syncs
+        # the landed point once, without replaying the movement or an effect.
+        rendered = home.evaluate("window.__pc.updates.at(-1).payload.cursor")
+        assert rendered["visible"] is True
+        assert (rendered["x"], rendered["y"]) == (721, 471)
+        assert rendered["durationMs"] == 0 and not rendered["effect"]
+
+        # Cancelling a later movement invalidates its scheduled completion.
+        _deliver_pc_relay(mock_page, {**move, "timestamp": mock_page.evaluate("Date.now()")})
+        mock_page.clock.run_for(30)
+        _deliver_pc_relay(mock_page, {"action": "yui_guide_set_chat_cursor", "kind": ""})
+        mock_page.clock.run_for(120)
+        assert [message["settled"] for message in mock_page.evaluate(anchor_log)] == [False, True, False]
+    finally:
+        home.close()
 
 
 @pytest.mark.frontend
 def test_home_director_receives_externalized_chat_cursor_anchor_event(
     mock_page: Page,
 ):
-    _bootstrap_page(
+    _bootstrap_pc_cursor(
         mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-            document.body.innerHTML = `
-                <div id="react-chat-window-overlay" style="display:none;"></div>
-                <button id="live2d-btn-screen" style="position:absolute; left:220px; top:180px; width:44px; height:44px;"></button>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        body=(
+            '<div id="react-chat-window-overlay" style="display:none;"></div>'
+            '<button id="live2d-btn-screen" style="position:absolute; left:220px; top:180px; '
+            'width:44px; height:44px;"></button>'
+        ),
     )
 
     result = mock_page.evaluate(
@@ -5339,30 +5381,31 @@ def test_home_director_receives_externalized_chat_cursor_anchor_event(
         () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
             director.currentSceneId = 'day2_intro_context';
-            window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-cursor-anchor', {
-                detail: {
-	                    x: 640,
-	                    y: 430,
-	                    kind: 'window',
-	                    effect: 'move',
-	                    source: 'external-chat',
-	                    timestamp: Date.now(),
-	                },
-            }));
-            return {
-                anchor: director.avatarFloatingSceneCursorAnchorPoints.day2_intro_context,
-                start: director.resolveAvatarFloatingCursorStartPoint(
-                    { id: 'day2_screen_entry' },
-                    [document.getElementById('live2d-btn-screen')],
-                    'day2_intro_context'
-                ),
-            };
+            const anchor = () => director.getAvatarFloatingSceneCursorAnchor(director.currentSceneId);
+            const report = (x, y) => window.dispatchEvent(new CustomEvent(
+                'neko:yui-guide:external-chat-cursor-anchor',
+                { detail: { x, y, kind: 'window', effect: 'move', source: 'external-chat', timestamp: Date.now() } }
+            ));
+            report(140, 180);
+            const beforeOwnership = anchor();
+            director.interactionTakeover.setExternalizedChatCursor('window', { effect: 'move' });
+            report(640, 430);
+            const accepted = anchor();
+            const start = director.resolveAvatarFloatingCursorStartPoint(
+                { id: 'day2_screen_entry' },
+                [document.getElementById('live2d-btn-screen')],
+                'day2_intro_context'
+            );
+            director.releaseExternalizedChatCursorToHome();
+            report(1100, 510);
+            return { beforeOwnership, accepted, start, afterRelease: anchor() };
         }
         """
     )
-
-    assert result["anchor"] == {"x": 540, "y": 380}
-    assert result["start"] == {"x": 540, "y": 380}
+    assert result["beforeOwnership"] is None
+    assert result["accepted"] == {"x": 540, "y": 380}
+    assert result["start"] == result["accepted"]
+    assert result["afterRelease"] == result["accepted"]
 
 
 @pytest.mark.frontend
@@ -10692,53 +10735,42 @@ def test_externalized_chat_handoff_remembers_home_cursor_screen_point(mock_page:
 
 @pytest.mark.frontend
 def test_externalized_chat_handoff_does_not_clear_home_cursor_position(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: () => Promise.resolve({ ok: true }),
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-            };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
+    _bootstrap_pc_cursor(mock_page)
     result = mock_page.evaluate(
         """
         () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const cursorCalls = [];
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: () => {},
-                setExternalizedChatCursor: () => {},
-            };
             director.cursor.showAt(720, 520);
-            director.cursor.hide = () => cursorCalls.push('hide');
-            director.cursor.clearPosition = () => cursorCalls.push('clearPosition');
-
+            const before = director.overlay.getCursorPosition();
             const handled = director.setExternalizedChatGuideTarget('window', { effect: 'wobble' });
+            const key = 'neko_yui_guide_external_chat_cursor_screen_point_v1';
+            const handoff = JSON.parse(localStorage.getItem(key));
+            // The home renderer forgets its local copy to avoid replaying a
+            // second cursor. The screen-space handoff must survive that clear.
+            const localDuringHandoff = director.overlay.getCursorPosition();
+            const released = director.releaseExternalizedChatCursorToHome();
+            const restored = director.restoreCursorFromExternalizedChatAnchor(30000);
+            const after = director.overlay.getCursorPosition();
 
+            director.cursor.clearPosition();
+            localStorage.setItem(key, JSON.stringify({ ...handoff, at: Date.now() - 60000 }));
+            const restoredExpired = director.restoreCursorFromExternalizedChatAnchor(30000);
             return {
-                handled,
-                cursorCalls,
-                currentPosition: director.overlay.getCursorPosition(),
+                before, handled, handoff, localDuringHandoff, released, restored, after, restoredExpired,
+                afterExpiry: director.overlay.getCursorPosition(),
             };
         }
         """
     )
-
-    assert result["handled"] is True
-    assert result["cursorCalls"] == []
-    assert result["currentPosition"] == {"x": 720, "y": 520}
+    assert result["handled"] and result["released"]
+    assert result["before"] == {"x": 720, "y": 520}
+    assert result["localDuringHandoff"] is None
+    assert result["handoff"]["source"] == "home-director-handoff"
+    assert (result["handoff"]["x"], result["handoff"]["y"]) == (820, 570)
+    assert result["restored"] is True
+    assert result["after"] == result["before"]
+    assert result["restoredExpired"] is False
+    assert result["afterExpiry"] is None
 
 
 @pytest.mark.frontend
@@ -13996,32 +14028,41 @@ def test_exit_externalized_panel_cleanup_clears_cursor(mock_page: Page):
 
 @pytest.mark.frontend
 def test_cross_window_handoff_does_not_hide_pc_overlay_cursor(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
-    )
-
+    _bootstrap_pc_cursor(mock_page)
     result = mock_page.evaluate(
         """
-        () => {
+        async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            director.overlay.isPcOverlayActive = () => true;
-            director.overlay.hideCursor = () => events.push('hide-cursor');
-            director.cursor.cancel = () => events.push('cancel-cursor');
-            director.cursor.clearPosition = () => events.push('clear-position');
+            const pc = window.__pc;
+            const frames = () => pc.updates.map(update => update.payload)
+                .filter(payload => Object.hasOwn(payload, 'cursor')).map(payload => payload.cursor);
+            director.cursor.showAt(720, 520);
+            const initial = frames();
+            pc.updates.length = 0;
 
-            director.hideHomeCursorForExternalizedChat();
-            return events;
+            // Observe the real overlay bridge, not the local cursor.hide()
+            // call that clears the home renderer while chat owns the cursor.
+            const handled = director.setExternalizedChatGuideTarget('window', { effect: 'wobble' });
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            const during = frames();
+            const clears = pc.clears.length;
+            const sent = pc.toChat.some(m => m.action === 'yui_guide_set_chat_cursor' && m.kind === 'window');
+            const suppressed = director.isHomePcCursorOutputSuppressedForExternalizedChat();
+
+            director.releaseExternalizedChatCursorToHome();
+            director.cursor.showAt(720, 520);
+            pc.updates.length = 0;
+            director.cursor.hide();
+            return { initial, handled, sent, suppressed, during, clears, after: frames() };
         }
         """
     )
-
-    assert result == ["cancel-cursor", "clear-position"]
+    assert result["initial"][-1]["visible"] is True
+    assert result["handled"] and result["sent"] and result["suppressed"]
+    assert result["clears"] == 0
+    assert all(cursor and cursor["visible"] is True for cursor in result["during"])
+    # A real hide must resume reaching the desktop once ownership returns.
+    assert result["after"][-1]["visible"] is False
 
 
 @pytest.mark.frontend
