@@ -1,5 +1,327 @@
 /** Numeric v2 小剧场在 N.E.K.O 本体中的页面级编排器。 */
-export function init() {
+import type { ChatSurfaceCommandResult, ChatSurfaceMode, ChatSurfaceProtocolApi } from '@neko/shared-contracts';
+
+type Phase = 'inactive' | 'loading' | 'performing' | 'awaiting_player' | 'evaluating'
+    | 'ending' | 'ended' | 'returning_selector';
+type InputSource = 'freeform' | 'suggestion' | 'accept_invitation';
+type CompactState = 'input' | 'default';
+type Draft = { id: string; text: string };
+type SessionIds = { story_id: string; session_id: string };
+type Pointer = SessionIds & { chat_surface_mode?: ChatSurfaceMode };
+type Receipt = SessionIds & { revision: number; end_receipt_id: string; archive_request_id: string };
+type TokenUsage = {
+    input_tokens: number;
+    output_tokens: number;
+    complete: boolean;
+    calls: Array<{ stage: string; input_tokens: number | null; output_tokens: number | null }>;
+};
+
+// The numeric API accepts both segmented performances and older saved dialogue.
+type BlockType = 'narration' | 'dialogue';
+type DisplayKind = 'scene' | 'action';
+type Dialogue = { speaker_id?: string; text: string };
+interface Segment {
+    phase?: string;
+    scene_narration?: string;
+    fixed_narrations?: Array<{ position: 'before' | 'after'; text: string }>;
+    performance?: string;
+    content?: Array<Dialogue & { type: BlockType | 'action' }>;
+    narration?: string;
+    dialogue?: Dialogue[];
+}
+interface PerformanceRecord extends Segment {
+    revision?: number;
+    input_text?: string;
+    segments?: Segment[];
+    transition_delivered?: boolean;
+}
+interface Session {
+    story_package_id: string;
+    session_id: string;
+    revision: number;
+    lifecycle_revision?: number;
+    status: string;
+    ended_reason?: string;
+    opening_performance?: PerformanceRecord;
+    performance_history?: PerformanceRecord[];
+}
+interface Scene { terminal?: boolean; ending?: { title?: string } }
+interface Snapshot {
+    ok: true;
+    session: Session;
+    participants?: { player_name?: string; catgirl_name?: string };
+    scene?: Scene;
+    story_title?: string;
+    suggested_inputs?: string[];
+    invitation_acceptance_available?: boolean;
+    token_usage?: TokenUsage | null;
+    activity_claimed?: boolean;
+    end_receipt_id?: string;
+    archive_request_id?: string;
+    end_receipt_pending?: boolean;
+    evaluator_degraded?: boolean;
+    resumed?: boolean;
+    idempotent_replay?: boolean;
+    performance?: PerformanceRecord;
+}
+type RequestFailure = { ok: false; reason?: string; token_usage?: TokenUsage | null; activity_claimed?: false };
+type SessionReply = Snapshot | RequestFailure;
+type EndReply = (Snapshot & { end_receipt_id: string }) | RequestFailure;
+type SpeechReply = { ok: boolean; speech_id?: string; audio_queued?: boolean; audio_sent?: boolean };
+type ActivityRelease = { catgirl_name: string; activity_claim_id?: string };
+interface RequestOptions {
+    method?: 'POST';
+    headers?: Record<string, string>;
+    activityClaimId?: string | null;
+    body?: ActivityRelease | SessionIds & (
+        { character_id: string; replace_existing: boolean }
+        | { base_revision: number; client_turn_id: string; message: string; input_source: InputSource }
+        | { base_revision: number; base_lifecycle_revision: number; cancelled_start?: true }
+        | { revision: number; lifecycle_revision: number; block_index: number;
+            dialogue_block_indexes: number[]; playback_request_id: string }
+    );
+}
+
+interface Block {
+    type: BlockType;
+    text: string;
+    displayKind?: DisplayKind;
+    displayText?: string;
+    preserveSpacing?: boolean;
+}
+type HistoryGroup = {
+    type: BlockType;
+    blocks: Array<{ block: Block; blockIndex: number }>;
+    preserveSpacing?: boolean;
+};
+type PlayOptions = {
+    displayPhase?: string;
+    historyId?: string;
+    playerInput?: string;
+    playerAlreadyShown?: boolean;
+};
+interface HistoryEntry extends Draft {
+    type: BlockType | 'player_action' | 'ending';
+    author?: string;
+    displayKind?: DisplayKind;
+    status?: 'streaming' | 'sent';
+}
+interface TheaterState {
+    active: boolean;
+    phase: Phase;
+    storyId: string;
+    storyTitle: string;
+    sessionId: string;
+    revision: number;
+    lifecycleRevision: number;
+    playerName: string;
+    catgirlName: string;
+    activityCatgirlName: string;
+    activityClaimId: string;
+    sessionStatus: string;
+    scene: Scene | null;
+    history: HistoryEntry[];
+    suggestedInputs: string[];
+    invitationAcceptanceAvailable: boolean;
+    queueToken: number;
+    pendingTurn: { signature: string; id: string } | null;
+    pendingEnd: Receipt | null;
+    channel: BroadcastChannel | null;
+    hostReadyTimer: number;
+    draftRestore: Draft | null;
+    ordinaryDraftRestore: Draft | null;
+    composerVisibilityRestore: { composerHidden: boolean; goodbyeComposerHidden: boolean; claimedAt: number } | null;
+    chatSurfaceModeRestore: ChatSurfaceMode | null;
+    windowClaimed: boolean;
+    theaterLeaseId: string;
+    theaterLeaseCompactState: CompactState | '';
+    theaterLeaseState: 'idle' | 'backoff' | 'acquiring' | 'active';
+    theaterLeaseRequestToken: number;
+    theaterLeaseRetryAttempt: number;
+    errorMessage: string;
+    tokenUsage: TokenUsage | null;
+    endInFlight: object | null;
+}
+type PendingLaunch = {
+    token: number;
+    storyId: string;
+    sessionId: string;
+    activityClaimId: string;
+    catgirlName?: string;
+    cancelled?: boolean;
+};
+type SelectorWindow = Pick<Window, 'closed' | 'focus' | 'postMessage'>;
+type EndOptions = { confirmed?: boolean; selector?: SelectorWindow | null; selectorElsewhere?: boolean };
+interface TheaterApi {
+    isActive(): boolean;
+    suppressesProactiveChat(): boolean;
+    blocksOrdinaryVoice(): boolean;
+    blocksOrdinaryChat(): boolean;
+    allowsSpeechCorrelation(requestId: string): boolean;
+    handleComposerSubmit(text: string): boolean;
+    requestEnd(options?: EndOptions): Promise<boolean>;
+    refresh(): void;
+    skipPlayback(): boolean;
+    clear(reason?: string): void;
+    getState(): TheaterState;
+}
+
+// React receives either the current presentation or a cleared view restoring the ordinary draft.
+type Presentation = Pick<TheaterState, 'active' | 'phase' | 'history' | 'suggestedInputs' | 'ordinaryDraftRestore'>
+    & Partial<Pick<TheaterState, 'storyTitle' | 'draftRestore' | 'errorMessage'>> & {
+        busy?: boolean;
+        sessionEnded?: boolean;
+        tokenUsage?: { summary: string; detail: string } | null;
+    };
+interface ViewProps {
+    theaterPresentation: Presentation;
+    chatSurfaceMode?: 'compact';
+    compactChatState?: CompactState;
+    composerDisabled: boolean;
+}
+interface HostSnapshot {
+    viewProps?: { catLocalTextOnly?: boolean };
+    composerExternallyLocked?: boolean;
+    composerHiddenRequested?: boolean;
+    goodbyeComposerHidden?: boolean;
+}
+interface ChatHost {
+    getState?(): HostSnapshot;
+    getChatSurfaceMode?(): ChatSurfaceMode;
+    setChatSurfaceMode?(mode: ChatSurfaceMode): void;
+    setViewProps?(props: ViewProps): void;
+    setComposerHidden?(hidden: boolean): void;
+    setGoodbyeComposerHidden?(hidden: boolean, reason: string): void;
+    setOnTheaterSubmit?(callback: (text: string) => void): void;
+    setOnTheaterSuggestedInputSelect?(callback: (text: string) => void): void;
+    setOnTheaterEnd?(callback: () => void): void;
+    openWindow?(request: { source: 'theater'; desiredCompactState: 'input' }): void;
+    acquireLease?(request: {
+        owner: 'theater'; leaseId: string; desiredPresentation: 'expanded'; desiredCompactState: CompactState;
+    }): { accepted?: boolean; delegatedToHost?: boolean; promise?: Promise<ChatSurfaceCommandResult> } | void;
+    releaseLease?(owner: 'theater', request: { leaseId: string }): void;
+}
+
+// Window messages, BroadcastChannel and the desktop bus carry the same runtime envelope.
+type RuntimeAction = 'theater:host-candidate' | 'theater:host-probe' | 'theater:start-accepted'
+    | 'theater:launch-ready' | 'theater:start-ready' | 'theater:start-failed' | 'theater:post-end'
+    | 'theater:post-end-accepted' | 'theater:selector-ready' | 'theater:external-end'
+    | 'theater:story-deleted' | 'theater:speech-allowlist' | 'theater:speech-event'
+    | 'theater:ordinary-voice-stop' | 'catgirl_switched';
+interface MessageFields extends Partial<SessionIds> {
+    schema?: string;
+    __nekoBusMirrored?: boolean;
+    launch_id?: string;
+    probe_id?: string;
+    runtime_host_id?: string;
+    runtime_host_kind?: string;
+    visible?: boolean;
+    runtime_instance?: string;
+    request_ids?: string[];
+    ttl_ms?: number;
+    event?: string;
+    turn_id?: string;
+    catgirl_name?: string;
+    end_receipt_id?: string;
+}
+type LaunchRequest = MessageFields & SessionIds & {
+    action: 'theater:launch-request' | 'theater:start-request';
+    launch_id: string;
+    revision?: number;
+    story_title?: string;
+    token_usage?: TokenUsage | null;
+    launch_action?: 'start' | 'restart' | 'continue';
+    character_id?: string;
+    replace_existing?: boolean;
+};
+type RuntimeMessage = LaunchRequest | (MessageFields & { action: RuntimeAction });
+type RuntimeEvent = { data: RuntimeMessage; origin?: string; source?: SelectorWindow | null };
+interface Transport {
+    MESSAGE_SCHEMA: string;
+    createId(prefix: string): string;
+    createMessage(source: 'theater-runtime', message: RuntimeMessage): RuntimeMessage;
+    requestJson<T>(url: string, options: RequestOptions): Promise<T>;
+}
+type SpeechEvent = { type: string; detail?: { turnId?: string } };
+type SpeechRelay = (event: SpeechEvent) => void;
+type PeerSpeech = { requestIds: string[]; expiresAt: number };
+type MirrorInput = { t?: 'alive' | 'dropped' | 'sync' | 'submit' | 'choice' | 'end';
+    sessionId?: string; on?: boolean; text?: string };
+type MirrorOutput = { t: 'props'; props: ViewProps; sessionId: string } | { t: 'stop'; sessionId: string };
+type PublishResult = { ok?: boolean; reason?: string; ack?: Promise<{ ok?: boolean } | null> } | void;
+type Unsubscribe = (() => void) | void;
+interface MirrorChannel {
+    postMessage(payload: MirrorOutput): PublishResult;
+    close(): void;
+    onmessage?: BroadcastChannel['onmessage'];
+}
+interface CrossWindowBus {
+    publish(topic: 'theater-mirror', payload: MirrorOutput, options: { targetScope: 'pet' }): PublishResult;
+    publish(topic: 'theater-runtime', payload: RuntimeMessage, options: { targetScope: 'others' }): PublishResult;
+    subscribe(topic: 'theater-mirror', listener: (message: { payload: MirrorInput }) => void): Unsubscribe;
+    subscribe(topic: 'theater-runtime' | 'interpage', listener: (message: { payload: RuntimeMessage }) => void): Unsubscribe;
+    validateMessage?(envelope: {
+        protocolVersion: 1; topic: 'theater-mirror'; targetScope: 'pet'; payload: MirrorOutput;
+    }): { ok: boolean };
+}
+interface StageDetails {
+    snapshot: Pick<TheaterState, 'storyId' | 'sessionId' | 'storyTitle' | 'scene' | 'catgirlName'>
+        & { resumed: boolean; userLaunch: boolean };
+    performance: Pick<TheaterState, 'storyId' | 'sessionId' | 'revision' | 'scene' | 'catgirlName'>
+        & { phase: string; groups: Array<{ type: BlockType; text: string }> };
+    waiting: { on: boolean };
+    choices: { options: string[] };
+    line: { revision: number; index: number; type: BlockType; text: string };
+    end: { reason: string; sessionId: string };
+}
+type StageInput = { kind: 'advance' | 'choose'; sessionId?: string; text?: string };
+interface WindowEvents {
+    'neko:gal-stage-input': CustomEvent<StageInput>;
+    message: RuntimeEvent;
+    pagehide: PageTransitionEvent;
+    pageshow: PageTransitionEvent;
+    beforeunload: BeforeUnloadEvent;
+    localechange: Event;
+}
+type StopCapture = () => void | Promise<unknown>;
+declare const window: SelectorWindow & Pick<Window, 'document' | 'sessionStorage' | 'location' | 'open'
+    | 'setInterval' | 'clearInterval' | 'setTimeout' | 'clearTimeout' | 'confirm' | 'dispatchEvent'> & {
+    addEventListener<K extends keyof WindowEvents>(name: K, listener: (event: WindowEvents[K]) => void): void;
+    addEventListener(name: string, listener: SpeechRelay): void;
+    removeEventListener(name: string, listener: SpeechRelay): void;
+    nekoTheaterTransport?: Transport;
+    nekoTheaterRuntime: TheaterApi;
+    nekoCrossWindowBus?: CrossWindowBus;
+    nekoChatSurfaceProtocol?: Pick<ChatSurfaceProtocolApi, 'isSupported' | 'dispatchCommand'>;
+    reactChatWindowHost?: ChatHost;
+    nekoChatWindow?: { hide?(): void; show?(): void };
+    nekoGalCurtain?: {
+        enabled?(): boolean;
+        state?(): { active: boolean; host: boolean; sessionId?: string };
+    };
+    __LANLAN_IS_ELECTRON_PET__?: boolean;
+    __nekoGalChatHidden?: boolean;
+    __nekoGoodbyeChatComposerHidden?: { reason?: string; timestamp?: number; hidden?: boolean };
+    appProactive?: { isProactiveSuppressedByPeer?(): boolean; refreshProactiveSuppression?(): void };
+    appAudioPlayback?: { clearAudioQueueWithoutDecoderReset?(): void };
+    appState?: { currentPlayingSpeechCorrelationId?: string; voiceStartPending?: boolean;
+        isRecording?: boolean; voiceChatActive?: boolean };
+    appAudioCapture?: { stopMicCapture?: StopCapture };
+    stopMicCapture?: StopCapture;
+    isMicStarting?: boolean;
+    appWebSocket?: { send(message: { action: 'pause_session' }): void };
+    cancelPendingSessionStart?(reason: string): void;
+    lanlan_config?: { lanlan_name?: string };
+    t?(key: string): string;
+    showConfirm?(message: string, title: string, options: {
+        okText: string; cancelText: string; danger: boolean; skin: 'theater';
+        onResolve(confirmed: boolean): void;
+    }): Promise<boolean>;
+    openOrFocusWindow?(url: string, name: string, features: string, options: { navigateOnReuse: true }): Window | null;
+    requestOpenedWindowRestore?(target: SelectorWindow): void;
+};
+
+export function init(): void {
     'use strict';
 
     var api = {
@@ -9,22 +331,26 @@ export function init() {
         end: '/api/theater-numeric/session/end',
         speakBlock: '/api/theater-numeric/session/speak-block',
         release: '/api/theater-numeric/session/release'
-    };
+    } as const;
+    type ReplyFor<Url extends string> = Url extends typeof api.speakBlock ? SpeechReply
+        : Url extends typeof api.end ? EndReply
+        : Url extends typeof api.release ? { ok: boolean }
+        : SessionReply;
     var POINTER_KEY = 'neko.theater.numeric.v2.capsule-pointer.v1';
     // 本体运行时只消费共享传输协议；胶囊状态、回放和跨窗口目标仍由本模块负责。
     var transport = window.nekoTheaterTransport;
     if (!transport) throw new Error('numeric_theater_transport_unavailable');
     var MESSAGE_SCHEMA = transport.MESSAGE_SCHEMA;
     var createId = transport.createId;
-    function requestJson(url, options) {
-        var opts = Object.assign({}, options || {});
+    function requestJson<Url extends string>(url: Url, options?: RequestOptions): Promise<ReplyFor<Url>> {
+        var opts: RequestOptions = Object.assign({}, options || {});
         var claim = opts.activityClaimId || state.activityClaimId;
         if (claim) opts.headers = Object.assign({}, opts.headers || {}, { 'X-Neko-Theater-Activity': claim });
-        return transport.requestJson(url, opts);
+        return transport!.requestJson<ReplyFor<Url>>(url, opts);
     }
     // 旧 Session 可能已保存过去的空桥段占位句；只在转场桥段中精确隐藏，不改写正式演绎记录。
     var LEGACY_EMPTY_TRANSITION_BRIDGE = '时间向前流转，现场随之转换。';
-    var state = {
+    var state: TheaterState = {
         active: false, phase: 'inactive', storyId: '', storyTitle: '', sessionId: '', revision: 0, lifecycleRevision: 0,
         playerName: '', catgirlName: '', activityCatgirlName: '', activityClaimId: '',
         sessionStatus: '', scene: null, history: [], suggestedInputs: [],
@@ -36,27 +362,27 @@ export function init() {
         theaterLeaseRequestToken: 0, theaterLeaseRetryAttempt: 0,
         errorMessage: '', tokenUsage: null, endInFlight: null
     };
-    var launchRequests = Object.create(null);
-    var activeSpeechRequests = Object.create(null);
-    var launchRequestOrder = [];
-    var launchReplyTargets = Object.create(null);
-    var desktopLaunchRelayTimers = Object.create(null);
+    var launchRequests: Record<string, Promise<boolean> | undefined> = Object.create(null);
+    var activeSpeechRequests: Record<string, number> = Object.create(null);
+    var launchRequestOrder: string[] = [];
+    var launchReplyTargets: Record<string, SelectorWindow> = Object.create(null);
+    var desktopLaunchRelayTimers: Record<string, number> = Object.create(null);
     var launchEpoch = 0;
-    var pendingLaunch = null;
-    var startCleanupBarrier = Promise.resolve();
-    var pendingSelectorEnd = null;
+    var pendingLaunch: PendingLaunch | null = null;
+    var startCleanupBarrier: Promise<void | boolean> = Promise.resolve();
+    var pendingSelectorEnd: { target: SelectorWindow | null; receipt: Receipt } | null = null;
     var runtimeHostId = createId('theater_host_');
     var endConfirmationPending = false;
-    var committedSnapshot = null;
+    var committedSnapshot: Snapshot | null = null;
     // 仅在内存中登记的主动搭话临时抑制；不写用户设置，页面关闭或崩溃时随之消失。
     var proactiveSuppressionClaimed = false;
-    var CHAT_SURFACE_MODES = ['compact', 'full', 'minimized'];
+    var CHAT_SURFACE_MODES: readonly (ChatSurfaceMode | null | undefined)[] = ['compact', 'full', 'minimized'];
     // 剧场自己写入输入区可见性时使用的来源标记；其他来源的写入代表剧场期间的真实变化。
     var THEATER_COMPOSER_REASON = 'theater-presentation';
     // Electron 下音频只进 Pet 窗口的真实 websocket（聊天窗口经代理转发且不转发 audio_chunk）；
     // 剧场窗口把仍有效的播放请求广播给其他窗口，由收到音频的窗口据此放行。
     var runtimeInstanceId = createId('theater_runtime_');
-    var peerSpeechAllowlists = Object.create(null);
+    var peerSpeechAllowlists: Record<string, PeerSpeech> = Object.create(null);
     // 放行表随广播窗口存活：剧场窗口在有待播对白期间按 REFRESH 周期重发，每次广播携带
     // ttl_ms，收音窗口只在该时长内接受新的音频头；剧场窗口崩溃或重载未能广播空表时，
     // 旧对白的新音频最多再被放行 ttl_ms。页面可见时用短 TTL；隐藏后 Chromium 会节流计时器
@@ -69,23 +395,23 @@ export function init() {
     var PEER_SPEECH_ALLOWLIST_MAX_TTL_MS = 120000;
     var speechAllowlistRefreshTimer = 0;
     var speechAllowlistPublishSeq = 0;
-    var speechEventRelays = [];
+    var speechEventRelays: SpeechRelay[] = [];
     var THEATER_LEASE_RENEW_INTERVAL_MS = 15000;
     var THEATER_LEASE_RETRY_BASE_MS = 5000;
     var THEATER_LEASE_RETRY_MAX_MS = 30000;
     var theaterLeaseRenewTimer = 0;
     var theaterLeaseRetryTimer = 0;
 
-    function t(key, fallback) {
+    function t(key: string, fallback: string) {
         if (typeof window.t === 'function') {
             var value = window.t(key);
             if (typeof value === 'string' && value && value !== key) return value;
         }
         return fallback;
     }
-    var THEATER_RUNTIME_BUS_TOPIC = 'theater-runtime';
-    var THEATER_MIRROR_BUS_TOPIC = 'theater-mirror';
-    var SELECTOR_MIRRORED_ACTIONS = Object.freeze({
+    var THEATER_RUNTIME_BUS_TOPIC: 'theater-runtime' = 'theater-runtime';
+    var THEATER_MIRROR_BUS_TOPIC: 'theater-mirror' = 'theater-mirror';
+    var SELECTOR_MIRRORED_ACTIONS: Readonly<Partial<Record<RuntimeMessage['action'], true>>> = Object.freeze({
         'theater:host-candidate': true,
         'theater:start-accepted': true,
         'theater:launch-ready': true,
@@ -97,8 +423,8 @@ export function init() {
         var bus = window.nekoCrossWindowBus;
         return (bus && typeof bus.publish === 'function' && typeof bus.subscribe === 'function') ? bus : null;
     }
-    function postMessage(message) {
-        var payload = transport.createMessage('theater-runtime', message);
+    function postMessage(message: RuntimeMessage) {
+        var payload = transport!.createMessage('theater-runtime', message);
         var allowlistSeq = 0;
         if (payload.action === 'theater:speech-allowlist') {
             speechAllowlistPublishSeq += 1;
@@ -141,7 +467,7 @@ export function init() {
         if (state.channel) { try { state.channel.postMessage(payload); } catch (_) {} }
         return payload;
     }
-    function postDirect(target, message) {
+    function postDirect(target: SelectorWindow | null | undefined, message: RuntimeMessage | { type: 'neko:restore-window' }) {
         if (!target || typeof target.postMessage !== 'function') return false;
         try { target.postMessage(message, window.location.origin); return true; } catch (_) { return false; }
     }
@@ -154,13 +480,13 @@ export function init() {
         if (!body.classList.contains('electron-chat-window')) return '';
         return String(body.getAttribute('data-chat-host-kind') || 'compact');
     }
-    function stopDesktopLaunchRelay(launchId) {
+    function stopDesktopLaunchRelay(launchId: string) {
         var key = String(launchId || '');
         var timer = desktopLaunchRelayTimers[key];
         if (timer) window.clearInterval(timer);
         delete desktopLaunchRelayTimers[key];
     }
-    function relayLaunchToDesktopChat(message) {
+    function relayLaunchToDesktopChat(message: LaunchRequest) {
         var launchId = String(message && message.launch_id || '');
         if (!launchId || (!getCrossWindowBus() && !state.channel)) return false;
         stopDesktopLaunchRelay(launchId);
@@ -181,33 +507,33 @@ export function init() {
             // 演绎指针只服务当前程序生命周期内的页面刷新；完整退出后必须回到普通模式。
             // Session 和 Ledger 仍由后端保存，玩家下次可从剧本页主动“继续演绎”。
             if (!state.active) { window.sessionStorage.removeItem(POINTER_KEY); return; }
-            var pointer = { story_id: state.storyId, session_id: state.sessionId };
+            var pointer: Pointer = { story_id: state.storyId, session_id: state.sessionId };
             // 剧场期间宿主形态被临时覆盖为 compact；刷新后不能把覆盖值当作进入前的用户形态重新采集。
-            if (CHAT_SURFACE_MODES.indexOf(state.chatSurfaceModeRestore) >= 0) pointer.chat_surface_mode = state.chatSurfaceModeRestore;
+            if (CHAT_SURFACE_MODES.indexOf(state.chatSurfaceModeRestore) >= 0) pointer.chat_surface_mode = state.chatSurfaceModeRestore!;
             window.sessionStorage.setItem(POINTER_KEY, JSON.stringify(pointer));
         } catch (_) {}
     }
-    function readPointer() {
+    function readPointer(): Pointer | null {
         try {
-            var value = JSON.parse(window.sessionStorage.getItem(POINTER_KEY) || 'null');
+            var value: Pointer | null = JSON.parse(window.sessionStorage.getItem(POINTER_KEY) || 'null');
             return value && value.story_id && value.session_id ? value : null;
         } catch (_) { return null; }
     }
     function host() { return window.reactChatWindowHost || null; }
-    function captureOrdinaryDraft(chatHost) {
+    function captureOrdinaryDraft(chatHost: ChatHost | null) {
         if (state.active) return;
         state.ordinaryDraftRestore = null;
         var snapshot = chatHost && typeof chatHost.getState === 'function' ? chatHost.getState() : {};
         // 猫娘本地聊天有自己的草稿状态，不能误当作普通聊天草稿保存。
         if (snapshot.viewProps && snapshot.viewProps.catLocalTextOnly) return;
-        var input = document.querySelector('#react-chat-window-root .composer-input');
+        var input = document.querySelector<HTMLTextAreaElement>('#react-chat-window-root .composer-input');
         if (!input || typeof input.value !== 'string') return;
         // 主页面初始化模型时可能重挂 React；退出小剧场时用该快照恢复普通聊天草稿。
         state.ordinaryDraftRestore = { id: createId('theater_ordinary_draft_'), text: input.value };
     }
-    function captureChatSurfaceMode(chatHost) {
+    function captureChatSurfaceMode(chatHost: ChatHost | null) {
         if (state.chatSurfaceModeRestore !== null || !chatHost || typeof chatHost.getChatSurfaceMode !== 'function') return;
-        state.chatSurfaceModeRestore = String(chatHost.getChatSurfaceMode() || 'compact');
+        state.chatSurfaceModeRestore = String(chatHost.getChatSurfaceMode() || 'compact') as ChatSurfaceMode;
     }
     function stopTheaterLeaseRenewal() {
         if (theaterLeaseRenewTimer) {
@@ -221,7 +547,7 @@ export function init() {
             theaterLeaseRetryTimer = 0;
         }
     }
-    function scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact) {
+    function scheduleTheaterLeaseRetry(expectedLeaseId: string, desiredCompact: CompactState | '') {
         stopTheaterLeaseRetry();
         if (!state.active) {
             state.theaterLeaseState = 'idle';
@@ -261,7 +587,7 @@ export function init() {
             }
         }, delayMs);
     }
-    function recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew) {
+    function recoverTheaterLeaseAfterRenewFailure(activeLeaseId: string, activeCompactState: CompactState | '', tokenAtRenew: number) {
         if (
             !state.active
             || tokenAtRenew !== state.theaterLeaseRequestToken
@@ -296,7 +622,7 @@ export function init() {
             var activeCompactState = state.theaterLeaseCompactState;
             var tokenAtRenew = state.theaterLeaseRequestToken;
             try {
-                Promise.resolve(proto.dispatchCommand({
+                Promise.resolve(proto!.dispatchCommand({
                     kind: 'renew-lease',
                     owner: 'theater',
                     leaseId: activeLeaseId
@@ -312,9 +638,9 @@ export function init() {
             }
         }, THEATER_LEASE_RENEW_INTERVAL_MS);
     }
-    function claimTheaterLease(chatHost, compactState) {
+    function claimTheaterLease(chatHost: ChatHost | null, compactState: CompactState | '') {
         if (!state.active || !chatHost || typeof chatHost.acquireLease !== 'function') return;
-        var desiredCompact = compactState === 'input' ? 'input' : 'default';
+        var desiredCompact: CompactState = compactState === 'input' ? 'input' : 'default';
         var expectedLeaseId = 'theater:' + String(state.sessionId || runtimeInstanceId);
         var sameTarget = state.theaterLeaseId === expectedLeaseId
             && state.theaterLeaseCompactState === desiredCompact;
@@ -382,7 +708,7 @@ export function init() {
         state.theaterLeaseState = 'active';
         ensureTheaterLeaseRenewal();
     }
-    function releaseTheaterLease(chatHost) {
+    function releaseTheaterLease(chatHost?: ChatHost | null) {
         var leaseId = state.theaterLeaseId;
         stopTheaterLeaseRenewal();
         stopTheaterLeaseRetry();
@@ -398,22 +724,22 @@ export function init() {
             targetHost.releaseLease('theater', { leaseId: leaseId });
         } catch (_) {}
     }
-    function restoreChatSurfaceMode(chatHost) {
+    function restoreChatSurfaceMode(chatHost: ChatHost | null) {
         var mode = state.chatSurfaceModeRestore;
         state.chatSurfaceModeRestore = null;
         if (!mode || !chatHost || typeof chatHost.setChatSurfaceMode !== 'function') return;
         // 小剧场只临时占用胶囊界面，退出后恢复用户进入前选择的聊天形态。
         chatHost.setChatSurfaceMode(mode);
     }
-    function hostSnapshot(chatHost) {
+    function hostSnapshot(chatHost: ChatHost | null) {
         var snapshot = chatHost && typeof chatHost.getState === 'function' ? chatHost.getState() : null;
         return snapshot && typeof snapshot === 'object' ? snapshot : {};
     }
-    function hostComposerLocked(chatHost) {
+    function hostComposerLocked(chatHost: ChatHost | null) {
         // 首页教程等外部输入锁由宿主持有；剧场只能叠加自己的禁用，不能把外部锁写成解锁。
         return hostSnapshot(chatHost).composerExternallyLocked === true;
     }
-    function observeExternalComposerVisibility(chatHost) {
+    function observeExternalComposerVisibility(chatHost: ChatHost | null) {
         var restore = state.composerVisibilityRestore;
         if (!restore || !chatHost) return;
         var snapshot = hostSnapshot(chatHost);
@@ -429,7 +755,7 @@ export function init() {
             restore.goodbyeComposerHidden = true;
         }
     }
-    function claimComposerVisibility(chatHost) {
+    function claimComposerVisibility(chatHost: ChatHost | null) {
         if (!state.active || !chatHost) return;
         if (!state.composerVisibilityRestore) {
             var snapshot = hostSnapshot(chatHost);
@@ -445,7 +771,7 @@ export function init() {
         if (typeof chatHost.setComposerHidden === 'function') chatHost.setComposerHidden(false);
         if (typeof chatHost.setGoodbyeComposerHidden === 'function') chatHost.setGoodbyeComposerHidden(false, THEATER_COMPOSER_REASON);
     }
-    function restoreComposerVisibility(chatHost) {
+    function restoreComposerVisibility(chatHost: ChatHost | null) {
         if (chatHost) observeExternalComposerVisibility(chatHost);
         var snapshot = state.composerVisibilityRestore;
         state.composerVisibilityRestore = null;
@@ -501,12 +827,12 @@ export function init() {
         speechAllowlistRefreshTimer = 0;
         postMessage({ action: 'theater:speech-allowlist', runtime_instance: runtimeInstanceId, request_ids: [] });
     }
-    function peerSpeechAllowlistTtlMs(message) {
+    function peerSpeechAllowlistTtlMs(message: RuntimeMessage) {
         var ttl = Number(message.ttl_ms);
         if (!isFinite(ttl) || ttl <= 0) return PEER_SPEECH_ALLOWLIST_TTL_MS;
         return Math.min(PEER_SPEECH_ALLOWLIST_MAX_TTL_MS, Math.max(PEER_SPEECH_ALLOWLIST_MIN_TTL_MS, ttl));
     }
-    function peerAllowsSpeech(requestId) {
+    function peerAllowsSpeech(requestId: string) {
         var now = Date.now();
         return Object.keys(peerSpeechAllowlists).some(function (instanceId) {
             var entry = peerSpeechAllowlists[instanceId];
@@ -523,7 +849,7 @@ export function init() {
             return !!entry && entry.expiresAt > now && entry.requestIds.length > 0;
         });
     }
-    function applyPeerSpeechAllowlist(message) {
+    function applyPeerSpeechAllowlist(message: RuntimeMessage) {
         if (state.active) return;
         var instanceId = String(message.runtime_instance || '');
         if (!instanceId) return;
@@ -539,7 +865,7 @@ export function init() {
         // 剧场窗口已作废正在播放的对白（换场、结束或退出）时，本窗口的播放队列也必须一并清掉。
         if (wasAllowed && !peerAllowsSpeech(playing)) claimAudioPlayback();
     }
-    function relaySpeechEventToPeer(event) {
+    function relaySpeechEventToPeer(event: SpeechEvent) {
         // 只有在为其他窗口的剧场播放对白时转发播放边界，让剧场窗口按真实播放完成推进正文。
         if (state.active || !hasPeerSpeechAllowance()) return;
         var turnId = event && event.detail && event.detail.turnId;
@@ -617,7 +943,7 @@ export function init() {
         var config = window.lanlan_config;
         return config && typeof config.lanlan_name === 'string' ? config.lanlan_name.trim() : '';
     }
-    function stopPeerOrdinaryVoiceInput(catgirlName) {
+    function stopPeerOrdinaryVoiceInput(catgirlName: string | undefined) {
         // stopOrdinaryVoiceInput only sees this window's appState. In Electron the
         // floating mic lives in the Pet window, so a voice chat opened there before
         // the theater would keep streaming; ask the other windows to stop it too.
@@ -627,7 +953,7 @@ export function init() {
         var name = String(catgirlName || '').trim() || ownLanlanName();
         postMessage({ action: 'theater:ordinary-voice-stop', catgirl_name: name });
     }
-    function isOrdinaryVoiceStopForThisWindow(message) {
+    function isOrdinaryVoiceStopForThisWindow(message: RuntimeMessage) {
         var target = typeof message.catgirl_name === 'string' ? message.catgirl_name.trim() : '';
         var own = ownLanlanName();
         // Without a name on either side this cannot tell the characters apart, so it
@@ -635,7 +961,7 @@ export function init() {
         return !target || !own || target === own;
     }
     var TYPEWRITER_INTERVAL_MS = 32;
-    function historyEntry(id, type, text, author, displayKind, status) {
+    function historyEntry(id: string, type: HistoryEntry['type'], text: string, author?: string, displayKind?: DisplayKind, status?: HistoryEntry['status']): HistoryEntry {
         return {
             id: id,
             type: type,
@@ -645,26 +971,26 @@ export function init() {
             status: status || undefined
         };
     }
-    function narrationDisplayKind(phase) {
+    function narrationDisplayKind(phase: string): DisplayKind {
         // 普通互动和来源回应使用括号微动作；开场与换场桥保留独立场景旁白。
         return phase === 'ordinary' || phase === 'source_response' ? 'action' : 'scene';
     }
-    function presentationBlock(type, text, phase) {
-        var block = { type: type, text: text };
+    function presentationBlock(type: BlockType, text: string, phase: string): Block {
+        var block: Block = { type: type, text: text };
         if (type === 'narration') block.displayKind = narrationDisplayKind(phase);
         return block;
     }
-    function mixedPerformanceBlocks(value, phase) {
+    function mixedPerformanceBlocks(value: unknown, phase: string): Block[] {
         // 新合同只让模型输出一个混合字符串；这里按括号确定性拆分，供逐字展示和 TTS 复用。
         var source = String(value || '').trim();
         if (!source) return [];
-        var pairs = { '（': '）', '(': ')' };
-        var closers = { '）': true, ')': true };
-        var blocks = [];
+        var pairs: Record<string, string> = { '（': '）', '(': ')' };
+        var closers: Record<string, boolean> = { '）': true, ')': true };
+        var blocks: Block[] = [];
         var segmentStart = 0;
         var actionStart = -1;
         var expectedClose = '';
-        function append(type, rawText, text) {
+        function append(type: BlockType, rawText: string, text: string) {
             if (!String(text || '').trim()) return;
             var block = presentationBlock(type, String(text).trim(), phase);
             // displayText 保留模型原始穿插形式；动作始终属于猫娘气泡，不继承 opening 的场景样式。
@@ -698,7 +1024,7 @@ export function init() {
         append('dialogue', source.slice(segmentStart), source.slice(segmentStart));
         return blocks;
     }
-    function formatPresentationBlock(block) {
+    function formatPresentationBlock(block: Block) {
         if (block && Object.prototype.hasOwnProperty.call(block, 'displayText')) return String(block.displayText || '');
         var text = String(block && block.text || '').trim();
         if (!text || block.type !== 'narration' || block.displayKind !== 'action') return text;
@@ -706,10 +1032,10 @@ export function init() {
             || (text.startsWith('(') && text.endsWith(')'));
         return wrapped ? text : '（' + text + '）';
     }
-    function contentBlocks(performance, fallbackPhase) {
+    function contentBlocks(performance: PerformanceRecord | undefined, fallbackPhase: string): Block[] {
         if (!performance || typeof performance !== 'object') return [];
         var containers = Array.isArray(performance.segments) ? performance.segments : [performance];
-        var blocks = [];
+        var blocks: Block[] = [];
         containers.forEach(function (container) {
             var phase = String(container && container.phase || fallbackPhase || '').trim();
             // 旧的换场记录没有 segments 时，宁可保留独立旁白，也不能把整段换场包装成微动作。
@@ -754,15 +1080,15 @@ export function init() {
             }
             var narration = String(container && container.narration || '').trim();
             if (narration) blocks.push(presentationBlock('narration', narration, phase));
-            (Array.isArray(container && container.dialogue) ? container.dialogue : []).forEach(function (line) {
+            (Array.isArray(container && container.dialogue) ? container.dialogue! : []).forEach(function (line) {
                 var text = String(line && line.text || '').trim();
                 if (text && line.speaker_id === 'active_catgirl') blocks.push(presentationBlock('dialogue', text, phase));
             });
         });
         return blocks;
     }
-    function performanceHistoryGroups(performance, fallbackPhase) {
-        var groups = [];
+    function performanceHistoryGroups(performance: PerformanceRecord | undefined, fallbackPhase: string): HistoryGroup[] {
+        var groups: HistoryGroup[] = [];
         contentBlocks(performance, fallbackPhase).forEach(function (block, blockIndex) {
             // 开场和换场场景旁白沿用独立旁白气泡；场景内微动作才与对白合并。
             if (block.type === 'narration' && block.displayKind === 'scene') {
@@ -779,18 +1105,18 @@ export function init() {
         });
         return groups;
     }
-    function historyGroupText(group) {
+    function historyGroupText(group: HistoryGroup) {
         return group.blocks.map(function (item) { return formatPresentationBlock(item.block); })
             .filter(Boolean)
             .join(group.preserveSpacing ? '' : '\n');
     }
-    function endingCardTitle(ending) {
+    function endingCardTitle(ending: Scene['ending']) {
         // 结局卡只标记标题；具体收束来自已提交的终幕正文，不追加作者预写摘要。
         return String(ending && ending.title || '').trim() || t('theater.ended', '已结束');
     }
-    function buildCommittedHistory(snapshot) {
-        var session = snapshot.session || {};
-        var result = [];
+    function buildCommittedHistory(snapshot: Snapshot): HistoryEntry[] {
+        var session: Partial<Session> = snapshot.session || {};
+        var result: HistoryEntry[] = [];
         performanceHistoryGroups(session.opening_performance, 'opening').forEach(function (group, groupIndex) {
             var openingText = historyGroupText(group);
             if (!openingText) return;
@@ -828,7 +1154,7 @@ export function init() {
     function usagePresentation() {
         var usage = state.tokenUsage;
         if (!usage || !Array.isArray(usage.calls)) return null;
-        function line(key, fallback, values) {
+        function line(key: string, fallback: string, values: Record<string, string | number>) {
             return t(key, fallback).replace(/\{(\w+)\}/g, function (_, name) { return String(values[name]); });
         }
         var summary = line('theater.tokenUsageSummary', 'This request · input {input} · output {output} tokens · {calls} calls', {
@@ -884,7 +1210,7 @@ export function init() {
     function visibleSuggestions() {
         return galShowActive() ? [] : presentationSuggestedInputs();
     }
-    function presentation() {
+    function presentation(): Presentation {
         return {
             active: state.active,
             phase: state.phase,
@@ -906,17 +1232,17 @@ export function init() {
     // The channel is opened on first use (the first stage message of a show), not at page load.
     // The pet window's mirror.js only loads after that message, so its 'alive' / 'sync' always
     // find the channel open.
-    var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
+    var mirrorChan: MirrorChannel | null = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
     function openMirrorChannel() {
         if (mirrorChan) return mirrorChan;
         var bus = getCrossWindowBus();
         if (bus) {
-            var unsub = bus.subscribe(THEATER_MIRROR_BUS_TOPIC, function (envelope) {
+            var unsub: Unsubscribe | null = bus.subscribe(THEATER_MIRROR_BUS_TOPIC, function (envelope) {
                 onMirrorMessage({ data: envelope && envelope.payload });
             });
             mirrorChan = {
                 postMessage: function (payload) {
-                    return bus.publish(THEATER_MIRROR_BUS_TOPIC, payload, { targetScope: 'pet' });
+                    return bus!.publish(THEATER_MIRROR_BUS_TOPIC, payload, { targetScope: 'pet' });
                 },
                 close: function () {
                     if (typeof unsub === 'function') { unsub(); unsub = null; }
@@ -934,7 +1260,7 @@ export function init() {
         return !!(state.active && mirrorChan && Date.now() - mirrorAliveAt < 3500
             && c && typeof c.enabled === 'function' && c.enabled() && desktopRuntimeRole() === 'compact');
     }
-    function buildTrimmedMirrorProps(viewProps, keepHistoryCount) {
+    function buildTrimmedMirrorProps(viewProps: ViewProps, keepHistoryCount: number) {
         var tp = viewProps && viewProps.theaterPresentation;
         if (!tp || !Array.isArray(tp.history)) return viewProps;
         return Object.assign({}, viewProps, {
@@ -943,7 +1269,7 @@ export function init() {
             })
         });
     }
-    function watchMirrorPropsAck(res, sessionId, propsKey) {
+    function watchMirrorPropsAck(res: PublishResult, sessionId: string, propsKey: string) {
         if (!res || typeof res !== 'object' || !res.ack || typeof res.ack.then !== 'function') {
             return;
         }
@@ -958,10 +1284,10 @@ export function init() {
             }
         });
     }
-    function publishMirrorProps(viewProps, sessionId, propsKey) {
+    function publishMirrorProps(viewProps: ViewProps, sessionId: string, propsKey: string) {
         var res;
         try {
-            res = mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId });
+            res = mirrorChan!.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId });
         } catch (_) {
             return false;
         }
@@ -978,7 +1304,7 @@ export function init() {
                 if (bus && typeof bus.validateMessage === 'function') {
                     while (lo <= hi) {
                         var mid = Math.floor((lo + hi) / 2);
-                        var candidate = {
+                        var candidate: MirrorOutput = {
                             t: 'props',
                             props: buildTrimmedMirrorProps(viewProps, mid),
                             sessionId: state.sessionId
@@ -998,7 +1324,7 @@ export function init() {
                     }
                     if (best > 0) {
                         try {
-                            var retryRes = mirrorChan.postMessage({
+                            var retryRes = mirrorChan!.postMessage({
                                 t: 'props',
                                 props: buildTrimmedMirrorProps(viewProps, best),
                                 sessionId: state.sessionId
@@ -1017,7 +1343,7 @@ export function init() {
         }
         return false;
     }
-    function mirrorProps(viewProps) {
+    function mirrorProps(viewProps: ViewProps) {
         if (!mirrorActive()) { if (mirrorHidden) releaseMirror(); return; }
         // The session is part of the key: a replaced session with identical props still reaches the mirror.
         var key = state.sessionId + '\u0001' + JSON.stringify(viewProps);
@@ -1053,7 +1379,7 @@ export function init() {
         window.__nekoGalChatHidden = false;
         try { var c = window.nekoChatWindow; if (c && typeof c.show === 'function') c.show(); } catch (_) {}
     }
-    function onMirrorMessage(ev) {
+    function onMirrorMessage(ev: { data?: MirrorInput }) {
         var m = ev && ev.data || {};
         if (m.t === 'alive') {
             // The pet window's heartbeat names the show on its curtain: another theater window's
@@ -1093,10 +1419,10 @@ export function init() {
         if (state.active) captureChatSurfaceMode(chatHost);
         var externallyLocked = hostComposerLocked(chatHost);
         var canInput = state.phase === 'awaiting_player' || (state.phase === 'performing' && state.sessionStatus !== 'ended');
-        var compactState = state.active && canInput && !externallyLocked ? 'input' : 'default';
+        var compactState: CompactState = state.active && canInput && !externallyLocked ? 'input' : 'default';
         // 先让宿主知道剧场已接管，再把输入区设为可见：否则 goodbye 状态下的“恢复输入区”
         // 会在剧场投影生效前为普通聊天请求一次 Galgame 选项。
-        var viewProps = {
+        var viewProps: ViewProps = {
             theaterPresentation: presentation(),
             chatSurfaceMode: 'compact',
             compactChatState: compactState,
@@ -1118,7 +1444,7 @@ export function init() {
         }
         return true;
     }
-    function submitFromHost(text) {
+    function submitFromHost(text: string) {
         void submit(text, 'freeform').catch(function () {
             if (!state.active) return;
             state.phase = 'awaiting_player';
@@ -1126,10 +1452,10 @@ export function init() {
             render();
         });
     }
-    function submitSuggestedFromHost(text) {
+    function submitSuggestedFromHost(text: string) {
         if (state.phase === 'performing' && presentationSuggestedInputs().indexOf(text) >= 0) skipPlayback();
         // 只有建议按钮回调加当前服务端能力态才能选中控制；手动输入同名文案仍走普通演绎。
-        var source = state.invitationAcceptanceAvailable && text === t('theater.acceptInvitation', '接受邀请')
+        var source: InputSource = state.invitationAcceptanceAvailable && text === t('theater.acceptInvitation', '接受邀请')
             ? 'accept_invitation' : 'suggestion';
         if (source === 'accept_invitation') text = '';
         void submit(text, source).catch(function () {
@@ -1154,7 +1480,7 @@ export function init() {
         render();
         return true;
     }
-    function waitForHost() {
+    function waitForHost(): Promise<boolean> {
         if (bindHostCallbacks()) return Promise.resolve(true);
         return new Promise(function (resolve) {
             var attempts = 80;
@@ -1170,8 +1496,8 @@ export function init() {
     }
     // options.resumed: a saved session continued or restored after a reload; no opening
     // performance follows, so the curtain stage brings her in at once instead of waiting for a line.
-    function applySnapshot(snapshot, options) {
-        var session = snapshot.session || {};
+    function applySnapshot(snapshot: Snapshot, options?: { resumed?: boolean; userLaunch?: boolean }) {
+        var session: Partial<Session> = snapshot.session || {};
         var participants = snapshot.participants || {};
         state.storyId = String(session.story_package_id || state.storyId);
         state.sessionId = String(session.session_id || state.sessionId);
@@ -1198,18 +1524,18 @@ export function init() {
         // 保留最近一次服务端已提交快照；表现播放被打断时可直接恢复完整历史和推荐输入。
         committedSnapshot = snapshot;
     }
-    function readingDelay(text) { return Math.min(5000, Math.max(1100, Array.from(String(text || '')).length * 55)); }
+    function readingDelay(text: string) { return Math.min(5000, Math.max(1100, Array.from(String(text || '')).length * 55)); }
     // 语音优先等播放完成事件；事件丢失时按完整对白保守估时，不能沿用读字的 5 秒上限。
-    function speechTimeout(text) { return 5000 + Array.from(String(text || '')).length * 300; }
-    function wait(ms, token) {
+    function speechTimeout(text: string) { return 5000 + Array.from(String(text || '')).length * 300; }
+    function wait(ms: number, token: number): Promise<boolean> {
         return new Promise(function (resolve) {
             window.setTimeout(function () { resolve(token === state.queueToken); }, ms);
         });
     }
-    function waitForSpeech(speechId, timeoutMs, token) {
+    function waitForSpeech(speechId: string, timeoutMs: number, token: number): Promise<boolean> {
         return new Promise(function (resolve) {
             var done = false;
-            var timer;
+            var timer: number;
             function finish() {
                 if (done) return; done = true;
                 window.clearTimeout(timer);
@@ -1219,7 +1545,7 @@ export function init() {
                 speechEventRelays = speechEventRelays.filter(function (relay) { return relay !== onEnd; });
                 resolve(token === state.queueToken);
             }
-            function onEnd(event) {
+            function onEnd(event: SpeechEvent) {
                 var turnId = event && event.detail && event.detail.turnId;
                 // Ordinary-session shutdown can emit an uncorrelated event;
                 // only this theater utterance may release its playback wait.
@@ -1233,7 +1559,7 @@ export function init() {
             timer = window.setTimeout(finish, timeoutMs);
         });
     }
-    async function typeBlock(historyId, block, token, immediate) {
+    async function typeBlock(historyId: string, block: Block, token: number, immediate: boolean | undefined) {
         var entry = state.history.find(function (candidate) { return candidate.id === historyId; });
         if (!entry) return false;
         var text = formatPresentationBlock(block);
@@ -1264,7 +1590,7 @@ export function init() {
         doneTyping();
         return token === state.queueToken;
     }
-    async function playDialogue(group, block, blockIndex, revision, token) {
+    async function playDialogue(group: HistoryGroup, block: Block, blockIndex: number, revision: number, token: number) {
         var alive = true;
         if (block.type === 'dialogue') {
             var dialogueItems = group.blocks.filter(function (item) {
@@ -1275,7 +1601,7 @@ export function init() {
             var playbackRequestId = 'theater_speech_' + state.sessionId + '_' + revision + '_' + state.lifecycleRevision + '_' + blockIndex;
             activeSpeechRequests[playbackRequestId] = token;
             publishSpeechAllowlist();
-            var result;
+            var result: SpeechReply;
             try {
                 result = await requestJson(api.speakBlock, { method: 'POST', body: {
                     story_id: state.storyId, session_id: state.sessionId, revision: revision, block_index: blockIndex,
@@ -1323,7 +1649,7 @@ export function init() {
     // On desktop the theater runs in its own chat window and she is in the pet window: a
     // same-origin BroadcastChannel carries the events there too. Both curtain channels are opened
     // by the first stage message, so a window that never runs a show opens neither.
-    var stageChannel = null;
+    var stageChannel: BroadcastChannel | null = null;
     function openStageChannel() {
         if (stageChannel || typeof BroadcastChannel === 'undefined') return stageChannel;
         try { stageChannel = new BroadcastChannel('neko-gal-curtain'); } catch (_) { stageChannel = null; }
@@ -1331,7 +1657,7 @@ export function init() {
         return stageChannel;
     }
     window.addEventListener('neko:gal-stage-input', function (ev) { galStageMessage(ev && ev.detail); });
-    function emitStage(kind, detail) {
+    function emitStage<K extends keyof StageDetails>(kind: K, detail: StageDetails[K]) {
         openStageChannel(); openMirrorChannel();
         // Every stage message names its session, so a curtain or a second theater window can tell
         // this show's traffic from another one's.
@@ -1343,14 +1669,14 @@ export function init() {
     // The furball box keeps showing the conversation; during a curtain show the next line
     // waits for a click (on the scene in the character's window, or on the box here),
     // and choices only appear at a real decision, floating over the scene (curtain.js).
-    var galAdvanceWaiter = null, galAdvancePending = false, galTyping = null, galTypeFast = false, galChoiceKey = '';
+    var galAdvanceWaiter: (() => void) | null = null, galAdvancePending = false, galTyping: object | null = null, galTypeFast = false, galChoiceKey = '';
     function galRequestAdvance() {
         if (!state.active || state.phase !== 'performing') return;
         if (galTyping) { galTypeFast = true; return; }
         if (galAdvanceWaiter) { var w = galAdvanceWaiter; galAdvanceWaiter = null; w(); return; }
         galAdvancePending = true;
     }
-    function waitGalAdvance(token) {
+    function waitGalAdvance(token: number): Promise<boolean> {
         if (!galShowActive()) return Promise.resolve(token === state.queueToken);
         if (galAdvancePending) { galAdvancePending = false; return Promise.resolve(token === state.queueToken); }
         emitStage('waiting', { on: true });
@@ -1375,7 +1701,7 @@ export function init() {
         galChoiceKey = key;
         emitStage('choices', { options: list });
     }
-    function galStageMessage(m) {
+    function galStageMessage(m: StageInput | undefined) {
         if (!m || !state.active) return;
         // Clicks and choices name the show they were made in; another session's are not ours.
         if (m.sessionId && state.sessionId && String(m.sessionId) !== String(state.sessionId)) return;
@@ -1385,15 +1711,15 @@ export function init() {
     // Clicking the furball box's conversation also advances.
     document.addEventListener('click', function (e) {
         if (!galShowActive() || state.phase !== 'performing') return;
-        var t = e.target;
+        var t = e.target as Element | null;
         if (t && t.closest && t.closest('#react-chat-window-root') && !t.closest('input, textarea, button, a, [role="button"]')) galRequestAdvance();
     }, true);
-    async function playPerformance(performance, revision, options) {
+    async function playPerformance(performance: PerformanceRecord | undefined, revision: number, options?: PlayOptions) {
         var token = ++state.queueToken;
         // A click during the previous performance's last line must not skip this one's first wait.
         galAdvancePending = false; galTypeFast = false;
         publishSpeechAllowlist();
-        var groups = performanceHistoryGroups(performance, options && options.displayPhase || 'ordinary');
+        var groups: HistoryGroup[] = performanceHistoryGroups(performance, options && options.displayPhase || 'ordinary');
         emitStage('performance', {
             storyId: state.storyId, sessionId: state.sessionId, revision: revision, scene: state.scene,
             phase: options && options.displayPhase || 'ordinary', catgirlName: state.catgirlName,
@@ -1455,13 +1781,13 @@ export function init() {
         }
         render();
     }
-    function isCurrentLaunch(launchToken, storyId, sessionId) {
+    function isCurrentLaunch(launchToken: number, storyId: string, sessionId: string) {
         return launchToken === launchEpoch
             && state.active
             && state.storyId === storyId
             && state.sessionId === sessionId;
     }
-    async function prepareLaunchSurface(message, launchToken, boundCatgirlName) {
+    async function prepareLaunchSurface(message: LaunchRequest, launchToken: number, boundCatgirlName?: string) {
         var nextStoryId = String(message.story_id);
         var nextSessionId = String(message.session_id);
         // 普通主动搭话只在小剧场运行期间暂停，退出时恢复进入前的用户状态。
@@ -1529,7 +1855,7 @@ export function init() {
         }
         return true;
     }
-    async function completeLaunch(message, launchToken, snapshot) {
+    async function completeLaunch(message: LaunchRequest, launchToken: number, snapshot: Snapshot) {
         var nextStoryId = String(message.story_id);
         var nextSessionId = String(message.session_id);
         if (!isCurrentLaunch(launchToken, nextStoryId, nextSessionId)) return false;
@@ -1559,10 +1885,10 @@ export function init() {
         }
         return true;
     }
-    async function performLaunch(message, launchToken) {
+    async function performLaunch(message: LaunchRequest, launchToken: number) {
         var nextStoryId = String(message.story_id);
         var nextSessionId = String(message.session_id);
-        var snapshot;
+        var snapshot: SessionReply;
         try {
             snapshot = await requestJson(api.session + '/' + encodeURIComponent(nextSessionId) + '?claim_activity=false&story_id=' + encodeURIComponent(nextStoryId));
         } catch (_) {
@@ -1602,7 +1928,7 @@ export function init() {
             if (!accepted) releaseServerTheaterActivity(boundCatgirlName, claim);
         }
     }
-    async function performStart(message, launchToken) {
+    async function performStart(message: LaunchRequest, launchToken: number) {
         var nextStoryId = String(message.story_id);
         var nextSessionId = String(message.session_id);
         var startClaim = pendingLaunch && pendingLaunch.activityClaimId;
@@ -1617,7 +1943,7 @@ export function init() {
         var startReadyMessage = postMessage({ action: 'theater:start-ready', launch_id: message.launch_id, story_id: nextStoryId, session_id: nextSessionId });
         postDirect(launchReplyTargets[message.launch_id], startReadyMessage);
         delete launchReplyTargets[message.launch_id];
-        var snapshot;
+        var snapshot: SessionReply;
         try {
             snapshot = await startPromise;
         } catch (_) {
@@ -1632,12 +1958,12 @@ export function init() {
             // The ended response retires its activity owner as well.
             releaseServerTheaterActivity('', startClaim);
             startClaim = createId('theater_activity_');
-            pendingLaunch.activityClaimId = startClaim;
+            pendingLaunch!.activityClaimId = startClaim;
             state.activityClaimId = startClaim;
             if (snapshot.session.session_id === nextSessionId) {
                 nextSessionId = createId('theater_session_');
                 message.session_id = nextSessionId;
-                pendingLaunch.sessionId = nextSessionId;
+                pendingLaunch!.sessionId = nextSessionId;
                 state.sessionId = nextSessionId;
             }
             try {
@@ -1682,7 +2008,7 @@ export function init() {
         message.revision = Number(snapshot.session.revision);
         return completeLaunch(message, launchToken, snapshot);
     }
-    function launch(message) {
+    function launch(message: LaunchRequest) {
         var launchId = String(message.launch_id || '');
         if (launchRequests[launchId]) return launchRequests[launchId];
         var launchToken = ++launchEpoch;
@@ -1698,10 +2024,10 @@ export function init() {
         });
         launchRequests[launchId] = request;
         launchRequestOrder.push(launchId);
-        if (launchRequestOrder.length > 64) delete launchRequests[launchRequestOrder.shift()];
+        if (launchRequestOrder.length > 64) delete launchRequests[launchRequestOrder.shift()!];
         return request;
     }
-    function startLaunch(message) {
+    function startLaunch(message: LaunchRequest) {
         var launchId = String(message.launch_id || '');
         if (launchRequests[launchId]) return launchRequests[launchId];
         var launchToken = ++launchEpoch;
@@ -1737,12 +2063,12 @@ export function init() {
         startCleanupBarrier = request;
         launchRequests[launchId] = request;
         launchRequestOrder.push(launchId);
-        if (launchRequestOrder.length > 64) delete launchRequests[launchRequestOrder.shift()];
+        if (launchRequestOrder.length > 64) delete launchRequests[launchRequestOrder.shift()!];
         return request;
     }
-    async function submit(text, inputSource) {
+    async function submit(text: string, inputSource: InputSource) {
         var message = String(text || '').trim();
-        var normalizedInputSource = inputSource === 'accept_invitation' ? 'accept_invitation'
+        var normalizedInputSource: InputSource = inputSource === 'accept_invitation' ? 'accept_invitation'
             : inputSource === 'suggestion' ? 'suggestion' : 'freeform';
         var controlInput = normalizedInputSource === 'accept_invitation';
         if (state.active && state.phase === 'performing' && state.sessionStatus !== 'ended' && message && normalizedInputSource === 'freeform') skipPlayback();
@@ -1763,7 +2089,7 @@ export function init() {
             state.history.push(historyEntry(optimisticHistoryId, 'player_action', message, state.playerName));
         }
         state.phase = 'evaluating'; state.suggestedInputs = []; state.draftRestore = null; state.errorMessage = ''; render();
-        var result;
+        var result: SessionReply;
         try {
             result = await requestJson(api.input, { method: 'POST', body: {
                 story_id: state.storyId, session_id: state.sessionId, client_turn_id: state.pendingTurn.id,
@@ -1812,7 +2138,7 @@ export function init() {
             state.errorMessage = t('theater.inputFailed', '暂时未能取得演绎回复，请重试。');
             // 只有当前接口明确在提交前返回的模型失败才恢复旧按钮；断网仍保留原输入与幂等编号。
             if (['numeric_v2_actor_failed', 'numeric_v2_actor_unavailable',
-                'numeric_v2_evaluator_failed', 'numeric_v2_evaluator_unavailable'].indexOf(result.reason) >= 0) {
+                'numeric_v2_evaluator_failed', 'numeric_v2_evaluator_unavailable'].indexOf(result.reason!) >= 0) {
                 state.suggestedInputs = submittedSuggestedInputs;
                 // 推荐点击前草稿为空；回填按钮文字会再次把推荐隐藏。
                 if (normalizedInputSource === 'suggestion') state.draftRestore.text = '';
@@ -1878,12 +2204,12 @@ export function init() {
         }
         return true;
     }
-    function releaseServerTheaterActivity(catgirlName, activityClaimId) {
+    function releaseServerTheaterActivity(catgirlName: string | undefined, activityClaimId: string | null) {
         // 服务端对主动搭话和普通语音的兜底按最近一次剧场请求计时（TTL 到期自动失效）；
         // 退出而未结束演绎时显式释放本窗口演绎的角色，避免 TTL 内把已恢复的普通语音误拦，
         // 也不影响其他窗口正在演绎的角色。失败只等 TTL。
         if (!catgirlName && !activityClaimId) return;
-        var payload = { catgirl_name: catgirlName || '' };
+        var payload: ActivityRelease = { catgirl_name: catgirlName || '' };
         if (activityClaimId) payload.activity_claim_id = activityClaimId;
         try {
             Promise.resolve(requestJson(api.release, {
@@ -1891,7 +2217,7 @@ export function init() {
             })).catch(function () {});
         } catch (_) {}
     }
-    function clear(reason) {
+    function clear(reason?: string) {
         var wasActive = state.active === true;
         var releasedCatgirlName = state.activityCatgirlName;
         var releasedClaim = state.activityClaimId;
@@ -1939,7 +2265,7 @@ export function init() {
         window.dispatchEvent(new CustomEvent('neko:theater-cleared', { detail: { reason: reason || 'clear' } }));
         if (wasActive || releasedClaim) releaseServerTheaterActivity(releasedCatgirlName, releasedClaim);
     }
-    function openSelector(receipt) {
+    function openSelector(receipt?: Receipt | null) {
         state.pendingEnd = receipt || state.pendingEnd;
         var url = '/theater?story_id=' + encodeURIComponent(state.storyId);
         try {
@@ -1951,7 +2277,7 @@ export function init() {
             return null;
         }
     }
-    function restoreSelectorWindow(target) {
+    function restoreSelectorWindow(target: SelectorWindow | null | undefined) {
         if (!target || target.closed) return false;
         try {
             if (typeof window.requestOpenedWindowRestore === 'function') {
@@ -1973,7 +2299,7 @@ export function init() {
     // (selectorElsewhere) and sets this right before its synchronous returnToSelector call,
     // so a second requestEnd entering while the first awaits /end cannot change the first's.
     var endSelectorElsewhere = false;
-    function returnToSelector(receipt, clearReason, preparedSelector) {
+    function returnToSelector(receipt: Receipt | null, clearReason: string, preparedSelector?: SelectorWindow | null) {
         var selectorElsewhere = endSelectorElsewhere;
         endSelectorElsewhere = false;
         state.pendingEnd = receipt || state.pendingEnd;
@@ -2008,20 +2334,20 @@ export function init() {
         pendingSelectorEnd = deliveryReceipt ? {target: selectorTarget, receipt: deliveryReceipt} : null;
         return true;
     }
-    function sendPendingEnd(target) {
+    function sendPendingEnd(target: SelectorWindow | null | undefined) {
         // A receipt handed over by broadcast (target null) goes to whichever selector asks for it.
         var receipt = pendingSelectorEnd && (pendingSelectorEnd.target === target || pendingSelectorEnd.target === null)
             ? pendingSelectorEnd.receipt : state.pendingEnd;
         if (!receipt) return;
-        var content = Object.assign({ action: 'theater:post-end', message_id: createId('theater_post_end_') }, receipt);
+        var content = Object.assign({ action: 'theater:post-end' as const, message_id: createId('theater_post_end_') }, receipt);
         // 已知选剧页时只直发；直发失败才广播，避免同一回执通过两个传输通道重复到达。
         if (target) {
-            var directMessage = transport.createMessage('theater-runtime', content);
+            var directMessage = transport!.createMessage('theater-runtime', content);
             if (postDirect(target, directMessage)) return;
         }
         postMessage(content);
     }
-    async function confirmEnd(onConfirmed) {
+    async function confirmEnd(onConfirmed: () => void) {
         var message = t('theater.endConfirm', '确定结束当前演绎吗？');
         if (typeof window.showConfirm === 'function') {
             return window.showConfirm(
@@ -2041,11 +2367,11 @@ export function init() {
         // 极早启动阶段统一弹窗尚未加载时保留原生确认，不能静默结束演绎。
         return window.confirm(message);
     }
-    function isEndRevisionConflict(result) {
+    function isEndRevisionConflict(result: RequestFailure) {
         return !!result && (result.reason === 'numeric_base_revision_mismatch'
             || result.reason === 'numeric_base_lifecycle_revision_mismatch');
     }
-    async function requestEnd(options) {
+    async function requestEnd(options?: EndOptions) {
         if (!state.active || endConfirmationPending) return false;
         // The theater curtain asks the player in the window that is actually on top
         // and hands over the answer; this runtime then skips its own dialog.
@@ -2090,7 +2416,8 @@ export function init() {
             clear('opening-cancelled');
             return true;
         }
-        if (state.sessionStatus === 'ended' || state.phase === 'ended') {
+        // Confirmation can finish after playback has already ended.
+        if (state.sessionStatus === 'ended' || (state.phase as Phase) === 'ended') {
             endSelectorElsewhere = selectorElsewhere;
             return returnToSelector(state.pendingEnd, 'natural-ending-return', preparedSelector);
         }
@@ -2100,7 +2427,7 @@ export function init() {
         state.phase = 'ending'; state.errorMessage = ''; state.queueToken += 1; publishSpeechAllowlist(); render();
         var requestedRevision = state.revision;
         var requestedLifecycleRevision = state.lifecycleRevision;
-        var result;
+        var result: EndReply;
         var endRequestFailed = false;
         for (var attempt = 0; ; attempt += 1) {
             endRequestFailed = false;
@@ -2154,8 +2481,8 @@ export function init() {
                 && Number(committedSession.revision || 0) === requestedRevision
             ) {
                 // 结束动作已经取消逐字播放；失败时从已提交快照重建，不能留下截断正文和空推荐项。
-                applySnapshot(snapshot);
-                state.history = buildCommittedHistory(snapshot);
+                applySnapshot(snapshot!);
+                state.history = buildCommittedHistory(snapshot!);
             }
             state.phase = state.sessionStatus === 'ended' ? 'ended' : 'awaiting_player';
             // 只有请求本身未取得响应时才提示本地服务连接；后端拒绝属于业务状态错误。
@@ -2190,7 +2517,7 @@ export function init() {
         var restoreClaim = createId('theater_activity_');
         pendingLaunch = { token: restoreLaunchEpoch, storyId: pointer.story_id, sessionId: pointer.session_id, activityClaimId: restoreClaim };
         try {
-            var snapshot;
+            var snapshot: SessionReply;
             try {
                 snapshot = await requestJson(api.session + '/' + encodeURIComponent(pointer.session_id) + '?story_id=' + encodeURIComponent(pointer.story_id), { activityClaimId: restoreClaim });
             } catch (_) {
@@ -2210,7 +2537,7 @@ export function init() {
             state.active = true; state.phase = state.sessionStatus === 'ended' ? 'ended' : 'awaiting_player'; state.history = buildCommittedHistory(snapshot);
             // 刷新前记录的进入前形态优先；宿主此刻的形态可能已是剧场覆盖出的 compact。
             if (state.chatSurfaceModeRestore === null && CHAT_SURFACE_MODES.indexOf(pointer.chat_surface_mode) >= 0) {
-                state.chatSurfaceModeRestore = pointer.chat_surface_mode;
+                state.chatSurfaceModeRestore = pointer.chat_surface_mode!;
             }
             // 刷新恢复的会话同样要暂停普通主动搭话，与正常启动保持一致。
             lockProactiveChatForTheater();
@@ -2229,7 +2556,7 @@ export function init() {
             if (pendingLaunch && pendingLaunch.token === restoreLaunchEpoch) pendingLaunch = null;
         }
     }
-    function handleCrossWindowMessage(event) {
+    function handleCrossWindowMessage(event: RuntimeEvent) {
         if (event && event.origin && event.origin !== window.location.origin) return;
         var message = event && event.data;
         if (!message || typeof message !== 'object') return;
@@ -2314,7 +2641,7 @@ export function init() {
         }
     }
 
-    var runtime = {
+    var runtime: TheaterApi = {
         isActive: function () { return state.active; },
         suppressesProactiveChat: suppressesProactiveChat,
         blocksOrdinaryVoice: blocksOrdinaryVoice,
@@ -2339,7 +2666,7 @@ export function init() {
     };
     window.nekoTheaterRuntime = runtime;
 
-    var theaterBusUnsubscribers = [];
+    var theaterBusUnsubscribers: Unsubscribe[] = [];
     var initialBus = getCrossWindowBus();
     if (initialBus) {
         theaterBusUnsubscribers.push(initialBus.subscribe(THEATER_RUNTIME_BUS_TOPIC, function (envelope) {
@@ -2356,7 +2683,7 @@ export function init() {
             state.channel = new BroadcastChannel('neko_page_channel');
             state.channel.addEventListener('message', function (event) {
                 if (initialBus && event && event.data && event.data.__nekoBusMirrored === true) return;
-                handleCrossWindowMessage(event);
+                handleCrossWindowMessage(event as RuntimeEvent);
             });
         } catch (_) { state.channel = null; }
     }

@@ -112,7 +112,7 @@ def test_capsule_runtime_separates_narration_and_dialogue_tts():
 
     assert "/session/speak-block" in runtime
     assert "if (block.type === 'dialogue')" in runtime
-    assert "typeBlock(historyId, block, token, immediate)" in runtime
+    assert "typeBlock(historyId: string, block: Block, token: number, immediate: boolean | undefined)" in runtime
     assert "playDialogue(group, item.block, item.blockIndex, revision, token)" in runtime
     assert "if (speechPromise && !await speechPromise) return" in runtime
     assert "theaterPresentation" in runtime
@@ -145,11 +145,11 @@ def test_capsule_runtime_restores_the_pre_theater_chat_surface():
     render = runtime.index("function render()")
     render_capture = runtime.index("captureChatSurfaceMode(chatHost);", render)
     force_compact = runtime.index("chatSurfaceMode: 'compact'", render)
-    prepare = runtime.index("async function prepareLaunchSurface(message, launchToken, boundCatgirlName)")
+    prepare = runtime.index("async function prepareLaunchSurface(")
     capture = runtime.index("captureChatSurfaceMode(chatHost);", prepare)
     launch_render = runtime.index("render();", capture)
-    launch = runtime.index("async function performLaunch(message, launchToken)", launch_render)
-    clear = runtime.index("function clear(reason)")
+    launch = runtime.index("async function performLaunch(", launch_render)
+    clear = runtime.index("function clear(")
     restore = runtime.index("restoreChatSurfaceMode(chatHost);", clear)
     final_view = runtime.index("chatHost.setViewProps({", restore)
 
@@ -174,7 +174,7 @@ def test_desktop_pet_runtime_routes_theater_to_the_compact_chat_host():
     runtime = _source("static/app/app-theater-runtime.js")
 
     assert "function desktopRuntimeRole()" in runtime
-    assert "function relayLaunchToDesktopChat(message)" in runtime
+    assert "function relayLaunchToDesktopChat(message: LaunchRequest)" in runtime
     assert "runtime_host_kind: 'compact'" in runtime
     assert "if (role === 'pet')" in runtime
     assert "if (role && role !== 'compact') return;" in runtime
@@ -215,7 +215,7 @@ def test_capsule_runtime_projects_narration_display_kind_from_performance_phase(
     schema = _source("frontend/react-neko-chat/src/message-schema.ts")
     app = _source("frontend/react-neko-chat/src/App.tsx")
 
-    assert "function narrationDisplayKind(phase)" in runtime
+    assert "function narrationDisplayKind(phase: string)" in runtime
     assert "phase === 'ordinary' || phase === 'source_response'" in runtime
     assert "performance.transition_delivered ? 'transition_bridge' : 'ordinary'" in runtime
     assert "performanceHistoryGroups(session.opening_performance, 'opening')" in runtime
@@ -231,8 +231,8 @@ def test_capsule_runtime_streams_ordinary_performance_into_one_history_bubble():
     schema = _source("frontend/react-neko-chat/src/message-schema.ts")
     app = _source("frontend/react-neko-chat/src/App.tsx")
 
-    assert "function performanceHistoryGroups(performance, fallbackPhase)" in runtime
-    assert "function mixedPerformanceBlocks(value, phase)" in runtime
+    assert "function performanceHistoryGroups(performance: PerformanceRecord | undefined, fallbackPhase: string)" in runtime
+    assert "function mixedPerformanceBlocks(value: unknown, phase: string)" in runtime
     assert "block.displayText = rawText" in runtime
     assert "group.preserveSpacing ? '' : '\\n'" in runtime
     assert "block.type === 'narration' && block.displayKind === 'scene'" in runtime
@@ -251,7 +251,7 @@ def test_capsule_runtime_shows_player_action_before_waiting_for_actor():
     """Recommended and manual input both enter history before awaiting model responses."""  # noqa: DOCSTRING_CJK
 
     runtime = _source("static/app/app-theater-runtime.js")
-    submit_start = runtime.index("async function submit(text, inputSource)")
+    submit_start = runtime.index("async function submit(")
     optimistic_history = runtime.index(
         "state.history.push(historyEntry(optimisticHistoryId",
         submit_start,
@@ -270,7 +270,7 @@ def test_capsule_runtime_discards_turn_response_after_session_switch():
     """Late old-Session responses must not overwrite new-script capsule state."""  # noqa: DOCSTRING_CJK
 
     runtime = _source("static/app/app-theater-runtime.js")
-    submit_start = runtime.index("async function submit(text, inputSource)")
+    submit_start = runtime.index("async function submit(")
     request = runtime.index("result = await requestJson(api.input", submit_start)
     stale_guard = runtime.index("state.storyId !== submittedStoryId", request)
     apply_snapshot = runtime.index("applySnapshot(result);", stale_guard)
@@ -284,7 +284,7 @@ def test_capsule_runtime_invalidates_pending_launch_when_turn_advances():
     """Successful turns invalidate earlier startup snapshots for the same Session."""  # noqa: DOCSTRING_CJK
 
     runtime = _source("static/app/app-theater-runtime.js")
-    submit_start = runtime.index("async function submit(text, inputSource)")
+    submit_start = runtime.index("async function submit(")
     successful_turn = runtime.index("state.pendingTurn = null;", submit_start)
     invalidate_launch = runtime.index("launchEpoch += 1;", successful_turn)
     apply_snapshot = runtime.index("applySnapshot(result);", successful_turn)
@@ -323,7 +323,7 @@ def test_capsule_runtime_revalidates_conflict_refresh_ownership():
     """Revision-conflict refreshes must not overwrite newer startups with old Session snapshots."""  # noqa: DOCSTRING_CJK
 
     runtime = _source("static/app/app-theater-runtime.js")
-    submit_start = runtime.index("async function submit(text, inputSource)")
+    submit_start = runtime.index("async function submit(")
     conflict_start = runtime.index("result.reason === 'numeric_base_revision_mismatch'", submit_start)
     refresh = runtime.index("refreshed = await requestJson(", conflict_start)
     refresh_try = runtime.rindex("try {", conflict_start, refresh)
@@ -409,8 +409,8 @@ def test_capsule_runtime_reasserts_composer_visibility_without_overwriting_resto
     """Keep the input area visible on every theater render, but capture exit-restoration state only once."""  # noqa: DOCSTRING_CJK
 
     runtime = _source("static/app/app-theater-runtime.js")
-    start = runtime.index("function claimComposerVisibility(chatHost)")
-    end = runtime.index("function restoreComposerVisibility(chatHost)", start)
+    start = runtime.index("function claimComposerVisibility(")
+    end = runtime.index("function restoreComposerVisibility(", start)
     claim = runtime[start:end]
 
     assert "if (!state.active || !chatHost) return;" in claim
@@ -444,7 +444,7 @@ def test_end_receipt_uses_single_transport_and_stable_deduplication():
 
     runtime = _source("static/app/app-theater-runtime.js")
     selector = _source("static/js/theater_selector.js")
-    send_start = runtime.index("function sendPendingEnd(target)")
+    send_start = runtime.index("function sendPendingEnd(")
     send_end = runtime.index("async function confirmEnd(", send_start)
     send_block = runtime[send_start:send_end]
     handler_start = selector.index("message.action === 'theater:post-end'")
@@ -464,11 +464,11 @@ def test_capsule_runtime_requires_chat_host_before_launch_ready():
     """Unmounted React capsules must not acknowledge successful startup or retain invisible running state."""  # noqa: DOCSTRING_CJK
 
     runtime = _source("static/app/app-theater-runtime.js")
-    prepare_start = runtime.index("async function prepareLaunchSurface(message, launchToken, boundCatgirlName)")
+    prepare_start = runtime.index("async function prepareLaunchSurface(")
     host_wait = runtime.index("var hostReady = await waitForHost();", prepare_start)
     host_guard = runtime.index("if (!hostReady)", host_wait)
     clear_runtime = runtime.index("clear('launch-host-unavailable');", host_guard)
-    complete_start = runtime.index("async function completeLaunch(message, launchToken, snapshot)", clear_runtime)
+    complete_start = runtime.index("async function completeLaunch(", clear_runtime)
     launch_ready = runtime.index("action: 'theater:launch-ready'", complete_start)
 
     assert host_wait < host_guard < clear_runtime < complete_start < launch_ready
@@ -507,7 +507,7 @@ def test_capsule_runtime_stops_old_audio_before_every_launch():
     """Restarting even the same Session must stop old playback coroutines and speech first."""  # noqa: DOCSTRING_CJK
 
     runtime = _source("static/app/app-theater-runtime.js")
-    prepare_start = runtime.index("async function prepareLaunchSurface(message, launchToken, boundCatgirlName)")
+    prepare_start = runtime.index("async function prepareLaunchSurface(")
     switch_guard = runtime.index("if (state.active)", prepare_start)
     clear_audio = runtime.index("claimAudioPlayback();", switch_guard)
     loading = runtime.index(

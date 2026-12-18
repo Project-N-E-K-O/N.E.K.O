@@ -1,3 +1,4 @@
+const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -5,7 +6,9 @@ const path = require('node:path');
 const test = require('node:test');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const runtimeSource = flatDomainScript('static/app/app-theater-runtime.js');
+const runtimePath = 'static/app/app-theater-runtime.js';
+const runtimeSource = readMigratedPartSource(runtimePath, { transpile: false });
+const runtimeScript = flatDomainScript(runtimePath);
 
 test('the hidden chat window has its own watchdog for a silent pet window', () => {
     // Not tied to render() or to an incoming heartbeat: armed when the window hides, it releases
@@ -26,8 +29,8 @@ test('continued and restored sessions mark their snapshot as resumed; new openin
 test('the GAL channels are opened by the first stage message, not at page load', () => {
     // No BroadcastChannel to the curtain / mirror is created at script load.
     assert.doesNotMatch(runtimeSource, /^ {4}try \{ (?:mirrorChan|stageChannel) = new BroadcastChannel/m);
-    const emit = runtimeSource.slice(runtimeSource.indexOf('function emitStage(kind, detail) {'));
-    assert.match(emit.slice(0, 120), /openStageChannel\(\); openMirrorChannel\(\);/);
+    const emit = runtimeSource.slice(runtimeSource.indexOf('function emitStage<'));
+    assert.match(emit.slice(0, 160), /openStageChannel\(\); openMirrorChannel\(\);/);
 });
 
 const vm = require('node:vm');
@@ -61,7 +64,7 @@ test('mirror inputs carry the session of the box shown, and the runtime drops ot
     assert.deepEqual(sent.filter((m) => m.t === 'submit' || m.t === 'choice').map((m) => m.sessionId), ['x', 'x']);
     // Runtime side: props carry the session, and inputs of another session are rejected.
     assert.match(runtimeSource, /postMessage\(\{ t: 'props', props: viewProps, sessionId: state\.sessionId \}\)/);
-    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
+    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage('));
     assert.match(handler.slice(0, 2000), /if \(m\.sessionId && state\.sessionId && String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*if \(m\.t === 'submit'/);
 });
 
@@ -102,7 +105,7 @@ test("with two theater windows the mirror keeps the curtain's show: other props,
     assert.deepEqual(sent, [{ t: 'alive', on: false, sessionId: 'z' }], 'asked once');
     // Runtime side: a heartbeat for another session neither hides nor keeps hidden this window,
     // and its stop names the session.
-    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
+    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage('));
     // A heartbeat naming no show (a pet window whose curtain shows none) does not count either.
     assert.match(handler.slice(0, 900), /if \(m\.t === 'alive'\) \{[\s\S]{0,500}if \(!m\.sessionId \|\| !state\.sessionId \|\| String\(m\.sessionId\) !== String\(state\.sessionId\)\) return;\s*var was = mirrorActive\(\);/);
     assert.match(runtimeSource, /postMessage\(\{ t: 'stop', sessionId: state\.sessionId \}\)/);
@@ -158,7 +161,7 @@ test('when the curtain here lets go of the show, the mirror tells that theater w
     window.nekoGalMirror.hide();
     assert.deepEqual(sent.filter((m) => m.t === 'dropped'), [{ t: 'dropped', sessionId: 'x' }]);
     // Runtime side: 'dropped' for its own show brings its chat window back at once.
-    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage(ev)'));
+    const handler = runtimeSource.slice(runtimeSource.indexOf('function onMirrorMessage('));
     assert.match(handler.slice(0, 2000), /if \(m\.t === 'dropped'\) \{[\s\S]{0,300}if \(m\.sessionId && String\(m\.sessionId\) === String\(state\.sessionId\)\) \{ mirrorAliveAt = 0; releaseMirror\(\); \}/);
 });
 
@@ -169,7 +172,7 @@ test('a relayed end whose selector opened in the pet window hands the receipt ov
     assert.match(runtimeSource, /pendingSelectorEnd\.target === target \|\| pendingSelectorEnd\.target === null/);
     // Each requestEnd keeps its own flag and hands it over right before each returnToSelector call,
     // so a second request entering while the first awaits /end cannot overwrite it.
-    const req = runtimeSource.slice(runtimeSource.indexOf('async function requestEnd(options)'));
+    const req = runtimeSource.slice(runtimeSource.indexOf('async function requestEnd('));
     const body = req.slice(0, req.indexOf('async function restorePointer()'));
     assert.match(body, /var selectorElsewhere = !!\(options && options\.selectorElsewhere === true\);/);
     const calls = body.match(/return returnToSelector\(/g) || [];
@@ -181,8 +184,8 @@ test('a relayed end whose selector opened in the pet window hands the receipt ov
 test("a cancelled typing block that returns late leaves the next block's typing mark alone", async () => {
     // typeBlock() run on its own: wait() is held by the test so the old block can return after
     // the new one started (a throttled timer after a free input skipped the old reply).
-    const start = runtimeSource.indexOf('    async function typeBlock(');
-    const body = runtimeSource.slice(start, runtimeSource.indexOf('    async function playDialogue(', start));
+    const start = runtimeScript.indexOf('async function typeBlock(');
+    const body = runtimeScript.slice(start, runtimeScript.indexOf('async function playDialogue(', start));
     const waits = [];
     const ctx = vm.createContext({
         state: { queueToken: 1, history: [{ id: 'a', text: '' }, { id: 'b', text: '' }] },
@@ -210,8 +213,8 @@ test("a cancelled typing block that returns late leaves the next block's typing 
 
 test("a curtain moved to another theater window's show does not take this show's buttons", () => {
     // galShowActive() run on its own: suggestions and invitations are hidden only for this show.
-    const start = runtimeSource.indexOf('    function galShowActive() {');
-    const body = runtimeSource.slice(start, runtimeSource.indexOf('    // A real decision', start));
+    const start = runtimeScript.indexOf('function galShowActive() {');
+    const body = runtimeScript.slice(start, runtimeScript.indexOf('function galDecision(', start));
     const curtainState = { active: true, host: true, sessionId: 'a' };
     const ctx = vm.createContext({ state: { active: true, sessionId: 'a' }, window: { nekoGalCurtain: { state: () => curtainState } } });
     vm.runInContext(body.replace('function galShowActive(', 'globalThis.galShowActive = function galShowActive('), ctx);

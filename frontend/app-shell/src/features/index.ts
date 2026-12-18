@@ -12,7 +12,7 @@ import { init as initPluginViews } from './app-plugin-views';
 import { init as initProactive } from './app-proactive.js';
 import { init as initPromptShared } from './app-prompt-shared';
 import { init as initRecommendations } from './app-recommendations.js';
-import { init as initTheaterRuntime } from './app-theater-runtime.js';
+import { init as initTheaterRuntime } from './app-theater-runtime';
 
 // The script slot, not the order below, decides when a browser API becomes live.
 // Keeping the subpage groups independent lets Vite drop the unused host modules.

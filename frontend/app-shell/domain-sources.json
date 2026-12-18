@@ -345,6 +345,6 @@
     "static/app/app-proactive.js": "frontend/app-shell/src/features/app-proactive.js",
     "static/app/app-prompt-shared.js": "frontend/app-shell/src/features/app-prompt-shared.ts",
     "static/app/app-recommendations.js": "frontend/app-shell/src/features/app-recommendations.js",
-    "static/app/app-theater-runtime.js": "frontend/app-shell/src/features/app-theater-runtime.js"
+    "static/app/app-theater-runtime.js": "frontend/app-shell/src/features/app-theater-runtime.ts"
   }
 }
