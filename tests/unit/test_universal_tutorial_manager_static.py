@@ -1,6 +1,6 @@
 import re
 from pathlib import Path
-from tests.static_app_parts import read_js_parts, read_path_or_parts
+from tests.static_app_parts import read_js_parts, read_path_or_parts, resolve_migrated_part_path
 
 
 UNIVERSAL_TUTORIAL_MANAGER_PATH = (
@@ -17,7 +17,7 @@ ROUND_PRELUDE_CONTROLLER_PATH = (
 )
 YUI_GUIDE_COMMON_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/yui-guide/common.js"
 COMMON_UI_PATH = Path(__file__).resolve().parents[2] / "static" / "common_ui.js"
-APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-capture.js"
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-capture.js")
 CHAT_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "templates" / "chat.html"
 HOME_TUTORIAL_RUNTIME_PATH = (
     Path(__file__).resolve().parents[2] / "static" / "tutorial/core/home-tutorial-runtime.js"

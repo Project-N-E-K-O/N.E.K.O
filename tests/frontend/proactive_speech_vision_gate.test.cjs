@@ -2,6 +2,7 @@
 // capture the screen while canProactiveVisionRunDuringSpeech() allows it. Every
 // entry that starts the heartbeat, its per-tick re-check, and every
 // keep-the-stream decision must go through that one function.
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,9 +12,9 @@ const vm = require('node:vm');
 const repo = path.join(__dirname, '../..');
 const read = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
 const proactiveSource = read('static/app/app-proactive.js');
-const screenSource = read('static/app/app-screen.js');
-const buttonsSource = read('static/app/app-buttons.js');
-const audioCaptureSource = read('static/app/app-audio-capture.js');
+const screenSource = flatDomainScript('static/app/app-screen.js');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js');
+const audioCaptureSource = flatDomainScript('static/app/app-audio-capture.js');
 const popupSource = read('static/avatar/avatar-ui-popup.js');
 
 const quietConsole = { log() {}, info() {}, debug() {}, warn() {}, error() {} };

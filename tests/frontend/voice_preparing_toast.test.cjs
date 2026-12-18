@@ -1,5 +1,6 @@
 'use strict';
 
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -117,7 +118,7 @@ test('the voice start flow can hide its own toast and keep the local-model notic
 test('only the successful-start hides keep the local-model notice', () => {
   const read = (name) => fs.readFileSync(path.resolve(__dirname, '../../static/app', name), 'utf8');
   const keeps = (text) => (text.match(/hideVoicePreparingToast\(\{ keepLocalAsrNotice: true \}\)/g) || []).length;
-  const buttons = read('app-buttons.js');
+  const buttons = flatDomainScript('static/app/app-buttons.js');
   const websocket = read('app-websocket.js');
   assert.equal(keeps(buttons), 1);
   assert.equal(keeps(websocket), 1);

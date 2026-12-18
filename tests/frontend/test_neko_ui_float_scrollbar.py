@@ -31,6 +31,8 @@ from .test_settings_desktop_window import _install as install_settings_window
 from .test_settings_desktop_window import _open as open_settings_window
 from .test_social_hub_stellar import HUB_BODY, _open_hub
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 ROOT = Path(__file__).resolve().parents[2]
 NEKO_UI = ROOT / "static" / "neko-ui.js"
 NEKO_UI_CSS = ROOT / "static" / "css" / "neko-ui.css"
@@ -641,7 +643,7 @@ def test_the_voice_panel_column_lets_the_library_draw_its_thumb() -> None:
     # The voice panel once drew its own thumb and hid the native bar with scrollbar-width: none.
     # Its own thumb is gone; keeping the none would now read as "no scrollbar here" and leave the
     # column with none at all.
-    source = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
     assert ".neko-mic-popup-scroll{scrollbar-width:none" not in source
     assert "attachTransientMicPopupScrollbar" not in source
 

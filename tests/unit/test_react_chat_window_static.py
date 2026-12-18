@@ -5,7 +5,12 @@ import shutil
 import pytest
 from pathlib import Path
 from tests.node_harness import run_node_script
-from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
+from tests.static_app_parts import (
+    domain_source_paths,
+    read_js_parts,
+    read_path_or_parts,
+    resolve_migrated_part_path,
+)
 
 
 _TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
@@ -27,7 +32,7 @@ APP_REACT_CHAT_WINDOW_PATH = JavaScriptParts(
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-react-chat-window"
 )
 APP_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app.js"
-APP_BUTTONS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js"
+APP_BUTTONS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js")
 APP_CHAT_EXPORT_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-chat-export.js"
 APP_INTERPAGE_PATH = JavaScriptParts(
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"

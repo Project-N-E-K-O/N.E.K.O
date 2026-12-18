@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -122,7 +123,7 @@ assert.equal(allVrmFiles.some(function (name) { return name.endsWith('.vrma'); }
 
 const { readMigratedPartSource } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const websocketSource = fs.readFileSync(path.join(root, 'static/app/app-websocket.js'), 'utf8');
-const buttonsSource = fs.readFileSync(path.join(root, 'static/app/app-buttons.js'), 'utf8');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js');
 const bridgeSource = fs.readFileSync(path.join(motionRoot, 'bridge.js'), 'utf8');
 const relaySource = readMigratedPartSource('static/app/app-interpage/guide-message-relay.js', {
     repoRoot: root
@@ -395,7 +396,7 @@ assert.ok(
     chatTemplate.indexOf('/static/app/app-websocket.js')
         < chatTemplate.indexOf('/static/vrm/motion/bridge.js')
         && chatTemplate.indexOf('/static/vrm/motion/bridge.js')
-        < chatTemplate.indexOf('/static/app/app-buttons.js')
+        < chatTemplate.indexOf('data-init-domain="app-buttons"')
 );
 const modelManagerTemplate = fs.readFileSync(path.join(root, 'templates/model_manager.html'), 'utf8');
 assert.match(modelManagerSource, /new window\.NekoMotionPlayer\(\)/);

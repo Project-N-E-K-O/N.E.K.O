@@ -82,7 +82,7 @@ def test_only_index_loads_the_bridge_after_the_websocket_script():
     bridge = index.index("/static/visit/parent-bridge.js")
     assert ws < geo < relay < bridge
     # The voice relay lives where TTS plays: the Pet / single window (the chat follower window gets no audio frames).
-    assert index.index("/static/app/app-audio-playback.js") < relay
+    assert index.index('data-init-domain="app-audio-playback"') < relay
     chat = _read("templates/chat.html")
     assert "parent-bridge.js" not in chat and "crop-geometry.js" not in chat and "voice-relay.js" not in chat
 

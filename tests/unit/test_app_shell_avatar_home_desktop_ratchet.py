@@ -171,7 +171,7 @@ def test_index_template_slot_order_and_zero_inline_init():
     assert registry_idx < home_init_idx < base_init_idx
 
     # Slot 2: after app-desktop-window-sensing.js and before ui init.js
-    sensing_idx = html.index("/static/app/app-desktop-window-sensing.js")
+    sensing_idx = html.index('data-init-domain="app-desktop-window-sensing"')
     desktop_init_idx = html.index(desktop_init_tag)
     ui_init_idx = html.index('data-init-domain="ui"')
     assert base_init_idx < sensing_idx < desktop_init_idx < ui_init_idx

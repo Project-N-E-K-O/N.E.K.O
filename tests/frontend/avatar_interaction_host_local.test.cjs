@@ -1,10 +1,9 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-buttons.js'), 'utf8');
+const source = flatDomainScript('static/app/app-buttons.js');
 
 function section(start, end) {
   const from = source.indexOf(start);

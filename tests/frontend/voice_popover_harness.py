@@ -5,10 +5,10 @@ from pathlib import Path
 
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle, resolve_migrated_part_path
+
 ROOT = Path(__file__).resolve().parents[2]
-APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
-APP_SCREEN = ROOT / "static" / "app" / "app-screen.js"
-DESKTOP_CAPTURE_PROVIDER = ROOT / "static" / "app" / "desktop-capture-provider.js"
+APP_AUDIO_CAPTURE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
 # Shared UI component factories (switch / slider / button). The voice menu and the
 # screen-source list build their controls through window.NekoUI, so every harness
 # page that runs those production sources must load it first.
@@ -448,5 +448,5 @@ def install_voice_popover_harness(
     harness = harness.replace("__RENDER_EXPRESSION__", render_expression)
     page.add_style_tag(path=str(NEKO_UI_CSS))
     page.add_script_tag(path=str(NEKO_UI))
-    page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
+    add_migrated_domain_bundle(page, "desktop-capture-provider")
     page.add_script_tag(content=harness)

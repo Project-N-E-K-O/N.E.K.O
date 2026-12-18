@@ -3,10 +3,11 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_STATE = ROOT / "static" / "app" / "app-state.js"
-APP_AUDIO_PLAYBACK = ROOT / "static" / "app" / "app-audio-playback.js"
 
 
 @pytest.mark.frontend
@@ -39,7 +40,7 @@ def test_preferred_speaker_falls_back_without_forgetting_and_auto_restores(
         })();
         """
     )
-    page.add_script_tag(path=str(APP_AUDIO_PLAYBACK))
+    add_migrated_domain_bundle(page, "app-audio-playback")
 
     result = page.evaluate(
         """async () => {
@@ -174,7 +175,7 @@ def test_context_sink_failure_keeps_preference_for_later_restoration(
         })();
         """
     )
-    page.add_script_tag(path=str(APP_AUDIO_PLAYBACK))
+    add_migrated_domain_bundle(page, "app-audio-playback")
 
     result = page.evaluate(
         """async () => {
@@ -282,7 +283,7 @@ def _install_controllable_speaker_harness(
         })();
         """
     )
-    page.add_script_tag(path=str(APP_AUDIO_PLAYBACK))
+    add_migrated_domain_bundle(page, "app-audio-playback")
 
 
 @pytest.mark.frontend

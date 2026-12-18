@@ -41,7 +41,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const STATE_SRC = fs.readFileSync(__STATE_PATH__, 'utf8');
-const PLAYBACK_SRC = fs.readFileSync(__PLAYBACK_PATH__, 'utf8');
+const { flatDomainScript } = require(require('node:path').join(process.cwd(), 'tests/helpers/flat-domain-source.cjs'));
+const PLAYBACK_SRC = flatDomainScript(__PLAYBACK_PATH__);
 
 class CustomEventLike {
   constructor(type, init) {

@@ -88,7 +88,8 @@ function boot(mode, opts) {
     w.getDesktopCaptureProvider = () => ({ getSources: async () => [{ id: 'screen:0:0', name: 'Screen 1' }] });
   }
   w.window = w; vm.createContext(w);
-  vm.runInContext(fs.readFileSync(path.join(repo, 'static/app/app-screen.js'), 'utf8'), w);
+  const { flatDomainScript } = require(path.join(repo, 'tests/helpers/flat-domain-source.cjs'));
+  vm.runInContext(flatDomainScript('static/app/app-screen.js'), w);
   if (mode === 'electron') S.selectedScreenSourceId = 'screen:0:0';
   return { w, S, sent, els, intervals, pending, playCalls, deferredPlays, toasts };
 }

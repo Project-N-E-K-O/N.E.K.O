@@ -20,6 +20,7 @@ import shutil
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,7 +92,11 @@ function createWindow(pathname, options = {}) {
     // chat.html 中运行剧场的一方：只需回答是否抑制，由 app-proactive.js 随心跳广播。
     window.nekoTheaterRuntime = { suppressesProactiveChat: () => theater.suppressed };
   }
-  for (const path of scripts) vm.runInContext(fs.readFileSync(path, 'utf8'), window, { filename: path });
+  const { flatDomainScript } = require('./tests/helpers/flat-domain-source.cjs');
+  for (const path of scripts) {
+    const source = path === 'static/app/app-audio-capture.js' ? flatDomainScript(path) : fs.readFileSync(path, 'utf8');
+    vm.runInContext(source, window, { filename: path });
+  }
   return {
     window, appState, theater, logs, listeners, proactive: window.appProactive,
     runtime: window.nekoTheaterRuntime,
@@ -217,7 +222,7 @@ def test_ordinary_voice_blocked_by_theater_in_other_window(_name, scenario):
 def test_floating_mic_click_uses_cross_window_guard_and_explains_it():
     # The floating microphone's click handler is bound during page-wide DOM initialization and cannot be loaded into a vm alone; verify it shares
     # the same cross-window check with startMicCapture and displays a visible notice when blocked.
-    source = (ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
     start = source.index("async function handleStartVoiceAction() {")
     guard = source[start:source.index("sessionControl.setMicState({ active: true }", start)]
     assert "window.nekoTheaterRuntime.blocksOrdinaryVoice()" in guard
