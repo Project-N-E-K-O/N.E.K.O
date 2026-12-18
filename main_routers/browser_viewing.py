@@ -471,6 +471,7 @@ class BrowserHost:
         try:
             status = await self._book.control(
                 settings.browser_extension(), manager, socket, op, _control_current, self._revoke, request_id,
+                pairing_id=message.get("pairing_id"),
             )
         except (OSError, ValueError, RuntimeError):
             status = {"state": "error"}
@@ -560,7 +561,7 @@ class BrowserHost:
             if notify:
                 manager, controller, request_id = notify
                 if _control_current(manager, controller):
-                    await _notify(controller, state="paired", request_id=request_id)
+                    await _notify(controller, state="paired", request_id=request_id, pairing_id=pair.pairing_id)
             if pair.retired.is_set():
                 return
             invite = await self._preview(channel, pair)

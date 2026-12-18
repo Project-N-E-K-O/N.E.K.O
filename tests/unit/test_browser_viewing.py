@@ -526,8 +526,8 @@ async def test_local_setup_is_separate_from_inviting_and_can_be_forgotten(desk, 
     directory = tmp_path / "first"
     host = browser.BrowserHost(state_dir=directory, pair=paired)
 
-    async def command(host, op):
-        await host.control(alice.manager, controller, {"action": "browser_pairing", "op": op})
+    async def command(host, op, **target):
+        await host.control(alice.manager, controller, {"action": "browser_pairing", "op": op, **target})
         return controller.send_json.await_args.args[0]
 
     assert not terminal_control._is_mirrored_type("browser_pairing")
@@ -551,14 +551,19 @@ async def test_local_setup_is_separate_from_inviting_and_can_be_forgotten(desk, 
     sock = Socket()
     await host.serve(sock)
     assert await sock.next("reselect") == {"kind": "reselect"}
-    assert controller.send_json.await_args.args[0] == {"type": "browser_pairing", "state": "paired"}
+    completed = controller.send_json.await_args.args[0]
+    assert set(completed) == {"type", "state", "pairing_id"}
+    assert completed["type"] == "browser_pairing" and completed["state"] == "paired"
     assert host.active is None and not await host.guide(alice.manager, controller)
     host = browser.BrowserHost(state_dir=directory, pair=paired)
-    assert (await command(host, "status"))["state"] == "paired"
+    reopened = await command(host, "status")
+    assert reopened["state"] == "paired" and reopened["pairing_id"] != completed["pairing_id"]
+    assert (await command(host, "forget"))["state"] == "changed"
+    assert (await command(host, "forget", pairing_id=completed["pairing_id"]))["state"] == "changed"
     say(alice, "/neko watch")
     sock = Socket()
     task = await sock.start(host)
-    assert (await command(host, "forget"))["state"] == "unpaired"
+    assert (await command(host, "forget", pairing_id=reopened["pairing_id"]))["state"] == "unpaired"
     await task
     assert host.active is None
     restarted = browser.BrowserHost(state_dir=directory, pair=paired)
@@ -676,20 +681,22 @@ async def test_unfinished_forget_can_be_retried_after_reopening(desk, monkeypatc
     directory = tmp_path / "retry"
     host = browser.BrowserHost(state_dir=directory, pair=paired)
 
-    async def operation(op):
-        await host.control(alice.manager, controller, {"action": "browser_pairing", "op": op})
+    async def operation(op, **target):
+        await host.control(alice.manager, controller, {"action": "browser_pairing", "op": op, **target})
         return controller.send_json.await_args.args[0]["state"]
 
     assert await operation("begin") == "pending"
     await host.serve(Socket())
     assert await operation("status") == "paired"
+    pairing_id = controller.send_json.await_args.args[0]["pairing_id"]
     with monkeypatch.context() as local:
         local.setattr(host._book, "_remove", Mock(side_effect=OSError("busy")))
-        assert await operation("forget") == "forget_failed"
+        assert await operation("forget", pairing_id=pairing_id) == "forget_failed"
         assert await operation("status") == "forget_failed"
         assert await operation("begin") == "forget_failed"
     assert await operation("status") == "forget_failed"
-    assert await operation("forget") == "unpaired"
+    assert controller.send_json.await_args.args[0]["pairing_id"] == pairing_id
+    assert await operation("forget", pairing_id=pairing_id) == "unpaired"
     host = browser.BrowserHost(state_dir=directory, pair=paired)
     assert await operation("status") == "unpaired"
 
@@ -704,6 +711,60 @@ async def test_pairing_replies_follow_the_issuing_request(desk, tmp_path):
         await host.control(alice.manager, controller, {"op": op, "request_id": identifier})
         assert controller.send_json.await_args.args[0].get("request_id") == identifier
     await host.serve(Socket())
-    assert controller.send_json.await_args.args[0] == {
+    confirmed = controller.send_json.await_args.args[0]
+    assert confirmed == {
         "type": "browser_pairing", "state": "paired", "request_id": identifier,
+        "pairing_id": confirmed["pairing_id"],
     }
+    assert uuid.UUID(hex=confirmed["pairing_id"]).hex == confirmed["pairing_id"]
+
+
+@pytest.mark.parametrize("when", ["new_setup", "new_sharing", "retry"])
+async def test_old_unpair_confirmation_cannot_stop_a_new_pairing(desk, tmp_path, monkeypatch, when):
+    alice, bob, _ = desk
+    for owner in (alice, bob):
+        owner.manager.websocket.send_json = AsyncMock()
+    directory = tmp_path / "two-panels"
+    host = browser.BrowserHost(state_dir=directory, pair=paired)
+
+    async def request(owner, op, shown=None):
+        manager = owner.manager
+        message = {"op": op, "request_id": uuid.uuid4().hex}
+        if shown is not None:
+            message["pairing_id"] = shown.get("pairing_id")
+        await host.control(manager, manager.websocket, message)
+        return manager.websocket.send_json.await_args.args[0]
+
+    await request(alice, "begin")
+    await host.serve(Socket())
+    old = await request(alice, "status")
+    assert old["state"] == "paired"
+    if when == "retry":
+        with monkeypatch.context() as local:
+            local.setattr(host._book, "_remove", Mock(side_effect=OSError("busy")))
+            old = await request(alice, "forget", old)
+            assert old["state"] == "forget_failed"
+    bob_panel = await request(bob, "status")
+    assert (await request(bob, "forget", bob_panel))["state"] == "unpaired"
+    assert (await request(bob, "begin"))["state"] == "pending"
+    if when == "new_setup":
+        assert (await request(alice, "forget", old))["state"] == "changed"
+        assert (await request(bob, "status"))["state"] == "pending"
+    await host.serve(Socket())
+    say(bob, "/neko watch")
+    sock = Socket()
+    task = await sock.start(host)
+    try:
+        sock.frame(0, kind="resume")
+        await until(lambda: host.active and not host.active.paused)
+        page = host.active
+        late = await request(alice, "forget", old)
+        assert host.active is page and page.current() and not task.done()
+        assert late["state"] == "changed"
+        fresh = await request(alice, "status")
+        assert fresh["state"] == "paired" and fresh["pairing_id"] != old["pairing_id"]
+        assert (await request(alice, "forget", fresh))["state"] == "unpaired"
+    finally:
+        sock.inbox.put_nowait({"kind": "revoke"})
+        await task
+    assert host.active is None

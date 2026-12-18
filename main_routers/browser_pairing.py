@@ -6,6 +6,7 @@ import asyncio
 import base64
 import secrets
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,6 +21,8 @@ class Pairing:
     extension: str
     key: bytes
     retired: asyncio.Event = field(default_factory=asyncio.Event)
+    # An opaque UI version, unrelated to the key. A restart invalidates old dialogs.
+    pairing_id: str = field(default_factory=lambda: uuid.uuid4().hex, init=False)
 
 
 @dataclass(slots=True, repr=False)
@@ -40,7 +43,7 @@ class PairingBook:
         self._lock = asyncio.Lock()
         self._pending: _Pending | None = None
         self._paired: Pairing | None = None
-        self._forget_pending = False
+        self._forget_pending: str | None = None
 
     def _path(self) -> Path:
         if self._state_dir is None:
@@ -95,33 +98,39 @@ class PairingBook:
             self._paired = await asyncio.to_thread(self._read, extension)
         return self._paired
 
-    async def _finish_forget(self):
+    async def _finish_forget(self, pairing_id: str):
         # Stop using this pairing immediately. Until the delete has actually
         # succeeded the user must still be able to retry it from the panel.
-        self._forget_pending = True
+        self._forget_pending = pairing_id
         try:
             await to_thread_through_cancellation(self._remove)
         except OSError:
             return False
-        self._forget_pending = False
+        self._forget_pending = None
         return True
 
-    async def control(self, extension, manager, socket, op, current, revoke, request_id=None):
+    async def control(self, extension, manager, socket, op, current, revoke, request_id=None, *, pairing_id=None):
         async with self._lock:
             if not current(manager, socket):
                 return {"state": "disabled"}
-            pending = self._pending_valid(extension, current)
             if op == "forget":
-                self._drop()
-                if self._paired:
-                    self._paired.retired.set()
+                # The request ID correlates the reply, not the pairing the
+                # user saw. Compare that version before any state change.
+                pair = self._paired
+                expected = pair.pairing_id if pair is not None else self._forget_pending
+                if expected is None or pairing_id != expected:
+                    return {"state": "changed"}
+                if pair is not None:
+                    pair.retired.set()
                     self._paired = None
-                revoke()
-                return {"state": "unpaired" if await self._finish_forget() else "forget_failed"}
+                    revoke()
+                if await self._finish_forget(expected):
+                    return {"state": "unpaired"}
             if self._forget_pending:
-                return {"state": "forget_failed"}
-            if await self._load(extension):
-                return {"state": "paired"}
+                return {"state": "forget_failed", "pairing_id": self._forget_pending}
+            pending = self._pending_valid(extension, current)
+            if pair := await self._load(extension):
+                return {"state": "paired", "pairing_id": pair.pairing_id}
             if not current(manager, socket):
                 return {"state": "disabled"}
             if op == "cancel" and pending is not None and pending.controller is socket:
@@ -162,7 +171,7 @@ class PairingBook:
             except (asyncio.CancelledError, ValueError):
                 # The controller closed or setup expired during the local write.
                 self._drop()
-                await self._finish_forget()
+                await self._finish_forget(pair.pairing_id)
                 raise
             p.timer.cancel()
             self._pending = None
