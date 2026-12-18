@@ -266,10 +266,10 @@
            jump-resize；输入壳本身不再硬撑 min-height，由 .composer-galgame-slot
            的 max-height 过渡驱动自然长高，参见 react-neko-chat styles.css。 */
         body.galgame-mode-enabled:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
-            min-height: 320px !important;
+            min-height: var(--neko-full-collapsed-min-height, 320px) !important;
         }
         body.galgame-mode-enabled:where(:not(.neko-same-window-chat)) {
-            min-height: 385px !important;
+            min-height: var(--neko-full-collapsed-min-height, 385px) !important;
         }
 
         /* 附件预览（截图 / 导入图片）兜底：.composer-attachments 是 90px 的
@@ -278,25 +278,25 @@
            身上贴 composer-has-attachments 时直接抬高 shell/body 兜住附件 + input
            的总高度（385 ≈ chat-body 留白 + 90 附件 + ~190 输入区）。 */
         body.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
-            min-height: 320px !important;
+            min-height: var(--neko-full-collapsed-min-height, 320px) !important;
         }
         body.composer-has-attachments:where(:not(.neko-same-window-chat)) {
-            min-height: 385px !important;
+            min-height: var(--neko-full-collapsed-min-height, 385px) !important;
         }
         /* GalGame + 附件并存的极端情况：两个兜底叠加，否则 attachments 仍能
            吃掉 galgame slot 的 ~110px 预算把输入区顶出。直接拉到 495px 让
            A/B/C + 附件 + 输入框三件套同屏可见。 */
         body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
-            min-height: 430px !important;
+            min-height: var(--neko-full-collapsed-min-height, 430px) !important;
         }
         body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) {
-            min-height: 495px !important;
+            min-height: var(--neko-full-collapsed-min-height, 495px) !important;
         }
         /* 屏幕小、窗口撑不到那么高（1366×768 放大到 150% 最多 430）：外壳不再比窗口高，
            选项、图片、输入框各让一点，发送和那排工具留在窗口里 */
         @media (max-height: 494px) {
             body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
-                min-height: calc(100vh - 60px) !important;
+                min-height: var(--neko-full-collapsed-min-height, calc(100vh - 60px)) !important;
             }
             body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .composer-galgame-slot.is-open {
                 max-height: 68px;
@@ -336,6 +336,24 @@
         html[data-theme="dark"]:not(.lanlan-pet-mode),
         html[data-theme="dark"]:not(.lanlan-pet-mode) body {
             background: transparent !important;
+        }
+    </style>
+    <!-- v1 标记供完整聊天的 preload 识别。仅桌面壳写入 data-neko-surface-mode，
+         /chat_full 在浏览器中仍按网页布局居中，紧凑聊天不参与这里的状态切换。 -->
+    <style id="neko-full-chat-shell-v1">
+        /* 复用 full 玻璃外壳的门槛和权重。动画期间去掉边框，避免拖拽区偏移。 */
+        :where(html[data-neko-surface-mode="full"]) body.neko-electron-runtime #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.neko-e-collapsed):where(.neko-e-animating:is(.is-collapsing, .is-expanding)) {
+            border: none;
+        }
+        /* 与网页的最小化和拖拽状态同权重。窗口收成球后，阴影只画在球图标上。 */
+        :where(html[data-neko-surface-mode="full"]) body.neko-electron-runtime #react-chat-window-shell.neko-e-collapsed {
+            border-radius: 0;
+            box-shadow: none;
+        }
+        /* 原生窗口收成 88px 时，选项和附件无需占用空间。变量同时作用于 body
+           与 shell，展开时自动恢复各自的最小高度，包含小屏分支。 */
+        :where(html[data-neko-surface-mode="full"]) body.neko-electron-runtime:has(:where(#react-chat-window-shell.neko-e-collapsed)) {
+            --neko-full-collapsed-min-height: 0px;
         }
     </style>
 </head>
