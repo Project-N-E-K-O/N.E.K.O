@@ -28,15 +28,18 @@ class _CastConfigManager(_ConfigManager):
     def __init__(self, root: Path):
         super().__init__(root)
         self.installed = ["测试猫娘", "新猫娘"]
+        # Tests may rename the cast character; its character_id never changes.
+        self.cast_name = "新猫娘"
 
     def load_characters(self, *, require_authoritative=False) -> dict:
         cards = {
             "测试猫娘": _cast_card("测试猫娘", _CURRENT_ID, "安静而认真。"),
-            "新猫娘": _cast_card("新猫娘", _CAST_ID, "活泼而坦率。"),
+            self.cast_name: _cast_card(self.cast_name, _CAST_ID, "活泼而坦率。"),
         }
+        names = ["测试猫娘"] + ([self.cast_name] if len(self.installed) > 1 else [])
         return {
             "当前猫娘": "测试猫娘",
-            "猫娘": {name: cards[name] for name in self.installed},
+            "猫娘": {name: cards[name] for name in names},
             "主人": {"昵称": "哥哥"},
         }
 
@@ -143,6 +146,16 @@ def test_another_character_is_refused_while_casting_is_off(tmp_path, monkeypatch
         stale_list = client.get(f"{_BASE}/stories", params={"character_id": _CAST_ID})
         assert stale_list.status_code == 409
         assert stale_list.json()["reason"] == "catgirl_changed_requires_new_session"
+        # Memory and archive routes answer the same conflict code as the story and archive lists.
+        stale_memory = client.get(f"{_BASE}/memory/stories", params={"character_id": _CAST_ID})
+        assert stale_memory.status_code == 409, stale_memory.text
+        assert stale_memory.json()["reason"] == "catgirl_changed_requires_new_session"
+        stale_pin = client.post(
+            f"{_BASE}/memory/archive/pin",
+            json={"story_id": _STORY_ID, "session_id": "cast_session", "pinned": True, "character_id": _CAST_ID},
+        )
+        assert stale_pin.status_code == 409, stale_pin.text
+        assert stale_pin.json()["reason"] == "catgirl_changed_requires_new_session"
 
 
 def test_cast_session_is_bound_to_the_selected_character(tmp_path, monkeypatch):
@@ -232,6 +245,28 @@ def test_removing_the_cast_character_ends_access_to_its_session(tmp_path, monkey
         assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
         # The character is no longer offered for casting.
         assert client.get(f"{_BASE}/cast/options").json()["characters"] == []
+
+
+def test_a_renamed_cast_character_keeps_its_persona(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    seen: list[str] = []
+    generate_turn = NumericV2Actor.generate_turn
+
+    async def recording_turn(self, *args, **kwargs):
+        seen.append(f"{self.catgirl_name}:{self._character_profile()}")
+        return await generate_turn(self, *args, **kwargs)
+
+    monkeypatch.setattr(NumericV2Actor, "generate_turn", recording_turn)
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        # Renaming the installed card keeps its character_id: the Session stays valid and the
+        # Actor must read the card under its new name, not the name the Session started with.
+        manager.cast_name = "改名猫娘"
+        assert _submit_turn(client, "cast_turn_renamed").status_code == 200
+        assert seen, "the turn must reach the Actor"
+        assert seen[-1] == "改名猫娘:" + _load_character_profile(manager, "改名猫娘")
+        assert "活泼而坦率" in seen[-1]
 
 
 def test_other_persona_is_readable_only_for_a_cast_character(tmp_path, monkeypatch):

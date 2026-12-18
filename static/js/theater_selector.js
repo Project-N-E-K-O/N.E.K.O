@@ -218,10 +218,15 @@
         });
         select.value = state.castCharacterId;
     }
+    // 读取世代：保存开始和结束时递增，此前或期间发出的读取结果一律作废，
+    // 避免晚于用户提交返回的旧读取把开关改回旧值。
+    var castOptionsEpoch = 0;
     // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
     async function loadCastOptions() {
+        var requestEpoch = castOptionsEpoch;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
+        if (requestEpoch !== castOptionsEpoch) return false;
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
         // 服务端已把不再可登台的记忆角色归为未选定，这里直接采用。
         var rememberedId = String(result.character_id || '');
@@ -232,32 +237,46 @@
         renderCast();
         return bindingChanged;
     }
-    // 先按用户操作更新界面，保存失败再回退；绑定角色变化后重新读取剧本、进度和档案。
+    // 先按用户操作更新界面，保存失败再回退；绑定角色变化后在恢复控件前重新读取剧本、进度和档案。
     async function saveCastOptions(enabled, characterId) {
         if (state.busy) return;
         var previousEnabled = state.castEnabled;
         var previousCharacterId = state.castCharacterId;
-        state.castEnabled = enabled === true;
-        state.castCharacterId = state.castEnabled ? String(characterId || '') : '';
+        // 本次提交的固定值：等待响应期间界面状态可能被其他读取改写，核对不能用可变状态。
+        var submittedEnabled = enabled === true;
+        var submittedCharacterId = submittedEnabled ? String(characterId || '') : '';
+        state.castEnabled = submittedEnabled;
+        state.castCharacterId = submittedCharacterId;
         renderCast();
+        castOptionsEpoch += 1;
         setBusy(true); setFeedback('');
+        var failed = false;
         try {
             var result = await requestJson(api.castOptions, { method: 'POST', body: {
-                enabled: state.castEnabled,
-                character_id: state.castCharacterId
+                enabled: submittedEnabled,
+                character_id: submittedCharacterId
             } });
-            if (!result || !result.ok || result.enabled !== state.castEnabled
-                || String(result.character_id || '') !== state.castCharacterId) {
+            if (!result || !result.ok || result.enabled !== submittedEnabled
+                || String(result.character_id || '') !== submittedCharacterId) {
                 throw new Error((result && result.reason) || 'cast_options_failed');
             }
         } catch (_) {
+            failed = true;
             state.castEnabled = previousEnabled;
             state.castCharacterId = previousCharacterId;
             renderCast();
             setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
+        }
+        // 保存期间发出的读取也可能早于这次写入，同样作废。
+        castOptionsEpoch += 1;
+        // 回退后页面仍绑定原角色：乐观值曾改变绑定时，按乐观值发出的列表请求全部作废并按原角色重读。
+        var bindingRestored = (submittedEnabled ? submittedCharacterId : '') !== (previousEnabled ? previousCharacterId : '');
+        if ((!failed && state.castCharacterId !== previousCharacterId) || (failed && bindingRestored)) {
+            // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
+            try { await reloadStoriesForCharacter(); } finally { setBusy(false); }
             return;
-        } finally { setBusy(false); }
-        if (state.castCharacterId !== previousCharacterId) await reloadStoriesForCharacter();
+        }
+        setBusy(false);
     }
     function renderActions() {
         var kind = sessionKind();

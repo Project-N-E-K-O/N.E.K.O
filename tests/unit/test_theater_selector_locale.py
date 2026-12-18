@@ -212,6 +212,71 @@ _CAST_OFF_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
 
+# 只响应保存请求：开关读取与保存共用同一个地址，按请求方法区分。
+_RESPOND_SAVE = r"""
+  async function respondSave(status, data) {
+    const isSave = r => r.url.endsWith('/cast/options') && r.options.method === 'POST';
+    for (let i = 0; i < 5 && !requests.some(isSave); i += 1) await tick();
+    const index = requests.findIndex(isSave);
+    assert.ok(index >= 0, '应当发出保存请求');
+    const [request] = requests.splice(index, 1);
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+"""
+
+_CAST_STALE_READ_SCENARIO = "async function run() {\n" + _RESPOND_SAVE + r"""
+  docListeners.DOMContentLoaded();
+  // 开关读取尚未返回时用户打开开关；旧读取随后带着关闭状态返回，不能覆盖这次保存，也不能让保存误报失败。
+  const toggle = element('#theater-cast-toggle');
+  for (let i = 0; i < 3; i += 1) await tick();
+  toggle.checked = true;
+  // 浏览器把监听器里的 this 绑定到控件本身；夹具需显式绑定，否则读到的是监听器表。
+  toggle.listeners.change.call(toggle);
+  await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '', characters: [] });
+  assert.equal(toggle.checked, true, '保存期间返回的旧读取不得改写开关');
+  assert.equal(toggle.disabled, true, '保存期间开关保持停用');
+  await respondSave(200, { ok: true, enabled: true, character_id: '' });
+  assert.equal(toggle.checked, true, '保存成功后开关保持打开');
+  assert.doesNotMatch(element('#theater-inline-feedback').textContent, /保存失败/);
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+_CAST_FAILED_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + r"""
+  // 改选另一角色但保存失败：回退到原角色后，按原角色重新读取列表、进度和档案，重载期间控件保持停用。
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  await respondSave(500, { ok: false, reason: 'numeric_cast_options_save_failed' });
+  assert.ok(requests.every(r => !(/character_id=cast_c/.test(r.url))), '失败的选择不得留在请求里');
+  assert.equal(select.value, 'cast_b', '保存失败后下拉框回到原角色');
+  assert.match(element('#theater-inline-feedback').textContent, /保存失败/);
+  assert.equal(toggle.disabled, true, '重载期间开关保持停用');
+  assert.ok(requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)), '应当按原角色重新读取剧本');
+  assert.ok(!requests.some(r => /character_id=cast_c/.test(r.url)), '失败的选择不得留在请求里');
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  assert.equal(toggle.disabled, false, '重载结束后开关恢复可用');
+  element('#theater-start-btn').listeners.click();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await tick(); await tick();
+  const start = requests.find(request => request.url.includes('/session/start'));
+  assert.ok(start);
+  assert.equal(JSON.parse(start.options.body).character_id, 'cast_b', '开始请求跟随回退后的角色');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
 
 def _run_node(script: str) -> None:
     node = shutil.which("node")
@@ -228,3 +293,11 @@ def test_selector_casts_requests_to_the_remembered_character():
 
 def test_selector_returns_to_the_current_character_when_casting_is_switched_off():
     _run_node(_OPTIONS_HARNESS + _CAST_OFF_SCENARIO)
+
+
+def test_selector_ignores_a_cast_options_read_that_predates_the_save():
+    _run_node(_OPTIONS_HARNESS + _CAST_STALE_READ_SCENARIO)
+
+
+def test_selector_reloads_for_the_previous_character_when_the_save_fails():
+    _run_node(_OPTIONS_HARNESS + _CAST_FAILED_SAVE_SCENARIO)

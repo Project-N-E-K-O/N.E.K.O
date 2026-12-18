@@ -921,12 +921,15 @@ async def update_numeric_cast_options(request: Request):
             return _error("numeric_cast_options_invalid", 400)
         numeric_root = _numeric_root(config_manager)
         await _assert_numeric_writable(config_manager, "cast_options")
-        await run_storage_mutation(
-            _numeric_write_transaction(config_manager, numeric_root),
-            atomic_write_json,
-            numeric_v2_cast_options_path(config_manager),
-            {"cast_enabled": enabled, "cast_character_id": character_id},
-        )
+        # The switch shares the character lock with the start route's final binding check and
+        # commit, so turning casting off can never slip between that check and the Session write.
+        async with character_config_mutation_lock:
+            await run_storage_mutation(
+                _numeric_write_transaction(config_manager, numeric_root),
+                atomic_write_json,
+                numeric_v2_cast_options_path(config_manager),
+                {"cast_enabled": enabled, "cast_character_id": character_id},
+            )
     except MaintenanceModeError:
         raise
     except OSError:
@@ -964,14 +967,19 @@ async def list_numeric_memory_stories(character_id: str = ""):
     from utils.internal_http_client import get_internal_http_client
 
     config_manager = get_config_manager()
-    # Snapshot identity and local forget intents under the lock only. The memory
-    # service can wait on its per-character settle lock during /settle compression;
-    # holding the global character lock across that request would stall ordinary
-    # character switching and saving for the whole timeout.
-    async with character_config_mutation_lock:
-        binding = _current_catgirl_binding(config_manager, character_id or None)
-        store = _archive_store(config_manager)
-        pending_ids = await asyncio.to_thread(store.pending_forget_story_ids, binding["character_id"])
+    try:
+        # Snapshot identity and local forget intents under the lock only. The memory
+        # service can wait on its per-character settle lock during /settle compression;
+        # holding the global character lock across that request would stall ordinary
+        # character switching and saving for the whole timeout.
+        async with character_config_mutation_lock:
+            binding = _current_catgirl_binding(config_manager, character_id or None)
+            store = _archive_store(config_manager)
+            pending_ids = await asyncio.to_thread(store.pending_forget_story_ids, binding["character_id"])
+    except MaintenanceModeError:
+        raise
+    except ValueError as exc:
+        return _cast_binding_error(exc)
     available = True
     try:
         response = await get_internal_http_client().get(
@@ -2659,6 +2667,8 @@ async def pin_numeric_memory_archive(request: Request):
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
         return _error(str(exc), 404)
+    except ValueError as exc:
+        return _cast_binding_error(exc)
 
 
 @router.post("/memory/forget")
