@@ -2644,6 +2644,28 @@ async def _drain_queued_retractions(
                 intent.get("archive_request_id"),
             )
             continue
+        # The memory service is keyed by name, so a summary renamed away from this name can
+        # answer a fresh retraction with a zero-delete success. Ask where the character is now
+        # before the intent is marked done: retract once more under the new name, and leave it
+        # queued while the character resolves to no name at all.
+        if str(binding.get("character_id") or ""):
+            renamed = _resolved_retraction_binding(
+                config_manager, {"character_id": binding["character_id"]}
+            )
+            if renamed is None:
+                logger.warning(
+                    "Numeric v2 keeps a queued retraction while its character has no name: %s",
+                    intent.get("archive_request_id"),
+                )
+                continue
+            if renamed["catgirl_name"] != binding["catgirl_name"]:
+                binding = {**binding, "catgirl_name": renamed["catgirl_name"]}
+                if not await _retract_archived_episode(binding, intent):
+                    logger.warning(
+                        "Numeric v2 queued memory retraction failed after a rename; kept for retry: %s",
+                        intent.get("archive_request_id"),
+                    )
+                    continue
         try:
             await store.mutate(store.complete_retract_intent, intent)
         except (NumericV2ArchiveError, MaintenanceModeError, OSError, NumericV2StoreRevisionConflictError):

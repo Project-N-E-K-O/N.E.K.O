@@ -806,3 +806,55 @@ def test_skipping_refuses_a_receipt_whose_character_no_longer_resolves(tmp_path,
         ).read_text(encoding="utf-8")
     )
     assert stored["status"] == "pending"
+
+def test_a_queued_retraction_runs_again_under_the_new_name_before_completing(tmp_path, monkeypatch):
+    """A zero-delete success under the old name may not consume a queued retraction."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            if len(retractions) == 1:
+                # The rename lands while the queued intent is retracted under the old name.
+                manager.cast_name = "改后的猫娘"
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        store = numeric_theater_router._archive_store(manager)
+        # Restart replacement queues an unresolved write instead of retracting it inline.
+        queued = json.loads(
+            (
+                tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+            ).read_text(encoding="utf-8")
+        )
+        queued["archive_attempt"] = 1
+        assert store.queue_retractions(queued) == 1
+        assert store.pending_retract_intents(character_id=_CAST_ID)
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 200, skipped.text
+    assert len(retractions) == 2, retractions
+    assert "/internal/memory/新猫娘/theater/retract" in retractions[0]
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1]
+    # The intent is only dropped once the retraction followed the rename.
+    assert store.pending_retract_intents(character_id=_CAST_ID) == []
