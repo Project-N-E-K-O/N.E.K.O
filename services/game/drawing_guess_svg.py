@@ -81,18 +81,41 @@ DRAWING_PLAN_MAX_PATH_COMMANDS = 512
 DRAWING_PLAN_MAX_STROKE_WIDTH = 32.0
 
 _DRAWING_PLAN_ELEMENT_TYPES = {
-    "line", "polyline", "polygon", "rect", "circle", "ellipse", "path",
+    "line",
+    "polyline",
+    "polygon",
+    "rect",
+    "circle",
+    "ellipse",
+    "path",
 }
-_DRAWING_PLAN_TOP_LEVEL_KEYS = frozenset({
-    "version", "width", "height", "background", "elements",
-})
+_DRAWING_PLAN_TOP_LEVEL_KEYS = frozenset(
+    {
+        "version",
+        "width",
+        "height",
+        "background",
+        "elements",
+    }
+)
 _DRAWING_PLAN_COMMON_KEYS = {
-    "type", "stroke", "fill", "stroke_width", "line_cap", "line_join", "opacity",
+    "type",
+    "stroke",
+    "fill",
+    "stroke_width",
+    "line_cap",
+    "line_join",
+    "opacity",
 }
 _DRAWING_PLAN_STYLE_ALIASES = {
-    "stroke-width": "stroke_width", "strokeWidth": "stroke_width",
-    "stroke-linecap": "line_cap", "strokeLinecap": "line_cap", "lineCap": "line_cap",
-    "stroke-linejoin": "line_join", "strokeLinejoin": "line_join", "lineJoin": "line_join",
+    "stroke-width": "stroke_width",
+    "strokeWidth": "stroke_width",
+    "stroke-linecap": "line_cap",
+    "strokeLinecap": "line_cap",
+    "lineCap": "line_cap",
+    "stroke-linejoin": "line_join",
+    "strokeLinejoin": "line_join",
+    "lineJoin": "line_join",
 }
 _DRAWING_PLAN_GEOMETRY_KEYS = {
     "line": {"x1", "y1", "x2", "y2"},
@@ -107,11 +130,28 @@ _DRAWING_PLAN_SAFE_HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _DRAWING_PLAN_SAFE_PATH_RE = re.compile(r"^[MLHVCSQTAZ0-9,.\-+\s]+$")
 _DRAWING_PLAN_PATH_TOKEN_RE = re.compile(r"[MLHVCSQTAZ]|[-+]?(?:\d+(?:\.\d+)?|\.\d+)")
 _DRAWING_PLAN_PATH_ARITY = {
-    "M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "T": 2, "A": 7, "Z": 0,
+    "M": 2,
+    "L": 2,
+    "H": 1,
+    "V": 1,
+    "C": 6,
+    "S": 4,
+    "Q": 4,
+    "T": 2,
+    "A": 7,
+    "Z": 0,
 }
 
 _SVG_ALLOWED_TAGS = {
-    "svg", "g", "path", "line", "polyline", "polygon", "rect", "circle", "ellipse",
+    "svg",
+    "g",
+    "path",
+    "line",
+    "polyline",
+    "polygon",
+    "rect",
+    "circle",
+    "ellipse",
 }
 _SVG_DRAWING_TAGS = _SVG_ALLOWED_TAGS - {"svg", "g"}
 _SVG_REPAIR_LEAF_TAGS = _SVG_DRAWING_TAGS
@@ -138,8 +178,23 @@ _SVG_ALLOWED_ATTRS = {
     "ellipse": _SVG_COMMON_ATTRS | {"cx", "cy", "rx", "ry"},
 }
 _SVG_NUMERIC_ATTRS = {
-    "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
-    "width", "height", "stroke-width", "opacity", "stroke-opacity", "fill-opacity",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "width",
+    "height",
+    "stroke-width",
+    "opacity",
+    "stroke-opacity",
+    "fill-opacity",
 }
 _SVG_SAFE_NUMBER_RE = re.compile(r"^-?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px)?$")
 _SVG_SAFE_VIEWBOX_RE = re.compile(
@@ -197,7 +252,7 @@ def _truncate_text(value: Any, limit: int) -> str:
     text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(text) <= limit:
         return text
-    return f"{text[:max(0, limit - 1)]}…"
+    return f"{text[: max(0, limit - 1)]}…"
 
 
 def _normalize_memory_consent(value: Any) -> str:
@@ -297,8 +352,8 @@ def _build_drawing_guess_memory_summary(
     if normalized_locale == "zh-CN":
         ai_part = (
             f"{display_name}画的是「{ai_label}」，我{'猜中了' if user_guessed_ai else '没有猜中'}"
-            if ai_label else
-            f"{display_name}先画了一题，我{'猜中了' if user_guessed_ai else '没有猜中'}"
+            if ai_label
+            else f"{display_name}先画了一题，我{'猜中了' if user_guessed_ai else '没有猜中'}"
         )
         user_part = (
             f"我画的是「{user_label}」，{display_name}"
@@ -315,8 +370,8 @@ def _build_drawing_guess_memory_summary(
     if normalized_locale == "zh-TW":
         ai_part = (
             f"{display_name}畫的是「{ai_label}」，我{'猜中了' if user_guessed_ai else '沒有猜中'}"
-            if ai_label else
-            f"{display_name}先畫了一題，我{'猜中了' if user_guessed_ai else '沒有猜中'}"
+            if ai_label
+            else f"{display_name}先畫了一題，我{'猜中了' if user_guessed_ai else '沒有猜中'}"
         )
         user_part = (
             f"我畫的是「{user_label}」，{display_name}"
@@ -333,8 +388,8 @@ def _build_drawing_guess_memory_summary(
     if normalized_locale == "ja":
         ai_part = (
             f"{display_name}が描いたのは「{ai_label}」で、私は{'当てた' if user_guessed_ai else '当てられなかった'}"
-            if ai_label else
-            f"{display_name}が先に描き、私は{'当てた' if user_guessed_ai else '当てられなかった'}"
+            if ai_label
+            else f"{display_name}が先に描き、私は{'当てた' if user_guessed_ai else '当てられなかった'}"
         )
         user_part = (
             f"私が描いたのは「{user_label}」で、{display_name}は"
@@ -352,8 +407,8 @@ def _build_drawing_guess_memory_summary(
         ai_part = (
             f"{display_name}이(가) 그린 것은 ‘{ai_label}’였고 나는 "
             f"{'맞혔다' if user_guessed_ai else '맞히지 못했다'}"
-            if ai_label else
-            f"{display_name}이(가) 먼저 그렸고 나는 {'맞혔다' if user_guessed_ai else '맞히지 못했다'}"
+            if ai_label
+            else f"{display_name}이(가) 먼저 그렸고 나는 {'맞혔다' if user_guessed_ai else '맞히지 못했다'}"
         )
         user_part = (
             f"내가 그린 것은 ‘{user_label}’였고 {display_name}은(는) "
@@ -369,18 +424,18 @@ def _build_drawing_guess_memory_summary(
 
     if normalized_locale == "ru":
         ai_part = (
-            f'{display_name} нарисовал(а) «{ai_label}», и я '
-            f'{"угадал(а)" if user_guessed_ai else "не угадал(а)"}'
-            if ai_label else
-            f'{display_name} рисовал(а) первым(ой), и я '
-            f'{"угадал(а)" if user_guessed_ai else "не угадал(а)"}'
+            f"{display_name} нарисовал(а) «{ai_label}», и я "
+            f"{'угадал(а)' if user_guessed_ai else 'не угадал(а)'}"
+            if ai_label
+            else f"{display_name} рисовал(а) первым(ой), и я "
+            f"{'угадал(а)' if user_guessed_ai else 'не угадал(а)'}"
         )
         user_part = (
-            f'я нарисовал(а) «{user_label}», и {display_name} '
-            f'{"угадал(а)" if character_guessed_user else "не угадал(а)"}'
+            f"я нарисовал(а) «{user_label}», и {display_name} "
+            f"{'угадал(а)' if character_guessed_user else 'не угадал(а)'}"
         )
         if guessed_label and not character_guessed_user:
-            user_part += f', последним вариантом был «{guessed_label}»'
+            user_part += f", последним вариантом был «{guessed_label}»"
         if attempts_count:
             user_part += f", всего попыток: {attempts_count}"
         return _sanitize_memory_summary_text(
@@ -391,35 +446,33 @@ def _build_drawing_guess_memory_summary(
         if normalized_locale == "pt":
             ai_part = (
                 f'{display_name} desenhou "{ai_label}" e eu '
-                f'{"acertei" if user_guessed_ai else "não acertei"}'
-                if ai_label else
-                f'{display_name} desenhou primeiro e eu '
-                f'{"acertei" if user_guessed_ai else "não acertei"}'
+                f"{'acertei' if user_guessed_ai else 'não acertei'}"
+                if ai_label
+                else f"{display_name} desenhou primeiro e eu "
+                f"{'acertei' if user_guessed_ai else 'não acertei'}"
             )
             user_part = (
                 f'eu desenhei "{user_label}" e {display_name} '
-                f'{"acertou" if character_guessed_user else "não acertou"}'
+                f"{'acertou' if character_guessed_user else 'não acertou'}"
             )
             if guessed_label and not character_guessed_user:
                 user_part += f', depois de chutar "{guessed_label}" por último'
             if attempts_count:
-                user_part += (
-                    f", em {attempts_count} tentativa{'s' if attempts_count != 1 else ''}"
-                )
+                user_part += f", em {attempts_count} tentativa{'s' if attempts_count != 1 else ''}"
             return _sanitize_memory_summary_text(
                 f"Joguei uma rodada de desenho e adivinhação com {display_name}: {ai_part}; {user_part}."
             )
 
         ai_part = (
             f'{display_name} dibujó "{ai_label}" y yo '
-            f'{"lo adiviné" if user_guessed_ai else "no lo adiviné"}'
-            if ai_label else
-            f'{display_name} dibujó primero y yo '
-            f'{"lo adiviné" if user_guessed_ai else "no lo adiviné"}'
+            f"{'lo adiviné' if user_guessed_ai else 'no lo adiviné'}"
+            if ai_label
+            else f"{display_name} dibujó primero y yo "
+            f"{'lo adiviné' if user_guessed_ai else 'no lo adiviné'}"
         )
         user_part = (
             f'yo dibujé "{user_label}" y {display_name} '
-            f'{"lo adivinó" if character_guessed_user else "no lo adivinó"}'
+            f"{'lo adivinó' if character_guessed_user else 'no lo adivinó'}"
         )
         if guessed_label and not character_guessed_user:
             user_part += f', después de decir "{guessed_label}" al final'
@@ -433,12 +486,12 @@ def _build_drawing_guess_memory_summary(
 
     ai_part = (
         f'{display_name} drew "{ai_label}" and I {"guessed" if user_guessed_ai else "missed"} it'
-        if ai_label else
-        f'{display_name} drew first and I {"guessed" if user_guessed_ai else "missed"} it'
+        if ai_label
+        else f"{display_name} drew first and I {'guessed' if user_guessed_ai else 'missed'} it"
     )
     user_part = (
         f'I drew "{user_label}" and {display_name} '
-        f'{"guessed" if character_guessed_user else "missed"} it'
+        f"{'guessed' if character_guessed_user else 'missed'} it"
     )
     if guessed_label and not character_guessed_user:
         user_part += f' after guessing "{guessed_label}"'
@@ -483,7 +536,9 @@ async def _post_drawing_guess_memory_summary(
         timeout=timeout_seconds,
     )
     data = response.json() if response.content else {}
-    if not response.is_success or (isinstance(data, dict) and data.get("status") == "error"):
+    if not response.is_success or (
+        isinstance(data, dict) and data.get("status") == "error"
+    ):
         return {
             "status": "failed",
             "reason": "memory_server_error",
@@ -505,7 +560,9 @@ async def _maybe_write_drawing_guess_memory_summary(
     answer: DrawingGuessWord,
     guessed_word: DrawingGuessWord | None,
     attempts: int,
-    is_current_fn: Callable[[dict[str, Any]], bool] = _sdk_bound_drawing_guess_session_is_current,
+    is_current_fn: Callable[
+        [dict[str, Any]], bool
+    ] = _sdk_bound_drawing_guess_session_is_current,
     build_summary_fn: Callable[..., str] = _build_drawing_guess_memory_summary,
     post_summary_fn: Callable[[str, str], Any] = _post_drawing_guess_memory_summary,
     get_route_lock_fn: Callable[[str, str], Any] = _get_route_lock,
@@ -588,12 +645,14 @@ def _append_game_chat(
     if not isinstance(history, list):
         history = []
         session["game_chat_history"] = history
-    history.append({
-        "role": role,
-        "kind": kind,
-        "text": line,
-        "phase": str(session.get("phase") or ""),
-    })
+    history.append(
+        {
+            "role": role,
+            "kind": kind,
+            "text": line,
+            "phase": str(session.get("phase") or ""),
+        }
+    )
     del history[:-GAME_CHAT_MAX_HISTORY_ITEMS]
 
 
@@ -609,12 +668,14 @@ def _recent_game_chat_payload(session: dict[str, Any]) -> list[dict[str, str]]:
         text = _truncate_text(item.get("text"), GAME_CHAT_MAX_TEXT_CHARS)
         if not text:
             continue
-        payload.append({
-            "role": str(item.get("role") or ""),
-            "kind": str(item.get("kind") or ""),
-            "phase": str(item.get("phase") or ""),
-            "text": text,
-        })
+        payload.append(
+            {
+                "role": str(item.get("role") or ""),
+                "kind": str(item.get("kind") or ""),
+                "phase": str(item.get("phase") or ""),
+                "text": text,
+            }
+        )
     return payload
 
 
@@ -719,7 +780,7 @@ def _iter_balanced_json_object_candidates(raw: Any) -> Iterable[str]:
             elif current == "}":
                 depth -= 1
                 if depth == 0:
-                    yield text[start:index + 1]
+                    yield text[start : index + 1]
                     break
                 if depth < 0:
                     break
@@ -824,9 +885,7 @@ class _SvgRepairParser(HTMLParser):
             push=local_tag not in _SVG_REPAIR_LEAF_TAGS,
         )
 
-    def handle_startendtag(
-        self, tag: str, attrs: list[tuple[str, str | None]]
-    ) -> None:
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         local_tag = _local_xml_name(tag).lower()
         self.element_count += 1
         if self.element_count > MODEL_SVG_MAX_ELEMENTS + 8:
@@ -868,14 +927,15 @@ def _repair_svg_xml_tree(svg_text: str) -> ET.Element | None:
     return parser.root
 
 
-def _is_svg_text_leak(value: Any, word: DrawingGuessWord, word_aliases_fn: Any = None) -> bool:
+def _is_svg_text_leak(
+    value: Any, word: DrawingGuessWord, word_aliases_fn: Any = None
+) -> bool:
     """Return whether an SVG string or attribute value leaks the hidden answer word."""
     raw = str(value or "").strip().lower()
     if not raw:
         return False
     compact = _normalize_guess_text(raw)
     if word_aliases_fn is None:
-        from services.game.drawing_guess_words import _word_aliases
         word_aliases_fn = _word_aliases
     for term in word_aliases_fn(word):
         needle = str(term or "").strip().lower()
@@ -897,7 +957,15 @@ def _svg_attr_has_external_reference(value: str) -> bool:
     return any(
         marker in lowered
         for marker in (
-            "url(", "http:", "https:", "javascript:", "data:", "base64", "href", "<", ">",
+            "url(",
+            "http:",
+            "https:",
+            "javascript:",
+            "data:",
+            "base64",
+            "href",
+            "<",
+            ">",
         )
     )
 
@@ -950,8 +1018,7 @@ def _serialize_svg_element(element: ET.Element) -> str:
     """Serialize a sanitized SVG element tree into canonical XML text."""
     tag = _local_xml_name(element.tag)
     attrs = "".join(
-        f" {name}={quoteattr(str(value))}"
-        for name, value in element.attrib.items()
+        f" {name}={quoteattr(str(value))}" for name, value in element.attrib.items()
     )
     children = "".join(_serialize_svg_element(child) for child in list(element))
     if children:
@@ -1064,7 +1131,9 @@ def _sanitize_svg_element(
     return cleaned
 
 
-def _sanitize_model_svg(raw_svg: Any, word: DrawingGuessWord, is_svg_text_leak_fn: Any = None) -> tuple[str | None, str]:
+def _sanitize_model_svg(
+    raw_svg: Any, word: DrawingGuessWord, is_svg_text_leak_fn: Any = None
+) -> tuple[str | None, str]:
     """Validate, optionally repair, and serialize a model-generated SVG string."""
     svg_text = str(raw_svg or "").strip()
     if not svg_text:
@@ -1235,7 +1304,7 @@ def _normalize_drawing_plan_path(value: Any, *, field: str) -> str:
         if command not in _DRAWING_PLAN_PATH_ARITY:
             raise ValueError(f"drawing_plan_invalid_path:{field}")
         arity = _DRAWING_PLAN_PATH_ARITY[command]
-        values = tokens[index + 1:index + 1 + arity]
+        values = tokens[index + 1 : index + 1 + arity]
         if len(values) != arity or any(
             token in _DRAWING_PLAN_PATH_ARITY for token in values
         ):
@@ -1252,9 +1321,7 @@ def _normalize_drawing_plan_path(value: Any, *, field: str) -> str:
             number_field = f"{field}:{command}:{command_count}:{value_index}"
             if command in {"M", "L", "T", "C", "S", "Q"}:
                 maximum = (
-                    DRAWING_PLAN_WIDTH
-                    if value_index % 2 == 0
-                    else DRAWING_PLAN_HEIGHT
+                    DRAWING_PLAN_WIDTH if value_index % 2 == 0 else DRAWING_PLAN_HEIGHT
                 )
                 normalized = _normalize_drawing_plan_number(
                     float(raw_number), field=number_field, minimum=0.0, maximum=maximum
@@ -1388,15 +1455,17 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
                 raw_element.get("fill", "none"),
                 field=f"elements[{index}].fill",
             )
-            if element_type in {"line", "polyline"} and _drawing_plan_visible_color(fill):
+            if element_type in {"line", "polyline"} and _drawing_plan_visible_color(
+                fill
+            ):
                 raise ValueError(f"drawing_plan_open_shape_fill_disallowed:{index}")
             if element_type in {"line", "polyline"} and not _drawing_plan_visible_color(
                 stroke
             ):
                 raise ValueError(f"drawing_plan_open_shape_without_stroke:{index}")
-            if not _drawing_plan_visible_color(stroke) and not _drawing_plan_visible_color(
-                fill
-            ):
+            if not _drawing_plan_visible_color(
+                stroke
+            ) and not _drawing_plan_visible_color(fill):
                 raise ValueError(f"drawing_plan_invisible_element:{index}")
             opacity = _normalize_drawing_plan_number(
                 raw_element.get("opacity", 1),
@@ -1432,11 +1501,15 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
                 )
             elif element_type == "line":
                 for field, axis_limit in (
-                    ("x1", DRAWING_PLAN_WIDTH), ("y1", DRAWING_PLAN_HEIGHT),
-                    ("x2", DRAWING_PLAN_WIDTH), ("y2", DRAWING_PLAN_HEIGHT),
+                    ("x1", DRAWING_PLAN_WIDTH),
+                    ("y1", DRAWING_PLAN_HEIGHT),
+                    ("x2", DRAWING_PLAN_WIDTH),
+                    ("y2", DRAWING_PLAN_HEIGHT),
                 ):
                     if field not in raw_element:
-                        raise ValueError(f"drawing_plan_missing_geometry:{index}:{field}")
+                        raise ValueError(
+                            f"drawing_plan_missing_geometry:{index}:{field}"
+                        )
                     element[field] = _drawing_plan_coordinate(
                         raw_element[field],
                         field=f"elements[{index}].{field}",
@@ -1448,7 +1521,9 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
                 minimum_points = 2 if element_type == "polyline" else 3
                 if (
                     not isinstance(points, list)
-                    or not minimum_points <= len(points) <= DRAWING_PLAN_MAX_POINTS_PER_ELEMENT
+                    or not minimum_points
+                    <= len(points)
+                    <= DRAWING_PLAN_MAX_POINTS_PER_ELEMENT
                 ):
                     raise ValueError(f"drawing_plan_invalid_points:{index}")
                 total_points += len(points)
@@ -1460,25 +1535,29 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
                         raise ValueError(
                             f"drawing_plan_invalid_point:{index}:{point_index}"
                         )
-                    normalized_points.append([
-                        _drawing_plan_coordinate(
-                            point[0],
-                            field=f"elements[{index}].points[{point_index}].x",
-                            axis_limit=DRAWING_PLAN_WIDTH,
-                            margin=margin,
-                        ),
-                        _drawing_plan_coordinate(
-                            point[1],
-                            field=f"elements[{index}].points[{point_index}].y",
-                            axis_limit=DRAWING_PLAN_HEIGHT,
-                            margin=margin,
-                        ),
-                    ])
+                    normalized_points.append(
+                        [
+                            _drawing_plan_coordinate(
+                                point[0],
+                                field=f"elements[{index}].points[{point_index}].x",
+                                axis_limit=DRAWING_PLAN_WIDTH,
+                                margin=margin,
+                            ),
+                            _drawing_plan_coordinate(
+                                point[1],
+                                field=f"elements[{index}].points[{point_index}].y",
+                                axis_limit=DRAWING_PLAN_HEIGHT,
+                                margin=margin,
+                            ),
+                        ]
+                    )
                 element["points"] = normalized_points
             elif element_type == "rect":
                 for field in ("x", "y", "width", "height"):
                     if field not in raw_element:
-                        raise ValueError(f"drawing_plan_missing_geometry:{index}:{field}")
+                        raise ValueError(
+                            f"drawing_plan_missing_geometry:{index}:{field}"
+                        )
                 x = _normalize_drawing_plan_number(
                     raw_element["x"],
                     field=f"elements[{index}].x",
@@ -1504,9 +1583,13 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
                     maximum=DRAWING_PLAN_HEIGHT,
                 )
                 if float(x) + float(width) + margin > DRAWING_PLAN_WIDTH:
-                    raise ValueError(f"drawing_plan_geometry_out_of_bounds:{index}:width")
+                    raise ValueError(
+                        f"drawing_plan_geometry_out_of_bounds:{index}:width"
+                    )
                 if float(y) + float(height) + margin > DRAWING_PLAN_HEIGHT:
-                    raise ValueError(f"drawing_plan_geometry_out_of_bounds:{index}:height")
+                    raise ValueError(
+                        f"drawing_plan_geometry_out_of_bounds:{index}:height"
+                    )
                 element.update({"x": x, "y": y, "width": width, "height": height})
                 for radius_field, maximum in (
                     ("rx", float(width) / 2.0),
@@ -1522,7 +1605,9 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
             elif element_type == "circle":
                 for field in ("cx", "cy", "r"):
                     if field not in raw_element:
-                        raise ValueError(f"drawing_plan_missing_geometry:{index}:{field}")
+                        raise ValueError(
+                            f"drawing_plan_missing_geometry:{index}:{field}"
+                        )
                 radius = _normalize_drawing_plan_number(
                     raw_element["r"],
                     field=f"elements[{index}].r",
@@ -1545,7 +1630,9 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
             elif element_type == "ellipse":
                 for field in ("cx", "cy", "rx", "ry"):
                     if field not in raw_element:
-                        raise ValueError(f"drawing_plan_missing_geometry:{index}:{field}")
+                        raise ValueError(
+                            f"drawing_plan_missing_geometry:{index}:{field}"
+                        )
                 radius_x = _normalize_drawing_plan_number(
                     raw_element["rx"],
                     field=f"elements[{index}].rx",
@@ -1572,14 +1659,16 @@ def _sanitize_drawing_plan(raw_plan: Any) -> tuple[dict[str, Any] | None, str]:
                 )
                 element.update({"cx": cx, "cy": cy, "rx": radius_x, "ry": radius_y})
 
-            element.update({
-                "stroke": stroke,
-                "fill": fill,
-                "stroke_width": stroke_width,
-                "line_cap": line_cap,
-                "line_join": line_join,
-                "opacity": opacity,
-            })
+            element.update(
+                {
+                    "stroke": stroke,
+                    "fill": fill,
+                    "stroke_width": stroke_width,
+                    "line_cap": line_cap,
+                    "line_join": line_join,
+                    "opacity": opacity,
+                }
+            )
             sanitized_elements.append(element)
     except ValueError as exc:
         return None, str(exc)
@@ -1620,14 +1709,16 @@ def _drawing_plan_to_svg(plan: dict[str, Any]) -> str:
             for field in geometry_order[element_type]:
                 if field in element:
                     attrs.append((field, _drawing_plan_svg_number(element[field])))
-        attrs.extend((
-            ("fill", str(element["fill"])),
-            ("stroke", str(element["stroke"])),
-            ("stroke-width", _drawing_plan_svg_number(element["stroke_width"])),
-            ("stroke-linecap", str(element["line_cap"])),
-            ("stroke-linejoin", str(element["line_join"])),
-            ("opacity", _drawing_plan_svg_number(element.get("opacity", 1))),
-        ))
+        attrs.extend(
+            (
+                ("fill", str(element["fill"])),
+                ("stroke", str(element["stroke"])),
+                ("stroke-width", _drawing_plan_svg_number(element["stroke_width"])),
+                ("stroke-linecap", str(element["line_cap"])),
+                ("stroke-linejoin", str(element["line_join"])),
+                ("opacity", _drawing_plan_svg_number(element.get("opacity", 1))),
+            )
+        )
         serialized_attrs = "".join(
             f" {name}={quoteattr(value)}" for name, value in attrs
         )

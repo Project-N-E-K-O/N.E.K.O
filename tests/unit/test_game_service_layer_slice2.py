@@ -17,7 +17,9 @@ from main_routers.game_router import _drawing_guess_svg as gr_dg_svg
 from main_routers.game_router import _drawing_guess_words as gr_dg_words
 from main_routers.game_router import drawing_guess as gr_dg
 from main_routers.game_router import postgame as gr_postgame
-import services.game as svc_game
+import importlib
+
+svc_game = importlib.import_module("services.game")
 from services.game import drawing_guess_svg as svc_dg_svg
 from services.game import drawing_guess_words as svc_dg_words
 from services.game import postgame as svc_postgame
