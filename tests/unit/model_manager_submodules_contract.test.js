@@ -238,7 +238,7 @@ test('page-controller.js initializes vrmExpressionControls before synchronous lo
     const controllerSource = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
     const initPos = controllerSource.indexOf('window.createModelManagerVrmExpressionControls(');
     const dropdownInitPos = controllerSource.indexOf('function initDropdownManagers()');
-    const refreshPos = controllerSource.indexOf('function refreshLocalizedInteractiveTexts()');
+    const refreshPos = controllerSource.indexOf('refreshLocalizedInteractiveTexts();');
     assert.ok(initPos > 0, 'page-controller.js must call window.createModelManagerVrmExpressionControls');
     assert.ok(initPos < dropdownInitPos, 'vrmExpressionControls must initialize before initDropdownManagers');
     assert.ok(initPos < refreshPos, 'vrmExpressionControls must initialize before refreshLocalizedInteractiveTexts');
@@ -404,17 +404,23 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(confirmDeleteMMDBtn.disabled, false);
     assert.equal(confirmDeleteMMDBtn.textContent, '删除选中 (1)');
 
+    fetchCalls.length = 0;
     await modals.deleteSelectedMMDModels();
-    assert.ok(fetchCalls.some((c) => c.url === '/api/model/mmd/model' && c.method === 'DELETE'));
+    const modelDeletes = fetchCalls.filter((c) => c.url === '/api/model/mmd/model' && c.method === 'DELETE');
+    assert.equal(modelDeletes.length, 1);
+    assert.deepEqual(JSON.parse(modelDeletes[0].body), { url: '/user_mmd/spare.pmx' });
     assert.equal(modelListReloaded, 1);
 
     await modals.loadMMDUserAnimations();
     const danceCheckbox = mmdUserAnimList.children[0].children[0];
     danceCheckbox.checked = true;
     danceCheckbox.dispatchEvent({ type: 'change' });
+    fetchCalls.length = 0;
     await modals.deleteSelectedMMDAnimations();
 
-    assert.ok(fetchCalls.some((c) => c.url === '/api/model/mmd/animation' && c.method === 'DELETE'));
+    const animDeletes = fetchCalls.filter((c) => c.url === '/api/model/mmd/animation' && c.method === 'DELETE');
+    assert.equal(animDeletes.length, 1);
+    assert.deepEqual(JSON.parse(animDeletes[0].body), { url: '/user_vmd/dance.vmd' });
     assert.equal(stoppedCount, 1);
     assert.ok(resetPlaybackCount >= 1);
     assert.equal(playMmdAnimationBtn.disabled, true);
