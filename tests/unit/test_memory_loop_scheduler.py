@@ -17,6 +17,7 @@
 
 import asyncio
 import gc
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import warnings
@@ -1343,7 +1344,7 @@ async def test_slice2_scheduler_owned_cancel_sync_evict_retiring_retention_and_e
 ):
     """Cover Slice 2 hardening: timeout-same-tick shutdown cancel, sync unstarted eviction,
     retiring retention across stop timeouts, and early-exit observability logs."""
-    import app.memory_server.loop_scheduler as loop_scheduler_mod
+    loop_scheduler_mod = sys.modules[BackgroundLoopScheduler.__module__]
 
     scheduler = BackgroundLoopScheduler()
 

@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
+import contextlib
 from dataclasses import dataclass
 import math
 import threading
@@ -279,7 +280,9 @@ def _is_task_in_cancelled_set(
                     cancelled_tasks.discard(task)
                     return False
             except RuntimeError:
-                pass
+                # Some custom/closed task implementations raise RuntimeError from
+                # cancelling(); fall back to the scheduler-owned tracking state.
+                return True
         return True
 
     if lock is not None:
@@ -295,17 +298,18 @@ def _mark_task_in_cancelled_set(
 ) -> None:
     if cancelled_tasks is None:
         return
+
+    def _add() -> None:
+        # Some test doubles/custom task objects are not weak-referenceable;
+        # skip tracking them rather than failing cancellation.
+        with contextlib.suppress(TypeError):
+            cancelled_tasks.add(task)
+
     if lock is not None:
         with lock:
-            try:
-                cancelled_tasks.add(task)
-            except TypeError:
-                pass
+            _add()
         return
-    try:
-        cancelled_tasks.add(task)
-    except TypeError:
-        pass
+    _add()
 
 
 def _cancel_task_safely(
