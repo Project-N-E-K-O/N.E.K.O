@@ -109,7 +109,73 @@ async def test_failed_prepare_is_backed_off_only_for_new_sessions():
     assert registry.last_error is None
 
 
-@pytest.mark.parametrize("name", [None, "unrecognized", RUNTIME_BUILTIN, "standin"])
+@pytest.mark.parametrize(
+    ("hook", "owner", "calls"),
+    [("wanted", None, 1), ("unsupported_reason", None, 1), ("installed", None, 1),
+     ("installed", "standin", 1), ("installed", "standin", 2)],
+)
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_selection_probes_fail_over_but_never_swallow_cancellation(hook, owner, calls, cancelled):
+    driver, runtime = _driver()
+    probe = getattr(driver, hook)
+    failure = asyncio.CancelledError() if cancelled else PermissionError("probe denied")
+    probe.side_effect = [True] * (calls - 1) + [failure]
+    registry = _registry(driver)
+
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await registry.choose("model", begun_in=owner)
+        assert not registry.started and registry.last_error is None
+    else:
+        name, fallback, reason = await registry.choose("model", begun_in=owner)
+        assert name == RUNTIME_BUILTIN and fallback is registry.builtin()
+        assert reason == registry.last_error and "PermissionError" in reason
+        # A fresh commission must not immediately repeat the broken probe.
+        assert "a moment ago" in (await registry.choose("model"))[2]
+    assert probe.call_count == calls
+    driver.create.assert_not_called()
+
+    probe.side_effect = None
+    assert (await registry.choose("model", begun_in=driver.name))[1] is runtime
+    assert registry.last_error is None
+
+
+async def test_registered_transcript_receipt_controls_resume_and_fork(tmp_path):
+    from nekopower.host.task_agents import _begun_in
+    from nekopower.host.task_agents.forks_beside import ForkRefused, ForksBesideMixin
+
+    driver, runtime = _driver()
+    driver.capabilities = RuntimeCapabilities(
+        owns_transcript=True, has_transcript=lambda folder: (folder / "standin.session").is_file(),
+    )
+    driver.wanted.return_value = False
+    registry = _registry(driver)
+    saved = SimpleNamespace(runtime=driver.name)
+    assert registry.session_owner(saved, tmp_path, _begun_in) is None
+    (tmp_path / "standin.session").write_text("ready", encoding="utf-8")
+    owner = registry.session_owner(saved, tmp_path, _begun_in)
+    assert owner == driver.name and (await registry.choose("model", begun_in=owner))[1] is runtime
+    driver.wanted.assert_not_called()
+    manager = SimpleNamespace(_runtimes=registry, _ledger=SimpleNamespace(get_session=AsyncMock(return_value=saved)))
+    with pytest.raises(ForkRefused, match="standin"):
+        await ForksBesideMixin._fork(manager, "s", name=None, upto=None)
+    assert registry.get(RUNTIME_BUILTIN) is None
+
+
+async def test_a_replacement_driver_never_inherits_a_previous_providers_sessions():
+    driver, _ = _driver()
+    registry = _registry(driver)
+    for owner in (RUNTIME_DSH, "retired"):
+        name, runtime, reason = await registry.choose("model", begun_in=owner, parent_runtime=driver.name)
+        assert (name, runtime, reason) == (RUNTIME_BUILTIN, registry.builtin(), f"{owner} is no longer installed")
+        assert await registry.choose("model", parent_runtime=owner) == (RUNTIME_BUILTIN, runtime, None)
+    assert registry.last_error is None
+    driver.wanted.assert_not_called()
+    driver.installed.assert_not_called()
+    driver.create.assert_not_called()
+
+
+@pytest.mark.parametrize("name", [None, "unrecognized", RUNTIME_BUILTIN, RUNTIME_DSH, "standin"])
 async def test_native_callback_requires_the_session_drivers_own_authority(name):
     from nekopower.host.task_agents.callbacks import CallbacksMixin
 

@@ -27,6 +27,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from nekopower.runtime_drivers import (
@@ -103,6 +104,16 @@ class Runtimes:
         driver = self._drivers.get(name or "")
         return driver.capabilities if driver is not None else recorded_capabilities(name)
 
+    def session_owner(
+        self, session: Any, directory: Path, legacy_probe: Callable[[Any, Path], str | None],
+    ) -> str | None:
+        """Confirm the ledger owner using its own receipt, even when preferences changed."""
+        profile = self.capabilities(session.runtime)
+        if profile.owns_transcript and profile.has_transcript is not None:
+            return session.runtime if profile.has_transcript(directory) else None
+        # Keep both shipped formats readable when their installation is gone.
+        return legacy_probe(session, directory)
+
     def _instance(self, name: str) -> Any:
         runtime = self._runtimes.get(name)
         if runtime is None:
@@ -118,58 +129,74 @@ class Runtimes:
         driver = self.installed_driver
         return driver if driver is not None and driver.name == name else None
 
-    async def _wanted(self, begun_in: str | None, parent_runtime: str | None) -> tuple[str, bool]:
-        driver = self.installed_driver
-        if driver is None:
-            return RUNTIME_BUILTIN, begun_in == RUNTIME_BUILTIN
-        for name, resumes in ((begun_in, True), (parent_runtime, False)):
-            if name == RUNTIME_BUILTIN:
-                return RUNTIME_BUILTIN, resumes
-            if name == driver.name:
-                if not await asyncio.to_thread(driver.installed):
-                    return RUNTIME_BUILTIN, False
-                return driver.name, resumes
-        return (driver.name if await asyncio.to_thread(driver.wanted) else RUNTIME_BUILTIN), False
+    def _backoff(self, driver: InstalledRuntimeDriver, resumes: bool) -> str | None:
+        if resumes or self._failed_at is None or time.monotonic() - self._failed_at >= driver.retry_seconds():
+            return None
+        return f"{driver.name} could not be used a moment ago: {self.last_error}"
+
+    async def _prepare_optional(
+        self, driver: InstalledRuntimeDriver, model: Any, *, owner: str | None, resumes: bool,
+    ) -> tuple[Any | None, str | None]:
+        """Probe outside the lock, then recheck availability after any retirement."""
+        missing = f"{driver.name} is no longer installed" if resumes else None
+        delay = self._backoff(driver, resumes)
+        if delay is not None:
+            return None, delay
+
+        def probe() -> tuple[bool, str | None]:
+            # Existing sessions and their children keep the same driver even
+            # when the preference for new commissions has since changed.
+            if not (driver.installed() if owner else driver.wanted()):
+                return False, missing
+            return True, driver.unsupported_reason(model)
+
+        available, reason = await asyncio.to_thread(probe)
+        if not available or reason is not None:
+            return None, reason
+        async with self._driver_lock:
+            # A sibling may have failed or removed the installation meanwhile.
+            delay = self._backoff(driver, resumes)
+            if delay is not None:
+                return None, delay
+            if not await asyncio.to_thread(driver.installed):
+                return None, missing
+            runtime = self._instance(driver.name)
+            await driver.prepare(runtime, model)
+            self._failed_at = None
+            self.last_error = None
+            return runtime, None
 
     async def choose(
         self, model: Any, *, begun_in: str | None = None, parent_runtime: str | None = None
     ) -> tuple[str, Any, str | None]:
         """Return the runtime name, instance, and optional reason for falling back."""
-        wanted, resumes = await self._wanted(begun_in, parent_runtime)
-        driver = self.driver_for(wanted)
-        missing = f"{self.optional_name} is no longer installed" if begun_in == self.optional_name else None
-        if driver is None:
+        owner = begun_in or parent_runtime
+        driver = self.installed_driver
+        # A different optional provider cannot read a retired owner's session.
+        # Never probe it on behalf of an explicit built-in session, either.
+        if driver is None or (owner and owner != driver.name):
+            missing = f"{begun_in} is no longer installed" if begun_in and begun_in != RUNTIME_BUILTIN else None
             return RUNTIME_BUILTIN, self.builtin(), missing
-        unsupported = driver.unsupported_reason(model)
-        if unsupported is not None:
-            # This model needs the built-in runtime. The driver has not failed.
-            return RUNTIME_BUILTIN, self.builtin(), unsupported
-        async with self._driver_lock:
-            # The installation may have changed while waiting for retirement.
-            if not await asyncio.to_thread(driver.installed):
-                return RUNTIME_BUILTIN, self.builtin(), missing
-            if not resumes and self._failed_at is not None and time.monotonic() - self._failed_at < driver.retry_seconds():
-                return RUNTIME_BUILTIN, self.builtin(), f"{wanted} could not be used a moment ago: {self.last_error}"
-            try:
-                runtime = self._instance(wanted)
-                await driver.prepare(runtime, model)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - a failed driver must not strand the commission
-                expected = driver.is_unavailable(exc)
-                reason = str(exc) if expected else f"{wanted} failed: {type(exc).__name__}: {exc}"
-                self.refused(reason)
-                logger.warning(
-                    "%s cannot be used, the built-in runtime takes the commission: %s",
-                    wanted, reason, exc_info=not expected,
-                )
-                return RUNTIME_BUILTIN, self.builtin(), reason
-            self._failed_at = None
-            self.last_error = None
-            return wanted, runtime, None
+        try:
+            runtime, reason = await self._prepare_optional(driver, model, owner=owner, resumes=bool(begun_in))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - probe and prepare failures both leave the commission runnable
+            expected = driver.is_unavailable(exc)
+            reason = str(exc) if expected else f"{driver.name} failed: {type(exc).__name__}: {exc}"
+            self.refused(reason)
+            logger.warning(
+                "%s cannot be used, the built-in runtime takes the commission: %s",
+                driver.name, reason, exc_info=not expected,
+            )
+        else:
+            if runtime is not None:
+                return driver.name, runtime, None
+        # A failure creating the built-in runtime belongs to the host.
+        return RUNTIME_BUILTIN, self.builtin(), reason
 
     def refused(self, reason: str) -> None:
-        """Back off new commissions after a failed prepare or refused start."""
+        """Back off new commissions after a failed probe, prepare or start."""
         self._failed_at = time.monotonic()
         self.last_error = reason
 

@@ -29,7 +29,6 @@ from typing import Any
 from nekopower.host.ledger import ENDED_STATUSES, PROJECT_KINDS, Commission, Session, new_session_id
 from nekopower.host.permissions import CHOICES, DENIED_BY_USER, OPEN_BESIDE, PermissionAsk
 from nekopower.host.runtimes import RUNTIME_BUILTIN
-from nekopower.runtime_drivers import recorded_capabilities
 from .lifecycle import RefCountFence
 from .types import (
     logger,
@@ -415,7 +414,7 @@ class ForksBesideMixin:
         kept = await self._ledger.get_session(main)
         if (
             kept is None or kept.kind not in PROJECT_KINDS
-            or recorded_capabilities(kept.runtime).owns_transcript or kept.status == "cleared"
+            or self._runtimes.capabilities(kept.runtime).owns_transcript or kept.status == "cleared"
         ):
             return
         holder = self._held_by.get(main)
@@ -1427,8 +1426,8 @@ class ForksBesideMixin:
         source = await self._ledger.get_session(source_session_id)
         if source is None:
             raise ForkRefused(f"there is no session {source_session_id!r}")
-        if recorded_capabilities(source.runtime).owns_transcript:
-            raise ForkRefused("a session that runs in dsh cannot be copied: dsh has no command for it")
+        if self._runtimes.capabilities(source.runtime).owns_transcript:
+            raise ForkRefused(f"a session that runs in {source.runtime} cannot be copied: {source.runtime} has no command for it")
         if source.status == "cleared" or source_session_id in self._clearing:
             raise ForkRefused("what was said in the session is no longer kept")
         source_dir = await asyncio.to_thread(self._session_dir_of, source)
