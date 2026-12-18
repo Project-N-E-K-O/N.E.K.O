@@ -108,9 +108,8 @@ class TopicResearch:
     def delivery_state(
         self, name: str, material: Mapping[str, object],
     ) -> Literal["ready", "unavailable", "replaced", "disabled", "ordinary_only"]:
-        """An alternative from a research batch still belongs to its original role."""
-        report_owner = material.get("_research_role_id")
-        role_id = report_owner or material.get("_topic_role_id")
+        """Interrupted work, completed reports and alternatives share one role."""
+        role_id = material.get("_topic_role_id")
         if role_id is None:
             return "ready"
         binding = self._binding(name)
@@ -120,7 +119,9 @@ class TopicResearch:
             return "unavailable"
         if binding.owner.kernel.role_id != role_id:
             return "replaced"
-        if report_owner is not None and isinstance(binding, OrdinaryTopicsOnly):
+        if isinstance(binding, OrdinaryTopicsOnly) and (
+            material.get("_research_ready") or not material.get("deep_search_done")
+        ):
             return "ordinary_only"
         return "ready"
 
@@ -136,8 +137,13 @@ class TopicResearch:
         current: Callable[[], bool],
         fallback: Callable[[dict], Awaitable[bool | None]],
     ) -> ResearchStatus | None:
-        """Bind a prepared report to its role until delivery is confirmed."""
+        """Keep the admitted role across interruptions, before any report exists."""
         binding = self._binding(name)
+        role_id = material.get("_topic_role_id")
+        if role_id is not None and (
+            not isinstance(binding, ResearchBinding) or binding.owner.kernel.role_id != role_id
+        ):
+            return "interrupted"
         if not isinstance(binding, ResearchBinding):
             return None
         if binding.execute is None and self._store is None:
@@ -153,6 +159,9 @@ class TopicResearch:
         )
         if not brief.interest:
             return None
+        # Pin before the first await. An interrupted read has no report to carry
+        # its identity, and a later manager may have the same display name.
+        material["_topic_role_id"] = owner.kernel.role_id
 
         def unchanged():
             return (
@@ -202,7 +211,7 @@ class TopicResearch:
                         return "timeout"
                 material.update(result)
                 if status in ("cached", "researched"):
-                    material["_research_role_id"] = owner.kernel.role_id
+                    material["_research_ready"] = True
                 return status
         except TimeoutError:
             return "interrupted" if not live() else "timeout"

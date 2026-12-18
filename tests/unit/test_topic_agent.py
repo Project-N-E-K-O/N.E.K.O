@@ -134,7 +134,9 @@ async def test_search_content_does_not_replace_a_normally_read_page(transport, m
     host.search.assert_awaited_once_with("Winter", limit=6, research_sources=True)
 
 
-@pytest.mark.parametrize("origin", ["anysearch", "other", "missing", "empty", "cancelled"])
+@pytest.mark.parametrize(
+    "origin", ["anysearch", "other", "missing", "empty", "cancelled", "expired", "unknown_age"],
+)
 async def test_research_reads_only_eligible_results_through_their_own_provider(
     transport, monkeypatch, origin,
 ):
@@ -143,12 +145,23 @@ async def test_research_reads_only_eligible_results_through_their_own_provider(
     row.update(abstract="Search result", content="Search result")
     if origin != "missing":
         row["backend"] = "other" if origin == "other" else "anysearch"
+    clock = 119.0
+    if origin != "unknown_age":
+        row["research_expires_at"] = 120.0
+    monkeypatch.setattr("nekopower.host.topic_agent.monotonic", lambda: clock)
+
+    def select_route(_parts):
+        nonlocal clock
+        if origin == "expired":
+            clock = 122.0
+        return "configured"
+
     extract = AsyncMock(return_value="" if origin == "empty" else "Independent article")
     if origin == "cancelled":
         extract.side_effect = asyncio.CancelledError
     monkeypatch.setattr("utils.web_scraper.research_extract.extract_anysearch_page", extract)
     monkeypatch.setattr("nekopower.runtime.tools.web.fetch_page", fetch_page)
-    monkeypatch.setattr("nekopower.runtime.tools.web.select_proxy", lambda _parts: "configured")
+    monkeypatch.setattr("nekopower.runtime.tools.web.select_proxy", select_route)
     client = Mock(side_effect=AssertionError("No client expected for this source"))
     monkeypatch.setattr("httpx.AsyncClient", client)
     _search_and_read(host.llm)
@@ -170,7 +183,7 @@ async def test_research_reads_only_eligible_results_through_their_own_provider(
         assert await host.pool._deepen_material("A", material, "en") == "fallback"
         assert material["material_hint"] == {"summary": "floor"}
         host.derive.assert_awaited_once()
-    if origin in {"other", "missing"}:
+    if origin in {"other", "missing", "expired", "unknown_age"}:
         extract.assert_not_awaited()
     else:
         extract.assert_awaited_once_with(row["url"])
@@ -187,6 +200,55 @@ async def test_ordinary_familiar_preserves_the_configured_route(monkeypatch):
     with pytest.raises(RuntimeError, match="Reached the normal client"):
         await fetch_page("https://example.invalid/article")
     assert factory.call_args.kwargs["proxy"] == "configured"
+
+
+@pytest.mark.parametrize("replacement", ["same", "reloaded", "changed"])
+async def test_interrupted_read_retries_only_for_the_original_role(
+    application, transport, monkeypatch, replacement,
+):
+    from main_logic.role_runtime.runtime import interrupt
+    from tests.unit.test_topic_research_prepared import _role
+
+    managers = application[0]
+    host, pool = transport, transport.pool
+    candidate = dict(_candidate(), hook_id="winter", status="pending")
+    other = dict(interest="Spring", hook_id="flowers", status="pending")
+    pool._materials.update(A=[candidate], B=[other])
+    retry = Mock()
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(pool, "_topic_trigger", send)
+    monkeypatch.setattr(pool, "_delivery_available_now", lambda *args, **kwargs: True)
+    monkeypatch.setattr(pool, "_reschedule_trigger_retry", retry)
+
+    async def interrupt_read(*args, **kwargs):
+        interrupt(host.manager)
+        return host.read.return_value
+
+    _search_and_read(host.llm)
+    host.read.side_effect = interrupt_read
+    await pool._run_trigger_when_available("A", candidate, "en")
+    assert candidate["status"] == "pending" and not candidate.get("deep_search_done")
+    retry.assert_called_once()
+    send.assert_not_awaited()
+    host.read.side_effect = None
+    if replacement != "same":
+        await get_runtime(host.manager).aclose()
+        managers["A"] = _role("A", "a" if replacement == "reloaded" else "c")
+        managers["A"].agent_flags = dict(host.manager.agent_flags)
+    _search_and_read(host.llm)
+    host.llm.add(say('{"summary": "Piano.", "source_ids": ["1"]}'), finish())
+
+    await pool._run_trigger_when_available(*retry.call_args.args)
+    if replacement == "changed":
+        assert host.create.await_count == host.search.await_count == host.read.await_count == 1
+        send.assert_not_awaited()
+        assert candidate["status"] == "skipped" and not pool._used_topics["A"]
+    else:
+        assert host.create.await_count == host.search.await_count == host.read.await_count == 2
+        assert send.await_count == 1 and candidate["status"] == "used"
+        assert "_topic_role_id" not in send.await_args.kwargs["material"]
+    assert not pool._materials["A"] and pool._materials["B"] == [other]
+    host.derive.assert_not_awaited()
 
 
 async def test_disabling_plugin_mid_read_prevents_another_model_turn_or_fallback(transport):

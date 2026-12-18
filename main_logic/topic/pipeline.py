@@ -633,7 +633,7 @@ class TopicHookPool:
         )
         ready = deepcopy(materials[:max_items])
         for item in ready:
-            item.pop("_research_role_id", None)
+            item.pop("_research_ready", None)
             item.pop("_topic_role_id", None)
         return ready
 
@@ -928,10 +928,10 @@ class TopicHookPool:
             # the rejected subject or spend another search on its replacement.
             batch = self._materials[name]
             for other in batch[1:]:
-                if (other.get("status") == "pending" and "_research_role_id" not in other
+                if (other.get("status") == "pending" and "_topic_role_id" not in other
                         and other.get("interest") != material.get("interest")):
                     material["status"] = "skipped"
-                    other["_topic_role_id"] = material["_research_role_id"]
+                    other["_topic_role_id"] = material["_topic_role_id"]
                     other["deep_search_done"] = True
                     self._materials[name] = [other]
                     self._reschedule_trigger_retry(name, other, lang)
@@ -1019,7 +1019,7 @@ class TopicHookPool:
                 return
             delivery_material = deepcopy(current_material)
             delivery_material.pop("_topic_role_id", None)
-            if delivery_material.pop("_research_role_id", None) is not None:
+            if delivery_material.pop("_research_ready", False):
                 delivery_material["_research_summary"] = delivery_material["material_hint"]["summary"]
             delivery_material["_topic_release_available"] = (
                 lambda: current_material.get("status") == "pending"

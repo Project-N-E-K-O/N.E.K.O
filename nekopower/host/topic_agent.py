@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import replace
+from math import isfinite
+from time import monotonic
 
 from nekopower.host.local_research import Document, ResearchTurn, run_research
 from nekopower.runtime.protocol import ModelConfig
@@ -68,7 +70,7 @@ async def run_topic_agent(brief, session, *, search, on_turn, extract_anysearch=
         _track(turn)
 
     queries = set()
-    anonymous_sources: set[str] = set()
+    anonymous_sources: dict[str, float] = {}
     reads = 0
 
     async def lookup(query):
@@ -91,8 +93,9 @@ async def run_topic_agent(brief, session, *, search, on_turn, extract_anysearch=
             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                 continue
             # Only the gateway can mark this invocation's anonymous results.
-            if row.get("backend") == "anysearch":
-                anonymous_sources.add(url)
+            deadline = row.get("research_expires_at")
+            if row.get("backend") == "anysearch" and type(deadline) in (float, int) and isfinite(deadline):
+                anonymous_sources[url] = deadline
             documents.append(Document(row["title"], url, ""))
         return documents
 
@@ -106,7 +109,10 @@ async def run_topic_agent(brief, session, *, search, on_turn, extract_anysearch=
                 try:
                     page = await web.fetch_page(doc.url, skip_proxied=True)
                 except web.ProxyRequired:
-                    if extract_anysearch is None or doc.url not in anonymous_sources or not session.active():
+                    # The model may choose a page after the plugin's original
+                    # cache deadline. Never restart that clock at lookup time.
+                    if (extract_anysearch is None or not session.active()
+                            or monotonic() >= anonymous_sources.get(doc.url, 0.0)):
                         return ""
                     text = await extract_anysearch(doc.url)
                     return text if session.active() and isinstance(text, str) else ""
