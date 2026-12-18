@@ -564,7 +564,7 @@ class _TransportLifecycleMixin:
         This still is not the path to shield the rotation from. The rotation
         has two other callers cancelled just as ordinarily and with no escape
         hatch involved
-        ([_responses.py](main_logic/omni_realtime_client/_responses.py) and
+        ([_responses_*.py](main_logic/omni_realtime_client/_responses.py) and
         [proactive.py](main_logic/core/proactive.py), both inside
         fire-and-forget tasks), and shielding here measurably reopens the hole
         ``_turn_epoch`` closed: a detached rotation takes the lock after the
@@ -887,7 +887,7 @@ class _TransportLifecycleMixin:
             # suppressed until its own terminal. But clearing it is not the
             # answer either, because the flag may already belong to the
             # successor: `create_response(skipped=True)` raises it BEFORE it
-            # enqueues (`_responses.py`), so a request queued behind the
+            # enqueues (`_responses_*.py`), so a request queued behind the
             # abandoned one owns it while it waits for the lane. Clearing would
             # then un-skip a turn the caller explicitly asked to suppress.
             #
@@ -1117,7 +1117,7 @@ class _TransportLifecycleMixin:
         # Cancellation debt belongs to retired connections too. Replacement connections' first terminal event owns
         # its own turn; old-connection debt must not consume it and leave new tokens unsettled. Match retired proactive
         # outcomes above. Isolated reconnect calls connect() before handle_interruption()
-        # in _responses.py prepare_external_voice_turn, preserving newly armed debt.
+        # in _responses_external_turns.py prepare_external_voice_turn, preserving newly armed debt.
         self._gemini_cancelled_terminal_pending = False
         self._gemini_cancelled_terminal_deadline = None
         self._gemini_cancelled_terminal_awaiting_delivery = False

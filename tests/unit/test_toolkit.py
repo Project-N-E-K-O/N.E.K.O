@@ -757,10 +757,14 @@ def test_a_proactive_inject_rotation_continues_no_user_turn():
 
 
 def test_the_response_done_rotation_runs_with_its_marker():
-    source = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_transport_lifecycle.py").read_text(encoding="utf-8")
+    omni_dir = REPO_ROOT / "main_logic" / "omni_realtime_client"
+    source = (omni_dir / "_transport_lifecycle.py").read_text(encoding="utf-8")
     start = source.index("rotation_token = RESPONSE_DONE_SID_ROTATION.set(True)")
     assert "await self.on_sid_rotate()" in source[start:start + 200]
-    responses = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_responses.py").read_text(encoding="utf-8")
+    responses = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [omni_dir / "_responses.py", *sorted(omni_dir.glob("_responses_*.py"))]
+    )
     assert "RESPONSE_DONE_SID_ROTATION" not in responses
 
 
@@ -932,7 +936,11 @@ def test_a_proactive_voice_rotation_does_not_continue_the_turn_before_it():
 
 
 def test_every_realtime_proactive_inject_records_its_turn():
-    source = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_responses.py").read_text(encoding="utf-8")
+    omni_dir = REPO_ROOT / "main_logic" / "omni_realtime_client"
+    source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [omni_dir / "_responses.py", *sorted(omni_dir.glob("_responses_*.py"))]
+    )
     marks = source.count("self._proactive_inject_awaiting_outcome = True")
     assert marks == 2
     assert source.count("self._proactive_inject_turn_id = self._read_host_turn_id()") == marks
