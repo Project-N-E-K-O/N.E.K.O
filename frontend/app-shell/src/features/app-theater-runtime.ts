@@ -661,7 +661,7 @@ export function init(): void {
         stopTheaterLeaseRenewal();
         state.theaterLeaseRequestToken += 1;
         var requestToken = state.theaterLeaseRequestToken;
-        var res = null;
+        var res: ReturnType<NonNullable<ChatHost['acquireLease']>> | null = null;
         try {
             res = chatHost.acquireLease({
                 owner: 'theater',
@@ -1155,7 +1155,7 @@ export function init(): void {
         var usage = state.tokenUsage;
         if (!usage || !Array.isArray(usage.calls)) return null;
         function line(key: string, fallback: string, values: Record<string, string | number>) {
-            return t(key, fallback).replace(/\{(\w+)\}/g, function (_, name) { return String(values[name]); });
+            return t(key, fallback).replace(/\{(\w+)\}/g, function (_, name: string) { return String(values[name]); });
         }
         var summary = line('theater.tokenUsageSummary', 'This request · input {input} · output {output} tokens · {calls} calls', {
             input: usage.input_tokens, output: usage.output_tokens, calls: usage.calls.length
@@ -1285,7 +1285,7 @@ export function init(): void {
         });
     }
     function publishMirrorProps(viewProps: ViewProps, sessionId: string, propsKey: string) {
-        var res;
+        var res: PublishResult;
         try {
             res = mirrorChan!.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId });
         } catch (_) {
@@ -1748,7 +1748,7 @@ export function init(): void {
             ));
             render();
             emitStage('line', { revision: revision, index: groupIndex, type: group.type, text: historyGroupText(group) });
-            var speechPromise = null;
+            var speechPromise: Promise<boolean> | null = null;
             for (var itemIndex = 0; itemIndex < group.blocks.length; itemIndex += 1) {
                 var item = group.blocks[itemIndex];
                 if (item.block.type === 'dialogue') openingPrefix = false;
@@ -2112,7 +2112,7 @@ export function init(): void {
         if (!result.ok) {
             // 退出流程已经接管时，迟到失败不能重新打开输入区。
             if (state.phase !== 'evaluating') return false;
-            var refreshed = null;
+            var refreshed: SessionReply | null = null;
             if (result.reason === 'numeric_base_revision_mismatch'
                 || result.reason === 'numeric_reinvitation_not_available'
                 || result.reason === 'numeric_invitation_acceptance_not_available'
@@ -2446,7 +2446,7 @@ export function init(): void {
             if (!ownsEnd()) return false;
             if (result.ok || endRequestFailed || attempt >= 1 || !isEndRevisionConflict(result)) break;
             // 确认结束后输入回合先提交：读取权威快照，按最新 revision 重试一次，不能静默丢弃结束。
-            var refreshed = null;
+            var refreshed: SessionReply | null = null;
             try {
                 refreshed = await requestJson(api.session + '/' + encodeURIComponent(requestedSessionId) + '?story_id=' + encodeURIComponent(requestedStoryId));
             } catch (_) {
