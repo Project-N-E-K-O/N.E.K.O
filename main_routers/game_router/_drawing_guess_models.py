@@ -573,6 +573,8 @@ async def _dispatch_persona_line(role_id, llm, messages, current):
                     break
         except Exception:
             # A malformed optional receipt must not discard a usable line.
+            from . import drawing_guess as _dg
+
             _dg.logger.debug("drawing_guess: skipped unreadable usage receipt")
         return result
 

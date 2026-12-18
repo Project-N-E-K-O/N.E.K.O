@@ -568,7 +568,7 @@ async def test_persona_game_line_discards_hidden_answer_for_non_reveal_events(mo
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["chat", "event", "partial", "timeout", "busy", "disabled", "hidden"])
+@pytest.mark.parametrize("case", ["chat", "event", "partial", "malformed", "timeout", "busy", "disabled", "hidden"])
 async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
     from contextlib import nullcontext
 
@@ -593,6 +593,13 @@ async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
         calls.append(pool.snapshot(owner.kernel.role_id)["game"]["active"])
         if case == "timeout":
             raise asyncio.TimeoutError()
+        if case == "malformed":
+            class BrokenMetadata(dict):
+                def get(self, key, default=None):
+                    raise ValueError("unreadable usage receipt")
+
+            result.response_metadata = BrokenMetadata()
+            return
         raw = {"prompt_tokens": 12, "completion_tokens": 4}
         if case in ("partial", "event"):
             del raw["completion_tokens"]
