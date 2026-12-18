@@ -1087,20 +1087,18 @@ def _run_preflight_in_child_env(
     monkeypatch,
 ) -> tuple[bool, list[str]]:
     """Simulate ``launcher.py`` startup: replace env with ``child_env``, run ``load_dotenv(override=False)``, then preflight."""
-    saved = dict(os.environ)
     failures: list[str] = []
     monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
     monkeypatch.setattr(launcher_runtime, "report_startup_failure", lambda msg, **kw: failures.append(msg))
-    try:
-        os.environ.clear()
-        os.environ.update(child_env)
+    # Simulate only the mapping read by dotenv and preflight. Clearing the
+    # process environment loses inherited empty values on Windows (including
+    # GIT_CONFIG_VALUE_*), breaking later Git subprocesses in the same worker.
+    with monkeypatch.context() as child:
+        child.setattr(os, "environ", child_env.copy())
         dotenv_file = repo / ".env"
         if dotenv_file.is_file():
             load_dotenv(dotenv_file, override=False)
         ok = launcher_runtime._preflight_frontend_bundles(repo)
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
     return ok, failures
 
 
