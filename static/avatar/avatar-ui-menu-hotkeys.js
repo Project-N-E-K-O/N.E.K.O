@@ -6,7 +6,7 @@
  * 壳不收（引导移动键和别的键冲突）就画回原来的，并在那一行写明原因。
  *
  * 行用 avatar-ui-menu.js 交出来的零件（NekoAvatarMenu.kit），键位框是 NekoUI.createKeyRecorder，这个文件不定义任何控件的样子。
- * 键名、动作名见 static/app/app-settings-desktop-keys.js；各动作的参数和答复见接口约定（hotkeys.save / setSession / setRecording）。
+ * 键名、动作名见 frontend/app-shell/src/settings/app-settings-desktop-keys.ts；各动作的参数和答复见接口约定（hotkeys.save / setSession / setRecording）。
  */
 (function () {
     'use strict';

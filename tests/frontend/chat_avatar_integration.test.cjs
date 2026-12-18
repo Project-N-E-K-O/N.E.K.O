@@ -67,7 +67,7 @@ function harness() {
     return {
         window, context, listeners, timers,
         load(relative) {
-            const source = relative === 'static/app/app-prompt-shared.js' || /^static\/app\/app-chat-(?:avatar(?:-(?:image|state|editor))?|adapter)\.js$/.test(relative)
+            const source = ['static/app/app-prompt-shared.js', 'static/app/app-character.js'].includes(relative) || /^static\/app\/app-chat-(?:avatar(?:-(?:image|state|editor))?|adapter)\.js$/.test(relative)
                 ? flatDomainScript(relative)
                 : fs.readFileSync(path.join(root, relative), 'utf8');
             vm.runInContext(source, context, { filename: relative });

@@ -266,6 +266,8 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       'neko-agent-hud.iife.js',
       'neko-crop-overlay.iife.js',
       'neko-screen-inspection.js',
+      'neko-settings-window.iife.js',
+      'neko-storage-location.iife.js',
       'init.js',
     ]);
     for (const fileName of fileNames) {
@@ -285,6 +287,8 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     'neko-visit-persona.iife.js',
     'neko-prompt-shared.iife.js',
     'neko-agent-hud.iife.js',
+    'neko-settings-window.iife.js',
+    'neko-storage-location.iife.js',
   ])(
     '%s evaluates in a bare window={} with 0 DOM/network/timer/global side effects',
     (fileName) => {
@@ -566,6 +570,73 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     await inspection.handleScreenInspection({ operation: 'overview' }, { socket: null }, socket);
     expect(sent).toEqual([]);
   });
+  it.each([0, 1, 2])(
+    'loads storage once in the memory browser, retrying failed request %i without auto-start',
+    async (failAt) => {
+      const memoryBrowser = fs.readFileSync(
+        fileURLToPath(new URL('../../../static/js/memory_browser.js', import.meta.url)),
+        'utf8',
+      );
+      const start = memoryBrowser.indexOf('let standaloneStorageLoad = null;');
+      const end = memoryBrowser.indexOf('async function showStandaloneStorageMaintenanceOverlay(', start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+
+      const bundle = '/static/dist/app-shell/neko-storage-location.iife.js';
+      const init = '/static/dist/app-shell/init.js';
+      const loaded: string[] = [];
+      function createScript() {
+        const attrs = new Map<string, string>();
+        return {
+          src: '',
+          setAttribute(name: string, value: string) { attrs.set(name, value); },
+          getAttribute(name: string) { return attrs.get(name) ?? null; },
+          remove() {},
+          onload() {},
+          onerror() {},
+        };
+      }
+      type Script = ReturnType<typeof createScript>;
+      const window: Record<string, unknown> = { addEventListener() {} };
+      const document = {
+        currentScript: null as Script | null,
+        createElement: createScript,
+        body: {
+          appendChild(script: Script) {
+            loaded.push(script.src);
+            queueMicrotask(() => {
+              if (loaded.length === failAt) return script.onerror();
+              document.currentScript = script;
+              try {
+                const fileName = path.basename(script.src);
+                vm.runInContext(fs.readFileSync(path.join(tempOutDir, fileName), 'utf8'), context);
+                script.onload();
+              } finally {
+                document.currentScript = null;
+              }
+            });
+          },
+        },
+      };
+      const context = vm.createContext({ window, document });
+      const load: () => Promise<void> = vm.runInContext(
+        memoryBrowser.slice(start, end) + '\nensureStandaloneStorage;',
+        context,
+      );
+      const results = await Promise.allSettled([load(), load()]);
+      expect(results.map((result) => result.status)).toEqual(
+        failAt ? ['rejected', 'rejected'] : ['fulfilled', 'fulfilled'],
+      );
+      if (failAt) await load();
+      expect(window.appStorageLocation).toMatchObject({ enterExternalMaintenanceMode: expect.any(Function) });
+      expect(window).not.toHaveProperty('__nekoStorageLocationStartupBarrier');
+      expect(window).not.toHaveProperty('waitForStorageLocationStartupBarrier');
+      await load();
+      const expected = [bundle, init];
+      if (failAt) expected.splice(failAt, 0, expected[failAt - 1]);
+      expect(loaded).toEqual(expected);
+    },
+  );
 
   it('init.js is a safe no-op without document or currentScript and activates data-init-domain synchronously', () => {
     const petBundlePath = path.join(tempOutDir, 'neko-pet-shell.iife.js');

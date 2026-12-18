@@ -91,6 +91,18 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     fileName: 'neko-screen-inspection.js',
   }),
   Object.freeze({
+    id: 'settings-window',
+    entry: 'src/entries/settings-window.ts',
+    globalName: '__NEKO_APP_SHELL_SETTINGS_WINDOW_BUNDLE__',
+    fileName: 'neko-settings-window.iife.js',
+  }),
+  Object.freeze({
+    id: 'storage-location',
+    entry: 'src/entries/storage-location.ts',
+    globalName: '__NEKO_APP_SHELL_STORAGE_LOCATION_BUNDLE__',
+    fileName: 'neko-storage-location.iife.js',
+  }),
+  Object.freeze({
     id: 'init',
     entry: 'src/entries/init.ts',
     globalName: '__NEKO_APP_SHELL_INIT_BUNDLE__',

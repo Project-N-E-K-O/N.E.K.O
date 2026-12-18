@@ -9,6 +9,8 @@ from tests.node_harness import run_node_stdin
 from tests.support.websocket_source_harness import read_websocket_source
 from tests.static_app_parts import read_path_or_parts
 
+from tests.static_app_parts import read_path_or_parts
+
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCALES = ("en", "ja", "ko", "zh-CN", "zh-TW", "ru", "pt", "es")

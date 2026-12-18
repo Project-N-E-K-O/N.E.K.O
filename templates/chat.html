@@ -511,7 +511,7 @@
 
     <!-- app 模块（与 index.html 完全相同的加载顺序）-->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="desktop-capture-provider"></script>
-    <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-store"></script>
     <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-prompt-shared"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-state"></script>
@@ -548,13 +548,13 @@
     <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-proactive"></script>
-    <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-nekopower-ask"></script>
     <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-plugin-views"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-agent"></script>
-    <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-character"></script>
     <!-- Match index.html: install the adapter before app.js opens the WebSocket. -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-adapter"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-reply-tail"></script>
@@ -592,7 +592,7 @@
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-export"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-sync"></script>
     <!-- Independent chat windows surface the same retained persona choices. -->
-    <script src="/static/app/app-character-profile-sync.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-character-profile-sync"></script>
 
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
     {% include 'templates/_click_guide_scripts.html' %}

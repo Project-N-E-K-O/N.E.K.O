@@ -665,7 +665,8 @@
         <div id="memory-lineage-drawer-body" class="memory-lineage-drawer-body"></div>
         <div id="memory-lineage-toast-slot"></div>
     </aside>
-    <script src="/static/app/app-storage-location.js?v={{ static_asset_version }}" data-storage-location-auto-start="false"></script>
+    <script src="/static/dist/app-shell/neko-storage-location.iife.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-storage-location" data-storage-location-auto-start="false"></script>
     <script src="/static/js/memory_browser/row-transitions.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser/sheet.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser/toggle-settings.js?v={{ static_asset_version }}"></script>

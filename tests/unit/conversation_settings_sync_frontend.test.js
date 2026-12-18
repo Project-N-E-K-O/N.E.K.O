@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -127,7 +128,7 @@ function createSettingsEnv(serverQueue) {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   return {
     S: sandbox.window.appState,
     win: sandbox.window,
@@ -300,7 +301,7 @@ test('app-settings refreshFromServer uses bounded timeout so hung GET never stal
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -385,7 +386,7 @@ test('app-settings refreshFromServer preserves pre-GET unconfirmed cross-window 
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -476,7 +477,7 @@ test('app-settings refreshFromServer adopts newer server value over superseded c
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -1061,7 +1062,7 @@ test('app-settings stale initial boot GET does not trigger first-launch A/B proa
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   assert.equal(getCount, 1);
   assert.equal(typeof resolveInitialGet, 'function');
@@ -1240,7 +1241,7 @@ test('app-settings deletes periodic setInterval blind sync and coalesces change-
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -1329,7 +1330,7 @@ test('app-settings retries failed pending POSTs with bounded backoff and on onli
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -1461,7 +1462,7 @@ test('app-settings protects queued debounced user edits from in-flight boot GET 
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
 
   // Part 1: User edits mergeMessagesEnabled=true and queues a debounced save BEFORE boot GET lands.
   sandbox.window.appState.mergeMessagesEnabled = true;
@@ -1550,7 +1551,7 @@ test('cross-window storage listener enforces per-key hydration barrier so an unh
       dispatchEvent() { return true; },
     };
     vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
     return {
       win: sandbox.window,
       S: sandbox.window.appState,
@@ -1669,7 +1670,7 @@ test('scheduleDebouncedSave merges queued options without losing explicitSharedK
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -1756,7 +1757,7 @@ test('debounced save preserves pre-edit baseline for fresh optimization/vision c
       dispatchEvent() { return true; },
     };
     vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
 
@@ -1839,7 +1840,7 @@ test('debounced save preserves pre-edit baseline for fresh optimization/vision c
       dispatchEvent() { return true; },
     };
     vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
 
     sandbox.window.appState.independentAsrEnabled = true;
     sandbox.window.appSettings.saveSettings({ debounce: true, debounceMs: 250 });
@@ -1941,7 +1942,7 @@ test('failed retry state clears on cross-window supersede, never races debounced
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 
@@ -2098,7 +2099,7 @@ function createTutorialRetryEnv({ initialSettings, postHandler } = {}) {
     dispatchEvent() { return true; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  vm.runInContext(flatDomainScript(APP_SETTINGS_PATH), sandbox);
 
   const flush = async () => {
     await new Promise((r) => setImmediate(r));
@@ -2593,9 +2594,9 @@ test('app-settings keeps recovery active when an older retry POST succeeds while
 
 test('1B-B1c CrossWindowBus syncs conversation settings across isolated /chat_full partition, mirrors localStorage without echo, and deduplicates same-partition dual transports', async () => {
   const busSrc = foundationScript('cross-window-bus');
-  const storeSrc = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-settings-store.js'), 'utf8');
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const stateSrc = foundationScript('app-state');
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
 
   const peers = new Map();
   const busPublishes = [];
@@ -2785,7 +2786,7 @@ test('1B-B1c CrossWindowBus syncs conversation settings across isolated /chat_fu
 });
 
 test('1B-B1c C9 deferred reconciliation in app-settings.js replays remote updates gated by store.isPending once pending settles', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
 
   function createPendingEnv() {
     const storage = new Map();
@@ -2967,7 +2968,7 @@ test('1B-B1c C9 deferred reconciliation in app-settings.js replays remote update
 });
 
 test('1B-B1c #706 #1: pending ASR/optimization/providerPreference holds side effects until adoption and replays cleanly after unrelated higher writeId', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   const storage = new Map();
   const listeners = new Map();
   const pendingKeys = new Set();
@@ -3115,7 +3116,7 @@ test('1B-B1c #706 #1: pending ASR/optimization/providerPreference holds side eff
 });
 
 test('1B-B1c #706 #2: _deferPendingSharedSnapshot preserves higher-priority provenance and drops metadata-less legacy snapshot on ok:true settle', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   function makeEnv() {
     const storage = new Map();
     const listeners = new Map();
@@ -3244,7 +3245,7 @@ test('1B-B1c #706 #2: _deferPendingSharedSnapshot preserves higher-priority prov
 });
 
 test('1B-B1c #706 #3 & #709 #2: Bus mirror merges per-key metadata monotonically without rolling back shared localStorage or emitting redundant writes', async () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   function createBusMirrorEnv(initialStorageObj) {
     const storage = new Map();
     if (initialStorageObj) {
@@ -3469,7 +3470,7 @@ test('1B-B1c #706 #3 & #709 #2: Bus mirror merges per-key metadata monotonically
 });
 
 test('1B-B1c #706 #5a: isolated partition conversation-snapshot updates window.nekoSubtitleShared without Bus echo loop', () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
   const subtitleSharedSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'), 'utf8');
   const storage = new Map();
   const listeners = new Map();
@@ -3560,8 +3561,8 @@ test('1B-B1c #706 #5a: isolated partition conversation-snapshot updates window.n
 });
 
 test('1B-B1c #731 #2a & #732 #1/#2: subtitle/settings dual-channel bidirectional monotonicity, zero split-brain, and server-authoritative mirror idempotency', () => {
-  const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
-  const storeSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'), 'utf8');
+  const settingsSrc = flatDomainScript(APP_SETTINGS_PATH);
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'), 'utf8');
 
   function createFullDualChannelEnv(initialEntries = []) {
@@ -3838,18 +3839,12 @@ test('1B-B1c #731 #2a & #732 #1/#2: subtitle/settings dual-channel bidirectional
 });
 
 test('1B-B1c Round 4 regression (#759 P1 #1): shared writeId floor prevents 50% tie split-brain, keeps same-ms total order, and propagates reverse saveNEKOSettings', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8'
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8'
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8'
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
 
   function createIsolatedCluster(fixedNow, randomSeqByWin) {
     const windows = new Map();
@@ -4088,18 +4083,12 @@ test('1B-B1c Round 4 regression (#759 P1 #1): shared writeId floor prevents 50% 
 });
 
 test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments cross-window mutation versions, clears confirmedRevision, cancels stale retry backoff, and boot GET gates subtitleBridge on acceptedSharedSettings', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8'
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8'
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8'
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
 
   function createServerSyncEnv(initialStorageEntries, fetchHandler) {
     const storage = new Map(initialStorageEntries || []);
@@ -5252,18 +5241,12 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
 });
 
 test('1B-B1c Round 10 (#4950 CodeRabbit R2 #5/#6/Outside-diff & cloud-pr-review #2): failed localStorage write skips Bus publish, same-value token refresh preserves pending POST retry, partially-filtered peer snapshot does not suppress same-revision GET, and legacy meta-less snapshot respects subtitle token floor', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8'
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8'
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8'
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
 
   function makeJsonResponse(status, body, etag) {
     return {
@@ -5728,18 +5711,12 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #5/#6/Outside-diff & cloud-pr-review 
 });
 
 test('1B-B1c Round 15 (#4950 cloud-pr-review pc=4955518168 & CodeRabbit R3 pc=4955564258): subtitleBridge IPC persistence after cross-window baseline roll AND pre-pending subtitle token filtering', async () => {
-  const storeSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
-    'utf8',
-  );
+  const storeSrc = flatDomainScript('static/app/app-settings-store.js');
   const subtitleSharedSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
     'utf8',
   );
-  const settingsSrc = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
-    'utf8',
-  );
+  const settingsSrc = flatDomainScript('static/app/app-settings.js');
   const subtitleSrc = fs.readFileSync(
     path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle.js'),
     'utf8',

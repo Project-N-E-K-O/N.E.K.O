@@ -108,6 +108,8 @@ _APP_SHELL_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/dist/app-shell/neko-agent-hud.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-screen-inspection.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-settings-window.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-storage-location.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/init.js",
 )
 _TEMPLATE_STATIC_ASSET_VERSION_PATHS = _template_static_asset_version_paths()
@@ -156,7 +158,6 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/i18n-i18next.js",
     _PROJECT_ROOT / "static/common_ui.js",
     _PROJECT_ROOT / "static/common-ui-hud.js",
-    _PROJECT_ROOT / "static/app/app-settings-store.js",
     _PROJECT_ROOT / "static/jukebox/music_ui.js",
     _PROJECT_ROOT / "static/css/music_ui.css",
     _PROJECT_ROOT / "static/assets/music/music-cover-placeholder.png",

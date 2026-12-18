@@ -14,6 +14,14 @@ import { registerChatHostInteractionDomains } from '../chat-host/interactions';
 import { registerInterpageDomain } from '../interpage/listeners-and-api';
 import { registerWebSocketDomain } from '../websocket';
 import { registerUiDomain } from '../ui/wrapup-final-guards';
+import {
+  registerSettingsStoreDomain,
+  registerDesktopKeysDomain,
+  registerCharacterDomain,
+  registerSettingsDomain,
+  registerStorageLocationDomain,
+} from '../settings/register-domains';
+import { registerCharacterProfileSyncDomain } from '../settings/character-profile-sync';
 
 // Main desktop/web pet window (`templates/index.html`) shell entry.
 // Top-level evaluation MUST stay strictly side-effect-free: only register pure
@@ -36,3 +44,9 @@ registerWebSocketDomain(registry);
 registerPetFeatures(registry);
 registerMediaDomains(registry);
 registerPetMediaDomains(registry);
+registerSettingsStoreDomain(registry);
+registerDesktopKeysDomain(registry);
+registerCharacterProfileSyncDomain(registry);
+registerCharacterDomain(registry);
+registerSettingsDomain(registry);
+registerStorageLocationDomain(registry);

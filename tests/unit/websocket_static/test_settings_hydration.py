@@ -3,6 +3,8 @@ import textwrap
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
@@ -27,7 +29,7 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
     # a dirty-key set records exactly which settings the user changed, and the
     # merge applies server values to NON-dirty keys while preserving dirty
     # ones.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # (1) Dirty keys are recorded only inside the userInitiated gate of
     # syncSettingsToServer, synchronously alongside the hydration mark and
@@ -152,7 +154,7 @@ def test_boot_get_converges_on_a_peer_asr_flip_it_did_not_witness_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
@@ -380,7 +382,7 @@ def test_boot_merge_orders_asr_on_the_decision_tuple_not_only_the_dirty_mark():
     # observe the outcome; this asserts the boot path actually keeps the two
     # inputs the issue said were conflated -- "I never changed this key" and
     # "I never had an authoritative value for it" -- separate.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     load_fn = _block_after(settings_source, "function loadSettings() {")
     # The boot snapshot restores the decision tuple, so a flip a peer wrote
@@ -424,7 +426,7 @@ def test_never_settling_get_posts_only_dirty_keys_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);

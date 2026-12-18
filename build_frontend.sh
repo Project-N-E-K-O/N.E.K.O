@@ -123,6 +123,8 @@ for app_shell_file in \
   neko-agent-hud.iife.js \
   neko-crop-overlay.iife.js \
   neko-screen-inspection.js \
+  neko-settings-window.iife.js \
+  neko-storage-location.iife.js \
   init.js; do
   if [ ! -s "$AS_DIST/$app_shell_file" ]; then
     echo "[build_frontend] app-shell build output missing or empty: $AS_DIST/$app_shell_file" >&2

@@ -574,7 +574,7 @@ test('app-buttons invalidates screenshot probe cache via real NekoSettingsStore 
     const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
     const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
     const busSource = foundationScript('cross-window-bus');
-    const storeSource = fs.readFileSync(storePath, 'utf8');
+    const storeSource = flatDomainScript(storePath);
 
     for (const loadButtonsFirst of [true, false]) {
         let serverAvailable = true;
@@ -790,7 +790,7 @@ test('app-buttons invalidates cached probe when public refreshScreenshotLocalSav
     const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
     const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
     const busSource = foundationScript('cross-window-bus');
-    const storeSource = fs.readFileSync(storePath, 'utf8');
+    const storeSource = flatDomainScript(storePath);
 
     let availMode = 'enabled';
     const requests = [];

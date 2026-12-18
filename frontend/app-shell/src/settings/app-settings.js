@@ -3,7 +3,7 @@
  * 负责 saveSettings / loadSettings、地区检测、设置迁移
  * 依赖: app-state.js (window.appState, window.appConst, window.appUtils)
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -4824,4 +4824,4 @@
 
     // 暴露到全局作用域，供 live2d.js 等其他模块调用（向后兼容）
     window.saveNEKOSettings = saveSettings;
-})();
+}

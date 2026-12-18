@@ -1,9 +1,9 @@
 import re
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, resolve_migrated_part_path
 
 
-APP_CHARACTER_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js"
+APP_CHARACTER_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js")
 APP_INTERPAGE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
 APP_UI_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-ui"
 INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index.css"

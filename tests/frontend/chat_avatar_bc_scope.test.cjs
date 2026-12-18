@@ -1,6 +1,7 @@
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
@@ -156,7 +157,7 @@ function fixture(route, type, options = {}) {
         { repoRoot: root }
     );
     relayMod.initGuideMessageRelay(i);
-    load('static/app/app-character.js');
+    vm.runInContext(flatDomainScript('static/app/app-character.js'), ctx, { filename: 'app-character.js' });
     if (options.realAvatarRelay) {
         const listenersMod = runMigratedPartInContext(
             'static/app/app-interpage/listeners-and-api.js',

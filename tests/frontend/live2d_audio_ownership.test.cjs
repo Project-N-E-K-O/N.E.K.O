@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
@@ -325,7 +326,7 @@ async function checkCharacterSwitchCancellation({ paced = false, speechActive = 
     f.window.appWebSocket.ensureAssistantTurnStarted('gemini_response_first_chunk', 'text-turn');
     assert.equal(f.S.assistantTurnId, 'text-turn');
     if (speechActive) assert.equal(f.S.assistantSpeechActiveTurnId, 'audio-turn');
-    vm.runInContext(characterTransform(read('static/app/app-character.js')), f.context);
+    vm.runInContext(characterTransform(flatDomainScript('static/app/app-character.js')), f.context);
     const switchTask = f.window.appCharacter.handleCatgirlSwitch('new-character', 'old-character');
     try {
         assert.deepEqual(requests, ['/api/characters']);
@@ -361,7 +362,7 @@ for (const paced of [false, true]) {
             checkCharacterSwitchCancellation({ paced, speechActive }));
     }
     test(`text-first cancellation mutation fails the real overlapping-turn regression (${paced ? 'paced timer' : 'rAF'})`, async () => {
-        const source = read('static/app/app-character.js');
+        const source = flatDomainScript('static/app/app-character.js');
         const mutant = source.replace(
             'var turnId = S.assistantSpeechActiveTurnId || S.assistantTurnId || null;',
             'var turnId = S.assistantTurnId || S.assistantSpeechActiveTurnId || null;');

@@ -12,10 +12,11 @@ from tests.support.websocket_source_harness import read_websocket_js, read_webso
 from tests.static_app_parts import resolve_migrated_part_path
 
 
+
 from tests.support.shell_template import expand_init_domains
 
 APP_STATE_PATH = Path(__file__).resolve().parents[2] / "frontend/app-shell/src/foundation/app-state.ts"
-APP_SETTINGS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js"
+APP_SETTINGS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js")
 APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-capture.js")
 APP_BUTTONS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js")
 TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"

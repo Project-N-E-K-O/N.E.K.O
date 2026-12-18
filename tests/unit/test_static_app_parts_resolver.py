@@ -38,6 +38,8 @@ EXPECTED_APP_SHELL_BUNDLES = (
     "neko-agent-hud.iife.js",
     "neko-crop-overlay.iife.js",
     "neko-screen-inspection.js",
+    "neko-settings-window.iife.js",
+    "neko-storage-location.iife.js",
     "init.js",
 )
 

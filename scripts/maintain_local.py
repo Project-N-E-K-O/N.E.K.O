@@ -32,6 +32,8 @@ APP_SHELL_REQUIRED_FILES = (
     "neko-agent-hud.iife.js",
     "neko-crop-overlay.iife.js",
     "neko-screen-inspection.js",
+    "neko-settings-window.iife.js",
+    "neko-storage-location.iife.js",
     "init.js",
 )
 

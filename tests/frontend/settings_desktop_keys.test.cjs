@@ -1,5 +1,5 @@
 // The desktop shell's settings as the read/write layer names them
-// (static/app/app-settings-desktop-keys.js), and the stand-in shell the browser tests
+// (frontend/app-shell/src/settings/app-settings-desktop-keys.ts), and the stand-in shell the browser tests
 // inject (tests/frontend/settings_fake_shell.js).
 //
 // The table is what the "values come from the shell" source runs on: for every key, how
@@ -8,12 +8,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const read = (relative) => fs.readFileSync(path.resolve(__dirname, relative), 'utf8');
-const STORE = read('../../static/app/app-settings-store.js');
-const TABLE = read('../../static/app/app-settings-desktop-keys.js');
+const STORE = flatDomainScript('static/app/app-settings-store.js');
+const TABLE = flatDomainScript('static/app/app-settings-desktop-keys.js');
 const FAKE = read('./settings_fake_shell.js');
 
 // Values come back from another realm (the vm): compare them as plain data.

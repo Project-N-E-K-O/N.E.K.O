@@ -1470,7 +1470,7 @@ test('reporter: scrolling (no DOM mutation) and text changes trigger a report', 
 // ---------------------------------------------------------------- review round 9: focus + user switch
 
 const stateSource = foundationScript('app-state');
-const settingsSource = fs.readFileSync(path.join(repo, 'static/app/app-settings.js'), 'utf8');
+const settingsSource = flatDomainScript('static/app/app-settings.js');
 
 function spyReasons(w) {
     const src = withMaskDecision(

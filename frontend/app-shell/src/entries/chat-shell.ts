@@ -10,6 +10,12 @@ import { registerChatHostInteractionDomains } from '../chat-host/interactions';
 import { registerInterpageDomain } from '../interpage/listeners-and-api';
 import { registerWebSocketDomain } from '../websocket';
 import { registerUiDomain } from '../ui/wrapup-final-guards';
+import {
+  registerSettingsStoreDomain,
+  registerCharacterDomain,
+  registerSettingsDomain,
+} from '../settings/register-domains';
+import { registerCharacterProfileSyncDomain } from '../settings/character-profile-sync';
 
 // Standalone chat window (`templates/chat.html`: `/chat` and `/chat_full`) shell entry.
 // Top-level evaluation MUST stay strictly side-effect-free.
@@ -25,3 +31,7 @@ registerUiDomain(registry);
 registerWebSocketDomain(registry);
 registerChatFeatures(registry);
 registerMediaDomains(registry);
+registerSettingsStoreDomain(registry);
+registerCharacterProfileSyncDomain(registry);
+registerCharacterDomain(registry);
+registerSettingsDomain(registry);

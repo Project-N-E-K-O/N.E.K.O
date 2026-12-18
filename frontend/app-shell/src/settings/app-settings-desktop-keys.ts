@@ -19,10 +19,14 @@
  *
  * 这个文件只有数据和小函数，不碰页面上别的东西；浏览器里（没有壳）加载了也没有任何效果。
  */
-(function () {
+import type { Availability, DesktopAction, DesktopKey, SettingsHost, SettingsSnapshot, Values } from './desktop-contracts';
+
+declare const window: SettingsHost;
+
+export function init(): void {
     'use strict';
 
-    const record = (value) => (value && typeof value === 'object' ? value : {});
+    const record = (value: unknown): Values => (value && typeof value === 'object' ? value as Values : {});
     // 每种底的默认配色。和 static/theme-manager.js 里登记的头两套是同一份（那边是登记表，这里是没有登记表时的后备）
     const DEFAULT_PALETTES = [
         { id: 'qingchuang', base: 'light', labelKey: 'avatarMenu.settings.appearance.palette.qingchuang', label: '晴窗', released: true },
@@ -34,22 +38,22 @@
         const registry = theme && theme.palettes;
         return registry && typeof registry.list === 'function' && typeof registry.get === 'function' && typeof registry.current === 'function' ? registry : null;
     };
-    const present = (value) => value !== undefined && value !== null;
-    const copy = (value) => (Array.isArray(value) ? value.slice() : Object.assign({}, value));
+    const present = (value: unknown) => value !== undefined && value !== null;
+    const copy = (value: unknown) => (Array.isArray(value) ? value.slice() : Object.assign({}, value));
 
     // 'autoLaunch.enabled' 这样的路径；中途断了就是 undefined
-    function pick(snapshot, path) {
-        return path.split('.').reduce((node, name) => (node && typeof node === 'object' ? node[name] : undefined), snapshot);
+    function pick(snapshot: SettingsSnapshot, path: string): unknown {
+        return path.split('.').reduce<unknown>((node, name) => (node && typeof node === 'object' ? (node as Values)[name] : undefined), snapshot);
     }
 
-    const platformIs = (...names) => (snapshot) => names.indexOf(snapshot.platform) >= 0;
-    const both = (first, second) => (snapshot) => first(snapshot) && second(snapshot);
-    const exists = (path) => (snapshot) => present(pick(snapshot, path));
+    const platformIs = (...names: string[]): Availability => (snapshot) => typeof snapshot.platform === 'string' && names.includes(snapshot.platform);
+    const both = (first: Availability, second: Availability): Availability => (snapshot) => first(snapshot) && second(snapshot);
+    const exists = (path: string): Availability => (snapshot) => present(pick(snapshot, path));
 
     // ── 几种常见的写法 ──
 
     // 开关：快照里是布尔，写的时候发布尔
-    function flag(path, patchKey, when) {
+    function flag(path: string, patchKey: string, when?: Availability): DesktopKey {
         return {
             read: (snapshot) => { const value = pick(snapshot, path); return present(value) ? value === true : undefined; },
             write: (value) => [patchKey, !!value],
@@ -58,7 +62,7 @@
     }
 
     // 几选一：值原样读、原样发，合不合法由壳判断
-    function choice(path, patchKey, when) {
+    function choice(path: string, patchKey: string, when?: Availability): DesktopKey {
         return {
             read: (snapshot) => { const value = pick(snapshot, path); return present(value) ? value : undefined; },
             write: (value) => [patchKey, value],
@@ -67,7 +71,7 @@
     }
 
     // 只读：对象和数组给一份拷贝，免得界面改到缓存的快照
-    function readOnly(path, when) {
+    function readOnly(path: string, when?: Availability): DesktopKey {
         return {
             read: (snapshot) => {
                 const value = pick(snapshot, path);
@@ -84,17 +88,17 @@
     // 素材会不会动。照壳的 isStartupMediaAnimated（lanlan_frd 的 src/shared/startup-media.js）：视频、标了 animated 的
     //（会动的 webp、png）、GIF。壳自带的那段开屏（kind 是 'sequence'）不算：它怎么放是定死的，「播放结束后」那几项对它没有意义
     const MEDIA_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'mp4', 'webm'];
-    const mediaExtension = (asset) => {
-        const extension = typeof asset === 'string' ? asset.split('.').pop().toLowerCase() : '';
+    const mediaExtension = (asset: unknown) => {
+        const extension = typeof asset === 'string' ? (asset.split('.').pop() ?? '').toLowerCase() : '';
         return MEDIA_EXTENSIONS.indexOf(extension) >= 0 ? extension : null;
     };
-    const mediaAnimated = (media) => media.kind === 'video' || media.animated === true || mediaExtension(media.asset) === 'gif';
-    const startupLayout = (snapshot) => record(pick(snapshot, 'startup.layout'));
-    const whole = (value) => Math.round(Number(value));
+    const mediaAnimated = (media: Values) => media.kind === 'video' || media.animated === true || mediaExtension(media.asset) === 'gif';
+    const startupLayout = (snapshot: SettingsSnapshot) => record(pick(snapshot, 'startup.layout'));
+    const whole = (value: unknown) => Math.round(Number(value));
 
     // 屏幕占比、窗口比例、自定义宽高在壳里是一份 layout，要整份发：从快照里拿现在的那一份，换掉改的那一项。
     // 快照还没更新时连着改两项，后一次会按旧的那一份拼；宽和高因此合成一个键一起发
-    function layoutPart(read, merge) {
+    function layoutPart(read: (layout: Values) => unknown, merge: (value: unknown) => Values): DesktopKey {
         return {
             read: (snapshot) => (present(pick(snapshot, 'startup.layout')) ? read(startupLayout(snapshot)) : undefined),
             set: (bridge, value, snapshot) => bridge.applyPatch('startupMediaLayout', Object.assign({}, startupLayout(snapshot), merge(value))),
@@ -102,7 +106,7 @@
         };
     }
 
-    const keys = {
+    const keys: Record<string, DesktopKey> = {
         // 聊天窗口
         chatSurfaceMode: choice('chatSurfaceMode', 'chatSurfaceMode'),                       // 'compact' | 'full'
         chatAutoCollapseOnEnter: flag('chatAutoCollapseOnEnter', 'chatAutoCollapseOnEnter'),
@@ -246,7 +250,7 @@
         startupMediaInfo: {
             read: (snapshot) => {
                 if (!hasStartup(snapshot)) return undefined;
-                const media = pick(snapshot, 'startup.media');
+                const media = pick(snapshot, 'startup.media') as Values | null;
                 if (!media || typeof media !== 'object') return null;
                 return { kind: media.kind, width: media.width, height: media.height, animated: mediaAnimated(media) };
             },
@@ -267,13 +271,13 @@
 
     // ── 动作 ──
 
-    const patch = (key, when) => {
-        const action = { run: (bridge) => bridge.applyPatch(key, true) };
+    const patch = (key: string, when?: Availability): DesktopAction => {
+        const action: DesktopAction = { run: (bridge) => bridge.applyPatch(key, true) };
         if (when) action.available = when;
         return action;
     };
 
-    const actions = {
+    const actions: Record<string, DesktopAction> = {
         // 确认框都是壳弹的；用户点了取消，答复就是没成
         resetToDefaultModel: patch('resetToDefaultModel'),
         openFeedback: patch('openFeedback'),
@@ -300,7 +304,7 @@
     };
 
     // 原样转给壳的（壳的 invoke）：payload 和答复各是什么，见壳那一侧 `desktop-settings-actions.js` 的 invoke 实现
-    const forwarded = {
+    const forwarded: Record<string, Availability | null> = {
         'hotkeys.save': exists('hotkeys'),
         'hotkeys.setSession': exists('hotkeys'),
         'hotkeys.setRecording': exists('hotkeys'),
@@ -322,7 +326,7 @@
     });
 
     // 传进来的快照可能还没有（null），也可能缺字段：一律按「没有这一项」处理，不抛错
-    const guarded = (fn, fallback) => (snapshot) => {
+    const guarded = <T>(fn: (snapshot: SettingsSnapshot) => T, fallback: T) => (snapshot: SettingsSnapshot) => {
         try { return fn(record(snapshot)); } catch (_) { return fallback; }
     };
     Object.keys(keys).forEach((name) => {
@@ -344,4 +348,4 @@
     });
 
     window.NekoSettingsDesktopKeys = { keys, actions };
-})();
+}

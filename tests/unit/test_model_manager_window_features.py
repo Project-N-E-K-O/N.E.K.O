@@ -17,7 +17,7 @@ def run_model_manager_node(script: str) -> None:
 
 
 def test_raw_vrm_config_callers_encode_local_paths_once():
-    character = Path("static/app/app-character.js").read_text(encoding="utf-8")
+    character = read_path_or_parts(Path("static/app/app-character.js"))
     start = character.index("if (/^\\/(?:user_vrm")
     encode_character = character[start:character.index("// 加载 VRM 模型", start)]
     init = Path("static/vrm/vrm-init.js").read_text(encoding="utf-8")

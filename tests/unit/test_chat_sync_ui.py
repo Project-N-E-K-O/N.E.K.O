@@ -9,7 +9,7 @@ import pytest
 
 from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
-from tests.static_app_parts import resolve_migrated_part_path
+from tests.static_app_parts import add_migrated_domain_bundle, resolve_migrated_part_path
 from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
 from tests.support.shell_template import expand_init_domains
 
@@ -1270,7 +1270,7 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
                 page.evaluate("async () => await window.nekoChatSync.openSettings()")
                 modal = page.locator("#chat-sync-dialog")
             else:
-                page.add_script_tag(path=str(ROOT / "static/app/app-character-profile-sync.js"))
+                add_migrated_domain_bundle(page, "app-character-profile-sync")
                 page.evaluate("""async () => {
                     const profile = {schemaVersion: 1, name: 'Synthetic', nickname: '', systemPrompt: '', fields: [], persona: null};
                     await window.nekoCharacterProfileSync.review('a'.repeat(32), {local: profile, head: profile,

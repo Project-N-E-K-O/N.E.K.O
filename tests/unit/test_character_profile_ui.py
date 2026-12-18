@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import add_migrated_domain_bundle
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "static/app/app-character-profile-sync.js"
+DOMAIN_HELPER = ROOT / "tests/helpers/flat-domain-source.cjs"
 
 
 def run_script(assertions):
@@ -45,9 +46,9 @@ def run_script(assertions):
             const panel=body.children.find(node=>node.id==='character-profile-sync-prompt');assert(panel?.open);
             await button(panel,accepted?'common.confirm':'common.cancel').events.click();
         }
-        vm.runInThisContext(fs.readFileSync(process.argv[1],'utf8'));
+        vm.runInThisContext(require(process.argv[1]).flatDomainScript('static/app/app-character-profile-sync.js'));
     """
-    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(SCRIPT)))
+    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(DOMAIN_HELPER)))
     result = run_node_script("node", script, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
@@ -404,7 +405,7 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
                     return {ok:!path.endsWith('/cloud/characters'),json:async()=>({detail:'chat_sync_unavailable'})};
                 };
             }""", labels)
-            page.add_script_tag(path=str(SCRIPT))
+            add_migrated_domain_bundle(page, "app-character-profile-sync")
             # The Pet and Chat preloads collect .neko-dialog and [role="dialog"] respectively.
             # A browser click alone bypasses Windows' native input region.
             desktop_panel = '.neko-dialog[role="dialog"]:not(.neko-dialog-overlay)'
@@ -504,7 +505,7 @@ def test_review_refreshes_cards_only_after_remote_apply_without_replacing_draft(
                 };
                 window.fetch = async () => ({ok: success, json: async () => success ? {} : {detail: 'profile_revision_conflict'}});
             }""", success)
-            page.add_script_tag(path=str(SCRIPT))
+            add_migrated_domain_bundle(page, "app-character-profile-sync")
             page.evaluate("""async () => {
                 const local = {schemaVersion: 1, name: 'Synthetic', nickname: '', systemPrompt: '', fields: [], persona: null};
                 await window.nekoCharacterProfileSync.review('a'.repeat(32), {local, head: {...local, name: 'Cloud Name'},
@@ -529,7 +530,7 @@ def test_review_refreshes_cards_only_after_remote_apply_without_replacing_draft(
 def test_all_served_entrypoints_and_eight_locales_cover_profile_labels():
     """Classic scripts are served directly; template inclusion is the runtime entry."""
     for filename in ("index.html", "chat.html", "character_card_manager.html"):
-        assert "/static/app/app-character-profile-sync.js" in (ROOT / "templates" / filename).read_text(encoding="utf-8")
+        assert 'data-init-domain="app-character-profile-sync"' in (ROOT / "templates" / filename).read_text(encoding="utf-8")
     locales = [json.loads((ROOT / "static/locales" / (language + ".json")).read_text(encoding="utf-8"))["chatSync"]
                for language in ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW")]
     assert all(locale.keys() == locales[0].keys() for locale in locales)
@@ -614,7 +615,7 @@ def test_real_card_switch_is_compact_defaults_from_saved_state_and_has_no_long_h
                 window.setInterval=()=>1;window.fetchCalls=[];
                 window.fetch=async path=>{fetchCalls.push(path);return {ok:true,json:async()=>({characters:[role]})};};
             }""", {'displayName': 'Synthetic', 'characterSyncId': 'a' * 32, 'binding': binding, 'syncEnabled': choice})
-            page.add_script_tag(path=str(SCRIPT))
+            add_migrated_domain_bundle(page, "app-character-profile-sync")
             page.evaluate("""async ({code,isNew})=>{
                 const form=document.querySelector('form');
                 new Function('form','isNew','name',code)(form,isNew,'Synthetic');
@@ -755,7 +756,7 @@ def test_card_save_rebuilt_switch_shows_the_choice_saved_by_the_same_click(enabl
                     new Function('form', 'isNew', 'name', code)(form, isNew, name);
                 };
             }""", {'enabled': enabled, 'backupBusy': backup_busy, 'code': switch_code})
-            page.add_script_tag(path=str(SCRIPT))
+            add_migrated_domain_bundle(page, "app-character-profile-sync")
             page.add_script_tag(content=save_code)
             result = page.evaluate("""async enabled => {
                 buildCatgirlDetailForm('Synthetic', {}, false, document.getElementById('editor'));

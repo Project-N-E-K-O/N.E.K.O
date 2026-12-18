@@ -1,4 +1,4 @@
-// The settings read/write layer (static/app/app-settings-store.js).
+// The settings read/write layer (frontend/app-shell/src/settings/app-settings-store.js).
 //
 // Every row of the settings window reads and writes through it instead of touching
 // window globals, so the same UI can later be fed by the desktop shell. Each key's
@@ -7,10 +7,11 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-settings-store.js'), 'utf8');
+const source = flatDomainScript('static/app/app-settings-store.js');
 
 // A page with just enough of `window` for the store, plus a log of what got called.
 function page(setup) {
@@ -796,7 +797,7 @@ test('hydration barrier: unhydrated window broadcasts only explicitDirtyKeys and
 
 test('window.* two-way shims unify NekoSettingsStore, app-state.js, and app-settings.js without duplicate bridges or periodic intervals', async () => {
     const appStateSource = foundationScript('app-state');
-    const appSettingsSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-settings.js'), 'utf8');
+    const appSettingsSource = flatDomainScript('static/app/app-settings.js');
     const storage = new Map();
     const intervals = [];
     const postBodies = [];

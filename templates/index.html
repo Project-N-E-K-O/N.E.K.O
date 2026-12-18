@@ -289,7 +289,7 @@
     </div>
 
     <!-- 存储位置首屏哨兵需要尽早建立启动屏障，避免模型与主业务先行初始化 -->
-    <script src="/static/app/app-storage-location.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-storage-location"></script>
 
     <!-- Live2D SDK 核心库 -->
     <script src="/static/libs/live2dcubismcore.min.js?v={{ static_asset_version }}"></script>
@@ -313,8 +313,8 @@
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="desktop-capture-provider"></script>
     <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-settings-desktop-keys.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-store"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-desktop-keys"></script>
     <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-power.js?v={{ static_asset_version }}"></script>
@@ -419,11 +419,11 @@
     <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-proactive"></script>
-    <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings"></script>
     <script src="/static/avatar/avatar-reaction-bubble.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-plugin-views"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-agent"></script>
-    <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-character"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="websocket"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="game-route-sync"></script>
     <!-- 串门（docs/design/visit-infrastructure.md §5 PR-13）：已播进度回报、估时口型、设置分组；chat.html 不加载 -->
@@ -479,7 +479,7 @@
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-export"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-sync"></script>
     <!-- Static profile consent shares the local sync API, never browser credentials. -->
-    <script src="/static/app/app-character-profile-sync.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-character-profile-sync"></script>
 
     <script src="/static/subtitle/subtitle.js?v={{ static_asset_version }}"></script>
 

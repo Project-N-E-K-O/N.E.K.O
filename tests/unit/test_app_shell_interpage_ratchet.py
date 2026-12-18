@@ -41,6 +41,8 @@ EXPECTED_APP_SHELL_ARTIFACTS = (
     "static/dist/app-shell/neko-agent-hud.iife.js",
     "static/dist/app-shell/neko-crop-overlay.iife.js",
     "static/dist/app-shell/neko-screen-inspection.js",
+    "static/dist/app-shell/neko-settings-window.iife.js",
+    "static/dist/app-shell/neko-storage-location.iife.js",
     "static/dist/app-shell/init.js",
 )
 

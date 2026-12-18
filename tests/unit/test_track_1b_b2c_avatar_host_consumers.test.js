@@ -1,7 +1,6 @@
 'use strict';
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
-const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -17,6 +16,7 @@ function readRepoFile(relPath) {
     if (relPath === 'static/app/app-buttons.js' || relPath === 'static/app/app-audio-playback.js') {
         return flatDomainScript(relPath);
     }
+    if (relPath === 'static/app/app-character.js') return flatDomainScript(relPath);
     return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 

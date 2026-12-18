@@ -39,6 +39,8 @@ for app_shell_file in \
   neko-agent-hud.iife.js \
   neko-crop-overlay.iife.js \
   neko-screen-inspection.js \
+  neko-settings-window.iife.js \
+  neko-storage-location.iife.js \
   init.js; do
   required_app_shell_file="static/dist/app-shell/$app_shell_file"
   if [ ! -s "$required_app_shell_file" ]; then

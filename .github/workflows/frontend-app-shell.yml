@@ -67,6 +67,8 @@ jobs:
             neko-agent-hud.iife.js \
             neko-crop-overlay.iife.js \
             neko-screen-inspection.js \
+            neko-settings-window.iife.js \
+            neko-storage-location.iife.js \
             init.js; do
             target="static/dist/app-shell/$file"
             if [ ! -s "$target" ]; then

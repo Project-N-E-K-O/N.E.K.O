@@ -17,7 +17,7 @@ def test_settings_cas_conflict_rebuilds_body_from_winning_asr_decision_harness()
         """
         const fs = require('node:fs');
         const vm = require('node:vm');
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
