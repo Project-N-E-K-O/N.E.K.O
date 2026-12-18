@@ -104,7 +104,7 @@ def _short_only_lookups(root: pathlib.Path) -> list[str]:
     """Locale arguments handed to a minigame accessor from a short-only source."""
     accessors = _minigame_accessor_names()
     offenders: list[str] = []
-    for path in sorted(root.glob("*.py")):
+    for path in sorted(root.rglob("*.py")):
         src = path.read_text(encoding="utf-8")
         tree = ast.parse(src)
         for fn in ast.walk(tree):
@@ -184,12 +184,12 @@ def test_short_locale_producers_are_gone_from_the_prompt_paths():
     excluded on purpose: it is where the SHORT field is legitimately produced.
     """
     callers = [
-        f"{scan_dir.relative_to(REPO_ROOT).as_posix()}/{path.name}"
+        path.relative_to(REPO_ROOT).as_posix()
         for scan_dir, allowed_producer in (
             (GAME_ROUTER_DIR, "char_info.py"),
             (GAME_SERVICES_DIR, "character_info.py"),
         )
-        for path in sorted(scan_dir.glob("*.py"))
+        for path in sorted(scan_dir.rglob("*.py"))
         if path.name != allowed_producer
         and "_resolve_game_prompt_language(" in path.read_text(encoding="utf-8")
     ]

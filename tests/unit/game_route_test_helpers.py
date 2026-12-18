@@ -22,11 +22,20 @@ def gr_patch_all(monkeypatch, name, value, raising=True):
         route_lifecycle, session_pool, postgame, runtime,
         _runtime_chat, _runtime_external, _runtime_endpoints,
     )
+    from main_routers.game_router import (
+        drawing_guess, _drawing_guess_models, _drawing_guess_svg, _drawing_guess_words,
+    )
+    from services.game.drawing_guess import persona, plans, review, rounds, turns, vision
+
     hit = False
-    for _m in (_shared, char_info, logs, memory_policy, game_context, pregame,
-               visible_events, balance, badminton_scores, archive,
-               route_lifecycle, session_pool, postgame, runtime,
-               _runtime_chat, _runtime_external, _runtime_endpoints):
+    for _m in (
+        game_router, _shared, char_info, logs, memory_policy, game_context, pregame,
+        visible_events, balance, badminton_scores, archive,
+        route_lifecycle, session_pool, postgame, runtime,
+        _runtime_chat, _runtime_external, _runtime_endpoints,
+        drawing_guess, _drawing_guess_models, _drawing_guess_svg, _drawing_guess_words,
+        persona, plans, review, rounds, turns, vision,
+    ):
         if hasattr(_m, name):
             monkeypatch.setattr(_m, name, value)
             hit = True
