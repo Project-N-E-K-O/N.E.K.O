@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -64,7 +65,11 @@ function harness() {
     });
     return {
         window, context, listeners, timers,
-        load(relative) { vm.runInContext(fs.readFileSync(path.join(root, relative), 'utf8'), context, { filename: relative }); }
+        load(relative) {
+            const source = relative === 'static/app/app-prompt-shared.js'
+                ? flatDomainScript(relative) : fs.readFileSync(path.join(root, relative), 'utf8');
+            vm.runInContext(source, context, { filename: relative });
+        }
     };
 }
 

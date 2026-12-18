@@ -19,7 +19,7 @@
  *   window.maybeShowContentFilterModal
  *   window.appAgent  (module namespace)
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -647,4 +647,4 @@
     // Expose module
     // ====================================================================
     window.appAgent = mod;
-})();
+}

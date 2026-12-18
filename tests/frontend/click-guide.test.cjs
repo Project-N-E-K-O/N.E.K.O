@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -33,7 +34,7 @@ test('locking PNGTuber preserves guide controls while retaining normal hiding ru
 
 function setup() {
     const dom = new JSDOM('<button id="target">Target</button><button id="outside">Outside</button>', { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true });
-    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/app/app-prompt-shared.js'), 'utf8'));
+    dom.window.eval(flatDomainScript('static/app/app-prompt-shared.js'));
     for (const module of ['mask', 'highlight', 'target', 'advance', 'opened-window', 'runner']) {
         dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide', module + '.js'), 'utf8'));
     }

@@ -6,11 +6,46 @@
  *   - window.cancelQueuedMusicDispatch()
  *   - window._musicSearchEpoch
  */
-(function () {
+interface Track {
+    url?: string;
+    name?: string;
+    artist?: string;
+    [key: string]: unknown;
+}
+interface DispatchOptions {
+    source?: string;
+    recommendationId?: string;
+    getCancellationReason?: () => string;
+}
+interface DispatchResult {
+    ok: boolean;
+    reason: string;
+    canTryNextCandidate: boolean;
+}
+interface MusicDispatch {
+    dispatchMusicPlayDetailed(track: Track, options?: DispatchOptions): Promise<DispatchResult>;
+    dispatchMusicPlay(track: Track, options?: DispatchOptions): Promise<boolean>;
+    cancelQueuedMusicDispatch(): boolean;
+}
+
+declare const window: Window & MusicDispatch & {
+    _musicSearchEpoch: number;
+    appMusicDispatch?: MusicDispatch;
+    appChat?: Partial<MusicDispatch>;
+    isMusicPlaying?: () => boolean;
+    isMusicPending?: () => boolean;
+    isRemoteMusicActive?: () => boolean;
+    isMusicRecommendRateLimited?: () => boolean;
+    markProactiveMusicRecommended?: () => void;
+    sendMusicMessage?: (track: Track, play: boolean, options: DispatchOptions) => boolean | Promise<boolean>;
+    sendMusicMessageDetailed?: (track: Track, play: boolean, options: DispatchOptions) => Promise<DispatchResult>;
+};
+
+export function init(): void {
     'use strict';
 
     let _musicDispatchId = 0;
-    let _queuedMusicDispatchCancel = null;
+    let _queuedMusicDispatchCancel: (() => void) | null = null;
 
     /**
      * 构造统一的点歌派发结果对象
@@ -18,7 +53,7 @@
      * @param {string} reason
      * @param {boolean} canTryNextCandidate
      */
-    function musicDispatchResult(ok, reason, canTryNextCandidate) {
+    function musicDispatchResult(ok: boolean, reason: string, canTryNextCandidate: boolean): DispatchResult {
         return {
             ok: ok === true,
             reason: reason || '',
@@ -26,11 +61,11 @@
         };
     }
 
-    async function sendMusicDetailed(trackInfo, options) {
+    async function sendMusicDetailed(trackInfo: Track, options: DispatchOptions) {
         if (typeof window.sendMusicMessageDetailed === 'function') {
             return window.sendMusicMessageDetailed(trackInfo, true, options);
         }
-        var accepted = await window.sendMusicMessage(trackInfo, true, options);
+        var accepted = await window.sendMusicMessage!(trackInfo, true, options);
         return musicDispatchResult(accepted === true, accepted === true ? '' : 'player_error', false);
     }
 
@@ -90,12 +125,12 @@
         } else {
             console.warn('[MusicDispatch] sendMusicMessage 尚未就绪，启动等待 (ID: ' + currentDispatchId + ')...');
 
-            return new Promise(function (resolve) {
+            return new Promise<DispatchResult>(function (resolve) {
                 var settled = false;
                 var attempting = false;
-                var pollTimer = null;
-                var timeoutTimer = null;
-                var cancelQueuedDispatch = null;
+                var pollTimer: ReturnType<typeof setInterval> | null = null;
+                var timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+                var cancelQueuedDispatch: (() => void) | null = null;
 
                 var cleanup = function () {
                     if (pollTimer) clearInterval(pollTimer);
@@ -106,7 +141,7 @@
                     }
                 };
 
-                var finish = function (result) {
+                var finish = function (result: DispatchResult) {
                     if (settled) return;
                     settled = true;
                     cleanup();
@@ -188,4 +223,4 @@
         dispatchMusicPlay: window.dispatchMusicPlay,
         cancelQueuedMusicDispatch: window.cancelQueuedMusicDispatch
     });
-})();
+}

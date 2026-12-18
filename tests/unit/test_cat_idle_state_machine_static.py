@@ -47,32 +47,32 @@ def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
 def test_cat_mind_contract_script_loads_before_behavior_modules():
     index_source = _read(INDEX_TEMPLATE_PATH)
     chat_source = _read(CHAT_TEMPLATE_PATH)
-    script_tag = '<script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>'
-    debug_script_tag = '<script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>'
+    script_tag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-cat-mind"></script>'
+    debug_script_tag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-cat-mind-debug"></script>'
 
     assert script_tag in index_source
     assert script_tag in chat_source
     assert debug_script_tag in index_source
     assert debug_script_tag in chat_source
 
-    assert index_source.index('/static/app/app-state.js') < index_source.index('/static/app/app-cat-mind.js')
-    assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-cat-mind-debug.js')
+    assert index_source.index('/static/app/app-state.js') < index_source.index('data-init-domain="app-cat-mind"')
+    assert index_source.index('data-init-domain="app-cat-mind"') < index_source.index('data-init-domain="app-cat-mind-debug"')
     ui_domain_init = 'data-init-domain="ui"'
-    assert index_source.index('/static/app/app-cat-mind-debug.js') < index_source.index(ui_domain_init)
+    assert index_source.index('data-init-domain="app-cat-mind-debug"') < index_source.index(ui_domain_init)
     assert index_source.index(ui_domain_init) < index_source.index('/static/app/app-chat-text-utils.js')
-    assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-websocket.js')
-    assert index_source.index('/static/app/app-websocket.js') < index_source.index('/static/app/app-auto-goodbye.js')
-    assert chat_source.index('/static/app/app-state.js') < chat_source.index('/static/app/app-cat-mind.js')
-    assert chat_source.index('/static/app/app-cat-mind.js') < chat_source.index('/static/app/app-cat-mind-debug.js')
-    assert chat_source.index('/static/app/app-cat-mind-debug.js') < chat_source.index(ui_domain_init)
+    assert index_source.index('data-init-domain="app-cat-mind"') < index_source.index('/static/app/app-websocket.js')
+    assert index_source.index('/static/app/app-websocket.js') < index_source.index('data-init-domain="app-auto-goodbye"')
+    assert chat_source.index('/static/app/app-state.js') < chat_source.index('data-init-domain="app-cat-mind"')
+    assert chat_source.index('data-init-domain="app-cat-mind"') < chat_source.index('data-init-domain="app-cat-mind-debug"')
+    assert chat_source.index('data-init-domain="app-cat-mind-debug"') < chat_source.index(ui_domain_init)
     assert chat_source.index(ui_domain_init) < chat_source.index('/static/app/app-chat-text-utils.js')
 
 
 def test_cat_mind_contract_is_in_static_asset_version_inputs():
     source = _read(PAGES_ROUTER_PATH)
 
-    assert '_PROJECT_ROOT / "static/app/app-cat-mind.js"' in source
-    assert '_PROJECT_ROOT / "static/app/app-cat-mind-debug.js"' in source
+    assert '_PROJECT_ROOT / "static/dist/app-shell/neko-pet-shell.iife.js"' in source
+    assert '_PROJECT_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js"' in source
 
 
 def test_cat_mind_phase0_contract_defines_events_debug_control_and_payload_shape():
@@ -513,7 +513,7 @@ def test_cat_mind_walk_journey_tail_observations_reduce_without_waking_selector(
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -771,7 +771,7 @@ def test_cat_mind_phase2_action_result_event_becomes_observation():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
 
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
@@ -877,7 +877,7 @@ def test_cat_mind_phase2_social_ping_runner_ignores_stale_audio_callbacks():
         const { loadAvatarBasePartsIntoContext } = require(
           path.join(__PROJECT_ROOT__, 'tests', 'frontend', '_avatar_base_vm_helper.cjs')
         );
-        const catMindSource = fs.readFileSync(__CAT_MIND_PATH__, 'utf8');
+        const catMindSource = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__CAT_MIND_PATH__);
 
         class EventTargetLike {
           constructor() { this.listeners = new Map(); }
@@ -1156,7 +1156,7 @@ def test_cat_mind_phase1_runtime_observes_without_dispatching_actions():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
 
         class EventTargetLike {{
           constructor() {{
@@ -1395,7 +1395,7 @@ def test_cat_mind_debug_setting_can_use_query_local_storage_or_explicit_global()
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           addEventListener() {{}}
           dispatchEvent() {{ return true; }}
@@ -1428,8 +1428,8 @@ def test_cat_mind_debug_overlay_is_absent_by_default_and_renders_when_enabled():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const mindSource = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
-        const debugSource = fs.readFileSync({json.dumps(str(CAT_MIND_DEBUG_PATH))}, 'utf8');
+        const mindSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
+        const debugSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_DEBUG_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1504,7 +1504,7 @@ def test_cat_mind_selector_defers_provider_checks_and_requests_only_after_gates(
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1616,7 +1616,7 @@ def test_cat_mind_phase1_deduplicates_same_timestamp_observations():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1655,7 +1655,7 @@ def test_cat_mind_phase1_treats_unchanged_desktop_polls_as_heartbeats():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1830,7 +1830,7 @@ def test_cat_mind_phase1_filters_noisy_or_unknown_observations():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1878,7 +1878,7 @@ def test_cat_mind_phase1_maps_desktop_observation_edges():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1931,7 +1931,7 @@ def test_cat_mind_phase1_pngtuber_return_preserves_its_summary_for_greeting():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1980,7 +1980,7 @@ def test_cat_mind_selector_dispatches_one_async_request_and_records_started_life
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -2224,7 +2224,7 @@ def test_cat_mind_small_move_uses_started_lifecycle_and_completion_feedback():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -2341,7 +2341,7 @@ def test_cat_mind_autonomous_clock_uses_elapsed_time_thresholds_and_stops_on_ret
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -2460,7 +2460,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3258,7 +3258,7 @@ def test_cat_mind_all_registered_actions_use_the_same_independent_cooldown_sort_
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3433,8 +3433,8 @@ def test_cat_mind_need_and_cadence_use_the_shared_monotonic_response_curve():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const sourceText = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
-        const closeIndex = sourceText.lastIndexOf('}})();');
+        const sourceText = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
+        const closeIndex = sourceText.lastIndexOf('    installObservationListeners();');
         assert.ok(closeIndex > 0);
         const source = sourceText.slice(0, closeIndex) +
           'window.__testCatMindNeedContribution = getNeedContribution;' +
@@ -3529,7 +3529,7 @@ def test_cat_mind_cat1_overflow_decay_starts_at_comfort_band_without_changing_lo
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3587,7 +3587,7 @@ def test_cat_mind_explicit_yarn_intent_respects_provider_and_started_lifecycle()
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3732,7 +3732,7 @@ def test_cat_mind_yarn_intent_decays_and_repeated_near_offers_saturate():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3826,7 +3826,7 @@ def test_cat_mind_physical_activity_is_bounded_and_deduplicated():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3939,7 +3939,7 @@ def test_cat_mind_user_and_completed_action_feedback_updates_only_its_defined_fi
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4034,7 +4034,7 @@ def test_cat_mind_bubble_pop_satisfies_need_instead_of_feeding_an_action_loop():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4088,7 +4088,7 @@ def test_cat_mind_phase4_return_episode_uses_only_strict_completed_chapters():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4416,7 +4416,7 @@ def test_cat_mind_phase4_return_summary_draft_is_consumed_once():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4464,8 +4464,8 @@ def test_cat_mind_phase4_return_attaches_once_then_preserves_existing_silent_fal
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const catMindSource = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
-        const autoGoodbyeSource = fs.readFileSync({json.dumps(str(APP_AUTO_GOODBYE_PATH))}, 'utf8');
+        const catMindSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
+        const autoGoodbyeSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(APP_AUTO_GOODBYE_PATH))});
         const websocketSource = fs.readFileSync({json.dumps(str(APP_WEBSOCKET_PATH))}, 'utf8');
         const websocketGateStart = websocketSource.indexOf('const CAT_GREETING_SILENT_BELOW_SECONDS');
         const websocketGateEnd = websocketSource.indexOf('\\n', websocketGateStart) + 1;

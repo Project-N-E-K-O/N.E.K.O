@@ -1,3 +1,4 @@
+import { registerChatFeatures } from '../features';
 import { ensureAppShellRegistry } from '../runtime-registry';
 import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-registry';
 import { registerChatHostCoreDomain } from '../chat-host';
@@ -13,3 +14,4 @@ registerChatHostCoreDomain(registry);
 registerChatHostSurfaceDomain(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);
+registerChatFeatures(registry);

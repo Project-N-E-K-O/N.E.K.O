@@ -1,4 +1,56 @@
-(function () {
+import type { AutostartProvider, AutostartStatus } from './app-autostart-provider';
+import type { PromptFetchOptions, PromptShared, PromptWindow } from './prompt-types';
+
+interface PromptServerState {
+    status?: string;
+    autostart_enabled?: boolean;
+    completed_at?: number;
+    deferred_until?: number;
+    can_never_remind?: boolean;
+}
+interface PromptResponse {
+    state?: PromptServerState;
+    already_acknowledged?: boolean;
+    should_prompt?: boolean;
+    prompt_reason?: string;
+    prompt_token?: string;
+}
+interface PromptDecision {
+    decision: 'never' | 'later' | 'accept';
+    prompt_token: string;
+    autostart_provider?: string;
+    result?: 'enabled' | 'approval_pending' | 'failed';
+    error?: string;
+}
+interface HeartbeatBatch {
+    foregroundDelta: number;
+    homeInteractionsDelta: number;
+    chatTurnsDelta: number;
+    voiceSessionsDelta: number;
+    heartbeatToken: string | null;
+}
+type Capability = Pick<AutostartStatus, 'supported' | 'enabled' | 'authoritative' | 'provider'>;
+interface StatusOptions {
+    source?: string;
+    silent?: boolean;
+    maxAgeMs?: number;
+    force?: boolean;
+    invalidateAuthoritative?: boolean;
+}
+declare const window: Window & typeof globalThis & PromptWindow & {
+    nekoAutostartProvider?: AutostartProvider;
+    nekoPromptShared?: PromptShared;
+    appAutostartPrompt?: { init(): void };
+    __NEKO_TUTORIAL_STARTUP_SETTLED__?: boolean;
+    CharacterPersonalityOnboarding?: {
+        whenSettled(): Promise<void>;
+        overlay?: HTMLElement;
+        pendingResumeAfterTutorial?: boolean;
+    };
+    i18next?: { language?: string };
+};
+
+export function init(): void {
     'use strict';
 
     const HEARTBEAT_INTERVAL_MS = 15000;
@@ -9,7 +61,7 @@
     const AUTOSTART_PROMPT_COORDINATION_KEY = 'home-autostart-prompt';
     const AUTOSTART_PROMPT_PRIORITY = 100;
     const AUTOSTART_PROMPT_VOICE_BASE_URL = '/static/autostart_prompt_voices/';
-    const AUTOSTART_PROMPT_VOICE_LANGUAGES = {
+    const AUTOSTART_PROMPT_VOICE_LANGUAGES: Record<string, string> = {
         'zh': 'zh-CN',
         'zh-cn': 'zh-CN',
         'zh-hans': 'zh-CN',
@@ -38,18 +90,18 @@
         loggerName: 'AutostartPrompt',
     });
 
-    const mod = {};
+    const mod = {} as { init(): void };
     const state = {
         initialized: false,
-        heartbeatTimer: null,
-        fastHeartbeatTimer: null,
+        heartbeatTimer: null as ReturnType<typeof setInterval> | null,
+        fastHeartbeatTimer: null as ReturnType<typeof setTimeout> | null,
         requestInFlight: false,
         pendingHeartbeatAfterFlight: false,
-        pendingHeartbeatBatch: null,
+        pendingHeartbeatBatch: null as HeartbeatBatch | null,
         promptOpen: false,
-        lastPromptTokenSeen: null,
+        lastPromptTokenSeen: null as string | null,
         pendingForegroundMs: 0,
-        foregroundStartedAt: null,
+        foregroundStartedAt: null as number | null,
         pendingWeakHomeInteractions: 0,
         pendingChatTurns: 0,
         pendingVoiceSessions: 0,
@@ -58,11 +110,11 @@
         autostartEnabled: false,
         autostartSupported: true,
         autostartStatusLoaded: false,
-        autostartStatusRequestInFlight: null,
+        autostartStatusRequestInFlight: null as Promise<Capability> | null,
         autostartStatusAuthoritative: false,
         autostartProvider: '',
         autostartStatusUpdatedAt: 0,
-        pendingDecisionPayload: null,
+        pendingDecisionPayload: null as PromptDecision | null,
         foregroundTrackingReady: false,
         foregroundGateStarted: false,
         foregroundTrackingBlockedHeartbeat: false,
@@ -73,7 +125,7 @@
     const logFlow = promptTools.logFlow;
     const translate = promptTools.translate;
     const normalizeMs = promptTools.normalizeMs;
-    const requestJson = promptTools.requestJson;
+    const requestJson: (url: string, options?: PromptFetchOptions) => Promise<PromptResponse> = promptTools.requestJson;
     const requestPromptDisplay = promptTools.requestPromptDisplay;
     const isWeakHomePointerTarget = promptTools.isWeakHomePointerTarget;
     const isWeakHomeFocusTarget = promptTools.isWeakHomeFocusTarget;
@@ -115,7 +167,7 @@
         };
     }
 
-    function isAutostartStatusFresh(maxAgeMs) {
+    function isAutostartStatusFresh(maxAgeMs: number) {
         if (!state.autostartStatusLoaded || state.autostartStatusUpdatedAt <= 0) {
             return false;
         }
@@ -134,7 +186,7 @@
         return null;
     }
 
-    function applyServerState(serverState, source) {
+    function applyServerState(serverState: PromptServerState, source: string) {
         if (!serverState || typeof serverState !== 'object') {
             return;
         }
@@ -169,7 +221,7 @@
         }
     }
 
-    function applyAutostartCapabilityState(response) {
+    function applyAutostartCapabilityState(response: Capability) {
         state.autostartStatusLoaded = true;
         state.autostartSupported = response && response.supported !== false;
         state.autostartEnabled = !!(response && response.enabled);
@@ -178,7 +230,8 @@
         state.autostartStatusUpdatedAt = Date.now();
     }
 
-    function isTransientError(error) {
+    function isTransientError(value: unknown) {
+        const error = value as { status?: number; code?: string; message?: string } | null;
         const status = Number(error && error.status);
         if (Number.isFinite(status)) {
             if (status >= 500) {
@@ -239,7 +292,7 @@
 
     let autostartChangedListenerInstalled = false;
 
-    function handleAutostartStatusChanged(event) {
+    function handleAutostartStatusChanged(event: Event & { detail?: AutostartStatus }) {
         const detail = event && event.detail;
         if (
             detail
@@ -266,7 +319,7 @@
         scheduleFastHeartbeat();
     }
 
-    async function postDecision(payload) {
+    async function postDecision(payload: PromptDecision) {
         try {
             const response = await requestJson('/api/autostart-prompt/decision', {
                 method: 'POST',
@@ -293,7 +346,7 @@
         }
     }
 
-    async function postShownAck(promptToken) {
+    async function postShownAck(promptToken: string) {
         if (!promptToken) return;
         try {
             const response = await requestJson('/api/autostart-prompt/shown', {
@@ -325,7 +378,7 @@
         }
     }
 
-    async function loadAutostartStatus(options) {
+    async function loadAutostartStatus(options?: StatusOptions) {
         const requestOptions = options || {};
 
         if (state.autostartStatusRequestInFlight) {
@@ -386,7 +439,7 @@
         return request;
     }
 
-    async function ensureAutostartStatusFresh(options) {
+    async function ensureAutostartStatusFresh(options?: StatusOptions) {
         const requestOptions = options || {};
         const maxAgeMs = normalizeMs(requestOptions.maxAgeMs) || AUTOSTART_STATUS_MAX_AGE_MS;
         if (!requestOptions.force && isAutostartStatusFresh(maxAgeMs)) {
@@ -494,7 +547,7 @@
                 }
             }
 
-            const payload = {
+            const payload: Record<string, number | string | boolean> = {
                 foreground_ms_delta: activeBatch.foregroundDelta,
                 home_interactions_delta: activeBatch.homeInteractionsDelta,
                 chat_turns_delta: activeBatch.chatTurnsDelta,
@@ -619,11 +672,11 @@
     }
 
     function waitForTutorialStartupBarrier() {
-        return new Promise((resolve) => {
+        return new Promise<void>((resolve) => {
             let moduleUnavailableFallbackExpired = false;
             let quietSince = 0;
-            let pollTimer = null;
-            let fallbackTimer = null;
+            let pollTimer: ReturnType<typeof setInterval> | undefined;
+            let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
             let done = false;
 
             const finish = function () {
@@ -721,7 +774,7 @@
             || state.deferredUntil > Date.now();
     }
 
-    function noteWeakHomeInteraction(source, target) {
+    function noteWeakHomeInteraction(source: string, target: EventTarget | null) {
         state.pendingWeakHomeInteractions += 1;
         logFlow('weak-action', {
             source: source,
@@ -731,7 +784,7 @@
         scheduleFastHeartbeat();
     }
 
-    async function handlePromptAcceptance(promptToken) {
+    async function handlePromptAcceptance(promptToken: string) {
         try {
             const response = await enableAutostart();
             if (response && response.requires_approval) {
@@ -768,7 +821,8 @@
             });
             scheduleFastHeartbeat();
         } catch (error) {
-            const message = error && error.message ? error.message : String(error);
+            const detail = error as { message?: string } | null;
+            const message = detail && detail.message ? detail.message : String(error);
             console.warn('[AutostartPrompt] failed to enable autostart:', error);
             await postDecision({
                 decision: 'accept',
@@ -789,7 +843,7 @@
         }
     }
 
-    async function canShowPrompt(promptToken) {
+    async function canShowPrompt(promptToken: string) {
         if (state.promptOpen) {
             return false;
         }
@@ -816,7 +870,7 @@
         return typeof window.showDecisionPrompt === 'function';
     }
 
-    function normalizeAutostartPromptVoiceLanguage(rawLanguage) {
+    function normalizeAutostartPromptVoiceLanguage(rawLanguage: string | null) {
         const normalized = String(rawLanguage || '').trim().toLowerCase().replace(/_/g, '-');
         if (!normalized) {
             return '';
@@ -896,9 +950,9 @@
         };
     }
 
-    async function showPrompt(promptToken) {
+    async function showPrompt(promptToken: string) {
         state.promptOpen = true;
-        let promptVoice = null;
+        let promptVoice: ReturnType<typeof startAutostartPromptVoice> = null;
         const buttons = [
             {
                 value: 'later',
@@ -969,7 +1023,7 @@
         }
     }
 
-    async function maybeShowPrompt(promptToken) {
+    async function maybeShowPrompt(promptToken?: string) {
         if (!promptToken) {
             return;
         }
@@ -1065,4 +1119,4 @@
     };
 
     window.appAutostartPrompt = mod;
-})();
+}

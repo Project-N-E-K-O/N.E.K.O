@@ -47,7 +47,8 @@ PAGE_HTML = """<!doctype html>
 </script>
 <script src="/static/avatar/avatar-ui-icons.js"></script>
 <script src="/static/neko-ui.js"></script>
-<script src="/static/app/app-nekopower-ask.js"></script>
+<script src="/static/dist/app-shell/neko-agent-hud.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-nekopower-ask"></script>
 <script src="/static/agent-hud/agent-hud-view.js"></script>
 <script src="/static/common-ui-hud.js"></script>
 </body>

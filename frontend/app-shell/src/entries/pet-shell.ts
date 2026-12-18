@@ -1,3 +1,4 @@
+import { registerPetFeatures } from '../features';
 import { ensureAppShellRegistry } from '../runtime-registry';
 import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-registry';
 import { registerAvatarUiButtonsBaseDomain } from '../avatar/floating-controls';
@@ -21,3 +22,4 @@ registerChatHostCoreDomain(registry);
 registerChatHostSurfaceDomain(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);
+registerPetFeatures(registry);

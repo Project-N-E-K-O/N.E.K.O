@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.static_app_parts import read_path_or_parts
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -214,7 +215,7 @@ eval({provider_source});
 def test_native_frame_capture_is_used_by_stream_and_screenshot_paths() -> None:
     screen = read_text("static/app/app-screen.js")
     buttons = read_text("static/app/app-buttons.js")
-    proactive = read_text("static/app/app-proactive.js")
+    proactive = read_path_or_parts(ROOT / "static/app/app-proactive.js")
     websocket = read_text("static/app/app-websocket.js")
     avatar_popup = read_text("static/avatar/avatar-ui-popup.js")
 
@@ -341,7 +342,7 @@ def test_screening_callers_pick_pause_or_teardown_explicitly() -> None:
 
 def test_capture_consumers_handle_late_bridges_and_native_failures() -> None:
     websocket = read_text("static/app/app-websocket.js")
-    proactive = read_text("static/app/app-proactive.js")
+    proactive = read_path_or_parts(ROOT / "static/app/app-proactive.js")
     screen = read_text("static/app/app-screen.js")
 
     assert "reannounceCaptureBridgeWhenReady(_thisSocket, 0)" in websocket

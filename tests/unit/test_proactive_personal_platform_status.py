@@ -8,6 +8,7 @@ from main_routers.cookies_login_router import (
     delete_platform_cookies,
     get_all_cookies_status,
 )
+from tests.static_app_parts import read_path_or_parts
 
 
 @pytest.mark.asyncio
@@ -58,7 +59,7 @@ def test_personal_dynamic_platform_contract_matches_scraper_sources():
     }
 
     root = Path(__file__).resolve().parents[2]
-    source = (root / "static/app/app-proactive.js").read_text(encoding="utf-8")
+    source = read_path_or_parts(root / "static/app/app-proactive.js")
     assert "info.has_cookies && info.supports_personal_dynamic === true" in source
 
 

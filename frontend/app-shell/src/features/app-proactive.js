@@ -15,7 +15,7 @@
  *   - captureCanvasFrame / captureFrameFromStream / acquireOrReuseCachedStream (screen-capture helpers)
  *   - fetchBackendScreenshot / scheduleScreenCaptureIdleCheck (screen-capture helpers)
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -3352,4 +3352,4 @@
                 || S.isProactiveChatRunning || (Date.now() - (S.userRecentSpeechTime || 0) < 2000)) };
     };
     window.appProactive = mod;
-})();
+}

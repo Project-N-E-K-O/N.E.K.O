@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import read_path_or_parts
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,7 +27,7 @@ MUSIC_PLAYER_TEMPLATES = (ROOT / "templates" / "index.html", ROOT / "templates" 
 
 def test_music_dispatch_waits_for_media_and_reports_real_failure():
     source = MUSIC_UI_PATH.read_text(encoding="utf-8")
-    dispatch_source = APP_CHAT_PATH.read_text(encoding="utf-8")
+    dispatch_source = read_path_or_parts(APP_CHAT_PATH)
 
     assert "waitForMusicMediaReady" in source
     assert "const result = await executePlay(" in source
@@ -47,7 +48,7 @@ def test_music_dispatch_waits_for_media_and_reports_real_failure():
     assert "window.dispatchMusicPlayDetailed" in dispatch_source
     assert "window.dispatchMusicPlay = async function" in dispatch_source
     assert "sendMusicMessageDetailed(trackInfo, true, options)" in dispatch_source
-    assert "return new Promise(function (resolve)" in dispatch_source
+    assert "return new Promise<DispatchResult>(function (resolve)" in dispatch_source
     assert "musicDispatchResult(false, 'ui_not_ready', false)" in dispatch_source
     assert "result.ok === true && options.source === 'proactive'" in dispatch_source
     assert "return 'queued'" not in dispatch_source
@@ -208,9 +209,9 @@ def test_exact_http_allowlist_is_carried_without_enabling_http_proxy():
 def test_proactive_music_reuses_one_card_scope_and_only_shortens_intermediate_attempts():
     # Proactive delivery now offers consent; the player still owns its normal
     # media readiness/fallback behavior for explicit user and plugin requests.
-    source = PROACTIVE_UI_PATH.read_text(encoding="utf-8")
+    source = read_path_or_parts(PROACTIVE_UI_PATH)
     player_source = MUSIC_UI_PATH.read_text(encoding="utf-8")
-    controller = (ROOT / "static/app/app-recommendations.js").read_text(encoding="utf-8")
+    controller = read_path_or_parts(ROOT / "static/app/app-recommendations.js")
     assert "nekoMusicRecommendations.offer(result.music_recommendation" in source
     assert "window.dispatchMusicPlayDetailed" not in source
     assert "window.dispatchMusicPlay(" not in source
@@ -226,7 +227,7 @@ def test_proactive_music_reuses_one_card_scope_and_only_shortens_intermediate_at
     assert "cardScopeId: 'recommendation:' + id" in controller
     assert "const MUSIC_MEDIA_LOAD_TIMEOUT_MS = 10000" in player_source
     for template in MUSIC_PLAYER_TEMPLATES:
-        assert "app/app-recommendations.js?v=" in template.read_text(encoding="utf-8")
+        assert 'data-init-domain="app-recommendations"' in template.read_text(encoding="utf-8")
 
 
 def test_music_candidate_fallback_preserves_and_finalizes_only_the_matching_card_scope():
@@ -260,7 +261,7 @@ def test_music_candidate_fallback_preserves_and_finalizes_only_the_matching_card
 
 
 def test_proactive_request_rechecks_music_state_before_search():
-    source = PROACTIVE_UI_PATH.read_text(encoding="utf-8")
+    source = read_path_or_parts(PROACTIVE_UI_PATH)
     player_source = MUSIC_UI_PATH.read_text(encoding="utf-8")
 
     assert "const isMusicOccupied = () =>" in player_source
@@ -299,7 +300,7 @@ def test_new_track_cancels_pending_media_readiness_wait():
 
 
 def test_websocket_reconnect_invalidates_pending_music_dispatches():
-    chat_source = APP_CHAT_PATH.read_text(encoding="utf-8")
+    chat_source = read_path_or_parts(APP_CHAT_PATH)
     player_source = MUSIC_UI_PATH.read_text(encoding="utf-8")
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
     connect_source = websocket_source.split(

@@ -52,7 +52,8 @@ function createRuntime() {
   window.window = window;
   vm.createContext(window);
   for (const path of ['static/js/theater_transport.js', 'static/app/app-theater-runtime.js']) {
-    vm.runInContext(fs.readFileSync(path, 'utf8'), window, { filename: path });
+    vm.runInContext(path === 'static/app/app-theater-runtime.js'
+      ? require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(path) : fs.readFileSync(path, 'utf8'), window, { filename: path });
   }
   return {
     window, requests, listeners, callbacks, runtime: window.nekoTheaterRuntime,

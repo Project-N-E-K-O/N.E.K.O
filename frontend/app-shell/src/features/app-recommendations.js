@@ -1,5 +1,5 @@
 /* Shared recommendation choices and evidence for web and Electron chat hosts. */
-(function () {
+export function init() {
     'use strict';
     const KEY = 'neko.music-recommendation-event.v1.';
     const CAPTURE_KEY = 'neko.recommendation-capture.v2.';
@@ -806,4 +806,4 @@
     observePageConfig();
     requestSnapshot();
     void flush();
-})();
+}
