@@ -101,7 +101,7 @@ Chat descriptor 只传当前选择和桌面契约，不传 Avatar pointer。桌�
 |---|---|
 | `static/app/app-react-chat-window/*` | 接收 React callback 并派发 Host 事件。 |
 | `static/app/app-buttons.js` | Host wire normalizer、冷却、发送、文本延后和 ack/turn 生命周期。 |
-| `static/app/app-websocket.js` | 接收并派发 `avatar_interaction_ack`。 |
+| `frontend/app-shell/src/websocket/handlers/agent-tasks.ts` | 接收并派发 `avatar_interaction_ack`。 |
 | `main_routers/websocket_router.py` | 把事件路由到当前 session manager。 |
 | `main_logic/core/greeting.py` | 去重、后端冷却、会话守卫、临时 prompt、turn meta 和最终 ack。 |
 | `config/prompts/avatar_interaction_contract.py` | Python 唯一公开 payload normalizer 和 tool/action/intensity/special-field 契约。 |
