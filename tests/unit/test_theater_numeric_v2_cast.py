@@ -702,6 +702,201 @@ def test_archiving_retracts_carried_attempts_again_under_the_renamed_cast_charac
     assert write_payloads[0]["theater_character_id"] == _CAST_ID
 
 
+def test_archiving_follows_a_rename_after_an_identity_conflict_on_a_carried_retraction(
+    tmp_path, monkeypatch
+):
+    """An identity refusal follows a rename that landed before memory handled the request."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+    retraction_payloads: list[dict] = []
+    writes: list[str] = []
+    write_payloads: list[dict] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            retraction_payloads.append(kwargs["json"])
+            if len(retractions) == 1:
+                # Memory sees the old name already owned by a successor while the cast
+                # character itself answers to the new name.
+                manager.cast_name = "改后的猫娘"
+                return SimpleNamespace(
+                    status_code=409,
+                    is_success=False,
+                    content=b"{}",
+                    json=lambda: {
+                        "status": "error",
+                        "ok": False,
+                        "error_code": "theater_character_identity_mismatch",
+                    },
+                )
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        writes.append(unquote(url))
+        write_payloads.append(kwargs["json"])
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_conflict").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        receipt_path = (
+            tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+        )
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt["pending_retractions"] = [
+            {
+                "archive_request_id": "theater_archive_earlier",
+                "archive_attempt": 1,
+                "archive_through_revision": 1,
+            }
+        ]
+        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        archived = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert archived.status_code == 200, archived.text
+    assert len(retractions) == 2, retractions
+    assert "/internal/memory/新猫娘/theater/retract" in retractions[0]
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1]
+    assert [payload["archive_request_id"] for payload in retraction_payloads] == [
+        "theater_archive_earlier",
+        "theater_archive_earlier",
+    ]
+    assert all(payload["theater_character_id"] == _CAST_ID for payload in retraction_payloads)
+    assert writes and "/cache/改后的猫娘" in writes[0], writes
+    assert write_payloads[0]["theater_character_id"] == _CAST_ID
+
+
+def test_skipping_follows_a_rename_after_an_identity_conflict_on_the_staged_retraction(
+    tmp_path, monkeypatch
+):
+    """The staged archive's own retraction follows a rename after an identity refusal."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+    retraction_payloads: list[dict] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            retraction_payloads.append(kwargs["json"])
+            if len(retractions) == 1:
+                manager.cast_name = "改后的猫娘"
+                return SimpleNamespace(
+                    status_code=409,
+                    is_success=False,
+                    content=b"{}",
+                    json=lambda: {
+                        "status": "error",
+                        "ok": False,
+                        "error_code": "theater_character_identity_mismatch",
+                    },
+                )
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        # The first archive attempt fails, leaving the summary staged as possibly written.
+        return SimpleNamespace(is_success=False, content=b"{}", json=lambda: {"ok": False})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_conflict_skip").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        assert client.post(f"{_BASE}/session/archive", json=body).status_code == 502
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 200, skipped.text
+    assert len(retractions) == 2, retractions
+    assert "/internal/memory/新猫娘/theater/retract" in retractions[0]
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1]
+    assert [payload["archive_request_id"] for payload in retraction_payloads] == [
+        ended["archive_request_id"],
+        ended["archive_request_id"],
+    ]
+    assert all(payload["theater_character_id"] == _CAST_ID for payload in retraction_payloads)
+
+
+def test_skipping_keeps_a_failure_when_an_identity_conflict_does_not_follow_a_rename(
+    tmp_path, monkeypatch
+):
+    """A conflict that persists under the same name is reported, not retried or marked skipped."""
+
+    _, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[dict] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(kwargs["json"])
+            return SimpleNamespace(
+                status_code=409,
+                is_success=False,
+                content=b"{}",
+                json=lambda: {
+                    "status": "error",
+                    "ok": False,
+                    "error_code": "theater_character_identity_mismatch",
+                },
+            )
+        return SimpleNamespace(is_success=False, content=b"{}", json=lambda: {"ok": False})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_conflict_same_name").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        assert client.post(f"{_BASE}/session/archive", json=body).status_code == 502
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 502, skipped.text
+    assert skipped.json()["reason"] == "numeric_archive_memory_failed"
+    assert len(retractions) == 1, retractions
+    assert all(payload["theater_character_id"] == _CAST_ID for payload in retractions)
+
+
 def _carry_a_pending_retraction(tmp_path, ended) -> None:
     """Hand an earlier attempt's retraction to the receipt, as a replaced receipt does."""
 
@@ -1009,8 +1204,8 @@ def test_forget_uses_the_name_a_rename_moved_to_after_the_drain(tmp_path, monkey
     )
     draining = numeric_theater_router._drain_queued_retractions
 
-    async def renaming_drain(config_manager, store, binding):
-        drained = await draining(config_manager, store, binding)
+    async def renaming_drain(config_manager, store, binding, **kwargs):
+        drained = await draining(config_manager, store, binding, **kwargs)
         # The rename lands after the binding was resolved and before the by-name forget.
         manager.current_name = "改后的猫娘"
         return drained
@@ -1426,8 +1621,8 @@ def test_forget_retracts_in_flight_attempts_under_the_name_a_rename_moved_to(tmp
     )
     draining = numeric_theater_router._drain_queued_retractions
 
-    async def renaming_drain(config_manager, store, binding):
-        drained = await draining(config_manager, store, binding)
+    async def renaming_drain(config_manager, store, binding, **kwargs):
+        drained = await draining(config_manager, store, binding, **kwargs)
         # The rename lands while the character lock is released and the queue is empty.
         manager.current_name = "改后的猫娘"
         return drained
@@ -1904,7 +2099,9 @@ def test_forget_follows_a_rename_that_lands_while_retracting_its_attempts(tmp_pa
         "theater_archive_earlier_second",
     ]
     assert posted_payloads[3]["story_id"] == _STORY_ID
-    assert all(payload["theater_character_id"] == _CURRENT_ID for payload in posted_payloads)
+    # The current character's own path predates casting and must not add the
+    # receiver-side roster read as a completion condition.
+    assert all("theater_character_id" not in payload for payload in posted_payloads)
 
 
 def test_forget_stops_retracting_attempts_once_the_character_no_longer_resolves(tmp_path, monkeypatch):

@@ -2391,6 +2391,7 @@ async def archive_numeric_session(request: Request):
                         config_manager,
                         store,
                         retraction_binding,
+                        cast_authorized=cast_admitted,
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     )
                     if drained is None:
@@ -2407,6 +2408,7 @@ async def archive_numeric_session(request: Request):
                         config_manager,
                         retraction_binding,
                         receipt,
+                        cast_authorized=cast_admitted,
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     )
                     if carried is False:
@@ -2472,7 +2474,9 @@ async def archive_numeric_session(request: Request):
                         "theater_forget_marker": forget_marker or None,
                         # The name below is only a route; the receiver verifies it
                         # still belongs to this id before writing into its memory.
-                        **_theater_character_identity_fields(retraction_binding),
+                        **_theater_character_identity_fields(
+                            retraction_binding, cast_authorized=cast_admitted,
+                        ),
                     },
                     timeout=8.0,
                 )
@@ -2631,6 +2635,7 @@ async def skip_numeric_session_archive(request: Request):
                         config_manager,
                         store,
                         binding,
+                        cast_authorized=cast_admitted,
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     ) is None:
                         return _error("numeric_end_receipt_character_mismatch", 409)
@@ -2654,6 +2659,7 @@ async def skip_numeric_session_archive(request: Request):
                             config_manager,
                             store,
                             retraction_binding,
+                            cast_authorized=cast_admitted,
                             guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                         )
                         if drained is None:
@@ -2666,6 +2672,7 @@ async def skip_numeric_session_archive(request: Request):
                             config_manager,
                             retraction_binding,
                             receipt,
+                            cast_authorized=cast_admitted,
                             guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                         )
                         if carried is False:
@@ -2689,8 +2696,22 @@ async def skip_numeric_session_archive(request: Request):
                                 # may already belong to someone else; the receipt stays pending.
                                 return _error("numeric_end_receipt_character_mismatch", 409)
                             retraction_binding = refreshed
-                            if not await _retract_archived_episode(retraction_binding, receipt):
+                            outcome = await _retract_archived_episode(
+                                retraction_binding, receipt, cast_authorized=cast_admitted
+                            )
+                            if outcome == "failed":
                                 return _error("numeric_archive_memory_failed", 502)
+                            if outcome == "identity_mismatch":
+                                renamed_after_conflict = _resolved_retraction_binding(
+                                    config_manager, receipt
+                                )
+                                if renamed_after_conflict is None:
+                                    return _error("numeric_end_receipt_character_mismatch", 409)
+                                if (
+                                    renamed_after_conflict["catgirl_name"]
+                                    == retraction_binding["catgirl_name"]
+                                ):
+                                    return _error("numeric_archive_memory_failed", 502)
                         renamed = _resolved_retraction_binding(config_manager, receipt)
                         if renamed is None:
                             # The character answers to no name now, so neither the receipt nor
@@ -2736,9 +2757,20 @@ def _receipt_archive_attempt(receipt: Mapping[str, Any]) -> int:
     return 0
 
 
-def _theater_character_identity_fields(binding: Mapping[str, Any]) -> dict[str, str]:
-    """Carry the authorized character id beside a by-name theater memory request."""
+def _theater_character_identity_fields(
+    binding: Mapping[str, Any],
+    *,
+    cast_authorized: bool,
+) -> dict[str, str]:
+    """Carry the character id only for requests the casting switch expanded access to.
 
+    The current character's own archive, skip and forget paths already existed before
+    casting; they must not gain a new authoritative-roster read as a completion
+    condition. Cast targets keep the receiver-side ownership check.
+    """
+
+    if not cast_authorized:
+        return {}
     character_id = str(binding.get("character_id") or "").strip()
     return {"theater_character_id": character_id} if character_id else {}
 
@@ -2746,8 +2778,15 @@ def _theater_character_identity_fields(binding: Mapping[str, Any]) -> dict[str, 
 async def _retract_archived_episode(
     binding: Mapping[str, str],
     receipt: Mapping[str, Any],
-) -> bool:
-    """Ask the memory service to drop the capsule this receipt's archive may have written."""
+    *,
+    cast_authorized: bool,
+) -> Literal["ok", "identity_mismatch", "failed"]:
+    """Ask the memory service to drop the capsule this receipt's archive may have written.
+
+    Returns ``"identity_mismatch"`` separately from a generic failure: the receiver refused
+    the name because it no longer belongs to the carried character id, so callers may follow
+    a rename they can still resolve and authorize instead of reporting a service failure.
+    """
 
     from config import MEMORY_SERVER_PORT
     from utils.internal_http_client import get_internal_http_client
@@ -2767,14 +2806,24 @@ async def _retract_archived_episode(
                 # archive of this receipt uses a higher attempt number and still lands.
                 "archive_request_id": str(receipt.get("archive_request_id") or ""),
                 "archive_attempt": _receipt_archive_attempt(receipt),
-                **_theater_character_identity_fields(binding),
+                **_theater_character_identity_fields(binding, cast_authorized=cast_authorized),
             },
             timeout=8.0,
         )
         data = response.json() if response.content else {}
     except Exception:
-        return False
-    return bool(response.is_success and data.get("ok") is True)
+        return "failed"
+    if not isinstance(data, dict):
+        data = {}
+    if response.is_success and data.get("ok") is True:
+        return "ok"
+    if getattr(response, "status_code", None) == 409 and (
+        data.get("error_code") == "theater_character_identity_mismatch"
+        or data.get("detail") == "theater_character_identity_mismatch"
+        or data.get("message") == "theater_character_identity_mismatch"
+    ):
+        return "identity_mismatch"
+    return "failed"
 
 
 async def _retract_carried_episodes(
@@ -2782,6 +2831,7 @@ async def _retract_carried_episodes(
     binding: Mapping[str, str],
     receipt: Mapping[str, Any],
     *,
+    cast_authorized: bool,
     guard: Callable[[], None] | None = None,
 ) -> dict[str, str] | Literal[False] | None:
     """Retract every attempt a replaced end receipt handed over to this one.
@@ -2798,7 +2848,9 @@ async def _retract_carried_episodes(
     The memory service is keyed by name, so a capsule renamed away from the
     name this request used can answer with a zero-delete success while the
     capsule itself still exists in the new namespace; retry the same attempt
-    (bounded) under the new name before moving on to the next attempt.
+    (bounded) under the new name before moving on to the next attempt. An
+    identity-mismatch refusal follows the same rename check: a name already
+    owned by a successor retries under the name the character resolves to now.
 
     Returns the binding the last attempt used, ``False`` when the memory
     service refused an attempt, or ``None`` once the character no longer
@@ -2820,7 +2872,10 @@ async def _retract_carried_episodes(
             if refreshed is None:
                 return None
             settled = refreshed
-            if not await _retract_archived_episode(settled, payload):
+            outcome = await _retract_archived_episode(
+                settled, payload, cast_authorized=cast_authorized
+            )
+            if outcome == "failed":
                 return False
             renamed = None
             if str(settled.get("character_id") or ""):
@@ -2829,6 +2884,11 @@ async def _retract_carried_episodes(
                 )
                 if renamed is None:
                     return None
+            if outcome == "identity_mismatch":
+                if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                    return False
+                settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+                continue
             if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
                 break
             settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
@@ -2846,6 +2906,7 @@ async def _drain_queued_retractions(
     store: NumericV2ArchiveStore,
     binding: Mapping[str, str],
     *,
+    cast_authorized: bool,
     guard: Callable[[], None] | None = None,
 ) -> dict[str, str] | None:
     """Retract memory writes of end receipts that were deleted without a successor.
@@ -2902,7 +2963,10 @@ async def _drain_queued_retractions(
                 )
                 return None
             settled = refreshed
-            if not await _retract_archived_episode(settled, intent):
+            outcome = await _retract_archived_episode(
+                settled, intent, cast_authorized=cast_authorized
+            )
+            if outcome == "failed":
                 logger.warning(
                     "Numeric v2 queued memory retraction failed; kept for retry: %s",
                     intent.get("archive_request_id"),
@@ -2912,8 +2976,9 @@ async def _drain_queued_retractions(
             # answer a fresh retraction with a zero-delete success. Ask where the character is now
             # before the intent is marked done: retract again under the new name, and leave the
             # whole queue alone while the character resolves to no name at all. The answer is
-            # re-checked after *every* successful request, including the retried one, so an intent
-            # is never completed under a name the character has already left again.
+            # re-checked after *every* request, including a retried one and an identity-mismatch
+            # refusal from a name already handed to a successor, so an intent is never completed
+            # under a name the character has already left again.
             renamed = None
             if str(settled.get("character_id") or ""):
                 renamed = _resolved_retraction_binding(
@@ -2925,19 +2990,27 @@ async def _drain_queued_retractions(
                         intent.get("archive_request_id"),
                     )
                     return None
-            if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
-                try:
-                    await store.mutate(store.complete_retract_intent, intent)
-                except (
-                    NumericV2ArchiveError,
-                    MaintenanceModeError,
-                    OSError,
-                    NumericV2StoreRevisionConflictError,
-                ):
-                    # Retracting again later is idempotent.
-                    logger.warning("Numeric v2 cannot drop a completed retraction", exc_info=True)
+            if renamed is not None and renamed["catgirl_name"] != settled["catgirl_name"]:
+                settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+                continue
+            if outcome == "identity_mismatch":
+                logger.warning(
+                    "Numeric v2 queued memory retraction hit an unresolved identity conflict; "
+                    "kept for retry: %s",
+                    intent.get("archive_request_id"),
+                )
                 break
-            settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+            try:
+                await store.mutate(store.complete_retract_intent, intent)
+            except (
+                NumericV2ArchiveError,
+                MaintenanceModeError,
+                OSError,
+                NumericV2StoreRevisionConflictError,
+            ):
+                # Retracting again later is idempotent.
+                logger.warning("Numeric v2 cannot drop a completed retraction", exc_info=True)
+            break
         else:
             # The name changed again after every retry. Leave the intent queued and stop the queue
             # rather than confirming a retraction under a name that is already stale.
@@ -2956,6 +3029,8 @@ async def _retract_forgotten_attempts(
     config_manager: Any,
     binding: Mapping[str, str],
     obligations: list[Mapping[str, Any]],
+    *,
+    cast_authorized: bool,
 ) -> None:
     """Best-effort retract of the unresolved archive attempts a forget deletes.
 
@@ -2981,7 +3056,10 @@ async def _retract_forgotten_attempts(
                 )
                 return
             settled = refreshed
-            if not await _retract_archived_episode(settled, obligation):
+            outcome = await _retract_archived_episode(
+                settled, obligation, cast_authorized=cast_authorized
+            )
+            if outcome == "failed":
                 logger.warning(
                     "Numeric v2 forget could not retract an in-flight archive attempt: %s",
                     obligation.get("archive_request_id"),
@@ -2997,6 +3075,16 @@ async def _retract_forgotten_attempts(
                         "Numeric v2 forget stops retracting attempts while its character has no name"
                     )
                     return
+            if outcome == "identity_mismatch":
+                if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                    logger.warning(
+                        "Numeric v2 forget leaves an attempt with an unresolved identity conflict "
+                        "to the story tombstone: %s",
+                        obligation.get("archive_request_id"),
+                    )
+                    break
+                settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+                continue
             if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
                 break
             settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
@@ -3207,7 +3295,12 @@ async def forget_numeric_story_memory(request: Request):
                         )
             # Retractions carry the name the queue settled on: the drain itself may have found the
             # character renamed, and the old name may already belong to a successor.
-            retraction_binding = await _drain_queued_retractions(config_manager, archive_store, binding)
+            retraction_binding = await _drain_queued_retractions(
+                config_manager,
+                archive_store,
+                binding,
+                cast_authorized=character_lock_held,
+            )
             if retraction_binding is None:
                 # No name to address now; the durable intent keeps the forget retryable.
                 return _error("catgirl_changed_requires_refresh", 409)
@@ -3224,7 +3317,12 @@ async def forget_numeric_story_memory(request: Request):
                     return _error("catgirl_changed_requires_refresh", 409)
                 retraction_binding = refreshed
                 binding = refreshed
-            await _retract_forgotten_attempts(config_manager, retraction_binding, in_flight)
+            await _retract_forgotten_attempts(
+                config_manager,
+                retraction_binding,
+                in_flight,
+                cast_authorized=character_lock_held,
+            )
             # The durable intent above makes every later step retryable. The current
             # character's round trip runs without the global character lock (the memory
             # service may wait behind /settle compression for it); a cast target holds it.
@@ -3241,7 +3339,9 @@ async def forget_numeric_story_memory(request: Request):
                 f"{quote(retraction_binding['catgirl_name'], safe='')}/theater/forget",
                 json={
                     "story_id": story_id,
-                    **_theater_character_identity_fields(retraction_binding),
+                    **_theater_character_identity_fields(
+                        retraction_binding, cast_authorized=character_lock_held,
+                    ),
                 },
                 timeout=8.0,
             )
