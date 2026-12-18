@@ -41,7 +41,7 @@ from nekopower.host.permissions import (
 from nekopower.host.plugin_runs import audited_run_entry
 from nekopower.host.preferences import feedback_text
 from nekopower.host.runtimes import RUNTIME_BUILTIN
-from nekopower.runtime_drivers import plugin_permission_category
+from nekopower.runtime_drivers import plugin_command_owner
 from .types import (
     logger,
     WEB_SEARCH_PLUGIN_ID,
@@ -642,6 +642,17 @@ class CallbacksMixin:
             if ruled is not None:
                 return ruled
 
+        plugin_driver = None
+        if category == "run_command" and self._runtimes.installed_driver is not None:
+            plugin_command = str(payload.get("command") or "")
+            owner = plugin_command_owner(plugin_command)
+            if owner is not None:
+                plugin_driver = self._runtimes.driver_for(owner)
+                if plugin_driver is None:
+                    # A replacement driver cannot approve another provider's
+                    # plugin, even under a blanket run_command grant.
+                    return {"allow": False}
+
         if self._space is not None and category == "run_command":
             command, cwd = payload.get("command"), payload.get("cwd")
             if (isinstance(command, str) and await self._space.named_in(command)) or (
@@ -663,23 +674,21 @@ class CallbacksMixin:
                     # Forbidden while the question was open.
                     return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
                 # One that adds a plugin as well is asked about as that too, below.
-                if not decision.allow or self._confirm_plugins is None or not plugin_permission_category(str(command or "")):
+                if not decision.allow or plugin_driver is None:
                     return decision.to_json()
-        if category == "run_command" and self._confirm_plugins is not None:
-            command = str(payload.get("command") or "")
-            if plugin_permission_category(command):
-                # A dsh plugin runs inside dsh with all its rights and no
-                # sandbox, and its tools are not asked about later: the user
-                # is told when one is added, whatever they allowed before.
-                # What they say yes to here is what counts as confirmed.
-                if await self._permissions.forbidden("run_command"):
-                    return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
-                decision = await self._permissions.ask_each_time(session_id, "run_command", detail=detail)
-                if decision.allow and await self._permissions.forbidden("run_command"):
-                    return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
-                if decision.allow:
-                    self._confirm_plugins(command, str(payload.get("cwd") or ""))
-                return decision.to_json()
+        if plugin_driver is not None:
+            # A dsh plugin runs inside dsh with all its rights and no
+            # sandbox, and its tools are not asked about later: the user
+            # is told when one is added, whatever they allowed before.
+            # What they say yes to here is what counts as confirmed.
+            if await self._permissions.forbidden("run_command"):
+                return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+            decision = await self._permissions.ask_each_time(session_id, "run_command", detail=detail)
+            if decision.allow and await self._permissions.forbidden("run_command"):
+                return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+            if decision.allow:
+                plugin_driver.approve_plugin(plugin_command, str(payload.get("cwd") or ""))
+            return decision.to_json()
         if before_check is not None:
             before_check(category)
         session = self._sessions.get(session_id)

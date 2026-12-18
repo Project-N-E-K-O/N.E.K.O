@@ -255,8 +255,6 @@ class TaskAgentManager(
             dsh=dsh,
             dsh_factory=dsh_runtime_factory,
         )
-        driver = self._runtimes.installed_driver
-        self._confirm_plugins = driver.approve_plugin if driver is not None else None
         self._sessions: dict[str, _Session] = {}
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
