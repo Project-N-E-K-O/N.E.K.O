@@ -1,5 +1,6 @@
 """Resolved decisions on real game state; no model, user files or live services."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -44,8 +45,12 @@ async def test_live_scores_and_confirmed_results_must_not_cross_phases(chat, mat
     await chat.aclose()
 
 
+@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.parametrize("predicted", [False, True])
 @pytest.mark.parametrize("fits", [False, True])
-async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request(chat, match, monkeypatch, fits):
+async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request(
+    chat, match, monkeypatch, fits, early, predicted,
+):
     from main_logic import intent_decision
     from main_logic.omni_offline_client import TurnContext
     from main_logic.role_runtime import intent_routing, resources
@@ -59,7 +64,7 @@ async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     match()
     runtime.interrupt(chat.manager)
-    turn, reader = expression.prepare_input(chat, "这局比分多少？", "text")
+    turn, reader = expression.prepare_input(chat, "这局比分多少？" if predicted else "现在几比几", "text")
     intent_routing.dispatch(turn, domain="game")
     task = chat.component("expression").intent_task
     recall = SimpleNamespace(content="原召回")
@@ -72,12 +77,17 @@ async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request
         TurnContext(resident=SimpleNamespace(content="k" * padding), ephemeral=recall), reader,
     )
     assert context.advice_room() == room
+    if early:
+        # The independent decision supplies a fact before the prompt is assembled.
+        await asyncio.sleep(0)
+        assert chat.component("games").pending_fact.payload == fact
     request = context.request_ephemeral()
     assert request.content.endswith(recall.content)
-    assert ("game_observation" in request.content) is fits
+    projected = fits and (predicted or early)
+    assert ("game_observation" in request.content) is projected
     await task
     cards = chat.manager.render_chat_blocks
-    if fits:
+    if projected:
         cards.assert_not_awaited()
     else:
         cards.assert_awaited_once()
@@ -231,10 +241,36 @@ async def test_unpredicted_recall_only_projects_a_confirmed_result_before_first_
     assert await choice.apply("game_last", {}, "request") == "11 : 10"
     assert read() is None
     read, choice = prepare()
-    assert await choice.apply("game_last", {}, "request") is None
+    delivery = asyncio.create_task(choice.apply("game_last", {}, "request"))
+    await asyncio.sleep(0)
     assert json.loads(read()) == {"game_observation": fact}
+    assert await delivery is None
     assert "not evidence" not in read()
     state["last_state"]["seq"] += 1
     assert read() is None
     chat.manager.session.stream_text.assert_not_called()
+    await chat.aclose()
+
+
+@pytest.mark.parametrize("change", ["no_reader", "new_score", "new_round", "interruption"])
+async def test_unconsumed_game_fact_has_one_bounded_receipt_or_expires(chat, match, monkeypatch, change):
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    state = match()
+    runtime.interrupt(chat.manager)
+    turn = expression.Turn(chat, "现在几比几", "text", chat.input_revision)
+    reader = install_game._prepare(turn)
+    delivery = asyncio.create_task(intent_game.capture(turn).apply("game_score", {}, "request"))
+    await asyncio.sleep(0)
+    assert not delivery.done()
+    if change == "new_score":
+        state["last_state"]["score"]["ai"] += 1
+    elif change == "new_round":
+        match(activation="next")
+    elif change == "interruption":
+        runtime.interrupt(chat.manager)
+    if change != "no_reader":
+        assert reader() is None
+    result = await asyncio.wait_for(delivery, 2)
+    assert result == ("87654 : 76543" if change == "no_reader" else None)
+    assert reader() is None
     await chat.aclose()

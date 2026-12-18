@@ -1240,6 +1240,7 @@ class StreamingMixin:
                         record_data, ingress_time=self._user_input_ingress_time(message),
                     )
                     role_reader = None
+                    role_rotation = None
                     if (
                         not local_read and not is_sticker_msg and is_chat_input_source(message_source)
                         and isinstance(role_session, OmniOfflineClient)
@@ -1247,7 +1248,12 @@ class StreamingMixin:
                     ):
                         from main_logic.role_runtime import expression
 
-                        role_turn, role_reader = expression.prepare_input(self._role_runtime, record_data, "text")
+                        # Readers can cross exactly this input's speech change.
+                        # Reserve the id now, but only claim it under the lock below.
+                        role_rotation = (getattr(self, "current_speech_id", None), str(uuid4()))
+                        role_turn, role_reader = expression.prepare_input(
+                            self._role_runtime, record_data, "text", speech_rotation=role_rotation,
+                        )
                     # Update user activity timestamp (symmetric with handle_input_transcript / _record_external_user_input).
                     # The idle-reset loop uses this field for silence duration; omitting it for text
                     # would make text-only sessions always appear silent ≥ 30 min and reset incorrectly.
@@ -1347,7 +1353,13 @@ class StreamingMixin:
                                 )
                             sticker_requeued = True
                         else:
-                            new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
+                            # If another speaker intervened, discard the reservation
+                            # and answer the user with a fresh id.
+                            if role_rotation is not None and role_rotation[0] == self.current_speech_id:
+                                reply_sid = role_rotation[1]
+                            else:
+                                reply_sid = str(uuid4())
+                            new_user_sid = rotate_manager_speech_id(self, reply_sid)
                             # Like handle_new_message: synchronously flip _preempted in the same critical section
                             # as writing sid, preventing prepare_proactive_delivery from intervening between lock
                             # release and fire() to overwrite the new user sid.

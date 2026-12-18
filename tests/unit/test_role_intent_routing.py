@@ -447,3 +447,61 @@ async def test_browser_replay_local_question_is_not_repeated_by_card(chat, monke
     await _finish(owner)
     assert "viewing_replay" in intent_decision.decide.await_args.kwargs["options"]
     owner.manager.render_chat_blocks.assert_not_awaited()
+
+
+@pytest.mark.parametrize("window", ["control", "before_rotation", "before_capture"])
+async def test_browser_replay_cannot_span_an_extra_speech_rotation(chat, monkeypatch, window):
+    owner, _, _ = chat
+    manager = owner.manager
+    view = _browser_comment(owner, monkeypatch)
+    original, revision = manager.current_speech_id, owner.input_revision
+    text = "你刚才说什么？" if window == "before_rotation" else "刚才那句俏皮话我漏听了，能给我补一下嘛？"
+    message = {"input_type": "text", "source": "react-chat-window", "data": text}
+    drop = {"input_type": "text", "source": "avatar-drop", "data": "A dropped file", "memory_text": "file.txt"}
+    decisions = []
+    release = asyncio.Event()
+
+    async def decide(*args, options, **kwargs):
+        decisions.append((manager.current_speech_id, "viewing_replay" in options))
+        await release.wait()
+        return _choice("viewing_replay")
+
+    intent_decision.decide.side_effect = decide
+    if window == "before_rotation":
+        # The text reader exists, but this turn has not claimed its reply speech yet.
+        activity = manager.send_user_activity
+
+        async def overlap(speech):
+            manager.send_user_activity = activity
+            await activity(speech)
+            await manager.stream_data(drop)
+
+        manager.send_user_activity = overlap
+        await manager.stream_data(message)
+    elif window == "before_capture":
+        # Text inputs are independent websocket tasks. The second one can rotate
+        # speech again before the first one's background decision starts.
+        await asyncio.gather(manager.stream_data(message), manager.stream_data(drop))
+    else:
+        await manager.stream_data(message)
+    advice = None
+    if window == "before_rotation":
+        typed = manager.session.stream_text.await_args
+        assert typed.args[0] == text
+        context = typed.kwargs.get("turn_context")
+        if context and context.read_advice:
+            advice = context.read_advice()
+    release.set()
+    await _finish(owner)
+    assert owner.input_revision == revision + 1
+    replies = [data["sid"] for event, data in manager.state.events if event == core.SessionEvent.USER_INPUT]
+    assert len({original, *replies}) == (2 if window == "control" else 3)
+    assert manager.current_speech_id == replies[-1]
+    if window == "control":
+        assert decisions == [(replies[0], True)]
+        manager.render_chat_blocks.assert_awaited_once()
+        return
+    assert "原来还有备用仓" not in (advice or "")
+    manager.render_chat_blocks.assert_not_awaited()
+    assert not decisions or decisions == [(replies[-1], False)]
+    assert view._receipt is None

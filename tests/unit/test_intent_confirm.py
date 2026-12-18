@@ -15,6 +15,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.unit]
 
 @pytest.fixture
 async def roles(monkeypatch):
+    monkeypatch.delenv("NEKO_ACTIVITY_TRACKER_REMOTE", raising=False)
+    monkeypatch.delenv("ACTIVITY_TRACKER_REMOTE", raising=False)
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     monkeypatch.setattr(composition, "install", expression.install)
@@ -175,7 +177,6 @@ async def test_timely_click_survives_slow_close_only_for_the_original_target(rol
 
 @pytest.mark.parametrize("flag", ["NEKO_ACTIVITY_TRACKER_REMOTE", "ACTIVITY_TRACKER_REMOTE"])
 async def test_remote_backend_never_opens_an_unanswerable_role_card(roles, monkeypatch, flag):
-    monkeypatch.delenv("NEKO_ACTIVITY_TRACKER_REMOTE", raising=False)
     monkeypatch.setenv(flag, "1")
     manager = roles["A"]
     turn, _ = expression.prepare_input(manager._role_runtime, "synthetic", "text")
@@ -191,6 +192,45 @@ async def test_remote_switch_withdraws_a_pending_local_question(roles, monkeypat
     assert (await _reply(frame, choice="yes")).status_code == 409
     assert not await pending
     assert not await _waiting()
+
+
+@pytest.mark.parametrize("outcome", ["sent", "failed", "expired", "interrupted"])
+async def test_only_a_completed_opening_frame_can_be_listed_or_answered(roles, monkeypatch, outcome):
+    manager = roles["A"]
+    release = asyncio.Event()
+
+    async def send(frame):
+        if frame["question"] is not None:
+            await release.wait()
+            if outcome == "failed":
+                raise OSError("opening failed")
+
+    if outcome == "expired":
+        monkeypatch.setattr(intent_confirm, "CARD_SECONDS", 0.05)
+    manager.websocket.send_json.side_effect = send
+    frame, pending = await _ask(manager)
+    try:
+        snapshot = await _waiting()
+        early = await _reply(frame, choice="yes")
+        if outcome == "interrupted":
+            runtime.interrupt(manager)
+        if outcome != "expired":
+            release.set()
+            await asyncio.sleep(0)
+        if outcome == "sent":
+            assert await _waiting() == [frame]
+            assert await _reply(frame, choice="yes") == {"success": True}
+        confirmed = await asyncio.wait_for(pending, 1)
+        assert not snapshot and early.status_code == 409
+        assert json.loads(early.body)["detail"]["code"] == "approval_conflict"
+        assert confirmed is (outcome == "sent")
+        assert not await _waiting()
+        stale = await _reply(frame, choice="yes")
+        assert stale.status_code == 409 and json.loads(stale.body)["detail"]["code"] == "not_taken"
+    finally:
+        if not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
 
 
 async def test_failed_send_and_cancelled_wait_never_leave_a_card(roles):

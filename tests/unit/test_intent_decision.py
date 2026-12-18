@@ -79,6 +79,41 @@ async def test_native_feedback_only_extracts_args_for_actionable_sources(setup, 
         assert setup.reserve.call_count == 2
 
 
+@pytest.mark.parametrize("action,source,allowed", [
+    ("work_timer", "context", False),
+    ("work_feedback", "context", True),
+    ("work_timer", "request", True),
+])
+async def test_native_argument_admission_matches_role_route(setup, monkeypatch, action, source, allowed):
+    from main_logic.role_runtime import expression, intent_routing, resources
+    from tests.unit.test_installed_work import _role
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    monkeypatch.setenv("NEKO_INTENT_LIMIT", "2")
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    setup.native.return_value = _native(action, source)
+    args = {"length": "brief"} if action == "work_feedback" else {"operation": "focus", "duration_s": 600}
+    setup.chat.return_value.content = json.dumps(dict(REPORT, action=action, source=source, args=args))
+    owner = _role()
+    try:
+        owner.component("work").select("leisure")
+        turn, _ = expression.prepare_input(owner, "input", "text")
+        result = await intent_routing._resolve(turn, owner.component("expression"), "work", turn.current, "en")
+        setup.native.assert_awaited_once()
+        assert setup.chat.await_count == int(allowed)
+        usage = resources.inference_budget.snapshot()["intent"]
+        assert usage["attempts"] == 1 + int(allowed) and usage["active"] == 0
+        if allowed:
+            assert result[1:] == (action, args, source)
+        else:
+            assert result is None
+            setup.reader.assert_awaited_once_with("decision")
+            setup.factory.assert_not_awaited()
+    finally:
+        await owner.aclose()
+
+
 async def test_native_then_extract_only_the_selected_schema(setup):
     result = await engine.decide("我想专心七分钟", ui_language="zh-CN", **setup.request)
     assert result == REPORT

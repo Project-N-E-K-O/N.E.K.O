@@ -176,15 +176,21 @@ def capture(turn) -> Offer | None:
             return _clock(turn, games, guess)
         elif games.read_revision != turn.revision and time.monotonic() < expires:
             if action in ("game_score", "game_last"):
-                latest = state.get("last_state")
-                if (install_game._score(game, latest, last=bool(last)) == (live or last)
-                        and (sequence is None or latest["seq"] == sequence)):
-                    if not games.supply(turn, state, {"game_observation": live or last}, sequence):
+                def unchanged():
+                    latest = state.get("last_state")
+                    return (current() and time.monotonic() < expires
+                            and install_game._score(game, latest, last=bool(last)) == (live or last)
+                            and (sequence is None or latest["seq"] == sequence))
+
+                if unchanged() and not await games.supply(turn, state, {"game_observation": live or last}, sequence):
+                    if unchanged():
                         return _scoreline(live or last)
             elif action == "game_guide":
                 topic = args["topic"]
                 page = game_handbook.resolve(game, mode, language, topic)
-                if page is not None and not games.supply(turn, state, {"gameTutorial": page}):
+                if page is not None and not await games.supply(turn, state, {"gameTutorial": page}):
+                    if not current() or time.monotonic() >= expires:
+                        return None
                     if "text" in page:
                         return page["text"]
                     if topic == "light":

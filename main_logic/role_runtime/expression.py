@@ -27,14 +27,10 @@ class Turn:
     revision: int
     can_read_advice: bool = field(default=True, kw_only=True)
     speech_rotation: tuple[str | None, str] | None = field(default=None, kw_only=True, repr=False)
-    input_speech_id: str | None = field(init=False, repr=False, compare=False)
     _scope: SessionScope = field(init=False, repr=False, compare=False)
     _reload_generation: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        # Text prepares local readers before rotating speech. Its background
-        # decision must bind to the same preceding speech, even after rotation.
-        object.__setattr__(self, "input_speech_id", getattr(self.owner.manager, "current_speech_id", None))
         object.__setattr__(self, "_reload_generation", self.owner.reload_generation)
         object.__setattr__(self, "_scope", SessionScope(self.owner))
 
@@ -229,6 +225,7 @@ def register(
 
 def prepare_input(
     owner: RoleRuntime | None, text: str, source: Literal["text", "voice"],
+    *, speech_rotation: tuple[str | None, str] | None = None,
 ) -> tuple[Turn | None, Reader | None]:
     """Keep the accepted input even when no local source recognized the words."""
     if owner is None or not text.strip() or not owner.current():
@@ -236,7 +233,7 @@ def prepare_input(
     expression = owner.component("expression")
     if expression is None:
         return None, None
-    turn = Turn(owner, text, source, owner.input_revision)
+    turn = Turn(owner, text, source, owner.input_revision, speech_rotation=speech_rotation)
     return turn, expression.prepare(turn)
 
 

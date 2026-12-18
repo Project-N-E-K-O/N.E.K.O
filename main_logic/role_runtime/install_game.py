@@ -70,6 +70,7 @@ class _PendingFact:
     payload: dict | None = None
     sequence: int | None = None
     requested: bool = False
+    projected: asyncio.Event | None = None
 
 
 def _prepare(turn: expression.Turn) -> expression.Reader | None:
@@ -104,12 +105,19 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
 
         if not settings.intent_enabled():
             return None
-        games.pending_fact = ready
+    games.pending_fact = ready
 
     from main_logic.omni_offline_client._turn_context import AdviceProjection
 
     def read(available):
         ready.requested = True
+        try:
+            return project(available)
+        finally:
+            if ready.projected is not None:
+                ready.projected.set()
+
+    def project(available):
         payload = ready.payload
         if (not payload or not turn.current() or time.monotonic() >= ready.expires or _live(name) is not state
                 or state.get("_route_activation_id") != activation or state.get("game_type") != game
@@ -155,16 +163,30 @@ class _Games:
         self.choice = None
         self.revoke = expression.register(owner, "games", _prepare, priority=60)
 
-    def supply(self, turn, state, payload, sequence=None):
-        """Give the existing expression reader a fact only before its first read."""
+    async def supply(self, turn, state, payload, sequence=None):
+        """Only the background receipt waits. The prompt reader stays synchronous."""
         pending = self.pending_fact
-        if (not turn.can_read_advice or pending is None or pending.requested or pending.payload
+        if (not turn.can_read_advice or pending is None or pending.requested
                 or pending.revision != turn.revision or pending.scene != self.scene(state)
                 or time.monotonic() >= pending.expires):
             return False
         pending.payload = payload
         pending.sequence = sequence
-        return True
+        pending.projected = asyncio.Event()
+        try:
+            # A different subject may win, or the prompt may have no room at
+            # all. Leave time for the local card within the original fact TTL.
+            async with asyncio.timeout(min(0.5, pending.expires - time.monotonic())):
+                await pending.projected.wait()
+        except TimeoutError:
+            # No projection in time. The caller may still deliver the local card.
+            pass
+        finally:
+            pending.projected = None
+            if self.read_revision != turn.revision:
+                # A later retry must not repeat a fact handed to the card.
+                pending.payload = None
+        return self.read_revision == turn.revision
 
     def scene(self, state):
         """Only identity and timing, never the raw game state or chat history."""

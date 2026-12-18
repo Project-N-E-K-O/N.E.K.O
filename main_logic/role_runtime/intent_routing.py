@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from . import resources, settings
 from .expression import Turn
-from .intent import Offer
+from .intent import Offer, source_allowed
 from .partitions import Partition
 from .runtime import SessionScope
 
@@ -160,7 +160,7 @@ async def _resolve(turn, expression, domain, current, language):
         source, confidence = result.get("source"), result.get("confidence")
         if (type(action) is not str or action not in actions or type(args) is not dict
                 or type(confidence) not in (int, float) or not 0.8 <= confidence <= 1
-                or not (source == "request" or (source == "context" and action == "work_feedback"))):
+                or not source_allowed(action, source)):
             return None
         choice = {"action": action, "source": source}
         revision = owner.kernel.publish(branch, choice, ttl=_INTENT.ttl, expected_revision=0)

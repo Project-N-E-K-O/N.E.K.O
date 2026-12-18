@@ -44,6 +44,7 @@ class _Question:
         loop = asyncio.get_running_loop()
         self.deadline = loop.time() + CARD_SECONDS
         self.choice = loop.create_future()
+        self.delivered = False
 
     def same_target(self):
         manager = self.turn.owner.manager
@@ -109,17 +110,17 @@ async def ask(turn: Turn, question: str) -> bool:
     inbox.interrupt()
     card = _Question(turn, question)
     inbox.pending, inbox.revision = card, turn.revision
+    # A client may see its frame before send_json finishes. Keep it identifiable
+    # for a retry, but neither list it nor accept an answer during delivery.
     _open[card.task_id] = card
     try:
         async with asyncio.timeout_at(card.deadline):
             await card.controller.send_json(card.frame())
-        if not card.same_target():
-            return False
-        # The click is timed at acceptance, not when this task resumes or
-        # the closing frame drains. A late answer cannot resolve the choice.
         remaining = card.deadline - asyncio.get_running_loop().time()
-        if not card.choice.done() and remaining > 0:
-            await asyncio.wait((card.choice,), timeout=remaining)
+        if remaining <= 0 or inbox.pending is not card or not card.same_target():
+            return False
+        card.delivered = True
+        await asyncio.wait((card.choice,), timeout=remaining)
         approved = card.choice.done() and card.choice.result() and inbox.pending is card
     except Exception:
         # An unsent or expired question cannot grant permission.
@@ -147,16 +148,18 @@ def _waiting(card: _Question, managers) -> bool:
 
 
 def waiting_rows(managers) -> list[dict]:
-    return [card.frame() for card in list(_open.values()) if _waiting(card, managers)]
+    return [card.frame() for card in list(_open.values()) if card.delivered and _waiting(card, managers)]
 
 
-def answer(task_id: str, payload: dict, managers) -> bool:
-    """Consume one exact question. A note beside a Yes may change the request."""
+def answer(task_id: str, payload: dict, managers) -> bool | None:
+    """Consume one exact question. None means this card is still being delivered."""
     if not is_task_id(task_id) or not isinstance(payload, dict):
         return False
     card = _open.get(task_id)
     if card is None or payload.get("question_id") != card.id or not _waiting(card, managers):
         return False
+    if not card.delivered:
+        return None
     choice = payload.get("choice")
     extra = payload.keys() - {"question_id", "choice", "text", "note"}
     plain = all(isinstance(payload.get(k, ""), str) and not payload.get(k, "").strip()

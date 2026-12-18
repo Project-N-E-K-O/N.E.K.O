@@ -1511,9 +1511,11 @@ async def proxy_commission_answer(commission_id: str, payload: dict = Body(...))
     commissions: they are answered here, in this process.
     """
     if intent_confirm.is_task_id(commission_id):
-        if intent_confirm.answer(commission_id, payload, _intent_managers()):
+        accepted = intent_confirm.answer(commission_id, payload, _intent_managers())
+        if accepted:
             return {"success": True}
-        return JSONResponse({"success": False, "detail": {"code": "not_taken"}}, status_code=409)
+        code = "approval_conflict" if accepted is None else "not_taken"
+        return JSONResponse({"success": False, "detail": {"code": code}}, status_code=409)
     if nekopower_enable.is_task_id(commission_id):
         return await _answer_enable_nekopower_card(commission_id, payload)
     if _is_self_settings_task_id(commission_id):

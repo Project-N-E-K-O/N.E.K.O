@@ -16,6 +16,7 @@ from config.prompts.prompts_role_intent import (
     role_intent_data,
     role_intent_prompt,
 )
+from main_logic.role_runtime.intent import source_allowed
 from utils.decision_client import ChoiceQuestion, DecisionClient, routing
 from utils.free_route import free_route_region
 
@@ -217,6 +218,8 @@ async def decide(
                     selected = _native_selection(response.answers, options)
                     if not selected or not slots.get(selected["action"]):
                         return selected
+                    if not source_allowed(selected["action"], selected["source"]):
+                        return None
 
             # A slow decision or pooled-client setup can leave too little time
             # for a second request. Check again just before spending its slot.
