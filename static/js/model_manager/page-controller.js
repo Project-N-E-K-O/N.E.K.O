@@ -629,10 +629,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     // ======================== 删除对话框焦点与叠层管理 ========================
     const deleteModalFocus = window.createModelManagerDeleteModalFocus({ document });
     const {
-        hasTopLevelOverlayModal,
-        getDeleteModalFocusables,
-        focusDeleteModal,
-        ensureDeleteModalFocus,
         openDeleteModalFocus,
         closeDeleteModalFocus,
         syncDeleteModalFocusAfterConfirm,
@@ -663,16 +659,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const {
         deleteMMDModelModal,
         deleteMMDAnimationModal,
-        showDeleteMMDModelModal,
         hideDeleteMMDModelModal,
-        updateConfirmDeleteMMDButton,
-        loadMMDUserModels,
-        deleteSelectedMMDModels,
-        showDeleteMMDAnimationModal,
         hideDeleteMMDAnimationModal,
-        updateConfirmDeleteMMDAnimationButton,
-        loadMMDUserAnimations,
-        deleteSelectedMMDAnimations,
     } = mmdDeleteModals;
     mmdDeleteModals.bindEvents();
 
@@ -698,10 +686,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         setMmdSettingsLoadPromise: (promise) => { _mmdSettingsLoadPromise = promise; },
     });
     const {
-        applyVrmOutlineWidth,
         setupMmdControlBindings,
         collectMmdSettings,
-        applyMmdSettings,
         loadMmdSettingsToUI,
         loadMmdSettingsFromServer,
         applyLightingValues,
