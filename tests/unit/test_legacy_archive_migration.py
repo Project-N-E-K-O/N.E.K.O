@@ -28,9 +28,8 @@ def _copies(rows):
     return Counter(json.dumps(row, sort_keys=True, ensure_ascii=False) for row in rows)
 
 
-@pytest.mark.parametrize("kind", ["fact", "reflection"])
+@pytest.mark.parametrize(("kind", "existing"), [("fact", False), ("reflection", False), ("fact", True)])
 @pytest.mark.parametrize("stop", ["first_shard", "second_shard", "sentinel"])
-@pytest.mark.parametrize("existing", [False, True])
 def test_interrupted_migration_keeps_partial_writes_private(tmp_path, monkeypatch, kind, stop, existing):
     """Neither a second-day write nor the final sentinel is a safe restart boundary."""
     flat = tmp_path / f"{kind}s_archive.json"
@@ -44,8 +43,9 @@ def test_interrupted_migration_keeps_partial_writes_private(tmp_path, monkeypatc
         {**entry, "id": 1},
         {**entry, "id": "1"},
         {"id": "later", "archived_at": "2026-01-02"},
-        {"text": "no id or date"},
     ]
+    if not existing:
+        rows.append({"text": "no id or date"})
     atomic_write_json(flat, rows)
     original = flat.read_bytes()
     extra = [{"id": "other", "text": "kept"}] if existing else []
@@ -90,6 +90,46 @@ def test_interrupted_migration_keeps_partial_writes_private(tmp_path, monkeypatc
     assert not flat.exists() and sentinel.exists()
     assert migrate() == (False, 0, 0)
     assert visible() == expected
+
+
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+@pytest.mark.parametrize("existing", ["empty", "unrelated", "during_staging"])
+def test_no_partial_publication_without_reader_deduplication(tmp_path, monkeypatch, kind, existing):
+    """No series of links can atomically publish these two archive days."""
+    flat = tmp_path / f"{kind}s_archive.json"
+    folder = tmp_path / f"{kind}_archive"
+    rows = [
+        {"text": "first", "archived_at": "2025-01-01"},
+        {"id": "second", "archived_at": "2025-01-02"},
+    ]
+    if kind == "reflection":
+        # Even stable reflection IDs are not deduplicated in archive reads.
+        rows[0]["id"] = "first"
+    atomic_write_json(flat, rows)
+    original = flat.read_bytes()
+    if existing != "during_staging":
+        folder.mkdir()
+    if existing == "unrelated":
+        atomic_write_json(folder / "2024-12-31_aaaaaaaa.json", [{"id": "keep"}])
+    before = {p.name: p.read_bytes() for p in folder.glob("*")}
+
+    def stage(path, data, **kwargs):
+        atomic_write_json(path, data, **kwargs)
+        if existing == "during_staging" and Path(path).name == shards.MIGRATION_SENTINEL_FILENAME:
+            folder.mkdir()
+
+    monkeypatch.setattr(shards, "atomic_write_json", stage)
+    monkeypatch.setattr(shards.os, "link", lambda *_: pytest.fail("partial publication would duplicate rows"))
+    for _ in range(2):
+        if kind == "fact":
+            assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+            visible = shards.read_fact_archive_sync(str(tmp_path), strict=True, identity_fn=_fact_scoped_identity)
+            assert visible == [*rows, *_rows(folder)]
+        else:
+            assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (False, 0, 0)
+        assert flat.read_bytes() == original
+        assert folder.is_dir() and {p.name: p.read_bytes() for p in folder.iterdir()} == before
+        assert not list(tmp_path.glob(".archive-import-*"))
 
 
 @pytest.mark.parametrize("fields", [{}, {"id": ""}, {"id": []}, {"id": None}])
