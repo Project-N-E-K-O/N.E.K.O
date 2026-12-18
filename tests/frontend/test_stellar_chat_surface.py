@@ -19,8 +19,9 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page
 
+from tests.chat_styles import read_chat_styles
+
 ROOT = Path(__file__).resolve().parents[2]
-STYLES_PATH = ROOT / "frontend/react-neko-chat/src/styles.css"
 BUNDLE_JS = ROOT / "static/react/neko-chat/neko-chat-window.iife.js"
 BUNDLE_CSS = ROOT / "static/react/neko-chat/neko-chat-window.css"
 ORIGIN = "http://stellar-chat.test"
@@ -39,7 +40,7 @@ SHORTHAND_BOLD_RE = re.compile(r"font\s*:\s*(?:600|700|800|900|bold)\b", re.IGNO
 
 
 def _extract_stellar_block() -> str:
-    text = STYLES_PATH.read_text(encoding="utf-8")
+    text = read_chat_styles()
     start_marker = text.index(STELLAR_START)
     banner_end = text.index("*/", start_marker) + 2
     end = text.index(STELLAR_END, banner_end)
@@ -103,9 +104,7 @@ def _route_local_assets(page: Page) -> None:
             if BUNDLE_CSS.exists():
                 route.fulfill(path=BUNDLE_CSS, content_type="text/css; charset=utf-8")
             else:
-                raw = STYLES_PATH.read_text(encoding="utf-8")
-                raw = re.sub(r"^@import[^;]*;\s*", "", raw, flags=re.MULTILINE)
-                route.fulfill(body=raw, content_type="text/css; charset=utf-8")
+                route.fulfill(body=read_chat_styles(), content_type="text/css; charset=utf-8")
             return
         if path.startswith("/static/"):
             rel = path.lstrip("/")

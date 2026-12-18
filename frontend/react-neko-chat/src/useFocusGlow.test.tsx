@@ -1,6 +1,6 @@
 import { render, cleanup } from '@testing-library/react';
 import { useRef } from 'react';
-import styles from './styles.css?raw';
+import styles from './styles.css?inline';
 import { FOCUS_BREATH_PERIOD_MS, FOCUS_GLOW_FPS, useFocusGlow } from './useFocusGlow';
 
 const FRAME_MS = 1000 / FOCUS_GLOW_FPS;

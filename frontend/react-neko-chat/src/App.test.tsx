@@ -13,7 +13,7 @@ import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } fro
 import { COMPACT_TOOLBAR_STORAGE_KEY } from './compactToolbarItems';
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
-import compactChatStyles from './styles.css?raw';
+import compactChatStyles from './styles.css?inline';
 
 // 收放的动画在「减少动效」下直接到位：只关心点了球以后请没请宿主收起的用例用它，不等动画
 function foldInstantly() {
