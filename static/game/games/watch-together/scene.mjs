@@ -164,8 +164,9 @@ export async function run(game, character, ui = {}) {
     // Like a new selection: a running preparation stops reporting, so its card goes too.
     // Its stage text would go stale, so say where a started job ends up instead.
     if(preparing)status(t(preparingJob ? 'preparingInBackground' : 'choose'));
-    selectionGeneration++;nextQueue.clear();queuedFor=null;ui.preparation?.(null);
-    try {await end();$('video').src=selected?.video || '';$('play').disabled=!selected;}
+    const selection=++selectionGeneration;
+    nextQueue.clear();queuedFor=null;ui.preparation?.(null);
+    try {await releaseSelection(selection);}
     finally {$('automatic-enabled').disabled=false;updatePrepareButtons();}
   }
   const seenVideos=new Set();
@@ -315,13 +316,8 @@ export async function run(game, character, ui = {}) {
     if(event.type==='error') {
       if(automatic.enabled)void end(true).then(()=>automatic.next()).catch(error=>status(error.message));
       else {
-        const selection=selectionGeneration;
-        status(t('prepareFailed'));$('play').disabled=true;
-        void end().catch(error=>status(error.message)).finally(()=>{
-          if(selection!==selectionGeneration || game.disposed)return;
-          $('video').src=selected?.video || '';
-          $('play').disabled=!selected;
-        });
+        status(t('prepareFailed'));
+        void releaseSelection(selectionGeneration);
       }
       return;
     }
@@ -340,6 +336,19 @@ export async function run(game, character, ui = {}) {
       .catch(error => status(error.message));
     if(event.type==='ended' && automatic.enabled){startIntermission();automatic.next();}
   };
+  async function releaseSelection(selection) {
+    $('play').disabled=true;
+    let failure;
+    try {
+      const result=await end();
+      if(result?.ok===false || result?.data?.ok===false)failure=result.data?.reason || result.error?.message || t('unknown');
+    } catch(error) {failure=error?.message || t('unknown');}
+    if(selection!==selectionGeneration || game.disposed)return false;
+    $('video').src=selected?.video || '';
+    $('play').disabled=!selected;
+    if(failure)status(failure);
+    return !failure;
+  }
   function end(keepRoute=false) {
     if(ending)return keepRoute?ending:ending.then(()=>end());
     ending=finishEnd(keepRoute).finally(()=>{ending=null;});
@@ -358,7 +367,7 @@ export async function run(game, character, ui = {}) {
     await writing; watch = null;
     // A torn-down session also forgets its in-flight live work, so the next one is not blocked by it.
     if (!keepRoute) { heldLines = []; heldEpoch++; liveFlight = null; intermission = null; }
-    if (!keepRoute && !['idle','ended','inactive'].includes(game.runtime.state)) await game.runtime.end({reason:'user_exit'});
+    if (!keepRoute && !['idle','ended','inactive'].includes(game.runtime.state)) return game.runtime.end({reason:'user_exit'});
   }
   async function load(row,keepRoute=false) {
     if(!keepRoute){automatic.stop();automaticPending=false;$('automatic-enabled').checked=false;}
@@ -414,6 +423,11 @@ export async function run(game, character, ui = {}) {
   }
   async function beginPlayback() {
     const selection = selectionGeneration;
+    // A failed end leaves the previous SDK route established. Retry its
+    // release only on an explicit Play, before starting a fresh route.
+    if(!media && !automatic.enabled && game.runtime.state==='degraded') {
+      if(!await releaseSelection(selection))return;
+    }
     const playback = ++playbackGeneration;
     const stale = () => selection !== selectionGeneration || playback !== playbackGeneration || game.disposed;
     $('play').disabled = true;

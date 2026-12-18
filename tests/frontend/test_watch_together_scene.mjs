@@ -658,12 +658,26 @@ await emptyAutomatic.elements.get('watch-stop').onclick();
 
 // A slow start may lose its turn to browser viewing before the library replies.
 // Keep the selection for a fresh Play, but only retry genuine playback failures.
-for (const mode of ['manual','automatic','ordinary-error']) {
+for (const mode of ['manual','automatic','cleanup-timeout','cleanup-twice','cleanup-refused','ordinary-error']) {
   const {game,elements}=await fixture(false,false,{total_tokens:1});
   const toggle=elements.get('automatic-enabled'), button=elements.get('play');
   const request=game.media.request, starts=[];
   let reply, mounts=0, plays=0, discoveries=0, releases=0;
-  game.runtime.end=async()=>{releases++;game.runtime.state='ended';};
+  const failures=mode==='cleanup-timeout'?1:mode.startsWith('cleanup-')?2:0;
+  const start=game.runtime.start.bind(game.runtime);
+  game.runtime.start=async payload=>{
+    // The SDK retains the established route after a rejected end.
+    if(game.runtime.state==='degraded')throw Error('previous route still active');
+    return start(payload);
+  };
+  game.runtime.end=async()=>{
+    if(++releases<=failures) {
+      game.runtime.state='degraded';
+      if(mode==='cleanup-refused' && releases===2)return {ok:false,data:{reason:'stop refused'}};
+      throw Error('stop timed out');
+    }
+    game.runtime.state='ended';
+  };
   game.media.request=async(action,payload)=>{
     if(action==='discover')discoveries++;
     if(action==='watch' && payload.action==='start') {
@@ -688,15 +702,23 @@ for (const mode of ['manual','automatic','ordinary-error']) {
     }
     await waitFor(()=>!!reply);
     reply({status:'superseded'});
-    await waitFor(()=>!button.disabled && !toggle.disabled);
+    await waitFor(()=>releases===1 && !toggle.disabled);
+    assert.equal(button.disabled,false,mode);
     assert.deepEqual([mounts,plays,discoveries,toggle.checked],[0,0,0,false],mode);
     assert.equal(starts[0].report_superseded,true);
     assert.equal(releases,1,'release playback before the next explicit Play');
     assert.equal(!!button.hidden,false);
-    assert.equal(elements.get('status').textContent,'watchTogether.ready');
+    assert.equal(elements.get('status').textContent,failures?'stop timed out':'watchTogether.ready');
+    if(failures===2) {
+      await button.onclick();
+      assert.equal(elements.get('status').textContent,mode==='cleanup-refused'?'stop refused':'stop timed out');
+      assert.deepEqual([starts.length,mounts,plays,discoveries],[1,0,0,0]);
+      assert.equal(button.disabled,false,'a failed retry must leave Play usable');
+    }
     // Another explicit Play can still receive an ordinary {id} from an older host.
     await button.onclick();
-    assert.deepEqual(starts.map(s=>[s.job,s.automatic]),[['selected',mode==='automatic'],['selected',false]]);
+    assert.deepEqual(starts.map(s=>[s.job,s.automatic]),[['selected',mode!=='manual'],['selected',false]]);
+    assert.equal(releases,failures+1,'only a manual retry should repair failed cleanup');
     assert.deepEqual([mounts,plays],[1,1]);
   } finally {
     globalThis.setTimeout=timer;
