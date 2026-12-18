@@ -16371,6 +16371,8 @@ def test_history_search_lists_hits_beside_their_context_and_returns_to_the_page(
     server = _serve_history(mock_page, {"测试猫娘": rows})
     _open_history(mock_page, running_server)
     scroller = mock_page.locator("#memory-history-items")
+    # The handwriting font can change row heights and Chromium's scroll anchor.
+    mock_page.evaluate("document.fonts.ready")
     mock_page.evaluate("document.getElementById('memory-history-items').scrollTop = 900")
     mock_page.wait_for_timeout(100)
     reading = _current_day(mock_page).get_attribute("data-day")
