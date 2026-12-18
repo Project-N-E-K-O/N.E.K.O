@@ -2,13 +2,15 @@ import json
 import re
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_STATE = ROOT / "static" / "app" / "app-state.js"
-APP_SETTINGS = ROOT / "static" / "app" / "app-settings.js"
+APP_SETTINGS = resolve_migrated_part_path(ROOT / "static" / "app" / "app-settings.js")
 APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
 AVATAR_MENU = ROOT / "static" / "avatar" / "avatar-ui-menu.js"
-SETTINGS_STORE = ROOT / "static" / "app" / "app-settings-store.js"
+SETTINGS_STORE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-settings-store.js")
 ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"
 LOCALE_DIR = ROOT / "static" / "locales"
 LOCALES = ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW")
@@ -461,11 +463,7 @@ def test_provider_preference_handshake_authority_mirrors_the_other_asr_keys() ->
 def test_settings_hydrated_event_fires_after_the_server_merge() -> None:
     # The open voice panel re-decides its local-ASR switch on this event; fired
     # before the merge it would still read the boot default preference.
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js").read_text(
-        encoding="utf-8"
-    )
+    source = APP_SETTINGS.read_text(encoding="utf-8")
     assert source.count("neko:conversation-settings-hydrated") == 1
     assert "new CustomEvent('neko:conversation-settings-hydrated')" in source
     # Both anchors live in the same GET-merge callback: the merge log line comes
@@ -481,11 +479,7 @@ def test_server_authoritative_provider_preference_is_not_filtered_as_stale() -> 
     # A peer window's server merge carries the provider preference as a
     # server-authoritative key (not an explicit change); discarding it as stale
     # would pin this window to an outdated preference forever.
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js").read_text(
-        encoding="utf-8"
-    )
+    source = APP_SETTINGS.read_text(encoding="utf-8")
     start = source.index("const providerPreferenceValueIsStale = !!meta")
     stale_rule = source[start:source.index(";", start)]
     assert "!providerPreferenceServerAuthoritative" in stale_rule
@@ -547,5 +541,3 @@ def test_asr_slot_overrides_the_voice_recognition_switches() -> None:
             assert voice.get(key), (locale, key)
             # One short status line: no trailing full stop.
             assert not voice[key].rstrip().endswith(("。", ".")), (locale, key)
-
-

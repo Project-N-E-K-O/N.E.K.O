@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, Route
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://neko.test"  # Only a name: every request is answered by the route below.
 STYLES = ["css/neko-ui.css", "css/neko-avatar-menu.css"]
@@ -95,7 +97,10 @@ def _mount(page: Page, *, width: int, height: int = 844, left: int = 16, languag
     for style in STYLES:
         page.add_style_tag(url=f"{ORIGIN}/static/{style}")
     for script in SCRIPTS:
-        page.add_script_tag(url=f"{ORIGIN}/static/{script}")
+        if script == "app/app-settings-store.js":
+            add_migrated_domain_bundle(page, "app-settings-store")
+        else:
+            page.add_script_tag(url=f"{ORIGIN}/static/{script}")
     words = json.loads((ROOT / f"static/locales/{language}.json").read_text(encoding="utf-8"))
     page.evaluate(MOUNT, [words, left])
     return errors

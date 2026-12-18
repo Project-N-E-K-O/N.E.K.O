@@ -9,10 +9,12 @@ import pytest
 
 from tests.node_harness import run_node_script
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-websocket.js"
 APP_STATE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-state.js"
-APP_SETTINGS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js"
+APP_SETTINGS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js")
 APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-capture.js"
 APP_BUTTONS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js"
 TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"

@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Locator, Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 ROOT = Path(__file__).resolve().parents[2]
 STYLES = [
     ROOT / "static" / "css" / "neko-ui.css",
@@ -144,7 +146,10 @@ def _install(page: Page, **overrides) -> list[str]:
     for style in STYLES:
         page.add_style_tag(path=str(style))
     for script in SCRIPTS:
-        page.add_script_tag(path=str(script))
+        if script.stem == "app-settings-store":
+            add_migrated_domain_bundle(page, "app-settings-store")
+        else:
+            page.add_script_tag(path=str(script))
     # The page really is bare: this is what the code under test must not lean on.
     assert page.evaluate(
         "['appState', 'live2dManager', 'saveNEKOSettings', 'CHAT_MODE_CONFIG', 'appVolume'].filter((name) => name in window)"

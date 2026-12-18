@@ -1,12 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
-const APP_CHARACTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
+const APP_CHARACTER_SOURCE = flatDomainScript('static/app/app-character.js');
 function mountGuideRelay(target, parts) {
     const relayMod = runMigratedPartInContext(
         'static/app/app-interpage/guide-message-relay.js',

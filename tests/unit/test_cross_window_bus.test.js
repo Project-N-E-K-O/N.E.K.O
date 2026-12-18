@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
@@ -1899,10 +1900,10 @@ test('1B-B1c chat.html loads app-settings-store.js after cross-window-bus.js and
     const pagesRouter = fs.readFileSync(path.join(REPO_ROOT, 'main_routers/pages_router.py'), 'utf8');
 
     const busIdx = chatHtml.indexOf('/static/app/cross-window-bus.js');
-    const storeIdx = chatHtml.indexOf('/static/app/app-settings-store.js?v={{ static_asset_version }}');
+    const storeIdx = chatHtml.indexOf('/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-settings-store"');
     const subtitleIdx = chatHtml.indexOf('/static/subtitle/subtitle-shared.js');
     const stateIdx = chatHtml.indexOf('/static/app/app-state.js');
-    const settingsIdx = chatHtml.indexOf('/static/app/app-settings.js');
+    const settingsIdx = chatHtml.indexOf('data-init-domain="app-settings"');
 
     assert.ok(busIdx >= 0, 'chat.html must include cross-window-bus.js');
     assert.ok(storeIdx > busIdx, 'chat.html must load app-settings-store.js after cross-window-bus.js');
@@ -1911,9 +1912,11 @@ test('1B-B1c chat.html loads app-settings-store.js after cross-window-bus.js and
     assert.ok(settingsIdx > storeIdx, 'chat.html must load app-settings-store.js before app-settings.js');
     const assetVersionTupleMatch = pagesRouter.match(/_YUI_GUIDE_ASSET_VERSION_PATHS\s*=\s*\(([\s\S]*?)\r?\n\)/);
     assert.ok(assetVersionTupleMatch, 'pages_router.py must define _YUI_GUIDE_ASSET_VERSION_PATHS tuple');
+    const shellPaths = pagesRouter.match(/_APP_SHELL_ASSET_VERSION_PATHS\s*=\s*\(([\s\S]*?)\r?\n\)/);
+    assert.ok(shellPaths && assetVersionTupleMatch[1].includes('*_APP_SHELL_ASSET_VERSION_PATHS'));
     assert.ok(
-        assetVersionTupleMatch[1].includes('"static/app/app-settings-store.js"'),
-        'pages_router.py must register static/app/app-settings-store.js inside _YUI_GUIDE_ASSET_VERSION_PATHS',
+        shellPaths[1].includes('"static/dist/app-shell/neko-chat-shell.iife.js"'),
+        'pages_router.py must track the chat shell providing app-settings-store inside _YUI_GUIDE_ASSET_VERSION_PATHS',
     );
 });
 
@@ -2019,7 +2022,7 @@ test('1B-B1c C6 bridge-command-bus & foundation stop writing deprecated localSto
 });
 
 test('1B-B1c subtitle-shared.js syncs across isolated /chat_full partition via CrossWindowBus with zero echo loop and notifies NekoSettingsStore', () => {
-    const STORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-settings-store.js'), 'utf8');
+    const STORE_SRC = flatDomainScript('static/app/app-settings-store.js');
     const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
 
     const relay = createPcPr3HostRelay();
@@ -2192,7 +2195,7 @@ test('1B-B1c tutorial settings-tour-flow & director-core prefer [data-neko-setti
 
 test('1B-B1c #709 #1 & #706 #5b: subtitle-shared persist:false skips Bus broadcast, monotonic writeId blocks same-partition rollback, and incoming normalization avoids redundant storage writes', () => {
     const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
-    const STORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-settings-store.js'), 'utf8');
+    const STORE_SRC = flatDomainScript('static/app/app-settings-store.js');
 
     // (1) persist: false must NOT broadcast over Bus or dirty peer localStorage; inbound persist: false is also ignored.
     {

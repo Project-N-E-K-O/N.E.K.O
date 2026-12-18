@@ -1,9 +1,10 @@
 import json
 import re
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
+
+from tests.static_app_parts import add_migrated_domain_bundle
 
 
 @pytest.mark.frontend
@@ -903,7 +904,7 @@ def test_maintenance_read_retry_keeps_startup_blocked_across_network_errors(mock
             };
         }
     """)
-    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
     page.wait_for_function("() => window.storageReads >= 3", timeout=5_000)
     expect(page.locator(".storage-location-error-text")).to_be_visible()
@@ -941,7 +942,7 @@ def test_maintenance_read_recovery_replaces_restart_preview_with_current_selecti
             };
         }
     """)
-    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.evaluate("() => { window.appStorageLocation.init().then(() => {window.started = true;}); }")
     keep_current = page.get_by_role("button", name="保持当前路径")
     keep_current.click(timeout=5_000)
@@ -978,7 +979,7 @@ def test_external_maintenance_does_not_revive_a_pending_completion_poll(mock_pag
             };
         }
     """)
-    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.wait_for_function("() => !!window.releaseCompletion")
     page.evaluate("""
         () => {

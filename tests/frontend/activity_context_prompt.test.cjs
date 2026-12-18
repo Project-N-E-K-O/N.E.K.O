@@ -2,6 +2,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const vm = require('node:vm');
 const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
@@ -156,7 +157,7 @@ function settingsBoot(store = new Map(), server = {}) {
     removeEventListener() {}, dispatchEvent() {},
     appContextPrompt: {syncSetting() {sandbox.synced = sandbox.window.appState.activityContextPromptEnabled;}},
   };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'static/app/app-settings.js'), 'utf8'), sandbox);
+  vm.runInNewContext(flatDomainScript('static/app/app-settings.js'), sandbox);
   return {sandbox, window: sandbox.window, listeners, store, posts};
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));

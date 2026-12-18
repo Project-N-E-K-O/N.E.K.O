@@ -7,13 +7,15 @@ import pytest
 
 from tests.node_harness import run_node_stdin
 
+from tests.static_app_parts import read_path_or_parts
+
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCALES = ("en", "ja", "ko", "zh-CN", "zh-TW", "ru", "pt", "es")
 
 
 def read_text(relative_path: str) -> str:
-    return (ROOT / relative_path).read_text(encoding="utf-8")
+    return read_path_or_parts(ROOT / relative_path)
 
 
 def test_templates_install_desktop_capture_provider_before_consumers() -> None:
