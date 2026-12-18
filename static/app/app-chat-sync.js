@@ -46,6 +46,7 @@
             cloud_model_upload_unavailable: 'errorServiceRejected',
             cloud_model_download_unavailable: 'errorServiceRejected',
             chat_sync_binding_changed: 'errorBindingChanged',
+            chat_sync_delete_bound_forbidden: 'cloudDeleteBoundForbidden',
             chat_sync_not_enabled: 'profileNeedsBinding',
             chat_sync_character_not_found: 'errorBindingChanged',
             character_profile_changed: 'errorProfileChanged',

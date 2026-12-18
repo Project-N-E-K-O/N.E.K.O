@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 
 from services.chat_sync.writer import store_connection
@@ -412,6 +413,16 @@ class DesktopProfileAdapter:
             self._validate_import_target(characters, import_candidate)
             return None
         raise ValueError("chat_sync_character_not_found")
+
+    async def has_local_character(self, uid) -> bool:
+        """Return whether a saved local character currently carries this durable UID."""
+        characters = await self.config.aload_characters()
+        if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
+            raise ValueError("chat_sync_unavailable")
+        return any(
+            isinstance(raw, dict) and get_character_uid(raw) == uid
+            for raw in characters["猫娘"].values()
+        )
 
     async def saved_default_version(self, uid, *, pending_only=False):
         """Read only the explicit choice, even when the rest of the local card cannot be exported."""
@@ -843,6 +854,94 @@ class DesktopProfileSync:
             await commit(self.store.complete_import, domain)
             return {"characterSyncId": uid, "displayName": name, "existing": existing, "enabled": True,
                     "profileHash": local["local_hash"]}
+
+    async def delete_cloud_role(self, uid):
+        """Permanently delete an unbound cloud role using a persisted idempotent operation ID."""
+        if not isinstance(uid, str) or not re.fullmatch(r"[0-9a-f]{32}", uid):
+            raise ValueError("invalid_chat_sync_character")
+        if self.adapter is None:
+            raise ValueError("chat_sync_unavailable")
+        writer_epoch = await asyncio.to_thread(self.runtime.writer.epoch)
+        async with self.lock:
+            token, fingerprint = await self.runtime._session()
+            owner = await self.runtime._identity(token)
+            from services.chat_sync.ledger import ChatDomain
+            domain = ChatDomain(owner, uid).key()
+            await self.runtime._same_session(fingerprint)
+            await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+
+            async def assert_unbound():
+                await self.runtime._same_session(fingerprint)
+                await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+                if hasattr(self.adapter, "has_local_character"):
+                    has_local = await self.adapter.has_local_character(uid)
+                else:
+                    raise ValueError("chat_sync_unavailable")
+                if has_local:
+                    raise ValueError("chat_sync_delete_bound_forbidden")
+                binding = await asyncio.to_thread(self.runtime.state.binding, uid)
+                if binding is not None:
+                    if binding["owner_id"] != owner:
+                        raise ValueError("chat_sync_account_mismatch")
+                    if binding.get("local_deleted_at") is None:
+                        raise ValueError("chat_sync_delete_bound_forbidden")
+                if await asyncio.to_thread(self.store.unfinished_import, domain) is not None:
+                    raise ValueError("chat_sync_delete_bound_forbidden")
+
+            await assert_unbound()
+
+            def persist_intent():
+                with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                    self.runtime.writer.require_epoch(writer_epoch)
+                    if self.runtime._closing:
+                        raise ValueError("chat_sync_closing")
+                    current_binding = self.runtime.state.binding(uid)
+                    if current_binding is not None:
+                        if current_binding["owner_id"] != owner:
+                            raise ValueError("chat_sync_account_mismatch")
+                        if current_binding.get("local_deleted_at") is None:
+                            raise ValueError("chat_sync_delete_bound_forbidden")
+                    if self.store.unfinished_import(domain) is not None:
+                        raise ValueError("chat_sync_delete_bound_forbidden")
+                    return self.runtime.state.get_or_create_cloud_deletion(owner, uid)
+
+            intent = await asyncio.to_thread(persist_intent)
+            if not intent["cloud_deleted"]:
+                from services.chat_sync.runtime import ChatSyncServiceError
+                try:
+                    receipt = await self.runtime._request(
+                        "DELETE",
+                        f"/prototype/chat-sync/characters/{uid}",
+                        token,
+                        body=_canonical({"operationId": intent["operation_id"]}),
+                        before_send=assert_unbound,
+                    )
+                except ChatSyncServiceError as error:
+                    if not error.character_deleted:
+                        raise
+                else:
+                    if (not isinstance(receipt, dict)
+                            or receipt.keys() != {"ownerId", "characterSyncId", "operationId", "deleted"}
+                            or receipt["ownerId"] != owner
+                            or receipt["characterSyncId"] != uid
+                            or receipt["operationId"] != intent["operation_id"]
+                            or receipt["deleted"] is not True):
+                        raise ValueError("invalid_chat_sync_response")
+                await self.runtime._same_session(fingerprint)
+
+                def record_deleted():
+                    with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                        self.runtime.writer.require_epoch(writer_epoch)
+                        self.runtime.state.mark_cloud_deleted(owner, uid, intent["operation_id"])
+
+                await asyncio.to_thread(record_deleted)
+
+            await assert_unbound()
+            await asyncio.to_thread(
+                self.runtime._purge_cloud_deleted_character,
+                owner, uid, intent["operation_id"], fingerprint, writer_epoch,
+            )
+            return {"characterSyncId": uid, "deleted": True}
 
     async def step(self, uid, *, presence=None, manual=False, choose_remote=False, local_hash=None, revision=None, confirm_rename=False,
                    initial_upload_only=False):

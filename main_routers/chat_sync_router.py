@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 from typing import Annotated, Literal
@@ -234,9 +235,46 @@ async def local_profile(character_uid: str, runtime: Runtime):
 async def cloud_characters(runtime: Runtime):
     """Cloud discovery is explicit and cannot create local characters."""
     try:
-        return await runtime.profiles.cloud_roles()
+        result = await runtime.profiles.cloud_roles()
     except ValueError as exc:
         raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
+    roles = result.get("characters") if isinstance(result, dict) else None
+    if not isinstance(roles, list):
+        return result
+    local_uids = {item["characterSyncId"] for item in await _characters()}
+    bindings_by_uid = {}
+    state = getattr(runtime, "state", None)
+    if state is not None and callable(getattr(state, "bindings", None)):
+        try:
+            bindings_by_uid = {item["character_uid"]: item for item in await asyncio.to_thread(state.bindings)}
+        except (ValueError, OSError, sqlite3.Error):
+            bindings_by_uid = {}
+    annotated = []
+    for role in roles:
+        if not isinstance(role, dict):
+            annotated.append(role)
+            continue
+        uid = role.get("characterSyncId")
+        binding = bindings_by_uid.get(uid) if isinstance(uid, str) else None
+        bound_locally = bool(uid in local_uids or (binding is not None and binding.get("local_deleted_at") is None))
+        locally_deleted = bool(uid not in local_uids and binding is not None and binding.get("local_deleted_at") is not None)
+        annotated.append({**role, "boundLocally": bound_locally, "locallyDeleted": locally_deleted})
+    return {**result, "characters": annotated}
+
+
+@router.delete("/cloud/characters/{character_uid}")
+async def delete_cloud_profile(character_uid: str, runtime: Runtime):
+    """Permanently delete an unbound cloud character after explicit user confirmation."""
+    if not re.fullmatch(r"[0-9a-f]{32}", character_uid):
+        raise HTTPException(400, "invalid_chat_sync_character", headers={"Cache-Control": "no-store"})
+    try:
+        return await runtime.profiles.delete_cloud_role(character_uid)
+    except ValueError as exc:
+        raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
 
 
 @router.get("/cloud/characters/{character_uid}/profile")

@@ -533,7 +533,13 @@ def test_all_served_entrypoints_and_eight_locales_cover_profile_labels():
     locales = [json.loads((ROOT / "static/locales" / (language + ".json")).read_text(encoding="utf-8"))["chatSync"]
                for language in ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW")]
     assert all(locale.keys() == locales[0].keys() for locale in locales)
-    for key in ("profileConflict", "profileNeedsBinding", "profileStyle", "profileName", "cloudNameConflict", "cloudCreate"):
+    for key in (
+        "profileConflict", "profileNeedsBinding", "profileStyle", "profileName",
+        "cloudNameConflict", "cloudCreate", "cloudDeleteRole", "cloudDeleteConfirmTitle",
+        "cloudDeleteConfirmMessage", "cloudDeleteConfirmAction", "cloudDeleted",
+        "cloudDeleteFailed", "cloudDeleteBoundForbidden", "cloudRoleLocallyDeleted",
+        "cloudLocallyDeletedHint",
+    ):
         assert all(locale[key] for locale in locales)
 
 
@@ -982,3 +988,133 @@ def test_manager_dialog_removes_its_keydown_listener_on_every_close(card_assist_
         assert overlay.count() == 0
         assert page.evaluate("window.answer") == expected
         assert page.evaluate("keyHandlers.size") == 0, action
+
+
+def test_cloud_role_delete_requires_second_confirmation_and_removes_role_on_success():
+    """Deleting a cloud role requires explicit confirmation and removes the deleted item from the dialog."""
+    run_script(r"""
+        (async()=>{
+            const deletedUid='b'.repeat(32);
+            response=(path,init)=>{
+                if(path.endsWith('/cloud/characters'))return{characters:[
+                    {characterSyncId:uid,displayName:'Bound Role',boundLocally:true,locallyDeleted:false},
+                    {characterSyncId:deletedUid,displayName:'Orphan Role',boundLocally:false,locallyDeleted:true},
+                ]};
+                if(path.endsWith('/profile'))return{profile:null,revision:0,profileHash:null};
+                if(init&&init.method==='DELETE'&&path==='/api/chat-sync/cloud/characters/'+deletedUid){
+                    return{characterSyncId:deletedUid,deleted:true};
+                }
+                throw new Error('Unexpected API: '+path);
+            };
+            await window.nekoCharacterProfileSync.cloudImport();
+            const panel=body.children[0];
+            assert.equal(calls.length,1);
+
+            // Bound role disables delete button and shows bound hint.
+            await button(panel,'Bound Role').events.click();
+            const boundDel=flatten(panel).find(n=>n.dataset.cloudAction==='delete');
+            assert(boundDel&&boundDel.disabled===true);
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudDeleteBoundForbidden'));
+
+            // Locally deleted role uses locallyDeleted label and allows deleting even with empty profile.
+            const orphanBtn=button(panel,'chatSync.cloudRoleLocallyDeleted');
+            assert(orphanBtn);
+            await orphanBtn.events.click();
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudLocallyDeletedHint'));
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudProfileEmpty'));
+            const orphanDel=flatten(panel).find(n=>n.dataset.cloudAction==='delete');
+            assert(orphanDel&&!orphanDel.disabled);
+
+            // Cancelling second confirmation sends no DELETE request.
+            const cancelAttempt=orphanDel.events.click();
+            await new Promise(resolve=>setImmediate(resolve));
+            const promptCancel=body.children.find(n=>n.id==='character-profile-sync-prompt');
+            assert(promptCancel&&promptCancel.open);
+            await button(promptCancel,'common.cancel').events.click();
+            await cancelAttempt;
+            assert(!calls.some(c=>c.init&&c.init.method==='DELETE'));
+
+            // Confirming second confirmation sends DELETE and removes button & preview.
+            const confirmAttempt=orphanDel.events.click();
+            await new Promise(resolve=>setImmediate(resolve));
+            const promptConfirm=body.children.find(n=>n.id==='character-profile-sync-prompt');
+            assert(promptConfirm&&promptConfirm.open);
+            await button(promptConfirm,'chatSync.cloudDeleteConfirmAction').events.click();
+            await confirmAttempt;
+            const delCalls=calls.filter(c=>c.init&&c.init.method==='DELETE');
+            assert.equal(delCalls.length,1);
+            assert.equal(delCalls[0].path,'/api/chat-sync/cloud/characters/'+deletedUid);
+            assert(!flatten(panel).includes(orphanBtn));
+            assert(!panel.querySelector('[data-profile-preview]'));
+            assert(flatten(panel).some(n=>n.textContent==='chatSync.cloudDeleted'));
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 375)])
+def test_cloud_delete_browser_flow_in_light_and_dark_themes(theme, width):
+    """Real browser verification of cloud role delete preview, 2nd confirmation, and removal."""
+    from playwright.sync_api import sync_playwright
+
+    labels = json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8"))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 700})
+            page.route("**/*", lambda route: route.abort())
+            page.set_content(f'<html data-theme="{theme}"><body></body></html>')
+            page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
+            page.evaluate("""labels => {
+                window.deletedRequests = [];
+                window.t = (key, values) => {
+                    const [ns, name] = key.split('.');
+                    let text = (labels[ns] && labels[ns][name]) || key;
+                    if (values) {
+                        for (const [k, v] of Object.entries(values)) {
+                            text = text.replaceAll('{{' + k + '}}', String(v));
+                        }
+                    }
+                    return text;
+                };
+                const orphanUid = 'b'.repeat(32);
+                const profile = {schemaVersion: 1, name: 'OrphanCat', nickname: 'Cat', systemPrompt: 'Prompt', fields: [], persona: null};
+                window.fetch = async (path, init) => {
+                    if (path === '/api/chat-sync/cloud/characters') {
+                        return {ok: true, json: async () => ({characters: [
+                            {characterSyncId: orphanUid, displayName: 'OrphanCat', boundLocally: false, locallyDeleted: true},
+                        ]})};
+                    }
+                    if (path === '/api/chat-sync/cloud/characters/' + orphanUid + '/profile') {
+                        return {ok: true, json: async () => ({profile, revision: 1, profileHash: 'a'.repeat(64)})};
+                    }
+                    if (init && init.method === 'DELETE' && path === '/api/chat-sync/cloud/characters/' + orphanUid) {
+                        window.deletedRequests.push(path);
+                        return {ok: true, json: async () => ({characterSyncId: orphanUid, deleted: true})};
+                    }
+                    return {ok: false, json: async () => ({detail: 'unexpected'})};
+                };
+            }""", labels)
+            page.add_script_tag(path=str(SCRIPT))
+            page.evaluate("window.nekoCharacterProfileSync.cloudImport()")
+            modal = page.locator("#character-profile-sync-dialog")
+            modal.wait_for(state="visible")
+            role_btn = modal.locator(".chat-sync-role-list button")
+            assert role_btn.count() == 1
+            assert "本机已删除" in role_btn.inner_text()
+            role_btn.click()
+            del_btn = modal.locator('[data-cloud-action="delete"]')
+            del_btn.wait_for(state="visible")
+            bounds = modal.bounding_box()
+            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width + 1
+            # Click delete -> second confirmation prompt appears above modal.
+            del_btn.click()
+            prompt = page.locator("#character-profile-sync-prompt")
+            prompt.wait_for(state="visible")
+            prompt.get_by_role("button", name=labels["chatSync"]["cloudDeleteConfirmAction"], exact=True).click()
+            prompt.wait_for(state="detached")
+            page.wait_for_function("window.deletedRequests.length === 1")
+            assert modal.locator(".chat-sync-role-list button").count() == 0
+            assert modal.locator("[data-profile-preview]").count() == 0
+            assert "已从云端永久删除" in modal.get_by_role("status").inner_text()
+        finally:
+            browser.close()

@@ -79,6 +79,7 @@
 #character-profile-sync-dialog .chat-sync-role-list { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 #character-profile-sync-dialog .chat-sync-role-list:empty { display: none; }
 #character-profile-sync-dialog [data-profile-preview] { margin-top: 20px; }
+#character-profile-sync-dialog .chat-sync-preview-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-actions {
     display: flex;
     flex-wrap: wrap;
@@ -102,6 +103,8 @@
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-button:hover:enabled { background: linear-gradient(135deg, #0b7099, #066cac); }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary { background: #edf8fe; border-color: #b6dfee; color: #39768f; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary:hover:enabled { background: #dff3fc; }
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger { background: #fff1f2; border-color: #f4b4bc; color: #b42334; }
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger:hover:enabled { background: #ffe0e4; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-button:disabled { opacity: 0.45; cursor: default; }
 #chat-sync-dialog .chat-sync-model { display: flex; flex-wrap: wrap; gap: 10px; }
 #chat-sync-dialog .chat-sync-model p { flex-basis: 100%; margin: 20px 0 0; color: #648499; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
@@ -151,6 +154,8 @@
 [data-theme="dark"] #character-profile-sync-dialog .chat-sync-profile-preview { background: #1b303f; border-color: #3b687d; color: #d5eaf5; }
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary { background: #2b4a5c; border-color: #48778c; color: #d5eaf5; }
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary:hover:enabled { background: #355b70; }
+[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger { background: #4c262d; border-color: #8c4552; color: #ffd4da; }
+[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger:hover:enabled { background: #5e2e37; }
 [data-theme="dark"] #chat-sync-dialog .chat-sync-model p { color: #abc4d0; }
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close { background: #355063; }
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close img { filter: brightness(0) invert(1); opacity: 0.85; }
