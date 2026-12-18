@@ -1492,16 +1492,17 @@ async def test_late_language_clear_is_fenced_by_recent_identity(
 
 @pytest.mark.unit
 def test_external_import_defers_locale_resolution_and_preserves_language_select():
-    memory_source = (
-        PROJECT_ROOT / "static" / "js" / "memory_browser.js"
-    ).read_text(encoding="utf-8")
+    scripts = PROJECT_ROOT / "static" / "js"
+    memory_source = (scripts / "memory_browser.js").read_text(encoding="utf-8")
+    import_form = (scripts / "memory_browser" / "import-form.js").read_text(encoding="utf-8")
     builder = _slice_between(
-        memory_source,
+        import_form,
         "async function buildExternalImportPayload",
-        "function broadcastExternalMemoryEdited",
+        "function externalImportDayNotes",
         "外部记忆导入请求构建函数",
     )
-    assert "getExplicitConversationTemplateLanguage" not in memory_source
+    assert "await buildExternalImportPayload(targetCharacter)" in memory_source
+    assert "getExplicitConversationTemplateLanguage" not in memory_source + import_form
     assert "/language-preference" not in builder
     assert "payload.language" not in builder
 
