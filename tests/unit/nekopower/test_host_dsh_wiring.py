@@ -608,6 +608,53 @@ async def test_a_commission_stays_in_the_built_in_runtime_when_the_user_switched
     assert await _fallbacks(host, done.id) == []
 
 
+@pytest.mark.parametrize("stage", ["prepare", "start"])
+async def test_manual_builtin_after_failure_is_not_a_runtime_fallback(hosts, tmp_path, stage):
+    llm = ScriptedLLM([_report("ready", "first"), _report("ready", "second")])
+    host = _host(hosts, tmp_path, llm, Installation())
+    if stage == "prepare":
+        host.fake.behaviour["not_ready"] = DshUnavailable("not ready")
+    else:
+        host.fake.behaviour["refuses"] = "refused"
+    first = await wait_status(host, await _dispatch(host, "sort the photos"), "done")
+    assert first.runtime == RUNTIME_BUILTIN and len(await _fallbacks(host, first.id)) == 1
+
+    host.fake.behaviour.clear()
+    await host.set_dsh_preference("builtin")
+    second = await wait_status(host, await _dispatch(host, "back up the notes"), "done")
+    assert second.runtime == RUNTIME_BUILTIN
+    assert await _fallbacks(host, second.id) == []
+
+    # Switching back to auto does not clear the failed process cooldown.
+    llm.add(*_report("ready", "third"))
+    await host.set_dsh_preference("auto")
+    third = await wait_status(host, await _dispatch(host, "plan the trip"), "done")
+    assert third.runtime == RUNTIME_BUILTIN
+    assert "a moment ago" in (await _fallbacks(host, third.id))[0]["reason"]
+    assert len(host.fake.dsh[0].prepared) == 1
+
+
+async def test_resuming_an_unknown_ledger_owner_never_selects_the_replacement(hosts, tmp_path):
+    llm = ScriptedLLM([_report("failed", "missing folder"), _report("ready", "found it")])
+    host = _host(hosts, tmp_path, llm, Installation())
+    commission_id = await _dispatch(host, "sort the photos")
+    failed = await wait_status(host, commission_id, "failed")
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+
+    # The only authoritative receipt for an unregistered provider is its ledger
+    # identity. A file belonging to the currently installed driver is not proof.
+    await host.ledger.update(commission_id, runtime="retired")
+    await host.ledger.update_session(failed.session_id, runtime="retired")
+    assert await host.tell(commission_id, "it is on drive D")
+    done = await wait_status(host, commission_id, "done")
+    assert done.runtime == RUNTIME_BUILTIN
+    assert host.fake.dsh[0].started == [commission_id]
+    assert await _fallbacks(host, commission_id) == [
+        {"wanted": "retired", "runtime": RUNTIME_BUILTIN, "reason": "retired is no longer installed"}
+    ]
+    assert _told_anew(llm.requests[-1], commission_id, "sort the photos", "it is on drive D")
+
+
 async def test_a_dsh_that_cannot_be_made_ready_leaves_the_commission_to_the_built_in_runtime(hosts, tmp_path):
     host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "sorted")]), Installation())
     host.fake.behaviour["not_ready"] = DshUnavailable("dsh did not load the permission guard")
@@ -1362,6 +1409,48 @@ async def test_a_command_that_adds_a_plugin_and_touches_the_space_is_asked_about
     assert allowed == [True, False, False]
     assert asked == ["space_command", "run_command"] * 2 + ["space_command"]
     assert installation.plugin_manager.approved == ["neko-dsh-plugin add a"]
+
+
+@pytest.mark.parametrize("provider", [RUNTIME_DSH, "replacement"])
+async def test_builtin_plugin_approval_belongs_only_to_the_driver_owning_the_command(
+    hosts, tmp_path, monkeypatch, provider
+):
+    from nekopower import runtime_drivers
+
+    register = runtime_drivers.installation_driver
+
+    def named_driver(*args, **kwargs):
+        driver = register(*args, **kwargs)
+        driver.name = provider
+        return driver
+
+    monkeypatch.setattr(runtime_drivers, "installation_driver", named_driver)
+    installation = Installation(preference="builtin")
+    llm, release = _waiting_llm()
+    host = _host(hosts, tmp_path, llm, installation)
+    # A general allow must not make an unrelated provider an approval target.
+    await host.permission_store.set_mode("run_command", "allow")
+    answer = AsyncMock(return_value="once")
+    host.permissions.set_asker(answer)
+    commission_id = await _working(host)
+    command = "neko-dsh-plugin add example"
+    try:
+        assert (await host.ledger.get(commission_id)).runtime == RUNTIME_BUILTIN
+        result = await host.task_agents._cb_permission(commission_id, {
+            "tool": "pwsh", "category": "run_command", "command": command, "cwd": "w", "workdir": "w",
+        })
+        if provider == RUNTIME_DSH:
+            assert result["allow"] is True
+            answer.assert_awaited_once()
+            assert installation.plugin_manager.approved == [command]
+        else:
+            assert result["allow"] is False
+            answer.assert_not_awaited()
+            assert installation.plugin_manager.approved == []
+        assert host.fake.dsh == []
+    finally:
+        release.set()
+    await wait_status(host, commission_id, "done")
 
 
 async def test_commands_that_are_forbidden_add_no_plugin_either(hosts, tmp_path):

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from nekopower.runtime_drivers import (
+    LEGACY_SESSION_RUNTIMES,
     RUNTIME_BUILTIN,
     RUNTIME_DSH,
     BuiltinDriver,
@@ -83,6 +84,7 @@ class Runtimes:
         self._driver_lock = asyncio.Lock()
         self.last_error: str | None = None
         self._failed_at: float | None = None
+        self._preference_probe_failed = False
 
     @property
     def started(self) -> bool:
@@ -108,7 +110,13 @@ class Runtimes:
         self, session: Any, directory: Path, legacy_probe: Callable[[Any, Path], str | None],
     ) -> str | None:
         """Confirm the ledger owner using its own receipt, even when preferences changed."""
-        profile = self.capabilities(session.runtime)
+        # A retired provider's receipt is opaque. Do not lose the ledger
+        # identity and let a different driver treat this as a new session.
+        # Both shipped formats remain readable without an installation.
+        owner = session.runtime
+        if owner and owner not in self._drivers and owner not in LEGACY_SESSION_RUNTIMES:
+            return owner
+        profile = self.capabilities(owner)
         if profile.owns_transcript and profile.has_transcript is not None:
             return session.runtime if profile.has_transcript(directory) else None
         # Keep both shipped formats readable when their installation is gone.
@@ -140,17 +148,34 @@ class Runtimes:
         """Probe outside the lock, then recheck availability after any retirement."""
         missing = f"{driver.name} is no longer installed" if resumes else None
         delay = self._backoff(driver, resumes)
-        if delay is not None:
+        # A manual choice of builtin is not a failed attempt. Keep reading the
+        # preference during process backoff, unless that probe itself failed.
+        if delay is not None and (owner or self._preference_probe_failed):
             return None, delay
 
-        def probe() -> tuple[bool, str | None]:
-            # Existing sessions and their children keep the same driver even
-            # when the preference for new commissions has since changed.
-            if not (driver.installed() if owner else driver.wanted()):
+        def probe() -> tuple[bool, str | None] | Exception:
+            # Sessions and their children keep their driver across preference
+            # changes. Probe selection and model support on the same worker.
+            if owner:
+                selected = driver.installed()
+            else:
+                try:
+                    selected = driver.wanted()
+                except Exception as error:
+                    return error  # distinguish a broken preference read from a failed start
+            if not selected:
                 return False, missing
+            if delay is not None:
+                return False, delay
             return True, driver.unsupported_reason(model)
 
-        available, reason = await asyncio.to_thread(probe)
+        result = await asyncio.to_thread(probe)
+        if isinstance(result, Exception):
+            self._preference_probe_failed = True
+            raise result
+        if not owner:
+            self._preference_probe_failed = False
+        available, reason = result
         if not available or reason is not None:
             return None, reason
         async with self._driver_lock:
@@ -163,6 +188,7 @@ class Runtimes:
             runtime = self._instance(driver.name)
             await driver.prepare(runtime, model)
             self._failed_at = None
+            self._preference_probe_failed = False
             self.last_error = None
             return runtime, None
 

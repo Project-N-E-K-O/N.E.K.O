@@ -27,6 +27,7 @@ from typing import Any, Protocol
 
 RUNTIME_BUILTIN = "builtin"
 RUNTIME_DSH = "dsh"
+LEGACY_SESSION_RUNTIMES = frozenset((RUNTIME_BUILTIN, RUNTIME_DSH))
 
 EventSink = Callable[[dict[str, Any]], None]
 RuntimeFactory = Callable[[EventSink, Any], Any]
@@ -160,3 +161,8 @@ def plugin_permission_category(command: str) -> str | None:
     from nekopower.dsh.provider import plugin_permission_category as category
 
     return category(command)
+
+
+def plugin_command_owner(command: str) -> str | None:
+    """A plugin command belongs to its parser's driver, even when issued by builtin."""
+    return RUNTIME_DSH if plugin_permission_category(command) is not None else None
