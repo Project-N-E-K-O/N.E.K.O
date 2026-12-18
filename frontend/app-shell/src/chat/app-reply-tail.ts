@@ -1,4 +1,6 @@
 /* Original-reply display ordering. Ordinary plugin messages bypass this module. */
+import type { ChatMessage, QueueItem, ReplyTailPayload, TailPlacement } from './adapter-contracts';
+
 type TurnDetail = { requestId?: string; turnId?: string };
 type PresentationDetail = { compact?: boolean; turnId?: string; complete?: boolean };
 type ReplyRequest = {
@@ -7,32 +9,16 @@ type ReplyRequest = {
     lastTailSortKey?: number;
     tailStep?: number;
 };
-interface ReplyTailPayload {
-    reply_tail: {
-        version: number;
-        request_id: string;
-        reply_id: string;
-        registration_id: string;
-        invocation_id?: string;
-        call_id?: string;
-    };
-}
 interface PendingTail {
     created: number;
     expiryTimer?: number;
     payload: ReplyTailPayload;
 }
-interface ReplyMessage {
-    role: string;
-    turnId?: string;
-    id: string;
-    sortKey: number;
-    createdAt?: number;
-}
+type ReplyMessage = Pick<ChatMessage, 'role' | 'turnId'> & TailPlacement;
 interface ReplyTailHost {
     reactChatWindowHost?: { getState(): { messages?: ReplyMessage[] } };
-    _realisticGeminiQueue?: Array<{ turnId?: string }>;
-    appendReactChatBlocks(payload: ReplyTailPayload, options: Pick<ReplyMessage, 'id' | 'sortKey' | 'createdAt'>): boolean;
+    _realisticGeminiQueue?: QueueItem[];
+    appendReactChatBlocks(payload: ReplyTailPayload, options: TailPlacement): boolean;
     nekoReplyTail?: {
         version: 1;
         changed(): void;
@@ -135,7 +121,7 @@ export function init(): void {
             const state = requests.get(String(tail.request_id));
             if (!state || !state.ended) return;
             var queue = hostWindow._realisticGeminiQueue || [];
-            if (queue.some(function (item) { return item && state.turns.has(String(item.turnId)); })) return;
+            if (queue.some(function (item) { return item && typeof item === 'object' && state.turns.has(String(item.turnId)); })) return;
             var anchors = messages.filter(function (message) {
                 return message.role === 'assistant' && state.turns.has(String(message.turnId));
             });

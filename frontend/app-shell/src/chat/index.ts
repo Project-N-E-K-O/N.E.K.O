@@ -1,5 +1,5 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { init as initChatAdapter } from './app-chat-adapter.js';
+import { init as initChatAdapter } from './app-chat-adapter';
 import { init as initChatAvatarEditor } from './app-chat-avatar-editor';
 import { init as initChatAvatarImage } from './app-chat-avatar-image';
 import { init as initChatAvatarState } from './app-chat-avatar-state';

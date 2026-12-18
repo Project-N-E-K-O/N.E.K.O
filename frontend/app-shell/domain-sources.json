@@ -300,7 +300,7 @@
     "static/app/app-react-chat-window/minimized-message-preview.js": "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
     "static/app/app-react-chat-window/same-window-host.js": "frontend/app-shell/src/chat-host/same-window-host.ts",
     "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
-    "static/app/app-chat-adapter.js": "frontend/app-shell/src/chat/app-chat-adapter.js",
+    "static/app/app-chat-adapter.js": "frontend/app-shell/src/chat/app-chat-adapter.ts",
     "static/app/app-chat-avatar-editor.js": "frontend/app-shell/src/chat/app-chat-avatar-editor.ts",
     "static/app/app-chat-avatar-image.js": "frontend/app-shell/src/chat/app-chat-avatar-image.ts",
     "static/app/app-chat-avatar-state.js": "frontend/app-shell/src/chat/app-chat-avatar-state.ts",
