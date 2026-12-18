@@ -1,9 +1,6 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readBuiltShell } from '../../test/built-shell';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import { CHAT_HOST_CORE_DOMAIN, initYarnBall } from './index';
@@ -18,17 +15,6 @@ import {
   initChatHostSurfaceDomain,
   registerChatHostSurfaceDomain,
 } from './surface';
-
-interface BuildModule {
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
-
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const APP_SHELL_ROOT = path.resolve(THIS_DIR, '..', '..');
 
 function createClassList(initial: string[] = []) {
   const set = new Set<string>(initial);
@@ -265,29 +251,18 @@ function createSurfaceSandbox() {
   };
 }
 
-let tempOutDir = '';
 let petBundleCode = '';
 let chatBundleCode = '';
 let baseBundleCode = '';
 let previewBundleCode = '';
 let initJsCode = '';
 
-beforeAll(async () => {
-  tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-app-shell-chat-host-surface-'));
-  const buildScriptUrl = pathToFileURL(path.join(APP_SHELL_ROOT, 'scripts', 'build.mjs')).href;
-  const buildMod = (await import(buildScriptUrl)) as BuildModule;
-  await buildMod.buildAllEntries({ outDir: tempOutDir, logLevel: 'silent' });
-  petBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-pet-shell.iife.js'), 'utf8');
-  chatBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-chat-shell.iife.js'), 'utf8');
-  baseBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-avatar-buttons-base.iife.js'), 'utf8');
-  previewBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-minimized-preview.iife.js'), 'utf8');
-  initJsCode = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
-}, 60_000);
-
-afterAll(() => {
-  if (tempOutDir) {
-    fs.rmSync(tempOutDir, { recursive: true, force: true });
-  }
+beforeAll(() => {
+  petBundleCode = readBuiltShell('neko-pet-shell.iife.js');
+  chatBundleCode = readBuiltShell('neko-chat-shell.iife.js');
+  baseBundleCode = readBuiltShell('neko-avatar-buttons-base.iife.js');
+  previewBundleCode = readBuiltShell('neko-minimized-preview.iife.js');
+  initJsCode = readBuiltShell('init.js');
 });
 
 describe('chat-host-surface domain (Track 1B-C3b)', () => {

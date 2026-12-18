@@ -1,31 +1,15 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
+import { appShellTestBuild } from '../test/built-shell';
 import {
   APP_SHELL_REGISTRY_GLOBAL,
   createAppShellRegistry,
   ensureAppShellRegistry,
 } from './runtime-registry';
-
-// eslint-disable-next-line @typescript-eslint/consistent-type-imports
-interface BuildModule {
-  APP_SHELL_ENTRIES: ReadonlyArray<{
-    id: string;
-    entry: string;
-    globalName?: string;
-    format?: 'es' | 'iife';
-    fileName: string;
-  }>;
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
 
 const terminalDomains = ['app-readonly-lock', 'app-terminal-control', 'session-control-store'];
 
@@ -163,20 +147,8 @@ describe('runtime-registry contract', () => {
 
 describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline init.js', () => {
   let tempOutDir = '';
-  let buildMod: BuildModule;
-
-  beforeAll(async () => {
-    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-    const buildScriptUrl = pathToFileURL(path.resolve(scriptDir, '../scripts/build.mjs')).href;
-    buildMod = (await import(buildScriptUrl)) as unknown as BuildModule;
-    tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-app-shell-test-'));
-    await buildMod.buildAllEntries({ outDir: tempOutDir, logLevel: 'silent' });
-  }, 60_000);
-
-  afterAll(() => {
-    if (tempOutDir && fs.existsSync(tempOutDir)) {
-      fs.rmSync(tempOutDir, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    tempOutDir = appShellTestBuild().outDir;
   });
 
   function createStrictBareWindowSandbox(options?: {
@@ -254,7 +226,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
   }
 
   it('emits every expected app-shell entry', () => {
-    const fileNames = buildMod.APP_SHELL_ENTRIES.map((spec) => spec.fileName);
+    const fileNames = appShellTestBuild().entries;
     expect(fileNames).toEqual([
       'neko-pet-shell.iife.js',
       'neko-chat-shell.iife.js',
@@ -273,6 +245,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       'neko-storage-location.iife.js',
       'init.js',
     ]);
+    expect(fs.readdirSync(tempOutDir).sort()).toEqual([...fileNames].sort());
     for (const fileName of fileNames) {
       const fullPath = path.join(tempOutDir, fileName);
       expect(fs.existsSync(fullPath)).toBe(true);
