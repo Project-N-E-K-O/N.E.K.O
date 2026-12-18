@@ -1665,3 +1665,169 @@ def test_archiving_a_cast_session_reports_a_storage_failure_when_the_receipt_can
     assert archived.json()["reason"] == "numeric_archive_memory_failed"
     # The receipt still says "writing" and keeps the staged archive and request id for a retry.
     assert _receipt_of(tmp_path, ended)["status"] == "writing"
+
+def test_queued_retractions_resolve_the_name_again_after_the_queue_read(tmp_path, monkeypatch):
+    """A rename landing while the queue is read must not send any queued retraction to the old name."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+    original_pending = numeric_theater_router.NumericV2ArchiveStore.pending_retract_intents
+
+    def renaming_pending(self, *, character_id, legacy_catgirl_name=""):
+        manager.cast_name = "改后的猫娘"
+        return original_pending(
+            self, character_id=character_id, legacy_catgirl_name=legacy_catgirl_name
+        )
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        store = numeric_theater_router._archive_store(manager)
+        queued_receipt = {
+            "receipt_id": ended["end_receipt_id"],
+            "story_id": _STORY_ID,
+            "session_id": "cast_session",
+            "character_id": _CAST_ID,
+            "catgirl_name": "新猫娘",
+            "pending_retractions": [
+                {
+                    "archive_request_id": "theater_archive_queued_a",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 1,
+                },
+                {
+                    "archive_request_id": "theater_archive_queued_b",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 2,
+                },
+            ],
+        }
+        assert store.queue_retractions(queued_receipt) == 2
+        monkeypatch.setattr(
+            numeric_theater_router.NumericV2ArchiveStore, "pending_retract_intents", renaming_pending
+        )
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 200, skipped.text
+    # Both intents went out under the name the character answers to after the queue read.
+    assert len(retractions) == 2, retractions
+    assert all("改后的猫娘" in url for url in retractions), retractions
+    assert store.pending_retract_intents(character_id=_CAST_ID) == []
+
+
+def test_archiving_a_cast_session_follows_a_rename_landed_during_an_empty_queue_read(
+    tmp_path, monkeypatch
+):
+    """An empty queue still refreshes the name, so the receipt's own retraction never uses the old one."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+    writes: list[str] = []
+    original_pending = numeric_theater_router.NumericV2ArchiveStore.pending_retract_intents
+
+    def renaming_pending(self, *, character_id, legacy_catgirl_name=""):
+        manager.cast_name = "改后的猫娘"
+        return original_pending(
+            self, character_id=character_id, legacy_catgirl_name=legacy_catgirl_name
+        )
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        writes.append(unquote(url))
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_empty_queue_rename").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        _carry_a_pending_retraction(tmp_path, ended)
+        monkeypatch.setattr(
+            numeric_theater_router.NumericV2ArchiveStore, "pending_retract_intents", renaming_pending
+        )
+        archived = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["status"] == "written"
+    assert len(retractions) == 1, retractions
+    assert "改后的猫娘" in retractions[0], retractions
+    assert len(writes) == 1 and "改后的猫娘" in writes[0], writes
+
+
+def test_memory_stories_keeps_the_local_forget_list_when_the_memory_service_is_down(
+    tmp_path, monkeypatch
+):
+    """No summary was read under the name, so a rename during the failed read keeps the local list."""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+
+    async def get(url, **kwargs):
+        # The character is renamed while the memory service times out.
+        manager.current_name = "改后的猫娘"
+        raise OSError("memory offline")
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(get=get)
+    )
+    with client:
+        store = numeric_theater_router._archive_store(manager)
+        store.prepare_forget(
+            story_id="deleted_story", character_id=_CURRENT_ID, legacy_catgirl_name="测试猫娘"
+        )
+        listed = client.get(f"{_BASE}/memory/stories")
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {
+        "ok": True,
+        "stories": [
+            {
+                "story_id": "deleted_story",
+                "title": "deleted_story",
+                "memory_summaries": [],
+                "forget_pending": True,
+                "memory_only": True,
+            }
+        ],
+        "character_id": _CURRENT_ID,
+        "memory_available": False,
+    }

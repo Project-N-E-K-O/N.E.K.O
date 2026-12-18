@@ -694,6 +694,23 @@ def _resolved_retraction_binding(
         return None
 
 
+def _refreshed_retraction_binding(
+    config_manager: Any,
+    binding: Mapping[str, str],
+) -> dict[str, str] | None:
+    """Resolve a retraction binding's character by id again right before a by-name request.
+
+    Callers resolve their binding before waiting on locks or round trips, so a rename that
+    lands while waiting must not reach memory under the old name. A binding without a
+    character id has nothing to resolve and is returned unchanged.
+    """
+
+    character_id = str(binding.get("character_id") or "")
+    if not character_id:
+        return dict(binding)
+    return _resolved_retraction_binding(config_manager, {"character_id": character_id})
+
+
 class _CastingRevokedError(Exception):
     """Casting was switched off while a cast character's memory requests were in flight."""
 
@@ -1063,16 +1080,19 @@ async def list_numeric_memory_stories(character_id: str = ""):
     # The memory service is addressed by name and this read runs outside the lock, so the
     # character can be renamed meanwhile and a successor can take the old name before the
     # read lands. The answer then carries another character's summaries under this id, and
-    # the page only checks the id, so drop it instead of handing them over.
-    try:
-        async with character_config_mutation_lock:
-            after = _current_catgirl_binding(config_manager, binding["character_id"])
-    except MaintenanceModeError:
-        raise
-    except ValueError as exc:
-        return _cast_binding_error(exc)
-    if after["catgirl_name"] != binding["catgirl_name"]:
-        return _error("catgirl_changed_requires_new_session", 409)
+    # the page only checks the id, so drop it instead of handing them over. The local forget
+    # list below reads by character id only, so it stays available while the memory service
+    # is down even if the character was renamed or switched in the meantime.
+    if available:
+        try:
+            async with character_config_mutation_lock:
+                after = _current_catgirl_binding(config_manager, binding["character_id"])
+        except MaintenanceModeError:
+            raise
+        except ValueError as exc:
+            return _cast_binding_error(exc)
+        if after["catgirl_name"] != binding["catgirl_name"]:
+            return _error("catgirl_changed_requires_new_session", 409)
     for story_id in pending_ids:
         stories.setdefault(story_id, {"story_id": story_id, "title": story_id, "memory_summaries": []})
         stories[story_id]["forget_pending"] = True
@@ -2362,9 +2382,10 @@ async def archive_numeric_session(request: Request):
                 # retractions are addressed by name too and drain under the same name.
                 retraction_binding = current_binding
                 for _ in range(3):
-                    # The drain hands back the name the queue settled on, so the carried attempts
-                    # below are not sent to a name this drain already found vacated. A cast Session
-                    # is re-authorized before every round trip: the switch may go off mid-wait.
+                    # The drain hands back the name its character answers to right now, so the
+                    # carried attempts below are not sent to a name a rename already left. A cast
+                    # Session is re-authorized before every round trip: the switch may go off
+                    # mid-wait.
                     _require_casting_still_on(config_manager, cast_admitted)
                     drained = await _drain_queued_retractions(
                         config_manager,
@@ -2495,7 +2516,9 @@ async def _reset_writing_archive_receipt(
 ) -> bool:
     """Return a failed archive to pending from a fresh read under the lifecycle locks.
 
-    Returns False when the receipt could not be rewritten and may still say "writing".
+    Returns False when the storage rejects or fails the rewrite and the receipt may still say
+    "writing". A maintenance-mode write fence is not caught here: it keeps propagating so the
+    app answers with its maintenance response, exactly like every other archive write.
     """
 
     try:
@@ -2754,10 +2777,13 @@ async def _drain_queued_retractions(
     effort: a failed retraction stays queued for the next such request and does
     not block the unrelated request that found it.
 
-    Returns the binding the queue settled on, so the caller's own by-name
-    retraction follows a rename this drain discovered, or ``None`` once the
-    character no longer resolves: its old name may belong to someone else, so
-    neither the rest of the queue nor the caller may keep addressing it.
+    Returns the character's binding as resolved right here, so the caller's own
+    by-name retraction follows a rename this drain discovered, or ``None`` once
+    the character no longer resolves: its old name may belong to someone else,
+    so neither the rest of the queue nor the caller may keep addressing it. The
+    binding is resolved by character id again after the queue read (also when
+    the queue is empty or unreadable) and before every queued request, so a
+    rename that landed while waiting never reaches memory under the old name.
     ``guard`` re-authorizes a cast Session before every queued request,
     including the retry after a rename, so an intent whose authorization was
     revoked mid-wait is left queued instead of being sent.
@@ -2769,17 +2795,34 @@ async def _drain_queued_retractions(
             character_id=str(binding.get("character_id") or ""),
             legacy_catgirl_name=str(binding.get("catgirl_name") or ""),
         )
-        if not intents:
-            return dict(binding)
-        await _assert_numeric_writable(config_manager, "memory")
+        if intents:
+            await _assert_numeric_writable(config_manager, "memory")
     except (NumericV2ArchiveError, MaintenanceModeError, OSError):
         logger.warning("Numeric v2 cannot read queued memory retractions", exc_info=True)
-        return dict(binding)
-    settled = dict(binding)
+        return _refreshed_retraction_binding(config_manager, binding)
+    # Reading the queue is a round trip outside the character lock, and the caller's binding
+    # may be older still: resolve the character's current name by id before anything is sent,
+    # and never hand the stale binding back as if it had been re-verified.
+    settled = _refreshed_retraction_binding(config_manager, binding)
+    if settled is None:
+        logger.warning("Numeric v2 keeps queued retractions while their character has no name")
+        return None
+    if not intents:
+        return settled
     for intent in intents:
         for _ in range(3):
             if guard is not None:
                 guard()
+            # A rename that landed while the queue was read, or while an earlier intent was
+            # being retried, must not reach memory under the old name: resolve again per request.
+            refreshed = _refreshed_retraction_binding(config_manager, settled)
+            if refreshed is None:
+                logger.warning(
+                    "Numeric v2 keeps a queued retraction while its character has no name: %s",
+                    intent.get("archive_request_id"),
+                )
+                return None
+            settled = refreshed
             if not await _retract_archived_episode(settled, intent):
                 logger.warning(
                     "Numeric v2 queued memory retraction failed; kept for retry: %s",
@@ -3051,10 +3094,10 @@ async def forget_numeric_story_memory(request: Request):
                 # No name to address now; the durable intent keeps the forget retryable.
                 return _error("catgirl_changed_requires_refresh", 409)
             # The identity check belongs *before* the in-flight retractions, not only before the
-            # forget itself: an empty queue hands the old binding straight back, so a rename that
-            # landed while the lock was released would otherwise already have been addressed under
-            # the old name, and the later 409 could not unsend it. Checking the settled binding
-            # still accepts a rename the drain itself followed.
+            # forget itself: the drain may await local storage after settling its binding, so a
+            # rename that landed since would otherwise already have been addressed under the old
+            # name, and the later 409 could not unsend it. Checking the settled binding still
+            # accepts a rename the drain itself followed.
             if not character_lock_held and not _still_the_current_character(retraction_binding):
                 return _error("catgirl_changed_requires_refresh", 409)
             await _retract_forgotten_attempts(retraction_binding, in_flight)
