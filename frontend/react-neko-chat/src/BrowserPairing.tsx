@@ -95,8 +95,9 @@ export default function BrowserPairing() {
         }
         if (active.current === 'begin' && frame.prompt) return;
         window.clearTimeout(timeout.current);
+        const busy = frame.state === 'pending' && active.current === 'begin';
         active.current = 'status';
-        setPanel({ state: frame.state === 'pending' ? 'unpaired' : frame.state });
+        setPanel({ state: busy ? 'error' : frame.state === 'pending' ? 'unpaired' : frame.state });
       },
     };
     const onRole = (event: Event) => {
@@ -117,8 +118,11 @@ export default function BrowserPairing() {
 
   useLayoutEffect(() => {
     const node = dialog.current;
-    if (node && !node.open) node.showModal();
-    window.dispatchEvent(new Event('neko:compact-interaction-geometry-refresh'));
+    if (!node) return;
+    if (!node.open) node.showModal();
+    const refresh = () => { window.dispatchEvent(new Event('neko:compact-interaction-geometry-refresh')); };
+    refresh();
+    return () => { window.requestAnimationFrame(refresh); };
   }, [panel, copy]);
 
   if (!panel) return null;

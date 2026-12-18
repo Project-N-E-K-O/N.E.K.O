@@ -87,3 +87,18 @@ it.each(['cancel', 'closed', 'switch', 'disconnected'])('drops local data on %s 
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(send.mock.calls).toEqual(reason === 'disconnected' ? [['begin']] : [['begin'], ['cancel']]);
 });
+
+it.each([['/neko watch', 'text'], ['hello', 'dots']])('only settles a handled watch invitation (%s)', async (text, after) => {
+  vi.useFakeTimers();
+  const submit = vi.fn();
+  const { container } = render(<App compactChatState="input" onComposerSubmit={submit} />);
+  const input = screen.getByPlaceholderText('Type a message...');
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.submit(input.closest('form')!);
+  expect(submit).toHaveBeenCalledOnce();
+  await act(async () => vi.advanceTimersByTimeAsync(1200));
+  const speech = container.querySelector('.compact-chat-speech');
+  expect(speech).toHaveAttribute('data-speech-content', 'dots');
+  act(() => { window.dispatchEvent(new Event('neko:browser-pairing-prompt')); });
+  expect(speech).toHaveAttribute('data-speech-content', after);
+});

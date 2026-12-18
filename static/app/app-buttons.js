@@ -4519,6 +4519,7 @@
             if (!id || id !== lastTurnRequestId) return;
             lastTurnRequestId = '';
             S.pendingTextTurnSubmitAt = 0;
+            window.dispatchEvent(new Event('neko:browser-pairing-prompt'));
             window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
         };
 
