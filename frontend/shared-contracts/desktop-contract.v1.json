@@ -174,7 +174,11 @@
       "compat-fade-in",
       "focus-input",
       "toggle-minimize",
-      "select-galgame-option"
+      "select-galgame-option",
+      "toggle-voice-session",
+      "toggle-screen-share",
+      "trigger-screenshot",
+      "toggle-mic-mute"
     ],
     "compactStates": ["default", "options", "input"],
     "minimizedImplementations": [
@@ -201,6 +205,12 @@
       "dispatchCommand": 1,
       "syncBounds": 2,
       "getGeometry": 0
+    },
+    "petHotkeys": {
+      "toggle-voice-session": "toggleVoiceSession",
+      "toggle-screen-share": "toggleScreenShare",
+      "trigger-screenshot": "triggerScreenshot",
+      "toggle-mic-mute": "toggleMicMute"
     }
   }
 }

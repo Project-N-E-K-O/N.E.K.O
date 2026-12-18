@@ -131,6 +131,10 @@ export const CHAT_RENDERER_COMMAND_KINDS = Object.freeze([
   'focus-input',
   'toggle-minimize',
   'select-galgame-option',
+  'toggle-voice-session',
+  'toggle-screen-share',
+  'trigger-screenshot',
+  'toggle-mic-mute',
 ] as const);
 export type ChatRendererCommandKind = typeof CHAT_RENDERER_COMMAND_KINDS[number];
 
@@ -139,6 +143,7 @@ export type ChatRendererCommand = { requestId: string } & (
   | { kind: 'probe-tutorial-active' | 'focus-input' }
   | { kind: 'toggle-minimize'; onlyIfCollapsed?: boolean }
   | { kind: 'select-galgame-option'; optionIndex: number }
+  | { kind: 'toggle-voice-session' | 'toggle-screen-share' | 'trigger-screenshot' | 'toggle-mic-mute' }
 );
 
 export interface ChatSurfaceCommand {

@@ -29,6 +29,7 @@ function* pageFiles(): Generator<string> {
       if (/\.[jt]sx?$/.test(name) && !/\.(?:test|spec|d)\.[jt]sx?$/.test(name)) yield path.join(base, name);
     }
   }
+  yield path.join(root, 'static/common_ui.js');
   yield path.join(root, 'static/tutorial/yui-guide/common.js');
 }
 
@@ -36,7 +37,7 @@ function scanBindings() {
   const writes = new Set<string>();
   const reads = new Set<string>();
   const surfaceCalls = new Map<string, number>();
-  const names = [...contract.windows.page, ...contract.windows.preload];
+  const names = [...contract.windows.page, ...contract.windows.preload, ...Object.values(contract.surface.petHotkeys)];
   for (const file of pageFiles()) {
     const source = readFileSync(file, 'utf8');
     if (!names.some(name => source.includes(name))) continue;
@@ -79,6 +80,7 @@ describe('desktop contract v1', () => {
 
   it('keeps page exports, preload consumers and surface calls connected', () => {
     const { writes, reads, surfaceCalls } = scanBindings();
+    expect(Object.values(contract.surface.petHotkeys).filter(name => !writes.has(name))).toEqual([]);
     expect(contract.windows.page.filter(name => !writes.has(name))).toEqual([]);
     expect(contract.windows.preload.filter(name => !reads.has(name))).toEqual([]);
     for (const [method, arity] of Object.entries(contract.surface.methods)) {
