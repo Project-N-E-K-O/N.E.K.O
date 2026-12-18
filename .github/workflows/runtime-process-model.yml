@@ -16,7 +16,7 @@ name: Runtime Process Model
 # windows-latest alone. Windows is covered by the latter; the Linux
 # PR_SET_PDEATHSIG path and the macOS flock/killpg path are covered nowhere else.
 #
-# It is deliberately narrow: two files, about a second of runtime each.
+# Also check launcher ownership, graceful request draining and transport contracts on each OS.
 on:
   push:
     branches: [main]
@@ -24,6 +24,9 @@ on:
       - 'utils/parent_guard.py'
       - 'utils/single_instance.py'
       - 'utils/port_utils.py'
+      - 'main_logic/cross_server.py'
+      - 'main_logic/memory_transport.py'
+      - 'tests/unit/test_memory_transport.py'
       - 'launcher.py'
       - 'launcher_core/**'
       - 'tests/unit/test_launcher_foreground_residency.py'
@@ -39,6 +42,9 @@ on:
       - 'utils/parent_guard.py'
       - 'utils/single_instance.py'
       - 'utils/port_utils.py'
+      - 'main_logic/cross_server.py'
+      - 'main_logic/memory_transport.py'
+      - 'tests/unit/test_memory_transport.py'
       - 'launcher.py'
       - 'launcher_core/**'
       - 'tests/unit/test_launcher_foreground_residency.py'
@@ -96,6 +102,7 @@ jobs:
           uv run pytest
           tests/unit/test_launcher_foreground_residency.py
           tests/unit/test_launcher_job_object.py
+          tests/unit/test_memory_transport.py
           tests/unit/test_launcher_shutdown_request.py
           tests/unit/test_single_instance_lock.py
           -q
