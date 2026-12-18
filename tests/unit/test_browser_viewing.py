@@ -34,13 +34,19 @@ def say(owner, text):
     return expression.begin(owner, text, "text")
 
 
-@pytest.fixture
-def desk(monkeypatch, request, tmp_path):
+def _local_browser_environment(monkeypatch):
+    # Called explicitly so that imported desk fixtures also get a local profile.
+    for flag in ("NEKO_BEHIND_PROXY", "NEKO_ACTIVITY_TRACKER_REMOTE", "ACTIVITY_TRACKER_REMOTE"):
+        monkeypatch.delenv(flag, raising=False)
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_BROWSER_VIEWING", "1")
     monkeypatch.setenv("NEKO_BROWSER_CAPTION_LIMIT", "360")
     monkeypatch.setenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", _ID)
-    monkeypatch.delenv("NEKO_BEHIND_PROXY", raising=False)
+
+
+@pytest.fixture
+def desk(monkeypatch, request, tmp_path):
+    _local_browser_environment(monkeypatch)
     terminal_control.reset_for_tests()
     managers = {}
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: managers)
@@ -576,10 +582,7 @@ async def test_unpaired_host_never_previews_or_consumes_an_invitation(desk, tmp_
 async def test_first_watch_guidance_stays_local_and_next_chat_is_ordinary(monkeypatch, tmp_path, finish):
     from tests.unit.test_terminal_control import _close, _two_terminals
 
-    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
-    monkeypatch.setenv("NEKO_BROWSER_VIEWING", "1")
-    monkeypatch.setenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", _ID)
-    monkeypatch.delenv("NEKO_BEHIND_PROXY", raising=False)
+    _local_browser_environment(monkeypatch)
     terminal_control.reset_for_tests()
     host = browser.BrowserHost(state_dir=tmp_path / "state", pair=paired)
     monkeypatch.setattr(browser, "browser_host", host)
@@ -614,3 +617,93 @@ async def test_first_watch_guidance_stays_local_and_next_chat_is_ordinary(monkey
     finally:
         await _close((reader, reader_task), (sender, sender_task))
         terminal_control.reset_for_tests()
+
+
+async def test_second_invitation_withdraws_preview_without_a_click(desk):
+    alice, bob, host = desk
+    say(alice, "/neko watch")
+    sock = Socket()
+    task, offer = await sock.preview(host)
+    try:
+        say(bob, "/neko watch")
+        await sock.next("reselect")
+        assert alice.component("viewing").invitation.identifier == offer["invitation"]
+        assert bob.component("viewing").invitation is not None
+        assert host.active is None and host.budget is None
+    finally:
+        sock.inbox.put_nowait({"kind": "revoke"})
+        await task
+
+
+@pytest.mark.parametrize("delay", [299, 300, 340])
+async def test_expired_first_sample_does_not_replace_local_playback(desk, monkeypatch, delay):
+    alice, _, host = desk
+    view = alice.component("viewing")
+    view.selected("old")
+    view.record("old", "play", 10, time.monotonic())
+    say(alice, "/neko watch")
+    sock = Socket()
+    task = await sock.start(host)
+    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=time.monotonic, time_ns=lambda: 10**10))
+    sock.inbox.put_nowait(dict(kind="resume", seq=1, position=0, rate=1, cue=None, at=10_000 - delay))
+    sock.inbox.put_nowait({"kind": "revoke"})
+    await task
+    read = say(alice, "看到哪了？")
+    answer = (read() if read else None) or ""
+    assert ("last_reported_video_position_s" in answer) == (delay >= 300)
+
+
+async def test_unavailable_browser_keeps_ordinary_input_for_current_window(desk, monkeypatch):
+    alice, _, host = desk
+    manager = alice.manager
+    controller = manager.websocket
+    controller.send_json = AsyncMock()
+    monkeypatch.setattr(browser, "_control_current", lambda *_: False)
+    assert not await host.guide(manager, controller, "ordinary-watch")
+    controller.send_json.assert_not_awaited()
+    await host.control(manager, controller, {"op": "status", "request_id": "local-status"})
+    assert controller.send_json.await_args.args[0] == {
+        "type": "browser_pairing", "state": "disabled", "request_id": "local-status",
+    }
+    manager.websocket = None
+    assert await host.guide(manager, controller, "stale-watch")
+
+
+async def test_unfinished_forget_can_be_retried_after_reopening(desk, monkeypatch, tmp_path):
+    alice, _, _ = desk
+    controller = alice.manager.websocket
+    controller.send_json = AsyncMock()
+    directory = tmp_path / "retry"
+    host = browser.BrowserHost(state_dir=directory, pair=paired)
+
+    async def operation(op):
+        await host.control(alice.manager, controller, {"action": "browser_pairing", "op": op})
+        return controller.send_json.await_args.args[0]["state"]
+
+    assert await operation("begin") == "pending"
+    await host.serve(Socket())
+    assert await operation("status") == "paired"
+    with monkeypatch.context() as local:
+        local.setattr(host._book, "_remove", Mock(side_effect=OSError("busy")))
+        assert await operation("forget") == "forget_failed"
+        assert await operation("status") == "forget_failed"
+        assert await operation("begin") == "forget_failed"
+    assert await operation("status") == "forget_failed"
+    assert await operation("forget") == "unpaired"
+    host = browser.BrowserHost(state_dir=directory, pair=paired)
+    assert await operation("status") == "unpaired"
+
+
+async def test_pairing_replies_follow_the_issuing_request(desk, tmp_path):
+    alice, _, _ = desk
+    controller = alice.manager.websocket
+    controller.send_json = AsyncMock()
+    host = browser.BrowserHost(state_dir=tmp_path / "prompt", pair=paired)
+    for op in ("status", "begin", "cancel", "status", "begin"):
+        identifier = str(uuid.uuid4())
+        await host.control(alice.manager, controller, {"op": op, "request_id": identifier})
+        assert controller.send_json.await_args.args[0].get("request_id") == identifier
+    await host.serve(Socket())
+    assert controller.send_json.await_args.args[0] == {
+        "type": "browser_pairing", "state": "paired", "request_id": identifier,
+    }

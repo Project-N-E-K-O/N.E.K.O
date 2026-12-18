@@ -289,7 +289,7 @@ class Viewing:
                 break
             if self.paused and body == {"kind": "idle"}:
                 continue
-            await self.accept(body)
+            await self.accept(body, opening=not observing)
             if not observing and body["kind"] == "resume" and self.current():
                 self.view.clear_local_source()
                 observing = True
@@ -343,11 +343,16 @@ class Viewing:
         delay = max(0, time.time_ns() // 1_000_000 - at) / 1000
         self._reading = _ReadingWindow(seq, at, max(started, now - delay), reading_ms(item.line), item.line)
 
-    async def accept(self, body):
+    async def accept(self, body, *, opening=False):
         at = body.pop("at", None)
-        if type(at) is not int or not -50 <= time.time_ns() // 1_000_000 - at <= 350:
-            raise ValueError
         kind, seq = body.get("kind"), body.get("seq")
+        if type(at) is not int:
+            raise ValueError
+        age = time.time_ns() // 1_000_000 - at
+        # A first sample can replace the built-in movie. Do not let a
+        # buffered sample do so past the extension's 300 ms send deadline.
+        if not -50 <= age <= 350 or (opening and kind == "resume" and age >= 300):
+            raise ValueError
         if type(seq) is not int or seq < 1:
             raise ValueError
         if kind == "shown":
@@ -414,6 +419,10 @@ def _control_current(manager, socket):
     if (not settings.browser_extension() or is_remote_backend_deployment() or is_behind_proxy()
             or not _local(socket)):
         return False
+    return _same_controller(manager, socket)
+
+
+def _same_controller(manager, socket):
     holder = terminal_control.current_viewing_controller(manager)
     return (
         holder is not None and holder.websocket is socket
@@ -421,7 +430,9 @@ def _control_current(manager, socket):
     )
 
 
-async def _notify(controller, **fields):
+async def _notify(controller, *, request_id=None, **fields):
+    if isinstance(request_id, str) and request_id:
+        fields["request_id"] = request_id
     # A dedicated, unmirrored message. Never put a pairing into chat history.
     try:
         async with asyncio.timeout(1):
@@ -453,18 +464,19 @@ class BrowserHost:
         op = message.get("op")
         if op not in ("status", "begin", "cancel", "forget"):
             return
+        request_id = message.get("request_id")
         if not _control_current(manager, socket):
-            await _notify(socket, state="disabled")
+            await _notify(socket, state="disabled", request_id=request_id)
             return
         try:
             status = await self._book.control(
-                settings.browser_extension(), manager, socket, op, _control_current, self._revoke,
+                settings.browser_extension(), manager, socket, op, _control_current, self._revoke, request_id,
             )
         except (OSError, ValueError, RuntimeError):
             status = {"state": "error"}
         if not _control_current(manager, socket):
             return
-        await _notify(socket, **status)
+        await _notify(socket, request_id=request_id, **status)
 
     def depart(self, socket):
         self._book.depart(socket)
@@ -481,7 +493,7 @@ class BrowserHost:
         if not settings.browser_extension():
             return False
         if not _control_current(manager, socket):
-            return True
+            return not _same_controller(manager, socket)
         try:
             info = await self._book.control(
                 settings.browser_extension(), manager, socket, "status", _control_current, self._revoke,
@@ -489,12 +501,10 @@ class BrowserHost:
         except (OSError, ValueError, RuntimeError):
             info = {"state": "error"}
         if not _control_current(manager, socket):
-            return True
+            return not _same_controller(manager, socket)
         if info["state"] == "paired":
             return False
-        if isinstance(request_id, str) and request_id:
-            info["request_id"] = request_id
-        await _notify(socket, prompt=True, **info)
+        await _notify(socket, prompt=True, request_id=request_id, **info)
         return True
 
     async def _preview(self, channel, pair):
@@ -504,6 +514,7 @@ class BrowserHost:
         remaining = invite.expires - time.monotonic()
         if remaining <= 0:
             return None
+        changed = invite.watch_selection()
         async with asyncio.timeout(1):
             await channel.send_json({
                 "kind": "preview", "role": invite.role, "invitation": invite.identifier,
@@ -511,14 +522,15 @@ class BrowserHost:
             })
         # End stale previews immediately when the invitation or pairing changes.
         reply = asyncio.create_task(_receive(channel, remaining))
-        tasks = (reply, asyncio.create_task(invite.retired.wait()), asyncio.create_task(pair.retired.wait()))
+        tasks = (reply, asyncio.create_task(invite.retired.wait()),
+                 asyncio.create_task(pair.retired.wait()), asyncio.create_task(changed.wait()))
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        if reply.cancelled() or pair.retired.is_set() or invite.retired.is_set():
+        if reply.cancelled() or pair.retired.is_set() or invite.retired.is_set() or changed.is_set():
             return None
         try:
             body = reply.result()
@@ -545,8 +557,10 @@ class BrowserHost:
             if channel is None or not paired_caption_extension(socket.scope):
                 return
             notify = await self._book.confirm(pair, _control_current)
-            if notify and _control_current(*notify):
-                await _notify(notify[1], state="paired")
+            if notify:
+                manager, controller, request_id = notify
+                if _control_current(manager, controller):
+                    await _notify(controller, state="paired", request_id=request_id)
             if pair.retired.is_set():
                 return
             invite = await self._preview(channel, pair)

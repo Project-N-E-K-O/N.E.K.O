@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from weakref import WeakSet
 
 from main_logic.media_session import Evidence, MediaSession, Playback
 
@@ -42,6 +43,15 @@ class _Shown:
 class Invitation:
     """One text invitation on this controller and this running session."""
 
+    # Pending previews share the single desktop selector. A new invitation
+    # invalidates their choice, never the already playing role or its video.
+    _previews: WeakSet[asyncio.Event] = WeakSet()
+
+    def watch_selection(self):
+        changed = asyncio.Event()
+        self._previews.add(changed)
+        return changed
+
     def __init__(self, owner):
         from .settings import browser_extension
 
@@ -54,6 +64,8 @@ class Invitation:
         self.identifier = uuid.uuid4().hex
         self.retired = asyncio.Event()
         self.expires = time.monotonic() + 60
+        for changed in tuple(self._previews):
+            changed.set()
 
     def current(self):
         from .settings import browser_extension

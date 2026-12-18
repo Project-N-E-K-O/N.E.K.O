@@ -29,6 +29,7 @@ class _Pending:
     manager: object
     expires: float
     timer: asyncio.TimerHandle
+    request_id: str | None
 
 
 class PairingBook:
@@ -39,7 +40,7 @@ class PairingBook:
         self._lock = asyncio.Lock()
         self._pending: _Pending | None = None
         self._paired: Pairing | None = None
-        self._forgotten = False
+        self._forget_pending = False
 
     def _path(self) -> Path:
         if self._state_dir is None:
@@ -90,26 +91,35 @@ class PairingBook:
         if self._paired is not None and self._paired.extension != extension:
             self._paired.retired.set()
             self._paired = None
-        if self._paired is None and self._pending is None and not self._forgotten:
+        if self._paired is None and self._pending is None and not self._forget_pending:
             self._paired = await asyncio.to_thread(self._read, extension)
         return self._paired
 
-    async def control(self, extension, manager, socket, op, current, revoke):
+    async def _finish_forget(self):
+        # Stop using this pairing immediately. Until the delete has actually
+        # succeeded the user must still be able to retry it from the panel.
+        self._forget_pending = True
+        try:
+            await to_thread_through_cancellation(self._remove)
+        except OSError:
+            return False
+        self._forget_pending = False
+        return True
+
+    async def control(self, extension, manager, socket, op, current, revoke, request_id=None):
         async with self._lock:
             if not current(manager, socket):
                 return {"state": "disabled"}
             pending = self._pending_valid(extension, current)
             if op == "forget":
-                # Even if removing the file fails, do not reload it in this
-                # process. The caller sees an error and can retry forgetting.
-                self._forgotten = True
                 self._drop()
                 if self._paired:
                     self._paired.retired.set()
                     self._paired = None
                 revoke()
-                await to_thread_through_cancellation(self._remove)
-                return {"state": "unpaired"}
+                return {"state": "unpaired" if await self._finish_forget() else "forget_failed"}
+            if self._forget_pending:
+                return {"state": "forget_failed"}
             if await self._load(extension):
                 return {"state": "paired"}
             if not current(manager, socket):
@@ -124,7 +134,7 @@ class PairingBook:
             pair = Pairing(extension, secrets.token_bytes(32))
             self._pending = _Pending(
                 pair, socket, manager, time.monotonic() + _SETUP_SECONDS,
-                asyncio.get_running_loop().call_later(_SETUP_SECONDS, self._expire, pair),
+                asyncio.get_running_loop().call_later(_SETUP_SECONDS, self._expire, pair), request_id,
             )
             return {
                 "state": "pending",
@@ -152,11 +162,9 @@ class PairingBook:
             except (asyncio.CancelledError, ValueError):
                 # The controller closed or setup expired during the local write.
                 self._drop()
-                self._forgotten = True
-                await to_thread_through_cancellation(self._remove)
+                await self._finish_forget()
                 raise
-            self._forgotten = False
             p.timer.cancel()
             self._pending = None
             self._paired = pair
-            return p.manager, p.controller
+            return p.manager, p.controller, p.request_id
