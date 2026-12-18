@@ -1738,7 +1738,7 @@ export function init(): void {
         var energyDelta = energy - 70;
         var contactDelta = contact - 25;
         var hungerDelta = hunger - 22;
-        var baseScore;
+        var baseScore: number;
         if (actionId === ACTION_IDS.CAT1_SOCIAL_PING) {
             baseScore = 34.271 + 0.2542 * contactDelta + 0.2 * energyDelta +
                 0.2658 * Math.max(0, -hungerDelta) +
@@ -2314,7 +2314,7 @@ export function init(): void {
             return undefined;
         }
         if (Array.isArray(value)) {
-            return value.slice(0, 12).map(function (item) {
+            return value.slice(0, 12).map(function (item: unknown) {
                 return sanitizeValue(item, depth + 1);
             }).filter(function (item) {
                 return item !== undefined;
