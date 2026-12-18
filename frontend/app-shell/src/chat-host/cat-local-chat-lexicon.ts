@@ -5,10 +5,10 @@
  * punctuation and an optional ordinary kaomoji. This file intentionally does
  * not contain complete reply sentences or inspect user text.
  */
-(function () {
-    'use strict';
+declare const window: Window & Record<string, unknown>;
 
-    function freezeList(values) {
+export function initCatLocalChatLexicon(): void {
+    function freezeList<T>(values: readonly T[]): readonly T[] {
         return Object.freeze(values.slice());
     }
 
@@ -96,4 +96,4 @@
             })
         })
     });
-})();
+}

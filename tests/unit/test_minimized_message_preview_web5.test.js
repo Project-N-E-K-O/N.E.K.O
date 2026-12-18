@@ -24,14 +24,12 @@ const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
 const {
   domainSourcePaths,
-  runMigratedPartInContext,
+  initChatHostInContext,
 } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
 const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
 const read = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8').replace(/\r\n/g, '\n');
 const CHAT_HTML = read('templates/chat.html');
-const SURFACE_SCRIPTS = [...CHAT_HTML.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)]
-  .map((match) => match[1]);
 const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const OVERLAY_HTML = (() => {
   const { document } = new JSDOM(CHAT_HTML).window;
@@ -569,12 +567,9 @@ async function createWeb5Harness(t, options = {}) {
     page.gestures.push(event.detail);
   });
 
-  page.parts = w.__appReactChatWindowParts = {};
   if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
   const vmContext = dom.getInternalVMContext();
-  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext, { repoRoot: ROOT }).initChatHostCoreDomain();
-  runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext, { repoRoot: ROOT }).initChatHostSurfaceDomain();
-  for (const file of SURFACE_SCRIPTS) w.eval(read(file));
+  page.parts = initChatHostInContext(vmContext);
   await flush();
 
   // Spy on createNekoMinimizedMessageView's setOpen(true) to count double-flash regressions.

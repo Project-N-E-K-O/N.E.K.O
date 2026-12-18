@@ -28,6 +28,7 @@ const CHAT_GEOMETRY_SOURCE = path.join(
 );
 const {
     readMigratedPartSource,
+    chatHostContext,
     runMigratedPartInContext,
 } = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
 const {
@@ -183,9 +184,8 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         getCurrentCompactSurfaceRect() { return COMPACT_RECT; },
         dispatchCompactSurfaceLayoutChange(detail) { published.push(detail); },
     };
-    runMigratedPartInContext(CHAT_GEOMETRY_SOURCE, {
+    const hostContext = {
         window: {
-            __appReactChatWindowParts: parts,
             reactChatWindowHost: {},
         },
         document: {},
@@ -198,7 +198,9 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         String,
         Boolean,
         JSON,
-    }, { repoRoot: PROJECT_ROOT }).initGeometryAndMessages();
+    };
+    chatHostContext(hostContext, parts);
+    runMigratedPartInContext(CHAT_GEOMETRY_SOURCE, hostContext, { repoRoot: PROJECT_ROOT }).initGeometryAndMessages();
 
     assert.equal(parts.republishCompactSurfaceLayoutChange('visibility-visible'), true);
     assert.deepEqual(JSON.parse(JSON.stringify(published)), [{

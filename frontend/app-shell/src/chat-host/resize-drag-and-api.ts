@@ -1,5 +1,5 @@
 /**
- * app-react-chat-window/resize-drag-and-api.js
+ * resize-drag-and-api.ts
  * Host-side controller for the exported React chat window.
  *
  * Contract copied from the original entrypoint:
@@ -7,13 +7,14 @@
  * - Owns window open/close/minimize/drag state
  * - Owns chat view props + messages state
  * - Exposes a stable bridge for host code / IPC adapters
- * Load all parts in filename order; this is a classic global script (no import/export).
  */
-(function () {
-    'use strict';
+import { getChatHostContext } from './context';
 
+declare const window: Window & Record<string, any>;
+
+export function initResizeDragAndApi(): void {
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I = getChatHostContext(window);
     var CLICK_THRESHOLD = 5; // px – 移动距离低于此值视为点击
 
     // Under Track 1A protocol v1 authoritative snapshots, same-window mode is
@@ -59,7 +60,7 @@
         return Number.isSafeInteger(sequence) && sequence > 0 ? sequence : 0;
     }
 
-    function dispatchMinimizedYarnDragPhase(phase, dragState, shell) {
+    function dispatchMinimizedYarnDragPhase(phase: string, dragState: any, shell: any) {
         if (!dragState || !dragState.minimizedYarn || !shell || typeof window.dispatchEvent !== 'function') return;
         var rect = shell.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) return;
@@ -106,13 +107,13 @@
         }));
     }
 
-    function isCompactDragSurfaceTarget(target) {
+    function isCompactDragSurfaceTarget(target: any) {
         if (!target || typeof target.closest !== 'function') return false;
         if (target.closest('[data-compact-no-drag="true"]')) return false;
         return !!target.closest('[data-compact-drag-surface="true"]');
     }
 
-    function startDrag(clientX, clientY, options) {
+    function startDrag(clientX: number, clientY: number, options?: Record<string, any>) {
         var shell = I.getShell();
         if (!shell) return;
         if (I.isYuiGuideDragLocked()) return;
@@ -174,7 +175,7 @@
     // 不看宿主窗的范围：游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
     // 用视图的屏幕原点加页面坐标，不用事件的 screenX：它在 Windows 上实测已经含视图偏移
     // （Electron 41.2.0），在 macOS 上没测过。
-    function isPointerOffSameWindowHost(api, clientX, clientY) {
+    function isPointerOffSameWindowHost(api: any, clientX: number, clientY: number) {
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
         var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
         if (!geo && typeof api.getGeometry === 'function') {
@@ -190,7 +191,7 @@
         return x < area.x || y < area.y || x >= area.x + area.width || y >= area.y + area.height;
     }
 
-    function updateDrag(clientX, clientY, screenX, screenY) {
+    function updateDrag(clientX: number, clientY: number, screenX?: number, screenY?: number) {
         if (!I.dragState) return;
         if (I.isYuiGuideDragLocked()) {
             // 教程接管期强制中断拖拽：抑制后续 toggleMinimized，避免最小化球被误展开
@@ -200,8 +201,8 @@
 
         var sameWindowView = I.dragState.sameWindowView;
         if (sameWindowView && Number.isFinite(screenX) && Number.isFinite(screenY)) {
-            var sdx = screenX - I.dragState.startScreenX;
-            var sdy = screenY - I.dragState.startScreenY;
+            var sdx = screenX! - I.dragState.startScreenX;
+            var sdy = screenY! - I.dragState.startScreenY;
             if (Math.abs(sdx) > CLICK_THRESHOLD || Math.abs(sdy) > CLICK_THRESHOLD) {
                 I.dragState.moved = true;
             }
@@ -295,7 +296,7 @@
     // 同窗：桌面端读到主键松开时收尾。只有桌面端带回了松手时光标在本页的位置，才按一次 mouseup
     // 收尾（光标在球上就照常重开悬停气泡）；没带就只收拖动，不拿球心去冒充松手点，免得光标不在球上
     // 也把悬停气泡强开、之后收不到 pointerleave 关不掉。
-    function finishSameWindowHostDragRelease(detail) {
+    function finishSameWindowHostDragRelease(detail: any) {
         if (!I.dragState || !I.dragState.hostDrag) return;
         var clientX = detail ? Number(detail.clientX) : NaN;
         var clientY = detail ? Number(detail.clientY) : NaN;
@@ -306,7 +307,7 @@
         I.stopDrag({});
     }
 
-    I.stopDrag = function stopDrag(options) {
+    I.stopDrag = function stopDrag(options: Record<string, any>) {
         if (!I.dragState) return;
         var opts = options || {};
         var changedTouch = opts.changedTouches && opts.changedTouches.length > 0 ? opts.changedTouches[0] : null;
@@ -382,7 +383,7 @@
         var header = I.getHeader();
         if (!header) return;
 
-        header.addEventListener('mousedown', function (event) {
+        header.addEventListener('mousedown', function (event: any) {
             if (event.button !== 0) return;
             var closeButton = I.$('reactChatWindowCloseButton');
             if (closeButton && closeButton.contains(event.target)) return;
@@ -396,7 +397,7 @@
 
         // touchstart 不 preventDefault：让浏览器自行决定是滚动还是点击，
         // 真正进入拖拽后由 touchmove（passive: false）阻止滚动即可。
-        header.addEventListener('touchstart', function (event) {
+        header.addEventListener('touchstart', function (event: any) {
             var closeButton = I.$('reactChatWindowCloseButton');
             if (closeButton && closeButton.contains(event.target)) return;
             var minimizeButton = I.$('reactChatWindowMinimizeButton');
@@ -442,7 +443,7 @@
         // 同窗：拖球途中视图被别的原因换了原点和大小（比如按下时开始收的气泡收完、视图缩回只包着球），
         // 球在屏幕上不动、页面里的位置被挪过。拖动的起点跟着同一个平移改，球才继续跟着光标、
         // 也不会把视图撑回按下时那么大。
-        window.addEventListener('neko:same-window-chat-view-shift', function (event) {
+        window.addEventListener('neko:same-window-chat-view-shift', function (event: Event & { detail?: any }) {
             var detail = event && event.detail;
             var view = I.dragState && I.dragState.sameWindowView;
             if (!view || !detail || !detail.bounds) return;
@@ -472,7 +473,7 @@
             }
             dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
         });
-        window.addEventListener('neko:same-window-chat-host-drag-release', function (event) {
+        window.addEventListener('neko:same-window-chat-host-drag-release', function (event: Event & { detail?: any }) {
             finishSameWindowHostDragRelease(event && event.detail);
         });
 
@@ -495,7 +496,7 @@
         // mousedown 命中判定不会自动起拖，所以由 React 检测到拖动意图后派发该事件，这里
         // 以按下点为锚启动 compact surface 拖拽，复用上面的全局 mousemove/mouseup（含落点
         // click 守卫）。Electron 下由 preload-chat-react.js 用原生窗口拖拽接管，这里早退。
-        window.addEventListener('neko:compact-surface-drag-grab', function (event) {
+        window.addEventListener('neko:compact-surface-drag-grab', function (event: Event & { detail?: any }) {
             if (I.isElectronChatWindow()) return;
             if (I.getCurrentChatSurfaceMode() !== 'compact') return;
             var detail = event && event.detail ? event.detail : {};
@@ -527,7 +528,7 @@
         });
     }
 
-    function startResize(clientX, clientY, direction) {
+    function startResize(clientX: number, clientY: number, direction: string) {
         var shell = I.getShell();
         if (!shell) return;
         // 教程接管期禁止 resize，否则用户拉伸会让教程锚点和高亮错位
@@ -550,7 +551,7 @@
         document.body.classList.add('react-chat-window-resizing');
     }
 
-    function updateResize(clientX, clientY) {
+    function updateResize(clientX: number, clientY: number) {
         if (!I.resizeState) return;
         // 教程接管期强制中断 resize，与 updateDrag 的 lock 行为对称
         if (I.isYuiGuideDragLocked()) {
@@ -660,7 +661,7 @@
         var shell = I.getShell();
         if (!shell) return;
 
-        shell.addEventListener('mousedown', function (event) {
+        shell.addEventListener('mousedown', function (event: any) {
             if (event.button !== 0) return;
             var target = event.target;
             if (!target || !target.dataset || !target.dataset.resizeDir) return;
@@ -668,7 +669,7 @@
             event.preventDefault();
         });
 
-        shell.addEventListener('touchstart', function (event) {
+        shell.addEventListener('touchstart', function (event: any) {
             var target = event.target;
             if (!target || !target.dataset || !target.dataset.resizeDir) return;
             if (!event.touches || event.touches.length === 0) return;
@@ -694,20 +695,20 @@
     }
 
     function bindBridgeEvents() {
-        window.addEventListener(I.EVENT_PREFIX + 'set-messages', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'set-messages', function (event: Event & { detail?: any }) {
             I.setMessages(event.detail && event.detail.messages);
         });
 
-        window.addEventListener(I.EVENT_PREFIX + 'append-message', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'append-message', function (event: Event & { detail?: any }) {
             I.appendMessage(event.detail && event.detail.message);
         });
 
-        window.addEventListener(I.EVENT_PREFIX + 'update-message', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'update-message', function (event: Event & { detail?: any }) {
             var detail = event.detail || {};
             I.updateMessage(detail.messageId, detail.patch);
         });
 
-        window.addEventListener(I.EVENT_PREFIX + 'remove-message', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'remove-message', function (event: Event & { detail?: any }) {
             I.removeMessage(event.detail && event.detail.messageId);
         });
 
@@ -720,24 +721,24 @@
         window.addEventListener('chat-avatar-preview-cleared', I.refreshAssistantAvatarUrls);
         window.addEventListener('neko:tutorial-chat-identity-changed', I.refreshAssistantAvatarUrls);
 
-        window.addEventListener(I.EVENT_PREFIX + 'set-view-props', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'set-view-props', function (event: Event & { detail?: any }) {
             I.setViewProps(event.detail && event.detail.viewProps);
         });
 
-        window.addEventListener(I.EVENT_PREFIX + 'set-composer-attachments', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'set-composer-attachments', function (event: Event & { detail?: any }) {
             I.setComposerAttachments(event.detail && event.detail.attachments);
         });
 
-        window.addEventListener(I.EVENT_PREFIX + 'set-composer-hidden', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'set-composer-hidden', function (event: Event & { detail?: any }) {
             I.setComposerHidden(event.detail && event.detail.hidden);
         });
 
-        window.addEventListener(I.EVENT_PREFIX + 'set-goodbye-composer-hidden', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'set-goodbye-composer-hidden', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             I.setGoodbyeComposerHidden(!!detail.hidden, detail.reason || 'bridge');
         });
 
-        window.addEventListener(I.EVENT_PREFIX + 'set-galgame-mode', function (event) {
+        window.addEventListener(I.EVENT_PREFIX + 'set-galgame-mode', function (event: Event & { detail?: any }) {
             var detail = event.detail || {};
             I.setGalgameModeEnabled(!!detail.enabled, { persist: detail.persist !== false });
         });
@@ -746,7 +747,7 @@
             window.addEventListener(eventName, I.revealPendingCompactSurfaceOpen);
         });
 
-        window.addEventListener('neko:tutorial-started', function (event) {
+        window.addEventListener('neko:tutorial-started', function (event: Event & { detail?: any }) {
             var detail = event && event.detail ? event.detail : {};
             if (detail.page !== 'home') return;
             I.setHomeTutorialInteractionLocked(true, 'tutorial-started');
@@ -754,7 +755,7 @@
             I.setGalgameModeTemporarilyDisabled(true);
         });
 
-        window.addEventListener('neko:tutorial-completed', function (event) {
+        window.addEventListener('neko:tutorial-completed', function (event: Event & { detail?: any }) {
             var detail = event && event.detail ? event.detail : {};
             if (detail.page !== 'home') return;
             I.setHomeTutorialInputLocked(false, 'tutorial-completed');
@@ -762,7 +763,7 @@
             I.setGalgameModeTemporarilyDisabled(false);
         });
 
-        window.addEventListener('neko:tutorial-skipped', function (event) {
+        window.addEventListener('neko:tutorial-skipped', function (event: Event & { detail?: any }) {
             var detail = event && event.detail ? event.detail : {};
             if (detail.page !== 'home') return;
             I.setHomeTutorialInputLocked(false, 'tutorial-skipped');
@@ -770,7 +771,7 @@
             I.setGalgameModeTemporarilyDisabled(false);
         });
 
-        window.addEventListener('neko:tutorial-ended-without-completion', function (event) {
+        window.addEventListener('neko:tutorial-ended-without-completion', function (event: Event & { detail?: any }) {
             var detail = event && event.detail ? event.detail : {};
             if (detail.page !== 'home') return;
             I.setHomeTutorialInputLocked(false, 'tutorial-ended-without-completion');
@@ -782,7 +783,7 @@
             I.clearChoicePromptBySource('new_user_icebreaker', 'new-user-icebreaker-reset');
         });
 
-        window.addEventListener('neko:icebreaker-galgame-handoff', function (event) {
+        window.addEventListener('neko:icebreaker-galgame-handoff', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object'
                 ? event.detail
                 : {};
@@ -796,7 +797,7 @@
             var overlay = I.getOverlay();
             if (!overlay || overlay.hidden) return;
             var seqAtSchedule = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult) {
+            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult: any) {
                 if (drainResult && drainResult.cancelled === true) {
                     if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
                         I.handleCancelledGalgameBubbleWait(seqAtSchedule);
@@ -812,7 +813,7 @@
             });
         });
 
-        function isNewUserIcebreakerTurnEndEvent(event) {
+        function isNewUserIcebreakerTurnEndEvent(event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object'
                 ? event.detail
                 : {};
@@ -827,7 +828,7 @@
 
         // Bridge non-adapter compact caption events (e.g. icebreaker / cross-window relay)
         // and turn lifecycle events into the host ChatStore caption slice (#4918 B5).
-        window.addEventListener('neko-compact-caption-update', function (event) {
+        window.addEventListener('neko-compact-caption-update', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             if (!detail || detail.__syncedToStore === true) return;
             var turnId = detail.turnId ? String(detail.turnId) : '';
@@ -849,7 +850,7 @@
             }
         });
 
-        window.addEventListener('neko-assistant-turn-start', function (event) {
+        window.addEventListener('neko-assistant-turn-start', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var nextTurnId = detail && detail.turnId ? String(detail.turnId) : '';
             var meta = detail && detail.meta && typeof detail.meta === 'object' ? detail.meta : null;
@@ -886,7 +887,7 @@
             }
         });
 
-        window.addEventListener('neko-game-window-state-change', function (event) {
+        window.addEventListener('neko-game-window-state-change', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var sessionId = detail && detail.sessionId ? String(detail.sessionId).trim() : '';
             var gameType = detail && detail.gameType ? String(detail.gameType).trim() : '';
@@ -929,7 +930,7 @@
             }
         });
 
-        function markHostCompactCaptionEnded(event, isTurnEnd) {
+        function markHostCompactCaptionEnded(event: Event & { detail?: any }, isTurnEnd: boolean) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var endedTurnId = detail && detail.turnId ? String(detail.turnId) : '';
             if (endedTurnId
@@ -950,10 +951,10 @@
                 });
             }
         }
-        window.addEventListener('neko-assistant-turn-ending', function (event) {
+        window.addEventListener('neko-assistant-turn-ending', function (event: Event & { detail?: any }) {
             markHostCompactCaptionEnded(event, false);
         });
-        function clearActiveTurnLifecycleOnCancel(event) {
+        function clearActiveTurnLifecycleOnCancel(event: Event & { detail?: any }) {
             var tl = I.state.turnLifecycle;
             if (!tl || typeof tl !== 'object') return;
             if (tl.acceptStreaming !== true || tl.turnEnded === true) return;
@@ -970,7 +971,7 @@
         window.addEventListener('neko:assistant-response-cancelled', clearActiveTurnLifecycleOnCancel);
         window.addEventListener('neko:websocket-disconnected', clearActiveTurnLifecycleOnCancel);
         window.addEventListener('neko:session-ended-by-server', clearActiveTurnLifecycleOnCancel);
-        window.addEventListener('neko-assistant-speech-cancel', function (event) {
+        window.addEventListener('neko-assistant-speech-cancel', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var source = detail && detail.source ? String(detail.source).trim() : '';
             if (source === 'user_activity' || source === 'user_activity_delayed') {
@@ -979,12 +980,12 @@
         });
 
         // Refresh option list whenever an ordinary assistant turn finishes streaming.
-        window.addEventListener('neko-assistant-turn-end', function (event) {
+        window.addEventListener('neko-assistant-turn-end', function (event: Event & { detail?: any }) {
             markHostCompactCaptionEnded(event, true);
             if (isNewUserIcebreakerTurnEndEvent(event)) return;
             if (!I.state.galgameModeEnabled) return;
             // Read-only terminal: the options request is an LLM call for the controller only.
-            if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) return;
+            if (window.nekoTerminalControl && (window.nekoTerminalControl as { isReadonly(): boolean }).isReadonly()) return;
             // Skip when the chat overlay is hidden — otherwise galgame mode's
             // default-on flag would spam /api/galgame/options (and summary-tier
             // inference) on every assistant turn even for users who never
@@ -1004,7 +1005,7 @@
             // on. If that happens during the wait window, we drop this fetch
             // so a stale turn-end can't render A/B/C into the new context.
             var seqAtSchedule = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult) {
+            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult: any) {
                 if (drainResult && drainResult.cancelled === true) {
                     if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
                         I.handleCancelledGalgameBubbleWait(seqAtSchedule);
@@ -1087,7 +1088,7 @@
             closeButton.addEventListener('click', I.closeWindow);
         }
         if (minimizeButton) {
-            minimizeButton.addEventListener('click', function (event) {
+            minimizeButton.addEventListener('click', function (event: any) {
                 event.stopPropagation();
                 I.toggleMinimized();
             });
@@ -1216,7 +1217,7 @@
             I.renderWindow();
         });
 
-        window.addEventListener('neko:auto-goodbye:state-change', function (event) {
+        window.addEventListener('neko:auto-goodbye:state-change', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             if (!detail || detail.type !== 'visual-tier') return;
 
@@ -1262,7 +1263,7 @@
 
             I.clearIdleDockState();
         });
-        window.addEventListener('neko:goodbye-idle-appearance', function (event) {
+        window.addEventListener('neko:goodbye-idle-appearance', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var mode = detail && typeof detail.mode === 'string' ? detail.mode : '';
             if (mode === 'ball') {
@@ -1297,12 +1298,12 @@
 
             I.clearIdleDockState();
         });
-        window.addEventListener('neko:idle-return-ball-state', function (event) {
+        window.addEventListener('neko:idle-return-ball-state', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             if (!detail) return;
             I.handleElectronIdleReturnBallState(detail);
         });
-        window.addEventListener('neko:idle-chat-pair-move-bounds', function (event) {
+        window.addEventListener('neko:idle-chat-pair-move-bounds', function (event: Event & { detail?: any }) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             if (!detail) return;
             I.scheduleElectronCat1PairMoveBounds(detail.screenRect || detail.bounds, {
@@ -1318,7 +1319,7 @@
         window.addEventListener('live2d-goodbye-click', function () {
             I.setGoodbyeComposerHidden(true, 'live2d-goodbye-click');
         });
-        window.addEventListener('neko:cat-return-complete', function (event) {
+        window.addEventListener('neko:cat-return-complete', function (event: Event & { detail?: any }) {
             const source = event && event.detail ? event.detail.source : '';
             if (source !== 'live2d-return-click' && source !== 'vrm-return-click' &&
                 source !== 'mmd-return-click' && source !== 'pngtuber-return-click') {
@@ -1330,7 +1331,7 @@
             I.clearIdleDockState();
         });
 
-        window.addEventListener('neko:desktop-compact-layout-change', function (event) {
+        window.addEventListener('neko:desktop-compact-layout-change', function (event: Event & { detail?: any }) {
             var layout = event && event.detail ? event.detail : window.__nekoDesktopCompactLayout;
             I.handleDesktopCompactLayoutChange(layout || null);
             I.refreshIdleCat1CompactMirrorPosition();
@@ -1341,13 +1342,13 @@
         window.addEventListener('neko:desktop-avatar-bounds-change', function () {
             I.scheduleCompactMinimizeBallTracking();
         });
-        window.addEventListener('neko:compact-surface-resize-request', function (event) {
+        window.addEventListener('neko:compact-surface-resize-request', function (event: Event & { detail?: any }) {
             I.applyCompactSurfaceResizeRequest(event.detail || {});
         }, true);
         window.addEventListener('neko:compact-surface-resize-width-change', function () {
             I.syncCompactInteractionGeometry();
         });
-        window.addEventListener('neko:compact-surface-height-change', function (event) {
+        window.addEventListener('neko:compact-surface-height-change', function (event: Event & { detail?: any }) {
             if (!I.isCompactHomeMinimizeBallEnabled()) return;
             var height = event.detail?.height;
             if (!Number.isFinite(height) || height <= 0) return;
@@ -1455,23 +1456,23 @@
         captureSwitchSnapshot: I.captureSwitchSnapshot,
         restoreSwitchSnapshot: I.restoreSwitchSnapshot,
         getState: I.getStateSnapshot,
-        setOnMessageAction: function (handler) {
+        setOnMessageAction: function (handler: any) {
             I.state.onMessageAction = typeof handler === 'function' ? handler : null;
         },
-        setOnComposerImportImage: function (handler) {
+        setOnComposerImportImage: function (handler: any) {
             I.state.onComposerImportImage = typeof handler === 'function' ? handler : null;
         },
-        setOnComposerScreenshot: function (handler) {
+        setOnComposerScreenshot: function (handler: any) {
             I.state.onComposerScreenshot = typeof handler === 'function' ? handler : null;
         },
         triggerComposerScreenshot: I.handleComposerScreenshot,
-        setOnComposerRemoveAttachment: function (handler) {
+        setOnComposerRemoveAttachment: function (handler: any) {
             I.state.onComposerRemoveAttachment = typeof handler === 'function' ? handler : null;
         },
-        setOnComposerSubmit: function (handler) {
+        setOnComposerSubmit: function (handler: any) {
             I.state.onComposerSubmit = typeof handler === 'function' ? handler : null;
         },
-        setOnComposerAudioMessage: function (handler) {
+        setOnComposerAudioMessage: function (handler: any) {
             I.state.onComposerAudioMessage = typeof handler === 'function' ? handler : null;
             I.renderWindow();
         },
@@ -1479,7 +1480,7 @@
         // options.keepDraft（线路暂不可用、角色没变）：有录音或草稿就推迟到草稿结束；
         // options.stopCapture（实时语音要用麦克风）：只停掉正在采集的录音，试听 / 发送中的
         // 草稿保留到请求结束，失败后仍可重发
-        setAudioMessageTarget: function (target, options) {
+        setAudioMessageTarget: function (target: any, options: Record<string, any>) {
             var next = typeof target === 'string' ? target.trim() : '';
             if (I.state.audioMessageTarget === next) {
                 I.state.deferredAudioMessageTarget = null;
@@ -1498,25 +1499,25 @@
             I.renderWindow();
             return true;
         },
-        setOnTheaterSubmit: function (handler) {
+        setOnTheaterSubmit: function (handler: any) {
             I.state.onTheaterSubmit = typeof handler === 'function' ? handler : null;
             I.renderWindow();
         },
-        setOnTheaterSuggestedInputSelect: function (handler) {
+        setOnTheaterSuggestedInputSelect: function (handler: any) {
             I.state.onTheaterSuggestedInputSelect = typeof handler === 'function' ? handler : null;
             I.renderWindow();
         },
-        setOnTheaterEnd: function (handler) {
+        setOnTheaterEnd: function (handler: any) {
             I.state.onTheaterEnd = typeof handler === 'function' ? handler : null;
         },
         prepareCompactHistoryDropSubmit: I.prepareCompactHistoryDropSubmit,
-        setOnAvatarInteraction: function (handler) {
+        setOnAvatarInteraction: function (handler: any) {
             I.state.onAvatarInteraction = typeof handler === 'function' ? handler : null;
             if (I.state.onAvatarInteraction && I.state.pendingAvatarInteractions.length) {
                 var avatarInteractionHandler = I.state.onAvatarInteraction;
                 var pendingInteractions = I.state.pendingAvatarInteractions.slice();
                 I.state.pendingAvatarInteractions = [];
-                pendingInteractions.forEach(function (detail) {
+                pendingInteractions.forEach(function (detail: any) {
                     try {
                         avatarInteractionHandler(detail);
                     } catch (error) {
@@ -1525,7 +1526,7 @@
                 });
             }
         },
-        setOnAvatarToolStateChange: function (handler) {
+        setOnAvatarToolStateChange: function (handler: any) {
             I.state.onAvatarToolStateChange = typeof handler === 'function' ? handler : null;
         },
         rollbackLastDraft: I.rollbackLastDraft,
@@ -1539,16 +1540,16 @@
         getCompactCaptionGameSessionId: function () {
             return String((I.state && I.state._compactCaptionGameSessionId) || '');
         },
-        isCompactCaptionGameSessionRevoked: function (sessionId) {
+        isCompactCaptionGameSessionRevoked: function (sessionId: string) {
             var normalized = sessionId ? String(sessionId).trim() : '';
             return Boolean(normalized && I.state && I.state._closedCompactGameSessionIds && I.state._closedCompactGameSessionIds[normalized]);
         },
         setGoodbyeComposerHidden: I.setGoodbyeComposerHidden,
         syncGoodbyeComposerHidden: I.syncGoodbyeComposerHidden,
-        setGalgameModeEnabled: function (enabled, options) {
+        setGalgameModeEnabled: function (enabled: boolean, options: Record<string, any>) {
             I.setGalgameModeEnabled(enabled, options || {});
         },
-        setTranslateEnabled: function (enabled, options) {
+        setTranslateEnabled: function (enabled: boolean, options: Record<string, any>) {
             return I.setTranslateEnabled(enabled, options || {});
         },
         isGalgameModeEnabled: function () { return !!I.state.galgameModeEnabled; },
@@ -1574,7 +1575,7 @@
         handleMiniGameInviteResolved: I.handleMiniGameInviteResolved,
         restoreWebAskHistory: I.restoreWebAskHistory,
         getShellState: function () { return I.shellStateMachine ? I.shellStateMachine.getState() : null; },
-        applyAuthoritativeSurfaceSnapshot: function (snapshot) {
+        applyAuthoritativeSurfaceSnapshot: function (snapshot: any) {
             if (I.surfaceProtocol && typeof I.surfaceProtocol.ingestSnapshot === 'function') {
                 var result = I.surfaceProtocol.ingestSnapshot(snapshot);
                 if (result && result.machineResult) return result.machineResult;
@@ -1585,10 +1586,10 @@
             }
             return I.shellStateMachine ? I.shellStateMachine.applyAuthoritativeSnapshot(snapshot) : { applied: false };
         },
-        acquireLease: function (leaseInput) {
+        acquireLease: function (leaseInput: any) {
             return I.shellStateMachine ? I.shellStateMachine.acquireLease(leaseInput) : { accepted: false, reason: 'missing-state-machine' };
         },
-        releaseLease: function (owner, options) {
+        releaseLease: function (owner: string, options: Record<string, any>) {
             return I.shellStateMachine ? I.shellStateMachine.releaseLease(owner, options) : { accepted: false, reason: 'missing-state-machine' };
         },
         getSurfaceProtocolCapabilities: function () {
@@ -1608,6 +1609,4 @@
             restore: I.restoreChatHistory
         });
     }
-
-    delete window.__appReactChatWindowParts;
-})();
+}

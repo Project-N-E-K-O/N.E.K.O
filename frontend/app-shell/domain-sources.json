@@ -67,6 +67,29 @@
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
+    },
+    "chat-host-features": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "chat-host-api": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "minimized-message-view": {
+      "bundle": "static/dist/app-shell/neko-minimized-preview.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
     }
   },
   "directories": {
@@ -143,7 +166,9 @@
       "domain": "chat-host-core",
       "domains": [
         "chat-host-core",
-        "chat-host-surface"
+        "chat-host-surface",
+        "chat-host-features",
+        "chat-host-api"
       ],
       "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
       "bundles": [
@@ -166,7 +191,14 @@
         "frontend/app-shell/src/chat-host/minimized-yarn-ball.ts",
         "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
         "frontend/app-shell/src/chat-host/same-window-host.ts",
-        "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
+        "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
+        "frontend/app-shell/src/chat-host/minimized-message-view.ts",
+        "frontend/app-shell/src/chat-host/cat-local-chat-lexicon.ts",
+        "frontend/app-shell/src/chat-host/cat-local-chat.ts",
+        "frontend/app-shell/src/chat-host/visit-chat-messages.ts",
+        "frontend/app-shell/src/chat-host/visit-chat-invitations.ts",
+        "frontend/app-shell/src/chat-host/visit-chat.ts",
+        "frontend/app-shell/src/chat-host/resize-drag-and-api.ts"
       ]
     }
   },
@@ -217,6 +249,11 @@
     "static/app/app-react-chat-window/minimized-yarn-ball.js": "frontend/app-shell/src/chat-host/minimized-yarn-ball.ts",
     "static/app/app-react-chat-window/minimized-message-preview.js": "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
     "static/app/app-react-chat-window/same-window-host.js": "frontend/app-shell/src/chat-host/same-window-host.ts",
-    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
+    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
+    "static/app/app-react-chat-window/minimized-message-view.js": "frontend/app-shell/src/chat-host/minimized-message-view.ts",
+    "static/app/app-react-chat-window/cat-local-chat-lexicon.js": "frontend/app-shell/src/chat-host/cat-local-chat-lexicon.ts",
+    "static/app/app-react-chat-window/cat-local-chat.js": "frontend/app-shell/src/chat-host/cat-local-chat.ts",
+    "static/app/app-react-chat-window/visit-chat.js": "frontend/app-shell/src/chat-host/visit-chat.ts",
+    "static/app/app-react-chat-window/resize-drag-and-api.js": "frontend/app-shell/src/chat-host/resize-drag-and-api.ts"
   }
 }

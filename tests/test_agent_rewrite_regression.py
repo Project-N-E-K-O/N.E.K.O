@@ -1295,11 +1295,7 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
         "/static/app/app-chat-adapter.js",
         "/static/app/app-buttons.js",
     )
-    react_host_assets = tuple(
-        "/static/app/app-react-chat-window/" + path.name
-        for path in sorted(Path("static/app/app-react-chat-window").glob("*.js"))
-    )
-    assert react_host_assets
+    assert not Path("static/app/app-react-chat-window").exists()
     assert not list(Path("static/app/app-interpage").glob("*.js"))
 
     template_shell_assets = {
@@ -1319,7 +1315,8 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
         for asset_path in shell_assets:
             assert f"{asset_path}?v={static_version}" in source
             assert f"{asset_path}?v={react_version}" not in source
-        for asset_path in (*react_assets, *react_host_assets):
+        assert "/static/app/app-react-chat-window/" not in source
+        for asset_path in react_assets:
             assert f"{asset_path}?v={react_version}" in source
             assert f"{asset_path}?v={static_version}" not in source
 
@@ -1331,7 +1328,9 @@ def test_pages_router_react_chat_asset_version_tracks_avatar_tool_resources():
     assert '*sorted(_PROJECT_ROOT.glob("static/sounds/avatar-tools/**/*.mp3"))' in source
     assert '_PROJECT_ROOT / "static/app/app-chat-adapter.js"' in source
     assert '_PROJECT_ROOT / "static/app/app-buttons.js"' in source
-    assert 'glob("static/app/app-react-chat-window/*.js")' in source
+    react_paths = source.split("_REACT_CHAT_ASSET_VERSION_PATHS = (", 1)[1].split("\n)", 1)[0]
+    assert "*_APP_SHELL_ASSET_VERSION_PATHS" in react_paths
+    assert "static/app/app-react-chat-window" not in source
 
     for legacy_name in ("chat_sugar", "cat_claw", "chat_hammer", "cat_moneny", "_cursor.png"):
         assert legacy_name not in source

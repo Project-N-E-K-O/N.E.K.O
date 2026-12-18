@@ -13,7 +13,7 @@ const APP_CHARACTER_PATH = path.join(ROOT, 'static', 'app', 'app-character.js');
 const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
-const { runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
 
 const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
@@ -638,7 +638,6 @@ test('avatar update events are registered once (no duplicate listeners from app-
         isCatLocalChatActive() { return false; },
     };
     const hostWin = {
-        __appReactChatWindowParts: realHostI,
         appState: { lanlan_name: 'Neko' },
         _nekoAssistantTurnId: 'active-real-turn',
         addEventListener() {},
@@ -654,6 +653,7 @@ test('avatar update events are registered once (no duplicate listeners from app-
         setTimeout() { return 1; },
         clearTimeout() {},
     });
+    chatHostContext(hostCtx, realHostI);
     runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', hostCtx, { repoRoot: ROOT }).initGeometryAndMessages();
     runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', hostCtx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
     realHostI.renderWindow = () => {};

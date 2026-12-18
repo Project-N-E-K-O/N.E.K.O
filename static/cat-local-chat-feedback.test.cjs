@@ -4,6 +4,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+const { chatHostContext, runMigratedPartInContext } = require('./app-part-test-utils.cjs');
+
 function loadScript(relativePath, context) {
   const source = fs.readFileSync(path.join(__dirname, relativePath), 'utf8');
   vm.runInContext(source, context, { filename: relativePath });
@@ -41,7 +43,7 @@ function createRuntime(options = {}) {
 
   const window = new EventTargetLike();
   window.location = { pathname: '/' };
-  window.__appReactChatWindowParts = {
+  const hostParts = {
     getCurrentChatSurfaceMode: () => 'compact',
     setCompactChatState() {},
     renderWindow() {},
@@ -134,8 +136,9 @@ function createRuntime(options = {}) {
   window.dispatchEvent(new CustomEventLike('neko:cat-local-active-change', {
     detail: { active: true, source: 'manual-goodbye', timestamp: now },
   }));
-  loadScript('app/app-react-chat-window/cat-local-chat-lexicon.js', context);
-  loadScript('app/app-react-chat-window/cat-local-chat.js', context);
+  chatHostContext(context, hostParts);
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/cat-local-chat-lexicon.ts', context).initCatLocalChatLexicon();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/cat-local-chat.ts', context).initCatLocalChat();
 
   function runZeroDelayTimers() {
     let remaining = 100;

@@ -463,16 +463,13 @@
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
     <!-- 聊天宿主渲染面与桌面兼容层（TypeScript app-shell 域 chat-host-surface） -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-surface"></script>
-    <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
-    <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->
-    <script src="/static/app/app-react-chat-window/visit-chat.js?v={{ react_chat_asset_version }}"></script>
+    <!-- 本地猫聊和串门先于串门人设面板安装，随后才连接宿主 API。 -->
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-features"></script>
     <script src="/static/visit/native-cat-bridge.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/cat-scene.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/cat-world.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/visit-persona-panel.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-react-chat-window/resize-drag-and-api.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-api"></script>
     <!-- 小剧场本体与选择页共用同一份消息和请求协议。 -->
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
     <!-- Theater curtain: only this small loader runs up front; the staging stack loads when a show starts. -->

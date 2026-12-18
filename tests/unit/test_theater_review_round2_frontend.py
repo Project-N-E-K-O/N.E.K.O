@@ -541,7 +541,7 @@ function createHost() {
     shouldPersistChatSurfaceModePreference: () => true,
     CHAT_SURFACE_MODE_STORAGE_KEY: 'neko.reactChatWindow.chatSurfaceMode',
   });
-  const { runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
+  const { chatHostContext, runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
   runMigratedPartInContext(
     'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
     context,
@@ -550,7 +550,7 @@ function createHost() {
     'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
     context,
   ).initMessageBundleActionsAndPrompts();
-  const I = window.__appReactChatWindowParts;
+  const I = chatHostContext(context);
   context.I = I;
   I.state = { chatSurfaceMode: 'full', compactChatState: 'default', viewProps: {}, messages: [],
     galgameOptions: [], galgameOptionsLoading: false, _galgameRequestSeq: 0, composerHidden: false,

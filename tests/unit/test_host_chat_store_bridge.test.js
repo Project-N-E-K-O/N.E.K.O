@@ -19,7 +19,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const { readMigratedPartSource, runMigratedPartInContext, transpileTsSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext, transpileTsSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const GEOMETRY_PATH = 'static/app/app-react-chat-window/geometry-and-messages.js';
 const ACTIONS_PATH = 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js';
 const RESIZE_PATH = path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js');
@@ -27,7 +27,7 @@ const TEXT_UTILS_PATH = path.join(ROOT, 'static/app/app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
 
 const ACTIONS_SRC = readMigratedPartSource(ACTIONS_PATH, { repoRoot: ROOT });
-const RESIZE_SRC = fs.readFileSync(RESIZE_PATH, 'utf8');
+const RESIZE_SRC = readMigratedPartSource(RESIZE_PATH);
 const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SRC = fs.readFileSync(ADAPTER_PATH, 'utf8');
 
@@ -585,7 +585,6 @@ function createHostHarness(options = {}) {
   }
 
   const windowObj = {
-    __appReactChatWindowParts: I,
     reactChatWindowHost: {},
     NekoChatWindow: makeNekoChatWindowApi(storeMode),
     appState: { lanlan_name: 'Neko' },
@@ -655,6 +654,7 @@ function createHostHarness(options = {}) {
   });
   ctx.globalThis = ctx;
 
+  chatHostContext(ctx, I);
   runMigratedPartInContext(GEOMETRY_PATH, ctx, { repoRoot: ROOT }).initGeometryAndMessages();
   runMigratedPartInContext(ACTIONS_PATH, ctx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
 
@@ -2172,7 +2172,7 @@ test('CR #1 & #2 host bridge: exact-text segment updates accumulate cleanly and 
   assert.equal(h.I.state.compactCaption.isTurnEnded, false);
 
   // 2) CR #1 host turnLifecycle bridge: execute real turn/game listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
@@ -2180,7 +2180,7 @@ test('CR #1 & #2 host bridge: exact-text segment updates accumulate cleanly and 
   const listenerSlice = RESIZE_SRC.slice(sliceStart, sliceEnd);
 
   vm.runInNewContext(
-    `(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`,
+    transpileTsSource(`(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
       I: h.I,
@@ -2387,15 +2387,15 @@ test('adv-desktop P2 #3 & replay bridge: switch rollback preserves store turnLif
   });
 
   // 3) resize-drag-and-api non-__syncedToStore caption bridge preserves end flags only when __replay === true
-  const capStartAnchor = "        window.addEventListener('neko-compact-caption-update', function (event) {";
-  const capEndAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const capStartAnchor = "        window.addEventListener('neko-compact-caption-update', function (event";
+  const capEndAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const capStart = RESIZE_SRC.indexOf(capStartAnchor);
   const capEnd = RESIZE_SRC.indexOf(capEndAnchor, capStart);
   assert.ok(capStart >= 0 && capEnd > capStart, 'failed to slice resize-drag caption update listener');
   const capBridgeSlice = RESIZE_SRC.slice(capStart, capEnd);
 
   vm.runInNewContext(
-    `(function () { ${capBridgeSlice} })()`,
+    transpileTsSource(`(function () { ${capBridgeSlice} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, String },
   );
 
@@ -2524,13 +2524,13 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn listeners');
   vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
       I: h.I,
@@ -2770,13 +2770,13 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
   vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
 
@@ -2959,13 +2959,13 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
   vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
 
@@ -3317,13 +3317,13 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     const pipeline = h.window.AssistantTurnPipeline;
 
     // Wire real turn/cancel listeners from resize-drag-and-api.js
-    const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+    const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
     const endAnchor = '        // Refresh option list whenever an ordinary assistant turn finishes streaming.';
     const sliceStart = RESIZE_SRC.indexOf(startAnchor);
     const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
     assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
     vm.runInNewContext(
-      `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+      transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
       { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
     );
 

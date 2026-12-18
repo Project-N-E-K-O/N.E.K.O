@@ -648,10 +648,9 @@ test('catnip keeps the original 50/50 follow-up boundary', () => {
 test('real local chat Easter egg enters the existing hiss stretch presentation', async () => {
   const r = runtime();
   r.window.NekoCatIdlePresentation = { requestCat1HissStretch: r.context._requestNekoIdleCat1HissStretchPresentation };
-  vm.runInContext(fs.readFileSync(path.join(root,
-    'static/app/app-react-chat-window/cat-local-chat-lexicon.js'), 'utf8'), r.context);
-  const source = fs.readFileSync(path.join(root, 'static/app/app-react-chat-window/cat-local-chat.js'), 'utf8');
-  vm.runInContext(source, r.context, { filename: 'cat-local-chat.js' });
+  const { runMigratedPartInContext } = require('../../static/app-part-test-utils.cjs');
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/cat-local-chat-lexicon.ts', r.context).initCatLocalChatLexicon();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/cat-local-chat.ts', r.context).initCatLocalChat();
   const expectedReply = r.window.nekoCatLocalChatManager.composeHissStretchReply(() => 0);
   assert.equal(r.window.nekoCatLocalChatManager.submit({ text: '你好', requestId: 'local-1', enteredAt: 500 }), true);
   await r.advance(320); assert.equal(r.stretchState().active, true);

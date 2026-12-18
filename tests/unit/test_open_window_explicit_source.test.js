@@ -351,7 +351,6 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
   const parts = {};
   const win = {
     reactChatWindowHost: {},
-    __appReactChatWindowParts: parts,
     dispatchEvent() {},
     addEventListener() {},
     innerWidth: 1280,
@@ -376,7 +375,8 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
     Promise,
   };
   vm.createContext(ctx);
-  const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  chatHostContext(ctx, parts);
   runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js', ctx, {
     repoRoot: ROOT,
   }).initBootstrapLaunchCoordinator();

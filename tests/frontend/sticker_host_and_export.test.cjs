@@ -209,8 +209,8 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
 });
 
 test('visit-chat captures recipient when creating optimistic sticker bubbles and uses it on submit', () => {
-  const js = readRepo('static/app/app-react-chat-window/visit-chat.js');
+  const js = readRepo('frontend/app-shell/src/chat-host/visit-chat-messages.ts');
   assert.match(js, /pendingStickerRecipients\.set\(messageId,\s*capturedRecipient\)/);
-  assert.match(js, /var capturedRecipient = pendingStickerRecipients\.get\(messageId\) \|\| visit\.recipient;/);
+  assert.match(js, /var capturedRecipient = pendingStickerRecipients\.get\(messageId\) \|\| session\.visit\.recipient;/);
   assert.match(js, /source:\s*'neko_visit:'\s*\+\s*targetRecipient/);
 });

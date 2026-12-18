@@ -461,15 +461,15 @@ test('realtime voice keeps a recording that is already being sent until its requ
 });
 
 test('chat-window host: only a capturing draft is stopped for realtime voice', () => {
-  const api = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8');
-  const start = api.indexOf('        setAudioMessageTarget: function (target, options) {');
+  const { readMigratedPartSource, transpileTsSource } = require('../../static/app-part-test-utils.cjs');
+  const api = readMigratedPartSource('static/app/app-react-chat-window/resize-drag-and-api.js');
+  const start = api.indexOf('        setAudioMessageTarget: function (');
   const setter = api.slice(start, api.indexOf('\n        },', start) + 11);
   const run = (state, target, options, active) => {
     const I = { state: Object.assign({ audioMessageTarget: 'Neko', deferredAudioMessageTarget: null }, state),
       isAudioMessageActive: () => active, renderWindow() {} };
     const sandbox = { I };
-    vm.runInNewContext(`this.setter = { ${setter.trim().replace(/,$/, '')} }.setAudioMessageTarget;`, sandbox);
+    vm.runInNewContext(transpileTsSource(`globalThis.setter = { ${setter.trim().replace(/,$/, '')} }.setAudioMessageTarget;`, 'resize-drag-and-api.ts'), sandbox);
     return { applied: sandbox.setter(target, options), I };
   };
   assert.equal(run({ audioMessagePhase: 'recording' }, '', { stopCapture: true }, true).applied, true);

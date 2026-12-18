@@ -53,9 +53,9 @@ LOCALES = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 
 
 def _read(path: Path) -> str:
-    from tests.static_app_parts import read_path_or_parts
+    from tests.static_app_parts import read_path_or_parts, read_visit_chat_sources
 
-    return read_path_or_parts(path)
+    return read_visit_chat_sources() if path == CHAT else read_path_or_parts(path)
 
 
 def _function_body(source: str, name: str) -> str:
@@ -209,7 +209,7 @@ def test_chat_window_relays_visit_lifecycle_to_the_pet_window():
     chat_template = _read(ROOT / "templates" / "chat.html")
     assert index.index("/static/visit/parent-bridge.js") < index.index("/static/visit/display-relay.js")
     assert chat_template.index("/static/visit/display-relay.js") < chat_template.index(
-        "/static/app/app-react-chat-window/visit-chat.js"
+        'data-init-domain="chat-host-features"'
     )
 
 
@@ -335,7 +335,7 @@ def test_cat_scene_visible_runner_is_loaded_after_chat_api_and_uses_group_resour
     index = _read(ROOT / "templates" / "index.html")
     assert "/static/css/visit-cat-scene.css" in index
     assert index.index("/static/visit/display-relay.js") < index.index(
-        "/static/app/app-react-chat-window/visit-chat.js"
+        'data-init-domain="chat-host-features"'
     ) < index.index("/static/visit/native-cat-bridge.js") < index.index(
         "/static/visit/cat-scene.js"
     )
@@ -478,11 +478,10 @@ def test_index_css_has_the_tool_rules():
 @pytest.mark.parametrize("template", TEMPLATES, ids=lambda p: p.name)
 def test_both_templates_load_the_chat_surface_before_the_host_api(template):
     html = _read(template)
-    chat = html.index("/static/app/app-react-chat-window/visit-chat.js")
+    chat = html.index('data-init-domain="chat-host-features"')
     persona = html.index("/static/app/visit-persona-panel.js")
-    host_api = html.index("/static/app/app-react-chat-window/resize-drag-and-api.js")
-    # resize-drag-and-api.js deletes __appReactChatWindowParts at its end; this must precede it
-    assert chat < host_api and persona > 0
+    host_api = html.index('data-init-domain="chat-host-api"')
+    assert chat < persona < host_api
 
 
 def test_chat_surface_has_no_raf_and_no_websocket():
