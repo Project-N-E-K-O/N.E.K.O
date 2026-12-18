@@ -4668,6 +4668,7 @@
     "forgetStoryMemory": "이 극본 잊기",
     "forgetStoryMemoryTitle": "이 극본을 잊을까요?",
     "forgetStoryMemoryBody": "현재 캐릭터의 요약, 함께한 추억, 시간 인덱스, 전체 공연 보관 기록을 삭제합니다. 극본과 현재 진행 상태는 삭제하지 않습니다.",
+    "forgetStoryMemoryBodyCast": "\"{{name}}\"의 요약, 함께한 추억, 시간 인덱스, 전체 공연 보관 기록을 삭제합니다. 극본과 현재 진행 상태는 삭제하지 않습니다.",
     "storyMemoryForgotten": "이 극본의 공연 기억을 삭제했습니다.",
     "storyMemoryForgetFailed": "극본 기억을 삭제하지 못했습니다.",
     "waitingReply": "다음 말을 준비하고 있어요…",

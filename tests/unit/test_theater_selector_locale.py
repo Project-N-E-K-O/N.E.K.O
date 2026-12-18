@@ -331,6 +331,83 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_PENDING_RECEIPT_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  // 弹窗渲染会取容器内的 .theater-modal 节点并判断焦点节点类型；夹具补上最小替身。
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  // 页面恢复一场已结束、归档还挂着的会话：先记下待处理回执再询问是否写入记忆，期间选角控件停用。
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '应当询问是否写入记忆');
+  assert.equal(toggle.disabled, true, '回执待处理期间开关停用');
+  // 玩家选择「记下本次演绎」：回执消费完成后控件必须立刻恢复，不能等下一次忙碌状态变化。
+  element('#theater-modal-confirm').listeners.click();
+  await respond(/\/session\/archive$/, { ok: true });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  assert.equal(toggle.disabled, false, '处理完回执后开关恢复可用');
+  assert.equal(select.disabled, false, '处理完回执后下拉框恢复可用');
+  assert.match(element('#theater-inline-feedback').textContent, /已记下/);
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_FORGET_CONFIRM_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  // 忘记剧本删的是所选角色的记忆，确认框必须写明这个角色，不能再说“当前猫娘”。
+  element('#theater-forget-memory-btn').listeners.click();
+  await tick();
+  assert.match(element('#theater-modal-body').textContent, /新猫娘/, '确认框必须写明删除的是哪个角色');
+  assert.doesNotMatch(element('#theater-modal-body').textContent, /当前猫娘/);
+  element('#theater-modal-cancel').listeners.click();
+  await tick(); await tick();
+  assert.ok(!requests.some(request => /\/memory\/forget$/.test(request.url)), '取消后不得删除记忆');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 def _run_node(script: str) -> None:
     node = shutil.which("node")
     if node is None:
@@ -366,3 +443,11 @@ def test_selector_ignores_a_cast_options_read_that_lands_during_the_save():
 
 def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():
     _run_node(_OPTIONS_HARNESS + _CAST_ACTIVE_SCENARIO)
+
+
+def test_selector_unlocks_the_cast_controls_after_the_end_receipt_is_handled():
+    _run_node(_OPTIONS_HARNESS + _CAST_PENDING_RECEIPT_SCENARIO)
+
+
+def test_selector_names_the_cast_character_in_the_forget_confirmation():
+    _run_node(_OPTIONS_HARNESS + _CAST_FORGET_CONFIRM_SCENARIO)

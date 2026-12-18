@@ -386,6 +386,8 @@
             : kind === 'ended'
                 ? t('theater.ended', '已结束')
                 : t('theater.notStarted', '尚未开始');
+        // 选角控件的可用性取决于忙碌、进行中的会话与待处理的结束回执，跟着动作条一起刷新，
+        // 免得回执清掉之后控件还停在停用状态。
         renderCast();
     }
     var lastAnimatedStoryId = '';
@@ -1414,14 +1416,26 @@
             setFeedback(t('theater.memoryPinFailed', '收藏状态更新失败，请重试。'), true);
         } finally { setBusy(false); }
     }
+    // 选角打开后，本页操作的是所选角色而不是本体当前角色：破坏性操作的确认框要写清目标角色名。
+    function boundCastName() {
+        if (!state.castEnabled) return '';
+        var boundId = String(state.characterId || '');
+        var match = (state.castCharacters || []).find(function (character) {
+            return String(character.character_id || '') === boundId;
+        });
+        return match ? String(match.name || '') : '';
+    }
     async function forgetStoryMemory() {
         if (!state.storyId || !state.characterId || state.busy) return;
         var targetStoryId = state.storyId;
         var targetCharacterId = state.characterId;
         var targetCharacterEpoch = characterEpoch;
+        var targetName = boundCastName();
         var confirmed = await showModal({
             title: t('theater.forgetStoryMemoryTitle', '忘记该剧本？'),
-            body: t('theater.forgetStoryMemoryBody', '这会删除当前猫娘对该剧本的摘要、共同经历、时间索引和完整演绎档案，但不会删除剧本或当前进度。'),
+            body: targetName
+                ? t('theater.forgetStoryMemoryBodyCast', '这会删除「' + targetName + '」对该剧本的摘要、共同经历、时间索引和完整演绎档案，但不会删除剧本或当前进度。', { name: targetName })
+                : t('theater.forgetStoryMemoryBody', '这会删除当前猫娘对该剧本的摘要、共同经历、时间索引和完整演绎档案，但不会删除剧本或当前进度。'),
             cancelLabel: t('common.cancel', '取消'),
             confirmLabel: t('theater.forgetStoryMemory', '忘记该剧本'),
             danger: true
@@ -1505,6 +1519,8 @@
                     continue;
                 }
                 if (state.pendingEnd === receipt) state.pendingEnd = null;
+                // 回执已消费：解除选角控件的停用状态，不能等到下一次别的重绘。
+                renderActions();
                 hideModal();
                 if (remember) {
                     await loadMemoryArchives(receipt.story_id);

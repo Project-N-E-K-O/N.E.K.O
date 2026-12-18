@@ -4667,6 +4667,7 @@
     "forgetStoryMemory": "忘记该剧本",
     "forgetStoryMemoryTitle": "忘记该剧本？",
     "forgetStoryMemoryBody": "这会删除当前猫娘对该剧本的摘要、共同经历、时间索引和完整演绎档案，但不会删除剧本或当前进度。",
+    "forgetStoryMemoryBodyCast": "这会删除「{{name}}」对该剧本的摘要、共同经历、时间索引和完整演绎档案，但不会删除剧本或当前进度。",
     "storyMemoryForgotten": "已忘记该剧本的演绎记忆。",
     "storyMemoryForgetFailed": "剧本记忆删除失败，请重试。",
     "waitingReply": "正在酝酿下一句…",

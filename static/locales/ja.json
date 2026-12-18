@@ -4668,6 +4668,7 @@
     "forgetStoryMemory": "このシナリオを忘れる",
     "forgetStoryMemoryTitle": "このシナリオを忘れますか？",
     "forgetStoryMemoryBody": "現在の猫娘の要約、一緒に過ごした思い出、時間索引、完全な演技アーカイブを削除します。シナリオや現在の進行状況は削除しません。",
+    "forgetStoryMemoryBodyCast": "「{{name}}」の要約、一緒に過ごした思い出、時間索引、完全な演技アーカイブを削除します。シナリオや現在の進行状況は削除しません。",
     "storyMemoryForgotten": "このシナリオの記憶を削除しました。",
     "storyMemoryForgetFailed": "記憶を削除できませんでした。",
     "waitingReply": "次の言葉を考え中…",

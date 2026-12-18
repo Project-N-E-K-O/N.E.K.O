@@ -4667,6 +4667,7 @@
     "forgetStoryMemory": "Forget this story",
     "forgetStoryMemoryTitle": "Forget this story?",
     "forgetStoryMemoryBody": "This removes this neko's summaries, shared experiences, time index, and full performance archives for this story. It does not delete the story or current progress.",
+    "forgetStoryMemoryBodyCast": "This removes {{name}}'s summaries, shared experiences, time index, and full performance archives for this story. It does not delete the story or current progress.",
     "storyMemoryForgotten": "This story's performance memory was forgotten.",
     "storyMemoryForgetFailed": "Could not delete the story memory. Try again.",
     "waitingReply": "Preparing the next reply…",

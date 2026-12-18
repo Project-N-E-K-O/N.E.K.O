@@ -4668,6 +4668,7 @@
     "forgetStoryMemory": "Esquecer esta história",
     "forgetStoryMemoryTitle": "Esquecer esta história?",
     "forgetStoryMemoryBody": "Isso remove os resumos, as experiências compartilhadas, o índice temporal e os arquivos completos desta história para a neko atual. Não remove a história nem o progresso atual.",
+    "forgetStoryMemoryBodyCast": "Isso remove os resumos, as experiências compartilhadas, o índice temporal e os arquivos completos desta história para {{name}}. Não remove a história nem o progresso atual.",
     "storyMemoryForgotten": "A memória desta história foi esquecida.",
     "storyMemoryForgetFailed": "Não foi possível excluir a memória. Tente novamente.",
     "waitingReply": "Preparando a próxima resposta…",
