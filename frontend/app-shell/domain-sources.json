@@ -346,7 +346,7 @@
     "static/app/app-audio-capture.js": "frontend/app-shell/src/media/app-audio-capture.js",
     "static/app/app-capture-mask.js": "frontend/app-shell/src/media/app-capture-mask.ts",
     "static/app/app-screen.js": "frontend/app-shell/src/media/app-screen.js",
-    "static/app/app-crop.js": "frontend/app-shell/src/media/app-crop.js",
+    "static/app/app-crop.js": "frontend/app-shell/src/media/app-crop.ts",
     "static/app/app-buttons.js": "frontend/app-shell/src/media/app-buttons.js",
     "static/app/app-muted-lipsync.js": "frontend/app-shell/src/media/app-muted-lipsync.ts",
     "static/app/app-desktop-window-sensing.js": "frontend/app-shell/src/media/app-desktop-window-sensing.ts",
