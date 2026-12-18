@@ -1,13 +1,15 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import App from './App';
+import geometrySource from '../../../static/app/app-react-chat-window/geometry-and-messages.js?raw';
 import BrowserPairing from './BrowserPairing';
 
 const code = 'a'.repeat(43);
-const send = vi.fn(() => true);
+const send = vi.fn((_op: string, _requestId: string) => true);
+const lastId = () => send.mock.calls[send.mock.calls.length - 1]?.[1];
 const pairing = () => (window as unknown as Window & {
-  nekoBrowserPairing: { receive: (frame: object) => void; reset: () => void };
+  nekoBrowserPairing: { open: () => void; receive: (frame: object) => void; reset: () => void };
 }).nekoBrowserPairing;
-const receive = (frame: object) => act(() => pairing().receive(frame));
+const receive = (frame: object) => act(() => pairing().receive({ request_id: lastId(), ...frame }));
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const open = () => receive({ state: 'unpaired', prompt: true });
 const begin = () => {
@@ -33,7 +35,7 @@ it.each(['compact', 'full'] as const)('handles /neko pair locally in %s chat', a
   const input = screen.getByPlaceholderText('Type a message...');
   fireEvent.change(input, { target: { value: ' /neko pair ' } });
   await act(async () => { fireEvent.submit(input.closest('form')!); });
-  expect(send).toHaveBeenCalledExactlyOnceWith('status');
+  expect(send).toHaveBeenCalledExactlyOnceWith('status', expect.any(String));
   expect(submit).not.toHaveBeenCalled();
   expect(input).toHaveValue('');
   receive({ state: 'unpaired' });
@@ -52,10 +54,10 @@ it('opens the invitation prompt without creating a code and clears it on success
   expect(screen.getByRole('status')).toHaveTextContent('/neko watch');
   click('Unpair');
   click('Cancel');
-  expect(send.mock.calls).toEqual([['begin']]);
+  expect(send.mock.calls.map(([op]) => op)).toEqual(['begin']);
   click('Unpair');
   click('Unpair');
-  expect(send).toHaveBeenLastCalledWith('forget');
+  expect(send).toHaveBeenLastCalledWith('forget', expect.any(String));
   receive({ state: 'unpaired' });
   expect(screen.getByRole('button', { name: 'Generate pairing code' })).toBeVisible();
 });
@@ -85,7 +87,79 @@ it.each(['cancel', 'closed', 'switch', 'disconnected'])('drops local data on %s 
   receive({ state: 'pending', code, expiresIn: 300_000 });
   receive({ state: 'paired' });
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(send.mock.calls).toEqual(reason === 'disconnected' ? [['begin']] : [['begin'], ['cancel']]);
+  expect(send.mock.calls.map(([op]) => op)).toEqual(reason === 'disconnected' ? ['begin'] : ['begin', 'cancel']);
+});
+
+it('includes the body portal in desktop bounds and hit rectangles only while visible', () => {
+  const { container } = render(<BrowserPairing />);
+  const parts = {
+    $: () => container,
+    isHomeCompactMinimizeBallRoute: () => true,
+    isCompactHomeMinimizeBallEnabled: () => true,
+    getElectronCompactLayoutOverride: () => null,
+    getCurrentChatSurfaceMode: () => 'compact',
+    getCurrentCompactChatState: () => 'input',
+    isElectronCompactExternalBallEnabled: () => false,
+    normalizeCompactDomRect: (rect: DOMRect) => rect,
+    syncCompactInteractionGeometry: () => {},
+  };
+  const host = {
+    __appReactChatWindowParts: parts, dispatchEvent: vi.fn(), getComputedStyle: window.getComputedStyle,
+    __nekoCompactInteractionGeometry: {},
+  };
+  // Exercise the real desktop collector; jsdom only supplies the element's layout.
+  new Function('window', geometrySource)(host);
+  function snapshot() {
+    parts.syncCompactInteractionGeometry();
+    return host.__nekoCompactInteractionGeometry;
+  }
+  open();
+  const dialog = screen.getByRole('dialog');
+  expect(container.contains(dialog)).toBe(false);
+  const rect = new DOMRect(24, 50, 310, 201);
+  vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(rect);
+  expect(snapshot()).toMatchObject({
+    surfaceUnion: { left: 24, top: 50, width: 310, height: 201 },
+    extraIslandItems: [{ kind: 'browserPairing', interactive: true }],
+    surfaceHitRects: [rect], extraIslandNativeRects: [rect],
+  });
+  click('Close');
+  expect(snapshot()).toMatchObject({ surfaceUnion: null, surfaceHitRects: [], extraIslandNativeRects: [] });
+});
+
+it('ignores replies from a previous dialog after closing and reopening', () => {
+  vi.useFakeTimers();
+  render(<BrowserPairing />);
+  open();
+  begin();
+  const oldBegin = lastId();
+  click('Cancel');
+  const cancel = lastId();
+  act(() => pairing().open());
+  const status = lastId();
+  receive({ state: 'unpaired' });
+  begin();
+  receive({ state: 'unpaired', request_id: cancel });
+  receive({ state: 'pending', request_id: status });
+  receive({ state: 'paired', request_id: oldBegin });
+  expect(screen.getByRole('textbox')).toHaveValue(code);
+  act(() => vi.advanceTimersByTime(300_000));
+  expect(screen.getByRole('status')).toHaveTextContent('expired');
+});
+
+it('allows retry after an unpair failed and only reports success after confirmation', () => {
+  render(<BrowserPairing />);
+  act(() => pairing().open());
+  receive({ state: 'paired' });
+  click('Unpair');
+  click('Unpair');
+  receive({ state: 'forget_failed' });
+  expect(screen.getByRole('status')).toHaveTextContent('restart');
+  expect(screen.queryByRole('button', { name: 'Generate pairing code' })).toBeNull();
+  click('Unpair');
+  expect(send.mock.calls.map(([op]) => op)).toEqual(['status', 'forget', 'forget']);
+  receive({ state: 'unpaired' });
+  expect(screen.getByRole('button', { name: 'Generate pairing code' })).toBeVisible();
 });
 
 it.each([['/neko watch', 'text'], ['hello', 'dots']])('only settles a handled watch invitation (%s)', async (text, after) => {

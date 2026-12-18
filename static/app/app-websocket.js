@@ -7192,11 +7192,11 @@
 
     // ========================  Exported methods  ========================
 
-    mod.sendBrowserPairing = function (op) {
+    mod.sendBrowserPairing = function (op, requestId) {
         if (!S.socket || S.socket.readyState !== WebSocket.OPEN
                 || window.nekoTerminalControl?.isReadonly()) return false;
         try {
-            S.socket.send(JSON.stringify({ action: 'browser_pairing', op: op }));
+            S.socket.send(JSON.stringify({ action: 'browser_pairing', op: op, request_id: requestId }));
             return true;
         } catch (_) {
             return false;

@@ -5,14 +5,15 @@ import './BrowserPairing.css';
 
 type Operation = 'status' | 'begin' | 'cancel' | 'forget';
 type PairingFrame = {
-  state: 'disabled' | 'unpaired' | 'pending' | 'paired' | 'error';
+  state: 'disabled' | 'unpaired' | 'pending' | 'paired' | 'forget_failed' | 'error';
+  request_id?: string;
   prompt?: boolean;
   code?: string;
   expiresIn?: number;
 };
 type Panel = { state: PairingFrame['state'] | 'connecting' | 'expired' | 'confirmForget'; code?: string };
 type PairingWindow = Window & {
-  appWebSocket?: { sendBrowserPairing: (op: Operation) => boolean };
+  appWebSocket?: { sendBrowserPairing: (op: Operation, requestId: string) => boolean };
   nekoBrowserPairing?: {
     open: () => void;
     receive: (frame: PairingFrame) => void;
@@ -20,8 +21,8 @@ type PairingWindow = Window & {
   };
 };
 
-function send(op: Operation) {
-  return (window as PairingWindow).appWebSocket?.sendBrowserPairing?.(op) === true;
+function send(op: Operation, id = crypto.randomUUID()) {
+  return (window as PairingWindow).appWebSocket?.sendBrowserPairing?.(op, id) === true;
 }
 
 // Keep the local management command out of conversation, uploads and rollback drafts.
@@ -38,7 +39,7 @@ export default function BrowserPairing() {
   const [copy, setCopy] = useState<'copy' | 'copied' | 'manualCopy'>('copy');
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const active = useRef<Operation | null>(null);
+  const active = useRef<{ op: Operation; id: string } | null>(null);
   const timeout = useRef<number>();
 
   const reset = useCallback(() => {
@@ -48,23 +49,26 @@ export default function BrowserPairing() {
   }, []);
 
   const close = useCallback(() => {
-    if (active.current === 'begin') send('cancel');
+    if (active.current?.op === 'begin') send('cancel');
     reset();
   }, [reset]);
 
   const request = useCallback((op: Operation) => {
     window.clearTimeout(timeout.current);
-    active.current = op;
+    const id = crypto.randomUUID();
+    active.current = { op, id };
     setCopy('copy');
-    if (!send(op)) {
-      setPanel({ state: 'error' });
+    const failure = op === 'forget' ? 'forget_failed' : 'error';
+    if (!send(op, id)) {
+      active.current = null;
+      setPanel({ state: failure });
       return;
     }
     setPanel({ state: 'connecting' });
     timeout.current = window.setTimeout(() => {
       if (op === 'begin') send('cancel');
       active.current = null;
-      setPanel({ state: 'error' });
+      setPanel({ state: failure });
     }, 8000);
   }, []);
 
@@ -74,29 +78,30 @@ export default function BrowserPairing() {
       open: () => request('status'),
       reset,
       receive(frame) {
-        // Only a user's initial /neko watch may prompt an unopened window.
-        if (frame.prompt && !active.current) active.current = 'status';
-        if (!active.current) return;
+        // /neko watch uses a chat request. Management replies, including
+        // completion of a pending code, must belong to this panel's request.
+        const current = active.current;
+        if (frame.prompt ? !!current : !current || frame.request_id !== current.id) return;
         if (frame.state === 'pending' && frame.code) {
           // Desktop windows may share one transport. Only the requesting panel shows a code.
-          if (active.current !== 'begin') return;
+          if (current?.op !== 'begin') return;
           window.clearTimeout(timeout.current);
           const ttl = Math.min(Number(frame.expiresIn) || 0, 300_000);
           if (ttl <= 0) {
+            active.current = null;
             setPanel({ state: 'expired' });
             return;
           }
           setPanel({ state: 'pending', code: frame.code });
           timeout.current = window.setTimeout(() => {
-            active.current = 'status';
+            active.current = null;
             setPanel({ state: 'expired' });
           }, ttl);
           return;
         }
-        if (active.current === 'begin' && frame.prompt) return;
         window.clearTimeout(timeout.current);
-        const busy = frame.state === 'pending' && active.current === 'begin';
-        active.current = 'status';
+        const busy = frame.state === 'pending' && current?.op === 'begin';
+        active.current = null;
         setPanel({ state: busy ? 'error' : frame.state === 'pending' ? 'unpaired' : frame.state });
       },
     };
@@ -145,8 +150,9 @@ export default function BrowserPairing() {
   const messages = {
     disabled: tr('disabled', 'Enable browser co-watching and configure the extension ID first.'),
     unpaired: tr('intro', 'Generate a code below. You only need to pair this browser once.'),
-    pending: tr('instructions', 'Within 5 minutes, paste the code in the N.E.K.O. extension and click Pair. Do not share this code.'),
+    pending: tr('instructions', 'Within 5 minutes, paste the code in the N.E.K.O. extension and click Pair. Wait for confirmation in the extension before returning to chat. Do not share this code.'),
     paired: tr('paired', 'Paired. Enter /neko watch in chat to invite this character.'),
+    forget_failed: tr('forgetFailed', 'Could not clear the old pairing. Select Unpair again or the old pairing may return after a restart.'),
     expired: tr('expired', 'The code expired. Generate a new one.'),
     error: tr('error', 'Could not pair. Check that this window is connected and can send messages, then try again.'),
     connecting: tr('connecting', 'Checking pairing status…'),
@@ -179,7 +185,7 @@ export default function BrowserPairing() {
             {copy === 'copied' ? tr('copied', 'Copied') : tr('copy', 'Copy code')}
           </button>
         )}
-        {(state === 'paired' || state === 'confirmForget') && (
+        {(state === 'paired' || state === 'confirmForget' || state === 'forget_failed') && (
           <button type="button" data-pair-op="forget"
             onClick={() => state === 'paired' ? setPanel({ state: 'confirmForget' }) : request('forget')}>
             {tr('forget', 'Unpair')}
