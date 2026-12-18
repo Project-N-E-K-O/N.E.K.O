@@ -164,6 +164,16 @@ def test_grok_custom_voice_respects_canonical_clone_collisions(cm, voice, metada
     assert tts_client.get_tts_worker("grok", True, voice) == expected
 
 
+@pytest.mark.parametrize("core", [["grok"], {"provider": "grok"}])
+@pytest.mark.parametrize("voice", ["a1bc2345", "free-preset", ""])
+def test_malformed_core_preserves_legacy_custom_voice_fallbacks(cm, core, voice):
+    expected = (
+        (tts_client.cosyvoice_vc_tts_worker, "cosyvoice-key", "cosyvoice")
+        if voice == "a1bc2345" else (tts_client.dummy_tts_worker, None, None)
+    )
+    assert tts_client.get_tts_worker(core, True, voice) == expected
+
+
 def test_native_voice_has_its_own_resolver_before_default(cm):
     assert tts_client.get_tts_worker("gemini", False, "Puck") == (
         tts_client.gemini_tts_worker, "core-key", "gemini",
