@@ -5,13 +5,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.static_app_parts import read_path_or_parts
+
 ROOT = Path(__file__).resolve().parents[2]
 VISIT = ROOT / "static" / "visit"
 BRIDGE = VISIT / "parent-bridge.js"
 
 
 def _read(rel: str) -> str:
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return read_path_or_parts(ROOT / rel)
 
 
 def _code(src: str) -> str:

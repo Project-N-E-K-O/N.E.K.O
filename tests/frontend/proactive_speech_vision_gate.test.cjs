@@ -4,6 +4,7 @@
 // keep-the-stream decision must go through that one function.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
@@ -785,7 +786,7 @@ test('repeated syncs while off release only once and spare a manual share being 
 // every cross-window sync) must run the switch reconcile right after the
 // privacy check; see syncSpeechVisionWithSwitches in app-settings.js.
 test('app-settings reconciles the heartbeat after every save and cross-window sync', () => {
-    const settingsSource = read('static/app/app-settings.js');
+    const settingsSource = flatDomainScript('static/app/app-settings.js');
     const calls = settingsSource.match(/stopVisionAfterPrivacyEnabled\(\);\s*\n\s*syncSpeechVisionWithSwitches\(\);/g) || [];
     assert.equal(calls.length, 2);
     assert.match(settingsSource, /function syncSpeechVisionWithSwitches\(\) \{[\s\S]*?window\.syncProactiveVisionDuringSpeech\(\)/);
@@ -1150,7 +1151,7 @@ test('a proactive round that asks for vision records that vision is in use', () 
 });
 
 test('app-settings gives the switch reconcile a baseline once settings load settles without periodic blind push', () => {
-    const settingsSource = read('static/app/app-settings.js');
+    const settingsSource = flatDomainScript('static/app/app-settings.js');
     // Merged or failed GET: the finally of the load chain still establishes the reconcile baseline.
     assert.match(settingsSource, /\}\)\.finally\(\(\) => \{[\s\S]*?syncSpeechVisionWithSwitches\(\);\s*\}\);/);
     // The GET never started: catch still establishes the reconcile baseline.

@@ -11,6 +11,7 @@ from main_routers import storage_location_router as storage_router
 from services.model_workshop import runtime
 from services.model_workshop.paths import WorkshopError
 from tests.unit.test_model_workshop_install import bundle_path, install
+from tests.static_app_parts import read_path_or_parts
 from tests.unit.test_storage_location_router import _build_client, _make_real_config_manager
 from utils import storage_location_bootstrap
 from utils.cloudsave_runtime import ROOT_MODE_MAINTENANCE_READONLY
@@ -381,7 +382,7 @@ def test_migration_error_codes_are_translated_in_all_eight_locales(code, key):
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    script = (root / "static/app/app-storage-location.js").read_text(encoding="utf-8")
+    script = read_path_or_parts(root / "static/app/app-storage-location.js")
     assert "case '" + code + "':" in script
     assert "'storage." + key + "'" in script
     for locale in ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW"):

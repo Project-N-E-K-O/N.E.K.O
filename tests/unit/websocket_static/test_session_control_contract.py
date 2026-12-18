@@ -1,6 +1,8 @@
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
@@ -244,7 +246,7 @@ def test_character_switch_opens_a_new_socket_for_the_latch_reset():
     ever reused an open socket instead, this fails rather than the replay
     staying green.
     """
-    character = (APP_WEBSOCKET_PATH.parent / "app-character.js").read_text(encoding="utf-8")
+    character = read_path_or_parts(Path(__file__).resolve().parents[3] / "static/app/app-character.js")
     switch_block = character.split("if (S.socket) S.socket.close();", 1)
     assert len(switch_block) == 2, "handleCatgirlSwitch no longer closes the old socket"
     tail = switch_block[1]

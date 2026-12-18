@@ -20,6 +20,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Locator, Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 from .test_settings_store_window import FAKE_SOURCE, VALUES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,8 +35,6 @@ FAKE_SHELL = ROOT / "tests" / "frontend" / "settings_fake_shell.js"
 SCRIPTS_BEFORE_SHELL = [
     ROOT / "static" / "avatar" / "avatar-ui-icons.js",
     ROOT / "static" / "neko-ui.js",
-    ROOT / "static" / "app" / "app-settings-store.js",
-    ROOT / "static" / "app" / "app-settings-desktop-keys.js",
 ]
 SCRIPTS_AFTER_SHELL = [
     ROOT / "static" / "avatar" / "avatar-ui-menu.js",
@@ -76,6 +76,8 @@ def _install(page: Page, shell: bool = True, snapshot: dict | None = None) -> li
         page.add_style_tag(path=str(style))
     for script in SCRIPTS_BEFORE_SHELL:
         page.add_script_tag(path=str(script))
+    add_migrated_domain_bundle(page, "app-settings-store")
+    add_migrated_domain_bundle(page, "app-settings-desktop-keys")
     if shell:
         page.add_script_tag(path=str(FAKE_SHELL))
         assert page.evaluate("window.NekoSettingsStore.provider") == "fake-shell"
@@ -225,8 +227,9 @@ def _answer_confirm(page: Page, yes: bool) -> None:
 
 def _nav(page: Page) -> list[str]:
     return page.evaluate(
-        """() => Array.from(document.querySelector('.nk-set__nav').children).map((node) =>
-            node.classList.contains('nk-set__navsep') ? '|' : node.getAttribute('data-nk-nav'))"""
+        """() => Array.from(document.querySelector('.nk-set__nav').children)
+            .filter((node) => !node.classList.contains('nk-scrollhint'))
+            .map((node) => node.classList.contains('nk-set__navsep') ? '|' : node.getAttribute('data-nk-nav'))"""
     )
 
 

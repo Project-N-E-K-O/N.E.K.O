@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -12,6 +13,7 @@ const {
 } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
 
 function readRepoFile(relPath) {
+    if (relPath === 'static/app/app-character.js') return flatDomainScript(relPath);
     return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 

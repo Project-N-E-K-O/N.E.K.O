@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '../..');
@@ -56,7 +57,7 @@ async function exerciseResponse(body, options = {}) {
             parts.renderWindow = () => {};
             host = Object.assign(w.reactChatWindowHost, { appendMessage: parts.appendMessage,
                 updateMessage: parts.updateMessage, removeMessage: parts.removeMessage, clearMessages: parts.clearMessages });
-            w.eval(fs.readFileSync(path.join(root, 'static/app/app-character.js'), 'utf8'));
+            w.eval(flatDomainScript('static/app/app-character.js'));
             w.invalidatePendingMusicSearch = () => {};
         }
         if (!options.lateHost) w.reactChatWindowHost = host;

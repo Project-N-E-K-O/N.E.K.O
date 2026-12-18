@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
@@ -24,7 +26,7 @@ def _asr_toggle_write():
     window writes through the read/write layer, whose independentAsrEnabled
     entry sets the state and persists via window.persistVoiceSettingChange().
     """
-    store = APP_SETTINGS_STORE_PATH.read_text(encoding="utf-8")
+    store = read_path_or_parts(APP_SETTINGS_STORE_PATH)
     assert (
         "if (typeof window.persistVoiceSettingChange === 'function') window.persistVoiceSettingChange();"
         in store
@@ -79,7 +81,7 @@ def test_noise_reduction_toggle_uses_conversation_settings_cas_client():
         "function saveNoiseReductionSetting() {",
         1,
     )[1].split("function loadNoiseReductionSetting()", 1)[0]
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     assert "window.appSettings.saveSettings();" in save_block
     assert "fetch('/api/config/conversation-settings'" not in save_block
@@ -101,7 +103,7 @@ def test_settings_hydration_marked_on_server_merge_and_user_change():
     #       test_cross_window_asr_flip_marks_hydration_and_asr_dirty.
     #   (4) a durable, explicit optimization decision survived a reload while
     #       its server synchronization is still pending.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
 
     # (1) Server merge marks hydration only after the null-guard, i.e. only
@@ -176,7 +178,7 @@ def test_periodic_sync_removed_and_non_user_sync_never_marks_hydration():
     # still run syncSpeechVisionWithSwitches() without arming any interval, and
     # calling syncSettingsToServer() without userInitiated still refuses to mark
     # hydration or dirty keys.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # (1) Reverse-lock removal of periodic setInterval blind push.
     assert "startPeriodicSync" not in settings_source
@@ -220,7 +222,7 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     # synchronously (before its POST awaits) and publishes the POST; the
     # start_session handshake then stamps the user's choice.
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
 
     # The toggle's direct sync call is user-initiated and still POSTs.
@@ -262,7 +264,7 @@ def test_settings_post_snapshot_waits_bounded_for_boot_get_merge():
     # and unchanged fields carry server truth. If the GET outlives the bound
     # the POST proceeds with local state and the merge's writeback
     # saveSettings() converges the server afterwards.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     assert "let _settingsGetGate = Promise.resolve();" in settings_source
     assert "const SETTINGS_GET_GATE_TIMEOUT_MS = 3000;" in settings_source
@@ -310,7 +312,7 @@ def test_settings_posts_serialize_so_a_stale_body_cannot_win_persistence():
     # a module-level chain tail and builds its settings snapshot at SEND time
     # (inside the queued runSync), so at most one POST is in flight and the
     # last-issued request always carries the final local state.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # The chain tail starts resolved and is module-scoped (shared by the
     # toggle path AND the periodic tick, so those cannot race each other
@@ -347,7 +349,7 @@ def test_settings_posts_serialize_so_a_stale_body_cannot_win_persistence():
 
 
 def test_cross_window_settings_posts_use_cas_and_persist_asr_decision_order():
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
     sync_fn = _block_after(
         settings_source, "async function syncSettingsToServer(options) {"
     )
@@ -403,7 +405,7 @@ def test_cross_window_asr_flip_marks_hydration_and_asr_dirty():
     # treated as an authoritative hydration event that marks the ASR key
     # dirty (so the field-level merge preserves it), with no POST from the
     # receiving window.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
@@ -487,7 +489,7 @@ def test_settings_get_gate_timeout_downgrades_post_to_dirty_keys_only():
     # restricted to the explicitly dirty keys, which is safe because the
     # backend MERGES partial payloads (utils/preferences.py
     # save_global_conversation_settings -> global_pref.update(filtered_settings)).
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # Round 16 (Codex P2 follow-up): the gate flag must track a SUCCESSFUL
     # merge, not merely "the GET attempt finished". It starts false (nothing
@@ -569,7 +571,7 @@ def test_concurrent_asr_toggles_are_totally_ordered_not_swapped():
     # foreign write still wins. Ordering must be against this window's own last
     # explicit decision, with a window-unique second key so both sides pick the
     # SAME winner.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # A window-unique writer id, minted per document load and stamped on writes.
     assert "const _SHARED_WRITER_ID" in settings_source
