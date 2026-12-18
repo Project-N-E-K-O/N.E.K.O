@@ -2207,3 +2207,23 @@ def test_relaunch_backend_stale_suppresses_child_strict_preflight_only_when_degr
     detail = bad_res.failure.detail if bad_res.failure else ""
     assert "domain-sources.json" in detail
     assert fb.rebuild_command_hint() not in detail
+
+
+def test_truncated_bundle_issues_show_other_affected_packages(tmp_path: Path) -> None:
+    report = fb.BundleValidationReport(tmp_path, issues=(
+        fb.BundleIssue("app-shell", "stale_bundle", "pet"),
+        fb.BundleIssue("app-shell", "stale_bundle", "chat"),
+        fb.BundleIssue("app-shell", "stale_bundle", "avatar"),
+        fb.BundleIssue("react-neko-chat", "stale_bundle", "style"),
+    ))
+    full = fb.format_bundle_issues(report)
+    assert full == (
+        "[app-shell:stale_bundle] pet",
+        "[app-shell:stale_bundle] chat",
+        "[app-shell:stale_bundle] avatar",
+        "[react-neko-chat:stale_bundle] style",
+    )
+    assert fb.format_bundle_issues(report, max_issues=3) == (
+        full[0], full[3], full[1], "... and 1 more frontend bundle issue(s)",
+    )
+    assert fb.format_bundle_issues(report, max_issues=0) == ("... and 4 more frontend bundle issue(s)",)
