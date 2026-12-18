@@ -675,9 +675,13 @@ def test_theater_capsule_stops_ordinary_voice_before_launch(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+@pytest.mark.parametrize("disconnected", [False, True], ids=["rejected", "disconnected"])
 def test_theater_capsule_restores_committed_turn_after_end_failure(
     mock_page: Page,
     running_server: str,
+    language: str,
+    disconnected: bool,
 ):
     """If ending fails during typewriter playback, restore the complete body and recommended input."""  # noqa: DOCSTRING_CJK
 
@@ -708,16 +712,26 @@ def test_theater_capsule_restores_committed_turn_after_end_failure(
             fulfill(route, payload)
             return
         if path.endswith("/api/theater-numeric/session/end"):
-            fulfill(route, {"ok": False, "reason": "numeric_end_failed"})
+            if disconnected:
+                route.abort("connectionrefused")
+            else:
+                fulfill(route, {"ok": False, "reason": "numeric_end_failed"})
             return
         route.continue_()
 
     mock_page.route("**/api/theater-numeric/**", handler)
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    # This case checks the capsule's suggestions. An active curtain owns the choices instead.
+    mock_page.add_init_script("window.localStorage.setItem('neko.galCurtain.enabled', 'off')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(json={"success": True, "uiLanguage": language}),
+    )
     mock_page.goto(f"{running_server}/", wait_until="domcontentloaded")
     mock_page.wait_for_function(
-        "() => window.reactChatWindowHost && window.nekoTheaterRuntime"
+        "() => window.reactChatWindowHost && window.nekoTheaterRuntime && window.i18n?.isInitialized"
     )
+    assert mock_page.evaluate("() => window.i18n.language") == language
     mock_page.evaluate(
         """() => {
             window.isMainUIHiddenByModelManager = () => false;
@@ -763,9 +777,12 @@ def test_theater_capsule_restores_committed_turn_after_end_failure(
     assert state["history"][-1]["text"] == performance
     assert state["suggestedInputs"] == turn["suggested_inputs"]
     expect(mock_page.locator(".composer-galgame-option")).to_have_count(2)
-    expect(mock_page.locator(".compact-theater-history-error")).to_contain_text(
-        "当前演绎状态无法结束"
-    )
+    # A rejected end must not be reported as a lost connection, or vice versa.
+    error_key = "theater.endConnectionFailed" if disconnected else "theater.endStateFailed"
+    expected_error = mock_page.evaluate("key => window.t(key)", error_key)
+    assert expected_error and expected_error != error_key
+    assert state["errorMessage"] == expected_error
+    expect(mock_page.locator(".compact-theater-history-error")).to_have_text(expected_error)
 
 
 @pytest.mark.frontend
