@@ -1,10 +1,40 @@
 /** Plugin HTML views share the existing AgentHUD. No desktop window/IPC changes. */
-(function () {
+interface PluginView {
+    cardId: string;
+    pluginId: string;
+    targetLanlan: string;
+    operation: 'create' | 'update' | 'close';
+    html?: string;
+    title?: string;
+    summary?: string;
+    css?: string;
+    actions?: Record<string, unknown>;
+}
+type OwnedView = PluginView & { owner: string };
+type PluginMount = HTMLDivElement & { _pluginViewDefinition?: string };
+type ViewMessage = { kind: 'request-snapshot' } |
+    { kind: 'view' | 'close-request'; view: PluginView; to?: string } |
+    { kind: 'snapshot'; views: OwnedView[]; to?: string };
+
+declare const window: Window & {
+    NekoChatWindow?: {
+        mountPluginContent(node: PluginMount, view: PluginView): void;
+        unmountPluginContent(node: PluginMount): void;
+    };
+    NekoPluginViews?: {
+        receive(view: PluginView): boolean;
+        hasContent(): boolean;
+        syncHud(): void;
+        clear(): void;
+    };
+};
+
+export function init(): void {
     'use strict';
-    var records = new Map();
-    var mounts = new Map();
-    var tabNodes = new Map();
-    var unread = new Set();
+    var records = new Map<string, OwnedView>();
+    var mounts = new Map<string, PluginMount>();
+    var tabNodes = new Map<string, HTMLButtonElement>();
+    var unread = new Set<string>();
     var nextTabId = 0;
     var selectedKey = '';
     var activeTab = 'tasks';
@@ -12,19 +42,19 @@
     var standalone = document.body.classList.contains('agent-hud-standalone-page');
     var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('neko-plugin-views-v1') : null;
 
-    function t(key, fallback) {
+    function t(key: string, fallback: string) {
         if (typeof window.t !== 'function') return fallback;
         var result = window.t('agent.taskHud.' + key);
         return result && result !== 'agent.taskHud.' + key ? result : fallback;
     }
-    function keyOf(view) { return JSON.stringify([view.pluginId, view.targetLanlan]); }
-    function post(message) {
+    function keyOf(view: PluginView) { return JSON.stringify([view.pluginId, view.targetLanlan]); }
+    function post(message: ViewMessage) {
         if (channel) channel.postMessage(Object.assign({ sender: owner }, message));
     }
     function isNativeChatMirror() {
         return !!(window.AgentHUD && window.AgentHUD.isNativeChatMirror && window.AgentHUD.isNativeChatMirror());
     }
-    function remove(key) {
+    function remove(key: string) {
         var node = mounts.get(key);
         if (node) {
             if (window.NekoChatWindow && window.NekoChatWindow.unmountPluginContent) {
@@ -45,7 +75,7 @@
             selectedKey = remaining[Math.min(index, remaining.length - 1)] || '';
         }
     }
-    function publishSnapshot(to) {
+    function publishSnapshot(to?: string) {
         post({ kind: 'snapshot', to: to, views: Array.from(records.values()).filter(function (view) { return view.owner === owner; }) });
     }
     function show() {
@@ -56,7 +86,7 @@
         window.AgentHUD.expandAgentTaskHUD();
         syncHud();
     }
-    function apply(view, source) {
+    function apply(view: PluginView, source: string) {
         if (!view || typeof view.cardId !== 'string' || !view.cardId ||
             typeof view.pluginId !== 'string' || !view.pluginId ||
             typeof view.targetLanlan !== 'string' || !view.targetLanlan) return false;
@@ -84,7 +114,7 @@
         syncHud();
         return true;
     }
-    function receive(view) {
+    function receive(view: PluginView) {
         // Native Chat receives a mirror of Pet's socket; only Pet owns these views.
         if (standalone || isNativeChatMirror()) return false;
         var reveal = !records.size && view && view.operation === 'create';
@@ -97,19 +127,19 @@
     function closeSelected() {
         var view = records.get(selectedKey);
         if (!view) return;
-        var close = { pluginId: view.pluginId, targetLanlan: view.targetLanlan, cardId: view.cardId, operation: 'close' };
+        var close: PluginView = { pluginId: view.pluginId, targetLanlan: view.targetLanlan, cardId: view.cardId, operation: 'close' };
         if (view.owner === owner) receive(close);
         else {
             post({ kind: 'close-request', to: view.owner, view: close });
             apply(close, view.owner);
         }
     }
-    function selectTab(key) {
+    function selectTab(key: string) {
         if (key) selectedKey = key;
         activeTab = key ? 'plugins' : 'tasks';
         syncHud();
     }
-    function button(id, onClick) {
+    function button(id: string, onClick: () => void) {
         var element = document.createElement('button');
         element.id = id;
         element.type = 'button';
@@ -129,7 +159,7 @@
         var taskList = document.getElementById('agent-task-list');
         if (!taskList) return;
         var hudSlots = hudMounts();
-        var tabs = document.getElementById('agent-content-tabs');
+        let tabs = document.getElementById('agent-content-tabs');
         if (!tabs) {
             var navigation = document.createElement('div');
             navigation.id = 'agent-content-navigation';
@@ -144,8 +174,8 @@
             tabs.appendChild(tasksButton);
             tabs.addEventListener('keydown', function (event) {
                 if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-                var buttons = Array.from(tabs.querySelectorAll('[role="tab"]'));
-                var index = buttons.indexOf(document.activeElement);
+                var buttons = Array.from(tabs!.querySelectorAll<HTMLElement>('[role="tab"]'));
+                var index = buttons.indexOf(document.activeElement as HTMLElement);
                 if (index < 0) return;
                 event.preventDefault();
                 if (event.key === 'Home') index = 0;
@@ -154,9 +184,9 @@
                 buttons[index].click();
                 buttons[index].focus();
             });
-            var close = button('agent-plugin-close', function () {
+            const close = button('agent-plugin-close', function () {
                 closeSelected();
-                var selected = tabs.querySelector('[aria-selected="true"]');
+                var selected = tabs!.querySelector<HTMLElement>('[aria-selected="true"]');
                 if (selected) selected.focus();
             });
             if (hudSlots) close.className = 'nk-winbtn';
@@ -175,28 +205,28 @@
             if (hudSlots) hudSlots.content.appendChild(panel);
             else hud.appendChild(panel);
         }
-        if (!records.has(selectedKey)) selectedKey = records.size ? records.keys().next().value : '';
+        if (!records.has(selectedKey)) selectedKey = records.size ? records.keys().next().value! : '';
         if (!records.size) activeTab = 'tasks';
         var pluginSelected = activeTab === 'plugins' && records.size > 0;
         var collapsed = hudSlots ? false : hud.dataset.agentHudCollapsed === 'true';
         hud.classList.toggle('has-plugin-content', records.size > 0);
-        document.getElementById('agent-content-navigation').style.display = records.size && !collapsed ? 'flex' : 'none';
+        document.getElementById('agent-content-navigation')!.style.display = records.size && !collapsed ? 'flex' : 'none';
         if (hudSlots) {
             // The panel itself is folded into the sill when the HUD is collapsed; the tabs need not hide for it.
             hudSlots.setContentMode(pluginSelected);
             hudSlots.setPresence(records.size > 0);
         }
         tabs.setAttribute('aria-label', t('contentTabs', 'Tasks and plugin content'));
-        var tasksTab = document.getElementById('agent-content-tasks-tab');
+        var tasksTab = document.getElementById('agent-content-tasks-tab')!;
         var taskData = window.AgentHUD._latestTasksData;
-        var activeTasks = taskData && (taskData.tasks || []).filter(function (task) {
+        var activeTasks = taskData && (taskData.tasks || []).filter(function (task: { status?: string }) {
             return task.status === 'running' || task.status === 'queued' || task.status === 'waiting_user';
         }).length || 0;
         tasksTab.textContent = t('tasksTab', 'Tasks') + (activeTasks ? ' · ' + activeTasks : '');
         tasksTab.setAttribute('aria-selected', String(!pluginSelected));
         tasksTab.tabIndex = pluginSelected ? -1 : 0;
         if (!hudSlots) taskList.style.display = !collapsed && !pluginSelected ? 'flex' : 'none';
-        document.getElementById('agent-plugin-content').style.display = !collapsed && pluginSelected ? 'flex' : 'none';
+        document.getElementById('agent-plugin-content')!.style.display = !collapsed && pluginSelected ? 'flex' : 'none';
         var stats = document.getElementById('agent-task-hud-stats');
         if (stats) stats.style.display = pluginSelected ? 'none' : 'flex';
         // A collapsed plugin window still needs an identifiable title, not just an arrow.
@@ -204,7 +234,7 @@
         if (title) title.style.display = collapsed && !pluginSelected ? 'none' : '';
         var cancel = document.getElementById('agent-task-hud-cancel');
         if (cancel) cancel.style.display = !pluginSelected && activeTasks ? 'flex' : 'none';
-        var close = document.getElementById('agent-plugin-close');
+        const close = document.getElementById('agent-plugin-close')!;
         close.style.display = pluginSelected ? 'flex' : 'none';
         close.title = t('closePluginContent', 'Close content');
         close.setAttribute('aria-label', close.title);
@@ -216,7 +246,7 @@
                 tab.className = 'agent-plugin-tab';
                 tab.setAttribute('role', 'tab');
                 tab.dataset.viewKey = key;
-                var label = document.createElement('span');
+                const label = document.createElement('span');
                 label.className = 'agent-plugin-tab-label';
                 var indicator = document.createElement('span');
                 indicator.className = 'agent-plugin-tab-unread';
@@ -225,10 +255,10 @@
                 tabs.appendChild(tab);
                 tabNodes.set(key, tab);
             }
-            var label = view.title || view.summary || view.pluginId;
+            const label = view.title || view.summary || view.pluginId;
             var selected = pluginSelected && selectedKey === key;
             var isUnread = unread.has(key);
-            tab.firstChild.textContent = label;
+            tab.firstChild!.textContent = label;
             tab.title = label + ' · ' + view.pluginId + ' · ' + view.targetLanlan;
             tab.setAttribute('aria-label', tab.title + (isUnread ? ' · ' + t('newPluginContent', 'New content') : ''));
             tab.setAttribute('aria-selected', String(selected));
@@ -246,11 +276,11 @@
                 node = document.createElement('div');
                 node.className = 'agent-plugin-view';
                 node.dataset.viewId = view.cardId;
-                node.id = tabNodes.get(key).id + '-panel';
+                node.id = tabNodes.get(key)!.id + '-panel';
                 node.setAttribute('role', 'tabpanel');
-                node.setAttribute('aria-labelledby', tabNodes.get(key).id);
-                tabNodes.get(key).setAttribute('aria-controls', node.id);
-                document.getElementById('agent-plugin-views').appendChild(node);
+                node.setAttribute('aria-labelledby', tabNodes.get(key)!.id);
+                tabNodes.get(key)!.setAttribute('aria-controls', node.id);
+                document.getElementById('agent-plugin-views')!.appendChild(node);
                 mounts.set(key, node);
             }
             node.style.display = key === selectedKey ? 'block' : 'none';
@@ -288,11 +318,11 @@
         } else if (standalone && message.kind === 'snapshot' && Array.isArray(message.views)) {
             var hadContent = records.size > 0;
             // Remove only that owner's missing views, not another page's content.
-            var ids = new Set(message.views.map(function (view) { return view.cardId; }));
+            var ids = new Set(message.views.map(function (view: PluginView) { return view.cardId; }));
             Array.from(records).forEach(function (entry) {
                 if (entry[1].owner === message.sender && !ids.has(entry[1].cardId)) remove(entry[0]);
             });
-            message.views.forEach(function (view) {
+            message.views.forEach(function (view: PluginView) {
                 var existing = records.get(keyOf(view));
                 apply(Object.assign({}, view, { operation: existing && existing.cardId === view.cardId && existing.owner === message.sender ? 'update' : 'create' }), message.sender);
             });
@@ -305,4 +335,4 @@
     window.addEventListener('localechange', syncHud);
     window.addEventListener('pagehide', function () { if (!standalone) clear(); });
     if (standalone) post({ kind: 'request-snapshot' });
-})();
+}

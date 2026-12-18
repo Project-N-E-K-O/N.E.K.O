@@ -1581,7 +1581,7 @@ def test_icebreaker_bridge_events_use_monotonic_timestamps_for_deduping():
 
 def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
     app_websocket = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    app_proactive = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    app_proactive = read_path_or_parts(APP_PROACTIVE_PATH)
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
 
     for source in (app_websocket, app_proactive):

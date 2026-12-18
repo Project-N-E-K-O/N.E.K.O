@@ -31,6 +31,8 @@ EXPECTED_APP_SHELL_ARTIFACTS = (
     "static/dist/app-shell/neko-chat-shell.iife.js",
     "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     "static/dist/app-shell/neko-minimized-preview.iife.js",
+    "static/dist/app-shell/neko-prompt-shared.iife.js",
+    "static/dist/app-shell/neko-agent-hud.iife.js",
     "static/dist/app-shell/init.js",
 )
 

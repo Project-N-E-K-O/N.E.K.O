@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,7 +25,7 @@ function boot({enabled, ready = true, deferred = false} = {}) {
   };
   if (enabled !== undefined) window.appState.activityContextPromptEnabled = enabled;
   if (ready) window.nekoTelemetryBranch = 'main';
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'static/app/app-context-prompt.js'), 'utf8'), {window, console, queueMicrotask});
+  vm.runInNewContext(flatDomainScript('static/app/app-context-prompt.js'), {window, console, queueMicrotask});
   return {window, prompts, events, get saves() {return saves;}};
 }
 for (const context of ['work', 'play']) {

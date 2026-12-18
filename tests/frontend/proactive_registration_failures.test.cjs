@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -5,8 +6,8 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '../..');
 const { JSDOM, VirtualConsole } = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'))('jsdom');
-const proactiveSource = fs.readFileSync(path.join(root, 'static/app/app-proactive.js'), 'utf8');
-const controllerSource = fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8');
+const proactiveSource = flatDomainScript('static/app/app-proactive.js');
+const controllerSource = flatDomainScript('static/app/app-recommendations.js');
 
 function responseFor(category, registered = false) {
     const music = category === 'music';

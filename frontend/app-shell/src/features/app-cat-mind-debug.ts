@@ -6,7 +6,80 @@
  * neko.catMind.debug, then its safe default. It only controls inspector
  * visibility; it never changes Cat Mind state, selection, or NEKO-PC behavior.
  */
-(function () {
+type Labels = Readonly<Record<string, string>>;
+interface ActionScore {
+    actionId?: string;
+    allowed?: boolean;
+    reason?: string;
+    score?: number | null;
+    providerDetail?: {
+        checks?: Array<{ id: string; passed: boolean }>;
+        failedCheck?: string;
+        facts?: {
+            smallMove?: Record<string, unknown>;
+            journey?: Record<string, unknown>;
+        };
+    };
+    [metric: string]: unknown;
+}
+interface Episode {
+    kind: string;
+    highlight?: string;
+}
+interface ActionEvent {
+    actionId?: string;
+    state?: string;
+    requestId?: string;
+    runId?: string;
+    reason?: string;
+    result?: string;
+    source?: string;
+    detail?: { requestId?: string };
+}
+interface MindSnapshot {
+    state?: {
+        fields?: Record<string, number>;
+        active?: boolean;
+        entry?: string;
+        tier?: string;
+        durationSeconds?: number;
+        recentEventCount?: number;
+        emotions?: Record<string, number>;
+        appearance?: { name?: string };
+    };
+    lastDecision?: {
+        execution?: ActionEvent;
+        candidates?: ActionScore[];
+        outcome?: string;
+        trigger?: string;
+        reason?: string;
+        triggerTypes?: string[];
+    };
+    scheduler?: {
+        lastIgnoredActionResult?: ActionEvent;
+        queued?: boolean;
+        pendingTriggers?: string[];
+        pendingActionRequest?: ActionEvent;
+        activeAction?: ActionEvent;
+        actionCooldowns?: Record<string, number>;
+    };
+    clock?: { tickIntervalMs?: number };
+    returnEpisode?: {
+        activeChapter?: { interactionSeen?: boolean; activityKinds?: string[] };
+        lastRest?: { hadActivityBeforeRest?: boolean };
+        preview?: Episode;
+    };
+    actionScores?: ActionScore[];
+}
+type MindEvent = Event & {
+    detail?: ActionEvent & {
+        snapshot?: MindSnapshot;
+        summary?: { episode?: Episode };
+        catMemorySummary?: { episode?: Episode };
+    };
+};
+
+export function init(): void {
     'use strict';
 
     var ACTION_DEFINITIONS = Object.freeze([
@@ -18,10 +91,10 @@
         { id: 'cat3_sleep_feedback', label: 'CAT3 睡眠反馈' },
     ]);
     var RETURN_TRACE_LIMIT = 12;
-    var returnTrace = [];
+    var returnTrace: Array<{ label: string; text: string }> = [];
     var lastExecutionTraceKey = '';
 
-    var REASON_LABELS = Object.freeze({
+    var REASON_LABELS: Labels = Object.freeze({
         allowed: '可执行',
         tier_not_allowed: '当前阶段不允许',
         provider_unavailable: '动作能力尚未就绪',
@@ -64,7 +137,7 @@
 
     // Provider 是只读的网页表现能力检查；这些名称必须在调试面板中可读，
     // 不能把实际拒绝条件藏在 JSON 或实现细节后面。
-    var PROVIDER_CHECK_LABELS = Object.freeze({
+    var PROVIDER_CHECK_LABELS: Labels = Object.freeze({
         known_action: '动作已识别',
         cat1_tier: '当前为 CAT1',
         return_ball_drag_free: '未拖拽猫咪',
@@ -101,7 +174,7 @@
             contract.isDebugEnabled());
     }
 
-    function createPanel(onHide) {
+    function createPanel(onHide: () => void) {
         var panel = document.createElement('aside');
         panel.id = 'neko-cat-mind-debug-panel';
         panel.setAttribute('aria-live', 'off');
@@ -141,44 +214,44 @@
         document.head.appendChild(style);
     }
 
-    function formatNumber(value) {
+    function formatNumber(value: unknown) {
         var number = Number(value);
         return Number.isFinite(number) ? number.toFixed(2) : '-';
     }
 
-    function formatMindValue(value, maximum = 100) {
+    function formatMindValue(value: unknown, maximum = 100) {
         var number = Number(value);
         if (!Number.isFinite(number)) return '-';
         return String(Math.max(0, Math.min(maximum, Math.round(number)))) + ' / ' + maximum;
     }
 
-    function formatAction(actionId) {
+    function formatAction(actionId?: string) {
         var matched = ACTION_DEFINITIONS.filter(function (item) { return item.id === actionId; })[0];
         return matched ? matched.label + '（' + matched.id + '）' : (actionId || '-');
     }
 
-    function formatReason(reason) {
+    function formatReason(reason?: string) {
         if (!reason) return '-';
         return REASON_LABELS[reason]
             ? REASON_LABELS[reason] + '（' + reason + '）'
             : reason;
     }
 
-    function indexByAction(items) {
-        var result = {};
+    function indexByAction(items?: ActionScore[]) {
+        var result: Record<string, ActionScore> = {};
         (items || []).forEach(function (item) {
             if (item && item.actionId) result[item.actionId] = item;
         });
         return result;
     }
 
-    function formatCandidateStatus(candidate) {
+    function formatCandidateStatus(candidate?: ActionScore) {
         if (!candidate) return '尚未进行本轮判断';
         if (candidate.allowed) return '可执行';
         return '已拦截：' + formatReason(candidate.reason);
     }
 
-    function formatProviderDetail(candidate) {
+    function formatProviderDetail(candidate?: ActionScore) {
         if (!candidate || !candidate.providerDetail || typeof candidate.providerDetail !== 'object') {
             return '-';
         }
@@ -216,14 +289,14 @@
         return pieces.join('；') || '-';
     }
 
-    function formatReturnEpisodePreview(episode) {
+    function formatReturnEpisodePreview(episode?: Episode) {
         if (!episode || typeof episode !== 'object') return '当前没有可带回的经历';
-        var kindLabels = {
+        var kindLabels: Labels = {
             activity: '刚刚活动过',
             rest_after_activity: '活动后休息过',
             rested: '刚刚休息过',
         };
-        var highlightLabels = {
+        var highlightLabels: Labels = {
             played_yarn: '玩毛线',
             ate_snack: '吃零食',
             small_move: '小幅移动',
@@ -236,7 +309,7 @@
         return text;
     }
 
-    function addReturnTrace(label, text) {
+    function addReturnTrace(label: string, text: string) {
         returnTrace.push({ label: label || '闭环事件', text: text || '-' });
         if (returnTrace.length > RETURN_TRACE_LIMIT) {
             returnTrace.splice(0, returnTrace.length - RETURN_TRACE_LIMIT);
@@ -248,7 +321,7 @@
         lastExecutionTraceKey = '';
     }
 
-    function formatExecutionTrace(execution) {
+    function formatExecutionTrace(execution?: ActionEvent) {
         if (!execution || typeof execution !== 'object') return '';
         var actionId = typeof execution.actionId === 'string' ? execution.actionId : '';
         var state = typeof execution.state === 'string' ? execution.state : '';
@@ -256,7 +329,7 @@
         var key = [actionId, execution.requestId || '', execution.runId || '', state, execution.reason || ''].join('|');
         if (key === lastExecutionTraceKey) return '';
         lastExecutionTraceKey = key;
-        var labels = {
+        var labels: Labels = {
             accepted: 'runner 已接受',
             started: 'runner 已开始',
             rejected: 'runner 被拒绝',
@@ -267,7 +340,7 @@
             (execution.reason ? '（' + formatReason(execution.reason) + '）' : '');
     }
 
-    function formatActionResultTrace(detail, snapshot) {
+    function formatActionResultTrace(detail: ActionEvent, snapshot?: MindSnapshot) {
         var result = detail && typeof detail === 'object' ? detail : {};
         var actionId = typeof result.actionId === 'string' ? result.actionId : '';
         var status = typeof result.result === 'string' ? result.result : '';
@@ -279,7 +352,7 @@
             : '';
         var ignoredMatches = ignored.actionId === actionId &&
             (!resultRequestId || ignored.requestId === resultRequestId);
-        var labels = {
+        var labels: Labels = {
             done: '完成',
             failed: '失败',
             cancelled: '取消',
@@ -298,7 +371,7 @@
         return text + '（按规则不记入回归经历）';
     }
 
-    function renderReturnTrace(lines) {
+    function renderReturnTrace(lines: string[]) {
         lines.push('', '闭环记录（仅调试，保留最近 ' + RETURN_TRACE_LIMIT + ' 项）');
         if (!returnTrace.length) {
             lines.push('  暂无；等待状态机请求、动作回执或 return。');
@@ -309,7 +382,7 @@
         });
     }
 
-    function renderSnapshot(body, snapshot) {
+    function renderSnapshot(body: HTMLElement, snapshot: MindSnapshot) {
         var state = snapshot && snapshot.state ? snapshot.state : {};
         var fields = state.fields || {};
         var decision = snapshot && snapshot.lastDecision;
@@ -400,45 +473,45 @@
         }
         addStyle();
         var hidden = false;
-        var refreshTimer = null;
+        var refreshTimer: number | null = null;
         var panelParts = createPanel(function () {
             hidden = true;
             panelParts.panel.style.display = 'none';
             if (refreshTimer !== null && typeof window.clearInterval === 'function') {
-                window.clearInterval(refreshTimer);
+                window.clearInterval(refreshTimer!);
                 refreshTimer = null;
             }
         });
         var body = panelParts.body;
-        var render = function (event) {
+        var render = function (event?: MindEvent) {
             if (hidden) return;
             var snapshot = event && event.detail && event.detail.snapshot;
             renderSnapshot(body, snapshot || window.nekoCatMind.getDebugSnapshot());
         };
         var eventNames = getContract().EVENT_NAMES || {};
-        window.addEventListener(eventNames.STATE_CHANGE, function (event) {
+        window.addEventListener(eventNames.STATE_CHANGE, function (event: MindEvent) {
             var snapshot = event && event.detail && event.detail.snapshot;
             var trace = formatExecutionTrace(snapshot && snapshot.lastDecision && snapshot.lastDecision.execution);
             if (trace) addReturnTrace('动作执行', trace);
             render(event);
         });
-        window.addEventListener(eventNames.ACTION_REQUEST, function (event) {
+        window.addEventListener(eventNames.ACTION_REQUEST, function (event: MindEvent) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             addReturnTrace('状态机请求', formatAction(detail.actionId) + '（已发给动作适配器）');
             render();
         });
-        window.addEventListener(eventNames.ACTION_RESULT, function (event) {
+        window.addEventListener(eventNames.ACTION_RESULT, function (event: MindEvent) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             addReturnTrace('动作回执', formatActionResultTrace(detail, window.nekoCatMind.getDebugSnapshot()));
             render();
         });
-        window.addEventListener(eventNames.RETURN_SUMMARY, function (event) {
+        window.addEventListener(eventNames.RETURN_SUMMARY, function (event: MindEvent) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             var summary = detail.summary && typeof detail.summary === 'object' ? detail.summary : {};
             addReturnTrace('回归摘要', formatReturnEpisodePreview(summary.episode) + '（draft 已生成）');
             render();
         });
-        window.addEventListener('neko:cat-greeting-check', function (event) {
+        window.addEventListener('neko:cat-greeting-check', function (event: MindEvent) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             var summary = detail.catMemorySummary && typeof detail.catMemorySummary === 'object'
                 ? detail.catMemorySummary
@@ -464,7 +537,7 @@
             }, 500);
             window.addEventListener('pagehide', function () {
                 if (typeof window.clearInterval === 'function') {
-                    window.clearInterval(refreshTimer);
+                    window.clearInterval(refreshTimer!);
                 }
             }, { once: true });
         }
@@ -475,4 +548,4 @@
     } else {
         start();
     }
-})();
+}

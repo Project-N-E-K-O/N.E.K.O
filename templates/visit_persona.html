@@ -7,7 +7,8 @@
     <title data-i18n="visit.persona.windowTitle">串门自我介绍 - Project N.E.K.O.</title>
     <script>window.__NEKO_VISIT_PERSONA_STANDALONE__ = true;</script>
     <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/neko-prompt-shared.iife.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="app-prompt-shared"></script>
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">

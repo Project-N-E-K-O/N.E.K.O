@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -5,10 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const catMindSource = fs.readFileSync(
-  path.join(projectRoot, 'static', 'app', 'app-cat-mind.js'),
-  'utf8'
-);
+const catMindSource = flatDomainScript('static/app/app-cat-mind.js');
 
 class EventTargetLike {
   constructor() {

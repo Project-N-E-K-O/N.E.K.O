@@ -1,5 +1,5 @@
 /** Numeric v2 小剧场在 N.E.K.O 本体中的页面级编排器。 */
-(function () {
+export function init() {
     'use strict';
 
     var api = {
@@ -2399,4 +2399,4 @@
     });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restorePointer);
     else restorePointer();
-})();
+}

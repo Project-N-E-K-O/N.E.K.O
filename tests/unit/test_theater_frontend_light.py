@@ -561,15 +561,15 @@ def test_theater_assets_are_scoped_to_selector_and_main_chat_hosts():
     assert chat.count('/static/app/app-chat-adapter.js?') == 1
 
     assert "/static/js/theater_selector.js" in selector
-    assert "/static/app/app-theater-runtime.js" not in selector
-    assert "/static/app/app-theater-runtime.js" in index
-    assert "/static/app/app-theater-runtime.js" in chat
+    assert 'data-init-domain="app-theater-runtime"' not in selector
+    assert 'data-init-domain="app-theater-runtime"' in index
+    assert 'data-init-domain="app-theater-runtime"' in chat
     assert "/static/js/theater_selector.js" not in index
     assert "/static/js/theater_selector.js" not in chat
     # All three hosts must load the shared protocol first, preventing initialization exit from missing dependencies.
     assert selector.index(transport_path) < selector.index("/static/js/theater_selector.js")
-    assert index.index(transport_path) < index.index("/static/app/app-theater-runtime.js")
-    assert chat.index(transport_path) < chat.index("/static/app/app-theater-runtime.js")
+    assert index.index(transport_path) < index.index('data-init-domain="app-theater-runtime"')
+    assert chat.index(transport_path) < chat.index('data-init-domain="app-theater-runtime"')
 
 
 def test_theater_transport_owns_shared_request_and_message_protocol():

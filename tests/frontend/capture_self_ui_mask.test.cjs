@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // Issue #3474: frames handed to the model must have N.E.K.O's own chat history
 // and reply-option regions painted over, with the composer left visible.
 //
@@ -12,7 +13,7 @@ const vm = require('node:vm');
 
 const repo = path.resolve(__dirname, '..', '..');
 const maskSource = fs.readFileSync(path.join(repo, 'static/app/app-capture-mask.js'), 'utf8');
-const proactiveSource = fs.readFileSync(path.join(repo, 'static/app/app-proactive.js'), 'utf8');
+const proactiveSource = flatDomainScript('static/app/app-proactive.js');
 const screenSource = fs.readFileSync(path.join(repo, 'static/app/app-screen.js'), 'utf8');
 
 const RAW_FRAME = 'data:image/jpeg;base64,UkFXRlJBTUU=';

@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -126,7 +127,7 @@ function createHarness(button = {}) {
         window.setInterval = () => 1;
         window.clearInterval = () => {};
         const mindPath = path.join(PROJECT_ROOT, 'static', 'app', 'app-cat-mind.js');
-        vm.runInContext(fs.readFileSync(mindPath, 'utf8'), context, { filename: mindPath });
+        vm.runInContext(flatDomainScript(mindPath), context, { filename: mindPath });
         emit('neko:cat-local-active-change', { active: true, source: 'manual-goodbye', tier: 'cat1', timestamp: 1000 });
         return window.nekoCatMind;
     }

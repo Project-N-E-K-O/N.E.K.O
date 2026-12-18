@@ -38,7 +38,7 @@ def test_app_auto_goodbye_phase1_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync({json.dumps(str(APP_AUTO_GOODBYE_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(APP_AUTO_GOODBYE_PATH))});
 
         class EventTargetLike {{
           constructor() {{
@@ -800,12 +800,12 @@ def test_app_auto_goodbye_only_injected_on_homepage():
     index_source = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
     chat_source = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    assert '/static/app/app-auto-goodbye.js?v={{ static_asset_version }}' in index_source
-    assert '/static/app/app-auto-goodbye.js?v={{ static_asset_version }}' not in chat_source
+    assert 'data-init-domain="app-auto-goodbye"' in index_source
+    assert 'data-init-domain="app-auto-goodbye"' not in chat_source
 
 
 def test_pages_router_static_asset_version_tracks_app_auto_goodbye():
-    assert APP_AUTO_GOODBYE_PATH in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+    assert PROJECT_ROOT / "static/dist/app-shell/neko-pet-shell.iife.js" in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
 
 
 def test_app_interpage_relays_chat_idle_activity_to_homepage():
@@ -1081,7 +1081,7 @@ def test_app_auto_goodbye_visual_tiers_progress_without_retriggering_goodbye():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync({json.dumps(str(APP_AUTO_GOODBYE_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(APP_AUTO_GOODBYE_PATH))});
 
         class EventTargetLike {{
           constructor() {{

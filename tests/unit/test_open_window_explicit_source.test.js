@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // Behavioral regression tests for #4902 C4 peripheral openWindow({ source }) closure:
 // verifies the first 6 newly closed production files (7 call sites) pass their exact
@@ -70,7 +71,7 @@ test('C4 runtime: app-nekopower-ask.js focusChatForApproval calls openWindow({ s
     clearTimeout,
   };
   vm.createContext(ctx);
-  vm.runInContext(readRepo('static/app/app-nekopower-ask.js'), ctx, { filename: 'app-nekopower-ask.js' });
+  vm.runInContext(flatDomainScript('static/app/app-nekopower-ask.js'), ctx, { filename: 'app-nekopower-ask.js' });
 
   const focused = win.NekoPowerAsk.focusChatForApproval({ taskId: 'task-42' }, { id: 'q-1' });
   assert.equal(focused, true);

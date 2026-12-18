@@ -1,7 +1,7 @@
 """Muted Electron + real HTTP/SQLite/APlayer smoke test; no real account/model.
 
 Usage: uv run python tests/frontend/run_music_recommendation_smoke.py <electron.exe>
-Build frontend/react-neko-chat first. All runtime data goes into a new temp dir.
+Build frontend/react-neko-chat and frontend/app-shell first. All runtime data goes into a new temp dir.
 """
 import asyncio
 import io
@@ -115,7 +115,8 @@ def main():
     await import('/static/js/APlayer/main.js');
     await import('/static/app/cross-window-chat-mirror.js');
     await import('/static/jukebox/music_ui.js');
-    await import('/static/app/app-recommendations.js');
+    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
+    window.__NEKO_APP_SHELL__.initDomain('app-recommendations');
     window.smokeContentRecommendations = CONTENT_SEEDS;
     window.smokeMusicRecommendations = SEEDS;
     window.__appReactChatWindowParts = {
@@ -125,7 +126,6 @@ def main():
       getCurrentChatSurfaceMode:()=>surfaceMode,getCurrentCompactChatState:()=> 'default',getRoot:()=>document.getElementById('root'),
       normalizeCompactDomRect:r=>r&&r.width>0&&r.height>0?{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}:null
     };
-    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
     window.__NEKO_APP_SHELL__.initDomain('chat-host-surface');
     window.smokeGeometry=()=>{window.__appReactChatWindowParts.syncCompactInteractionGeometry();return window.__nekoCompactInteractionGeometry;};
     window.dispatchMusicPlayDetailed=(track,options)=>window.sendMusicMessageDetailed(track,true,options);

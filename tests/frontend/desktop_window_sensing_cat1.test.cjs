@@ -189,11 +189,13 @@ function createRuntime(options = {}) {
 
 test('adapter is loaded after Cat Mind and before goodbye can enter CAT1', () => {
   const template = fs.readFileSync(templatePath, 'utf8');
-  const catMind = '/static/app/app-cat-mind.js';
+  const catMind = 'data-init-domain="app-cat-mind"';
   const adapter = '/static/app/app-desktop-window-sensing.js';
-  const autoGoodbye = '/static/app/app-auto-goodbye.js';
+  const autoGoodbye = 'data-init-domain="app-auto-goodbye"';
 
+  assert.ok(template.includes(catMind));
   assert.ok(template.includes(adapter));
+  assert.ok(template.includes(autoGoodbye));
   assert.ok(template.indexOf(catMind) < template.indexOf(adapter));
   assert.ok(template.indexOf(adapter) < template.indexOf(autoGoodbye));
 });
