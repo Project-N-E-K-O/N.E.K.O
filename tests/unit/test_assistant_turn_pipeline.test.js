@@ -18,7 +18,7 @@ const { runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part
 
 const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
-const APP_CHARACTER_SOURCE = flatDomainScript(APP_CHARACTER_PATH);
+const APP_CHARACTER_SOURCE = flatDomainScript(APP_CHARACTER_PATH, { preserveSource: true });
 const APP_WEBSOCKET_SOURCE = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');

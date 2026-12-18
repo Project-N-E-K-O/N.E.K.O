@@ -3530,8 +3530,8 @@ test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prep
     }
 
     // 22E-2: Real app-character.js _restoreDeferredVrmUi restores #vrm-container, rendering & floating buttons on rollback while respecting goodbye/return state.
-    const appCharSrc = flatDomainScript('static/app/app-character.js');
-    const helperAnchor = 'const _restoreDeferredVrmUi = (options = {}) => {';
+    const appCharSrc = flatDomainScript('static/app/app-character.js', { preserveSource: true });
+    const helperAnchor = 'const _restoreDeferredVrmUi = (options';
     const helperStart = appCharSrc.indexOf(helperAnchor);
     assert.notEqual(helperStart, -1, 'app-character.js must define _restoreDeferredVrmUi');
     const helperSlice = appCharSrc.slice(helperStart);
@@ -6918,8 +6918,8 @@ test('22J-10: real static/js/index.js activate() .catch rolls back preserved VRM
 });
 
 test('22J-11: real static/app/app-character.js pendingHotVrmRelay snapshots VRM config and rebuilds real vrm-ui-buttons on rollback', async () => {
-    const appCharSrc = flatDomainScript('static/app/app-character.js');
-    const restoreFnStart = appCharSrc.indexOf('const _restoreDeferredVrmUi = (options = {}) => {');
+    const appCharSrc = flatDomainScript('static/app/app-character.js', { preserveSource: true });
+    const restoreFnStart = appCharSrc.indexOf('const _restoreDeferredVrmUi = (options');
     const restoreFnEnd = appCharSrc.indexOf('// dispose 延后保留的旧 MMD 实例', restoreFnStart);
     assert.ok(restoreFnStart > 0 && restoreFnEnd > restoreFnStart, '22J-11: must locate _restoreDeferredVrmUi in app-character.js');
     const restoreDeferredVrmUiSrc = appCharSrc.slice(restoreFnStart, restoreFnEnd);

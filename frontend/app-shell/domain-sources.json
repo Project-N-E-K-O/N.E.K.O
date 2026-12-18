@@ -300,7 +300,7 @@
     "static/app/app-settings-shell-provider.js": "frontend/app-shell/src/settings/app-settings-shell-provider.ts",
     "static/app/app-settings-window.js": "frontend/app-shell/src/settings/app-settings-window.ts",
     "static/app/app-character-profile-sync.js": "frontend/app-shell/src/settings/app-character-profile-sync.ts",
-    "static/app/app-character.js": "frontend/app-shell/src/settings/app-character.js",
+    "static/app/app-character.js": "frontend/app-shell/src/settings/app-character.ts",
     "static/app/app-settings.js": "frontend/app-shell/src/settings/app-settings.js",
     "static/app/app-storage-location.js": "frontend/app-shell/src/settings/app-storage-location.js"
   }

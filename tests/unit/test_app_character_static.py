@@ -12,7 +12,7 @@ INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index
 def test_character_switch_resets_avatar_lock_after_successful_model_load():
     source = APP_CHARACTER_PATH.read_text(encoding="utf-8")
 
-    assert "function resetAvatarLockForCharacterSwitch(modelType)" in source
+    assert "function resetAvatarLockForCharacterSwitch(modelType: Character.AvatarKind)" in source
     assert "window.vrmManager.core.setLocked(false)" in source
     assert "window.mmdManager.core.setLocked(false)" in source
     assert "window.live2dManager.setLocked(false, { updateFloatingButtons: !hiddenByModelManager })" in source
