@@ -38,6 +38,7 @@ import asyncio
 import json
 import os
 import re
+import tempfile
 import uuid
 from collections import Counter
 from datetime import datetime
@@ -601,9 +602,10 @@ def _migration_pending_rows(
 ) -> list[dict]:
     """Plan a retry without mutating the source or any existing shard.
 
-    An interrupted migration can leave any prefix on disk. Count exact
-    copies rather than ids: legacy rows can repeat, lack an id, share an
-    id across subjects, or differ only in a retirement marker.
+    Scoped facts read as one row per identity. An identical fact with the
+    same identity is safe to reuse. Other rows have no such contract:
+    equal JSON alone cannot distinguish an independent archive event from
+    a previous partial import. In that case retain both inputs unchanged.
     """
     def copy_key(row: dict) -> bytes:
         if not isinstance(row, dict):
@@ -631,9 +633,12 @@ def _migration_pending_rows(
             raise ValueError("invalid archive shard")
         for row in existing:
             key = copy_key(row)
-            if identity_fn is not None and identities.get(identity_fn(row), key) != key:
+            identity = identity_fn(row) if identity_fn is not None else None
+            if identities.get(identity, key) != key:
                 raise ValueError("conflicting archived fact")
             if remaining.get(key):
+                if identity is None:
+                    raise ValueError("archive overlap without a stable identity")
                 remaining[key] -= 1
 
     pending = []
@@ -662,12 +667,11 @@ def migrate_flat_archive_to_shards_sync(
         nothing to migrate.
 
     Failure semantics:
-      If shard writes succeed for some but not all groups (e.g. disk
-      full mid-way), this raises so the caller can leave the flat file
-      intact as fallback (RFC §3.5.5). Retry counts only exact copies
-      already on disk. Unreadable or conflicting entries defer migration
-      without discarding the source. entries_count includes all source
-      entries; shards_written counts only new shards from this call.
+      Stage all groups and the sentinel before publishing any new shards.
+      A failed write leaves the flat file intact as fallback (RFC §3.5.5).
+      Retry can reuse identical copies only for identity-deduplicated facts.
+      Unreadable, ambiguous or conflicting inputs defer migration. entries_count
+      includes all source entries; shards_written counts newly published shards.
     """
     sentinel_path = os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)
     if os.path.exists(sentinel_path):
@@ -676,7 +680,8 @@ def migrate_flat_archive_to_shards_sync(
         return False, 0, 0
 
     try:
-        data = json.loads(read_bytes_tolerating_replace(flat_path).decode("utf-8"), object_pairs_hook=_migration_object)
+        source = read_bytes_tolerating_replace(flat_path)
+        data = json.loads(source.decode("utf-8"), object_pairs_hook=_migration_object)
         if not isinstance(data, list):
             raise ValueError("invalid legacy archive")
         pending = _migration_pending_rows(data, archive_dir, identity_fn)
@@ -684,26 +689,46 @@ def migrate_flat_archive_to_shards_sync(
         logger.warning("[ArchiveShard] Deferring legacy archive migration (%s)", type(exc).__name__)
         return False, 0, 0
 
-    os.makedirs(archive_dir, exist_ok=True)
     buckets = _entries_grouped_by_archived_date(pending, date_fields=date_fields)
     total_entries = len(data)
-    total_shards = 0
-    for date_str, group in sorted(buckets.items()):
-        total_shards += _write_shards_for_date(archive_dir, date_str, group)
+    parent = os.path.dirname(os.path.abspath(archive_dir))
+    os.makedirs(parent, exist_ok=True)
+    # Keep work outside the directory scanned by archive readers. Disk-full
+    # failures while writing a later shard or the sentinel must not expose
+    # an extra copy of earlier rows, even when they have no usable id.
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".archive-import-") as work:
+        staged = os.path.join(work, "shards")
+        os.mkdir(staged)
+        total_shards = sum(
+            _write_shards_for_date(staged, day, group) for day, group in sorted(buckets.items())
+        )
+        staged_sentinel = os.path.join(staged, MIGRATION_SENTINEL_FILENAME)
+        atomic_write_json(staged_sentinel, {
+            "migrated_at": datetime.now().isoformat(),
+            "source": os.path.basename(flat_path),
+            "entries": total_entries,
+            "shards": total_shards,
+        })
 
-    # Write the sentinel BEFORE deleting the flat file: a crash between
-    # the two leaves us with both the sentinel and the original — next
-    # boot's idempotent guard short-circuits, the flat file then becomes
-    # human-deletable cruft. Reverse order would risk losing data.
-    atomic_write_json(sentinel_path, {
-        "migrated_at": datetime.now().isoformat(),
-        "source": os.path.basename(flat_path),
-        "entries": total_entries,
-        "shards": total_shards,
-    })
+        # A restore can replace the flat source during a long import.
+        if read_bytes_tolerating_replace(flat_path) != source:
+            return False, 0, 0
+        if not os.path.lexists(archive_dir):
+            os.rename(staged, archive_dir)
+        else:
+            # A restored archive may already contain live shards. Publish
+            # without replacing any file, including a concurrent writer's.
+            # On unsupported filesystems or interrupted publication, retain
+            # the flat file. An ambiguous prefix blocks further imports.
+            for filename, _, _ in _list_shard_files(staged):
+                os.link(os.path.join(staged, filename), os.path.join(archive_dir, filename))
+            os.link(staged_sentinel, sentinel_path)
 
     try:
-        os.remove(flat_path)
+        if read_bytes_tolerating_replace(flat_path) == source:
+            os.remove(flat_path)
+        else:
+            logger.warning("[ArchiveShard] Retaining changed legacy archive after migration")
     except OSError as e:
         # Sentinel is in place; the leftover flat file is harmless until
         # an operator removes it manually. Log loud so it's noticed.

@@ -25,8 +25,9 @@ def _copies(rows):
 
 
 @pytest.mark.parametrize("kind", ["fact", "reflection"])
-@pytest.mark.parametrize("stop", ["second_shard", "sentinel"])
-def test_interrupted_migration_reuses_only_exact_committed_copies(tmp_path, monkeypatch, kind, stop):
+@pytest.mark.parametrize("stop", ["first_shard", "second_shard", "sentinel"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_interrupted_migration_keeps_partial_writes_private(tmp_path, monkeypatch, kind, stop, existing):
     """Neither a second-day write nor the final sentinel is a safe restart boundary."""
     flat = tmp_path / f"{kind}s_archive.json"
     folder = tmp_path / f"{kind}_archive"
@@ -43,6 +44,10 @@ def test_interrupted_migration_reuses_only_exact_committed_copies(tmp_path, monk
     ]
     atomic_write_json(flat, rows)
     original = flat.read_bytes()
+    extra = [{"id": "other", "text": "kept"}] if existing else []
+    if existing:
+        folder.mkdir()
+        atomic_write_json(folder / "2025-01-01_aaaaaaaa.json", extra)
     monkeypatch.setattr(shards, "ARCHIVE_FILE_MAX_ENTRIES", 2)
 
     def migrate():
@@ -55,7 +60,7 @@ def test_interrupted_migration_reuses_only_exact_committed_copies(tmp_path, monk
     def interrupt(path, data, **kwargs):
         nonlocal writes
         writes += 1
-        if (stop == "sentinel" and Path(path) == sentinel) or (stop == "second_shard" and writes == 2):
+        if (stop == "sentinel" and Path(path).name == sentinel.name) or writes == {"first_shard": 1, "second_shard": 2}.get(stop):
             raise OSError("simulated disk full")
         atomic_write_json(path, data, **kwargs)
 
@@ -65,18 +70,45 @@ def test_interrupted_migration_reuses_only_exact_committed_copies(tmp_path, monk
             migrate()
 
     assert flat.read_bytes() == original and not sentinel.exists()
-    written = {path: path.read_bytes() for path in folder.glob("*.json")}
-    assert written
-    # A live archive may have gained an unrelated row before the retry.
-    extra = {"id": "other", "text": "kept"}
-    atomic_write_json(folder / "2025-01-01_aaaaaaaa.json", [extra])
+    assert not list(tmp_path.glob(".archive-import-*"))
+    assert _copies(_rows(folder)) == _copies(extra)
+    expected = _copies([*rows, *extra])
+
+    def visible():
+        legacy = json.loads(flat.read_text(encoding="utf-8")) if flat.exists() else []
+        return _copies([*legacy, *_rows(folder)])
+
+    assert visible() == expected
     migrated, count, created = migrate()
     assert migrated and count == len(rows)
-    assert created == len(list(folder.glob("*.json"))) - len(written) - 1
-    assert all(path.read_bytes() == content for path, content in written.items())
-    assert _copies(_rows(folder)) == _copies([*rows, extra])
+    assert created == len(list(folder.glob("*.json"))) - len(extra)
+    assert visible() == expected
     assert not flat.exists() and sentinel.exists()
     assert migrate() == (False, 0, 0)
+    assert visible() == expected
+
+
+@pytest.mark.parametrize("fields", [{}, {"id": ""}, {"id": []}, {"id": None}])
+def test_preexisting_equal_rows_are_not_migration_receipts(tmp_path, fields):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    shard = folder / "2025-03-01_12345678.json"
+    row = {"text": "independently archived row", **fields}
+    atomic_write_json(flat, [row, row])
+    atomic_write_json(shard, [row])
+    original = flat.read_bytes(), shard.read_bytes()
+
+    def read():
+        return shards.read_fact_archive_sync(str(tmp_path), strict=True, identity_fn=_fact_scoped_identity)
+
+    before = read()
+    assert len(before) == 3
+    for _ in range(2):
+        assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+        assert read() == before
+        assert list(folder.iterdir()) == [shard]
+        assert (flat.read_bytes(), shard.read_bytes()) == original
 
 
 @pytest.mark.parametrize("bad", [
@@ -133,5 +165,99 @@ def test_repeated_reflection_id_does_not_collapse_different_text(tmp_path):
     other = {**row, "text": "two"}
     atomic_write_json(flat, [row, other])
     atomic_write_json(folder / "2026-01-01_aaaaaaaa.json", [row])
-    assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (True, 2, 1)
+    for _ in range(2):
+        assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (False, 0, 0)
+        assert json.loads(flat.read_text(encoding="utf-8")) == [row, other]
+        assert _rows(folder) == [row]
+
+
+def test_exact_scoped_fact_can_be_reused_after_an_old_partial_publication(tmp_path):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    target = folder / "2025-03-01_12345678.json"
+    row = {"id": "x", "text": "copied"}
+    other = {**row, **MemorySubject.group_chat("qq", "1").as_entry_fields()}
+    atomic_write_json(flat, [row, other])
+    atomic_write_json(target, [row])
+    original = target.read_bytes()
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (True, 2, 1)
+    assert target.read_bytes() == original
     assert _copies(_rows(folder)) == _copies([row, other])
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+
+
+@pytest.mark.parametrize("during_publication", [False, True])
+def test_replaced_legacy_source_is_never_removed(tmp_path, monkeypatch, during_publication):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    original = [{"id": "old"}]
+    restored = [{"id": "restored"}]
+    atomic_write_json(flat, original)
+    rename = shards.os.rename
+
+    def publish(source, target):
+        rename(source, target)
+        if Path(target) == folder:
+            atomic_write_json(flat, restored)
+
+    def stage(path, data, **kwargs):
+        atomic_write_json(path, data, **kwargs)
+        if Path(path).name == shards.MIGRATION_SENTINEL_FILENAME:
+            atomic_write_json(flat, restored)
+
+    if during_publication:
+        monkeypatch.setattr(shards.os, "rename", publish)
+    else:
+        monkeypatch.setattr(shards, "atomic_write_json", stage)
+    migrated, _, _ = shards.migrate_fact_archive_to_shards_sync(str(tmp_path))
+    assert migrated is during_publication
+    assert json.loads(flat.read_text(encoding="utf-8")) == restored
+    assert _rows(folder) == (original if during_publication else [])
+
+
+def test_existing_archive_never_overwrites_a_concurrent_shard(tmp_path, monkeypatch):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    target = folder / "2025-03-01_12345678.json"
+    atomic_write_json(flat, [{"id": "x", "archived_at": "2025-03-01"}])
+    atomic_write_json(target, [{"id": "keep"}])
+    original = flat.read_bytes(), target.read_bytes()
+    monkeypatch.setattr(shards, "_new_uuid8", lambda: "12345678")
+    with pytest.raises(FileExistsError):
+        shards.migrate_fact_archive_to_shards_sync(str(tmp_path))
+    assert list(folder.iterdir()) == [target]
+    assert (flat.read_bytes(), target.read_bytes()) == original
+    assert not list(tmp_path.glob(".archive-import-*"))
+
+
+@pytest.mark.parametrize("failed_link", [1, 2, 3])
+def test_interrupted_publication_retries_scoped_facts_without_growth(tmp_path, monkeypatch, failed_link):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    rows = [{"id": "a", "archived_at": "2025-01-01"}, {"id": "b", "archived_at": "2025-01-02"}]
+    atomic_write_json(flat, rows)
+    original = flat.read_bytes()
+    link = shards.os.link
+    attempts = 0
+
+    def fail(source, target):
+        nonlocal attempts
+        attempts += 1
+        if attempts == failed_link:
+            raise OSError("publication failed")
+        link(source, target)
+
+    with monkeypatch.context() as failed:
+        failed.setattr(shards.os, "link", fail)
+        with pytest.raises(OSError, match="publication failed"):
+            shards.migrate_fact_archive_to_shards_sync(str(tmp_path))
+    assert flat.read_bytes() == original
+    assert not (folder / shards.MIGRATION_SENTINEL_FILENAME).exists()
+    assert shards.read_fact_archive_sync(str(tmp_path), strict=True, identity_fn=_fact_scoped_identity) == rows
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (True, 2, 3 - failed_link)
+    assert _copies(_rows(folder)) == _copies(rows)
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+    assert _copies(_rows(folder)) == _copies(rows)
