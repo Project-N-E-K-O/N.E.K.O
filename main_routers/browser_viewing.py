@@ -291,7 +291,7 @@ class Viewing:
                 continue
             await self.accept(body, opening=not observing)
             if not observing and body["kind"] == "resume" and self.current():
-                self.view.clear_local_source()
+                self.view.browser_started()
                 observing = True
 
     async def send(self, body):
@@ -579,8 +579,8 @@ class BrowserHost:
             else:
                 self.budget.limit = limit
             view = Viewing(socket, channel, invite, self.budget)
-            view.view.withdraw_invitation()
-            self.active = view.view.browser = view
+            view.view.accept_browser(view)
+            self.active = view
             await view.start()
             code = 1000
         except WebSocketDisconnect:

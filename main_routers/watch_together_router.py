@@ -244,6 +244,7 @@ async def watch(request: Request):
     try:
         if data.get("action") == "start":
             viewing = _viewing(data["lanlan_name"])
+            started = viewing.selection_snapshot() if viewing is not None else None
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
             # Read only now: two overlapping starts both waited above, and the
             # one that resumes second replaces what the first one set, not
@@ -253,7 +254,7 @@ async def watch(request: Request):
             # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
             if viewing is not None:
-                viewing.selected(identifier)
+                viewing.selected(identifier, started=started)
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
             if isinstance(previous, str) and previous:

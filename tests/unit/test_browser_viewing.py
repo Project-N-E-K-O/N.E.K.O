@@ -299,6 +299,72 @@ async def test_old_builtin_video_ending_only_retires_its_own_source(desk, event,
         await task
 
 
+@pytest.mark.parametrize("order", ["invited", "ready", "playing", "finished", "builtin_last", "other_role"])
+async def test_builtin_pick_finishing_late_respects_newer_browser_choice(desk, monkeypatch, order):
+    from threading import Event
+
+    from main_routers import watch_together_router as scene
+
+    alice, bob, host = desk
+    builtin = bob if order == "other_role" else alice
+    route = {"game_route_active": True}
+    started, release = Event(), Event()
+
+    def library(method, *args):
+        if method == "start_watch":
+            started.set()
+            assert release.wait(5)
+            return "local"
+        assert method == "record_watch"
+
+    async def watch(**body):
+        data = {"lanlan_name": builtin.manager.lanlan_name, **body}
+        return await scene.watch(SimpleNamespace(headers={}, json=AsyncMock(return_value=data)))
+
+    monkeypatch.setattr(scene, "_active_scene_state", lambda _: route)
+    monkeypatch.setattr(scene, "_library_call", library)
+    sock = Socket()
+    remote = None
+    pick = None
+    try:
+        if order != "builtin_last":
+            pick = asyncio.create_task(watch(action="start", job="job", version="v"))
+            await until(started.is_set)
+        say(alice, "/neko watch")
+        if order != "invited":
+            remote = await sock.start(host)
+            if order != "ready":
+                sock.frame(0, kind="resume")
+                await until(lambda: host.active and not host.active.paused)
+            if order == "finished":
+                sock.inbox.put_nowait({"kind": "revoke"})
+                await remote
+        if order == "builtin_last":
+            pick = asyncio.create_task(watch(action="start", job="job", version="v"))
+            await until(started.is_set)
+
+        release.set()
+        assert await pick == {"id": "local"}
+        assert route["watch_together_id"] == "local"
+        assert await watch(id="local", position=17, event={"type": "progress"}) == {"ok": True}
+        if order == "invited":
+            assert alice.component("viewing").invitation is not None
+            remote = await sock.start(host)
+        if order in ("finished", "builtin_last"):
+            assert alice.component("viewing").browser is None
+        else:
+            assert host.active is not None and host.active.current()
+        read = say(builtin, "看到哪了？")
+        if order in ("playing", "finished"):
+            assert not read or "last_reported_video_position_s" not in (read() or "")
+        else:
+            assert json.loads(read())["character_activity"]["last_reported_video_position_s"] == 17
+    finally:
+        release.set()
+        sock.inbox.put_nowait({"kind": "revoke"})
+        await asyncio.gather(*(task for task in (pick, remote) if task is not None))
+
+
 def pair(sock):
     sock.frame(0, dict(key="one", start=0, end=0.1, text="谁说这回绝不加班？"), "resume")
     sock.frame(0.1, dict(key="two", start=0.1, end=0.25, text="结果又是凌晨两点。"))

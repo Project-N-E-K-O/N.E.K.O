@@ -95,6 +95,7 @@ class Viewing:
         self.unregister = None
         self.invitation = self.browser = None
         self._invited_at = None
+        self._browser_choice = self._browser_observed = 0
 
     def withdraw_invitation(self):
         if self.invitation is not None:
@@ -111,9 +112,9 @@ class Viewing:
                 or (self.invitation is not None and self.invitation.session is session)):
             self.stop_sharing()
 
-    def _reset(self, identifier: str | None = None):
+    def _reset(self):
         self.stop_sharing()
-        self.clear_local_source(identifier)
+        self.clear_local_source()
 
     def clear_local_source(self, identifier: str | None = None):
         """Retire only local playback. An ending report is not a new selection."""
@@ -134,10 +135,32 @@ class Viewing:
         if self._shown and self._shown.revision + 1 != self.owner.input_revision:
             self._shown = None
 
-    def selected(self, identifier: str):
-        """After start_watch succeeds. Selection alone proves no playback."""
-        if self.owner.current():
-            self._reset(identifier)
+    def accept_browser(self, browser):
+        """Confirmation supersedes older choices, but is not yet playback."""
+        self.withdraw_invitation()
+        self._browser_choice += 1
+        self.browser = browser
+
+    def browser_started(self):
+        """Keep the last takeover even after the browser stops sharing."""
+        self._browser_observed = self._browser_choice
+        self.clear_local_source()
+
+    def selection_snapshot(self) -> tuple[int, Invitation | None]:
+        return self._browser_choice, self.invitation
+
+    def selected(self, identifier: str, *, started: tuple[int, Invitation | None] | None = None):
+        """A completed library request can replace only what it started over."""
+        choice, invitation = started if started is not None else self.selection_snapshot()
+        if not self.owner.current() or self._browser_observed > choice:
+            return
+        if self.invitation is invitation:
+            self.withdraw_invitation()
+        if self.browser is not None and self._browser_choice == choice:
+            self.browser.close()
+        # A newer invitation or ready channel can still be declined. Keep
+        # this local movie until the browser's first actual playback sample.
+        self.clear_local_source(identifier)
 
     def record(self, identifier: str, kind: str, position: float, observed: float):
         """After record_watch succeeds. Ignore stale writes and unconfirmed audio."""
