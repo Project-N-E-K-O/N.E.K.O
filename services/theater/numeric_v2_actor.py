@@ -276,8 +276,10 @@ class NumericV2Actor:
         """Read the bound character's server-side persona summaries only; accept no client character names."""  # noqa: DOCSTRING_CJK
 
         try:
-            name = self._current_catgirl_name()
+            name = self._persona_catgirl_name()
         except NumericV2ActorUnavailableError:
+            return ""
+        if not name:
             return ""
         return _load_character_profile(self.config_manager, name)
 
@@ -286,6 +288,20 @@ class NumericV2Actor:
             resolved = self._name_for_character_id()
             if resolved:
                 return resolved
+        if self.catgirl_name:
+            return self.catgirl_name
+        try:
+            return numeric_v2_authoring_names(self.config_manager)["catgirl_name"]
+        except Exception as exc:
+            raise NumericV2ActorUnavailableError("numeric_v2_actor_config_unavailable") from exc
+
+    def _persona_catgirl_name(self) -> str:
+        """Name the persona may be read by; empty when a bound character id no longer resolves."""
+
+        if self.character_id:
+            # Reading by the turn-start name would hand the request whoever reuses that name now, so a
+            # binding that stopped resolving yields no persona instead of falling back by name.
+            return self._name_for_character_id()
         if self.catgirl_name:
             return self.catgirl_name
         try:
@@ -302,8 +318,8 @@ class NumericV2Actor:
                 return str(current.get("catgirl_name") or "")
             return str(numeric_v2_cast_binding(self.config_manager, self.character_id)["catgirl_name"])
         except Exception:
-            # Binding gone (switch off, character removed, config unreadable): fall back to the
-            # name the turn started with so the caller's own validation reports it.
+            # Binding gone (switch off, character removed, config unreadable). Persona reads stay empty
+            # rather than falling back by name; the caller's own binding check reports the conflict.
             return ""
 
     async def _ensure_suggestions(

@@ -350,6 +350,24 @@ def test_other_persona_is_readable_only_for_a_cast_character(tmp_path, monkeypat
         assert _load_character_profile(manager, "不存在的猫娘") == ""
 
 
+def test_a_bound_character_that_stopped_resolving_reads_no_persona(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        assert "活泼而坦率" in NumericV2Actor(
+            manager, catgirl_name="新猫娘", character_id=_CAST_ID
+        )._character_profile()
+        # The turn starts on cast_b, then that binding stops resolving mid-turn while the old name is
+        # reused by another installed character: reading by name would hand the request the successor.
+        assert "活泼而坦率" in _load_character_profile(manager, "新猫娘")
+        actor = NumericV2Actor(
+            manager, catgirl_name="新猫娘", character_id="character_" + "3" * 32
+        )
+        assert actor._character_profile() == ""
+        # The display name still falls back to the turn-start name; only the persona read refuses.
+        assert actor._current_catgirl_name() == "新猫娘"
+
+
 def test_cast_switch_reads_a_corrupt_options_file_as_off(tmp_path, monkeypatch):
     manager, client = _cast_client(tmp_path, monkeypatch)
     options_path = tmp_path / "theater" / "numeric_v2" / "cast_options.json"

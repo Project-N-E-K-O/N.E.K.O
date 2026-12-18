@@ -438,8 +438,46 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
-_CAST_READ_ORDER_FAILURE_SCENARIO = r"""async function run() {
-  // 后发出的读取失败时，它不该作废先发出那次的有效结果。
+_CAST_PREVIOUS_CHARACTER_READ_SCENARIO = r"""async function run() {
+  // 上一个角色世代发出的读取不得改写页面绑定：切到 B 时服务端以 B 为当前角色、带回空选择，
+  // 再切到 C 时读取失败（不推进已应用序号），B 的旧读取晚到也不能清空页面。
+  function castReadIndexes() {
+    return requests.map((request, index) => (/\/cast\/options$/.test(request.url) ? index : -1))
+      .filter(index => index >= 0);
+  }
+  function settleAt(index, response) {
+    const [request] = requests.splice(index, 1);
+    request.resolve(response);
+    return tick().then(() => tick()).then(() => tick());
+  }
+  docListeners.DOMContentLoaded();
+  await tick(); await tick();
+  await settleAt(castReadIndexes()[0], { status: 200, ok: true, json: async () => ({
+    ok: true, enabled: true, character_id: 'cast_b', characters: [{ character_id: 'cast_b', name: '新猫娘' }],
+  }) });
+  assert.equal(element('#theater-cast-select').value, 'cast_b', '首次读取应绑定登台角色');
+  // 切到 B：这次读取会带回空选择。
+  window.dispatchEvent({ type: 'message', origin: 'https://local.test', data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  // 再切到 C：这次读取失败，已应用序号不会前进。
+  window.dispatchEvent({ type: 'message', origin: 'https://local.test', data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  assert.equal(castReadIndexes().length, 2, '两次切换各应发出一次读取');
+  await settleAt(castReadIndexes()[1], { status: 503, ok: false, json: async () => ({ ok: false }) });
+  // B 的旧读取此时才返回：它属于上一个角色世代，结果不得被采用。
+  await settleAt(castReadIndexes()[0], { status: 200, ok: true, json: async () => ({
+    ok: true, enabled: true, character_id: '', characters: [{ character_id: 'cast_b', name: '新猫娘' }],
+  }) });
+  assert.equal(element('#theater-cast-toggle').checked, true, '上一个角色世代的读取不得改写开关');
+  assert.equal(element('#theater-cast-select').value, 'cast_b', '上一个角色世代的读取不得清空登台角色');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_SWITCH_READ_SCENARIO = r"""async function run() {
+  // 切换角色后发出的读取必须落在新世代上：先递增角色世代、再读选项，否则这次读取会被自己的
+  // 过期检查丢掉，下拉框一直停在切换前的状态。
   function castReadIndexes() {
     return requests.map((request, index) => (/\/cast\/options$/.test(request.url) ? index : -1))
       .filter(index => index >= 0);
@@ -453,15 +491,13 @@ _CAST_READ_ORDER_FAILURE_SCENARIO = r"""async function run() {
   await tick(); await tick();
   window.dispatchEvent({ type: 'message', origin: 'https://local.test', data: { action: 'catgirl_switched' } });
   await tick(); await tick();
-  assert.equal(castReadIndexes().length, 2, '首次读取与切换后的读取都应在途');
-  // 后发出的读取失败：它没有结果可以生效。
-  await settleAt(castReadIndexes()[1], { status: 503, ok: false, json: async () => ({ ok: false }) });
-  // 先发出的读取随后成功：仍应采用，开关与下拉不能停在旧状态。
-  await settleAt(castReadIndexes()[0], { status: 200, ok: true, json: async () => ({
-    ok: true, enabled: true, character_id: 'cast_b', characters: [{ character_id: 'cast_b', name: '新猫娘' }],
+  assert.equal(castReadIndexes().length, 2, '切换后应发出新的读取');
+  await settleAt(castReadIndexes()[1], { status: 200, ok: true, json: async () => ({
+    ok: true, enabled: true, character_id: '', characters: [{ character_id: 'cast_b', name: '新猫娘' }],
   }) });
-  assert.equal(element('#theater-cast-toggle').checked, true, '后发出的读取失败后，先发出那次的有效结果仍应采用');
-  assert.equal(element('#theater-cast-select').value, 'cast_b', '下拉应拿到先发出那次读取的结果');
+  assert.equal(element('#theater-cast-toggle').checked, true, '切换后发出的读取必须生效');
+  assert.equal(element('#theater-cast-select').value, '', '空选择应落到“跟随当前角色”');
+  assert.match(element('#theater-cast-select').textContent, /新猫娘/);
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -558,8 +594,12 @@ def test_selector_applies_only_the_latest_cast_options_read():
     _run_node(_OPTIONS_HARNESS + _CAST_READ_ORDER_SCENARIO)
 
 
-def test_selector_keeps_the_earlier_read_when_the_later_one_fails():
-    _run_node(_OPTIONS_HARNESS + _CAST_READ_ORDER_FAILURE_SCENARIO)
+def test_selector_drops_a_cast_read_from_the_previous_character():
+    _run_node(_OPTIONS_HARNESS + _CAST_PREVIOUS_CHARACTER_READ_SCENARIO)
+
+
+def test_selector_reads_cast_options_after_the_character_switch():
+    _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_READ_SCENARIO)
 
 
 def test_selector_reloads_when_the_recovery_read_restores_another_binding():

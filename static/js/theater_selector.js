@@ -243,9 +243,11 @@
         castOptionsReadSeq += 1;
         var readSeq = castOptionsReadSeq;
         var requestEpoch = castOptionsEpoch;
+        // 角色世代：切换角色后，切换之前发出的读取不得再改写页面绑定。
+        var requestCharacterEpoch = characterEpoch;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
-        if (castSaveInFlight || requestEpoch !== castOptionsEpoch) return false;
+        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) return false;
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
         // 只有成功的读取才占位：后发的那次读失败时，先发那次的结果仍可采用，页面不会停在旧值。
         if (readSeq < castOptionsAppliedSeq) return false;
@@ -1634,11 +1636,12 @@
             else selectPendingEnd(message);
         } else if (message.action === 'catgirl_switched') {
             // 清除旧角色详情和确认框，并让所有已经发出的同 story_id 请求失效后重新读取当前角色。
-            // 登台角色是否仍可登台取决于当前角色，一并刷新；若记忆角色因此失效，再按新绑定重读一次。
+            // 先递增角色世代再读登台选项：读取必须落在新世代上，否则会被自己的过期检查丢掉；
+            // 登台角色是否仍可登台取决于当前角色，若记忆角色因此失效，再按新绑定重读一次。
+            reloadStoriesForCharacter();
             loadCastOptions().then(function (bindingChanged) {
                 if (bindingChanged) return reloadStoriesForCharacter();
             }).catch(function () {});
-            reloadStoriesForCharacter();
         }
     }
     // 页面绑定的角色变化后（切换猫娘或改选登台角色），让所有已经发出的同 story_id 请求失效，再按新角色重新读取列表、进度与档案。
