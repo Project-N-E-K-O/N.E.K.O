@@ -369,6 +369,10 @@ class CoreConfigMixin:
         logger.info("已自动将 openclawUrl 从 8089 迁移到 8088: %s", outcome.result)
         return True
 
+    async def amigrate_openclaw_url_port(self) -> bool:
+        """Async dual of ``migrate_openclaw_url_port`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.migrate_openclaw_url_port)
+
     def migrate_renamed_tiers(self) -> bool:
         """Persist the emotion -> recognition / summary -> memory field rename, once, at startup.
 
@@ -406,6 +410,10 @@ class CoreConfigMixin:
             logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
         return bool(outcome.result)
 
+    async def amigrate_renamed_tiers(self) -> bool:
+        """Async dual of ``migrate_renamed_tiers`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.migrate_renamed_tiers)
+
     def migrate_retired_model_ids(self) -> bool:
         """Persist the rewrite of vendor-retired model ids the user saved, once, at startup.
 
@@ -418,6 +426,10 @@ class CoreConfigMixin:
         decision = self._migrate_retired_decision_model()
         subscriptions = self._migrate_retired_subscription_models()
         return decision or subscriptions
+
+    async def amigrate_retired_model_ids(self) -> bool:
+        """Async dual of ``migrate_retired_model_ids`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.migrate_retired_model_ids)
 
     def _migrate_retired_decision_model(self) -> bool:
         migrations: list = []
@@ -461,46 +473,46 @@ class CoreConfigMixin:
         # the file when something actually needs it.
         if not migrate_retired_subscription_models(store.read()):
             return False
-        migrations: list = []
 
-        def _rewrite_raw_document() -> None:
+        def _mutate_raw_document(document: object) -> tuple[bool, list]:
             # Work on the raw JSON under the store's file lock, not through
             # store._change: that path re-parses and normalizes the whole
             # document (drops unknown fields and tiers, strips values), which
             # would change saved values this migration has no business with.
-            with store.lock:
-                document = json.loads(store.path.read_text(encoding="utf-8"))
-                migrations[:] = migrate_retired_subscription_models(document)
-                if migrations:
-                    store._write(document)
+            found = migrate_retired_subscription_models(document)
+            return bool(found), found
 
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                _rewrite_raw_document()
-            except FileNotFoundError:
-                return False
-            except FileLockTimeout:
+        def _on_abort(exc: Exception) -> None:
+            if isinstance(exc, FileLockTimeout):
                 # Another process holds the file lock (the lock wait is already
                 # 30 s): give up at once rather than stall startup across retries.
                 logger.warning("跳过订阅里已下线模型的迁移：subscriptions.json 被占用")
-                return False
-            except OSError as exc:
-                logger.warning(
-                    "自动迁移订阅里已下线的模型失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
-                )
-                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
-                    return False
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
+
+        outcome = get_mutation_service(self).mutate_locked_json_file_with_retry(
+            store.path,
+            _mutate_raw_document,
+            lock=store.lock,
+            writer=store._write,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            sleep_fn=time.sleep,
+            abort_exceptions=(FileNotFoundError, FileLockTimeout),
+            on_abort=_on_abort,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移订阅里已下线的模型失败（第 %d/%d 次）: %s",
+                attempt, total, type(exc).__name__,
+            ),
+            on_error=lambda exc: logger.warning(
                 # Unreadable or non-JSON file: leave it for the settings page to surface.
-                logger.warning("跳过订阅里已下线模型的迁移: %s", type(exc).__name__)
-                return False
-            for slot, old, new in migrations:
-                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
-            return bool(migrations)
-        return False
+                "跳过订阅里已下线模型的迁移: %s",
+                type(exc).__name__,
+            ),
+        )
+        if not outcome.succeeded or not outcome.result:
+            return False
+        for slot, old, new in outcome.result:
+            logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+        return True
 
     @staticmethod
     def _any_free_provider(config) -> bool:
@@ -1376,8 +1388,7 @@ class CoreConfigMixin:
                 # fail it spuriously and a save is never kept waiting. The
                 # read goes to the file itself: "could not read" must be about
                 # the file as it is now, not a copy remembered from earlier.
-                from .json_update import json_config_read_lock
-                with json_config_read_lock('core_config.json'):
+                with get_mutation_service(self).json_read_lock('core_config.json'):
                     file_data = self._read_core_config_file(cached=False)
             else:
                 file_data = self._read_core_config_file()
