@@ -3,22 +3,17 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = flatDomainScript('static/app/app-buttons.js');
+const { stripTypeScriptTypes } = require('node:module');
+const path = require('node:path');
 
-function section(start, end) {
-  const from = source.indexOf(start);
-  const to = source.indexOf(end, from);
-  assert.ok(from >= 0 && to > from, `missing Host section: ${start}`);
-  return source.slice(from, to);
+function loadButtons(options = {}) {
+    const window = {};
+    const script = flatDomainScript('static/app/app-buttons.js', options);
+    vm.runInNewContext(script, { window, console: { warn() {} }, Date });
+    return window.appButtons;
 }
 
-const host = vm.createContext({ console: { warn() {} }, Date });
-vm.runInContext([
-  section('var AVATAR_INTERACTION_CONTRACT =', '// The backend sends the final ack'),
-  section('function sanitizeAvatarInteractionTextContext(', 'function resolveAvatarInteractionRoundResult('),
-  section('function normalizeAvatarInteractionPayload(', 'async function sendAvatarInteractionPayload('),
-].join('\n'), host);
-
+const host = loadButtons();
 const TOOL_ID = 'local-12345678-1234-4123-8123-123456789abc';
 const base = {
   interactionId: 'host-v3-1',
@@ -52,4 +47,32 @@ test('Host preserves an explicit v3 special miss and refuses ambiguous or coerce
   assert.equal(normalize({ ...v3, specialTriggered: 'false' }), null);
   assert.equal(normalize({ ...v3, specialTriggered: true, special_triggered: false }), null);
   assert.equal(normalize({ ...v3, image_id: 'img-b' }), null);
+});
+
+test('the complete avatar tool validator can run with only Node type stripping', {
+    skip: typeof stripTypeScriptTypes !== 'function',
+}, () => {
+    // Keep the other app-shell fixtures on their regular compiler path.
+    const absent = path.resolve(__dirname, 'missing-package/package.json');
+    let nativeCalls = 0;
+    const buttons = loadButtons({
+        appShellPackageJson: absent,
+        reactChatPackageJson: absent,
+        nodePath: '',
+        stripTypeScriptTypes(source, options) {
+            nativeCalls++;
+            return stripTypeScriptTypes(source, options);
+        },
+    });
+    assert.equal(nativeCalls, 1);
+    const rps = {
+        interactionId: 'round', target: 'avatar', toolId: 'rps', timestamp: 123,
+        userGesture: 'rock', avatarGesture: 'scissors', roundResult: 'user_win',
+    };
+    const result = buttons.normalizeAvatarInteractionPayload(rps);
+    assert.equal(result.round_result, 'user_win');
+    assert.equal(result.interaction_id, 'round');
+    assert.equal(buttons.normalizeAvatarInteractionPayload({ ...rps, roundResult: 'avatar_win' }), null);
+    assert.equal(buttons.normalizeAvatarInteractionPayload({ ...base, toolRevision: '2-5', changeIndex: '3' }), null);
+    assert.equal(buttons.normalizeAvatarInteractionPayload({ ...base, toolRevision: '2-5', changeIndex: 3 }).change_index, 3);
 });

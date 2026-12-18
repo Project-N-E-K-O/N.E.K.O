@@ -7,7 +7,7 @@ import { init as initAudioCapture } from './app-audio-capture.js';
 import { init as initCaptureMask } from './app-capture-mask';
 import { init as initScreen } from './app-screen.js';
 import { init as initCrop } from './app-crop.js';
-import { init as initButtons } from './app-buttons.js';
+import { init as initButtons } from './app-buttons';
 import { init as initMutedLipsync } from './app-muted-lipsync';
 import { init as initDesktopWindowSensing } from './app-desktop-window-sensing';
 import { init as initActivitySignal } from './app-activity-signal';

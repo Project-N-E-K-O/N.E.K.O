@@ -778,7 +778,7 @@ _CLAIM_MODE = re.compile(r"claimSessionStart\(\s*'([a-z]+)'")
 # would hide -- a second `S.voiceSessionStartEpoch += 1;` there is character for
 # character the legitimate lever.
 _EXPECTED_EPOCH_WRITERS = Counter({
-    ("app-buttons.js", "S.voiceSessionStartEpoch = voiceStartEpoch;"): 1,
+    (APP_BUTTONS_PATH.name, "S.voiceSessionStartEpoch = voiceStartEpoch;"): 1,
     ("app-state.js", "S.voiceSessionStartEpoch += 1;"): 1,
 })
 

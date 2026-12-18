@@ -3304,15 +3304,16 @@ def test_compact_history_drop_payload_suppresses_real_send_in_voice_mode_only_at
     assert "S.isRecording || S.voiceChatActive || S.voiceStartPending" in script
     assert "prepareCompactHistoryDropSubmit: prepareCompactHistoryDropSubmit" in host_script
 
-    drop_block = script.split("async function sendCompactHistoryDropPayloadNow(payload)", 1)[1].split(
+    drop_block = script.split("async function sendCompactHistoryDropPayloadNow(", 1)[1].split(
         "window.sendCompactHistoryDropPayload = mod.sendCompactHistoryDropPayload",
         1,
     )[0]
     guard = "if (shouldSuppressCompactHistoryDropSendForVoiceMode()) {\n            return true;\n        }"
     assert guard in drop_block
-    assert drop_block.index(guard) < drop_block.index("var normalizedImages = [];")
+    normalized = re.search(r"\bvar normalizedImages(?:\s*:[^=]+)?\s*=\s*\[\];", drop_block)
+    assert normalized and drop_block.index(guard) < normalized.start()
     assert drop_block.index(guard) < drop_block.index("mod.sendTextPayload(text,")
-    assert "compactHistoryDropPayloadQueue = Promise.resolve();" in script
+    assert re.search(r"compactHistoryDropPayloadQueue(?:\s*:\s*[^=]+)?\s*=\s*Promise\.resolve\(\);", script)
     assert "sendCompactHistoryDropPayloadNow(payload)" in script
     assert "prepareCompactHistoryDropSubmit" in drop_block
 
@@ -3320,7 +3321,7 @@ def test_compact_history_drop_payload_suppresses_real_send_in_voice_mode_only_at
 def test_chat_image_file_drop_uses_import_pipeline_and_blocks_browser_navigation():
     script = APP_BUTTONS_PATH.read_text(encoding="utf-8")
 
-    assert "function getImageFilesFromFileList(fileList)" in script
+    assert "function getImageFilesFromFileList(" in script
     assert "return file instanceof File && (file.type === '' || isLikelyImageFile(file));" in script
     assert "!file.type ||" not in script
     assert "return /^files$/i.test(String(type || ''));" in script
@@ -3333,7 +3334,7 @@ def test_chat_image_file_drop_uses_import_pipeline_and_blocks_browser_navigation
         "mod._importImageInput = input;",
         1,
     )[0]
-    assert script.index("function getImageFilesFromFileList(fileList)") < script.index(change_anchor)
+    assert script.index("function getImageFilesFromFileList(") < script.index(change_anchor)
     assert script.index(change_anchor) < script.index(
         "mod.importImageFilesToPendingList = function importImageFilesToPendingList(files, options)"
     )
@@ -3366,7 +3367,7 @@ def test_chat_image_file_drop_uses_import_pipeline_and_blocks_browser_navigation
 def test_chat_composer_user_images_use_text_attachment_input_type():
     script = APP_BUTTONS_PATH.read_text(encoding="utf-8")
 
-    helper_block = script.split("function getPendingAttachmentInputType(item)", 1)[1].split(
+    helper_block = script.split("function getPendingAttachmentInputType(", 1)[1].split(
         "mod.syncPendingComposerAttachments",
         1,
     )[0]
@@ -3418,7 +3419,7 @@ def test_text_mode_screenshot_payload_always_tags_interaction_request():
 
 def test_deferred_enter_submission_requests_auto_collapse_once_before_queue_flush():
     script = APP_BUTTONS_PATH.read_text(encoding="utf-8")
-    public_send_block = script.split("async function sendTextPayload(rawText, options)", 1)[1].split(
+    public_send_block = script.split("async function sendTextPayload(", 1)[1].split(
         "mod.sendTextPayload = sendTextPayload",
         1,
     )[0]
@@ -3435,7 +3436,7 @@ def test_deferred_enter_submission_requests_auto_collapse_once_before_queue_flus
         "queueDeferredTextSubmission"
     )
 
-    internal_send_block = script.split("async function sendTextPayloadInternal(rawText, options)", 1)[1].split(
+    internal_send_block = script.split("async function sendTextPayloadInternal(", 1)[1].split(
         "function shouldAppendLegacyUserMessage()",
         1,
     )[0]

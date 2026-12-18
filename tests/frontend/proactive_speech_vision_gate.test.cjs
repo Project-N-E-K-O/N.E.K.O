@@ -13,7 +13,7 @@ const repo = path.join(__dirname, '../..');
 const read = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
 const proactiveSource = read('static/app/app-proactive.js');
 const screenSource = flatDomainScript('static/app/app-screen.js');
-const buttonsSource = flatDomainScript('static/app/app-buttons.js');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
 const audioCaptureSource = flatDomainScript('static/app/app-audio-capture.js');
 const popupSource = read('static/avatar/avatar-ui-popup.js');
 

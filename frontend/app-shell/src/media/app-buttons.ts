@@ -1,14 +1,19 @@
 /**
- * app-buttons.js — Button event handlers module
+ * app-buttons.ts — Button event handlers module
  * Extracted from app.js lines 4002-4910
  *
  * Handles: mic, screen, stop, mute, reset, return, text-send, screenshot,
  *          text-input keydown, screenshot thumbnail management, emotion analysis.
  */
-export function init() {
+import type * as B from './app-buttons-contracts';
+
+declare const window: B.ButtonWindow;
+
+export function init(): void {
     'use strict';
 
-    const mod = {};
+    // Public methods are installed in two stages: registration here, UI bindings in mod.init().
+    const mod = {} as B.ButtonController;
     const S = window.appState;
     const C = window.appConst;
     const U = window.appUtils;
@@ -31,23 +36,23 @@ export function init() {
             : null;
     }
 
-    let compactHistoryDropPayloadQueue = Promise.resolve();
+    let compactHistoryDropPayloadQueue: Promise<boolean | void> = Promise.resolve();
 
-    function rejectPendingTextSessionStart(reason) {
+    function rejectPendingTextSessionStart(reason: unknown) {
         if (!mod._textSessionStartRejecter) return;
         var rejecter = mod._textSessionStartRejecter;
         mod._textSessionStartRejecter = null;
-        var error = reason instanceof Error
+        var error: Error & B.ErrorFlags = reason instanceof Error
             ? reason
-            : new Error(reason || 'Text session start cancelled');
+            : new Error(reason ? String(reason) : 'Text session start cancelled');
         error.textSessionStartCancelled = true;
         rejecter(error);
     }
 
-    function getVoiceStartErrorMessage(error) {
+    function getVoiceStartErrorMessage(error: unknown) {
         var fallbackKey = 'app.sessionFailed';
         var defaultFallback = 'Session启动失败';
-        function usableText(value) {
+        function usableText(value: unknown) {
             if (typeof value !== 'string') return '';
             var text = value.trim();
             if (!text || text === '[object Module]' || text === '[object Object]') return '';
@@ -61,7 +66,7 @@ export function init() {
             }
         }
 
-        var message = usableText(error && error.message);
+        var message = usableText(error && (error as { message?: unknown }).message);
         if (message) return message;
         message = usableText(typeof error === 'string' ? error : '');
         if (message) return message;
@@ -139,10 +144,10 @@ export function init() {
         );
     }
 
-    function waitForAvatarDropVoiceTeardown(timeoutMs) {
-        return new Promise(function (resolve) {
+    function waitForAvatarDropVoiceTeardown(timeoutMs: number) {
+        return new Promise<void>(function (resolve) {
             var settled = false;
-            var timeoutId = null;
+            var timeoutId: number | null = null;
             function finish() {
                 if (settled) return;
                 settled = true;
@@ -210,18 +215,18 @@ export function init() {
         }
     }
 
-    function getImageNaturalSize(image) {
+    function getImageNaturalSize(image: HTMLImageElement) {
         return {
             width: image.naturalWidth || image.width || 0,
             height: image.naturalHeight || image.height || 0
         };
     }
 
-    function loadImageFromSource(src) {
-        return new Promise(function (resolve, reject) {
+    function loadImageFromSource(src: string) {
+        return new Promise<HTMLImageElement>(function (resolve, reject) {
             var image = new Image();
             var settled = false;
-            var finish = function (callback, value) {
+            var finish = function <T>(callback: (value: T) => void, value: T) {
                 if (settled) return;
                 settled = true;
                 callback(value);
@@ -242,8 +247,8 @@ export function init() {
         });
     }
 
-    function loadImageFromBlob(blob) {
-        return new Promise(function (resolve, reject) {
+    function loadImageFromBlob(blob: Blob) {
+        return new Promise<HTMLImageElement>(function (resolve, reject) {
             var objectUrl = URL.createObjectURL(blob);
             loadImageFromSource(objectUrl)
                 .then(resolve, reject)
@@ -253,8 +258,8 @@ export function init() {
         });
     }
 
-    function readBlobAsDataUrl(blob, mimeType) {
-        return new Promise(function (resolve, reject) {
+    function readBlobAsDataUrl(blob: Blob, mimeType?: string) {
+        return new Promise<string>(function (resolve, reject) {
             var reader = new FileReader();
             reader.onload = function () {
                 resolve(String(reader.result || ''));
@@ -268,7 +273,7 @@ export function init() {
         });
     }
 
-    function drawImageToJpegDataUrl(image, width, height, quality) {
+    function drawImageToJpegDataUrl(image: HTMLImageElement, width: number, height: number, quality: number) {
         var canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
@@ -293,7 +298,7 @@ export function init() {
         return dataUrl;
     }
 
-    function getDataUrlBase64Chars(dataUrl) {
+    function getDataUrlBase64Chars(dataUrl: string) {
         var text = String(dataUrl || '');
         var commaIndex = text.indexOf(',');
         if (commaIndex < 0) {
@@ -303,7 +308,7 @@ export function init() {
         return text.slice(commaIndex + 1).length;
     }
 
-    function canonicalizeBase64DataUrl(dataUrl) {
+    function canonicalizeBase64DataUrl(dataUrl: string) {
         var text = String(dataUrl || '');
         var commaIndex = text.indexOf(',');
         if (commaIndex < 0) {
@@ -313,7 +318,7 @@ export function init() {
         return text.slice(0, commaIndex + 1) + text.slice(commaIndex + 1).replace(/\s/g, '');
     }
 
-    function getDataUrlBinaryBytes(dataUrl) {
+    function getDataUrlBinaryBytes(dataUrl: string) {
         var text = String(dataUrl || '');
         var commaIndex = text.indexOf(',');
         if (commaIndex < 0) {
@@ -325,14 +330,14 @@ export function init() {
         return Math.max(0, Math.floor(base64Text.length * 3 / 4) - padding);
     }
 
-    function isPendingImageWithinTransportBudget(dataUrl) {
+    function isPendingImageWithinTransportBudget(dataUrl: string) {
         var base64Chars = getDataUrlBase64Chars(dataUrl);
         return base64Chars > 0
             && base64Chars <= PENDING_IMAGE_MAX_BASE64_CHARS
             && getDataUrlBinaryBytes(dataUrl) <= PENDING_IMAGE_MAX_JPEG_BYTES;
     }
 
-    function compressLoadedImageToPendingDataUrl(image) {
+    function compressLoadedImageToPendingDataUrl(image: HTMLImageElement) {
         var natural = getImageNaturalSize(image);
         if (!natural.width || !natural.height) {
             throw new Error('INVALID_IMAGE_SIZE');
@@ -383,20 +388,20 @@ export function init() {
         return bestDataUrl;
     }
 
-    function isLikelyImageFile(file) {
+    function isLikelyImageFile(file: File) {
         if (!file || typeof file !== 'object') return false;
         if (/^image\//i.test(file.type || '')) return true;
         var name = String(file.name || '').toLowerCase();
         return /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|tiff?|webp)$/i.test(name);
     }
 
-    function getImageFilesFromFileList(fileList) {
+    function getImageFilesFromFileList(fileList: ArrayLike<File> | null) {
         return Array.from(fileList || []).filter(function (file) {
             return file instanceof File && (file.type === '' || isLikelyImageFile(file));
         });
     }
 
-    function dataTransferHasFiles(dataTransfer) {
+    function dataTransferHasFiles(dataTransfer: DataTransfer | null) {
         if (!dataTransfer) return false;
         if (dataTransfer.files && dataTransfer.files.length > 0) return true;
         if (dataTransfer.items && dataTransfer.items.length > 0) {
@@ -409,7 +414,7 @@ export function init() {
         });
     }
 
-    function getFilesFromDataTransfer(dataTransfer) {
+    function getFilesFromDataTransfer(dataTransfer: DataTransfer | null) {
         if (!dataTransfer) return [];
         var files = Array.from(dataTransfer.files || []);
         if (files.length > 0) return files;
@@ -425,16 +430,16 @@ export function init() {
             });
     }
 
-    function normalizeExternalImageDataUrls(value) {
+    function normalizeExternalImageDataUrls(value: unknown): string[] {
         if (!Array.isArray(value)) return [];
         return value
-            .map(function (item) { return String(item || '').trim(); })
+            .map(function (item: unknown) { return String(item || '').trim(); })
             .filter(function (item) {
                 return /^data:image\/jpe?g;base64,/i.test(item);
             });
     }
 
-    function sanitizeAvatarDropName(value) {
+    function sanitizeAvatarDropName(value: unknown) {
         return String(value || '')
             .replace(/[\u0000-\u001F\u007F<>]/g, '')
             .replace(/\s+/g, ' ')
@@ -442,7 +447,7 @@ export function init() {
             .slice(0, 160) || 'unnamed';
     }
 
-    function formatAvatarDropFileSize(size) {
+    function formatAvatarDropFileSize(size: number) {
         var bytes = Number(size || 0);
         if (!Number.isFinite(bytes) || bytes <= 0) return 'unknown size';
         if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
@@ -450,21 +455,21 @@ export function init() {
         return Math.round(bytes) + ' B';
     }
 
-    function getAvatarDropItems(payload) {
+    function getAvatarDropItems(payload: B.DropPayload) {
         var items = payload && Array.isArray(payload.items) ? payload.items : [];
         return items.filter(function (item) {
             return item && (item.type === 'text' || item.type === 'image');
         });
     }
 
-    function getAvatarDropRejected(payload) {
+    function getAvatarDropRejected(payload: B.DropPayload) {
         var rejected = payload && Array.isArray(payload.rejected) ? payload.rejected : [];
         return rejected.filter(function (item) {
             return item && sanitizeAvatarDropName(item.name);
         });
     }
 
-    function translateAvatarDrop(key, params, fallback) {
+    function translateAvatarDrop(key: string, params: B.TemplateValues, fallback: string) {
         if (typeof window.t === 'function') {
             var translated = window.t(key, params || {});
             if (translated && translated !== key) return translated;
@@ -476,7 +481,7 @@ export function init() {
         return text;
     }
 
-    function buildAvatarDropPrompt(payload) {
+    function buildAvatarDropPrompt(payload: B.DropPayload) {
         var items = getAvatarDropItems(payload);
         var rejected = getAvatarDropRejected(payload);
         if (!items.length && !rejected.length) return '';
@@ -531,10 +536,10 @@ export function init() {
         return lines.join('\n').trim();
     }
 
-    function formatAvatarDropDisplayText(payload) {
+    function formatAvatarDropDisplayText(payload: B.DropPayload) {
         var items = getAvatarDropItems(payload);
         var rejected = getAvatarDropRejected(payload);
-        var names = items.concat(rejected).map(function (item) {
+        var names = (items as B.DropFile[]).concat(rejected).map(function (item) {
             return sanitizeAvatarDropName(item.name);
         }).filter(Boolean);
         var joined = names.slice(0, 4).join(', ');
@@ -548,7 +553,7 @@ export function init() {
         );
     }
 
-    function isChatImageDropTarget(target) {
+    function isChatImageDropTarget(target: EventTarget | null) {
         var targetNode = target instanceof Node ? target : null;
         var shell = document.getElementById('react-chat-window-shell');
         if (shell && targetNode && shell.contains(targetNode)) return true;
@@ -557,11 +562,11 @@ export function init() {
         return !!(document.body && document.body.classList.contains('electron-chat-window'));
     }
 
-    function shouldHandleChatFileDrop(event) {
+    function shouldHandleChatFileDrop(event: DragEvent) {
         return !!(event && isChatImageDropTarget(event.target) && dataTransferHasFiles(event.dataTransfer));
     }
 
-    function isLikelyJpegBlob(blob) {
+    function isLikelyJpegBlob(blob: Blob & { name?: string }) {
         if (!blob || typeof blob !== 'object') return false;
         if (/^image\/jpe?g$/i.test(blob.type || '')) return true;
         var name = String(blob.name || '').toLowerCase();
@@ -644,7 +649,7 @@ export function init() {
             throw new Error('INVALID_ATTACHMENT_ITEM');
         }
 
-        var img = item.querySelector('.screenshot-thumbnail');
+        var img = item.querySelector<HTMLImageElement>('.screenshot-thumbnail');
         if (!img || !img.src) {
             throw new Error('INVALID_ATTACHMENT_IMAGE');
         }
@@ -661,7 +666,7 @@ export function init() {
     function getActiveScreenshotItems() {
         var screenshotsList = S.dom.screenshotsList;
         if (!screenshotsList) return [];
-        return Array.from(screenshotsList.children).filter(function (item) {
+        return (Array.from(screenshotsList.children) as HTMLElement[]).filter(function (item) {
             return !item.dataset || item.dataset.removing !== '1';
         });
     }
@@ -671,10 +676,10 @@ export function init() {
         if (!screenshotsList) return [];
 
         var items = getActiveScreenshotItems();
-        var urls = [];
+        var urls: string[] = [];
         var changed = false;
         for (var i = 0; i < items.length; i += 1) {
-            var img = items[i].querySelector('.screenshot-thumbnail');
+            var img = items[i].querySelector<HTMLImageElement>('.screenshot-thumbnail');
             var before = img && img.src ? img.src : '';
             var normalized = await mod.normalizePendingAttachmentItem(items[i]);
             urls.push(normalized);
@@ -717,7 +722,7 @@ export function init() {
         // Create screenshot item container
         const item = document.createElement('div');
         item.className = 'screenshot-item';
-        item.dataset.index = S.screenshotCounter;
+        item.dataset.index = String(S.screenshotCounter);
         item.dataset.attachmentId = 'attachment-' + Date.now() + '-' + S.screenshotCounter;
         if (options.source) {
             item.dataset.source = String(options.source);
@@ -792,7 +797,7 @@ export function init() {
      * @param {string} dataUrl
      * @returns {Promise<{status: 'saved'|'unavailable'|'failed', path?: string, reason?: string}>}
      */
-    var screenshotSaveAvailable = null;
+    var screenshotSaveAvailable: boolean | null = null;
     var screenshotSaveProbeSeq = 0;
 
     mod.resetScreenshotSaveAvailability = function resetScreenshotSaveAvailability() {
@@ -804,7 +809,7 @@ export function init() {
         window.addEventListener('neko-screenshot-local-save-changed', mod.resetScreenshotSaveAvailability);
         var settingsChangeEventName = (window.NekoSettingsStore && window.NekoSettingsStore.CHANGE_EVENT)
             || 'neko:settings-changed';
-        window.addEventListener(settingsChangeEventName, function (event) {
+        window.addEventListener(settingsChangeEventName, function (event: B.DetailEvent<{ key?: string; ok?: boolean; value?: boolean }>) {
             var detail = event && event.detail;
             if (detail && detail.key === 'screenshotLocalSave' && (detail.ok !== false || detail.value === false)) {
                 mod.resetScreenshotSaveAvailability();
@@ -829,7 +834,7 @@ export function init() {
                 .then(function (response) {
                     return response.json().catch(function () { return null; });
                 })
-                .then(function (parsed) {
+                .then(function (parsed: { available?: boolean; enabled?: boolean } | null) {
                     var usable = !!(parsed && parsed.available && parsed.enabled);
                     // Keep only the positive result; re-probe after the user
                     // enables the setting instead of caching "off" forever.
@@ -845,14 +850,14 @@ export function init() {
                     return false;
                 })
             : Promise.resolve(screenshotSaveAvailable);
-        return availability.then(function (available) {
+        return availability.then<B.SaveResult>(function (available) {
             if (!available || probeSeq !== screenshotSaveProbeSeq) {
                 return {
                     status: 'unavailable',
                     reason: probeSeq !== screenshotSaveProbeSeq ? 'stale_probe' : 'remote_client'
                 };
             }
-            var controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
             var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
             return fetch('/api/screenshot/save', {
                 method: 'POST',
@@ -860,7 +865,7 @@ export function init() {
                 body: JSON.stringify({ data: dataUrl }),
                 signal: controller ? controller.signal : undefined
             }).then(function (response) {
-                return response.json().catch(function () { return null; }).then(function (parsed) {
+                return response.json().catch(function () { return null; }).then(function (parsed: B.SaveResponse | null): B.SaveResult {
                     if (response.ok && parsed && parsed.success) {
                         console.info('[screenshot] saved locally', parsed.path || '');
                         return { status: 'saved', path: parsed.path || '' };
@@ -876,7 +881,7 @@ export function init() {
                     console.warn('[screenshot] local save failed', reason);
                     return { status: 'failed', reason: reason };
                 });
-            }).catch(function (error) {
+            }).catch(function (error: Error): B.SaveResult {
                 console.warn('[screenshot] local save failed', error);
                 return {
                     status: 'failed',
@@ -936,7 +941,7 @@ export function init() {
         if (!result || typeof result !== 'object') return;
         if (result.dataUrl) {
             if (typeof mod.enqueueCapturedScreenshotResult === 'function') {
-                Promise.resolve(mod.enqueueCapturedScreenshotResult(result)).catch(function (error) {
+                Promise.resolve(mod.enqueueCapturedScreenshotResult(result)).catch(function (error: unknown) {
                     console.warn('[Screenshot] proxy result queue failed:', error);
                     if (typeof window.showStatusToast === 'function') {
                         window.showStatusToast(
@@ -1023,14 +1028,14 @@ export function init() {
         var screenshotCountEl = S.dom.screenshotCount;
         var count = getActiveScreenshotItems().length;
         if (screenshotCountEl) {
-            screenshotCountEl.textContent = count;
+            screenshotCountEl.textContent = String(count);
         }
     };
     window.updateScreenshotCount = mod.updateScreenshotCount;
 
     mod.getPendingComposerAttachments = function getPendingComposerAttachments() {
         return getActiveScreenshotItems().map(function (item, index) {
-            var img = item.querySelector('.screenshot-thumbnail');
+            var img = item.querySelector<HTMLImageElement>('.screenshot-thumbnail');
             if (!img || !img.src) return null;
             var translatedAlt = window.t ? window.t('chat.pendingImageAlt', { index: index + 1 }) : '';
             return {
@@ -1038,10 +1043,10 @@ export function init() {
                 url: img.src,
                 alt: img.alt || (typeof translatedAlt === 'string' && translatedAlt ? translatedAlt : '图片 ' + (index + 1))
             };
-        }).filter(Boolean);
+        }).filter(item => item !== null);
     };
 
-    function getPendingAttachmentInputType(item) {
+    function getPendingAttachmentInputType(item: HTMLElement) {
         var source = item && item.dataset ? String(item.dataset.source || '') : '';
         if (source === 'user-image' || source === 'clipboard-image' || source === 'compact-history') {
             return 'user_image';
@@ -1060,7 +1065,7 @@ export function init() {
             return mod._importImageInput;
         }
 
-        var input = document.getElementById('reactChatWindowImportImageInput');
+        let input = document.getElementById('reactChatWindowImportImageInput') as HTMLInputElement | null;
         if (!input) {
             input = document.createElement('input');
             input.id = 'reactChatWindowImportImageInput';
@@ -1072,7 +1077,8 @@ export function init() {
         }
 
         input.addEventListener('change', function (event) {
-            var files = event && event.target && event.target.files ? Array.from(event.target.files) : [];
+            var target = event && event.target as HTMLInputElement | null;
+            var files = target && target.files ? Array.from(target.files) : [];
             if (!files.length) return;
             if (isHomeTutorialInteractionLocked()) {
                 showHomeTutorialLockedToast();
@@ -1119,15 +1125,16 @@ export function init() {
 
         var logPrefix = options && options.logPrefix ? options.logPrefix : '[导入图片]';
         return Promise.allSettled(imageFiles.map(mod.importImageFileToPendingList))
-            .then(function (results) {
+            .then(function (results: B.ImageImportResult[]) {
                 var succeeded = 0;
                 var failed = inputFiles.length - imageFiles.length;
                 for (var i = 0; i < results.length; i++) {
-                    if (results[i].status === 'fulfilled') {
+                    const result = results[i];
+                    if (result.status === 'fulfilled') {
                         succeeded++;
                     } else {
                         failed++;
-                        console.error(logPrefix + ' 单张处理失败:', results[i].reason);
+                        console.error(logPrefix + ' 单张处理失败:', result.reason);
                     }
                 }
                 if (succeeded > 0 && failed > 0) {
@@ -1188,7 +1195,7 @@ export function init() {
         mod.syncPendingComposerAttachments();
     }
 
-    function isUnsafeHistoryImageUrl(rawUrl) {
+    function isUnsafeHistoryImageUrl(rawUrl: string) {
         var value = String(rawUrl || '').trim();
         if (!value) return true;
         if (/^(?:file:|[a-zA-Z]:[\\/]|~[\\/]|\/Users\/|\/home\/|\/var\/folders\/)/.test(value)) {
@@ -1211,7 +1218,7 @@ export function init() {
             return mod.normalizeImageDataUrlForPendingList(url);
         }
 
-        var parsedUrl;
+        var parsedUrl: URL;
         try {
             parsedUrl = new URL(url, window.location.href);
         } catch (error) {
@@ -1248,7 +1255,7 @@ export function init() {
     };
     window.addHistoryImageAttachmentToPendingList = mod.addHistoryImageAttachmentToPendingList;
 
-    async function sendCompactHistoryDropPayloadNow(payload) {
+    async function sendCompactHistoryDropPayloadNow(payload: B.HistoryDrop) {
         payload = payload || {};
         var text = typeof payload.text === 'string' ? payload.text.trim() : '';
         var images = Array.isArray(payload.images) ? payload.images.filter(function (image) {
@@ -1263,7 +1270,7 @@ export function init() {
             return true;
         }
 
-        var normalizedImages = [];
+        var normalizedImages: { dataUrl: string; alt: string }[] = [];
         try {
             normalizedImages = await Promise.all(images.map(function (image) {
                 return mod.normalizeHistoryImageForPendingList(image).then(function (dataUrl) {
@@ -1282,7 +1289,7 @@ export function init() {
             return false;
         }
 
-        var screenshotsList = S.dom.screenshotsList;
+        const screenshotsList = S.dom.screenshotsList;
         if (!screenshotsList) return false;
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.prepareCompactHistoryDropSubmit === 'function') {
             window.reactChatWindowHost.prepareCompactHistoryDropSubmit({
@@ -1291,8 +1298,8 @@ export function init() {
                 requestId: typeof payload.requestId === 'string' ? payload.requestId : undefined
             });
         }
-        var existingItems = Array.from(screenshotsList.children);
-        var detachedExistingItems = [];
+        var existingItems = Array.from(screenshotsList.children) as HTMLElement[];
+        var detachedExistingItems: HTMLElement[] = [];
         existingItems.forEach(function (item) {
             if (!item.dataset || item.dataset.removing !== '1') {
                 detachedExistingItems.push(item);
@@ -1301,8 +1308,8 @@ export function init() {
         });
         refreshPendingComposerAttachmentList();
 
-        var addedItems = [];
-        function restoreExistingItems() {
+        var addedItems: HTMLElement[] = [];
+        const restoreExistingItems = function restoreExistingItems() {
             addedItems.forEach(function (item) {
                 if (item && (item.parentNode === screenshotsList || item.isConnected)) {
                     if (typeof item.remove === 'function') {
@@ -1316,7 +1323,7 @@ export function init() {
                 screenshotsList.appendChild(item);
             });
             refreshPendingComposerAttachmentList();
-        }
+        };
 
         try {
             normalizedImages.forEach(function (image) {
@@ -1341,8 +1348,9 @@ export function init() {
         } catch (error) {
             console.error('[CompactHistoryDrop] send failed:', error);
             restoreExistingItems();
+            const message = (error as B.ErrorInfo).message || String(error);
             window.showStatusToast(
-                window.t ? window.t('app.sendFailed', { error: error.message || String(error) }) : '\u53D1\u9001\u5931\u8D25: ' + (error.message || String(error)),
+                window.t ? window.t('app.sendFailed', { error: message }) : '\u53D1\u9001\u5931\u8D25: ' + message,
                 5000
             );
             return false;
@@ -1387,7 +1395,7 @@ export function init() {
                 return null;
             }
 
-            var result = await response.json();
+            var result: B.Emotion = await response.json();
             console.log(window.t('console.emotionAnalysisApiResult'), result);
 
             if (result.error) {
@@ -1422,7 +1430,7 @@ export function init() {
                 body: JSON.stringify({ token: token })
             });
             if (!response.ok) return null;
-            var result = await response.json();
+            var result: { reaction?: B.Reaction | null } = await response.json();
             return (result && result.reaction) || null;
         } catch (error) {
             console.warn('[Emotion] reaction fetch failed', error);
@@ -1432,7 +1440,7 @@ export function init() {
     window.fetchEmotionReaction = mod.fetchEmotionReaction;
 
     var AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'];
-    var LEGACY_AVATAR_MANAGER_KEYS = {
+    var LEGACY_AVATAR_MANAGER_KEYS: Record<string, B.AvatarManagerKey | undefined> = {
         live2d: 'live2dManager',
         vrm: 'vrmManager',
         mmd: 'mmdManager',
@@ -1443,7 +1451,7 @@ export function init() {
         return window.AvatarRuntimeHost || null;
     }
 
-    function getAvatarManager(kind) {
+    function getAvatarManager(kind: string) {
         var normalized = String(kind || '').trim().toLowerCase();
         var host = getAvatarHost();
         if (host && typeof host.getAdapter === 'function') {
@@ -1457,9 +1465,9 @@ export function init() {
         return legacyKey ? (window[legacyKey] || null) : null;
     }
 
-    function forEachAvatarManager(callback) {
+    function forEachAvatarManager(callback: B.AvatarVisitor) {
         if (typeof callback !== 'function') return;
-        var seen = {};
+        var seen: Record<string, boolean> = {};
         var host = getAvatarHost();
         if (host && typeof host.forEachAdapter === 'function') {
             host.forEachAdapter(function (adapter, mgr) {
@@ -1508,7 +1516,7 @@ export function init() {
     };
     window.applyEmotion = mod.applyEmotion;
 
-    var AVATAR_INTERACTION_CONTRACT = Object.freeze({
+    var AVATAR_INTERACTION_CONTRACT: B.InteractionContract = Object.freeze({
         touchZones: Object.freeze(['ear', 'head', 'face', 'body']),
         tools: Object.freeze({
             lollipop: Object.freeze({
@@ -1566,7 +1574,7 @@ export function init() {
     var AVATAR_INTERACTION_FINAL_ACK_GRACE_MS = 2000;
     var AVATAR_INTERACTION_HOST_COOLDOWN_MS = 600;
     var AVATAR_INTERACTION_HOST_SPEAK_COOLDOWN_MS = 1500;
-    var avatarInteractionTextContinuationState = {
+    var avatarInteractionTextContinuationState: B.ContinuationState = {
         interactionId: '',
         activeTurnId: '',
         phase: 'idle',
@@ -1589,7 +1597,7 @@ export function init() {
         return !!avatarInteractionDispatchGateState.reservedInteractionId;
     }
 
-    function reserveAvatarInteractionDispatch(interactionId) {
+    function reserveAvatarInteractionDispatch(interactionId: string) {
         if (!interactionId || hasReservedAvatarInteractionDispatch()) {
             return false;
         }
@@ -1597,7 +1605,7 @@ export function init() {
         return true;
     }
 
-    function releaseAvatarInteractionDispatchReservation(interactionId) {
+    function releaseAvatarInteractionDispatchReservation(interactionId?: string) {
         if (interactionId
                 && avatarInteractionDispatchGateState.reservedInteractionId
                 && avatarInteractionDispatchGateState.reservedInteractionId !== interactionId) {
@@ -1606,7 +1614,7 @@ export function init() {
         avatarInteractionDispatchGateState.reservedInteractionId = '';
     }
 
-    function setActiveAvatarInteractionDispatch(interactionId, dispatchedAt) {
+    function setActiveAvatarInteractionDispatch(interactionId: string, dispatchedAt: number) {
         avatarInteractionDispatchGateState.activeInteractionId = interactionId || '';
         avatarInteractionDispatchGateState.activeDispatchAt = interactionId ? dispatchedAt : 0;
         if (interactionId) {
@@ -1614,7 +1622,7 @@ export function init() {
         }
     }
 
-    function clearActiveAvatarInteractionDispatch(interactionId) {
+    function clearActiveAvatarInteractionDispatch(interactionId?: string) {
         if (interactionId
                 && avatarInteractionDispatchGateState.activeInteractionId
                 && avatarInteractionDispatchGateState.activeInteractionId !== interactionId) {
@@ -1624,7 +1632,7 @@ export function init() {
         avatarInteractionDispatchGateState.activeDispatchAt = 0;
     }
 
-    function noteAvatarInteractionSpeakCooldown(interactionId) {
+    function noteAvatarInteractionSpeakCooldown(interactionId: string) {
         if (interactionId
                 && avatarInteractionDispatchGateState.activeInteractionId
                 && avatarInteractionDispatchGateState.activeInteractionId !== interactionId) {
@@ -1637,7 +1645,7 @@ export function init() {
         }
     }
 
-    function getAvatarInteractionDispatchThrottleReason(nowMs) {
+    function getAvatarInteractionDispatchThrottleReason(nowMs: number) {
         var now = Number.isFinite(nowMs) ? nowMs : Date.now();
         if (hasReservedAvatarInteractionDispatch()) {
             return 'host_pending_dispatch';
@@ -1655,7 +1663,7 @@ export function init() {
         return '';
     }
 
-    function clearAvatarInteractionContinuationTimer(timerKey) {
+    function clearAvatarInteractionContinuationTimer(timerKey: B.ContinuationTimer) {
         if (!avatarInteractionTextContinuationState[timerKey]) {
             return;
         }
@@ -1674,7 +1682,7 @@ export function init() {
             && !!avatarInteractionTextContinuationState.interactionId;
     }
 
-    function queueDeferredTextSubmission(text, options, settle) {
+    function queueDeferredTextSubmission(text: string, options: B.SendOptions, settle?: B.DeferredSubmission['settle']) {
         avatarInteractionTextContinuationState.deferredTextSubmissions.push({
             text: String(text || ''),
             options: Object.assign({}, options || {}),
@@ -1692,7 +1700,7 @@ export function init() {
 
     // 带 expectedLanlanName 的提交（语音消息）在角色切换后再也不可能发出：
     // 视为永久取消，不能放回队列重试（否则会立即重刷，形成不让出主线程的死循环）
-    function isDeferredSubmissionForStaleTarget(options) {
+    function isDeferredSubmissionForStaleTarget(options: B.SendOptions) {
         var expected = options && options.expectedLanlanName;
         if (typeof expected !== 'string' || !expected) return false;
         if (!(window.lanlan_config && window.lanlan_config.lanlan_name === expected)) return true;
@@ -1700,7 +1708,7 @@ export function init() {
         return options.audioMessage === true && isTheaterOwningChat();
     }
 
-    function settleDeferredSubmission(submission, sent) {
+    function settleDeferredSubmission(submission: B.DeferredSubmission, sent: B.SubmissionResult) {
         if (submission && typeof submission.settle === 'function') {
             try { submission.settle(sent); } catch (_) { /* 回调方自行处理 */ }
         }
@@ -1755,7 +1763,7 @@ export function init() {
                 }
                 nextPendingIndex = index + 1;
             }
-        })().catch(function (error) {
+        })().catch(function (error: unknown) {
             console.error('[AvatarInteraction] deferred text flush failed:', error);
             avatarInteractionTextContinuationState.deferredTextSubmissions = pending.slice(nextPendingIndex).concat(
                 avatarInteractionTextContinuationState.deferredTextSubmissions
@@ -1779,7 +1787,7 @@ export function init() {
         flushDeferredTextSubmissions();
     }
 
-    function beginAvatarInteractionTextContinuation(interactionId) {
+    function beginAvatarInteractionTextContinuation(interactionId: string) {
         if (!interactionId || hasPendingAvatarInteractionContinuation()) {
             return;
         }
@@ -1797,7 +1805,7 @@ export function init() {
         }, AVATAR_INTERACTION_RESULT_TIMEOUT_MS);
     }
 
-    function isMatchingAvatarInteractionTurnMeta(meta) {
+    function isMatchingAvatarInteractionTurnMeta(meta?: B.TurnMeta) {
         if (!meta || typeof meta !== 'object') {
             return false;
         }
@@ -1806,7 +1814,7 @@ export function init() {
                 === avatarInteractionTextContinuationState.interactionId;
     }
 
-    function markAvatarInteractionTurnStarted(turnId, meta) {
+    function markAvatarInteractionTurnStarted(turnId: string, meta?: B.TurnMeta) {
         if (!hasPendingAvatarInteractionContinuation()) {
             return;
         }
@@ -1831,7 +1839,7 @@ export function init() {
         }, AVATAR_INTERACTION_ACTIVE_TURN_TIMEOUT_MS);
     }
 
-    function markAvatarInteractionTurnFinished(turnId, meta) {
+    function markAvatarInteractionTurnFinished(turnId: string, meta?: B.TurnMeta) {
         if (!hasPendingAvatarInteractionContinuation()) {
             return;
         }
@@ -1903,13 +1911,13 @@ export function init() {
         });
     }
 
-    function sanitizeAvatarInteractionTextContext(value) {
+    function sanitizeAvatarInteractionTextContext(value: unknown) {
         var text = String(value || '').trim();
         if (!text) return '';
         return text.length > 80 ? text.slice(0, 80).trimEnd() : text;
     }
 
-    function getAvatarInteractionPayloadValue(payload, snakeKey, camelKey, fallback) {
+    function getAvatarInteractionPayloadValue(payload: Record<string, unknown>, snakeKey: string, camelKey: string, fallback: unknown) {
         if (Object.prototype.hasOwnProperty.call(payload, snakeKey)
                 && payload[snakeKey] !== null
                 && payload[snakeKey] !== undefined) {
@@ -1923,7 +1931,7 @@ export function init() {
         return fallback;
     }
 
-    function parseAvatarInteractionBool(value) {
+    function parseAvatarInteractionBool(value: unknown) {
         if (typeof value === 'boolean') return value;
         if (typeof value === 'number') {
             if (value === 1) return true;
@@ -1938,7 +1946,7 @@ export function init() {
         return null;
     }
 
-    function resolveAvatarInteractionRoundResult(userGesture, avatarGesture) {
+    function resolveAvatarInteractionRoundResult(userGesture: string, avatarGesture: string): 'draw' | 'avatar_win' | 'user_win' | '' {
         var gestures = ['rock', 'scissors', 'paper'];
         if (userGesture === avatarGesture && gestures.indexOf(userGesture) !== -1) return 'draw';
         if ((userGesture === 'rock' && avatarGesture === 'scissors')
@@ -1954,7 +1962,7 @@ export function init() {
         return '';
     }
 
-    function normalizeAvatarInteractionPayload(payload) {
+    function normalizeAvatarInteractionPayload(payload: B.InteractionInput): B.InteractionMessage | null {
         if (!payload || typeof payload !== 'object') {
             console.warn('[AvatarInteraction] ignored invalid payload:', payload);
             return null;
@@ -1995,7 +2003,7 @@ export function init() {
             timestamp = Math.trunc(timestamp);
         }
 
-        var normalized = {
+        var normalized: B.InteractionMessage = {
             action: 'avatar_interaction',
             interaction_id: interactionId,
             tool_id: toolId,
@@ -2141,7 +2149,7 @@ export function init() {
                 var rawChangeIndex = getAvatarInteractionPayloadValue(
                     payload, 'change_index', 'changeIndex', null
                 );
-                if (!Number.isSafeInteger(rawChangeIndex) || rawChangeIndex < 0) {
+                if (typeof rawChangeIndex !== 'number' || !Number.isSafeInteger(rawChangeIndex) || rawChangeIndex < 0) {
                     console.warn('[AvatarInteraction] ignored invalid local change index');
                     return null;
                 }
@@ -2196,7 +2204,7 @@ export function init() {
 
     // options.isStillValid（可选）：等待 WebSocket 重连后、真正发送前再确认一次这条互动是否还该发
     // （例如等待期间已切换角色）。不传时行为不变。
-    async function sendAvatarInteractionPayload(payload, options) {
+    async function sendAvatarInteractionPayload(payload: B.InteractionInput, options?: B.InteractionOptions): Promise<boolean> {
         var isStillValid = options && typeof options.isStillValid === 'function' ? options.isStillValid : null;
         var normalized = normalizeAvatarInteractionPayload(payload);
         if (!normalized) {
@@ -2266,7 +2274,7 @@ export function init() {
     // ===== 语音消息：录音 -> 离线 ASR 转写 -> 按普通文字消息发送（不保存原音） =====
     var AUDIO_MESSAGE_API = '/api/audio-message';
     // 后端返回这些错误码时，当前线路在用户改配置前都不会成功：收起麦克风按钮
-    var AUDIO_MESSAGE_ROUTE_ERRORS = {
+    var AUDIO_MESSAGE_ROUTE_ERRORS: Record<string, true | undefined> = {
         ASR_OFFLINE_NOT_SUPPORTED: true,
         ASR_CREDENTIALS_MISSING: true,
         ASR_CREDENTIALS_REJECTED: true,
@@ -2276,10 +2284,10 @@ export function init() {
         ASR_INVALID_CONFIG: true
     };
     var audioMessageAvailabilitySeq = 0;
-    var audioMessageCheckedTarget = null;
+    var audioMessageCheckedTarget: string | null = null;
     // 期望交给聊天窗的目标，以及聊天窗实际接受的目标（有草稿时收起会被推迟）
-    var audioMessageDesiredTarget = null;
-    var audioMessageAppliedTarget = null;
+    var audioMessageDesiredTarget: string | null = null;
+    var audioMessageAppliedTarget: string | null = null;
     // 状态查询确认能转写的目标；实时语音期间不交给聊天窗
     var audioMessageSupportedTarget = '';
     var audioMessageRealtimeBusy = false;
@@ -2293,9 +2301,9 @@ export function init() {
 
     // 普通文字链路发现串门已接管输入框（排队或开会话期间才开始的）时，不发出、返回这个值，
     // 由语音消息改走串门链路
-    var AUDIO_MESSAGE_VISIT_REROUTE = 'visit_reroute';
+    const AUDIO_MESSAGE_VISIT_REROUTE = 'visit_reroute';
 
-    function audioMessageRejection(message) {
+    function audioMessageRejection(message: string) {
         var error = new Error(message || 'failed');
         error.name = 'AudioMessageRejected';
         return error;
@@ -2310,7 +2318,7 @@ export function init() {
             || window.isMicStarting === true);
     }
 
-    function applyAudioMessageTarget(target, options) {
+    function applyAudioMessageTarget(target: string, options?: { stopCapture: boolean }) {
         var host = window.reactChatWindowHost;
         if (!host || typeof host.setAudioMessageTarget !== 'function') return;
         audioMessageDesiredTarget = target;
@@ -2337,7 +2345,7 @@ export function init() {
         return config && typeof config.lanlan_name === 'string' ? config.lanlan_name.trim() : '';
     }
 
-    async function audioMessageMutationHeaders(forceRefresh) {
+    async function audioMessageMutationHeaders(forceRefresh: boolean) {
         var headers = { 'Content-Type': 'application/json' };
         var security = window.nekoLocalMutationSecurity;
         if (security && typeof security.getMutationHeaders === 'function') {
@@ -2351,7 +2359,7 @@ export function init() {
         return headers;
     }
 
-    async function requestAudioMessageTranscript(payload) {
+    async function requestAudioMessageTranscript(payload: B.AudioMessage): Promise<B.TranscriptResult> {
         var body = JSON.stringify({
             requestId: payload.requestId,
             target: payload.target,
@@ -2364,7 +2372,7 @@ export function init() {
                 headers: await audioMessageMutationHeaders(attempt > 0),
                 body: body
             });
-            var data = null;
+            var data: B.AudioResponse | null = null;
             try { data = await response.json(); } catch (_) { data = null; }
             if (attempt === 0 && data && data.error_code === 'csrf_validation_failed') continue;
             return { ok: !!(response.ok && data && data.ok === true), data: data || {} };
@@ -2375,7 +2383,7 @@ export function init() {
     // 聊天窗 onComposerAudioMessage 的实现。成功（含"没识别到语音"）时 resolve，草稿随之清除；
     // 拒绝时 message 为 'busy' 提示稍后重试，其余为一般失败。重试沿用同一 requestId，
     // 后端据此合并进行中的转写、复用已出的转写结果，不会重复计费。
-    async function sendAudioMessagePayload(payload) {
+    async function sendAudioMessagePayload(payload: B.AudioMessage) {
         if (!payload || typeof payload.requestId !== 'string' || typeof payload.audio !== 'string') {
             throw audioMessageRejection('invalid');
         }
@@ -2383,7 +2391,7 @@ export function init() {
             refreshAudioMessageAvailability();
             throw audioMessageRejection('stale_target');
         }
-        var result;
+        var result: B.TranscriptResult;
         try {
             result = await requestAudioMessageTranscript(payload);
         } catch (error) {
@@ -2454,7 +2462,7 @@ export function init() {
     // 作为串门台词发出（visit-chat.js 等到回显或拒收才结算）：被拒以 busy 拒绝，草稿保留。
     // 转写只属于录音时的角色：排队期间换了角色再开始串门，不能发进新角色的串门；
     // 发送链路等开会话之后也按 expectedLanlanName 再核对一次
-    async function sendAudioTranscriptAsVisitLine(text, payload) {
+    async function sendAudioTranscriptAsVisitLine(text: string, payload: B.AudioMessage) {
         if (payload.target !== currentAudioMessageTarget()) {
             refreshAudioMessageAvailability();
             throw audioMessageRejection('stale_target');
@@ -2488,7 +2496,7 @@ export function init() {
                     AUDIO_MESSAGE_API + '/status?target=' + encodeURIComponent(target),
                     { cache: 'no-store' }
                 );
-                var data = response.ok ? await response.json() : null;
+                var data: { supported?: boolean } | null = response.ok ? await response.json() : null;
                 supported = !!(data && data.supported === true);
             } catch (error) {
                 console.warn('[AudioMessage] 查询可用性失败:', error);
@@ -2499,7 +2507,7 @@ export function init() {
         applySupportedAudioMessageTarget();
     }
 
-    function bindAudioMessageHost(host) {
+    function bindAudioMessageHost(host: B.ChatHost) {
         if (typeof host.setOnComposerAudioMessage !== 'function'
                 || typeof host.setAudioMessageTarget !== 'function') {
             return;
@@ -2674,7 +2682,7 @@ export function init() {
         };
     }
 
-    function waitForAssistantTurnEnd(timeoutMs) {
+    function waitForAssistantTurnEnd(timeoutMs: number) {
         // 事件与 AssistantTurnPipeline 驱动（零 200ms 轮询）：
         // - neko-assistant-turn-end 作为主完成信号立即 resolve；
         // - AssistantTurnPipeline.subscribe + 生命周期事件在微任务后重查
@@ -2683,7 +2691,7 @@ export function init() {
         //   断线 / 切角能零延迟收口；
         // - pendingTextTurnSubmitAt 的 15s 新鲜度窗口用单次 one-shot setTimeout
         //   精准到期触发，外加整体 timeoutMs 防卡死。
-        return new Promise(function (resolve) {
+        return new Promise<B.WaitReason>(function (resolve) {
             if (!isAssistantTextResponseInFlight()) {
                 resolve('not_in_flight');
                 return;
@@ -2691,8 +2699,8 @@ export function init() {
             var startedAt = Date.now();
             console.log('[VoiceSwitch] wait start — in-flight flags:', JSON.stringify(snapshotInFlightFlags()));
             var settled = false;
-            var freshnessTimer = null;
-            var unsubscribePipeline = null;
+            var freshnessTimer: ReturnType<typeof setTimeout> | null = null;
+            var unsubscribePipeline: (() => void) | null = null;
 
             function clearFreshnessTimer() {
                 if (freshnessTimer !== null) {
@@ -2723,7 +2731,7 @@ export function init() {
                 }, Math.max(1, remaining + 1));
             }
 
-            function checkIdleAfterTick(reason) {
+            function checkIdleAfterTick(reason: B.WaitReason) {
                 if (settled) return;
                 Promise.resolve().then(function () {
                     if (settled) return;
@@ -2735,7 +2743,7 @@ export function init() {
                 });
             }
 
-            function done(reason) {
+            function done(reason: B.WaitReason) {
                 if (settled) return;
                 settled = true;
                 window.removeEventListener('neko-assistant-turn-end', onEnd);
@@ -2757,7 +2765,7 @@ export function init() {
                 resolve(reason);
             }
 
-            function onEnd(event) {
+            function onEnd(event: B.DetailEvent<B.TurnDetail>) {
                 if (event && event.detail && event.detail.will_retry) {
                     checkIdleAfterTick('not_in_flight_event');
                     return;
@@ -2792,18 +2800,18 @@ export function init() {
         mod.ensureAvatarInteractionTextContinuationLifecycle();
 
         // Cache DOM references (detached fallback screenshotsList stays active for React composer queueing)
-        var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton');
-        var textInputBox         = S.dom.textInputBox         = document.getElementById('textInputBox');
-        var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton');
+        var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton') as HTMLButtonElement | null;
+        const textInputBox       = S.dom.textInputBox         = document.getElementById('textInputBox') as HTMLTextAreaElement | null;
+        var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton') as HTMLButtonElement | null;
         S.dom.screenshotsList = document.getElementById('screenshots-list') || ensureScreenshotsList();
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer = document.getElementById('screenshot-thumbnail-container');
         S.dom.screenshotCount = document.getElementById('screenshot-count');
         var clearAllScreenshots  = S.dom.clearAllScreenshots   = document.getElementById('clear-all-screenshots');
         var textInputComposing = false;
         var lastTextCompositionEndAt = 0;
-        var homeTutorialLockedSnapshot = null;
+        var homeTutorialLockedSnapshot: boolean | null = null;
 
-        function setElementTutorialLocked(element, locked, baseDisabledOverride) {
+        function setElementTutorialLocked(element: B.TutorialControl, locked: boolean, baseDisabledOverride?: boolean) {
             if (!element) return;
             if (locked) {
                 if (element.dataset.nekoHomeTutorialLocked !== 'true') {
@@ -2825,7 +2833,7 @@ export function init() {
             delete element.dataset.nekoHomeTutorialPrevDisabled;
         }
 
-        function refreshHomeTutorialLockedControls(baseDisabled) {
+        function refreshHomeTutorialLockedControls(baseDisabled?: boolean) {
             if (!isHomeTutorialInteractionLocked()) {
                 return;
             }
@@ -2834,14 +2842,14 @@ export function init() {
             setElementTutorialLocked(screenshotButton, true, baseDisabled);
         }
 
-        function refreshHomeTutorialLockedElement(element, baseDisabled) {
+        function refreshHomeTutorialLockedElement(element: B.TutorialControl, baseDisabled?: boolean) {
             if (!isHomeTutorialInteractionLocked()) {
                 return;
             }
             setElementTutorialLocked(element, true, baseDisabled);
         }
 
-        function applyHomeTutorialInteractionLock(reason) {
+        function applyHomeTutorialInteractionLock(reason: string) {
             var locked = isHomeTutorialInteractionLocked();
             if (homeTutorialLockedSnapshot === locked) {
                 return;
@@ -2918,7 +2926,7 @@ export function init() {
                 voiceStartReceipt.accepted = true;
                 voiceStartReceipt.voiceStartEpoch = voiceStartEpoch;
             }
-            function settleVoiceStartReceipt(outcome) {
+            function settleVoiceStartReceipt(outcome: B.VoiceOutcome) {
                 if (voiceStartReceipt && voiceStartReceipt.outcome === 'pending') {
                     voiceStartReceipt.outcome = outcome;
                 }
@@ -2956,7 +2964,7 @@ export function init() {
                 S.isTextSessionActive = false;
                 window.showStatusToast(window.t ? window.t('app.switchingToVoice') : '\u6B63\u5728\u5207\u6362\u5230\u8BED\u97F3\u6A21\u5F0F...', 3000);
                 window.showVoicePreparingToast(window.t ? window.t('app.switchingToVoice') : '\u6B63\u5728\u5207\u6362\u5230\u8BED\u97F3\u6A21\u5F0F...');
-                await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+                await new Promise<void>(function (resolve) { setTimeout(resolve, 1500); });
                 ensureVoiceStartCurrent();
             }
 
@@ -2990,7 +2998,7 @@ export function init() {
             window.showStatusToast(window.t ? window.t('app.initializingVoice') : '\u6B63\u5728\u521D\u59CB\u5316\u8BED\u97F3\u5BF9\u8BDD...', 3000);
             window.showVoicePreparingToast(window.t ? window.t('app.connectingToServer') : '\u6B63\u5728\u8FDE\u63A5\u670D\u52A1\u5668...');
 
-            var micStartOwner = null;
+            var micStartOwner: B.SessionOwner | null = null;
 
             // Every point this handler resumes from an await asks the same
             // question, and each await is wide open: on mobile the composer
@@ -3076,7 +3084,7 @@ export function init() {
                     if (voiceConfigWaitResult && voiceConfigWaitResult.timedOut) {
                         var voiceConfigTimeoutMsg = window.t ? window.t('app.voiceConfigSwitchTimeout') : '\u97F3\u8272\u5207\u6362\u4ECD\u672A\u5B8C\u6210\uFF0C\u8BF7\u7A0D\u540E\u518D\u5F00\u542F\u8BED\u97F3';
                         window.showVoicePreparingToast(voiceConfigTimeoutMsg);
-                        var voiceConfigTimeoutError = new Error(voiceConfigTimeoutMsg);
+                        var voiceConfigTimeoutError: Error & B.ErrorFlags = new Error(voiceConfigTimeoutMsg);
                         voiceConfigTimeoutError.voiceConfigSwitchTimedOut = true;
                         throw voiceConfigTimeoutError;
                     }
@@ -3085,7 +3093,7 @@ export function init() {
                 }
 
                 // Create a promise for session_started
-                var sessionStartPromise = new Promise(function (resolve, reject) {
+                var sessionStartPromise = new Promise<void>(function (resolve, reject) {
                     // Claim the shared slot and keep the owner token (the
                     // resolver itself). Every release below is gated on it, so
                     // this flow can never clear a slot that a newer start owns.
@@ -3137,7 +3145,7 @@ export function init() {
                     ensureVoiceStartCurrent();
                     if (micStartMustStandDown()) return;
                 }
-                S.socket.send(JSON.stringify({
+                S.socket!.send(JSON.stringify({
                     action: 'start_session',
                     input_type: 'audio',
                     // Read off OUR owner token, not the shared slot: a start
@@ -3251,7 +3259,7 @@ export function init() {
                     }
                     var microphoneStarted = await window.startMicCapture();
                     if (microphoneStarted !== true) {
-                        var microphoneStartCancelled = new Error(
+                        var microphoneStartCancelled: Error & B.ErrorFlags = new Error(
                             'Microphone start cancelled before capture committed'
                         );
                         microphoneStartCancelled.microphoneStartCancelled = true;
@@ -3341,10 +3349,11 @@ export function init() {
                 S.isSwitchingMode = false;
 
             } catch (error) {
+                const flags = error as B.ErrorFlags | null;
                 var voiceStartErrorMessage = getVoiceStartErrorMessage(error);
-                var isVoiceStartCancelled = !!(error && error.voiceStartCancelled);
+                var isVoiceStartCancelled = !!(flags && flags.voiceStartCancelled);
                 var isMicrophoneStartCancelled = !!(
-                    error && error.microphoneStartCancelled
+                    flags && flags.microphoneStartCancelled
                 );
                 settleVoiceStartReceipt(
                     (isVoiceStartCancelled || isMicrophoneStartCancelled) ? 'cancelled' : 'failed'
@@ -3383,12 +3392,12 @@ export function init() {
                 // why this asks the claim sequence and not who holds it now.
                 if (micStartMustStandDown()) return;
 
-                if (!isVoiceStartCancelled && !(error && error.voiceConfigSwitchTimedOut) && S.socket && S.socket.readyState === WebSocket.OPEN) {
+                if (!isVoiceStartCancelled && !(flags && flags.voiceConfigSwitchTimedOut) && S.socket && S.socket.readyState === WebSocket.OPEN) {
                     S.socket.send(JSON.stringify({ action: 'end_session' }));
                     console.log(window.t('console.sessionStartFailedEndSession'));
                 }
 
-                if (error && error.voiceConfigSwitchTimedOut) {
+                if (flags && flags.voiceConfigSwitchTimedOut) {
                     window.showVoicePreparingToast(voiceStartErrorMessage);
                 } else {
                     window.hideVoicePreparingToast();
@@ -3410,7 +3419,7 @@ export function init() {
                 window.syncFloatingScreenButtonState(false);
 
                 if (sessionControl && typeof sessionControl.patch === 'function') {
-                    var failedControlsPatch = {
+                    var failedControlsPatch: B.ControlPatch = {
                         mic: { disabled: !!preserveGoodbyeUi },
                         mute: { disabled: true },
                         screen: { disabled: true, active: false },
@@ -3434,7 +3443,7 @@ export function init() {
                 }
                 if (preserveGoodbyeUi) {
                     window.showStatusToast('', 0);
-                } else if (error && error.voiceConfigSwitchTimedOut) {
+                } else if (flags && flags.voiceConfigSwitchTimedOut) {
                     window.showStatusToast(voiceStartErrorMessage, 5000);
                 } else if (!isMicrophoneStartCancelled) {
                     window.showStatusToast(window.t ? window.t('app.startFailed', { error: voiceStartErrorMessage }) : '\u542F\u52A8\u5931\u8D25: ' + voiceStartErrorMessage, 5000);
@@ -3448,7 +3457,7 @@ export function init() {
             }
         }
 
-        function handleStopScreenShareAction(triggerOpts) {
+        function handleStopScreenShareAction(triggerOpts?: B.StopScreenOptions) {
             if (typeof window.stopScreenSharing === 'function') {
                 return window.stopScreenSharing(!!(triggerOpts && triggerOpts.forceRelease === true));
             }
@@ -3477,7 +3486,7 @@ export function init() {
             S.voiceChatActive = false;
             S.isSwitchingMode = true;
 
-            var goodbyeFlags = {
+            var goodbyeFlags: Record<string, boolean | 'undefined' | undefined> = {
                 live2d: 'undefined',
                 vrm: 'undefined',
                 mmd: 'undefined',
@@ -3626,6 +3635,7 @@ export function init() {
         // ----------------------------------------------------------------
         async function handleReturnSessionAction() {
             S.isSwitchingMode = true;
+            var textStartOwner: B.SessionOwner | null = null;
 
             try {
                 forEachAvatarManager(function (kind, manager) {
@@ -3673,8 +3683,8 @@ export function init() {
                 window.showStatusToast(window.t ? window.t('app.initializingText') : '\u6B63\u5728\u521D\u59CB\u5316\u6587\u672C\u5BF9\u8BDD...', initToastMs1);
 
                 // Wait for session_started
-                var textStartOwner = null;
-                var sessionStartPromise = new Promise(function (resolve, reject) {
+
+                var sessionStartPromise = new Promise<void>(function (resolve, reject) {
                     // Owner token for every release in this flow; see
                     // window.claimSessionStart in app-state.js.
                     textStartOwner = window.claimSessionStart('text', resolve, reject);
@@ -3713,7 +3723,7 @@ export function init() {
 
                 // Start text session
                 await window.ensureWebSocketOpen();
-                S.socket.send(JSON.stringify({
+                S.socket!.send(JSON.stringify({
                     action: 'start_session',
                     input_type: 'text',
                     new_session: true,
@@ -3758,7 +3768,8 @@ export function init() {
                 // settles the start it takes over from, and reporting that as
                 // "\u56DE\u6765\u5931\u8D25" would blame the user's own next action -- with an
                 // internal English reason string, at that.
-                if (error && error.sessionStartCancelled
+                const failure = error as B.ErrorFlags;
+                if (error && failure.sessionStartCancelled
                         && !window.sessionStartIsCurrent(textStartOwner)) {
                     window.hideVoicePreparingToast();
                     if (window.nekoSessionControl && typeof window.nekoSessionControl.setReturnSessionState === 'function') {
@@ -3771,8 +3782,8 @@ export function init() {
                 window.hideVoicePreparingToast();
                 window.showStatusToast(
                     window.t
-                        ? window.t('app.startFailed', { error: error.message })
-                        : '\u56DE\u6765\u5931\u8D25: ' + error.message,
+                        ? window.t('app.startFailed', { error: failure.message })
+                        : '\u56DE\u6765\u5931\u8D25: ' + failure.message,
                     5000
                 );
 
@@ -3819,7 +3830,7 @@ export function init() {
             }
         }
 
-        function requestChatAutoCollapseAfterAcceptedEnter(options, requestId) {
+        function requestChatAutoCollapseAfterAcceptedEnter(options: B.SendOptions, requestId?: string) {
             if (
                 !options
                 || options.submitMethod !== 'enter'
@@ -3835,7 +3846,7 @@ export function init() {
             }
         }
 
-        async function sendTextPayloadInternal(rawText, options) {
+        async function sendTextPayloadInternal(rawText: string, options?: B.SendOptions): Promise<B.SubmissionResult> {
             options = options || {};
             // 语音消息排在头像互动队列里时串门开始了：普通文字会被串门拒收，交回去改走串门链路
             if (options.rerouteToVisit === true && visitOwnsComposerForAudioMessage()) {
@@ -3931,7 +3942,7 @@ export function init() {
                 && window.nekoListeningContext
                 ? await window.nekoListeningContext.capture(requestId) : null;
             var reactOptimisticMessageId = '';
-            var reactOptimisticMessageAppended = null;
+            var reactOptimisticMessageAppended: { readonly id: string } | true | null = null;
             var sentUserContent = false;
 
             // Record user input time and reset proactive chat
@@ -3972,10 +3983,10 @@ export function init() {
                 return !isVisitLine && !isReactWindowSource && !(forceReactOptimisticMessage && reactOptimisticMessageAppended !== null);
             }
 
-            function buildReactUserBlocks(displayTextValue, imageUrls) {
+            function buildReactUserBlocks(displayTextValue: string, imageUrls: string[]) {
                 var trimmedText = String(displayTextValue || '').trim();
                 var urls = Array.isArray(imageUrls) ? imageUrls.filter(Boolean) : [];
-                var blocks = [];
+                var blocks: B.MessageBlock[] = [];
                 if (trimmedText) {
                     blocks.push({
                         type: 'text',
@@ -3993,7 +4004,7 @@ export function init() {
                 return blocks;
             }
 
-            function updateReactOptimisticMessageStatus(status, extraPatch) {
+            function updateReactOptimisticMessageStatus(status: B.DeliveryStatus, extraPatch?: B.MessagePatch | null) {
                 if (reactOptimisticMessageAppended === null || !reactOptimisticMessageId) return;
                 if (window.reactChatWindowHost && typeof window.reactChatWindowHost.updateMessage === 'function') {
                     window.reactChatWindowHost.updateMessage(
@@ -4014,7 +4025,7 @@ export function init() {
                     window.nekoSessionControl.setResetState({ disabled: false }, 'text-session-start');
                 }
 
-                var composerStartOwner = null;
+                var composerStartOwner: B.SessionOwner | null = null;
                 try {
                     if (!mod._textSessionStartPromise) {
                         mod._textSessionStartPromise = (async function () {
@@ -4022,7 +4033,7 @@ export function init() {
                             var initToastMs2 = (S.isSwitchingCatgirl) ? 8000 : 3000;
                             window.showStatusToast(window.t ? window.t('app.initializingText') : '\u6B63\u5728\u521D\u59CB\u5316\u6587\u672C\u5BF9\u8BDD...', initToastMs2);
 
-                            var sessionStartPromise = new Promise(function (resolve, reject) {
+                            var sessionStartPromise = new Promise<void>(function (resolve, reject) {
                                 // Owner token for every release in this flow.
                                 composerStartOwner = window.claimSessionStart('text', resolve, reject);
                                 mod._textSessionStartRejecter = reject;
@@ -4042,7 +4053,7 @@ export function init() {
                             sessionStartPromise.catch(function () { });
 
                             await window.ensureWebSocketOpen();
-                            S.socket.send(JSON.stringify({
+                            S.socket!.send(JSON.stringify({
                                 action: 'start_session',
                                 input_type: 'text',
                                 new_session: false,
@@ -4101,14 +4112,15 @@ export function init() {
                     // composer still comes back -- but the toast would report a
                     // start failure, in internal English, for what was really
                     // the user's own newer action taking over.
-                    var composerDisplaced = !!(error && error.sessionStartCancelled)
+                    const failure = error as B.ErrorFlags;
+                    var composerDisplaced = !!(error && failure.sessionStartCancelled)
                         && !window.sessionStartIsCurrent(composerStartOwner);
                     if (!composerDisplaced) {
                         console.error(window.t('console.startTextSessionFailed'), error);
                         window.showStatusToast(
                             window.t
-                                ? window.t('app.startFailed', { error: error.message })
-                                : '\u542F\u52A8\u5931\u8D25: ' + error.message,
+                                ? window.t('app.startFailed', { error: failure.message })
+                                : '\u542F\u52A8\u5931\u8D25: ' + failure.message,
                             5000
                         );
                     }
@@ -4196,7 +4208,7 @@ export function init() {
             // Send message
             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                 try {
-                    var sentImageUrls = [];
+                    var sentImageUrls: string[] = [];
 
                     // Send screenshots first
                     if (hasScreenshots) {
@@ -4204,11 +4216,11 @@ export function init() {
                         if (screenshotItems.length > 0) {
                             var sentScreenshotCount = 0;
                             for (var i = 0; i < screenshotItems.length; i++) {
-                                var img = screenshotItems[i].querySelector('.screenshot-thumbnail');
+                                var img = screenshotItems[i].querySelector<HTMLImageElement>('.screenshot-thumbnail');
                                 if (img && img.src) {
                                     sentImageUrls.push(img.src);
                                     sentScreenshotCount += 1;
-                                    var msg = {
+                                    var msg: B.ScreenshotMessage = {
                                         action: 'stream_data',
                                         data: img.src,
                                         input_type: getPendingAttachmentInputType(screenshotItems[i]),
@@ -4233,7 +4245,7 @@ export function init() {
 
                                 // Achievement: send image
                                 if (window.unlockAchievement) {
-                                    window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err) {
+                                    window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err: unknown) {
                                         console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
                                     });
                                 }
@@ -4251,7 +4263,7 @@ export function init() {
                         for (var extraIndex = 0; extraIndex < extraImageDataUrls.length; extraIndex += 1) {
                             var extraUrl = extraImageDataUrls[extraIndex];
                             sentImageUrls.push(extraUrl);
-                            var extraMessage = {
+                            var extraMessage: B.ScreenshotMessage = {
                                 action: 'stream_data',
                                 data: extraUrl,
                                 input_type: 'avatar_drop_image',
@@ -4266,7 +4278,7 @@ export function init() {
                         sentUserContent = true;
 
                         if (window.unlockAchievement) {
-                            window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err) {
+                            window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err: unknown) {
                                 console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
                             });
                         }
@@ -4299,7 +4311,7 @@ export function init() {
                             }
                         }
 
-                        var textMessage = {
+                        var textMessage: B.TextMessage = {
                             action: 'stream_data',
                             data: text,
                             input_type: 'text',
@@ -4374,7 +4386,7 @@ export function init() {
                         return false;
                     }
 
-                    var sentPatch = null;
+                    var sentPatch: B.MessagePatch | null = null;
                     var imagesChanged = sentImageUrls.length !== optimisticImageUrls.length
                         || sentImageUrls.some(function (url, idx) {
                             return optimisticImageUrls[idx] !== url;
@@ -4422,10 +4434,11 @@ export function init() {
                 } catch (sendError) {
                     console.error('[Chat] send text payload failed:', sendError);
                     updateReactOptimisticMessageStatus('failed');
+                    const message = (sendError as B.ErrorInfo).message;
                     window.showStatusToast(
                         window.t
-                            ? window.t('app.sendFailed', { error: sendError.message })
-                            : '\u53D1\u9001\u5931\u8D25: ' + sendError.message,
+                            ? window.t('app.sendFailed', { error: message })
+                            : '\u53D1\u9001\u5931\u8D25: ' + message,
                         5000
                     );
                     return false;
@@ -4440,7 +4453,7 @@ export function init() {
         avatarInteractionTextContinuationState.deferredSendHandler = sendTextPayloadInternal;
         flushDeferredTextSubmissions();
 
-        async function sendTextPayload(rawText, options) {
+        async function sendTextPayload(rawText: string, options?: B.SendOptions): Promise<B.SubmissionResult> {
             options = options || {};
             // 转写期间开始了小剧场：语音消息不再发送（串门由 sendAudioMessagePayload 改走串门台词）
             if (options.audioMessage === true && isTheaterOwningChat()) return false;
@@ -4492,7 +4505,7 @@ export function init() {
                 lastTextCompositionEndAt = 0;
                 if (deferredOptions.awaitDeferredSend === true) {
                     // 调用方（语音消息）要等真正发出的结果，而不是"已排队"
-                    return new Promise(function (resolve) {
+                    return new Promise<B.SubmissionResult>(function (resolve) {
                         queueDeferredTextSubmission(text, deferredOptions, resolve);
                     });
                 }
@@ -4508,7 +4521,7 @@ export function init() {
         mod.sendTextPayload = sendTextPayload;
         window.sendTextPayload = sendTextPayload;
 
-        async function sendStickerBatchPayload(detail) {
+        async function sendStickerBatchPayload(detail: B.StickerBatch): Promise<B.SubmissionResult> {
             var optimisticMessageId = detail && detail.messageId ? String(detail.messageId) : '';
             function discardEarlyOptimistic() {
                 if (optimisticMessageId && window.reactChatWindowHost
@@ -4560,7 +4573,7 @@ export function init() {
         window.sendStickerBatchPayload = sendStickerBatchPayload;
 
         // 已发出的普通句：request_id → 乐观气泡 id（只留最近几条）。后端事后拒了这句（串门期间未授权等）时据此收尾
-        var sentTextSubmissions = [];
+        var sentTextSubmissions: B.SentSubmission[] = [];
         var lastTurnRequestId = '';   // 最近一句开了普通回复轮（置了 pendingTextTurnSubmitAt）的请求
         var lastSessionStartRequestId = '';   // 最近一次顺带开文本会话的那句（当前会话归它）
 
@@ -4575,7 +4588,7 @@ export function init() {
             window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
         };
 
-        function rememberSentTextSubmission(requestId, messageId, opensTurn, startedSession) {
+        function rememberSentTextSubmission(requestId: string, messageId: string, opensTurn: boolean, startedSession: boolean) {
             if (!requestId) return;
             if (opensTurn) lastTurnRequestId = String(requestId);
             if (startedSession === true) lastSessionStartRequestId = String(requestId);
@@ -4586,7 +4599,7 @@ export function init() {
         /** 后端拒了一句已发出的普通句：乐观气泡标失败；它还是最近一句时撤掉「回复在途」并把原文放回旧输入框。 */
         mod.markTextSubmissionRefused = function markTextSubmissionRefused(requestId) {
             var id = String(requestId || '');
-            var record = null;
+            var record: B.SentSubmission | null = null;
             for (var i = 0; i < sentTextSubmissions.length; i++) {
                 if (sentTextSubmissions[i].requestId === id) {
                     record = sentTextSubmissions.splice(i, 1)[0];
@@ -4612,7 +4625,7 @@ export function init() {
                 clearedInFlight = true;
             }
             if (window._lastSubmittedRequestId === id) {
-                var legacyInput = document.getElementById('textInputBox');
+                var legacyInput = document.getElementById('textInputBox') as HTMLTextAreaElement | null;
                 if (legacyInput && !legacyInput.value && window._lastSubmittedText) legacyInput.value = window._lastSubmittedText;
                 window._lastSubmittedText = '';
                 window._lastSubmittedRequestId = '';
@@ -4654,7 +4667,7 @@ export function init() {
             if (!prompt) return false;
 
             var imageDataUrls = gameRouteBlocksImages ? [] : items
-                .filter(function (item) { return item.type === 'image' && item.dataUrl; })
+                .filter(function (item): item is B.ImageDropFile { return Boolean(item.type === 'image' && item.dataUrl); })
                 .map(function (item) { return item.dataUrl; });
 
             var displayText = formatAvatarDropDisplayText({ items: items, rejected: rejected });
@@ -4737,7 +4750,7 @@ export function init() {
             return saved;
         }
 
-        function restoreNekoUI(saved) {
+        function restoreNekoUI(saved: ReturnType<typeof hideNekoUI>) {
             if (!saved) return;
             document.documentElement.style.visibility = saved.visibility || '';
         }
@@ -4745,7 +4758,7 @@ export function init() {
         function getDesktopRegionCaptureMethod() {
             var bridge = getDesktopProvider();
             if (!bridge) return null;
-            var names = [
+            var names: B.RegionMethod[] = [
                 'beginDesktopRegionSelection',
                 'captureDesktopRegion',
                 'captureDesktopRegionAsDataUrl',
@@ -4753,7 +4766,7 @@ export function init() {
                 'startDesktopSelectionCapture'
             ];
             for (var i = 0; i < names.length; i++) {
-                var name = names[i];
+                const name = names[i];
                 if (typeof bridge[name] === 'function') {
                     return { name: name, fn: bridge[name].bind(bridge) };
                 }
@@ -4777,7 +4790,7 @@ export function init() {
                 'chat.cropOpacity', 'chat.cropMosaicSize', 'chat.cropWatermarkText',
                 'chat.cropWatermarkDefault'
             ];
-            var translations = {};
+            var translations: Record<string, string> = {};
             if (typeof window.t !== 'function') return translations;
             keys.forEach(function (key) {
                 try {
@@ -4790,7 +4803,7 @@ export function init() {
             return translations;
         }
 
-        function isDesktopRegionCaptureUnavailable(errorLike) {
+        function isDesktopRegionCaptureUnavailable(errorLike: B.CaptureFailure) {
             if (!errorLike) return false;
             var code = String(errorLike.code || '').trim();
             if (!code) {
@@ -4812,7 +4825,7 @@ export function init() {
                 || message === 'unavailable';
         }
 
-        function normalizeDesktopRegionCaptureResult(raw) {
+        function normalizeDesktopRegionCaptureResult(raw: B.RegionResponse) {
             if (!raw) return null;
             if (typeof raw === 'string') {
                 return { success: true, dataUrl: raw, originalDataUrl: raw };
@@ -4863,11 +4876,11 @@ export function init() {
                 translations: getCropOverlayTranslations()
             };
 
-            var raw = null;
+            var raw: B.RegionResponse = null;
             try {
                 raw = await regionMethod.fn(payload);
             } catch (err) {
-                if (isDesktopRegionCaptureUnavailable(err)) {
+                if (isDesktopRegionCaptureUnavailable(err as B.CaptureFailure)) {
                     console.info('[截图] 桌面框选接口当前不可用，回退到内置裁剪:', regionMethod.name);
                     return null;
                 }
@@ -4899,7 +4912,7 @@ export function init() {
                     console.info('[截图] 桌面框选接口声明不可用，回退到内置裁剪:', regionMethod.name);
                     return null;
                 }
-                var terminalError = new Error(normalized.error || 'DESKTOP_REGION_CAPTURE_FAILED');
+                var terminalError: Error & B.CaptureFailure = new Error(normalized.error || 'DESKTOP_REGION_CAPTURE_FAILED');
                 terminalError.code = normalized.code || null;
                 terminalError.capability = normalized.capability || null;
                 terminalError.retryable = normalized.retryable === true;
@@ -4920,7 +4933,7 @@ export function init() {
             };
         }
 
-        async function recaptureWithoutNeko(rememberedWindowCapture) {
+        async function recaptureWithoutNeko(rememberedWindowCapture: B.RememberedWindow) {
             function rememberedWindowCaptureIsCurrent() {
                 return !(rememberedWindowCapture && rememberedWindowCapture.required)
                     || (rememberedWindowCapture.allowed !== false
@@ -4981,7 +4994,7 @@ export function init() {
             // Electron 下额外让主进程 hide 卫星窗口；Pet 自己的 DOM 用 visibility:hidden 处理。
             // MediaStream 抓帧（getDisplayMedia）会把卫星窗口也拍进去，CSS 隐藏覆盖不到它们。
             var saved = hideNekoUI();
-            var fallbackHiddenIds = null;
+            var fallbackHiddenIds: number[] | null = null;
             try {
                 if (desktopProvider
                     && typeof desktopProvider.hideNekoWindows === 'function') {
@@ -4994,7 +5007,7 @@ export function init() {
                         console.warn('[隐藏NEKO][fallback] hide 卫星窗口失败:', e);
                     }
                 }
-                await new Promise(function (r) { setTimeout(r, 300); });
+                await new Promise<void>(function (r) { setTimeout(r, 300); });
                 if (!rememberedWindowCaptureIsCurrent()) return null;
                 // Priority 1: Electron direct capture (不隐藏卫星窗口版本，仅为向后兼容兜底)
                 // 读当前的 S.selectedScreenSourceId —— Priority 0 若刚命中 'Source not found'
@@ -5093,7 +5106,7 @@ export function init() {
          */
         var _captureScreenshotDataUrlBusy = false;
 
-        function setScreenshotCaptureSessionActive(active) {
+        function setScreenshotCaptureSessionActive(active: boolean) {
             try {
                 window.dispatchEvent(new CustomEvent('neko:screenshot-capture-session', {
                     detail: { active: active === true }
@@ -5107,11 +5120,11 @@ export function init() {
                 throw new Error('SCREENSHOT_BUSY');
             }
             _captureScreenshotDataUrlBusy = true;
-            var acquiredStream = null;
+            var acquiredStream: MediaStream | null = null;
             var isCachedStream = false;
-            var captureType = null;
+            var captureType: B.CaptureType = null;
             var screenshotCaptureSessionActive = false;
-            var rememberedWindowCapture = { required: false, allowed: true };
+            var rememberedWindowCapture: B.RememberedWindow = { required: false, allowed: true };
 
             function rememberedWindowUnavailableResult() {
                 return { rememberedWindowUnavailable: true };
@@ -5129,7 +5142,7 @@ export function init() {
             }
 
             try {
-                var dataUrl = null;
+                var dataUrl: string | null = null;
                 var width = 0, height = 0;
 
                 if (U.isMobile()) {
@@ -5239,7 +5252,7 @@ export function init() {
                         try {
                             acquiredStream = await window.acquireOrReuseCachedStream({ allowPrompt: true });
                         } catch (acqErr) {
-                            if (acqErr && acqErr.name === 'NotAllowedError') throw acqErr;
+                            if (acqErr && (acqErr as B.ErrorInfo).name === 'NotAllowedError') throw acqErr;
                             console.warn('[截图] acquireOrReuseCachedStream 抛错:', acqErr);
                             acquiredStream = null;
                         }
@@ -5319,7 +5332,7 @@ export function init() {
 
                 // 在显示裁剪 overlay 前隐藏其他 NEKO 窗口（如 Chat 窗口），
                 // 避免它们的 z-order 遮挡 Pet 窗口中的全屏裁剪界面。
-                var hiddenIds = null;
+                var hiddenIds: number[] | null = null;
                 var desktopProvider = getDesktopProvider();
                 if (desktopProvider
                     && typeof desktopProvider.hideNekoWindows === 'function') {
@@ -5434,20 +5447,21 @@ export function init() {
             } catch (err) {
                 console.error(window.t('console.screenshotFailed'), err);
 
-                if (err.message === 'SCREENSHOT_BUSY') {
+                const failure = err as B.ErrorInfo;
+                if (failure.message === 'SCREENSHOT_BUSY') {
                     return;
                 }
                 var errorMsg = window.t ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25';
-                if (err.message === 'UNSUPPORTED_API') {
+                if (failure.message === 'UNSUPPORTED_API') {
                     errorMsg = window.t ? window.t('app.screenshotUnsupported') : '\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5C4F\u5E55\u622A\u56FE\u529F\u80FD';
-                } else if (err.name === 'NotAllowedError') {
+                } else if (failure.name === 'NotAllowedError') {
                     errorMsg = window.t ? window.t('app.screenshotCancelled') : '\u7528\u6237\u53D6\u6D88\u4E86\u622A\u56FE';
-                } else if (err.name === 'NotFoundError') {
+                } else if (failure.name === 'NotFoundError') {
                     errorMsg = window.t ? window.t('app.deviceNotFound') : '\u672A\u627E\u5230\u53EF\u7528\u7684\u5A92\u4F53\u8BBE\u5907';
-                } else if (err.name === 'NotReadableError') {
+                } else if (failure.name === 'NotReadableError') {
                     errorMsg = window.t ? window.t('app.deviceNotAccessible') : '\u65E0\u6CD5\u8BBF\u95EE\u5A92\u4F53\u8BBE\u5907';
-                } else if (err.message) {
-                    errorMsg = (window.t ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25') + ': ' + err.message;
+                } else if (failure.message) {
+                    errorMsg = (window.t ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25') + ': ' + failure.message;
                 }
 
                 window.showStatusToast(errorMsg, 5000);
@@ -5517,7 +5531,7 @@ export function init() {
                                 3000
                             );
                         })
-                        .catch(function (error) {
+                        .catch(function (error: unknown) {
                             console.warn('[粘贴] 图片处理失败:', error);
                             window.showStatusToast(
                                 window.t ? window.t('app.importImageFailed') : '导入图片失败',
@@ -5547,8 +5561,8 @@ export function init() {
                 return;
             }
             var files = getFilesFromDataTransfer(e.dataTransfer);
-            var imageFiles = [];
-            var otherFiles = [];
+            var imageFiles: File[] = [];
+            var otherFiles: File[] = [];
             files.forEach(function (f) {
                 if (f instanceof File && isLikelyImageFile(f)) {
                     imageFiles.push(f);
@@ -5575,7 +5589,8 @@ export function init() {
                         }
                     }
                 } catch (error) {
-                    console.warn('[ChatDrop] non-image file parse failed:', error && error.message ? error.message : error);
+                    const message = error && (error as B.ErrorInfo).message;
+                    console.warn('[ChatDrop] non-image file parse failed:', message || error);
                 }
             }
         }, true);

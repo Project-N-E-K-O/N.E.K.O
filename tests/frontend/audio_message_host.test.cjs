@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = flatDomainScript('static/app/app-buttons.js');
+const source = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
 
 function section(start, end) {
   const from = source.indexOf(start);
@@ -378,7 +378,7 @@ function deferredQueueHarness(sendHandler) {
   const window = { lanlan_config: { lanlan_name: 'Neko' } };
   const context = vm.createContext({ window, console: { error() {} }, Object, String, Promise });
   vm.runInContext([
-    section('    var avatarInteractionTextContinuationState = {', '    var avatarInteractionDispatchGateState = {'),
+    section('    var avatarInteractionTextContinuationState', '    var avatarInteractionDispatchGateState = {'),
     section('    function hasPendingAvatarInteractionContinuation() {', '    function releaseDeferredTextAfterAvatarInteraction() {'),
     'this.api = { state: avatarInteractionTextContinuationState, queueDeferredTextSubmission, flushDeferredTextSubmissions };',
   ].join('\n'), context);
@@ -436,7 +436,7 @@ test('the deferral branch hands voice messages a promise of the real result', ()
     "                if (deferredOptions.awaitDeferredSend === true) {",
     '                queueDeferredTextSubmission(text, deferredOptions);\n                return true;',
   );
-  assert.match(branch, /return new Promise\(function \(resolve\) \{\s*queueDeferredTextSubmission\(text, deferredOptions, resolve\);/);
+  assert.match(branch, /return new Promise\s*\(function \(resolve\) \{\s*queueDeferredTextSubmission\(text, deferredOptions, resolve\);/);
   assert.match(glue, /awaitDeferredSend: true/);
 });
 
@@ -511,7 +511,7 @@ test('a voice transcript that lands after a theater started is not submitted as 
   assert.ok(start > 0 && branch.length > 0);
   // The refusal is the branch's first check, ahead of any theater dispatch;
   // ordinary typed theater input still reaches handleComposerSubmit.
-  const refusal = branch.indexOf('if (options.audioMessage === true) return false;');
+  const refusal = branch.search(/if \(options\.audioMessage === true\)\s+return false;/);
   assert.ok(refusal >= 0 && refusal < branch.indexOf("options.source !== 'react-chat-window'"));
 });
 
@@ -555,9 +555,9 @@ test('a queued voice transcript whose visit started meanwhile is handed to the s
 });
 
 test('voice messages are refused at the send entry only while a theater owns the chat', () => {
-  const entry = source.indexOf('        async function sendTextPayload(rawText, options) {');
+  const entry = source.indexOf('        async function sendTextPayload(');
   const body = source.slice(entry, source.indexOf('var theaterRuntime = window.nekoTheaterRuntime;', entry));
-  assert.match(body, /if \(options\.audioMessage === true && isTheaterOwningChat\(\)\) return false;/);
+  assert.match(body, /if \(options\.audioMessage === true && isTheaterOwningChat\(\)\)\s+return false;/);
   const helper = source.slice(source.indexOf('    function isTheaterOwningChat() {'), source.indexOf('    // 带 expectedLanlanName 的提交'));
   const sandbox = { window: {} };
   vm.runInNewContext(`${helper}

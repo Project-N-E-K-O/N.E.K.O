@@ -1,6 +1,5 @@
 'use strict';
 
-const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const repoRoot = path.resolve(__dirname, '../..');
-const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
 
 function createElement(tagName) {
   return {
@@ -118,7 +117,7 @@ test('the voice start flow can hide its own toast and keep the local-model notic
 test('only the successful-start hides keep the local-model notice', () => {
   const read = (name) => fs.readFileSync(path.resolve(__dirname, '../../static/app', name), 'utf8');
   const keeps = (text) => (text.match(/hideVoicePreparingToast\(\{ keepLocalAsrNotice: true \}\)/g) || []).length;
-  const buttons = flatDomainScript('static/app/app-buttons.js');
+  const buttons = readMigratedPartSource('static/app/app-buttons.js', { transpile: false });
   const websocket = read('app-websocket.js');
   assert.equal(keeps(buttons), 1);
   assert.equal(keeps(websocket), 1);

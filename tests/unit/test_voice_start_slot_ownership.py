@@ -38,7 +38,7 @@ from tests.static_app_parts import resolve_migrated_part_path
 
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
 APP_STATE_PATH = _STATIC_APP / "app-state.js"
-START_FLOW_PATHS = (resolve_migrated_part_path(_STATIC_APP / "app-buttons.js"), _STATIC_APP / "app-websocket.js")
+START_FLOW_PATHS = (_STATIC_APP / "app-buttons.js", _STATIC_APP / "app-websocket.js")
 
 _HARNESS = r"""
 const fs = require('node:fs');
@@ -356,7 +356,7 @@ def test_each_flow_decides_takeovers_in_exactly_one_place():
         "abortVoiceStartForBlockedRoute",
     )
     for path in START_FLOW_PATHS:
-        source = path.read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(path).read_text(encoding="utf-8")
         name = STAND_DOWN_CHECKS[path.name][0]
         body = _region(source, f"function {name}()", "try {", path.name)
         for signal in required:
@@ -379,7 +379,7 @@ def test_every_point_a_flow_resumes_from_an_await_stands_down():
     Mutation-verified: delete any single call and this reddens with the count.
     """
     for path in START_FLOW_PATHS:
-        source = path.read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(path).read_text(encoding="utf-8")
         name, expected = STAND_DOWN_CHECKS[path.name]
         calls = source.count(f"{name}()") - 1  # minus the definition
         assert calls >= expected, (
@@ -404,7 +404,7 @@ def test_standing_down_stops_committed_capture_before_it_unwinds():
     and this reddens naming that file.
     """
     for path in START_FLOW_PATHS:
-        source = path.read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(path).read_text(encoding="utf-8")
         name = STAND_DOWN_CHECKS[path.name][0]
         body = _region(source, f"function {name}()", "try {", path.name)
 

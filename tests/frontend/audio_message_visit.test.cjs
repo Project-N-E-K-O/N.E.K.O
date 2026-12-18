@@ -10,7 +10,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '../..');
-const buttonsSource = flatDomainScript('static/app/app-buttons.js');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
 const visitSource = fs.readFileSync(
   path.join(ROOT, 'static/app/app-react-chat-window/visit-chat.js'), 'utf8');
 const VID = 'AAAAAAAAAAAAAAAAAAAAAA';
@@ -173,14 +173,14 @@ test('realtime voice started during transcription: nothing is sent and the draft
 });
 
 test('a queued voice transcript is not sent once realtime voice is busy', () => {
-  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(rawText, options) {');
+  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
   const head = buttonsSource.slice(start, buttonsSource.indexOf('var text = String(', start));
   // Checked before any text session is opened (that would retire the voice session).
   assert.match(head, /if \(options\.rerouteToVisit === true && isRealtimeVoiceBusy\(\)\) \{\s*return false;/);
 });
 
 test('the ordinary send path checks for a visit before the bubble and right before sending', () => {
-  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(rawText, options) {');
+  const start = buttonsSource.indexOf('        async function sendTextPayloadInternal(');
   const body = buttonsSource.slice(start, buttonsSource.indexOf('\n        function ', start + 10));
   const first = body.indexOf("options.rerouteToVisit === true && visitOwnsComposerForAudioMessage()");
   const second = body.indexOf("options.rerouteToVisit === true && visitOwnsComposerForAudioMessage()", first + 1);
