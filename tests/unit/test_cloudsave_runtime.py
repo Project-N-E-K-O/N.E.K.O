@@ -1429,6 +1429,87 @@ async def test_async_cloud_apply_fence_polls_without_blocking_event_loop(
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_at", ["waiting", "inside", None])
+async def test_async_cloud_apply_fence_yields_to_worker_transaction_and_releases_locks(tmp_path, cancel_at):
+    import asyncio
+
+    from utils.cloudsave_runtime import fence
+
+    cm = _make_config_manager(tmp_path)
+    assert Path(cm.app_docs_dir).resolve().is_relative_to(tmp_path.resolve())
+    mode_before = fence.get_root_mode(cm)
+    loop = asyncio.get_running_loop()
+    writing = asyncio.Event()
+    release_write = threading.Event()
+    attempting = asyncio.Event()
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    def write():
+        with fence.cloudsave_writable_transaction(cm, operation="archive", target="synthetic"):
+            loop.call_soon_threadsafe(writing.set)
+            # Only a deadlock watchdog. The test checks event order, not elapsed time.
+            return release_write.wait(15)
+
+    async def restore():
+        attempting.set()
+        async with fence.async_cloud_apply_fence(cm, poll_interval=0.001):
+            entered.set()
+            await finish.wait()
+
+    writer = asyncio.create_task(asyncio.to_thread(write))
+    waiter = None
+    try:
+        await asyncio.wait_for(writing.wait(), 15)
+        waiter = asyncio.create_task(restore())
+        # The restore sets this just before its first attempt. This task can
+        # only run again if the contending restore gave the event loop back.
+        await attempting.wait()
+        assert not entered.is_set() and not waiter.done()
+        if cancel_at == "waiting":
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert not entered.is_set()
+        release_write.set()
+        assert await writer, "the event loop could not release the worker"
+        if cancel_at != "waiting":
+            await asyncio.wait_for(entered.wait(), 15)
+            assert fence.get_root_mode(cm) == fence.ROOT_MODE_MAINTENANCE_READONLY
+            if cancel_at == "inside":
+                waiter.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+            else:
+                finish.set()
+                await waiter
+    finally:
+        release_write.set()
+        finish.set()
+        if waiter is not None:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+        await writer
+
+    def can_take_both():
+        # RLock and the Windows mutex are reentrant on their owning thread.
+        # Probe from another thread to detect a leaked event-loop acquisition.
+        if not fence._cloud_apply_process_guard.acquire(blocking=False):
+            return False
+        try:
+            if not fence.acquire_cloud_apply_lock(cm, blocking=False):
+                return False
+            fence.release_cloud_apply_lock(cm)
+            return True
+        finally:
+            fence._cloud_apply_process_guard.release()
+
+    assert await asyncio.to_thread(can_take_both)
+    assert fence.get_root_mode(cm) == mode_before
+
+
+@pytest.mark.unit
 def test_win32_mutex_apis_use_pointer_sized_handle_signatures():
     import ctypes
 
