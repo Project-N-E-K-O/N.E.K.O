@@ -1431,18 +1431,67 @@
     };
     window.fetchEmotionReaction = mod.fetchEmotionReaction;
 
+    var AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'];
+    var LEGACY_AVATAR_MANAGER_KEYS = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager'
+    };
+
+    function getAvatarHost() {
+        return window.AvatarRuntimeHost || null;
+    }
+
+    function getAvatarManager(kind) {
+        var normalized = String(kind || '').trim().toLowerCase();
+        var host = getAvatarHost();
+        if (host && typeof host.getAdapter === 'function') {
+            var adapter = host.getAdapter(normalized);
+            if (adapter && typeof adapter.getManager === 'function') {
+                var manager = adapter.getManager();
+                if (manager) return manager;
+            }
+        }
+        var legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized];
+        return legacyKey ? (window[legacyKey] || null) : null;
+    }
+
+    function forEachAvatarManager(callback) {
+        if (typeof callback !== 'function') return;
+        var seen = {};
+        var host = getAvatarHost();
+        if (host && typeof host.forEachAdapter === 'function') {
+            host.forEachAdapter(function (adapter, mgr) {
+                var kind = String((adapter && adapter.kind) || '').trim().toLowerCase();
+                if (!kind) return;
+                seen[kind] = true;
+                var resolved = mgr || (adapter && typeof adapter.getManager === 'function' ? adapter.getManager() : null);
+                callback(kind, resolved || null, adapter || null);
+            });
+        }
+        for (var i = 0; i < AVATAR_HOST_KINDS.length; i += 1) {
+            var fallbackKind = AVATAR_HOST_KINDS[i];
+            if (seen[fallbackKind]) continue;
+            callback(fallbackKind, getAvatarManager(fallbackKind), null);
+        }
+    }
+
     /**
-     * Apply an emotion to the Live2D model.
+     * Apply an emotion to the active avatar runtime.
      * @param {string} emotion
      */
     mod.applyEmotion = function applyEmotion(emotion) {
-        var modelType = String(window.lanlan_config && window.lanlan_config.model_type || '').toLowerCase();
+        var host = getAvatarHost();
+        var hostKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+        var modelType = String((window.lanlan_config && window.lanlan_config.model_type) || hostKind || '').toLowerCase();
         if (modelType === 'pngtuber') {
-            if (window.pngtuberManager && typeof window.pngtuberManager.setEmotion === 'function') {
-                var pngtuberApplied = window.pngtuberManager.setEmotion(emotion);
+            var pngtuberManager = getAvatarManager('pngtuber');
+            if (pngtuberManager && typeof pngtuberManager.setEmotion === 'function') {
+                var pngtuberApplied = pngtuberManager.setEmotion(emotion);
                 if (pngtuberApplied) return;
-                var debugState = typeof window.pngtuberManager.getDebugState === 'function'
-                    ? window.pngtuberManager.getDebugState()
+                var debugState = typeof pngtuberManager.getDebugState === 'function'
+                    ? pngtuberManager.getDebugState()
                     : null;
                 console.warn('[PNGTuber] emotion unavailable:', emotion, debugState);
                 return;
@@ -3428,16 +3477,25 @@
             S.voiceChatActive = false;
             S.isSwitchingMode = true;
 
+            var goodbyeFlags = {
+                live2d: 'undefined',
+                vrm: 'undefined',
+                mmd: 'undefined',
+                pngtuber: 'undefined'
+            };
+            var anyAvatarGoodbye = false;
+            forEachAvatarManager(function (kind, manager) {
+                if (Object.prototype.hasOwnProperty.call(goodbyeFlags, kind)) {
+                    goodbyeFlags[kind] = manager ? manager._goodbyeClicked : 'undefined';
+                }
+                if (manager && manager._goodbyeClicked) {
+                    anyAvatarGoodbye = true;
+                }
+            });
             var isGoodbyeMode = (typeof window.isNekoGoodbyeModeActive === 'function')
                 ? window.isNekoGoodbyeModeActive()
-                : !!((window.live2dManager && window.live2dManager._goodbyeClicked)
-                    || (window.vrmManager && window.vrmManager._goodbyeClicked)
-                    || (window.mmdManager && window.mmdManager._goodbyeClicked));
-            console.log(window.t('console.checkingGoodbyeMode'), isGoodbyeMode, window.t('console.goodbyeClicked'), {
-                live2d: window.live2dManager ? window.live2dManager._goodbyeClicked : 'undefined',
-                vrm: window.vrmManager ? window.vrmManager._goodbyeClicked : 'undefined',
-                mmd: window.mmdManager ? window.mmdManager._goodbyeClicked : 'undefined'
-            });
+                : anyAvatarGoodbye;
+            console.log(window.t('console.checkingGoodbyeMode'), isGoodbyeMode, window.t('console.goodbyeClicked'), goodbyeFlags);
 
             var live2dContainer = document.getElementById('live2d-container');
             console.log(window.t('console.hideLive2dBeforeStatus'), {
@@ -3570,22 +3628,16 @@
             S.isSwitchingMode = true;
 
             try {
-                if (window.live2dManager) {
-                    window.live2dManager._goodbyeClicked = false;
-                }
-                if (window.vrmManager) {
-                    window.vrmManager._goodbyeClicked = false;
-                }
-                if (window.mmdManager) {
-                    window.mmdManager._goodbyeClicked = false;
-                }
-                if (window.pngtuberManager) {
-                    window.pngtuberManager._goodbyeClicked = false;
-                    // 侧栏返回不派发 return-click 事件，pngtuber 的 returnHandler
-                    // 没机会清 _isInReturnState；残留会让工具栏早退分支与锁图标
-                    // 守卫继续按"她还在离开态"处理，回来后半边 UI 不再出现。
-                    window.pngtuberManager._isInReturnState = false;
-                }
+                forEachAvatarManager(function (kind, manager) {
+                    if (!manager) return;
+                    manager._goodbyeClicked = false;
+                    if (kind === 'pngtuber' || kind === 'mmd' || kind === 'vrm') {
+                        // 侧栏返回不派发 return-click 事件，pngtuber / mmd / vrm 的 returnHandler
+                        // 没机会清 _isInReturnState；残留会让工具栏早退分支、锁图标守卫以及
+                        // vrm-init 跨类型交接继续按"她还在离开态"处理。
+                        manager._isInReturnState = false;
+                    }
+                });
 
                 if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                     S.socket.send(JSON.stringify({

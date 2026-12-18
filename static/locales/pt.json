@@ -22,6 +22,20 @@
         "unavailable": "Marcador indisponível. No dispositivo de controle local, ative o temporizador de foco no modo de trabalho."
     },
     "companionSession": {
+        "gameHandbook": {
+            "source_badminton": "Badminton · Tutorial do jogo",
+            "source_soccer": "Futebol · Tutorial do jogo",
+            "interrupted": "Não foi possível mostrar o resultado do comando. Consulte a partida atual novamente.",
+            "hintNotSaved": "Não foi possível salvar sua preferência de dicas para as próximas partidas. Tente novamente.",
+            "hintChoice": "Preferência de dicas recebida. Esta partida e as próximas têm configurações separadas.",
+            "saveHelp": "Para guardar a dica para a próxima partida, diga “Salve esta dica do jogo”.",
+            "saved": "Dica salva. Na próxima partida, diga “Mostre suas notas do jogo” para ler o texto ou “Uma dica das notas do jogo” para ver só o tema.",
+            "hint": "Carregar a força",
+            "missing": "Não há uma dica salva que corresponda a este jogo.",
+            "needPage": "Diga “Abra o manual do jogo” e leia a dica antes de salvá-la.",
+            "forgotten": "Não há mais uma dica salva para este jogo.",
+            "unavailable": "O manual do jogo está indisponível no momento."
+        },
         "album": {
             "title": "Caderno dela",
             "localCopy": "Cópia local",
@@ -3818,7 +3832,9 @@
         "restartPreviewReminder": "Ao alterar o local de armazenamento, o app será reiniciado; os dados antigos são mantidos por padrão.",
         "restartScheduleFailed": "Não foi possível agendar o reinício controlado. Tente novamente mais tarde.",
         "restartUnavailable": "O app não pode realizar um reinício controlado neste momento. Tente novamente mais tarde.",
-        "retainedHobbyPaths": "Anote os locais abaixo antes de continuar. Ao confirmar a pasta original, este aviso desaparecerá, mas as cópias continuarão nesses locais. Elas não serão transferidas com os dados, incluídas no backup automático nem excluídas automaticamente. Mantenha os originais e compare as cópias com eles antes de decidir se deseja excluí-las manualmente.",
+        "unverifiedHobbyPaths": "Estes são os últimos locais registrados. As pastas podem ter mudado. Verifique o conteúdo antes de fazer um backup separado.",
+        "retainedHobbyTitle": "Cópias das obras salvas à parte",
+        "retainedHobbyPaths": "Anote os locais, confira as obras e faça um backup separado. Essas cópias não são migradas, incluídas no backup nem excluídas automaticamente.",
         "retainedRoot": "Diretório de dados antigo",
         "retainedSourceCleanupFailed": "Não foi possível limpar o diretório de dados antigo. Tente novamente mais tarde.",
         "retainedSourceCleanupIncomplete": "Foi limpo tudo o que pôde ser confirmado como copiado por completo. Os itens abaixo diferem do novo diretório ou não têm registro de cópia, por isso foram mantidos. Verifique-os, exclua-os manualmente e clique novamente em “Limpar dados antigos”:",

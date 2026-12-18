@@ -21,6 +21,7 @@ from ._shared import (
     np,
     time,
 )
+from ._transport_contract import resolve_realtime_transport_adapter
 
 
 
@@ -254,9 +255,14 @@ class _AudioMixin:
         self._input_route_identity = None
         self._input_route_identity_captured = False
         self._reset_input_route_identity_stream()
-        if self._is_gemini:
-            logger.debug("Gemini mode: no WebSocket input_audio_buffer.clear event")
-            return
+        await resolve_realtime_transport_adapter(self).clear_audio_buffer(self)
+
+    def _clear_audio_buffer_gemini(self) -> None:
+        """No-op clear hook for Gemini Live, which exposes no buffer-clear wire event."""
+        logger.debug("Gemini mode: no WebSocket input_audio_buffer.clear event")
+
+    async def _clear_audio_buffer_websocket(self) -> None:
+        """Clear server-side input audio buffer and uplink resampler state on WebSocket."""
         await self.send_event({"type": "input_audio_buffer.clear"})
         # The server is discarding this buffer; drop the uplink resampler's
         # held tail too so it isn't prepended to the next utterance.

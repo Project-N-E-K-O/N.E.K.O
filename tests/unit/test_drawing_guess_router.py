@@ -109,7 +109,7 @@ def _png_data_url(width: int, height: int) -> str:
     return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
-def _install_fake_character_llm(monkeypatch, output: str) -> None:
+def _install_fake_character_llm(monkeypatch, output: str, *, on_response=None) -> None:
     class _FakeCharacterLLM:
         async def __aenter__(self):
             return self
@@ -118,7 +118,10 @@ def _install_fake_character_llm(monkeypatch, output: str) -> None:
             return False
 
         async def ainvoke(self, _messages):
-            return type("_Result", (), {"content": output})()
+            result = type("_Result", (), {"content": output})()
+            if on_response is not None:
+                on_response(result)
+            return result
 
     async def fake_create_chat_llm_async(*_args, **_kwargs):
         return _FakeCharacterLLM()
@@ -561,6 +564,140 @@ async def test_persona_game_line_discards_hidden_answer_for_non_reveal_events(mo
 
     assert line == "Safe local fallback."
     assert source == "fallback"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["chat", "event", "partial", "timeout", "busy", "disabled", "hidden"])
+async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
+    from contextlib import nullcontext
+
+    from main_logic.role_runtime import composition, install_game, resources, runtime
+    from main_routers import shared_state
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", install_game.install)
+    manager = SimpleNamespace(
+        lanlan_name="YUI", user_language="en",
+        lanlan_basic_config={"YUI": {"_reserved": {"character_uid": "a" * 32}}},
+    )
+    owner = runtime.get_runtime(manager)
+    pool = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"YUI": manager})
+    if case == "disabled":
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    calls = []
+
+    def receive(result):
+        calls.append(pool.snapshot(owner.kernel.role_id)["game"]["active"])
+        if case == "timeout":
+            raise asyncio.TimeoutError()
+        raw = {"prompt_tokens": 12, "completion_tokens": 4}
+        if case in ("partial", "event"):
+            del raw["completion_tokens"]
+        result.response_metadata = {"token_usage": raw}
+        if case != "partial":
+            result.usage_metadata = {"input_tokens": 15, "output_tokens": 6}
+
+    text = "It is a train." if case == "hidden" else "Keep guessing!"
+    _install_fake_character_llm(monkeypatch, json.dumps({"line": text}), on_response=receive)
+    args = {
+        "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
+        "locale": "en", "lanlan_name": "YUI",
+    }
+    try:
+        with pool.attempt("other", "proactive") if case == "busy" else nullcontext():
+            if case == "chat":
+                line = await dgr._generate_persona_chat_line(**args, user_text="Hello", event="guessing_chat")
+            else:
+                line, _ = await dgr._generate_persona_game_line(
+                    **args, event="ai_drawing_ready", fallback="Local.",
+                )
+        assert line == ("Local." if case in ("busy", "timeout", "hidden") else "Keep guessing!")
+        assert calls == ([] if case == "busy" else [int(case != "disabled")])
+        totals = pool.snapshot()
+        row = totals["game"]
+        assert row["active"] == totals["deliberation"]["attempts"] == 0
+        assert totals["proactive"]["attempts"] == int(case == "busy")
+        assert row["attempts"] == int(case not in ("busy", "disabled"))
+        assert row["failed"] == int(case == "timeout")
+        assert row["usage_reports"] == int(case in ("chat", "event", "hidden"))
+        expected = {"chat": (12, 4), "event": (15, 6), "hidden": (12, 4)}
+        assert (row["input_tokens"], row["output_tokens"]) == expected.get(case, (0, 0))
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", [
+    "replaced", "retired", "reload", "setup", "queued_reload", "queued_replace", "closing",
+])
+async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
+    from main_logic.role_runtime import composition, resources, runtime
+    from main_routers import shared_state
+    from utils import llm_client
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    manager = SimpleNamespace(
+        lanlan_name="YUI", lanlan_basic_config={"YUI": {"_reserved": {"character_uid": "a" * 32}}},
+    )
+    active = {"YUI": manager}
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: active)
+    owner = runtime.get_runtime(manager)
+    pool = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    calls = []
+
+    def receive(result):
+        calls.append(pool.snapshot(owner.kernel.role_id)["game"]["active"])
+        result.response_metadata = {"token_usage": {"prompt_tokens": 12, "completion_tokens": 4}}
+        if boundary == "retired":
+            owner.revoke()
+        elif boundary == "replaced":
+            active["YUI"] = SimpleNamespace(lanlan_name="YUI")
+        elif boundary == "reload":
+            manager._reload_generation = 1
+
+    _install_fake_character_llm(monkeypatch, '{"line":"Old role speaks!"}', on_response=receive)
+    factory = llm_client.create_chat_llm_async
+
+    async def create(*args, **kwargs):
+        client = await factory(*args, **kwargs)
+        if boundary == "setup":
+            manager._reload_generation = 1
+        elif boundary == "queued_reload":
+            asyncio.get_running_loop().call_soon(setattr, manager, "_reload_generation", 1)
+        elif boundary == "queued_replace":
+            asyncio.get_running_loop().call_soon(active.update, {"YUI": SimpleNamespace(lanlan_name="YUI")})
+        elif boundary == "closing":
+            async def close(*_):
+                manager._reload_generation = 1
+            monkeypatch.setattr(type(client), "__aexit__", close)
+        return client
+
+    monkeypatch.setattr(llm_client, "create_chat_llm_async", create)
+    args = {
+        "session": {"session_id": "line", "phase": "user_guessing", "ai_word_id": "train"},
+        "locale": "en", "lanlan_name": "YUI",
+    }
+    try:
+        if boundary in ("reload", "queued_reload", "closing"):
+            assert await dgr._generate_persona_chat_line(**args, user_text="Hi", event="guessing_chat") is None
+        else:
+            assert await dgr._generate_persona_game_line(
+                **args, event="ai_drawing_ready", fallback="Local.",
+            ) == ("Local.", "fallback")
+        attempts = int(boundary not in ("setup", "queued_reload", "queued_replace"))
+        assert calls == [1] * attempts
+        row = pool.snapshot()["game"]
+        assert row["active"] == 0
+        assert row["usage_reports"] == row["attempts"] == attempts
+        assert (row["input_tokens"], row["output_tokens"]) == (12 * attempts, 4 * attempts)
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.unit

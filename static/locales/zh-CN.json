@@ -22,6 +22,20 @@
         "unavailable": "当前无法使用思路书签。请在本机主控的工作模式下开启专注计时功能。"
     },
     "companionSession": {
+        "gameHandbook": {
+            "source_badminton": "羽毛球 · 内置教程",
+            "source_soccer": "足球 · 内置教程",
+            "interrupted": "未能显示这次游戏指令的结果，请在当前对局重新查看。",
+            "hintNotSaved": "没能保存长期提示偏好，请再试一次。",
+            "hintChoice": "已收到主动提示偏好。本局和长期设置分别生效。",
+            "saveHelp": "想留到下局，可以说「收藏这条游戏教程」。",
+            "saved": "已收藏。下局说「看看你的游戏笔记」可读原文，说「只提示笔记的主题」只看提示。",
+            "hint": "蓄力",
+            "missing": "这款游戏没有可核对的收藏。",
+            "needPage": "请先说「打开游戏手册」，看到教程后再收藏。",
+            "forgotten": "这款游戏的教程收藏已清空。",
+            "unavailable": "暂时无法使用游戏手册。"
+        },
         "album": {
             "title": "她的兴趣册",
             "localCopy": "本地副本",
@@ -3818,7 +3832,9 @@
         "restartPreviewReminder": "更改存储位置后会重启，旧数据默认保留。",
         "restartScheduleFailed": "受控重启安排失败，请稍后重试。",
         "restartUnavailable": "当前应用暂时无法执行受控重启，请稍后重试。",
-        "retainedHobbyPaths": "继续前请记下作品副本的位置。确认使用原目录后，这条提示会消失，副本仍会保留。副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理副本。",
+        "unverifiedHobbyPaths": "以下是上次记录的位置，无法确认当前目录是否仍是原副本。请先核对内容，再单独备份。",
+        "retainedHobbyTitle": "另存的作品副本",
+        "retainedHobbyPaths": "请记下这些位置，核对作品并单独备份。副本不会随数据迁移，也不会自动备份或删除。",
         "retainedRoot": "旧数据目录",
         "retainedSourceCleanupFailed": "清理旧数据保留目录失败，请稍后重试。",
         "retainedSourceCleanupIncomplete": "已清理能确认复制完整的部分。以下条目与新目录不一致或缺少复制记录，已原样保留，请手动确认并删除后再点一次「清理旧数据」：",

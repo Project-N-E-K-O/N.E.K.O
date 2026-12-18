@@ -1205,7 +1205,7 @@ class StreamingMixin:
                             and isinstance(self.session, OmniOfflineClient)
                             and not getattr(self.session, "_pending_images", None)
                             and not getattr(self.session, "_pending_plugin_images", None)
-                            and owner.component("work") is not None
+                            and (owner.component("work") is not None or owner.component("games") is not None)
                         ):
                             from main_logic.role_runtime.install_work import try_local_read
 
@@ -1218,6 +1218,11 @@ class StreamingMixin:
                             local_read = await try_local_read(
                                 owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
                             )
+                            if not local_read and _same_read_turn():
+                                from main_logic.role_runtime import install_game
+                                local_read = await install_game.try_local_read(
+                                    owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
+                                )
                             if not _same_read_turn():
                                 return
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,

@@ -22,6 +22,10 @@ const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
+const {
+  domainSourcePaths,
+  runMigratedPartInContext,
+} = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
 const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
 const read = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8').replace(/\r\n/g, '\n');
@@ -567,6 +571,7 @@ async function createWeb5Harness(t, options = {}) {
 
   page.parts = w.__appReactChatWindowParts = {};
   if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', dom.getInternalVMContext(), { repoRoot: ROOT }).initChatHostCoreDomain();
   for (const file of SURFACE_SCRIPTS) w.eval(read(file));
   await flush();
 
@@ -1156,9 +1161,8 @@ function stripNamedFunctionBlock(source, fnName) {
 
 test('static guard (Appendix #8): zero window/targetWindow screenX/screenY/screenLeft/screenTop/outerWidth/outerHeight reads outside legacy-desktop-shim.js readLegacyStandaloneWindowBounds', () => {
   const propPattern = /\b(?:window|targetWindow|self|globalThis)\.(screenX|screenY|screenLeft|screenTop|outerWidth|outerHeight)\b/g;
-  const files = fs.readdirSync(PARTS_DIR)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => `static/app/app-react-chat-window/${name}`);
+  const files = domainSourcePaths(PARTS_DIR, { repoRoot: ROOT })
+    .map((absPath) => path.relative(ROOT, absPath).split(path.sep).join('/'));
   files.push('templates/chat.html');
 
   const violations = [];
@@ -1188,9 +1192,8 @@ test('static guard (Appendix #8): zero window/targetWindow screenX/screenY/scree
 });
 
 test('static guard (V3-6 + WEB-PR-5 + C4): zero hostKind==="pet", zero legacy preview polling/wait symbols, explicit openWindow({ source: "user" })', () => {
-  const files = fs.readdirSync(PARTS_DIR)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => `static/app/app-react-chat-window/${name}`);
+  const files = domainSourcePaths(PARTS_DIR, { repoRoot: ROOT })
+    .map((absPath) => path.relative(ROOT, absPath).split(path.sep).join('/'));
 
   const petHardcodes = [];
   for (const relPath of files) {

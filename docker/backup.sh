@@ -160,7 +160,7 @@ check_hobbies_id() {
 }
 
 # 正式目录就绪时，事务仍可能持有原目标、撤下或暂存的作品。只核对
-# 三个固定位置，不遍历内容，也不把事务或手动另存的副本加入清单。
+# 三个固定位置与交接标志，不遍历内容，也不把事务或手动另存的副本加入清单。
 hobby_backup_clear() {
     _transactions=$state/.smtx
     [ ! -L "$_transactions" ] || return 1
@@ -168,8 +168,12 @@ hobby_backup_clear() {
     [ -d "$_transactions" ] && [ -r "$_transactions" ] && [ -x "$_transactions" ] || return 1
     for _tx in "$_transactions"/????????????; do
         case "${_tx##*/}" in *[!0123456789abcdef]*) continue ;; esac
+        [ ! -L "$_tx" ] && [ -d "$_tx" ] && [ -x "$_tx" ] || return 1
+        # The source slot can be empty before recovery confirms the kept copy.
+        _pending=$_tx/hobby-handoff.pending
+        [ ! -L "$_pending" ] && [ ! -e "$_pending" ] || return 1
         for _area in "$_tx/backup" "$_tx/trash" "$_tx/stage"; do
-            for _parent in "$_tx" "$_area" "$_area/companion"; do
+            for _parent in "$_area" "$_area/companion"; do
                 [ ! -L "$_parent" ] || return 1
                 [ -e "$_parent" ] || continue 2
                 [ -d "$_parent" ] && [ -x "$_parent" ] || return 1

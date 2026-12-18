@@ -368,16 +368,16 @@ test('every animated WebP appearance has its exact one-cycle duration registered
 test('compact mirror messages carry wide-art metadata from the active registry', () => {
   const coreSource = readAvatarPartSource('core.js', { repoRoot: PROJECT_ROOT });
   const dragSource = readAvatarPartSource('idle-drag-and-subactions.js', { repoRoot: PROJECT_ROOT });
-  const mirrorSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js'),
-    'utf8',
+  const mirrorSource = readMigratedPartSource(
+    'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
+    { repoRoot: PROJECT_ROOT },
   );
   assert.match(coreSource, /function _isNekoCatAppearanceWideArtUrl\(\s*slot\s*,\s*assetUrl\s*\)/);
   assert.match(dragSource, /const assetUrl = options\.assetUrl \|\| currentArtUrl \|\| _getNekoIdleReturnAssetUrl\(_NEKO_IDLE_TIER_CAT1\)/);
   assert.match(dragSource, /const artLayout = requestedArtLayout === ['"]wide-centered['"] \|\| requestedArtLayout === ['"]tall-bottom['"]/);
   assert.match(dragSource, /artLayout,/);
   assert.match(dragSource, /wideArt:\s*artLayout === ['"]wide-centered['"] \|\|/);
-  assert.match(mirrorSource, /detail && detail\.wideArt === true/);
+  assert.match(mirrorSource, /(?:detail && )?detail\.wideArt === true/);
   assert.match(mirrorSource, /data-neko-cat1-art-layout/);
 });
 

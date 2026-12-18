@@ -34,6 +34,7 @@ from utils.root_state_lock import root_state_transaction
 
 from ._shared import LocalStateDirectoryError, logger
 from .json_update import aupdate_json_config, update_json_config
+from .mutation_service import ConfigMutationService, get_mutation_service
 
 
 _ANNOUNCED_APP_DATA_LOCK = threading.Lock()
@@ -64,6 +65,11 @@ def chat_avatar_directory(config_manager) -> Path:
 
 class StorageRootsMixin:
     """Storage roots, directory skeleton and local-state files."""
+
+    @property
+    def mutation_service(self) -> ConfigMutationService:
+        """Return the lazy-initialized ``ConfigMutationService`` bound to this manager."""
+        return get_mutation_service(self)
 
     @property
     def selected_root(self):
@@ -1114,10 +1120,17 @@ class StorageRootsMixin:
     def save_root_state(self, data):
         """Save root_state."""
         # load_root_state intentionally does not acquire this lock; see utils/root_state_lock.py.
-        with root_state_transaction():
-            if not self.ensure_local_state_directory():
-                self._raise_local_state_directory_error("saving root_state")
-            self._save_local_state_json_file(self.root_state_path, data, "saving root_state")
+        get_mutation_service(self).save_local_state(
+            self.root_state_path,
+            data,
+            "saving root_state",
+            use_root_state_lock=True,
+            lock_factory=root_state_transaction,
+        )
+
+    async def asave_root_state(self, data):
+        """Async dual of ``save_root_state`` executed off the event loop."""
+        await get_mutation_service(self).asave_root_state(data)
 
     def load_cloudsave_local_state(self, default_value=None):
         """Load cloudsave_local_state; returns a default with a stable field structure when missing."""
@@ -1131,13 +1144,15 @@ class StorageRootsMixin:
 
     def save_cloudsave_local_state(self, data):
         """Save cloudsave_local_state."""
-        if not self.ensure_local_state_directory():
-            self._raise_local_state_directory_error("saving cloudsave_local_state")
-        self._save_local_state_json_file(
+        get_mutation_service(self).save_local_state(
             self.cloudsave_local_state_path,
             data,
             "saving cloudsave_local_state",
         )
+
+    async def asave_cloudsave_local_state(self, data):
+        """Async dual of ``save_cloudsave_local_state`` executed off the event loop."""
+        await get_mutation_service(self).asave_cloudsave_local_state(data)
 
     def ensure_cloudsave_client_credentials(self):
         """Return a stable client id and secret, persisting either when missing."""
@@ -1200,13 +1215,15 @@ class StorageRootsMixin:
 
     def save_character_tombstones_state(self, data):
         """Save per-character tombstone local state."""
-        if not self.ensure_local_state_directory():
-            self._raise_local_state_directory_error("saving character_tombstones_state")
-        self._save_local_state_json_file(
+        get_mutation_service(self).save_local_state(
             self.character_tombstones_state_path,
             data,
             "saving character_tombstones_state",
         )
+
+    async def asave_character_tombstones_state(self, data):
+        """Async dual of ``save_character_tombstones_state`` executed off the event loop."""
+        await get_mutation_service(self).asave_character_tombstones_state(data)
 
     def ensure_cloudsave_state_files(self):
         """Ensure local cloudsave-related state files exist; returns whether anything was created."""
@@ -1293,32 +1310,26 @@ class StorageRootsMixin:
     def save_json_config(self, filename, data, *, bypass_write_fence: bool = False):
         """
         Save a JSON config file
-        
+
         Args:
             filename: config file name
             data: data to save
         """
-        if not bypass_write_fence:
-            from utils.cloudsave_runtime import assert_cloudsave_writable
+        get_mutation_service(self).save_json_config(
+            filename,
+            data,
+            bypass_write_fence=bypass_write_fence,
+            writer=atomic_write_json,
+        )
 
-            assert_cloudsave_writable(self, operation="save", target=filename)
+    async def asave_json_config(self, filename, data, *, bypass_write_fence: bool = False):
+        """Async dual of ``save_json_config`` executed off the event loop."""
+        await get_mutation_service(self).asave_json_config(
+            filename,
+            data,
+            bypass_write_fence=bypass_write_fence,
+        )
 
-        # Ensure the directory exists.
-        self.ensure_config_directory()
-        
-        config_path = self.config_dir / filename
-        
-        try:
-            atomic_write_json(config_path, data, ensure_ascii=False, indent=2)
-        except Exception as e:
-            print(f"Error saving {filename}: {e}", file=sys.stderr)
-            raise
-        finally:
-            # Hot-path readers (get_core_config) see this write on their next read.
-            from utils.config_manager.read_cache import invalidate
-
-            invalidate(config_path)
-    
     def assert_json_config_writable(self, filename):
         """Run the same write fence as ``save_json_config`` without writing.
 
@@ -1327,9 +1338,7 @@ class StorageRootsMixin:
         run, so a transaction would queue behind it and then apply a pre-restore
         snapshot to the restored file instead of being refused.
         """
-        from utils.cloudsave_runtime import assert_cloudsave_writable
-
-        assert_cloudsave_writable(self, operation="save", target=filename)
+        get_mutation_service(self).assert_writable(filename, operation="save")
 
     def update_json_config(self, filename, mutator):
         """Locked read-modify-write of a JSON config; see ``utils.config_manager.json_update``."""

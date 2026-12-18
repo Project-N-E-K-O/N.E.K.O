@@ -11,10 +11,11 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COORDINATOR_PATH = (
     REPO_ROOT
-    / "static"
-    / "app"
-    / "app-react-chat-window"
-    / "bootstrap-03-launch-coordinator.js"
+    / "frontend"
+    / "app-shell"
+    / "src"
+    / "chat-host"
+    / "bootstrap-03-launch-coordinator.ts"
 )
 SCAN_ROOTS = (
     REPO_ROOT / "static",
@@ -118,7 +119,7 @@ def _parse_launch_source_priority_from_text(text: str) -> dict[str, int]:
     match = re.search(r"LAUNCH_SOURCE_PRIORITY\s*=\s*Object\.freeze\s*\(\s*\{", structure)
     assert match is not None, (
         "Could not locate LAUNCH_SOURCE_PRIORITY = Object.freeze({ ... }) "
-        "in bootstrap-03-launch-coordinator.js"
+        "in bootstrap-03-launch-coordinator.ts"
     )
     brace_start = match.end() - 1
     brace_end = _find_balanced_close(structure, brace_start, "{", "}")
@@ -676,7 +677,10 @@ def test_launch_source_priority_lattice_matches_closed_contract():
 
     coordinator_text = COORDINATOR_PATH.read_text(encoding="utf-8")
     structure, no_comment = _mask_js_source(coordinator_text)
-    fn_match = re.search(r"function\s+handleModelManagerHiddenChange\s*\([^)]*\)\s*\{", structure)
+    fn_match = re.search(
+        r"function\s+handleModelManagerHiddenChange\s*\([^)]*\)(?:\s*:\s*[^{]+)?\s*\{",
+        structure,
+    )
     assert fn_match is not None, "Could not locate handleModelManagerHiddenChange"
     fn_end = _find_balanced_close(structure, fn_match.end() - 1, "{", "}")
     assert fn_end != -1

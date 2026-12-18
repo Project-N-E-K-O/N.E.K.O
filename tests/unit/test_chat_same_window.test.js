@@ -9,6 +9,7 @@ const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
+const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const CHAT = read('templates/chat.html');
 const SURFACE_SCRIPTS = [...CHAT.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)].map((match) => match[1]);
@@ -208,7 +209,10 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
     if (startOpts && startOpts.flushAfterRouteSync) {
       await flush();
     }
-    if (host) for (const file of SURFACE_SCRIPTS) w.eval(read(file));
+    if (host) {
+      runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', dom.getInternalVMContext()).initChatHostCoreDomain();
+      for (const file of SURFACE_SCRIPTS) w.eval(read(file));
+    }
     await flush();
   };
   page.open = async (options) => { w.reactChatWindowHost.openWindow(options); await page.clock.advance(0); };

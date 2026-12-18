@@ -376,9 +376,10 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
     Promise,
   };
   vm.createContext(ctx);
-  vm.runInContext(readRepo('static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js'), ctx, {
-    filename: 'bootstrap-03-launch-coordinator.js',
-  });
+  const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js', ctx, {
+    repoRoot: ROOT,
+  }).initBootstrapLaunchCoordinator();
 
   function makeCoordinatorWithGate({ initiallyHiddenByModelManager = false } = {}) {
     let releaseBoot;

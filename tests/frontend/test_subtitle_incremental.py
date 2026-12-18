@@ -4,16 +4,15 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_js_parts
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _add_script_parts(page: Page, relative_dir: str) -> None:
     part_dir = PROJECT_ROOT / "static" / relative_dir
-    part_paths = sorted(part_dir.glob("*.js"))
-    assert part_paths, f"no JavaScript parts found under {part_dir}"
-    for part_path in part_paths:
-        page.add_script_tag(path=str(part_path))
+    add_js_parts(page, part_dir)
 
 
 def test_subtitle_panel_uses_two_thicker_corner_lines_without_texture():

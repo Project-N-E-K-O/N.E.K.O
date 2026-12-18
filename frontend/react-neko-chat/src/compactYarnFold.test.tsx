@@ -3,7 +3,9 @@ import { act, fireEvent, render } from '@testing-library/react';
 import App from './App';
 import { CompactYarnFold } from './compactYarnFold';
 import chatStyles from './styles.css?raw';
-import '../../../static/app/app-react-chat-window/yarn-ball.js';
+import { initYarnBall } from '../../app-shell/src/chat-host/yarn-ball';
+
+initYarnBall();
 
 // 聊天条 ↔ 毛线球的收放（拉线头）：整段只由一个进度数决定，所以中途再点就是掉头；
 // 双击只算一下；从小球放回条时，落在条里那颗球上的紧接着的一下不算（原地再点是展开，不是马上又收回去）。

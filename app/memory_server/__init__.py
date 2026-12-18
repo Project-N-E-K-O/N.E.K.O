@@ -30,6 +30,10 @@ state co-located with its consumers):
   - ``lifecycle_gate``    — unified ``CharacterLifecycleGate`` covering
                             foreground admission, race-free draining, detached
                             task isolation, and cross-generation engine disposal
+  - ``loop_scheduler``    — unified ``BackgroundLoopScheduler`` coordinating
+                            polling loop registration, strong task references,
+                            observable backoff, graceful shutdown cancellation,
+                            and single-tick test hooks
   - ``runtime``           — FastAPI ``app``, component singletons +
                             init/reload/startup/shutdown, storage-limited
                             middleware, lifecycle endpoints, background-task
@@ -136,6 +140,15 @@ from . import lifecycle_gate  # noqa: F401
 from .lifecycle_gate import (  # noqa: F401
     CharacterLifecycleGate,
     CharacterLifecyclePhase,
+)
+from . import loop_scheduler  # noqa: F401
+from .loop_scheduler import (  # noqa: F401
+    BackoffPolicy,
+    BackgroundLoopScheduler,
+    LoopSnapshot,
+    PollingLoopSpec,
+    default_loop_scheduler,
+    get_default_scheduler,
 )
 
 from . import runtime  # noqa: F401

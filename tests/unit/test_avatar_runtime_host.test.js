@@ -7117,9 +7117,12 @@ test('22J-11: real static/app/app-character.js pendingHotVrmRelay snapshots VRM 
 
         // (c) Probe 4 regression: Live2D/MMD rollback with pending-commit VRM MUST NOT resurrect ghost VRM
         //     or clear _pendingCommitVrmSnapshot via _restoreDeferredVrmUi() / catch-block L2753!
-        const catchRollbackStart = appCharSrc.indexOf('if (!isStaleAttempt && _switchOldSocket && S.socket === _switchOldSocket) {');
+        const catchRollbackStart = appCharSrc.indexOf('if (!isStaleAttempt && !switchHasCommitted && (!S.socket || S.socket === _switchOldSocket)) {');
         assert.ok(catchRollbackStart > 0, 'failed to locate catch rollback block in app-character.js');
         const catchRollbackSrc = extractBraced(appCharSrc.slice(catchRollbackStart));
+        const resumeHelperStart = appCharSrc.indexOf('function resumePausedAvatarRuntimeOnRollback(');
+        assert.ok(resumeHelperStart > 0, 'failed to locate resumePausedAvatarRuntimeOnRollback in app-character.js');
+        const resumeHelperSrc = extractBraced(appCharSrc.slice(resumeHelperStart));
         const realConfiguredRendererStart = appCharSrc.indexOf('function configuredRenderer(');
         const realConfiguredRendererSrc = extractBraced(appCharSrc.slice(realConfiguredRendererStart));
         for (const nonVrmTarget of [
@@ -7182,8 +7185,10 @@ test('22J-11: real static/app/app-character.js pendingHotVrmRelay snapshots VRM 
                 + `  const S = { socket: { id: 'old' } };\n`
                 + `  const _switchOldSocket = S.socket;\n`
                 + `  const isStaleAttempt = false;\n`
+                + `  const switchHasCommitted = false;\n`
                 + `  const _restoreDeferredMmdUi = () => {};\n`
                 + realConfiguredRendererSrc + '\n'
+                + resumeHelperSrc + '\n'
                 + restoreDeferredVrmUiSrc + '\n'
                 + catchRollbackSrc + '\n'
                 + `  _restoreDeferredVrmUi();\n`

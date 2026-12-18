@@ -8,9 +8,8 @@ import math
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
-from functools import partial
 from uuid import uuid4
 
 from .reasoning_schema import INSTRUCTION, Advice as Advice, bounded_text, parse_advice
@@ -80,6 +79,13 @@ class MessageReasoner:
     invoke: Callable[[str, str], Awaitable[str]]
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedReasoner:
+    """Construct a per-call client before spending the shared inference budget."""
+
+    open: Callable[[], AbstractAsyncContextManager[MessageReasoner]]
+
+
 Reasoner = Callable[[str, dict[str, str]], Awaitable[str]]
 Validator = Callable[[DeliberationRequest], bool]
 
@@ -131,7 +137,6 @@ class _Job:
     timer: asyncio.TimerHandle | None = None
     task: asyncio.Task | None = None
     result: DeliberationResult | None = None
-    call: Callable[[], Awaitable[str]] | None = field(default=None, repr=False)
     reuse_until: float = 0
     withdraw: Callable[[], None] | None = None
     dispatched: bool = False
@@ -158,7 +163,7 @@ class DeliberationService:
 
     def __init__(
         self,
-        reasoner: Reasoner | MessageReasoner | None = None,
+        reasoner: Reasoner | MessageReasoner | PreparedReasoner | None = None,
         *,
         is_current: Validator,
         budget=None,
@@ -248,18 +253,14 @@ class DeliberationService:
             return self._reject("invalid")
         if bound > DELIBERATION_INPUT_MAX_TOKENS:
             return self._reject("budget")
-        # Bind only the admitted inputs. No coroutine or model call before dispatch.
-        if isinstance(self._reasoner, MessageReasoner):
-            call = partial(self._reasoner.invoke, *messages)
-        else:
-            call = partial(self._reasoner, req.question, req._facts())
-        job = _Job(req, now + req.ttl, now + self._timeout, call=call)
+        # Freeze the admitted input pair for the background task.
+        job = _Job(req, now + req.ttl, now + self._timeout)
         self._live[job.request_id] = job
         if req.explicit:
             self.prioritize_pending(job.request_id)
         self._jobs[key] = job
         self._arm(job, min(job.expires, job.deadline))
-        job.task = asyncio.create_task(self._run(job), name="role-deliberation")
+        job.task = asyncio.create_task(self._run(job, self._reasoner, messages), name="role-deliberation")
         self._tasks.add(job.task)
         job.task.add_done_callback(self._tasks.discard)
         return self._ticket(job, req, job.expires, False)
@@ -320,7 +321,6 @@ class DeliberationService:
         if job.timer:
             job.timer.cancel()
             job.timer = None
-        job.call = None
         job.result = DeliberationResult(status)
         job.done.set()
         if job.task and not job.task.done() and job.task is not asyncio.current_task():
@@ -359,7 +359,32 @@ class DeliberationService:
         self._retire_judgment(job, "cancelled")
         return True
 
-    async def _run(self, job: _Job) -> None:
+    async def _dispatch(self, job: _Job, reasoner, messages: tuple[str, str]):
+        req, pool = job.request, self._budget
+        self._check(job)
+        if job.done.is_set():
+            return
+        now = asyncio.get_running_loop().time()
+        if not self._available(now):
+            self._retire_judgment(job, "budget")
+            return
+        priority = job.withdraw is not None
+        slot = (pool.admission(req.role_id, "deliberation",
+                               contender_id=job.request_id if priority else None)
+                if pool is not None else nullcontext("admitted"))
+        with slot as decision:
+            # The shared pool transferred the explicit claim atomically.
+            job.withdraw = None
+            if decision != "admitted":
+                self._retire_judgment(job, decision)
+                return
+            job.dispatched = True
+            self._calls.append((now, None if priority or req.explicit else req.intent_revision))
+            if isinstance(reasoner, MessageReasoner):
+                return await reasoner.invoke(*messages)  # noqa: LLM_INPUT_BUDGET # submit bounded both frozen strings.
+            return await reasoner(req.question, req._facts())
+
+    async def _run(self, job: _Job, reasoner, messages: tuple[str, str]) -> None:
         self._check(job)
         if job.done.is_set():
             return
@@ -372,23 +397,25 @@ class DeliberationService:
                 self._check(job)
                 if job.done.is_set():
                     return
-            now = asyncio.get_running_loop().time()
-            if not self._available(now):
-                self._retire_judgment(job, "budget")
+            async with AsyncExitStack() as stack:
+                if isinstance(reasoner, PreparedReasoner):
+                    if pool is not None:
+                        decision = pool.preflight_deliberation(
+                            req.role_id, explicit=job.withdraw is not None,
+                            available=lambda: self._available(asyncio.get_running_loop().time()),
+                        )
+                        if decision != "available":
+                            self._retire_judgment(job, decision)
+                            return
+                    permit = pool.prepare_deliberation() if pool is not None else nullcontext(True)
+                    with permit as allowed:
+                        if not allowed:
+                            self._retire_judgment(job, "busy")
+                            return
+                        reasoner = await stack.enter_async_context(reasoner.open())
+                raw = await self._dispatch(job, reasoner, messages)
+            if job.done.is_set():
                 return
-            priority = job.withdraw is not None
-            slot = (pool.admission(req.role_id, "deliberation",
-                                   contender_id=job.request_id if priority else None)
-                    if pool is not None else nullcontext("admitted"))
-            with slot as decision:
-                # The shared pool transferred the explicit claim atomically.
-                job.withdraw = None
-                if decision != "admitted":
-                    self._retire_judgment(job, decision)
-                    return
-                job.dispatched = True
-                self._calls.append((now, None if priority or req.explicit else req.intent_revision))
-                raw = await job.call()
             try:
                 advice = parse_advice(raw, set(req._facts()))
                 if req.require_all and len(advice.depends_on) != len(req.facts):
@@ -409,7 +436,6 @@ class DeliberationService:
         self._check(job)
         if job.done.is_set():
             return
-        job.call = None
         job.result = result
         job.done.set()
         assert job.timer is not None

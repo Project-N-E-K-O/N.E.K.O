@@ -998,10 +998,17 @@ window.forceUnlockVRM = function () {
     }
 };
 
+const restoreVrmFloatingButtonsIfNeeded = (mgr) => {
+    if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return;
+    if (typeof mgr.setupFloatingButtons !== 'function') return;
+    if (document.getElementById('vrm-floating-buttons')) return;
+    mgr.setupFloatingButtons();
+};
+
 // 手动触发主页VRM模型检查的函数
 window.checkAndLoadVRM = async function () {
-    // 角色卡导出页不自动加载
-    if (window._cardExportPage || window.__nekoPageModelConfigPending) return;
+    // 角色卡导出页、配置启动待定或在途模型热重载期间不自动加载
+    if (window._cardExportPage || window.__nekoPageModelConfigPending || window._modelReloadInFlight) return;
     // 使用共享锁，避免与 initVRMModel 并发
     if (window._isVRMLoading) return;
     window._isVRMLoading = true;
@@ -1010,8 +1017,17 @@ window.checkAndLoadVRM = async function () {
         const currentSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
         return currentType === 'live3d' ? (currentSub || 'vrm') : currentType;
     };
+    const isHiddenByModelManager = () => typeof window.isMainUIHiddenByModelManager === 'function'
+        && window.isMainUIHiddenByModelManager() === true;
+    const hasTemporaryRuntimeAvatarOverride = () => Boolean(
+        window.__nekoTemporaryAvatarOverrideActive === true
+        || window.nekoYuiGuideLive2dPreparing === true
+        || window.universalTutorialManager?._yuiGuideLifecycleActive === true
+        || window.universalTutorialManager?.isActive === true
+    );
     const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
     const initialLocalRenderer = getLocalRenderer();
+    const initialReloadGeneration = Number(window._modelReloadGeneration) || 0;
     try {
         // 确保配置已同步 (防止直接调用此函数时配置还没加载) 
         if (!window.VRM_PATHS.isLoaded) {
@@ -1025,7 +1041,8 @@ window.checkAndLoadVRM = async function () {
             return;
         }
         const isStillCurrentVrmCheck = () => {
-            if (window._cardExportPage || window.__nekoPageModelConfigPending) return false;
+            if (window._cardExportPage || window.__nekoPageModelConfigPending || window._modelReloadInFlight) return false;
+            if ((Number(window._modelReloadGeneration) || 0) !== initialReloadGeneration) return false;
             if (window.appState?.isSwitchingCatgirl) return false;
             if (currentLanlanName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentLanlanName) {
                 return false;
@@ -1059,14 +1076,25 @@ window.checkAndLoadVRM = async function () {
             return;
         }
 
-        const modelType = catgirlConfig.model_type || 'live2d';
-        if (modelType !== 'vrm') {
+        const rawModelType = String(catgirlConfig.model_type || 'live2d').trim().toLowerCase();
+        const rawLive3dSubType = String(
+            catgirlConfig._reserved?.avatar?.live3d_sub_type
+            || catgirlConfig.live3d_sub_type
+            || ''
+        ).trim().toLowerCase();
+        const newModelPath = catgirlConfig.vrm || catgirlConfig._reserved?.avatar?.vrm?.model_path || '';
+        const isServerVrm = rawModelType === 'vrm'
+            || (rawModelType === 'live3d' && rawLive3dSubType !== 'mmd'
+                && (rawLive3dSubType === 'vrm' || Boolean(newModelPath)));
+        if (!isServerVrm) {
+            if (!isHiddenByModelManager()) {
+                window.__nekoDeferredVrmCheckAfterMainUIShow = false;
+            }
             console.debug('[VRM Check] 当前角色不是 VRM 模式，跳过检查');
             return;
         }
 
         // 3. 获取VRM路径
-        const newModelPath = catgirlConfig.vrm || '';
         if (!newModelPath) {
             console.debug('[VRM Check] VRM 路径为空，跳过检查');
             return;
@@ -1075,24 +1103,75 @@ window.checkAndLoadVRM = async function () {
             return;
         }
 
-        // 4. 显示VRM容器，智能视觉切换
-        const vrmContainer = document.getElementById('vrm-container');
-        if (vrmContainer) {
-            vrmContainer.style.display = 'block';
-        }
-
-        // 隐藏Live2D容器，避免UI重叠
-        const live2dContainer = document.getElementById('live2d-container');
-        if (live2dContainer) {
-            live2dContainer.style.display = 'none';
-        }
-
-        // 删除Live2D的浮动按钮和锁图标，而不是只隐藏
-        cleanupLive2DUIElements();
-
-        // 5. 检查VRM管理器
+        // 4. 先确认 VRM 管理器就绪，避免卸载其他形象后因缺管理器留下空白
         if (!window.vrmManager) {
             return;
+        }
+
+        // 5. 跨类型兜底清理状态快照：延后至 VRM 确认加载成功后再经 AvatarRuntimeHost 卸载其他形象，
+        // 避免 VRM 初始化/加载失败时前一个 MMD/PNGTuber/Live2D 已被隐藏导致空白，同时避免稳态 visibilitychange
+        // 无谓推进 switchToken 或打断其他运行时
+        const hostForCheck = window.AvatarRuntimeHost;
+        const localRendererBeforeCleanup = getLocalRenderer();
+        const hostActiveBeforeCleanup = typeof hostForCheck?.getActiveKind === 'function'
+            ? (hostForCheck.getActiveKind() || '')
+            : '';
+        const isOtherContainerVisible = (containerId) => {
+            const el = document.getElementById(containerId);
+            if (!el) return false;
+            if (el.classList && el.classList.contains('hidden')) return false;
+            const display = el.style?.display;
+            return Boolean(display && display !== 'none');
+        };
+        let hasOtherVisibleContainer = false;
+        let hasOtherMountedAdapter = false;
+        ['live2d', 'mmd', 'pngtuber'].forEach((kind) => {
+            const adapter = hostForCheck?.getAdapter?.(kind);
+            if (adapter && typeof adapter.isMounted === 'function') {
+                try {
+                    if (adapter.isMounted()) hasOtherMountedAdapter = true;
+                } catch (_e) { /* ignore */ }
+            }
+            if (isOtherContainerVisible(`${kind}-container`)) {
+                hasOtherVisibleContainer = true;
+            }
+        });
+        const isCrossTypeFallback = localRendererBeforeCleanup !== 'vrm'
+            || (Boolean(hostActiveBeforeCleanup) && hostActiveBeforeCleanup !== 'vrm');
+        // 教程临时 Live2D / 模型同步临时覆盖活跃时，本地非 VRM 属于有意覆盖而非跨类型漂移，
+        // 严禁在此窗口卸载临时形象或把 lanlan_config 改回 VRM。
+        if (isCrossTypeFallback && hasTemporaryRuntimeAvatarOverride()) {
+            console.debug('[VRM Check] 临时/教程形象覆盖进行中，跳过跨类型 VRM 兜底');
+            return;
+        }
+        const hasOtherAvatarInGoodbyeOrReturn = () => ['live2d', 'mmd', 'pngtuber'].some((kind) => {
+            const mgr = hostForCheck?.getAdapter?.(kind)?.getManager?.() || window[`${kind}Manager`];
+            return Boolean(mgr && (mgr._goodbyeClicked || mgr._isInReturnState));
+        });
+        // 目标 VRM 或当前在屏其他形象处于离开/返回态时，不得静默执行跨类型 VRM 交接。
+        if (isCrossTypeFallback && (
+            window.vrmManager?._goodbyeClicked
+            || window.vrmManager?._isInReturnState
+            || hasOtherAvatarInGoodbyeOrReturn()
+        )) {
+            console.debug('[VRM Check] 目标 VRM 或当前形象处于离开/返回状态，跳过跨类型 VRM 交接');
+            return;
+        }
+        const needsCrossTypeCleanup = isCrossTypeFallback || hasOtherMountedAdapter || hasOtherVisibleContainer;
+        const vrmContainer = document.getElementById('vrm-container');
+        const vrmContainerWasHiddenBefore = Boolean(
+            vrmContainer && (vrmContainer.style?.display === 'none' || vrmContainer.classList?.contains('hidden'))
+        );
+
+        // 非跨类型兜底场景下按既有行为预先显示 VRM 容器（请安/返回态或模型管理器隐藏主界面时禁止取消隐藏）；
+        // 跨类型兜底场景延后至 VRM 模型加载成功后统一切换，防止加载失败遮挡旧形象
+        if (!needsCrossTypeCleanup
+            && vrmContainer
+            && !window.vrmManager?._goodbyeClicked
+            && !window.vrmManager?._isInReturnState
+            && !isHiddenByModelManager()) {
+            vrmContainer.classList.remove('hidden');
+            vrmContainer.style.display = 'block';
         }
 
         // 6. 使用统一的路径转换工具函数
@@ -1101,66 +1180,123 @@ window.checkAndLoadVRM = async function () {
             ? convertedPath.split('/').map(encodeURIComponent).join('/') : convertedPath;
 
         const checkVrmManager = window.vrmManager;
+        let checkLoadToken = null;
+        let needReload = false;
+        const restoreFailedCrossTypeVrmContainer = () => {
+            if (!needsCrossTypeCleanup || !vrmContainerWasHiddenBefore || !isStillCurrentVrmCheck()) {
+                return;
+            }
+            if (needReload && checkLoadToken != null && window.vrmManager?._activeLoadToken !== checkLoadToken) {
+                return;
+            }
+            const activeKindNow = typeof hostForCheck?.getActiveKind === 'function'
+                ? (hostForCheck.getActiveKind() || '')
+                : '';
+            if (activeKindNow === 'vrm') {
+                return;
+            }
+            if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
+                try { window.vrmManager.pauseRendering(); } catch (_) { /* ignore */ }
+            }
+            if (vrmContainer) {
+                vrmContainer.style.display = 'none';
+                vrmContainer.classList.add('hidden');
+            }
+        };
+
         // 7. 初始化Three.js场景，传入光照配置（如果存在）
         if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
+            if (isHiddenByModelManager()) {
+                console.debug('[VRM Check] 主界面被模型管理器隐藏，推迟 VRM 冷初始化与渲染循环启动');
+                window.__nekoDeferredVrmCheckAfterMainUIShow = true;
+                return;
+            }
+            window.__nekoDeferredVrmCheckAfterMainUIShow = false;
             const lightingConfig = catgirlConfig.lighting || null;
-            await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+            try {
+                await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+            } catch (vrmInitErr) {
+                restoreFailedCrossTypeVrmContainer();
+                throw vrmInitErr;
+            }
             if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
                 return;
             }
+        } else if (!isHiddenByModelManager()) {
+            window.__nekoDeferredVrmCheckAfterMainUIShow = false;
         }
 
         // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）
         const currentModelUrl = window.vrmManager.currentModel?.url;
-        let needReload = currentModelUrl !== modelUrl;
+        needReload = currentModelUrl !== modelUrl;
 
         const isLocalFileUrl = value => /^\/(?:user_vrm|static\/vrm|workshop)\//.test(value || '');
         if (isLocalFileUrl(currentModelUrl) && isLocalFileUrl(modelUrl)) {
-            // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
-            const getFilename = window._vrmPathUtils?.getFilename;
-            const normalizePath = window._vrmPathUtils?.normalizePath;
+            // Normalize local path segments without turning encoded delimiters
+            // into URL query/fragment syntax. Custom URLs retain exact identity.
+            const normalizeLocalUrl = (value) => {
+                try {
+                    const url = new URL(value, 'http://vrm.local');
+                    return url.pathname.split('/').map(segment =>
+                        encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
+                }
+                catch (_) { return value; }
+            };
+            const currentPath = normalizeLocalUrl(currentModelUrl);
+            const newPath = normalizeLocalUrl(modelUrl);
+            const isWorkshopUrl = value => /^\/workshop\//i.test(value || '');
 
-            if (!getFilename || !normalizePath) {
-                console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
-                needReload = true;
-            } else {
-                // Normalize local path segments without turning encoded delimiters
-                // into URL query/fragment syntax. Custom URLs retain exact identity.
-                const normalizeLocalUrl = (value) => {
-                    try {
-                        const url = new URL(value, 'http://vrm.local');
-                        return url.pathname.split('/').map(segment =>
-                            encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
-                    }
-                    catch (_) { return value; }
-                };
-                const currentPath = normalizeLocalUrl(currentModelUrl);
-                const newPath = normalizeLocalUrl(modelUrl);
-                const currentFilename = getFilename(currentPath);
-                const newFilename = getFilename(newPath);
-
-                // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
-                if (currentFilename && newFilename && currentFilename === newFilename) {
+            if (isWorkshopUrl(currentPath) || isWorkshopUrl(newPath)) {
+                // Workshop 资产按项目 ID 与子目录隔离，不同项目可能共用相同文件名，
+                // 仅当规范化完整路径一致时视为同一资产（等价 URL 编码已在 normalizeLocalUrl 中对齐）。
+                if (currentPath === newPath) {
                     needReload = false;
+                }
+            } else {
+                // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
+                const getFilename = window._vrmPathUtils?.getFilename;
+                const normalizePath = window._vrmPathUtils?.normalizePath;
+
+                if (!getFilename || !normalizePath) {
+                    console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
+                    needReload = true;
                 } else {
-                    // 如果文件名不同，尝试规范化路径匹配
-                    const normalizedCurrent = normalizePath(currentPath);
-                    const normalizedNew = normalizePath(newPath);
-                    if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
+                    const currentFilename = getFilename(currentPath);
+                    const newFilename = getFilename(newPath);
+
+                    // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
+                    if (currentFilename && newFilename && currentFilename === newFilename) {
                         needReload = false;
-                    } else if (currentModelUrl === modelUrl) {
-                        // 最后尝试完整路径精确匹配
-                        needReload = false;
+                    } else {
+                        // 如果文件名不同，尝试规范化路径匹配
+                        const normalizedCurrent = normalizePath(currentPath);
+                        const normalizedNew = normalizePath(newPath);
+                        if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
+                            needReload = false;
+                        } else if (currentModelUrl === modelUrl) {
+                            // 最后尝试完整路径精确匹配
+                            needReload = false;
+                        }
                     }
                 }
             }
         }
+        // 若真实 VRMManager 明确处于未就绪的空闲态（如包围盒无效提前回退为 'idle'），
+        // 即便 URL 相同也必须重新加载；正在 preparing/settling 加载中时不重复触发。
+        if (!needReload && typeof window.vrmManager?._loadState === 'string'
+            && window.vrmManager._loadState === 'idle' && !window.vrmManager._isLoadingModel) {
+            needReload = true;
+        }
 
-        let checkLoadToken = null;
         if (needReload) {
-            const loadingPromise = window.vrmManager.loadModel(modelUrl);
-            checkLoadToken = window.vrmManager?._activeLoadToken;
-            await loadingPromise;
+            try {
+                const loadingPromise = window.vrmManager.loadModel(modelUrl);
+                checkLoadToken = window.vrmManager?._activeLoadToken;
+                await loadingPromise;
+            } catch (vrmLoadErr) {
+                restoreFailedCrossTypeVrmContainer();
+                throw vrmLoadErr;
+            }
         }
 
         // 直接使用刚刚拉取的 catgirlConfig 中的 lighting
@@ -1168,7 +1304,119 @@ window.checkAndLoadVRM = async function () {
             || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)) {
             return;
         }
-        if (checkVrmManager.currentModel?.vrm) {
+        const isVrmLoadReady = typeof checkVrmManager._loadState === 'string'
+            ? checkVrmManager._loadState === 'ready'
+            : true;
+        if (!checkVrmManager.currentModel?.vrm || !isVrmLoadReady) {
+            restoreFailedCrossTypeVrmContainer();
+            return;
+        }
+        const isVrmInGoodbyeOrReturn = Boolean(
+            checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState
+        );
+        if (isCrossTypeFallback && (
+            isVrmInGoodbyeOrReturn
+            || hasOtherAvatarInGoodbyeOrReturn()
+            || hasTemporaryRuntimeAvatarOverride()
+        )) {
+            restoreFailedCrossTypeVrmContainer();
+            return;
+        }
+
+        // VRM 已就绪：此时再卸载其他跨类型运行时，确保加载失败时旧形象不受影响
+        if (needsCrossTypeCleanup) {
+            if (hostForCheck && typeof hostForCheck.unmountOthers === 'function') {
+                const unmountRes = hostForCheck.unmountOthers('vrm', 'switch', {
+                    isStale: () => !isStillCurrentVrmCheck()
+                        || window.vrmManager !== checkVrmManager
+                        || checkVrmManager._isDisposed
+                        || (isCrossTypeFallback && (
+                            Boolean(checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState)
+                            || hasTemporaryRuntimeAvatarOverride()
+                        ))
+                        || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken),
+                    forceAllOthers: isCrossTypeFallback || hasOtherVisibleContainer
+                });
+                const settledUnmount = (unmountRes && typeof unmountRes.then === 'function')
+                    ? await unmountRes
+                    : unmountRes;
+                if (settledUnmount?.stale
+                    || !isStillCurrentVrmCheck()
+                    || window.vrmManager !== checkVrmManager
+                    || checkVrmManager._isDisposed
+                    || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)
+                    || !checkVrmManager.currentModel?.vrm
+                    || (typeof checkVrmManager._loadState === 'string' && checkVrmManager._loadState !== 'ready')) {
+                    return;
+                }
+            } else {
+                // 兼容兜底：无 AvatarRuntimeHost 时隐藏其他容器并清理 Live2D UI
+                ['live2d-container', 'mmd-container', 'pngtuber-container'].forEach((containerId) => {
+                    const containerEl = document.getElementById(containerId);
+                    if (containerEl) {
+                        containerEl.style.display = 'none';
+                    }
+                });
+                if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
+                    window.pngtuberManager.hide();
+                }
+                cleanupLive2DUIElements();
+            }
+        }
+
+        // 同步本地 lanlan_config.model_type 与服务端 VRM 配置保持一致
+        if (window.lanlan_config && window.lanlan_config.lanlan_name === currentLanlanName) {
+            if (rawModelType === 'live3d') {
+                window.lanlan_config.model_type = 'live3d';
+                window.lanlan_config.live3d_sub_type = 'vrm';
+            } else {
+                window.lanlan_config.model_type = 'vrm';
+                window.lanlan_config.live3d_sub_type = '';
+            }
+        }
+        const canPresentVrm = !isVrmInGoodbyeOrReturn && !isHiddenByModelManager();
+        if (canPresentVrm) {
+            if (vrmContainer) {
+                vrmContainer.classList.remove('hidden');
+                vrmContainer.style.display = 'block';
+                vrmContainer.style.visibility = 'visible';
+                if (typeof vrmContainer.style.removeProperty === 'function') {
+                    vrmContainer.style.removeProperty('pointer-events');
+                }
+            }
+            const vrmCanvas = document.getElementById('vrm-canvas') || checkVrmManager.renderer?.domElement;
+            if (vrmCanvas && vrmCanvas.style) {
+                if (vrmCanvas.style.display === 'none') {
+                    vrmCanvas.style.display = 'block';
+                }
+                vrmCanvas.style.visibility = 'visible';
+                vrmCanvas.style.pointerEvents = 'auto';
+            }
+            if (checkVrmManager.renderer?.domElement && checkVrmManager.renderer.domElement !== vrmCanvas
+                && checkVrmManager.renderer.domElement.style) {
+                if (checkVrmManager.renderer.domElement.style.display === 'none') {
+                    checkVrmManager.renderer.domElement.style.display = 'block';
+                }
+                checkVrmManager.renderer.domElement.style.visibility = 'visible';
+                checkVrmManager.renderer.domElement.style.pointerEvents = 'auto';
+            }
+            // 空闲低频模式（_idleTickMode）下 _animationFrameId 亦为空，不得借 resumeRendering 打破空闲降帧
+            if (!checkVrmManager._animationFrameId
+                && !checkVrmManager._idleTickMode
+                && typeof checkVrmManager.resumeRendering === 'function') {
+                checkVrmManager.resumeRendering();
+            }
+            // 跨类型从 Live2D/MMD/PNGTuber 切回 VRM 时，loadModel 期间 lanlan_config 尚未同步为 vrm，
+            // setupFloatingButtons 可能被配置守卫跳过；配置同步后在此补建缺失的浮动按钮。
+            restoreVrmFloatingButtonsIfNeeded(checkVrmManager);
+        }
+        const shouldMarkActive = !isVrmInGoodbyeOrReturn && (
+            needsCrossTypeCleanup
+            || needReload
+            || localRendererBeforeCleanup !== 'vrm'
+            || hostActiveBeforeCleanup !== 'vrm'
+        );
+        if (shouldMarkActive) {
             window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
         }
         const lighting = catgirlConfig.lighting;
@@ -1206,7 +1454,7 @@ window.checkAndLoadVRM = async function () {
 // 监听器必须放在函数外面！
 const handleVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
-        if (!isModelManagerPage() && !window._cardExportPage && window.checkAndLoadVRM) {
+        if (!isModelManagerPage() && !window._cardExportPage && !window._modelReloadInFlight && window.checkAndLoadVRM) {
             window.checkAndLoadVRM();
         }
     }
@@ -1245,12 +1493,7 @@ function createVRMAvatarAdapter() {
                 }
             });
     };
-    const restoreFloatingButtonsIfNeeded = (mgr) => {
-        if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return;
-        if (typeof mgr.setupFloatingButtons !== 'function') return;
-        if (document.getElementById('vrm-floating-buttons')) return;
-        mgr.setupFloatingButtons();
-    };
+    const restoreFloatingButtonsIfNeeded = restoreVrmFloatingButtonsIfNeeded;
     const hasRequiredVRMModules = () => {
         const existingMgr = getManager();
         if (

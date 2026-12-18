@@ -28,6 +28,7 @@ from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writa
 
 from . import review, runtime
 from ._shared import logger, validate_lanlan_name
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from .post_turn import _track_character_post_turn_task
 
 
@@ -853,23 +854,42 @@ ORGANIZER_CHECK_INTERVAL_SECONDS = 5 * 60
 _ORGANIZER_INITIAL_DELAY_SECONDS = 120
 
 
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _run_organizer_round() -> None:
+    try:
+        if getattr(runtime._config_manager, 'app_docs_dir', None):
+            characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
+            for name in list(characters):
+                if not await review.ais_character_periodic_write_admitted(name):
+                    continue
+                try:
+                    await resume_owed_capture(validate_lanlan_name(name))
+                    await tend_organizer(validate_lanlan_name(name))
+                except Exception as error:
+                    logger.debug(f'[LongTermSync] {name}: organizer check skipped: {error}')
+    except Exception as error:
+        logger.debug(f'[LongTermSync] organizer check skipped: {error}')
+
+
 async def _periodic_organizer_loop():
-    await asyncio.sleep(_ORGANIZER_INITIAL_DELAY_SECONDS)
-    while True:
-        try:
-            if getattr(runtime._config_manager, 'app_docs_dir', None):
-                characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
-                for name in list(characters):
-                    if not await review.ais_character_periodic_write_admitted(name):
-                        continue
-                    try:
-                        await resume_owed_capture(validate_lanlan_name(name))
-                        await tend_organizer(validate_lanlan_name(name))
-                    except Exception as error:
-                        logger.debug(f'[LongTermSync] {name}: organizer check skipped: {error}')
-        except Exception as error:
-            logger.debug(f'[LongTermSync] organizer check skipped: {error}')
-        await asyncio.sleep(ORGANIZER_CHECK_INTERVAL_SECONDS)
+    await default_loop_scheduler.run_loop("organizer")
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="organizer",
+        tick=lambda: _run_organizer_round(),
+        initial_delay=lambda: _ORGANIZER_INITIAL_DELAY_SECONDS,
+        interval=lambda: ORGANIZER_CHECK_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="LongTermSync",
+        loop_factory=lambda: _periodic_organizer_loop(),
+    ),
+    replace=True,
+)
 
 
 def resume_captures(characters):

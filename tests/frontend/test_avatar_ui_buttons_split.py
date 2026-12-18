@@ -1305,6 +1305,57 @@ def _point_at_return_cat(page: Page) -> tuple[float, float]:
     return x, y
 
 
+@pytest.mark.parametrize("playground_lifecycle_page", ["https://neko.test/"], indirect=True)
+def test_gravity_entry_releases_screen_edge_rotation_and_hover(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
+    page.evaluate("""() => {
+        window.__NEKO_DESKTOP_RUNTIME__ = {catArtPointerDwell: true};
+        window.edgePeekLockEnabled = true;
+        container.setAttribute('data-neko-return-visible', 'true');
+        container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
+        window.layer = cat.querySelector('.neko-idle-return-hit-area');
+        NekoCatArtInput.attach(cat, layer);
+        window.catReady = () => {
+            const rect = cat.getBoundingClientRect();
+            return NekoCatArtInput.hasMask(layer) &&
+                cat.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        };
+        window.edgeState = () => ({
+            rotation: getComputedStyle(art).getPropertyValue('--neko-idle-return-edge-transform').trim(),
+            hover: layer.hasAttribute('data-neko-cat-hover-required'),
+            locked: container.hasAttribute('data-edge-peek-locked'),
+            mode: NekoEdgePeekController.getActiveMode(cat)
+        });
+    }""")
+    page.wait_for_function("catReady()", timeout=3000)
+    _, y = _point_at_return_cat(page)
+    # The hover animation replaces the image and its pixel mask.
+    page.wait_for_function("catReady()", timeout=3000)
+    page.mouse.down()
+    page.mouse.move(1, y, steps=3)
+    page.mouse.up()
+    page.wait_for_function("edgeState().mode === 'drag-edge'", timeout=3000)
+    assert page.evaluate("edgeState()") == {
+        "rotation": "rotate(60deg)", "hover": True, "locked": True, "mode": "drag-edge"
+    }
+
+    page.evaluate("nekoIdleCat1Playground.setGravityCatEnabled(true)")
+    page.wait_for_function("cat.__nekoIdleCat1PlaygroundDropState?.active", timeout=3000)
+    assert page.evaluate("edgeState()") == {
+        "rotation": "rotate(0deg)", "hover": False, "locked": False, "mode": None
+    }
+    assert page.evaluate("cat.__nekoIdleCat1PlaygroundDropState.start.bodies.cat.x") == 0
+    page.wait_for_function(
+        "cat.__nekoIdleCat1PlaygroundDropState.bodies.get('cat').grounded && catReady()", timeout=5000
+    )
+    x, y = _point_at_return_cat(page)
+    page.mouse.down()
+    page.mouse.move(x + 40, y - 60)
+    assert page.evaluate("cat.__nekoIdleCat1PlaygroundDropState.draggingBodyId") == "cat"
+    page.mouse.up()
+
+
 def test_window_top_cat_can_retry_drag_after_a_cancelled_press(playground_lifecycle_page: Page):
     page = playground_lifecycle_page
     add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")

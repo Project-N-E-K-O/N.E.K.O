@@ -121,11 +121,200 @@
         }
     }
 
+    const AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'];
+    const LEGACY_AVATAR_MANAGER_KEYS = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager'
+    };
+
+    function getAvatarHost() {
+        const host = window.AvatarRuntimeHost;
+        return host && typeof host === 'object' ? host : null;
+    }
+
+    function normalizeAvatarKind(rawType, rawSubType) {
+        const host = getAvatarHost();
+        if (host && typeof host.normalizeAvatarKind === 'function') {
+            const normalized = host.normalizeAvatarKind(rawType, rawSubType);
+            if (normalized) return normalized;
+        }
+        const type = String(rawType || '').trim().toLowerCase();
+        if (type === 'live3d') {
+            const sub = String(rawSubType || '').trim().toLowerCase();
+            return sub === 'mmd' ? 'mmd' : 'vrm';
+        }
+        if (type === 'live2d' || type === 'vrm' || type === 'mmd' || type === 'pngtuber') {
+            return type;
+        }
+        return null;
+    }
+
+    function getAvatarAdapter(kind) {
+        const host = getAvatarHost();
+        const normalized = normalizeAvatarKind(kind);
+        if (!host || !normalized || typeof host.getAdapter !== 'function') return null;
+        return host.getAdapter(normalized) || null;
+    }
+
+    function getAvatarManager(kind) {
+        const normalized = normalizeAvatarKind(kind);
+        if (!normalized) return null;
+        const adapter = getAvatarAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+            const mgr = adapter.getManager();
+            if (mgr) return mgr;
+        }
+        const legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized];
+        return legacyKey ? (window[legacyKey] || null) : null;
+    }
+
+    function forEachAvatarManager(fn) {
+        if (typeof fn !== 'function') return;
+        const host = getAvatarHost();
+        if (host && typeof host.forEachAdapter === 'function') {
+            const seenKinds = new Set();
+            host.forEachAdapter((adapter, mgr) => {
+                const kind = adapter?.kind || '';
+                if (kind) seenKinds.add(kind);
+                const resolved = mgr || (adapter && typeof adapter.getManager === 'function' ? adapter.getManager() : null);
+                fn(kind, resolved || null, adapter || null);
+            });
+            for (const kind of AVATAR_HOST_KINDS) {
+                if (!seenKinds.has(kind)) {
+                    const fallbackKey = LEGACY_AVATAR_MANAGER_KEYS[kind];
+                    fn(kind, fallbackKey ? (window[fallbackKey] || null) : null, null);
+                }
+            }
+            return;
+        }
+        for (const kind of AVATAR_HOST_KINDS) {
+            fn(kind, getAvatarManager(kind), null);
+        }
+    }
+
+    function getActiveAvatarKind() {
+        const host = getAvatarHost();
+        if (host && typeof host.getActiveKind === 'function') {
+            const active = host.getActiveKind();
+            if (active) return active;
+        }
+        const cfg = window.lanlan_config;
+        return normalizeAvatarKind(cfg?.model_type, cfg?.live3d_sub_type) || 'live2d';
+    }
+
+    function pauseAllAvatarRuntimesForSwitch() {
+        forEachAvatarManager((kind, mgr, adapter) => {
+            try {
+                if (adapter && typeof adapter.pauseRendering === 'function') {
+                    adapter.pauseRendering();
+                } else if (mgr && typeof mgr.pauseRendering === 'function') {
+                    mgr.pauseRendering();
+                }
+                if (kind === 'live2d' && mgr?.pixi_app?.ticker && typeof mgr.pixi_app.ticker.stop === 'function') {
+                    mgr.pixi_app.ticker.stop();
+                } else if (kind === 'vrm' && mgr && !mgr.pauseRendering && mgr._animationFrameId) {
+                    cancelAnimationFrame(mgr._animationFrameId);
+                    mgr._animationFrameId = null;
+                }
+            } catch (_e) { /* ignore */ }
+        });
+    }
+
+    function resumePausedAvatarRuntimeOnRollback(hostOverride) {
+        try {
+            const rollbackHost = hostOverride || window.AvatarRuntimeHost;
+            let rollbackRenderer = configuredRenderer(window.lanlan_config);
+            if (!rollbackRenderer) {
+                const hostActiveKind = typeof rollbackHost?.getActiveKind === 'function'
+                    ? normalizeAvatarKind(rollbackHost.getActiveKind())
+                    : '';
+                if (hostActiveKind) {
+                    rollbackRenderer = hostActiveKind;
+                } else if (String(window.lanlan_config?.model_type || '').trim().toLowerCase() === 'live3d') {
+                    const mmdMgrFallback = rollbackHost?.getAdapter?.('mmd')?.getManager?.() || window.mmdManager || null;
+                    const vrmMgrFallback = rollbackHost?.getAdapter?.('vrm')?.getManager?.() || window.vrmManager || null;
+                    if (mmdMgrFallback?.currentModel && !mmdMgrFallback._isDisposed) {
+                        rollbackRenderer = 'mmd';
+                    } else if (vrmMgrFallback?.currentModel && !vrmMgrFallback._isDisposed) {
+                        rollbackRenderer = 'vrm';
+                    }
+                }
+            }
+            if (rollbackRenderer === 'live2d') {
+                const l2dAdapter = rollbackHost?.getAdapter?.('live2d');
+                const l2dMgr = l2dAdapter?.getManager?.() || window.live2dManager || null;
+                if (l2dAdapter && typeof l2dAdapter.resumeRendering === 'function' && (!l2dMgr || !l2dMgr._goodbyeClicked)) {
+                    l2dAdapter.resumeRendering();
+                }
+                const ticker = l2dMgr?.pixi_app?.ticker;
+                if (ticker && !ticker.started && typeof ticker.start === 'function' && !l2dMgr._goodbyeClicked) {
+                    ticker.start();
+                }
+            } else if (rollbackRenderer === 'vrm') {
+                const vrmAdapter = rollbackHost?.getAdapter?.('vrm');
+                const vrmMgr = vrmAdapter?.getManager?.() || window.vrmManager || null;
+                if (vrmMgr && !vrmMgr._isDisposed && !vrmMgr._goodbyeClicked && !vrmMgr._isInReturnState
+                    && !vrmMgr._animationFrameId && !vrmMgr._idleTickMode) {
+                    if (vrmAdapter && typeof vrmAdapter.resumeRendering === 'function') {
+                        vrmAdapter.resumeRendering();
+                    } else if (typeof vrmMgr.resumeRendering === 'function') {
+                        vrmMgr.resumeRendering();
+                    } else if (typeof vrmMgr.startAnimation === 'function') {
+                        vrmMgr.startAnimation();
+                    }
+                }
+            } else if (rollbackRenderer === 'mmd') {
+                const mmdAdapter = rollbackHost?.getAdapter?.('mmd');
+                const mmdMgr = mmdAdapter?.getManager?.() || window.mmdManager || null;
+                if (mmdMgr && !mmdMgr._isDisposed && !mmdMgr._goodbyeClicked && !mmdMgr._isInReturnState) {
+                    if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function') {
+                        mmdAdapter.resumeRendering();
+                    } else if (typeof mmdMgr.resumeRendering === 'function') {
+                        mmdMgr.resumeRendering();
+                    }
+                }
+            } else if (rollbackRenderer === 'pngtuber') {
+                const pngAdapter = rollbackHost?.getAdapter?.('pngtuber');
+                const pngMgr = pngAdapter?.getManager?.() || window.pngtuberManager || null;
+                if (pngMgr && !pngMgr._isDisposed && !pngMgr._goodbyeClicked && !pngMgr._isInReturnState) {
+                    if (pngAdapter && typeof pngAdapter.resumeRendering === 'function') {
+                        pngAdapter.resumeRendering();
+                    } else if (typeof pngMgr.resumeRendering === 'function') {
+                        pngMgr.resumeRendering();
+                    }
+                }
+            }
+        } catch (_e) { /* ignore */ }
+    }
+
     function resetAvatarLockForCharacterSwitch(modelType) {
         const hiddenByModelManager = isMainUIHiddenByModelManager();
+        const normalizedKind = normalizeAvatarKind(modelType) || 'live2d';
+        const adapter = getAvatarAdapter(normalizedKind);
 
         try {
-            if (modelType === 'vrm' && window.vrmManager) {
+            if (adapter && typeof adapter.setLocked === 'function') {
+                if (normalizedKind === 'live2d') {
+                    adapter.setLocked(false, { updateFloatingButtons: !hiddenByModelManager });
+                } else if (normalizedKind === 'pngtuber') {
+                    const pngMgr = typeof adapter.getManager === 'function' ? adapter.getManager() : null;
+                    if (pngMgr && typeof pngMgr.setLocked === 'function') {
+                        pngMgr.setLocked(false, { updateFloatingButtons: !hiddenByModelManager });
+                    } else {
+                        adapter.setLocked(false);
+                        if (pngMgr && pngMgr.image) {
+                            pngMgr.image.style.pointerEvents = 'auto';
+                            pngMgr.image.classList.remove('is-locked');
+                        }
+                    }
+                } else {
+                    adapter.setLocked(false);
+                    const lockIcon = document.getElementById(`${normalizedKind}-lock-icon`);
+                    if (lockIcon) lockIcon.style.backgroundImage = 'url(/static/icons/unlocked_icon.png)';
+                }
+            } else if (modelType === 'vrm' && window.vrmManager) {
                 if (window.vrmManager.core && typeof window.vrmManager.core.setLocked === 'function') {
                     window.vrmManager.core.setLocked(false);
                 } else if (window.vrmManager.interaction && typeof window.vrmManager.interaction.setLocked === 'function') {
@@ -214,14 +403,21 @@
                 window.hideAllNekoReturnBallContainers(reason);
                 return;
             }
+            const containers = [];
+            forEachAvatarManager((_kind, manager) => {
+                if (manager && manager._returnButtonContainer) {
+                    containers.push(manager._returnButtonContainer);
+                }
+            });
             [
-                window.live2dManager && window.live2dManager._returnButtonContainer,
-                window.vrmManager && window.vrmManager._returnButtonContainer,
-                window.mmdManager && window.mmdManager._returnButtonContainer,
                 document.getElementById('live2d-return-button-container'),
                 document.getElementById('vrm-return-button-container'),
-                document.getElementById('mmd-return-button-container')
-            ].forEach(hideReturnButtonContainer);
+                document.getElementById('mmd-return-button-container'),
+                document.getElementById('pngtuber-return-button-container')
+            ].forEach(el => {
+                if (el) containers.push(el);
+            });
+            containers.forEach(hideReturnButtonContainer);
         };
 
         const clearManagerReturnState = (manager) => {
@@ -233,12 +429,11 @@
         };
 
         try {
-            clearManagerReturnState(window.live2dManager);
-            clearManagerReturnState(window.vrmManager);
-            clearManagerReturnState(window.mmdManager);
-            // pngtuber 的 _isInReturnState/_goodbyeClicked 同样要清，否则切角色后
-            // 工具栏被 return 态早退分支藏掉、Electron 输入桥卡在猫咪态命中测试。
-            clearManagerReturnState(window.pngtuberManager);
+            // 统一经 AvatarRuntimeHost 遍历四端（含 PNGTuber 的 _isInReturnState/_goodbyeClicked），
+            // 防止切角色后工具栏被 return 态早退分支藏掉或 Electron 输入桥卡在猫咪态命中测试。
+            forEachAvatarManager((_kind, manager) => {
+                clearManagerReturnState(manager);
+            });
             hideAllReturnButtonContainers();
 
             window.__nekoGoodbyeSilentState = {
@@ -385,9 +580,12 @@
         );
     }
     function getMountedRenderer(type) {
-        if (type === 'vrm') return window.vrmManager?.currentModel?.vrm;
-        if (type === 'mmd') return window.mmdManager?.currentModel?.mesh;
-        if (type === 'live2d') return window.live2dManager?.getCurrentModel?.() || window.live2dManager?.currentModel;
+        if (type === 'vrm') return getAvatarManager('vrm')?.currentModel?.vrm;
+        if (type === 'mmd') return getAvatarManager('mmd')?.currentModel?.mesh;
+        if (type === 'live2d') {
+            const live2dMgr = getAvatarManager('live2d');
+            return live2dMgr?.getCurrentModel?.() || live2dMgr?.currentModel;
+        }
         return null;
     }
 
@@ -476,8 +674,9 @@
         // committed VRM that has genuinely gone missing needs the switch loader
         // for a same-name HTTP snapshot after that original boot was superseded.
         const hadCommittedVrm = committedRenderer?.name === name && committedRenderer.type === 'vrm';
+        const currentVrmMgr = getAvatarManager('vrm');
         return (!fromSnapshot || hadCommittedVrm) && renderer === 'vrm' && !mounted
-            && !window.vrmManager?._isLoadingModel && !window.isVRMStartupFor?.(name);
+            && !currentVrmMgr?._isLoadingModel && !window.isVRMStartupFor?.(name);
     }
 
     function hasOtherCommittedPageModel(name) {
@@ -611,7 +810,7 @@
         // restoreMMDCanvasForLoadingSession 有 sessionId 门闩匹配，rollback 时无 token，
         // 也用不上。所以这里直接内联恢复逻辑。
         const _restoreDeferredMmdUi = () => {
-            if (!_mmdDeferredDispose || window.mmdManager !== _mmdDeferredDispose) return;
+            if (!_mmdDeferredDispose || getAvatarManager('mmd') !== _mmdDeferredDispose) return;
             try {
                 const mmdContainer = document.getElementById('mmd-container');
                 if (mmdContainer) {
@@ -628,6 +827,17 @@
                 if (typeof _mmdDeferredDispose.setupFloatingButtons === 'function') {
                     _mmdDeferredDispose.setupFloatingButtons();
                 }
+                if (!_mmdDeferredDispose._isDisposed
+                    && !_mmdDeferredDispose._goodbyeClicked
+                    && !_mmdDeferredDispose._isInReturnState) {
+                    const mmdAdapter = getAvatarAdapter('mmd');
+                    if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function'
+                        && mmdAdapter.getManager?.() === _mmdDeferredDispose) {
+                        mmdAdapter.resumeRendering();
+                    } else if (typeof _mmdDeferredDispose.resumeRendering === 'function') {
+                        _mmdDeferredDispose.resumeRendering();
+                    }
+                }
             } catch (recoveryErr) {
                 console.warn('[猫娘切换] MMD UI 恢复出错:', recoveryErr);
             }
@@ -638,7 +848,7 @@
         // 隐藏容器并拆除了浮动按钮，随后 PNGTuber 加载失败或超时回滚回旧角色时调用）。
         const _restoreDeferredVrmUi = (options = {}) => {
             if (configuredRenderer(window.lanlan_config) !== 'vrm') return;
-            const mgr = window.vrmManager;
+            const mgr = window.AvatarRuntimeHost?.getAdapter?.('vrm')?.getManager?.() || window.vrmManager || null;
             if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) return;
             if (mgr._goodbyeClicked || mgr._isInReturnState) return;
             try {
@@ -816,7 +1026,7 @@
             const relay = window._nekoPendingHotSwitchVrm || null;
             if (!relay || !relay.prevVrmConfig) return null;
             if (String(currentConfig?.model_type || '').trim().toLowerCase() !== 'pngtuber') return null;
-            const mgr = window.vrmManager;
+            const mgr = window.AvatarRuntimeHost?.getAdapter?.('vrm')?.getManager?.() || window.vrmManager || null;
             if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return null;
             if (relay.manager !== mgr || relay.model !== mgr.currentModel) return null;
             if ((mgr._activeLoadToken ?? null) !== relay.expectedVrmToken) return null;
@@ -880,7 +1090,8 @@
                 );
             }
             // A cold switch may time out before VRM has a mounted object to mark.
-            if (coldVrmLoad && window.vrmManager === coldVrmLoad.manager
+            const vrmMgrForColdCheck = window.AvatarRuntimeHost?.getAdapter?.('vrm')?.getManager?.() || window.vrmManager || null;
+            if (coldVrmLoad && vrmMgrForColdCheck === coldVrmLoad.manager
                 && coldVrmLoad.manager._isLoadingModel && coldVrmLoad.manager._activeLoadToken === coldVrmLoad.token) {
                 retiredColdVrmLoads.set(coldVrmLoad.manager, coldVrmLoad.token);
             }
@@ -899,10 +1110,11 @@
                 if (pendingHotVrmRelay && window._nekoPendingHotSwitchVrm === pendingHotVrmRelay) {
                     window._nekoPendingHotSwitchVrm = null;
                 }
+                const pngMgrForRollback = window.AvatarRuntimeHost?.getAdapter?.('pngtuber')?.getManager?.() || window.pngtuberManager || null;
                 if (pendingHotVrmRelay?.provisionalShown
-                    && window.pngtuberManager
-                    && typeof window.pngtuberManager.hide === 'function') {
-                    try { window.pngtuberManager.hide(); } catch (_e) { /* ignore */ }
+                    && pngMgrForRollback
+                    && typeof pngMgrForRollback.hide === 'function') {
+                    try { pngMgrForRollback.hide(); } catch (_e) { /* ignore */ }
                 }
                 // Roll back the avatar identity, not the high-water mark of observed receipts.
                 if (isChatFollower && S._committedChatScopeRevision !== undefined) {
@@ -1248,15 +1460,13 @@
                             clearInterval(_switchOldHeartbeat);
                         }
                     } catch (_e) { /* ignore socket cleanup failures */ }
-                    // MMD UI 处理：只在 socket 也回滚到旧 ws 时才显示旧 MMD（与 catch 路径
-                    // line ~1716 的 `S.socket === _switchOldSocket` guard 对偶）。新 ws 已抢占
-                    // S.socket 时显示旧 MMD 会跟后端会话错配（前端 lanlan_config 回滚到旧角色
-                    // 但 server 在和新角色通过新 ws 对话），dispose 旧实例既消除错配又避免 GPU
-                    // 泄漏。watchdog 后 async chain 苏醒进 catch 是 stale 路径，finally 的
-                    // isFailedNoRecovery 因 isCurrentAttempt=false 不触发——这里不显式 dispose
-                    // 就漏（与连接态正常 commit 后的 connected-replaced 边界 case 同源）。
-                    if (_switchOldSocket && S.socket === _switchOldSocket) {
-                        _restoreDeferredVrmUi();
+                    // 渲染与延迟 UI 回滚：只要没有新 socket 接管（包含入口即 S.socket === null
+                    // 的跨窗口/断联态），就恢复入口 pauseAllAvatarRuntimesForSwitch 暂停的旧形象
+                    // 及延迟隐藏的 VRM/MMD UI；若新 ws 已抢占 S.socket，则 dispose 旧 MMD 避免
+                    // 与后端新会话错配及 GPU 泄漏。
+                    if (!S.socket || S.socket === _switchOldSocket) {
+                        resumePausedAvatarRuntimeOnRollback(getAvatarHost());
+                        _restoreDeferredVrmUi({ skipResume: true });
                         _restoreDeferredMmdUi();
                     } else {
                         _disposeDeferredMmd();
@@ -1321,20 +1531,8 @@
             const currentSwitchId = Symbol();
             window._currentCatgirlSwitchId = currentSwitchId;
 
-            // 0. 紧急制动：立即停止所有渲染循环
-            // 停止 Live2D Ticker
-            if (window.live2dManager && window.live2dManager.pixi_app && window.live2dManager.pixi_app.ticker) {
-                window.live2dManager.pixi_app.ticker.stop();
-            }
-
-            // 停止 VRM 渲染循环（走 pauseRendering：空闲低频模式下 rAF id 为
-            // null，裸字段取消管不到 interval，会让旧模型在后台永久渲染）
-            if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
-                window.vrmManager.pauseRendering();
-            } else if (window.vrmManager && window.vrmManager._animationFrameId) {
-                cancelAnimationFrame(window.vrmManager._animationFrameId);
-                window.vrmManager._animationFrameId = null;
-            }
+            // 0. 紧急制动：立即通过 AvatarRuntimeHost 停止所有活跃渲染循环
+            pauseAllAvatarRuntimesForSwitch();
 
             // 1. 获取新角色的配置（包括 model_type）
             const charResponse = await fetch('/api/characters');
@@ -1430,6 +1628,7 @@
 
             // 清理 VRM 资源（参考 index.html 的清理逻辑）
             try {
+                const vrmMgr = getAvatarManager('vrm');
 
                 // 隐藏容器
                 const vrmContainer = document.getElementById('vrm-container');
@@ -1439,52 +1638,52 @@
                 }
 
                 // 【关键修复】调用 cleanupUI 来完全清理 VRM UI 资源（包括浮动按钮、锁图标和"请她回来"按钮）
-                if (window.vrmManager && typeof window.vrmManager.cleanupUI === 'function') {
-                    window.vrmManager.cleanupUI();
+                if (vrmMgr && typeof vrmMgr.cleanupUI === 'function') {
+                    vrmMgr.cleanupUI();
                 }
 
-                if (window.vrmManager) {
+                if (vrmMgr) {
                     // 1. 停止动画循环（走 pauseRendering，理由同上：兼容空闲低频模式）
-                    if (typeof window.vrmManager.pauseRendering === 'function') {
-                        window.vrmManager.pauseRendering();
-                    } else if (window.vrmManager._animationFrameId) {
-                        cancelAnimationFrame(window.vrmManager._animationFrameId);
-                        window.vrmManager._animationFrameId = null;
+                    if (typeof vrmMgr.pauseRendering === 'function') {
+                        vrmMgr.pauseRendering();
+                    } else if (vrmMgr._animationFrameId) {
+                        cancelAnimationFrame(vrmMgr._animationFrameId);
+                        vrmMgr._animationFrameId = null;
                     }
 
                     // 2. 停止VRM动画并立即清理状态（用于角色切换）
-                    if (window.vrmManager.animation) {
+                    if (vrmMgr.animation) {
                         // 立即重置动画状态，不等待淡出完成
-                        if (typeof window.vrmManager.animation.reset === 'function') {
-                            window.vrmManager.animation.reset();
+                        if (typeof vrmMgr.animation.reset === 'function') {
+                            vrmMgr.animation.reset();
                         } else {
-                            window.vrmManager.animation.stopVRMAAnimation();
+                            vrmMgr.animation.stopVRMAAnimation();
                         }
                     }
 
                     // 3. 清理模型（从场景中移除，但不销毁scene）
-                    if (window.vrmManager.currentModel && window.vrmManager.currentModel.vrm) {
-                        const vrm = window.vrmManager.currentModel.vrm;
+                    if (vrmMgr.currentModel && vrmMgr.currentModel.vrm) {
+                        const vrm = vrmMgr.currentModel.vrm;
                         if (vrm.scene) {
                             vrm.scene.visible = false;
-                            if (window.vrmManager.scene) {
-                                window.vrmManager.scene.remove(vrm.scene);
+                            if (vrmMgr.scene) {
+                                vrmMgr.scene.remove(vrm.scene);
                             }
                         }
                     }
 
                     // 4. 清理动画混合器
-                    if (window.vrmManager.animationMixer) {
-                        window.vrmManager.animationMixer.stopAllAction();
-                        window.vrmManager.animationMixer = null;
+                    if (vrmMgr.animationMixer) {
+                        vrmMgr.animationMixer.stopAllAction();
+                        vrmMgr.animationMixer = null;
                     }
 
                     // 5. 清理场景中剩余的模型对象（但保留光照、相机和控制器）
                     // 注意：vrm.scene 已经在上面（步骤3）从场景中移除了
                     // 这里只需要清理可能残留的其他模型对象
-                    if (window.vrmManager.scene) {
+                    if (vrmMgr.scene) {
                         const childrenToRemove = [];
-                        window.vrmManager.scene.children.forEach((child) => {
+                        vrmMgr.scene.children.forEach((child) => {
                             // 只移除模型相关的对象，保留光照、相机和控制器
                             if (!child.isLight && !child.isCamera) {
                                 // 检查是否是VRM模型场景（通过检查是否有 SkinnedMesh）
@@ -1503,17 +1702,17 @@
                         });
                         // 移除模型对象
                         childrenToRemove.forEach(child => {
-                            window.vrmManager.scene.remove(child);
+                            vrmMgr.scene.remove(child);
                         });
                     }
 
                     // 6. 隐藏渲染器（但不销毁）
-                    if (window.vrmManager.renderer && window.vrmManager.renderer.domElement) {
-                        window.vrmManager.renderer.domElement.style.display = 'none';
+                    if (vrmMgr.renderer && vrmMgr.renderer.domElement) {
+                        vrmMgr.renderer.domElement.style.display = 'none';
                     }
 
                     // 7. 重置模型引用
-                    window.vrmManager.currentModel = null;
+                    vrmMgr.currentModel = null;
                     // 不在这里设置 _goodbyeClicked = true，因为这会永久短路 showCurrentModel
                     // 标志会在 finally 块中统一重置，或在加载新模型时清除
                 }
@@ -1524,6 +1723,7 @@
 
             // 清理 Live2D 资源（参考 index.html 的清理逻辑）
             try {
+                const live2dMgr = getAvatarManager('live2d');
 
                 // 隐藏容器
                 const live2dContainer = document.getElementById('live2d-container');
@@ -1553,32 +1753,32 @@
                     document.querySelectorAll('#live2d-lock-icon').forEach(el => el.remove());
                 }
 
-                if (window.live2dManager) {
+                if (live2dMgr) {
                     // 1. 使用 Live2DManager 的统一清理入口。
                     // 只 destroy currentModel 会绕过 removeModel() 中的 ticker 回调、鼠标跟踪、
                     // idle motion 定时器、浮动按钮 ticker 等清理逻辑；这些残留会在 PIXI ticker
                     // 每帧继续运行，角色卡切换几次后表现为持续低 FPS。
-                    if (typeof window.live2dManager.removeModel === 'function') {
-                        await window.live2dManager.removeModel({ skipCloseWindows: true });
-                    } else if (window.live2dManager.currentModel) {
+                    if (typeof live2dMgr.removeModel === 'function') {
+                        await live2dMgr.removeModel({ skipCloseWindows: true });
+                    } else if (live2dMgr.currentModel) {
                         // 兼容兜底：旧版本没有 removeModel 时仍尽量销毁模型。
-                        if (typeof window.live2dManager.currentModel.destroy === 'function') {
-                            window.live2dManager.currentModel.destroy({ children: true });
+                        if (typeof live2dMgr.currentModel.destroy === 'function') {
+                            live2dMgr.currentModel.destroy({ children: true });
                         }
-                        window.live2dManager.currentModel = null;
+                        live2dMgr.currentModel = null;
                     }
 
                     // 2. 停止 ticker（但保留 pixi_app，以便 Live2D 分支加载完成后重启）。
                     // removeModel() 为了让空舞台保持可恢复会重启 ticker；切到非 Live2D 时必须再次停掉。
-                    if (window.live2dManager.pixi_app && window.live2dManager.pixi_app.ticker) {
+                    if (live2dMgr.pixi_app && live2dMgr.pixi_app.ticker) {
                         if (effectiveModelType !== 'live2d') {
-                            window.live2dManager.pixi_app.ticker.stop();
+                            live2dMgr.pixi_app.ticker.stop();
                         }
                     }
 
                     // 3. 清理舞台残留（但不销毁 pixi_app）
-                    if (window.live2dManager.pixi_app && window.live2dManager.pixi_app.stage) {
-                        window.live2dManager.pixi_app.stage.removeChildren();
+                    if (live2dMgr.pixi_app && live2dMgr.pixi_app.stage) {
+                        live2dMgr.pixi_app.stage.removeChildren();
                     }
                 }
 
@@ -1593,6 +1793,7 @@
 
             // 清理 MMD 资源
             try {
+                const mmdMgr = getAvatarManager('mmd');
                 // 隐藏容器
                 const mmdContainer = document.getElementById('mmd-container');
                 if (mmdContainer) {
@@ -1608,13 +1809,15 @@
                 // MMD→MMD 切换时需要完全销毁旧实例，避免新旧 GPU/物理 world 实例并存；
                 // MMD→非 MMD 切换时延后到 commit 之后销毁，让中途失败 rollback 还能让旧
                 // MMD 模型重新可见——否则用户看到空白模型区只能再切一次或刷新。
-                if (window.mmdManager && typeof window.mmdManager.dispose === 'function') {
+                if (mmdMgr && typeof mmdMgr.dispose === 'function') {
                     if (effectiveModelType === 'mmd') {
                         console.log('[猫娘切换] 完全销毁旧 MMD 管理器实例（MMD→MMD）');
-                        window.mmdManager.dispose();
-                        window.mmdManager = null;
+                        mmdMgr.dispose();
+                        if (window.mmdManager === mmdMgr) {
+                            window.mmdManager = null;
+                        }
                     } else {
-                        _mmdDeferredDispose = window.mmdManager;
+                        _mmdDeferredDispose = mmdMgr;
                         console.log('[猫娘切换] 延后旧 MMD 实例 dispose 到 commit（MMD→', effectiveModelType, '）');
                     }
                 }
@@ -1636,8 +1839,9 @@
                 if (renderer === 'pngtuber' && previousLanlanConfig.lanlan_name) {
                     pngtuberHiddenByAttempt = true;
                 }
-                if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-                    window.pngtuberManager.hide();
+                const pngtuberMgr = getAvatarManager('pngtuber');
+                if (pngtuberMgr && typeof pngtuberMgr.hide === 'function') {
+                    pngtuberMgr.hide();
                 }
                 if (typeof window.cleanupPNGTuberOverlayUI === 'function') {
                     window.cleanupPNGTuberOverlayUI();
@@ -1774,6 +1978,8 @@
 
             // 4. 根据模型类型加载相应的模型
             console.log('[猫娘切换] 检测到模型类型:', modelType, '有效类型:', effectiveModelType);
+            window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+            window.__nekoTemporaryAvatarOverrideActive = false;
             if (!supportsLocalModelRuntime()) {
                 console.log('[猫娘切换] 当前页面不加载本地模型，跳过模型热切换');
                 // chat.html 不走模型分支，在此显式恢复 composer（兜底 onclose 路径）
@@ -1801,13 +2007,41 @@
                 if (window.lanlan_config) {
                     window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                 }
-                await window.loadPNGTuberAvatar(pngtuberConfig, {
-                    isCurrent: () => S._currentSwitchAttemptId === myAttemptId
-                });
-                throwIfStale();
-                // 清除 goodbyeClicked 标志，确保新模型可以正常显示（与 VRM/MMD 分支对称）
-                if (window.pngtuberManager) {
-                    window.pngtuberManager._goodbyeClicked = false;
+                let pngtuberSwitchResult = {};
+                const runPngtuberSwitchLoad = async () => {
+                    pngtuberSwitchResult = {};
+                    await window.loadPNGTuberAvatar(pngtuberConfig, {
+                        isCurrent: () => S._currentSwitchAttemptId === myAttemptId,
+                        skipMarkActive: Boolean(getAvatarHost()?.hasAdapter?.('pngtuber')),
+                        resultTarget: pngtuberSwitchResult
+                    });
+                    throwIfStale();
+                };
+                await runPngtuberSwitchLoad();
+                if (pngtuberSwitchResult.stale === true) {
+                    // throwIfStale() 已通过，说明角色切换归属仍在本次 attempt；
+                    // 仅可能被非角色切换来源推进了 pngtuberLoadSequence，重试一次避免误报切换失败。
+                    await runPngtuberSwitchLoad();
+                }
+                if (pngtuberSwitchResult.stale === true) {
+                    throw new Error('PNGTuber switch load superseded');
+                }
+                if (pngtuberSwitchResult.aborted === true) {
+                    throw new Error('PNGTuber switch load aborted');
+                }
+                if (pngtuberSwitchResult.mounted === false && pngtuberSwitchResult.reason === 'load-failed') {
+                    throw new Error('PNGTuber model load failed');
+                }
+                // 清除 goodbyeClicked 标志并恢复渲染（pauseAllAvatarRuntimesForSwitch 会在入口暂停单例 pngtuberManager）
+                const loadedPngMgr = getAvatarManager('pngtuber');
+                if (loadedPngMgr) {
+                    loadedPngMgr._goodbyeClicked = false;
+                }
+                const loadedPngAdapter = getAvatarAdapter('pngtuber');
+                if (loadedPngAdapter && typeof loadedPngAdapter.resumeRendering === 'function') {
+                    loadedPngAdapter.resumeRendering();
+                } else if (loadedPngMgr && typeof loadedPngMgr.resumeRendering === 'function') {
+                    loadedPngMgr.resumeRendering();
                 }
                 resetAvatarLockForCharacterSwitch('pngtuber');
                 restoreChatComposerUnlessModelManagerHidden();
@@ -1899,7 +2133,8 @@
                 }
 
                 // 确保 VRM 管理器已初始化
-                console.log('[猫娘切换] 检查VRM管理器 - 存在:', !!window.vrmManager, '已初始化:', window.vrmManager?._isInitialized);
+                const existingVrmMgr = getAvatarManager('vrm');
+                console.log('[猫娘切换] 检查VRM管理器 - 存在:', !!existingVrmMgr, '已初始化:', existingVrmMgr?._isInitialized);
 
                 // 等待 VRM 模块加载（双保险：事件 + 轮询）
                 // VRMManager 与 VRMCore 由 vrm-init.js 并行加载，加载顺序不确定；
@@ -1967,11 +2202,13 @@
                 // 抛错，污染已经发生了。
                 throwIfStale();
 
-                if (!window.vrmManager) {
-                    window.vrmManager = new window.VRMManager();
+                let vrmMgr = getAvatarManager('vrm');
+                if (!vrmMgr) {
+                    vrmMgr = new window.VRMManager();
+                    window.vrmManager = vrmMgr;
                 }
                 // 每次都清除 goodbyeClicked 标志，确保新模型可以正常显示
-                window.vrmManager._goodbyeClicked = false;
+                vrmMgr._goodbyeClicked = false;
 
                 // 确保容器和 canvas 存在，并初始化 Three.js 场景。
                 // 即使 vrmManager 已初始化也要调用 initThreeJS：在已初始化时是幂等的，
@@ -1986,7 +2223,7 @@
                     }
                 }
                 const lightingConfig = catgirlConfig.lighting || null;
-                await window.vrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+                await vrmMgr.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
                 throwIfStale();
 
                 // 转换路径为 URL（基本格式处理，vrm-core.js 会处理备用路径）
@@ -2046,7 +2283,7 @@
                 }
                 // 加载 VRM 模型（vrm-core.js 内部已实现备用路径机制，会自动尝试 /user_vrm/ 和 /static/vrm/）
                 console.log('[猫娘切换] 开始加载VRM模型:', modelUrl);
-                const manager = window.vrmManager;
+                const manager = getAvatarManager('vrm');
                 const cold = coldTarget?.type === 'vrm' && !manager.currentModel?.vrm;
                 const loading = manager.loadModel(modelUrl);
                 if (cold) coldVrmLoad = { manager, token: manager._activeLoadToken };
@@ -2059,19 +2296,20 @@
                 // startAnimation() 在 VRMManager 上并不存在（typeof 守卫下静默
                 // no-op）；真正的恢复 API 是 resumeRendering()——空闲低频模式引入
                 // pauseRendering 停链后，这条兜底必须真的能把循环拉起来。
-                if (!window.vrmManager._animationFrameId) {
+                const activeVrmMgr = getAvatarManager('vrm');
+                if (activeVrmMgr && !activeVrmMgr._animationFrameId) {
                     console.log('[猫娘切换] VRM渲染循环未启动，手动启动');
-                    if (typeof window.vrmManager.resumeRendering === 'function') {
-                        window.vrmManager.resumeRendering();
-                    } else if (typeof window.vrmManager.startAnimation === 'function') {
-                        window.vrmManager.startAnimation();
+                    if (typeof activeVrmMgr.resumeRendering === 'function') {
+                        activeVrmMgr.resumeRendering();
+                    } else if (typeof activeVrmMgr.startAnimation === 'function') {
+                        activeVrmMgr.startAnimation();
                     }
                 } else {
-                    console.log('[猫娘切换] VRM渲染循环已启动，ID:', window.vrmManager._animationFrameId);
+                    console.log('[猫娘切换] VRM渲染循环已启动，ID:', activeVrmMgr?._animationFrameId);
                 }
 
                 // 应用角色的光照配置（currentSwitchId 在 VRM 分支顶部已刷新）
-                if (catgirlConfig.lighting && window.vrmManager) {
+                if (catgirlConfig.lighting && activeVrmMgr) {
                     const lighting = catgirlConfig.lighting;
 
                     // 确保光照已初始化，如果没有则等待（添加最大重试次数和切换取消条件）
@@ -2089,41 +2327,42 @@
                             return;
                         }
 
-                        if (window.vrmManager?.ambientLight && window.vrmManager?.mainLight &&
-                            window.vrmManager?.fillLight && window.vrmManager?.rimLight) {
+                        const lightMgr = getAvatarManager('vrm');
+                        if (lightMgr?.ambientLight && lightMgr?.mainLight &&
+                            lightMgr?.fillLight && lightMgr?.rimLight) {
                             // 引用全局唯一默认值（定义于 vrm-core.js）
                             const defaultLighting = window.VRM_DEFAULT_LIGHTING || {
                                 ambient: 0.83, main: 1.91, fill: 0.0,
                                 rim: 0.0, top: 0.0, bottom: 0.0
                             };
 
-                            if (window.vrmManager.ambientLight) {
-                                window.vrmManager.ambientLight.intensity = lighting.ambient ?? defaultLighting.ambient;
+                            if (lightMgr.ambientLight) {
+                                lightMgr.ambientLight.intensity = lighting.ambient ?? defaultLighting.ambient;
                             }
-                            if (window.vrmManager.mainLight) {
-                                window.vrmManager.mainLight.intensity = lighting.main ?? defaultLighting.main;
+                            if (lightMgr.mainLight) {
+                                lightMgr.mainLight.intensity = lighting.main ?? defaultLighting.main;
                             }
-                            if (window.vrmManager.fillLight) {
-                                window.vrmManager.fillLight.intensity = lighting.fill ?? defaultLighting.fill;
+                            if (lightMgr.fillLight) {
+                                lightMgr.fillLight.intensity = lighting.fill ?? defaultLighting.fill;
                             }
-                            if (window.vrmManager.rimLight) {
-                                window.vrmManager.rimLight.intensity = lighting.rim ?? defaultLighting.rim;
+                            if (lightMgr.rimLight) {
+                                lightMgr.rimLight.intensity = lighting.rim ?? defaultLighting.rim;
                             }
-                            if (window.vrmManager.topLight) {
-                                window.vrmManager.topLight.intensity = lighting.top ?? defaultLighting.top;
+                            if (lightMgr.topLight) {
+                                lightMgr.topLight.intensity = lighting.top ?? defaultLighting.top;
                             }
-                            if (window.vrmManager.bottomLight) {
-                                window.vrmManager.bottomLight.intensity = lighting.bottom ?? defaultLighting.bottom;
+                            if (lightMgr.bottomLight) {
+                                lightMgr.bottomLight.intensity = lighting.bottom ?? defaultLighting.bottom;
                             }
 
                             // 应用描边粗细设置
                             if (lighting.outlineWidthScale !== undefined && typeof applyVRMOutlineWidth === 'function') {
-                                applyVRMOutlineWidth(lighting.outlineWidthScale, window.vrmManager);
+                                applyVRMOutlineWidth(lighting.outlineWidthScale, lightMgr);
                             }
 
                             // 强制渲染一次，确保光照立即生效
-                            if (window.vrmManager.renderer && window.vrmManager.scene && window.vrmManager.camera) {
-                                window.vrmManager.renderer.render(window.vrmManager.scene, window.vrmManager.camera);
+                            if (lightMgr.renderer && lightMgr.scene && lightMgr.camera) {
+                                lightMgr.renderer.render(lightMgr.scene, lightMgr.camera);
                             }
 
                             // 成功应用，清理定时器
@@ -2191,10 +2430,11 @@
                 }
 
                 // 确保 VRM 渲染器可见
-                if (window.vrmManager && window.vrmManager.renderer && window.vrmManager.renderer.domElement) {
-                    window.vrmManager.renderer.domElement.style.display = 'block';
-                    window.vrmManager.renderer.domElement.style.visibility = 'visible';
-                    window.vrmManager.renderer.domElement.style.opacity = '1';
+                const renderedVrmMgr = getAvatarManager('vrm');
+                if (renderedVrmMgr && renderedVrmMgr.renderer && renderedVrmMgr.renderer.domElement) {
+                    renderedVrmMgr.renderer.domElement.style.display = 'block';
+                    renderedVrmMgr.renderer.domElement.style.visibility = 'visible';
+                    renderedVrmMgr.renderer.domElement.style.opacity = '1';
                     console.log('[猫娘切换] VRM渲染器已设置为可见');
 
                     // 恢复 VRM canvas 的指针事件
@@ -2204,7 +2444,7 @@
                     }
 
                     // 检查canvas的实际状态
-                    const canvas = window.vrmManager.renderer.domElement;
+                    const canvas = renderedVrmMgr.renderer.domElement;
                     const computedStyle = window.getComputedStyle(canvas);
                     console.log('[猫娘切换] VRM Canvas状态 - display:', computedStyle.display, 'visibility:', computedStyle.visibility, 'opacity:', computedStyle.opacity, 'zIndex:', computedStyle.zIndex);
                 } else {
@@ -2227,8 +2467,9 @@
                         console.log('[猫娘切换] VRM按钮已设置为可见');
                     } else {
                         console.warn('[猫娘切换] VRM浮动按钮不存在，尝试重新创建');
-                        if (window.vrmManager && typeof window.vrmManager.setupFloatingButtons === 'function') {
-                            window.vrmManager.setupFloatingButtons();
+                        const delayedVrmMgr = getAvatarManager('vrm');
+                        if (delayedVrmMgr && typeof delayedVrmMgr.setupFloatingButtons === 'function') {
+                            delayedVrmMgr.setupFloatingButtons();
                             const newVrmButtons = document.getElementById('vrm-floating-buttons');
                             console.log('[猫娘切换] 重新创建后VRM按钮存在:', !!newVrmButtons);
                         }
@@ -2295,8 +2536,9 @@
                     vrmCanvasMmd.style.pointerEvents = 'none';
                 }
                 // 【修复】清除 VRM canvas 缓存帧，防止在模型切换窗口期透穿显示旧 VRM 模型
-                if (window.vrmManager && window.vrmManager.renderer) {
-                    try { window.vrmManager.renderer.clear(); } catch (_) { /* ignore */ }
+                const vrmMgrForMmd = getAvatarManager('vrm');
+                if (vrmMgrForMmd && vrmMgrForMmd.renderer) {
+                    try { vrmMgrForMmd.renderer.clear(); } catch (_) { /* ignore */ }
                 }
 
                 // 显示 MMD 容器
@@ -2321,17 +2563,18 @@
                 // 【优化】如果 MMD 管理器已存在且场景有效，复用现有 renderer/scene，
                 // 仅清理旧模型并加载新模型，避免 dispose+重建导致的画布透明窗口期。
                 console.log('[猫娘切换] 初始化/复用 MMD 管理器');
-                if (window.mmdManager && window.mmdManager.scene && window.mmdManager.renderer && !window.mmdManager._isDisposed) {
+                let activeMmdMgr = getAvatarManager('mmd');
+                if (activeMmdMgr && activeMmdMgr.scene && activeMmdMgr.renderer && !activeMmdMgr._isDisposed) {
                     // 复用现有场景：清理旧模型（core._clearModel），保留 renderer/scene/camera
-                    if (window.mmdManager.core) {
-                        try { window.mmdManager.core._clearModel(); } catch (e) { console.warn('[猫娘切换] _clearModel 失败:', e); }
+                    if (activeMmdMgr.core) {
+                        try { activeMmdMgr.core._clearModel(); } catch (e) { console.warn('[猫娘切换] _clearModel 失败:', e); }
                     }
                     // 重置动画状态
-                    if (window.mmdManager.animationModule) {
-                        try { window.mmdManager.animationModule.dispose(); } catch (_) {}
+                    if (activeMmdMgr.animationModule) {
+                        try { activeMmdMgr.animationModule.dispose(); } catch (_) {}
                         // 重新创建动画模块
                         if (typeof MMDAnimation !== 'undefined') {
-                            window.mmdManager.animationModule = new MMDAnimation(window.mmdManager);
+                            activeMmdMgr.animationModule = new MMDAnimation(activeMmdMgr);
                         }
                     }
                     console.log('[猫娘切换] MMD 管理器已复用');
@@ -2344,7 +2587,8 @@
                         initializedManager = await initMMDModel();
                     }
                     throwIfStale();
-                    if (!initializedManager || !window.mmdManager || window.mmdManager._isDisposed) {
+                    activeMmdMgr = getAvatarManager('mmd');
+                    if (!initializedManager || !activeMmdMgr || activeMmdMgr._isDisposed) {
                         console.error('[猫娘切换] MMD 管理器初始化失败');
                         window.MMDLoadingOverlay?.fail(mmdLoadingSessionId, {
                             detail: (window.t && window.t('mmd.managerInitFailed')) || 'MMD 管理器初始化失败'
@@ -2357,86 +2601,78 @@
                     }
                 }
 
-                // 加载 MMD 模型
-                if (window.mmdManager) {
-                    // 重置 goodbyeClicked 标志
-                    window.mmdManager._goodbyeClicked = false;
-                    // 提前获取设置并预置物理开关
-                    let savedSettings = null;
-                    try {
-                        window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'settings' });
-                        const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(newCatgirl) + '/mmd_settings');
-                        throwIfStale();
-                        const settingsData = await settingsRes.json();
-                        throwIfStale();
-                        if (settingsData.success && settingsData.settings) {
-                            savedSettings = settingsData.settings;
-                            if (savedSettings.physics?.enabled != null) {
-                                // mutation 之前再一次 stale 检查：上面两道 throwIfStale 已能拦下
-                                // stale 苏醒在 fetch / json await 之后的场景，但 catch 已加 stale
-                                // rethrow 兜底，这道是局部防御性双保险——将来 try 里多加一个 await
-                                // 时不至于漏。
-                                throwIfStale();
-                                window.mmdManager.enablePhysics = !!savedSettings.physics.enabled;
-                            }
-                        }
-                    } catch (e) {
-                        if (e?.isStaleSwitchAttempt) throw e;
-                        /* ignore - will use current enablePhysics */
-                    }
-                    // settings 段的 catch 故意 swallow 用户态错误，但要把 stale rethrow 出去；
-                    // 同时再做一次显式 stale 检查兜底，避免 stale attempt 在 settings fetch
-                    // 里苏醒后接着调 mmdManager.loadModel 跟 B 并发跑共享的 loadModel。
+                // 加载 MMD 模型（前置 if/else 已保证 activeMmdMgr 存在且未销毁）
+                // 重置 goodbyeClicked 标志
+                activeMmdMgr._goodbyeClicked = false;
+                // 提前获取设置并预置物理开关
+                let savedSettings = null;
+                try {
+                    window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'settings' });
+                    const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(newCatgirl) + '/mmd_settings');
                     throwIfStale();
-                    window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'model' });
-                    await window.mmdManager.loadModel(mmdModelUrl, {
-                        loadingSessionId: mmdLoadingSessionId,
-                        // Texture callbacks may finish after a successful switch has released its attempt.
-                        ownsLoad: () => S._currentSwitchAttemptId === myAttemptId || committedRenderer?.attemptId === myAttemptId,
-                    });
+                    const settingsData = await settingsRes.json();
                     throwIfStale();
-                    console.log('[猫娘切换] MMD 模型加载完成');
-                    resetAvatarLockForCharacterSwitch('mmd');
-
-                    // 应用完整设置（光照、渲染、物理、鼠标跟踪）
-                    if (savedSettings) {
-                        window.mmdManager.applySettings(savedSettings);
-                    }
-
-                    // 播放待机动作（使用已获取的 catgirlConfig，无需重复请求）
-                    const mmdIdleAnimation = catgirlConfig?.mmd_idle_animation;
-                    if (mmdIdleAnimation) {
-                        try {
-                            window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'idle' });
-                            await window.mmdManager.loadAnimation(mmdIdleAnimation);
-                            // playAnimation 之前补 stale 检查：A 卡在 loadAnimation 上苏醒后会
-                            // 直接对 B 接管的 mmdManager 播放 A 的待机动作，串台。catch 已 rethrow
-                            // stale 不会被吞。
+                    if (settingsData.success && settingsData.settings) {
+                        savedSettings = settingsData.settings;
+                        if (savedSettings.physics?.enabled != null) {
+                            // mutation 之前再一次 stale 检查：上面两道 throwIfStale 已能拦下
+                            // stale 苏醒在 fetch / json await 之后的场景，但 catch 已加 stale
+                            // rethrow 兜底，这道是局部防御性双保险——将来 try 里多加一个 await
+                            // 时不至于漏。
                             throwIfStale();
-                            window.mmdManager.playAnimation();
-                            console.log('[猫娘切换] 已播放待机动作:', mmdIdleAnimation);
-                        } catch (idleErr) {
-                            if (idleErr?.isStaleSwitchAttempt) throw idleErr;
-                            console.warn('[猫娘切换] 播放待机动作失败:', idleErr);
+                            activeMmdMgr.enablePhysics = !!savedSettings.physics.enabled;
                         }
-                        throwIfStale();
                     }
-                    window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'done' });
-                    if (window._waitForMMDRenderFrame) {
-                        await window._waitForMMDRenderFrame(window.mmdManager);
-                        throwIfStale();
-                    }
-                    window.MMDLoadingOverlay?.end(mmdLoadingSessionId);
-                    const mmdCanvasReady = document.getElementById('mmd-canvas');
-                    restoreMMDCanvasForLoadingSession(mmdCanvasReady, mmdLoadingSessionId);
-                    mmdLoadingSessionId = '';
-                } else {
-                    console.error('[猫娘切换] MMD 管理器初始化失败');
-                    window.MMDLoadingOverlay?.fail(mmdLoadingSessionId, {
-                        detail: (window.t && window.t('mmd.managerInitFailed')) || 'MMD 管理器初始化失败'
-                    });
-                    mmdLoadingSessionId = '';
+                } catch (e) {
+                    if (e?.isStaleSwitchAttempt) throw e;
+                    /* ignore - will use current enablePhysics */
                 }
+                // settings 段的 catch 故意 swallow 用户态错误，但要把 stale rethrow 出去；
+                // 同时再做一次显式 stale 检查兜底，避免 stale attempt 在 settings fetch
+                // 里苏醒后接着调 mmdManager.loadModel 跟 B 并发跑共享的 loadModel。
+                throwIfStale();
+                window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'model' });
+                await window.mmdManager.loadModel(mmdModelUrl, {
+                    loadingSessionId: mmdLoadingSessionId,
+                    // Texture callbacks may finish after a successful switch has released its attempt.
+                    ownsLoad: () => S._currentSwitchAttemptId === myAttemptId || committedRenderer?.attemptId === myAttemptId,
+                });
+                throwIfStale();
+                console.log('[猫娘切换] MMD 模型加载完成');
+                resetAvatarLockForCharacterSwitch('mmd');
+
+                // 应用完整设置（光照、渲染、物理、鼠标跟踪）
+                if (savedSettings) {
+                    activeMmdMgr.applySettings(savedSettings);
+                }
+
+                // 播放待机动作（使用已获取的 catgirlConfig，无需重复请求）
+                const mmdIdleAnimation = catgirlConfig?.mmd_idle_animation;
+                if (mmdIdleAnimation) {
+                    try {
+                        window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'idle' });
+                        await activeMmdMgr.loadAnimation(mmdIdleAnimation);
+                        // playAnimation 之前补 stale 检查：A 卡在 loadAnimation 上苏醒后会
+                        // 直接对 B 接管的 mmdManager 播放 A 的待机动作，串台。catch 已 rethrow
+                        // stale 不会被吞。
+                        throwIfStale();
+                        activeMmdMgr.playAnimation();
+                        console.log('[猫娘切换] 已播放待机动作:', mmdIdleAnimation);
+                    } catch (idleErr) {
+                        if (idleErr?.isStaleSwitchAttempt) throw idleErr;
+                        console.warn('[猫娘切换] 播放待机动作失败:', idleErr);
+                    }
+                    throwIfStale();
+                }
+                window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'done' });
+                if (window._waitForMMDRenderFrame) {
+                    await window._waitForMMDRenderFrame(activeMmdMgr);
+                    throwIfStale();
+                }
+                window.MMDLoadingOverlay?.end(mmdLoadingSessionId);
+                const mmdCanvasReady = document.getElementById('mmd-canvas');
+                restoreMMDCanvasForLoadingSession(mmdCanvasReady, mmdLoadingSessionId);
+                mmdLoadingSessionId = '';
 
                 if (window.LanLan1) {
                     window.LanLan1.live2dModel = null;
@@ -2450,12 +2686,13 @@
                     if (!isStillActiveSwitchTarget()) return;
                     if (rehideMainUIIfModelManagerOwnsVisibility('character-switch-mmd-delay')) return;
                     const mmdButtons = document.getElementById('mmd-floating-buttons');
+                    const delayedMmdMgr = getAvatarManager('mmd');
                     if (mmdButtons) {
                         mmdButtons.style.removeProperty('display');
                         mmdButtons.style.removeProperty('visibility');
                         mmdButtons.style.removeProperty('opacity');
-                    } else if (window.mmdManager && typeof window.mmdManager.setupFloatingButtons === 'function') {
-                        window.mmdManager.setupFloatingButtons();
+                    } else if (delayedMmdMgr && typeof delayedMmdMgr.setupFloatingButtons === 'function') {
+                        delayedMmdMgr.setupFloatingButtons();
                     }
 
                     const mmdLockIcon = document.getElementById('mmd-lock-icon');
@@ -2470,12 +2707,9 @@
                 // 加载 Live2D 模型
 
                 // 重置goodbyeClicked标志（包括 VRM 的，避免快速切换时遗留）
-                if (window.live2dManager) {
-                    window.live2dManager._goodbyeClicked = false;
-                }
-                if (window.vrmManager) {
-                    window.vrmManager._goodbyeClicked = false;
-                }
+                forEachAvatarManager((_kind, manager) => {
+                    if (manager) manager._goodbyeClicked = false;
+                });
 
                 const modelResponse = await fetch(`/api/characters/current_live2d_model?catgirl_name=${encodeURIComponent(newCatgirl)}`);
                 throwIfStale();
@@ -2494,18 +2728,20 @@
                 }
 
                 // 确保 Manager 存在
-                if (!window.live2dManager && typeof window.Live2DManager === 'function') {
-                    window.live2dManager = new window.Live2DManager();
+                let activeLive2dMgr = getAvatarManager('live2d');
+                if (!activeLive2dMgr && typeof window.Live2DManager === 'function') {
+                    activeLive2dMgr = new window.Live2DManager();
+                    window.live2dManager = activeLive2dMgr;
                 }
 
-                if (!window.live2dManager) {
+                if (!activeLive2dMgr) {
                     console.error('[猫娘切换] Live2DManager 不可用，无法加载模型');
                     throw new Error('Live2DManager unavailable');
                 }
 
                 // 初始化或重用 PIXI
-                if (!window.live2dManager.pixi_app || !window.live2dManager.pixi_app.renderer) {
-                    await window.live2dManager.initPIXI('live2d-canvas', 'live2d-container');
+                if (!activeLive2dMgr.pixi_app || !activeLive2dMgr.pixi_app.renderer) {
+                    await activeLive2dMgr.initPIXI('live2d-canvas', 'live2d-container');
                     throwIfStale();
                 }
 
@@ -2518,7 +2754,7 @@
                         throwIfStale();
                         modelConfig.url = modelData.model_info.path;
 
-                        const preferences = await window.live2dManager.loadUserPreferences();
+                        const preferences = await activeLive2dMgr.loadUserPreferences();
                         throwIfStale();
                         const modelPreferences = preferences ? preferences.find(p => p.model_path === modelConfig.url) : null;
 
@@ -2540,8 +2776,8 @@
                         resetAvatarLockForCharacterSwitch('live2d');
 
                         if (window.LanLan1) {
-                            window.LanLan1.live2dModel = window.live2dManager.getCurrentModel();
-                            window.LanLan1.currentModel = window.live2dManager.getCurrentModel();
+                            window.LanLan1.live2dModel = activeLive2dMgr.getCurrentModel();
+                            window.LanLan1.currentModel = activeLive2dMgr.getCurrentModel();
                         }
 
                         // 确保所有 VRM 锁图标已完全移除（loadModel 内部会调用 setupHTMLLockIcon）
@@ -2549,16 +2785,16 @@
                         document.querySelectorAll('#vrm-lock-icon, #vrm-lock-icon-hidden').forEach(el => el.remove());
 
                         // 【关键修复】确保 PIXI ticker 在模型加载完成后立即启动
-                        if (window.live2dManager?.pixi_app?.ticker) {
+                        if (activeLive2dMgr?.pixi_app?.ticker) {
                             try {
-                                if (!window.live2dManager.pixi_app.ticker.started) {
-                                    window.live2dManager.pixi_app.ticker.start();
+                                if (!activeLive2dMgr.pixi_app.ticker.started) {
+                                    activeLive2dMgr.pixi_app.ticker.start();
                                     console.log('[猫娘切换] Live2D ticker 已启动');
                                 }
                                 // 强制触发一次更新以确保模型正常渲染
-                                const currentModel = window.live2dManager.getCurrentModel();
+                                const currentModel = activeLive2dMgr.getCurrentModel();
                                 if (currentModel && currentModel.internalModel && currentModel.internalModel.coreModel) {
-                                    window.live2dManager.pixi_app.ticker.update();
+                                    activeLive2dMgr.pixi_app.ticker.update();
                                 }
                             } catch (tickerError) {
                                 console.error('[猫娘切换] Ticker 启动失败:', tickerError);
@@ -2589,12 +2825,12 @@
 
                                 resetAvatarLockForCharacterSwitch('live2d');
                                 if (window.LanLan1) {
-                                    window.LanLan1.live2dModel = window.live2dManager.getCurrentModel();
-                                    window.LanLan1.currentModel = window.live2dManager.getCurrentModel();
+                                    window.LanLan1.live2dModel = activeLive2dMgr.getCurrentModel();
+                                    window.LanLan1.currentModel = activeLive2dMgr.getCurrentModel();
                                 }
                                 // 确保 ticker 启动
-                                if (window.live2dManager?.pixi_app?.ticker && !window.live2dManager.pixi_app.ticker.started) {
-                                    window.live2dManager.pixi_app.ticker.start();
+                                if (activeLive2dMgr?.pixi_app?.ticker && !activeLive2dMgr.pixi_app.ticker.started) {
+                                    activeLive2dMgr.pixi_app.ticker.start();
                                 }
                                 console.log('[猫娘切换] 已回退加载默认模型 yui-lolita');
                             } else {
@@ -2655,20 +2891,21 @@
 
                     window.dispatchEvent(new Event('resize'));
 
+                    const delayedLive2dMgr = getAvatarManager('live2d');
                     // 确保 PIXI ticker 正确启动（双重保险）
-                    if (window.live2dManager?.pixi_app?.ticker) {
+                    if (delayedLive2dMgr?.pixi_app?.ticker) {
                         // 强制启动 ticker（即使已经启动也重新启动以确保正常）
                         try {
-                            if (!window.live2dManager.pixi_app.ticker.started) {
-                                window.live2dManager.pixi_app.ticker.start();
+                            if (!delayedLive2dMgr.pixi_app.ticker.started) {
+                                delayedLive2dMgr.pixi_app.ticker.start();
                                 console.log('[猫娘切换] Live2D ticker 延迟启动（双重保险）');
                             }
                             // 确保模型更新循环正在运行
-                            const currentModel = window.live2dManager.getCurrentModel();
+                            const currentModel = delayedLive2dMgr.getCurrentModel();
                             if (currentModel && currentModel.internalModel && currentModel.internalModel.coreModel) {
                                 // 强制触发一次更新以确保模型正常渲染
-                                if (window.live2dManager.pixi_app.ticker) {
-                                    window.live2dManager.pixi_app.ticker.update();
+                                if (delayedLive2dMgr.pixi_app.ticker) {
+                                    delayedLive2dMgr.pixi_app.ticker.update();
                                 }
                             } else {
                                 console.warn('[猫娘切换] Live2D 模型未完全加载，ticker 可能无法正常工作');
@@ -2702,10 +2939,10 @@
                     } else {
                         // 如果锁图标不存在，尝试重新创建
                         // 这可能发生在快速切换模型类型时，锁图标创建被阻止的情况
-                        const currentModel = window.live2dManager?.getCurrentModel();
-                        if (currentModel && window.live2dManager?.setupHTMLLockIcon) {
+                        const currentModel = delayedLive2dMgr?.getCurrentModel();
+                        if (currentModel && delayedLive2dMgr?.setupHTMLLockIcon) {
                             console.log('[锁图标] 锁图标不存在，尝试重新创建');
-                            window.live2dManager.setupHTMLLockIcon(currentModel);
+                            delayedLive2dMgr.setupHTMLLockIcon(currentModel);
                             // 再次尝试显示
                             const newLockIcon = document.getElementById('live2d-lock-icon');
                             if (newLockIcon) {
@@ -2720,10 +2957,39 @@
                 }, 300);
             }
 
+            // 切换完成 commit 点前：先经 AvatarRuntimeHost 卸载残留非目标运行时并立刻校验 stale，
+            // 使用本次切换锁定的 effectiveModelType，避免加载 await 期间共享 lanlan_config 被教程预热改写导致提交错位。
+            const mountedType = normalizeAvatarKind(effectiveModelType) || configuredRenderer(window.lanlan_config);
+            const commitHost = getAvatarHost();
+            if (localModelPage && mountedType && commitHost && typeof commitHost.unmountOthers === 'function') {
+                try {
+                    const unmountRes = commitHost.unmountOthers(mountedType, 'switch', {
+                        forceAllOthers: false,
+                        isStale: () => S._currentSwitchAttemptId !== myAttemptId
+                    });
+                    if (unmountRes && typeof unmountRes.then === 'function') {
+                        await unmountRes;
+                    }
+                } catch (hostUnmountErr) {
+                    if (hostUnmountErr?.isStaleSwitchAttempt) throw hostUnmountErr;
+                    console.warn('[猫娘切换] AvatarRuntimeHost.unmountOthers 失败:', hostUnmountErr);
+                }
+                throwIfStale();
+            }
+
             // 切换完成 commit 点：模型加载完、socket 连上、UI 收尾完成、lanlan_config 已是
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
+            if (localModelPage && window.lanlan_config && mountedType) {
+                if (mountedType === 'mmd' || mountedType === 'vrm') {
+                    window.lanlan_config.model_type = 'live3d';
+                    window.lanlan_config.live3d_sub_type = mountedType;
+                } else {
+                    window.lanlan_config.model_type = mountedType;
+                    window.lanlan_config.live3d_sub_type = '';
+                }
+            }
             // A rollback before this point must keep the old pin and reopen URL.
             if (applyRename) applyRename();
             // IPC can publish the receipt high-water before this handler starts.
@@ -2746,17 +3012,30 @@
             if ((prevFailedRecovery && prevFailedRecovery.name === newCatgirl) || (retryId && localModelPage)) {
                 publishModelRecoveryState(newCatgirl, false, switchRevision, 'recovered', retryId);
             }
-            const mountedType = configuredRenderer(window.lanlan_config);
             if (localModelPage && mountedType !== 'vrm') {
-                try { window.vrmManager?.retireAfterNonVrmCommit?.(); }
+                try { getAvatarManager('vrm')?.retireAfterNonVrmCommit?.(); }
                 catch (error) { console.warn('[猫娘切换] 收尾 VRM 加载失败:', error); }
             }
             const mounted = getMountedRenderer(mountedType);
+            const commitMgr = getAvatarManager(mountedType);
             // Publish the mounted path at the actual commit, never from a retired startup.
-            if (mountedType === 'mmd' && mounted && window.mmdManager.currentModel?.url) {
-                window.mmdModel = window.mmdManager.currentModel.url;
-            } else if (localModelPage && mountedType === 'vrm' && mounted && window.vrmManager.currentModel?.url) {
-                window.vrmModel = window.vrmManager.currentModel.url;
+            if (mountedType === 'mmd' && mounted && commitMgr?.currentModel?.url) {
+                window.mmdModel = commitMgr.currentModel.url;
+            } else if (localModelPage && mountedType === 'vrm' && mounted && commitMgr?.currentModel?.url) {
+                window.vrmModel = commitMgr.currentModel.url;
+            }
+            // 四端切换统一同步提交到 AvatarRuntimeHost（单调 switchToken）
+            if (localModelPage && mountedType && commitHost && typeof commitHost.markActive === 'function') {
+                const commitModelPath = mountedType === 'mmd' || mountedType === 'vrm'
+                    ? (commitMgr?.currentModel?.url || '')
+                    : (mountedType === 'live2d'
+                        ? (commitMgr?._lastLoadedModelPath || '')
+                        : (window.lanlan_config?.pngtuber?.idle_image || ''));
+                commitHost.markActive(mountedType, {
+                    source: 'character-switch',
+                    catgirl: newCatgirl,
+                    modelPath: commitModelPath
+                });
             }
             committedRenderer = mounted
                 ? { name: newCatgirl, revision: switchRevision || 0, attemptId: myAttemptId, type: mountedType, objects: weakRendererSet(mounted) }
@@ -2891,36 +3170,16 @@
                 }
             }
 
-            // 早期失败回滚：若新 socket 未接管（如 /api/characters fetch 抛错），
-            // try 开头的"紧急制动"已停掉 L2D ticker 和 VRM 动画，此处重启回旧模型的渲染循环，
-            // 否则用户看到的是切换失败 toast + 冻结画面。
-            // stale attempt 必须排除：watchdog 触发后 B 已启动但还没跑到 line 486 关 socket 时,
-            // S.socket 仍是 _switchOldSocket，A stale 苏醒进 catch 会满足条件错误地启动旧模型，
-            // 跟 B 后续清理/加载并发打架。用 isStaleAttempt 而非 error.isStaleSwitchAttempt：
-            // 同样覆盖 attempt ownership 检测出的隐式 stale（无标记的真实 reject）。
-            // 注：上面 restorePreviousLanlanConfig 那段也会把 S.socket 从 null 恢复成
-            // _switchOldSocket，所以这里的 === _switchOldSocket 检查能命中。
+            // 早期失败回滚：若新 socket 未接管（包含入口即 S.socket === null 的跨窗口/断联态），
+            // try 开头的"紧急制动"已停掉活跃渲染循环，此处与旧 socket 标记恢复解耦，确保重启回旧模型
+            // 渲染并恢复延迟隐藏的 VRM/MMD UI，避免切换失败后冻结在最后一帧。
+            // stale attempt 与已提交 attempt 必须排除，避免干扰新一轮切换或覆盖已提交状态。
             if (!isStaleAttempt && _switchOldSocket && S.socket === _switchOldSocket) {
                 _switchOldSocket._nekoDroppedTurnTerminal = false;
                 _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
-                try {
-                    const ticker = window.live2dManager?.pixi_app?.ticker;
-                    if (ticker && !ticker.started) ticker.start();
-                } catch (_e) { /* ignore */ }
-                try {
-                    // rollback 恢复：startAnimation 在 VRMManager 上不存在（历史
-                    // 遗留 no-op），切换失败后旧 VRM 会被 pauseRendering 冻住——
-                    // 改用真实的 resumeRendering() 恢复渲染循环
-                    if (configuredRenderer(window.lanlan_config) === 'vrm'
-                        && window.vrmManager
-                        && !window.vrmManager._animationFrameId) {
-                        if (typeof window.vrmManager.resumeRendering === 'function') {
-                            window.vrmManager.resumeRendering();
-                        } else if (typeof window.vrmManager.startAnimation === 'function') {
-                            window.vrmManager.startAnimation();
-                        }
-                    }
-                } catch (_e) { /* ignore */ }
+            }
+            if (!isStaleAttempt && !switchHasCommitted && (!S.socket || S.socket === _switchOldSocket)) {
+                resumePausedAvatarRuntimeOnRollback(window.AvatarRuntimeHost);
                 // VRM rollback 恢复：若旧 VRM 仍持有已加载模型（例如 switch-pending-commit
                 // 期间隐藏了 #vrm-container 并拆除了浮动按钮），恢复其容器可见性与浮动按钮。
                 _restoreDeferredVrmUi({ skipResume: true });
@@ -2970,7 +3229,7 @@
             // - **shared with new attempt**：stale 但新 attempt 也持有同一引用——orphan
             //   检查命中 false 跳过，留给新 attempt 处理，避免双 dispose。
             if (_mmdDeferredDispose) {
-                const isOrphan = window.mmdManager !== _mmdDeferredDispose;
+                const isOrphan = getAvatarManager('mmd') !== _mmdDeferredDispose;
                 const isFailedNoRecovery = isCurrentAttempt && !switchHasCommitted;
                 if (isOrphan || isFailedNoRecovery) {
                     _disposeDeferredMmd();
@@ -2996,18 +3255,11 @@
             }
 
             // 重置 goodbyeClicked 标志，确保 showCurrentModel 可以正常运行
-            if (window.live2dManager) {
-                window.live2dManager._goodbyeClicked = false;
-            }
-            if (window.vrmManager) {
-                window.vrmManager._goodbyeClicked = false;
-            }
-            if (window.mmdManager) {
-                window.mmdManager._goodbyeClicked = false;
-            }
-            if (window.pngtuberManager) {
-                window.pngtuberManager._goodbyeClicked = false;
-            }
+            forEachAvatarManager((_kind, manager) => {
+                if (manager) {
+                    manager._goodbyeClicked = false;
+                }
+            });
         }
         settleSwitchResult(
             switchHasCommitted && window.lanlan_config?.lanlan_name === newCatgirl
@@ -3056,13 +3308,13 @@
             rolledBackRenderer = null;
             rolledBackPngtuberName = null;
             committedRenderer = null;
-            if (coldVrmLoad && window.vrmManager === coldVrmLoad.manager
+            if (coldVrmLoad && getAvatarManager('vrm') === coldVrmLoad.manager
                 && coldVrmLoad.manager._isLoadingModel && coldVrmLoad.manager._activeLoadToken === coldVrmLoad.token) {
                 retiredColdVrmLoads.set(coldVrmLoad.manager, coldVrmLoad.token);
             }
             const targetRenderer = configuredRenderer(window.lanlan_config);
             if (localModelPage && targetRenderer !== 'vrm') {
-                try { window.vrmManager?.retireAfterNonVrmCommit?.(); }
+                try { getAvatarManager('vrm')?.retireAfterNonVrmCommit?.(); }
                 catch (retireErr) { console.warn('[猫娘切换] 前滚收尾 VRM 加载失败:', retireErr); }
             }
             const prevRecovery = failedModelRecovery;
@@ -3119,6 +3371,11 @@
                 console.warn('[猫娘切换] 前滚提交头像范围失败:', avatarErr);
             }
             clearGoodbyeStateForCharacterSwitch();
+            // 切换入口 pauseAllAvatarRuntimesForSwitch 暂停了四类形象（含 PNGTuber _renderingPaused=true），
+            // 前滚路径必须恢复目标渲染器的渲染，防止 PNGTuber 后续 show() 后仍保持冻住。
+            if (localModelPage) {
+                resumePausedAvatarRuntimeOnRollback(getAvatarHost());
+            }
             restoreChatComposerUnlessModelManagerHidden();
             if (typeof window.resetAgentUiForCharacterSwitch === 'function') {
                 Promise.resolve(window.resetAgentUiForCharacterSwitch(newCatgirl))
@@ -3148,6 +3405,7 @@
         && failedModelRecovery?.name === name && window.lanlan_config?.lanlan_name === name;
     mod.getModelRecoverySourceId = () => MODEL_RECOVERY_SOURCE_ID;
     mod.publishCurrentModelRecoveryState = publishCurrentModelRecoveryState;
+    mod.getActiveAvatarKind = getActiveAvatarKind;
 
     // Backward-compatible window global so app.js call-sites work unchanged
     window.handleCatgirlSwitch = handleCatgirlSwitch;

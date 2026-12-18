@@ -75,6 +75,7 @@ from utils.steam_state import get_steamworks
 
 from ._shared import _as_bool, logger
 from .json_update import update_json_config
+from .mutation_service import get_mutation_service
 from .retired_models import migrate_retired_decision_model, migrate_retired_subscription_models
 from .tier_renames import canonical_model_type, migrate_renamed_tier_fields
 from .api_protocol_migration import migrate_custom_slot_protocols
@@ -345,37 +346,28 @@ class CoreConfigMixin:
                 core_cfg['openclawUrl'] = migrated
             return migrated
 
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                migrated = update_json_config(self, 'core_config.json', _mutate)
-            except OSError as exc:
-                last = attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1
-                logger.warning(
-                    "自动迁移 openclawUrl 到 8088 失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, exc,
-                )
-                if last:
-                    return False
-                # Windows: antivirus/Explorer sharing locks can make os.replace raise PermissionError(WinError 5).
-                # Scans typically finish within tens of milliseconds, so short backoff/retry succeeds. POSIX rename(2) has no such restriction;
-                # these retries are harmless there.
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
-                # Corrupt files / non-object top-level values / write-fence rejection will not change on retry; preserve files unchanged.
-                from utils.cloudsave_runtime import MaintenanceModeError
-
-                if isinstance(exc, MaintenanceModeError):
-                    # Startup during maintenance mode (cloudsave restoration) is expected; readers still normalize in memory.
-                    logger.debug("维护模式下跳过 openclawUrl 8088 迁移: %s", exc)
-                    return False
-                logger.warning("跳过 openclawUrl 8088 迁移（core_config.json 不可改写）: %s", exc)
-                return False
-            if not migrated:
-                return False
-            logger.info("已自动将 openclawUrl 从 8089 迁移到 8088: %s", migrated)
-            return True
-        return False
+        outcome = get_mutation_service(self).update_json_with_retry(
+            'core_config.json',
+            _mutate,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            updater=update_json_config,
+            sleep_fn=time.sleep,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移 openclawUrl 到 8088 失败（第 %d/%d 次）: %s",
+                attempt, total, exc,
+            ),
+            on_maintenance=lambda exc: logger.debug(
+                "维护模式下跳过 openclawUrl 8088 迁移: %s", exc,
+            ),
+            on_error=lambda exc: logger.warning(
+                "跳过 openclawUrl 8088 迁移（core_config.json 不可改写）: %s", exc,
+            ),
+        )
+        if not outcome.succeeded or not outcome.result:
+            return False
+        logger.info("已自动将 openclawUrl 从 8089 迁移到 8088: %s", outcome.result)
+        return True
 
     def migrate_renamed_tiers(self) -> bool:
         """Persist the emotion -> recognition / summary -> memory field rename, once, at startup.
@@ -390,30 +382,29 @@ class CoreConfigMixin:
         (get_core_config, GET/POST /core_api), so a failure here only means the file
         keeps the old names a little longer.
         """
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                migrated = update_json_config(self, 'core_config.json', _migrate_core_config_fields)
-            except OSError as exc:
-                logger.warning(
-                    "自动迁移模型档位改名失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, exc,
-                )
-                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
-                    return False
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
-                from utils.cloudsave_runtime import MaintenanceModeError
-
-                if isinstance(exc, MaintenanceModeError):
-                    logger.debug("维护模式下跳过模型档位改名迁移: %s", exc)
-                    return False
-                logger.warning("跳过模型档位改名迁移（core_config.json 不可改写）: %s", exc)
-                return False
-            if migrated:
-                logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
-            return bool(migrated)
-        return False
+        outcome = get_mutation_service(self).update_json_with_retry(
+            'core_config.json',
+            _migrate_core_config_fields,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            updater=update_json_config,
+            sleep_fn=time.sleep,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移模型档位改名失败（第 %d/%d 次）: %s",
+                attempt, total, exc,
+            ),
+            on_maintenance=lambda exc: logger.debug(
+                "维护模式下跳过模型档位改名迁移: %s", exc,
+            ),
+            on_error=lambda exc: logger.warning(
+                "跳过模型档位改名迁移（core_config.json 不可改写）: %s", exc,
+            ),
+        )
+        if not outcome.succeeded:
+            return False
+        if outcome.result:
+            logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
+        return bool(outcome.result)
 
     def migrate_retired_model_ids(self) -> bool:
         """Persist the rewrite of vendor-retired model ids the user saved, once, at startup.
@@ -435,30 +426,28 @@ class CoreConfigMixin:
             migrations[:] = migrate_retired_decision_model(core_cfg)
             return bool(migrations)
 
-        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
-            try:
-                migrated = update_json_config(self, 'core_config.json', _mutate)
-            except OSError as exc:
-                logger.warning(
-                    "自动迁移已下线的决策模型失败（第 %d/%d 次）: %s",
-                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
-                )
-                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
-                    return False
-                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
-                continue
-            except Exception as exc:
-                from utils.cloudsave_runtime import MaintenanceModeError
-
-                if isinstance(exc, MaintenanceModeError):
-                    logger.debug("维护模式下跳过已下线决策模型的迁移")
-                    return False
-                logger.warning("跳过已下线决策模型的迁移（core_config.json 不可改写）: %s", type(exc).__name__)
-                return False
-            for slot, old, new in migrations if migrated else ():
-                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
-            return bool(migrated)
-        return False
+        outcome = get_mutation_service(self).update_json_with_retry(
+            'core_config.json',
+            _mutate,
+            attempts=_OPENCLAW_MIGRATION_ATTEMPTS,
+            retry_delay_s=_OPENCLAW_MIGRATION_RETRY_DELAY_S,
+            updater=update_json_config,
+            sleep_fn=time.sleep,
+            on_os_error=lambda attempt, total, exc: logger.warning(
+                "自动迁移已下线的决策模型失败（第 %d/%d 次）: %s",
+                attempt, total, type(exc).__name__,
+            ),
+            on_maintenance=lambda _exc: logger.debug("维护模式下跳过已下线决策模型的迁移"),
+            on_error=lambda exc: logger.warning(
+                "跳过已下线决策模型的迁移（core_config.json 不可改写）: %s",
+                type(exc).__name__,
+            ),
+        )
+        if not outcome.succeeded:
+            return False
+        for slot, old, new in migrations if outcome.result else ():
+            logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+        return bool(outcome.result)
 
     def _migrate_retired_subscription_models(self) -> bool:
         from filelock import Timeout as FileLockTimeout

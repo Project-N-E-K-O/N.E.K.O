@@ -115,6 +115,7 @@ from memory.recent import (
     summary_boundary_index,
 )
 from .lifecycle_gate import CharacterWriteMode, character_write_policy
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from .runtime import app
 from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
 from utils.recent_file import RECENT_CONTEXT_PATTERN, RECENT_SYNC_ARRIVAL_META_KEY
@@ -638,21 +639,42 @@ def _format_legacy_settings_as_text(
     return header + "\n" + "\n".join(sections)
 
 
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _flush_new_dialog_qps_once() -> None:
+    snapshot = dict(_new_dialog_qps_counter)
+    _new_dialog_qps_counter.clear()
+    total = sum(snapshot.values())
+    logger.debug(
+        f"[QPS] /new_dialog last {NEW_DIALOG_QPS_FLUSH_INTERVAL}s: "
+        f"total={total} per_char={snapshot}"
+    )
+
+
 async def _periodic_new_dialog_qps_log_loop():
     """Every NEW_DIALOG_QPS_FLUSH_INTERVAL seconds, log the /new_dialog call count and reset it.
 
     Logs a total=0 heartbeat even with no traffic — otherwise silence can't be
     distinguished between "genuinely zero traffic" and "the loop died".
     """
-    while True:
-        await asyncio.sleep(NEW_DIALOG_QPS_FLUSH_INTERVAL)
-        snapshot = dict(_new_dialog_qps_counter)
-        _new_dialog_qps_counter.clear()
-        total = sum(snapshot.values())
-        logger.debug(
-            f"[QPS] /new_dialog last {NEW_DIALOG_QPS_FLUSH_INTERVAL}s: "
-            f"total={total} per_char={snapshot}"
-        )
+    await default_loop_scheduler.run_loop("new_dialog_qps_log")
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="new_dialog_qps_log",
+        tick=lambda: _flush_new_dialog_qps_once(),
+        initial_delay=None,
+        interval=lambda: NEW_DIALOG_QPS_FLUSH_INTERVAL,
+        sleep_first=True,
+        sleep_fn=_sleep,
+        log_tag="QPS",
+        loop_factory=lambda: _periodic_new_dialog_qps_log_loop(),
+    ),
+    replace=True,
+)
 
 
 @app.post("/reflect/{lanlan_name}", dependencies=[Depends(_refuse_browsers)])
