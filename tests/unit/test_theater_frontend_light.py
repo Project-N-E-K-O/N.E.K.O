@@ -230,6 +230,7 @@ def test_capsule_runtime_streams_ordinary_performance_into_one_history_bubble():
     runtime = _source("static/app/app-theater-runtime.js")
     schema = _source("frontend/react-neko-chat/src/message-schema.ts")
     app = _source("frontend/react-neko-chat/src/App.tsx")
+    caption = _source("frontend/react-neko-chat/src/compact/useCompactCaption.ts")
 
     assert "function performanceHistoryGroups(performance, fallbackPhase)" in runtime
     assert "function mixedPerformanceBlocks(value, phase)" in runtime
@@ -242,8 +243,8 @@ def test_capsule_runtime_streams_ordinary_performance_into_one_history_bubble():
     assert "'streaming'" in runtime
     assert "completedEntry.status = 'sent'" in runtime
     assert "status: z.enum(['streaming', 'sent']).optional()" in schema
-    assert "const compactMessagePreview = theaterActive" in app
-    assert "const compactMessagePreview = theaterActive\n    ? null" in app
+    assert "const compactMessagePreview = theaterActive" in caption
+    assert "const compactMessagePreview = theaterActive\n    ? null" in caption
     assert "status: entry.status" in app
 
 

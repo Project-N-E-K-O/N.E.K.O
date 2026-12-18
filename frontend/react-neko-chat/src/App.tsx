@@ -1,7 +1,6 @@
 import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './ChatScreenVisibility';
 import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
 import { PowerDetailContext } from './PowerDetailContext';
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from './messagePreview';
 import {
   memo,
   useState,
@@ -18,7 +17,10 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useReplyTailPresentation } from './useReplyTailPresentation';
-import { CompactAskOrRecommendationPrompt, NekoPowerAskWaitingReport } from './CompactNekoPowerAskPrompt';
+import {
+  CompactAskOrRecommendationPrompt,
+  NekoPowerAskWaitingReport,
+} from './CompactNekoPowerAskPrompt';
 import { useNekoPowerAskDrafts } from './NekoPowerAskBlock';
 import ScreenObservationExposure from './ScreenObservationExposure';
 import MiniGameInvitePrompt from './MiniGameInvitePrompt';
@@ -33,7 +35,10 @@ import NekoTooltipLayer from './NekoTooltipLayer';
 import AvatarToolVisuals from './avatar-tools/presentation';
 import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
-import CompactToolHangers, { type CompactToolbarEntry, type CompactToolbarHint } from './CompactToolHangers';
+import CompactToolHangers, {
+  type CompactToolbarEntry,
+  type CompactToolbarHint,
+} from './CompactToolHangers';
 import {
   PlayTogetherPopoverContent,
   WatchTogetherPopoverContent,
@@ -45,13 +50,15 @@ import {
   type CompactStickerPopoverView,
 } from './CompactStickerPopover';
 import { CompactPluginMotif } from './CompactPluginMotif';
-import {
-  CompactPluginPopoverContent,
-  type CompactPluginPopoverView,
-} from './CompactPluginPopover';
+import { CompactPluginPopoverContent, type CompactPluginPopoverView } from './CompactPluginPopover';
 import { useCompactToolbarStickers } from './useCompactToolbarStickers';
 import { readCompactMotionMs } from './compactMotion';
-import { getCompactToolbarDepth, getCompactToolbarLayout, getCompactToolbarVisibleLimit, NO_TOOLBAR_INSETS } from './compactToolbarGeometry';
+import {
+  getCompactToolbarDepth,
+  getCompactToolbarLayout,
+  getCompactToolbarVisibleLimit,
+  NO_TOOLBAR_INSETS,
+} from './compactToolbarGeometry';
 import { useCompactToolbarInsets } from './useCompactToolbarInsets';
 import {
   COMPACT_TOOLBAR_MAX_ITEMS,
@@ -95,41 +102,54 @@ import CompactExportHistoryPanel, {
   type CompactExportActionRequest,
   type CompactExportPreviewResult,
 } from './CompactExportHistoryPanel';
-import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { i18n } from './i18n';
-import {
-  applyChatCaptionUpdate,
-  normalizeCompactCaptionText,
-  type ChatCaptionSlice,
-  type ChatStore,
-  type ChatStoreSlices,
-  type ChatTurnLifecycleSlice,
-} from './chat-store';
+import type { ChatCaptionSlice, ChatStore, ChatStoreSlices, ChatTurnLifecycleSlice } from './chat-store';
 import { shallowEqualObject, useChatStoreSelector } from './useChatStore';
-import {
-  type ChatMessage,
-  type MessageAction,
-  type ChatWindowSchemaProps,
-  type ComposerSubmitPayload,
-  type ComposerAttachment,
-  type AvatarInteractionPayload,
-  type AvatarToolStatePayload,
-  type CompactChatState,
-  type GalgameOption,
-  type ChoiceOption,
-  type ChoicePromptSource,
-  type TheaterPresentation,
-  type MiniGameLaunchType,
-  type WatchTogetherLaunchRequest,
-  type StickerBatchSubmitPayload,
-  type StickerOptimisticUpdatePayload,
+import type {
+  ChatMessage,
+  MessageAction,
+  ChatWindowSchemaProps,
+  ComposerSubmitPayload,
+  ComposerAttachment,
+  AvatarInteractionPayload,
+  AvatarToolStatePayload,
+  CompactChatState,
+  GalgameOption,
+  ChoiceOption,
+  ChoicePromptSource,
+  TheaterPresentation,
+  MiniGameLaunchType,
+  WatchTogetherLaunchRequest,
+  StickerBatchSubmitPayload,
+  StickerOptimisticUpdatePayload,
 } from './message-schema';
 import {
   getAvatarToolItemLabel,
-  type AvatarToolId,
   type AvatarToolItem,
   withAvatarToolAssetVersion,
 } from './avatarTools';
+import {
+  hasSingleInsertedLineBreak,
+  getEffectiveCompactChatState,
+  pinCompactInputToEnd,
+} from './compact/state-helpers';
+import {
+  COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS,
+  COMPACT_MANAGER_NO_SLOTS,
+  COMPACT_GROW_EDGE_GAP,
+  COMPACT_GEOMETRY_REFRESH_THROTTLE_MS,
+  COMPACT_PLUS_OUT_MIN_WIDTH,
+  COMPACT_TOOL_DRAWER_TOGGLE_DEDUPE_MS,
+  COMPACT_SURFACE_RESIZE_MIN_WIDTH,
+  COMPACT_SURFACE_DEFAULT_WIDTH,
+  COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH,
+  COMPACT_SURFACE_RESIZE_MAX_WIDTH,
+  COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER,
+  COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER,
+} from './compact/constants';
+import { getCompactPreviewTurnKey, getCompactMessagePreview } from './compact/message-preview';
+import { useCompactCaption } from './compact/useCompactCaption';
+import { useSpeechRevealTicker } from './compact/useSpeechRevealTicker';
 
 export type ChatWindowProps = ChatWindowSchemaProps & {
   audioMessageControl?: import('react').ReactNode;
@@ -165,6 +185,8 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   // （ChatWindowSchemaProps 已含），必须在 schema 里、否则 parse 会 strip 掉（Codex P2）。
 };
 
+export { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS, getCompactMessagePreview };
+
 type CompactInlineExportBridge = {
   buildCompactInlinePreview?: (request: CompactExportActionRequest) => Promise<CompactExportPreviewResult> | CompactExportPreviewResult;
   copyCompactInlineSelection?: (request: CompactExportActionRequest) => Promise<void> | void;
@@ -173,50 +195,11 @@ type CompactInlineExportBridge = {
 
 const defaultMessages: ChatMessage[] = [];
 
-function hasSingleInsertedLineBreak(previousValue: string, currentValue: string): boolean {
-  if (currentValue.length !== previousValue.length + 1) return false;
-
-  for (let index = 0; index < currentValue.length; index += 1) {
-    if (currentValue[index] !== '\n') continue;
-    if (currentValue.slice(0, index) + currentValue.slice(index + 1) === previousValue) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-function getEffectiveCompactChatState(
-  requestedState: CompactChatState,
-  hasVisibleChoices: boolean,
-  composerHidden: boolean,
-): CompactChatState {
-  if (composerHidden) {
-    return 'default';
-  }
-  if (requestedState === 'input') {
-    return 'input';
-  }
-  if (hasVisibleChoices) {
-    return 'options';
-  }
-  if (requestedState === 'options') {
-    return 'default';
-  }
-  return requestedState;
-}
-
-const COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND = 8;
-const COMPACT_SPEECH_TURN_MERGE_WINDOW_MS = 12000;
-const COMPACT_SPEECH_FALLBACK_REVEAL_DELAY_MS = 700;
-const SPEECH_PLAYBACK_STATE_STORAGE_KEY = 'neko_speech_playback_state';
-const SPEECH_PLAYBACK_CHANNEL_NAME = 'neko_speech_playback_channel';
 const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExportHistoryOpen';
 // ⚠️ 'neko.experiment.compactHistoryDefault' 是已退役的「历史首启默认」A/B 分组 key（退役记录见
 // utils/token_tracker.py 的已退役实验清单）：存量用户 localStorage 里仍残留 'open'/'closed' 值，
 // 只停读写、不清理（保留取证窗口），勿把该 key 名挪作他用。
 const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
-export const COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS = 560;
 // 在毛线球、右边圆钮或玻璃空白处按下后，指针移动超过此像素阈值即视为「拖动聊天条」，
 // 而不是「点一下」。与宿主 surface 拖拽的 CLICK_THRESHOLD(5px) 量级一致。
 const COMPACT_INPUT_TOOL_ORIGIN_DRAG_THRESHOLD = 6;
@@ -229,14 +212,6 @@ const COMPACT_PROP_ICONS: Partial<Record<string, NekoIconName>> = {
   hammer: 'hammer',
   rps: 'rps',
 };
-const COMPACT_MANAGER_NO_SLOTS: AvatarToolId[] = [];
-// 玻璃离屏幕（桌面端是工作区）底边至少留这么多，往下长才算放得下
-const COMPACT_GROW_EDGE_GAP = 8;
-const COMPACT_GEOMETRY_REFRESH_THROTTLE_MS = 90;
-// 条比这还窄时，打了字以后加号不挪出来（文字区太挤）
-const COMPACT_PLUS_OUT_MIN_WIDTH = 220;
-// 同一次点击被页面和桌面壳各报一次时只算一次
-const COMPACT_TOOL_DRAWER_TOGGLE_DEDUPE_MS = 250;
 // 她说完以后，上沿那行小字再留 3 秒
 const COMPACT_SPEECH_TICKER_LINGER_MS = 3000;
 // 鼠标停在她那一行上多久展开全文、移开多久收回
@@ -245,31 +220,7 @@ const COMPACT_SPEECH_COLLAPSE_DELAY_MS = 300;
 const COMPACT_SPEECH_LONG_PRESS_MS = 450;
 // 发出去以后等她回话：三个点最多挂这么久（她一直不回就回到空着的样子）
 const COMPACT_AWAITING_REPLY_MAX_MS = 60000;
-// 「是不是同一轮」：同一轮在字幕预览和消息预览里 turnStartId 前缀不同（compact-caption: / assistant-turn:），
-// 优先比原始的 turnId，没有才退回 turnStartId
-function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: string } | null | undefined): string {
-  return preview?.turnId || preview?.turnStartId || '';
-}
 
-// 紧凑打字框里字多到在里面滚、光标在最末尾（正在往后打，或者刚粘贴完）：滚到最底。
-// 浏览器自己跟光标只滚到「光标那一行刚好露出来」，那样正在打的那一行贴着下沿（被下沿的渐隐吃掉一半），
-// 各行也不落在整行的位置上。滚到最底时最后一行落在球和圆钮那一行上，最上面露出来的是一整行。
-// 光标在中间（回头改前面的字）时不动，跟浏览器走
-// data-scroll-bottom 是滚动渐隐用的标记：上一次滚动时不在最底才有。它在的话说明是人把字翻上去看了
-function pinCompactInputToEnd(input: HTMLTextAreaElement) {
-  const end = input.value.length;
-  const bottom = input.scrollHeight - input.clientHeight;
-  if (bottom > 1 && input.selectionStart === end && input.selectionEnd === end) input.scrollTop = bottom;
-}
-
-const COMPACT_SURFACE_RESIZE_MIN_WIDTH = 180;
-// compact 对话条默认/初始宽度（无法从 rect/CSS 量到时的回退值）。与 resize 下限解耦：
-// 减小最短宽度只动 RESIZE_MIN_WIDTH，默认仍是这个值，保证「默认宽度不变」。
-const COMPACT_SURFACE_DEFAULT_WIDTH = 430;
-const COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH = 180;
-const COMPACT_SURFACE_RESIZE_MAX_WIDTH = 720;
-const COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER = 32;
-const COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER = 16;
 // compact 历史堆砌区（CompactExportHistoryPanel）顶部 resize bar 的高度上限钳位参数。
 // 下限压到 ~1-2 个气泡以便节约屏幕；上限对齐 anchor 的 max-height（width*1.46 / 78% 视口），
 // 避免拖超 anchor 二次截断产生「拖了没反应」的死区。默认（未拖动）公式仍是 width*1.18 / 63%。
@@ -331,24 +282,6 @@ function formatTheaterBlockText(
   );
   return alreadyWrapped ? normalized : `（${normalized}）`;
 }
-
-type CompactMessagePreview = {
-  messageId: string;
-  // Stable identity of the whole merged turn: the id of the earliest message
-  // folded into this preview. Unchanged as more bubbles stream into the same
-  // turn (messageId re-keys to the latest bubble, this does not), and changes
-  // when a genuinely new turn begins. Used to tell an appended bubble from a
-  // new turn without relying on text-prefix matching.
-  turnStartId: string;
-  turnId?: string;
-  author: string;
-  text: string;
-  fullText: string;
-  isStreaming: boolean;
-  isAssistant: boolean;
-  isGuide: boolean;
-  isRichCompanion?: boolean;
-};
 
 type DesktopCompactChoicePlacementLayout = {
   compactChoicePlacement?: 'above' | 'below' | null;
@@ -467,198 +400,6 @@ function getCompactHistoryResizePointerY(event: ReactPointerEvent<HTMLDivElement
     return screenY;
   }
   return event.clientY;
-}
-
-type SpeechPlaybackState = {
-  active: boolean;
-  turnId?: string | null;
-  playbackTurnId?: string | null;
-  speechId?: string | null;
-  audioContextTime: number;
-  playbackStartAudioTime: number;
-  playbackEndAudioTime: number;
-  updatedAt: number;
-};
-
-const normalizeCompactPreviewText = normalizeCompactCaptionText;
-
-function splitCompactPreviewGraphemes(text: string): string[] {
-  const segmenter = (Intl as typeof Intl & {
-    Segmenter?: new (
-      locale?: string,
-      options?: { granularity?: 'grapheme' },
-    ) => { segment(input: string): Iterable<{ segment: string }> };
-  }).Segmenter;
-  if (typeof segmenter === 'function') {
-    return Array.from(new segmenter(undefined, { granularity: 'grapheme' }).segment(text), part => part.segment);
-  }
-  return Array.from(text);
-}
-
-function getCompactSpeechRevealDuration(textLength: number, audioDuration: number): number {
-  const readableDuration = textLength / COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND;
-  return Math.max(audioDuration, readableDuration, 0.05);
-}
-
-function getEstimatedSpeechAudioTime(state: SpeechPlaybackState): number {
-  if (!state.active) {
-    return state.audioContextTime;
-  }
-  const elapsedSinceUpdate = Math.max(0, (Date.now() - state.updatedAt) / 1000);
-  return state.audioContextTime + elapsedSinceUpdate;
-}
-
-function isSpeechPlaybackStateForCompactPreview(
-  state: SpeechPlaybackState | null,
-  preview: { turnId?: string } | null,
-): state is SpeechPlaybackState {
-  if (!state) return false;
-  const previewTurnId = preview?.turnId;
-  if (!previewTurnId) return true;
-  const stateTurnIds = [state.playbackTurnId, state.turnId].filter((value): value is string => !!value);
-  if (stateTurnIds.length === 0) return true;
-  return stateTurnIds.includes(previewTurnId);
-}
-
-function getMessageBlockPreviewText(message: ChatMessage): string {
-  if (typeof message.spokenStreamText === 'string') {
-    const spoken = message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
-    const companionParts = Array.isArray(message.blocks)
-      ? extractBlockPreviewParts(message.blocks, { skipText: true })
-          .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
-          .filter(Boolean)
-      : [];
-    return normalizeCompactPreviewText([spoken, ...companionParts].filter(Boolean).join(' '));
-  }
-  if (!Array.isArray(message.blocks)) {
-    return '';
-  }
-
-  const text = extractBlockPreviewParts(message.blocks, { includeStatusAndLink: true }).join(' ');
-
-  return normalizeCompactPreviewText(text);
-}
-
-function isGuideMessageId(id: unknown): boolean {
-  return typeof id === 'string' && id.startsWith('yui-guide-');
-}
-
-export function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePreview | null {
-  let latestStreamingAssistantIndex = -1;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message?.role === 'assistant'
-      && message.status === 'streaming'
-      && getMessageBlockPreviewText(message)
-    ) {
-      latestStreamingAssistantIndex = index;
-      break;
-    }
-  }
-
-  if (latestStreamingAssistantIndex >= 0) {
-    const turnTexts: string[] = [];
-    let turnAuthor = '';
-    const latestStreamingMessage = messages[latestStreamingAssistantIndex];
-    const latestStreamingTurnId = latestStreamingMessage?.turnId;
-    const turnMessageId = String(latestStreamingMessage?.id || 'assistant-streaming');
-    const latestStreamingIsGuide = isGuideMessageId(turnMessageId);
-    // Walks backward to the earliest merged bubble, so the last assignment in
-    // the loop is the turn's anchor id.
-    let turnStartId = latestStreamingTurnId ? `assistant-turn:${latestStreamingTurnId}` : turnMessageId;
-    let previousIncludedCreatedAt = typeof latestStreamingMessage?.createdAt === 'number'
-      && Number.isFinite(latestStreamingMessage.createdAt)
-      ? latestStreamingMessage.createdAt
-      : null;
-    const turnMessages: ChatMessage[] = [];
-    for (let index = latestStreamingAssistantIndex; index >= 0; index -= 1) {
-      const message = messages[index];
-      if (!message) continue;
-      if (message.role !== 'assistant') {
-        break;
-      }
-      if (
-        index !== latestStreamingAssistantIndex
-        && (
-          (latestStreamingTurnId && message.turnId !== latestStreamingTurnId)
-          || latestStreamingIsGuide
-          || isGuideMessageId(message.id)
-        )
-      ) {
-        break;
-      }
-      if (index !== latestStreamingAssistantIndex && message.status !== 'streaming') {
-        const createdAt = typeof message.createdAt === 'number' && Number.isFinite(message.createdAt)
-          ? message.createdAt
-          : null;
-        if (!latestStreamingTurnId && (
-          previousIncludedCreatedAt === null
-          || createdAt === null
-          || Math.abs(previousIncludedCreatedAt - createdAt) > COMPACT_SPEECH_TURN_MERGE_WINDOW_MS
-        )) {
-          break;
-        }
-        previousIncludedCreatedAt = createdAt;
-      }
-      // Anchor the turn to every message folded in, before the empty-text skip.
-      // A bubble can be momentarily text-less (still streaming, image-only) then
-      // gain text; if the anchor only moved on text-bearing bubbles it would
-      // drift to a later bubble and back, re-keying the same turn as a new one
-      // and replaying the caption.
-      if (!latestStreamingTurnId) {
-        turnStartId = String(message.id || turnMessageId);
-      }
-      turnMessages.unshift(message);
-    }
-    for (const message of turnMessages) {
-      const text = getMessageBlockPreviewText(message);
-      if (!text) continue;
-      turnTexts.push(text);
-      turnAuthor = message.author || turnAuthor;
-    }
-    const turnText = normalizeCompactPreviewText(turnTexts.join(' '));
-    if (turnText) {
-      return {
-        messageId: turnMessageId || 'assistant-streaming',
-        turnStartId,
-        turnId: latestStreamingTurnId,
-        author: turnAuthor,
-        text: turnText,
-        fullText: turnText,
-        isStreaming: true,
-        isAssistant: true,
-        isGuide: latestStreamingIsGuide,
-      };
-    }
-  }
-
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const latest = messages[index];
-    if (!latest || isGuideMessageId(latest.id)) continue;
-    if (latest.blocks.length === 1 && latest.blocks[0]?.type === 'topic-hint') continue;
-    if ((latest.role === 'assistant' || latest.role === 'system') && hasRichCompanionPreviewBlock(latest)) {
-      const summaryText = getMessageBlockPreviewText(latest);
-      if (summaryText) {
-        const messageId = String(latest.id || 'companion-preview');
-        return {
-          messageId,
-          turnStartId: latest.turnId ? `assistant-turn:${latest.turnId}` : messageId,
-          turnId: latest.turnId,
-          author: latest.author || '',
-          text: summaryText,
-          fullText: summaryText,
-          isStreaming: false,
-          isAssistant: latest.role === 'assistant',
-          isGuide: false,
-          isRichCompanion: true,
-        };
-      }
-    }
-    break;
-  }
-
-  return null;
 }
 
 type ToolIconItem = AvatarToolItem;
@@ -1329,102 +1070,7 @@ function CompactChatApp({
   const compactChoiceLayerRef = useRef<HTMLDivElement | null>(null);
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef(visibleDraft);
-  const compactPreviewTextVisibleRef = useRef('');
-  const previousCompactPreviewTextRef = useRef('');
   const compactPreviewTextRef = useRef<HTMLSpanElement | null>(null);
-  const compactSpeechVisibleLengthRef = useRef(0);
-  const compactSpeechPlaybackStartedRef = useRef(false);
-  const compactSpeechAnimationFrameRef = useRef<number | null>(null);
-  const compactSpeechRevealCarryRef = useRef(0);
-  const compactSpeechLastFrameTimeRef = useRef(0);
-  const compactSpeechPreviewIdRef = useRef('');
-  const compactSpeechPreviewTextRef = useRef('');
-  const compactSpeechPreviewTurnIdRef = useRef('');
-  const activeCompactGameSessionIdRef = useRef('');
-  const compactAssistantTurnGameSessionIdRef = useRef('');
-  // Identity of the turn the speech reveal is currently walking through (the
-  // preview's turnStartId). Updated when the preview re-keys (messageId change),
-  // so it holds the *previous* turn's anchor at the moment a new bubble arrives
-  // — used to tell an appended bubble (same turn → keep revealing) from a
-  // brand-new turn (rewind to the start) without text-prefix guessing.
-  const compactSpeechRevealTurnIdRef = useRef('');
-  const compactSpeechFallbackRevealRef = useRef(false);
-  const compactSpeechFallbackTimerRef = useRef<number | null>(null);
-  const isCompactSurfaceRef = useRef(false);
-  const speechPlaybackStateRef = useRef<SpeechPlaybackState | null>(null);
-  const [compactSpeechVisibleLength, setCompactSpeechVisibleLength] = useState(0);
-  const [compactSpeechFallbackRevealActive, setCompactSpeechFallbackRevealActive] = useState(false);
-  const [speechPlaybackState, setSpeechPlaybackState] = useState<SpeechPlaybackState | null>(null);
-  const [legacyCompactCaptionState, setLegacyCompactCaptionState] = useState<Readonly<ChatCaptionSlice> | null>(null);
-  const compactCaptionState = captionManagedByStore
-    ? (storeCaption ?? null)
-    : legacyCompactCaptionState;
-  useEffect(() => {
-    const resetCompactPreview = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      const streamingTurnIds = detail?.historyRestore === true && detail.conversationReset === false
-        && Array.isArray(detail.streamingTurnIds) ? detail.streamingTurnIds : [];
-      if (!captionManagedByStore) {
-        setLegacyCompactCaptionState(current => (
-          current && !current.isEnded && current.turnId && streamingTurnIds.includes(current.turnId)
-            ? current
-            : null
-        ));
-      }
-      if (!streamingTurnIds.includes(compactSpeechPreviewTurnIdRef.current)) {
-        compactSpeechPreviewIdRef.current = '';
-        compactSpeechPreviewTextRef.current = '';
-        compactSpeechPreviewTurnIdRef.current = '';
-      }
-      // An empty host replacement also starts a fresh conversation. Keep the
-      // turn guard during ordinary snapshots, which may contain stale streams.
-      // In store mode, conversation reset clears turnLifecycle directly on the store
-      // so global window events never leak across isolated mountWithStore instances.
-      if (!captionManagedByStore
-        && (event.type === 'react-chat-window:messages-cleared'
-          || detail?.conversationReset === true
-          || (event.type === 'react-chat-window:set-messages'
-            && Array.isArray(detail?.messages) && detail.messages.length === 0))) {
-        setCompactAssistantStreamingGap(null);
-      }
-    };
-    const events = ['react-chat-window:messages-cleared', 'react-chat-window:set-messages', 'react-chat-window:messages-replaced'];
-    events.forEach(name => window.addEventListener(name, resetCompactPreview));
-    return () => events.forEach(name => window.removeEventListener(name, resetCompactPreview));
-  }, [captionManagedByStore]);
-  const [compactAssistantStreamingGap, setCompactAssistantStreamingGap] = useState<{
-    turnId: string;
-    acceptStreaming: boolean;
-    // `turn-ending` only seals the current sentence; `turn-end` closes the
-    // whole turn. Keep those phases separate so a terminal, text-less mirror
-    // turn can release the empty-state copy without exposing stale streams.
-    turnEnded: boolean;
-  } | null>(() => (
-    captionManagedByStore && storeTurnLifecycle
-      ? {
-        turnId: storeTurnLifecycle.turnId,
-        acceptStreaming: storeTurnLifecycle.acceptStreaming,
-        turnEnded: storeTurnLifecycle.turnEnded,
-      }
-      : null
-  ));
-  useEffect(() => {
-    if (!captionManagedByStore) return;
-    if (!storeTurnLifecycle) {
-      setCompactAssistantStreamingGap(null);
-      return;
-    }
-    if (storeTurnLifecycle.gameClosed) {
-      compactSpeechPreviewIdRef.current = '';
-      compactSpeechPreviewTextRef.current = '';
-      compactSpeechPreviewTurnIdRef.current = '';
-    }
-    setCompactAssistantStreamingGap({
-      turnId: storeTurnLifecycle.turnId,
-      acceptStreaming: storeTurnLifecycle.acceptStreaming,
-      turnEnded: storeTurnLifecycle.turnEnded,
-    });
-  }, [captionManagedByStore, storeTurnLifecycle]);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
   // 挂在条外面的那一串按钮开着没有
   const [compactToolDrawerOpen, setCompactToolDrawerOpen] = useState(false);
@@ -2443,181 +2089,40 @@ function CompactChatApp({
     }
   }, [compactExportSelectedIds, compactExportSelectableIds]);
   const surfaceModeClassName = `chat-surface-mode-${chatSurfaceMode}`;
-  const compactMessagePreviewFromMessages = useMemo(
-    () => getCompactMessagePreview(messages.filter(message => !isMessageHidden(message))),
-    [messages, isMessageHidden],
-  );
-  const compactCaptionPreview = useMemo<CompactMessagePreview | null>(() => {
-    if (!compactCaptionState?.turnId || !compactCaptionState.text) {
-      return null;
-    }
-    const captionMessageId = `compact-caption:${compactCaptionState.turnId}`;
-    if (hiddenMessageIds.has(captionMessageId)) return null;
-    return {
-      messageId: captionMessageId,
-      turnStartId: captionMessageId,
-      turnId: compactCaptionState.turnId,
-      author: 'Neko',
-      text: compactCaptionState.text,
-      fullText: compactCaptionState.text,
-      isStreaming: !compactCaptionState.isEnded,
-      isAssistant: true,
-      isGuide: false,
-    };
-  }, [compactCaptionState, hiddenMessageIds]);
-  // 小剧场演绎统一写入历史气泡，胶囊只保留玩家输入职责，不再承担旁白或对白预览。
-  const compactRichCompanionSameTurnAsCaption = !!compactMessagePreviewFromMessages?.turnId
-    && !!compactCaptionPreview?.turnId
-    && compactMessagePreviewFromMessages.turnId === compactCaptionPreview.turnId;
-  const compactCaptionTurnEnded = !!compactCaptionState?.isTurnEnded
-    || (!!compactCaptionPreview?.turnId
-      && compactAssistantStreamingGap?.turnId === compactCaptionPreview.turnId
-      && compactAssistantStreamingGap?.turnEnded === true);
-  const compactPreferRichCompanionOverEndedCaption = !!compactMessagePreviewFromMessages?.isRichCompanion
-    && (
-      !compactCaptionPreview
-      || (
-        !compactCaptionPreview.isStreaming
-        && (!compactRichCompanionSameTurnAsCaption || compactCaptionTurnEnded)
-      )
-    );
-  const compactMessagePreview = theaterActive
-    ? null
-    : compactPreferRichCompanionOverEndedCaption
-      ? compactMessagePreviewFromMessages
-      : (compactCaptionPreview || compactMessagePreviewFromMessages);
-  const compactMatchedSpeechPlaybackState = isSpeechPlaybackStateForCompactPreview(
-    speechPlaybackState,
+  const {
+    compactCaptionState,
+    compactAssistantStreamingGap,
     compactMessagePreview,
-  ) ? speechPlaybackState : null;
-  const compactPreviewMatchesStreamingGap = !!compactAssistantStreamingGap
-    && !!compactMessagePreview?.isAssistant
-    && !!compactMessagePreview.isStreaming
-    && !!compactMessagePreview.turnId
-    && compactMessagePreview.turnId === compactAssistantStreamingGap.turnId;
-  const compactPreservedSpeechMatchesEndingGap = !!compactAssistantStreamingGap
-    && !compactAssistantStreamingGap.acceptStreaming
-    && (
-      (!!compactSpeechPreviewTurnIdRef.current
-        && compactSpeechPreviewTurnIdRef.current === compactAssistantStreamingGap.turnId)
-      || (!!compactCaptionPreview?.turnId
-        && compactCaptionPreview.turnId === compactAssistantStreamingGap.turnId)
-    );
-  const compactRichCompanionBypassesEndedGap = !!compactMessagePreview?.isRichCompanion
-    && !!compactAssistantStreamingGap?.turnEnded;
-  const compactSuppressAssistantFallback = !!compactAssistantStreamingGap
-    && !compactPreviewMatchesStreamingGap
-    && !compactPreservedSpeechMatchesEndingGap
-    && !compactRichCompanionBypassesEndedGap;
-  const compactRestoreEmptyStateAfterTurnEnd = compactSuppressAssistantFallback
-    && compactAssistantStreamingGap.turnEnded;
-  const compactPreservedSpeechCaptionCleared = captionManagedByStore
-    && !storeCaption
-    && compactSpeechPreviewIdRef.current.startsWith('compact-caption:');
-  const compactPreservedSpeechActive = !theaterActive
-    && !compactMessagePreview
-    && !compactSuppressAssistantFallback
-    && !compactPreservedSpeechCaptionCleared
-    && !!compactSpeechPreviewIdRef.current
-    && !hiddenMessageIds.has(compactSpeechPreviewIdRef.current)
-    && !!compactSpeechPreviewTextRef.current;
-  const compactSpeechModeActive = compactPreservedSpeechActive
-    || (!compactSuppressAssistantFallback
-    && !!compactMessagePreview?.isAssistant
-    && !!compactMessagePreview?.messageId
-    && !compactMessagePreview.isGuide
-    && !compactMessagePreview.isRichCompanion
-    && (
-      compactMessagePreview.isStreaming
-      || compactSpeechPreviewIdRef.current === compactMessagePreview.messageId
-    ));
-  const compactSpeechPreservedText = (compactSpeechModeActive && !compactMessagePreview?.isStreaming)
-    ? compactSpeechPreviewTextRef.current
-    : '';
-  const compactEmptyStateText = guideChatButtonsLocked || goodbyeComposerHidden
-    ? ''
-    : theaterFreeInputHint || (composerHidden
-      ? i18n('chat.companionEmptyState', getChatCompanionEmptyStateFallback())
-      : i18n('chat.emptyState', getChatEmptyStateFallback()));
-  const compactPreviewText = compactSuppressAssistantFallback
-    ? compactRestoreEmptyStateAfterTurnEnd
-      ? compactEmptyStateText
-      : ''
-    : compactSpeechModeActive
-      ? (
-        compactMessagePreview?.isStreaming
-          ? compactMessagePreview?.fullText || ''
-          : compactSpeechPreservedText || compactMessagePreview?.fullText || ''
-      )
-      : compactMessagePreview?.text
-      || compactEmptyStateText;
-  const compactPreviewIsStreaming = compactSpeechModeActive;
-  const [compactPreviewTextVisible, setCompactPreviewTextVisible] = useState(
-    compactPreviewIsStreaming ? '' : compactPreviewText,
-  );
-  const compactPreviewAllowsScroll = compactPreviewIsStreaming || !!compactMessagePreview?.isGuide;
-  const compactPreviewSpeechDuration = useMemo(() => {
-    if (!compactPreviewIsStreaming || !compactMatchedSpeechPlaybackState) {
-      return null;
-    }
-    const audioDuration = compactMatchedSpeechPlaybackState.playbackEndAudioTime
-      - compactMatchedSpeechPlaybackState.playbackStartAudioTime;
-    if (!Number.isFinite(audioDuration) || audioDuration <= 0.05) {
-      return null;
-    }
-    return getCompactSpeechRevealDuration(compactPreviewText.length, audioDuration);
-  }, [compactMatchedSpeechPlaybackState, compactPreviewIsStreaming, compactPreviewText.length]);
-  const compactPreviewDisplayText = useMemo(() => {
-    if (!compactPreviewIsStreaming) {
-      if (!isCompactSurface || compactMessagePreview?.isGuide || compactMessagePreview?.isRichCompanion) {
-        return compactPreviewText;
-      }
-      // An empty prefix is the first frame of the reveal.
-      return compactPreviewText.startsWith(compactPreviewTextVisible) ? compactPreviewTextVisible : '';
-    }
-    const visibleLength = Math.min(compactPreviewText.length, compactSpeechVisibleLength);
-    if (visibleLength <= 0) {
-      return '';
-    }
-    return compactPreviewText.slice(0, visibleLength);
-  }, [
-    compactMessagePreview?.isGuide,
-    compactMessagePreview?.isRichCompanion,
-    compactPreviewIsStreaming,
-    compactSpeechVisibleLength,
+    compactSuppressAssistantFallback,
+    compactPreservedSpeechActive,
+    compactEmptyStateText,
     compactPreviewText,
-    compactPreviewTextVisible,
-    isCompactSurface,
-  ]);
-  const compactPreviewDisplayContent = useMemo(() => {
-    if (!compactPreviewIsStreaming || !compactPreviewDisplayText) {
-      return compactPreviewDisplayText;
-    }
-    const graphemes = splitCompactPreviewGraphemes(compactPreviewDisplayText);
-    const latestIndex = graphemes.length - 1;
-    if (latestIndex < 0) {
-      return '';
-    }
-    const prefix = graphemes.slice(0, latestIndex).join('');
-    const latestGrapheme = graphemes[latestIndex];
-    const keyPrefix = compactMessagePreview?.turnStartId || compactMessagePreview?.messageId || 'compact-preview';
-    return (
-      <>
-        {prefix}
-        <span
-          key={`${keyPrefix}:${latestIndex}:${latestGrapheme}`}
-          className="compact-chat-capsule-glyph"
-        >
-          {latestGrapheme}
-        </span>
-      </>
-    );
-  }, [
-    compactMessagePreview?.messageId,
-    compactMessagePreview?.turnStartId,
-    compactPreviewDisplayText,
     compactPreviewIsStreaming,
-  ]);
+  } = useCompactCaption({
+    storeCaption,
+    storeTurnLifecycle,
+    captionManagedByStore,
+    messages,
+    composerHidden,
+    goodbyeComposerHidden,
+    hiddenMessageIds,
+    isMessageHidden,
+    theaterActive,
+    guideChatButtonsLocked,
+    theaterFreeInputHint,
+  });
+  const {
+    compactSpeechVisibleLength,
+    compactPreviewAllowsScroll,
+    compactPreviewDisplayText,
+    compactPreviewDisplayContent,
+  } = useSpeechRevealTicker({
+    isCompactSurface,
+    compactMessagePreview,
+    compactPreservedSpeechActive,
+    compactPreviewText,
+    compactPreviewIsStreaming,
+  });
   const overflowMenuAriaLabel = i18n('chat.composerOverflowMenu', '更多工具');
 
   useEffect(() => {
@@ -2645,162 +2150,6 @@ function CompactChatApp({
     compactPreviewDisplayText,
     compactExportHistoryMounted && compactExportHistoryOpen,
   );
-
-  useEffect(() => {
-    compactPreviewTextVisibleRef.current = compactPreviewTextVisible;
-  }, [compactPreviewTextVisible]);
-
-  useEffect(() => {
-    speechPlaybackStateRef.current = speechPlaybackState;
-  }, [speechPlaybackState]);
-
-  useEffect(() => {
-    // Store-managed instances consume caption + turn lifecycle strictly from their
-    // own ChatStore so global window turn/caption/game events never leak across
-    // sibling mountWithStore trees; legacy mount() retains window fallback below.
-    if (captionManagedByStore) {
-      return undefined;
-    }
-    const handleAssistantTurnStart = (event: Event) => {
-      const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
-      const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-${Date.now()}`;
-      const meta = detail?.meta && typeof detail.meta === 'object'
-        ? detail.meta as Record<string, unknown>
-        : undefined;
-      const mirror = meta?.mirror && typeof meta.mirror === 'object'
-        ? meta.mirror as Record<string, unknown>
-        : undefined;
-      const metaSource = meta?.source ? String(meta.source).trim() : '';
-      const isGameMirror = metaSource === 'game_route'
-        || metaSource === 'game_llm'
-        || metaSource === 'game-llm-result';
-      const mirroredGameSessionId = isGameMirror && mirror?.session_id
-        ? String(mirror.session_id).trim()
-        : '';
-      // Only explicit mirror metadata owns a game turn. The active-window ref
-      // can be stale until reconnect reconciliation completes, so inheriting it
-      // would let an ordinary assistant response be cleared as game dialogue.
-      compactAssistantTurnGameSessionIdRef.current = mirroredGameSessionId;
-      setLegacyCompactCaptionState(current => (
-        current?.turnId === turnId ? current : null
-      ));
-      setCompactAssistantStreamingGap({
-        turnId,
-        acceptStreaming: true,
-        turnEnded: false,
-      });
-    };
-    const settleCompactCaption = (turnId: string, isTurnEnded: boolean) => {
-      setLegacyCompactCaptionState(current => (
-        current?.turnId === turnId
-          ? {
-            ...current,
-            isEnded: true,
-            isTurnEnded: current.isTurnEnded || isTurnEnded,
-          }
-          : current
-      ));
-    };
-    const handleAssistantTurnEnding = (event: Event) => {
-      const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
-      const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-ended-${Date.now()}`;
-      settleCompactCaption(turnId, false);
-      setCompactAssistantStreamingGap({
-        turnId,
-        acceptStreaming: false,
-        turnEnded: false,
-      });
-    };
-    const handleAssistantTurnEnd = (event: Event) => {
-      const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
-      const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-ended-${Date.now()}`;
-      settleCompactCaption(turnId, true);
-      setCompactAssistantStreamingGap({
-        turnId,
-        acceptStreaming: false,
-        turnEnded: true,
-      });
-    };
-    const handleGameWindowStateChange = (event: Event) => {
-      const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
-      const sessionId = detail?.sessionId ? String(detail.sessionId).trim() : '';
-      const gameType = detail?.gameType ? String(detail.gameType).trim() : '';
-      if (detail?.action === 'opened') {
-        if (sessionId && gameType) {
-          activeCompactGameSessionIdRef.current = sessionId;
-        }
-        return;
-      }
-      if (detail?.action !== 'closed') {
-        return;
-      }
-      // A reconnect reconciliation reports an inactive route without identity.
-      // Consume that snapshot only when this component already tracks a game;
-      // the same identity-less snapshot during ordinary chat remains a no-op.
-      const trackedGameSessionId = compactAssistantTurnGameSessionIdRef.current
-        || activeCompactGameSessionIdRef.current;
-      const resolvedSessionId = sessionId && gameType
-        ? sessionId
-        : (!sessionId && !gameType ? trackedGameSessionId : '');
-      if (!resolvedSessionId) {
-        return;
-      }
-      if (activeCompactGameSessionIdRef.current === resolvedSessionId) {
-        activeCompactGameSessionIdRef.current = '';
-      }
-      if (compactAssistantTurnGameSessionIdRef.current !== resolvedSessionId) {
-        return;
-      }
-      compactAssistantTurnGameSessionIdRef.current = '';
-      setLegacyCompactCaptionState(null);
-      compactSpeechPreviewIdRef.current = '';
-      compactSpeechPreviewTextRef.current = '';
-      compactSpeechPreviewTurnIdRef.current = '';
-      // Game mirrors may intentionally omit turn-end. Install a terminal gap
-      // with a distinct id so stale game streams stay hidden while the normal
-      // empty-state copy becomes visible immediately after the window closes.
-      setCompactAssistantStreamingGap({
-        turnId: `game-closed:${resolvedSessionId}`,
-        acceptStreaming: false,
-        turnEnded: true,
-      });
-    };
-    const handleCompactCaptionUpdate = (event: Event) => {
-      const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
-      const turnId = detail?.turnId ? String(detail.turnId) : '';
-      const text = detail?.text ? normalizeCompactPreviewText(String(detail.text)) : '';
-      const rawSegmentId = detail?.segmentId ?? detail?.segmentIndex;
-      const explicitSegmentId = rawSegmentId !== undefined && rawSegmentId !== null && rawSegmentId !== ''
-        ? String(rawSegmentId)
-        : '';
-      if (!turnId || !text) {
-        return;
-      }
-      const isReplay = detail?.__replay === true;
-      const isEnded = isReplay && detail?.isEnded === true;
-      const isTurnEnded = isEnded && detail?.isTurnEnded === true;
-      setLegacyCompactCaptionState(current => applyChatCaptionUpdate(current, {
-        turnId,
-        segmentId: explicitSegmentId || null,
-        text,
-        isEnded,
-        isTurnEnded,
-      }));
-    };
-
-    window.addEventListener('neko-assistant-turn-start', handleAssistantTurnStart);
-    window.addEventListener('neko-assistant-turn-ending', handleAssistantTurnEnding);
-    window.addEventListener('neko-assistant-turn-end', handleAssistantTurnEnd);
-    window.addEventListener('neko-compact-caption-update', handleCompactCaptionUpdate);
-    window.addEventListener('neko-game-window-state-change', handleGameWindowStateChange);
-    return () => {
-      window.removeEventListener('neko-assistant-turn-start', handleAssistantTurnStart);
-      window.removeEventListener('neko-assistant-turn-ending', handleAssistantTurnEnding);
-      window.removeEventListener('neko-assistant-turn-end', handleAssistantTurnEnd);
-      window.removeEventListener('neko-compact-caption-update', handleCompactCaptionUpdate);
-      window.removeEventListener('neko-game-window-state-change', handleGameWindowStateChange);
-    };
-  }, [captionManagedByStore]);
 
   // Focus 凝神 indicator: reflect backend enter/exit. The bridge in
   // app-websocket.js translates the `focus_state` ws message into this event.
@@ -2837,396 +2186,6 @@ function CompactChatApp({
 
   // Focus 凝神 edge glow: charge-driven, scaled on the app-shell via CSS vars.
   useFocusGlow(appShellRef);
-
-  useEffect(() => {
-    if (compactMessagePreview?.isAssistant && compactMessagePreview.isStreaming) {
-      setCompactAssistantStreamingGap(currentGap => {
-        if (!currentGap) {
-          return null;
-        }
-        if (
-          !compactMessagePreview.turnId
-          || compactMessagePreview.turnId !== currentGap.turnId
-        ) {
-          return currentGap;
-        }
-        if (!currentGap.acceptStreaming) {
-          return currentGap;
-        }
-        return null;
-      });
-    }
-  }, [
-    compactAssistantStreamingGap?.acceptStreaming,
-    compactAssistantStreamingGap?.turnId,
-    compactMessagePreview?.isAssistant,
-    compactMessagePreview?.isStreaming,
-    compactMessagePreview?.messageId,
-    compactMessagePreview?.turnId,
-  ]);
-
-  useEffect(() => {
-    isCompactSurfaceRef.current = isCompactSurface;
-  }, [isCompactSurface]);
-
-  useEffect(() => {
-    compactSpeechVisibleLengthRef.current = compactSpeechVisibleLength;
-  }, [compactSpeechVisibleLength]);
-
-  useEffect(() => {
-    if (compactMessagePreview?.isGuide) {
-      compactSpeechPreviewIdRef.current = '';
-      compactSpeechPreviewTextRef.current = '';
-      compactSpeechPreviewTurnIdRef.current = '';
-      return;
-    }
-    if (compactMessagePreview?.isStreaming && compactMessagePreview.isAssistant) {
-      compactSpeechPreviewIdRef.current = compactMessagePreview.messageId;
-      compactSpeechPreviewTextRef.current = compactMessagePreview.fullText || compactMessagePreview.text || '';
-      compactSpeechPreviewTurnIdRef.current = compactMessagePreview.turnId || '';
-    } else if (
-      captionManagedByStore
-      && !storeCaption
-      && compactSpeechPreviewIdRef.current.startsWith('compact-caption:')
-    ) {
-      compactSpeechPreviewIdRef.current = '';
-      compactSpeechPreviewTextRef.current = '';
-      compactSpeechPreviewTurnIdRef.current = '';
-    } else if (compactSpeechPreviewIdRef.current && (
-      compactMessagePreview?.messageId
-      && compactSpeechPreviewIdRef.current !== compactMessagePreview.messageId
-    )) {
-      compactSpeechPreviewIdRef.current = '';
-      compactSpeechPreviewTextRef.current = '';
-      compactSpeechPreviewTurnIdRef.current = '';
-    }
-  }, [
-    captionManagedByStore,
-    compactMessagePreview?.fullText,
-    compactMessagePreview?.isAssistant,
-    compactMessagePreview?.isGuide,
-    compactMessagePreview?.isStreaming,
-    compactMessagePreview?.messageId,
-    compactMessagePreview?.text,
-    compactMessagePreview?.turnId,
-    storeCaption,
-  ]);
-
-  useEffect(() => {
-    if (!compactMessagePreview && compactPreservedSpeechActive) {
-      return;
-    }
-    if (compactSpeechFallbackTimerRef.current !== null) {
-      window.clearTimeout(compactSpeechFallbackTimerRef.current);
-      compactSpeechFallbackTimerRef.current = null;
-    }
-    // Decouple the input-bar caption from per-bubble identity. The merged-turn
-    // preview is re-keyed to the latest streaming bubble's id, so every new
-    // bubble changes messageId even though it belongs to the same turn. While
-    // we're still inside that turn (same turnStartId), keep the revealed length
-    // so the caption continues appending instead of replaying the whole turn;
-    // only a genuinely new turn rewinds the reveal to the start. Keyed on the
-    // turn anchor rather than a text prefix, so two turns whose text happens to
-    // share a prefix can't be mistaken for a continuation.
-    const previousRevealTurnId = compactSpeechRevealTurnIdRef.current;
-    const nextRevealTurnId = compactPreviewIsStreaming ? (compactMessagePreview?.turnStartId || '') : '';
-    const continuesPreviousTurn = nextRevealTurnId.length > 0
-      && nextRevealTurnId === previousRevealTurnId;
-    const seedVisibleLength = continuesPreviousTurn
-      ? Math.min(compactSpeechVisibleLengthRef.current, compactPreviewText.length)
-      : 0;
-    // When the same turn continues, keep or immediately start the fallback
-    // reveal driver so appended text continues without a 700ms idle gap. The
-    // playback state is still reset to false so a finished bubble's audio can't
-    // snap the appended text to full.
-    const sameTurnHasAppendedText = continuesPreviousTurn
-      && seedVisibleLength < compactPreviewText.length;
-    const keepFallbackReveal = continuesPreviousTurn && (
-      compactSpeechFallbackRevealRef.current
-      || sameTurnHasAppendedText
-    );
-    compactSpeechRevealTurnIdRef.current = nextRevealTurnId;
-
-    compactSpeechVisibleLengthRef.current = seedVisibleLength;
-    compactSpeechPlaybackStartedRef.current = false;
-    compactSpeechFallbackRevealRef.current = keepFallbackReveal;
-    compactSpeechRevealCarryRef.current = 0;
-    compactSpeechLastFrameTimeRef.current = 0;
-    setCompactSpeechVisibleLength(seedVisibleLength);
-    setCompactSpeechFallbackRevealActive(keepFallbackReveal);
-  }, [compactMessagePreview, compactMessagePreview?.messageId, compactPreservedSpeechActive]);
-
-  useEffect(() => {
-    if (!compactPreviewIsStreaming) {
-      if (compactSpeechFallbackTimerRef.current !== null) {
-        window.clearTimeout(compactSpeechFallbackTimerRef.current);
-        compactSpeechFallbackTimerRef.current = null;
-      }
-      compactSpeechVisibleLengthRef.current = 0;
-      compactSpeechPlaybackStartedRef.current = false;
-      compactSpeechFallbackRevealRef.current = false;
-      compactSpeechRevealCarryRef.current = 0;
-      compactSpeechLastFrameTimeRef.current = 0;
-      setCompactSpeechVisibleLength(0);
-      setCompactSpeechFallbackRevealActive(false);
-      return;
-    }
-
-    if (!compactMatchedSpeechPlaybackState?.active) {
-      return;
-    }
-    const estimatedAudioTime = getEstimatedSpeechAudioTime(compactMatchedSpeechPlaybackState);
-    if (estimatedAudioTime >= compactMatchedSpeechPlaybackState.playbackStartAudioTime) {
-      compactSpeechPlaybackStartedRef.current = true;
-      if (compactSpeechFallbackTimerRef.current !== null) {
-        window.clearTimeout(compactSpeechFallbackTimerRef.current);
-        compactSpeechFallbackTimerRef.current = null;
-      }
-      if (compactSpeechFallbackRevealRef.current) {
-        compactSpeechFallbackRevealRef.current = false;
-        setCompactSpeechFallbackRevealActive(false);
-      }
-    }
-  }, [compactMatchedSpeechPlaybackState, compactPreviewIsStreaming]);
-
-  useEffect(() => {
-    if (compactSpeechFallbackTimerRef.current !== null) {
-      window.clearTimeout(compactSpeechFallbackTimerRef.current);
-      compactSpeechFallbackTimerRef.current = null;
-    }
-    if (!compactPreviewIsStreaming || compactPreviewText.length <= 0) {
-      return undefined;
-    }
-
-    compactSpeechFallbackTimerRef.current = window.setTimeout(() => {
-      compactSpeechFallbackTimerRef.current = null;
-      const playbackState = speechPlaybackStateRef.current;
-      const playbackMatchesPreview = isSpeechPlaybackStateForCompactPreview(
-        playbackState,
-        compactMessagePreview,
-      );
-      const playbackHasStarted = !!playbackState?.active
-        && playbackMatchesPreview
-        && getEstimatedSpeechAudioTime(playbackState) >= playbackState.playbackStartAudioTime;
-      if (
-        !isCompactSurfaceRef.current
-        || compactSpeechPlaybackStartedRef.current
-        || playbackHasStarted
-        // Bail when the reveal is already being driven or has finished — NOT
-        // merely when visibleLength > 0. A same-turn continuation seeds a
-        // nonzero prefix that may still be stalled (e.g. the previous bubble was
-        // revealed by speech, the appended bubble gets no playback/unavailable
-        // signal); the old `> 0` guard left that frozen. Let the timer engage so
-        // it reveals the appended text instead.
-        || compactSpeechFallbackRevealRef.current
-        || compactSpeechVisibleLengthRef.current >= compactPreviewText.length
-      ) {
-        return;
-      }
-      compactSpeechFallbackRevealRef.current = true;
-      compactSpeechRevealCarryRef.current = 0;
-      compactSpeechLastFrameTimeRef.current = 0;
-      // Resume from the already-seeded prefix (continuation) rather than rewinding
-      // to the first char; only an unseeded first bubble starts at 1.
-      compactSpeechVisibleLengthRef.current = Math.max(
-        compactSpeechVisibleLengthRef.current,
-        Math.min(1, compactPreviewText.length),
-      );
-      setCompactSpeechVisibleLength(compactSpeechVisibleLengthRef.current);
-      setCompactSpeechFallbackRevealActive(true);
-    }, COMPACT_SPEECH_FALLBACK_REVEAL_DELAY_MS);
-
-    return () => {
-      if (compactSpeechFallbackTimerRef.current !== null) {
-        window.clearTimeout(compactSpeechFallbackTimerRef.current);
-        compactSpeechFallbackTimerRef.current = null;
-      }
-    };
-  }, [compactMessagePreview, compactPreviewIsStreaming, compactPreviewText.length]);
-
-  useEffect(() => {
-    function handleAssistantSpeechUnavailable(event: Event) {
-      if (!isCompactSurfaceRef.current || !compactPreviewIsStreaming || !compactMessagePreview?.isAssistant) {
-        return;
-      }
-      const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
-      const eventTurnId = detail?.turnId ? String(detail.turnId) : '';
-      if (eventTurnId && compactMessagePreview.turnId && eventTurnId !== compactMessagePreview.turnId) {
-        return;
-      }
-      compactSpeechFallbackRevealRef.current = true;
-      compactSpeechRevealCarryRef.current = 0;
-      compactSpeechLastFrameTimeRef.current = 0;
-      setCompactSpeechFallbackRevealActive(true);
-    }
-
-    window.addEventListener('neko-assistant-speech-unavailable', handleAssistantSpeechUnavailable);
-    return () => {
-      window.removeEventListener('neko-assistant-speech-unavailable', handleAssistantSpeechUnavailable);
-    };
-  }, [compactMessagePreview, compactPreviewIsStreaming]);
-
-  useEffect(() => {
-    if (compactSpeechAnimationFrameRef.current !== null) {
-      window.cancelAnimationFrame(compactSpeechAnimationFrameRef.current);
-      compactSpeechAnimationFrameRef.current = null;
-    }
-    compactSpeechRevealCarryRef.current = 0;
-    compactSpeechLastFrameTimeRef.current = 0;
-
-    if (!compactPreviewIsStreaming) {
-      return;
-    }
-
-    const tick = (frameTime: number) => {
-      const playbackState = isSpeechPlaybackStateForCompactPreview(
-        speechPlaybackStateRef.current,
-        compactMessagePreview,
-      ) ? speechPlaybackStateRef.current : null;
-      const fallbackReveal = compactSpeechFallbackRevealRef.current;
-      const shouldContinueAfterSpeech = (compactSpeechPlaybackStartedRef.current || fallbackReveal)
-        && compactSpeechVisibleLengthRef.current < compactPreviewText.length;
-      if (!playbackState?.active && compactSpeechPlaybackStartedRef.current && !fallbackReveal) {
-        if (compactSpeechVisibleLengthRef.current < compactPreviewText.length) {
-          compactSpeechVisibleLengthRef.current = compactPreviewText.length;
-          setCompactSpeechVisibleLength(compactPreviewText.length);
-        }
-        compactSpeechAnimationFrameRef.current = null;
-        return;
-      }
-      if (!playbackState?.active && !shouldContinueAfterSpeech) {
-        compactSpeechAnimationFrameRef.current = null;
-        return;
-      }
-      const audioDuration = playbackState
-        ? playbackState.playbackEndAudioTime - playbackState.playbackStartAudioTime
-        : 0;
-      if (compactPreviewText.length <= 0) {
-        compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);
-        return;
-      }
-      const estimatedAudioTime = playbackState ? getEstimatedSpeechAudioTime(playbackState) : 0;
-      const speechHasStarted = !!playbackState?.active
-        && estimatedAudioTime >= playbackState.playbackStartAudioTime;
-      if (!speechHasStarted && !shouldContinueAfterSpeech) {
-        compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);
-        return;
-      }
-      if (speechHasStarted) {
-        compactSpeechPlaybackStartedRef.current = true;
-      }
-
-      if (compactSpeechLastFrameTimeRef.current <= 0) {
-        compactSpeechLastFrameTimeRef.current = frameTime;
-      }
-      const deltaSeconds = Math.max(0, (frameTime - compactSpeechLastFrameTimeRef.current) / 1000);
-      compactSpeechLastFrameTimeRef.current = frameTime;
-
-      const charsPerSecond = playbackState?.active && audioDuration > 0.05
-        ? compactPreviewText.length / getCompactSpeechRevealDuration(compactPreviewText.length, audioDuration)
-        : COMPACT_SPEECH_REVEAL_MAX_CHARS_PER_SECOND;
-      compactSpeechRevealCarryRef.current += charsPerSecond * deltaSeconds;
-      const step = Math.floor(compactSpeechRevealCarryRef.current);
-      if (step > 0) {
-        compactSpeechRevealCarryRef.current -= step;
-        const nextLength = Math.min(compactPreviewText.length, compactSpeechVisibleLengthRef.current + step);
-        if (nextLength > compactSpeechVisibleLengthRef.current) {
-          compactSpeechVisibleLengthRef.current = nextLength;
-          setCompactSpeechVisibleLength(nextLength);
-        }
-      }
-
-      compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);
-    };
-
-    compactSpeechAnimationFrameRef.current = window.requestAnimationFrame(tick);
-    return () => {
-      if (compactSpeechAnimationFrameRef.current !== null) {
-        window.cancelAnimationFrame(compactSpeechAnimationFrameRef.current);
-        compactSpeechAnimationFrameRef.current = null;
-      }
-    };
-  }, [
-    compactMessagePreview,
-    compactPreviewIsStreaming,
-    compactPreviewText.length,
-    compactPreviewSpeechDuration,
-    compactSpeechFallbackRevealActive,
-  ]);
-
-  useEffect(() => {
-    const readState = (value: unknown): SpeechPlaybackState | null => {
-      if (!value || typeof value !== 'object') {
-        return null;
-      }
-      const state = value as Record<string, unknown>;
-      const audioContextTime = Number(state.audioContextTime);
-      const playbackStartAudioTime = Number(state.playbackStartAudioTime);
-      const playbackEndAudioTime = Number(state.playbackEndAudioTime);
-      return {
-        active: !!state.active,
-        turnId: state.turnId ? String(state.turnId) : null,
-        playbackTurnId: state.playbackTurnId ? String(state.playbackTurnId) : null,
-        speechId: state.speechId ? String(state.speechId) : null,
-        audioContextTime: Number.isFinite(audioContextTime) ? audioContextTime : 0,
-        playbackStartAudioTime: Number.isFinite(playbackStartAudioTime) ? playbackStartAudioTime : 0,
-        playbackEndAudioTime: Number.isFinite(playbackEndAudioTime) ? playbackEndAudioTime : 0,
-        updatedAt: typeof state.updatedAt === 'number' ? state.updatedAt : Date.now(),
-      };
-    };
-
-    const applySpeechPlaybackState = (nextState: SpeechPlaybackState | null) => {
-      if (!nextState) return;
-      speechPlaybackStateRef.current = nextState;
-      if (isCompactSurfaceRef.current) {
-        setSpeechPlaybackState(nextState);
-      }
-    };
-
-    const existingState = readState((window as Window & { NekoSpeechPlaybackState?: unknown }).NekoSpeechPlaybackState);
-    if (existingState) {
-      applySpeechPlaybackState(existingState);
-    } else {
-      try {
-        applySpeechPlaybackState(readState(JSON.parse(localStorage.getItem(SPEECH_PLAYBACK_STATE_STORAGE_KEY) || 'null')));
-      } catch (_) {
-        // Ignore corrupt cross-window playback state snapshots.
-      }
-    }
-
-    const handleSpeechPlaybackState = (event: Event) => {
-      const nextState = readState((event as CustomEvent).detail);
-      applySpeechPlaybackState(nextState);
-    };
-    const handleStoragePlaybackState = (event: StorageEvent) => {
-      if (event.key !== SPEECH_PLAYBACK_STATE_STORAGE_KEY) return;
-      try {
-        const nextState = readState(JSON.parse(event.newValue || 'null'));
-        applySpeechPlaybackState(nextState);
-      } catch (_) {
-        // Ignore corrupt cross-window playback state snapshots.
-      }
-    };
-    let speechPlaybackChannel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        speechPlaybackChannel = new BroadcastChannel(SPEECH_PLAYBACK_CHANNEL_NAME);
-        speechPlaybackChannel.addEventListener('message', (event) => {
-          const nextState = readState(event.data);
-          applySpeechPlaybackState(nextState);
-        });
-      } catch (_) {
-        speechPlaybackChannel = null;
-      }
-    }
-    window.addEventListener('neko-speech-playback-state', handleSpeechPlaybackState);
-    window.addEventListener('storage', handleStoragePlaybackState);
-    return () => {
-      window.removeEventListener('neko-speech-playback-state', handleSpeechPlaybackState);
-      window.removeEventListener('storage', handleStoragePlaybackState);
-      speechPlaybackChannel?.close();
-    };
-  }, []);
 
   useEffect(() => {
     if (!isCompactSurface) return;
@@ -4591,59 +3550,6 @@ function CompactChatApp({
     collapseCompactInputIfEmpty,
     isCompactSurface,
   ]);
-
-  useEffect(() => {
-    if (!isCompactSurface) {
-      setCompactPreviewTextVisible(compactPreviewText);
-      previousCompactPreviewTextRef.current = compactPreviewText;
-      return;
-    }
-
-    if (compactMessagePreview?.isGuide || compactMessagePreview?.isRichCompanion) {
-      setCompactPreviewTextVisible(compactPreviewText);
-      previousCompactPreviewTextRef.current = compactPreviewText;
-      return;
-    }
-
-    if (!compactPreviewText) {
-      setCompactPreviewTextVisible('');
-      previousCompactPreviewTextRef.current = '';
-      return;
-    }
-
-    let active = true;
-    let timeoutId: number | null = null;
-    const previousPreviewText = previousCompactPreviewTextRef.current;
-    const previousVisibleText = compactPreviewTextVisibleRef.current;
-    const seedText = compactPreviewText.startsWith(previousVisibleText)
-      ? previousVisibleText
-      : compactPreviewText.startsWith(previousPreviewText)
-        ? previousPreviewText
-        : '';
-    setCompactPreviewTextVisible(seedText);
-    previousCompactPreviewTextRef.current = compactPreviewText;
-
-    const run = (index: number) => {
-      if (!active) return;
-      const nextIndex = Math.min(compactPreviewText.length, index + Math.max(1, Math.ceil(compactPreviewText.length / 28)));
-      setCompactPreviewTextVisible(compactPreviewText.slice(0, nextIndex));
-      if (nextIndex >= compactPreviewText.length) {
-        return;
-      }
-      timeoutId = window.setTimeout(() => run(nextIndex), 24);
-    };
-
-    if (seedText.length < compactPreviewText.length) {
-      timeoutId = window.setTimeout(() => run(seedText.length), 18);
-    }
-
-    return () => {
-      active = false;
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [compactMessagePreview?.isGuide, compactMessagePreview?.isRichCompanion, compactPreviewText, isCompactSurface]);
 
   useEffect(() => {
     if (!isCompactSurface) return;
