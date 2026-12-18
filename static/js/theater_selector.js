@@ -239,6 +239,8 @@
     var castOptionsRereadPending = false;
     // 选项是否已落到页面；保存早于首次读取返回时，保存结束后补读一次，否则下拉只剩“跟随当前角色”。
     var castOptionsLoaded = false;
+    // 还没返回的读取数：保存开始时它们都带的是保存前的值，无论早晚返回，保存收尾都要再读一次。
+    var castOptionsReadsInFlight = 0;
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
     var storiesPublishedCastId = null;
     // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
@@ -251,8 +253,10 @@
         // 保存期间发出的读取一定会被作废（保存开始和结束各递增一次保存世代），无论它早于还是晚于
         // 保存收尾返回，保存收尾都得按服务端再读一次；在发起时就记下，晚返回的那次才不会被漏掉。
         if (castSaveInFlight) castOptionsRereadPending = true;
+        castOptionsReadsInFlight += 1;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
+        castOptionsReadsInFlight -= 1;
         if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) {
             // 保存期间作废的读取都可能带回保存前的旧值（不管发起于保存前还是保存中），保存收尾要按服务端再读一次。
             if (castSaveInFlight) castOptionsRereadPending = true;
@@ -287,6 +291,9 @@
         renderCast();
         castOptionsEpoch += 1;
         castSaveInFlight = true;
+        // 保存开始时还挂着的读取带回来的都是保存前的值，它们可能晚于保存收尾才返回，
+        // 那时作废分支里的「保存中」条件已不成立，只能在这里先记下补读需求。
+        if (castOptionsReadsInFlight > 0) castOptionsRereadPending = true;
         setBusy(true); setFeedback('');
         var failed = false;
         try {

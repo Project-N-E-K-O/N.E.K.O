@@ -2447,8 +2447,9 @@ async def skip_numeric_session_archive(request: Request):
                         if forget_pending
                         else NumericV2ArchiveStore.pending_retractions(receipt)
                     )
-                await _drain_queued_retractions(config_manager, store, binding)
-                if retract or carried:
+                if not (retract or carried):
+                    await _drain_queued_retractions(config_manager, store, binding)
+                else:
                     await _assert_numeric_writable(config_manager, "memory")
                     # The memory service is addressed by character name and this round trip stays
                     # out of the character lock, so a rename can land between resolving the name
@@ -2458,6 +2459,11 @@ async def skip_numeric_session_archive(request: Request):
                     # repeating it is idempotent.
                     retraction_binding = binding
                     for _ in range(3):
+                        # Queued retractions left by deleted receipts are addressed by name as well,
+                        # so they drain under the same name and are retried after a rename.
+                        await _drain_queued_retractions(
+                            config_manager, store, retraction_binding
+                        )
                         if not await _retract_carried_episodes(
                             retraction_binding, receipt
                         ) or (
