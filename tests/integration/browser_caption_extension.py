@@ -1,6 +1,6 @@
 """Offline, explicit test: uv run pytest tests/integration/browser_caption_extension.py
 
-Real Chromium, extension, WebSocket, role and follow-up. The local message
+Real Chromium, extension, pairing, WebSocket, role and follow-up. The local message
 client and the desktop controller are fixtures. Headless Chromium has no
 toolbar, so only the disposable test build is granted the loopback movie
 origin. This does not test the initial activeTab gesture.
@@ -14,6 +14,7 @@ import socket
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import av
@@ -22,7 +23,7 @@ import uvicorn
 from fastapi import FastAPI
 from playwright.async_api import async_playwright, expect
 
-from main_routers.browser_viewing import paired_caption_extension
+from main_routers.browser_viewing import BrowserHost, paired_caption_extension
 from tests.node_harness import run_node_script
 from tests.unit.test_browser_viewing import _REPLY, client, desk as desk, say, until
 from utils.host_origin_guard import HostOriginGuardMiddleware
@@ -72,7 +73,7 @@ def _build(folder, port):
 
 
 @asynccontextmanager
-async def _session(host, tmp_path, monkeypatch):
+async def _session(host, tmp_path, monkeypatch, webm):
     app = FastAPI()
     app.websocket("/ws/companion/visible")(host.serve)
     app.add_middleware(HostOriginGuardMiddleware, paired_extension=paired_caption_extension)
@@ -89,26 +90,44 @@ async def _session(host, tmp_path, monkeypatch):
             if task.done():
                 task.result()
             async with async_playwright() as pw:
-                context = await pw.chromium.launch_persistent_context(
-                    str(tmp_path / "profile"), channel="chromium", headless=True,
-                    args=[
-                        f"--disable-extensions-except={folder}", f"--load-extension={folder}",
-                        "--mute-audio", "--disable-background-networking", "--no-proxy-server",
-                        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                    ],
-                )
-                try:
-                    context.set_default_timeout(6000)
-                    worker = (context.service_workers or [await context.wait_for_event("serviceworker")])[0]
-                    key = urlsplit(worker.url).hostname
-                    assert key and len(key) == 32
-                    monkeypatch.setenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", key)
-                    panel = await context.new_page()
-                    await panel.goto(f"chrome-extension://{key}/popup.html")
-                    await expect(panel.locator("#status")).not_to_be_empty()
-                    yield context.pages[0], panel
-                finally:
-                    await context.close()
+                key = None
+
+                @asynccontextmanager
+                async def launch():
+                    nonlocal key
+                    context = await pw.chromium.launch_persistent_context(
+                        str(tmp_path / "profile"), channel="chromium", headless=True,
+                        args=[
+                            f"--disable-extensions-except={folder}", f"--load-extension={folder}",
+                            "--mute-audio", "--disable-background-networking", "--no-proxy-server",
+                            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                        ],
+                    )
+                    try:
+                        context.set_default_timeout(6000)
+                        if key is None:
+                            workers = context.service_workers or [await context.wait_for_event("serviceworker")]
+                            key = urlsplit(workers[0].url).hostname
+                            assert key and len(key) == 32
+                            monkeypatch.setenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", key)
+                        page = context.pages[0]
+                        origin = "http://127.0.0.1/synthetic"
+                        await page.route("**/*", lambda route: route.abort())
+                        await page.route(origin, lambda route: route.fulfill(
+                            content_type="text/html", body="<video width=640 height=360 muted playsinline></video>",
+                        ))
+                        await page.goto(origin)
+                        await asyncio.wait_for(page.evaluate(_AUTHOR, {"video": webm, "lines": _LINES}), 5)
+                        # A real toolbar popup opens over the active movie tab.
+                        panel = await context.new_page()
+                        await page.bring_to_front()
+                        await panel.goto(f"chrome-extension://{key}/popup.html")
+                        await expect(panel.locator("#status")).not_to_be_empty()
+                        yield page, panel
+                    finally:
+                        await context.close()
+
+                yield launch
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, 5)
@@ -145,9 +164,84 @@ _AUTHOR = r"""async ({video, lines}) => {
 }"""
 
 
+async def _pair(host, owner, panel):
+    controller = owner.manager.websocket
+    controller.send_json = AsyncMock()
+    assert await host.guide(owner.manager, controller, "first-watch")
+    assert controller.send_json.await_args.args[0]["request_id"] == "first-watch"
+    await host.control(owner.manager, controller, {"action": "browser_pairing", "op": "begin"})
+    pending = controller.send_json.await_args.args[0]
+    assert pending["state"] == "pending"
+    await panel.locator("#pairCode").fill(pending["code"])
+    await panel.locator("#pair").click()
+    await expect(panel.locator("#forget")).to_be_visible()
+    assert host.active is None
+    assert not await host.guide(owner.manager, controller)
+    say(owner, "/neko watch")
+    await panel.reload()
+
+
+async def _start(host, owner, panel):
+    await expect(panel.locator("#start")).to_contain_text(owner.manager.lanlan_name)
+    await expect(panel.locator("#captions")).not_to_be_checked()
+    await expect(panel.locator("#analysis")).not_to_be_checked()
+    await panel.check("#captions")
+    assert await panel.locator("#start").is_disabled()
+    await panel.check("#analysis")
+    assert host.active is None
+    await panel.click("#start")
+    sharing = await panel.evaluate("chrome.i18n.getMessage('sharing')")
+    await expect(panel.locator("#status")).to_have_text(sharing.replace("{role}", owner.manager.lanlan_name))
+    assert host.active and host.active.manager is owner.manager
+
+
+async def test_pair_once_and_confirm_the_current_role_after_restart(desk, webm, tmp_path, monkeypatch):
+    alice, bob, _ = desk
+    host = BrowserHost(state_dir=tmp_path / "state")
+    model = client(monkeypatch)
+    async with _session(host, tmp_path, monkeypatch, webm) as launch:
+        async with launch() as (page, panel):
+            video = page.locator("video")
+            await video.evaluate("v => v.play()")
+            await page.wait_for_function("document.querySelector('video').currentTime >= 1.5")
+            assert host.active is None and host.budget is None
+            model.ainvoke.assert_not_awaited()
+            await video.evaluate("v => { v.pause(); v.currentTime = 0; }")
+            await _pair(host, alice, panel)
+            await _start(host, alice, panel)
+            await video.evaluate("v => v.play()")
+            await until(lambda: host.budget.readable == 1)
+            await panel.click("#stop")
+            await until(lambda: host.active is None)
+            await page.wait_for_function("document.querySelector('video').currentTime > 5.1")
+            assert host.budget.presented == 1
+            model.ainvoke.assert_awaited_once()
+
+        # The same profile remembers pairing, never the last choice to share.
+        say(alice, "/neko watch")
+        async with launch() as (page, panel):
+            await expect(panel.locator("#start")).to_contain_text("Alice")
+            await panel.check("#captions")
+            await panel.check("#analysis")
+            await expect(panel.locator("#start")).to_be_enabled()
+            assert host.active is None
+            say(alice, "/neko work")
+            say(bob, "/neko watch")
+            await expect(panel.locator("#choices")).to_be_hidden()
+            assert host.active is None
+            await panel.reload()
+            await _start(host, bob, panel)
+            await page.locator("video").evaluate("v => v.play()")
+            await until(lambda: host.budget.readable == 2)
+            assert model.ainvoke.await_count == 2
+            await panel.click("#stop")
+            await until(lambda: host.active is None)
+
+
 @pytest.mark.parametrize("action", ["read", "fast", "switch-tab", "seek", "stop", "pause", "switch-video"])
 async def test_invited_movie_shares_only_played_cues(desk, webm, tmp_path, monkeypatch, action):
-    alice, _, host = desk
+    alice = desk[0]
+    host = BrowserHost(state_dir=tmp_path / "state")
     model = client(monkeypatch)
     entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
@@ -161,26 +255,10 @@ async def test_invited_movie_shares_only_played_cues(desk, webm, tmp_path, monke
         return model.ainvoke.return_value
 
     model.ainvoke.side_effect = judge
-    async with _session(host, tmp_path, monkeypatch) as (page, panel):
-        await panel.check("#captions")
-        assert await panel.locator("#start").is_disabled()
-        origin = "http://127.0.0.1/synthetic"
-        await page.route("**/*", lambda route: route.abort())
-        await page.route(origin, lambda route: route.fulfill(
-            content_type="text/html", body="<video width=640 height=360 muted playsinline></video>",
-        ))
-        await page.goto(origin)
-        await page.bring_to_front()
-        await asyncio.wait_for(page.evaluate(_AUTHOR, {"video": webm, "lines": _LINES}), 5)
-        say(alice, "/neko watch")
-        assert host.active is None
-        # Drive the real popup in the background while the movie stays active.
-        await panel.evaluate("""() => {
-            document.querySelector('#analysis').click();
-            document.querySelector('#start').click();
-        }""")
-        await expect(panel.locator("#status")).to_have_text(await panel.evaluate("chrome.i18n.getMessage('sharing')"))
-        assert host.active and not host.budget.attempts
+    async with _session(host, tmp_path, monkeypatch, webm) as launch, launch() as (page, panel):
+        await _pair(host, alice, panel)
+        await _start(host, alice, panel)
+        assert not host.budget.attempts
         video = page.locator("video")
         if action == "fast":
             await video.evaluate("v => { v.playbackRate = 1.5; }")
