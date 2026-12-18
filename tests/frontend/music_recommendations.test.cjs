@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -267,7 +268,9 @@ function lifecycleSurface(t,{name='First',respond,broadcast,browser=false}={}) {
         return {ok:result.success,status:result.success?200:409,json:async()=>result};
     };
     w.dispatchMusicPlayDetailed=async track=>{plays.push(track);return {ok:true};};
-    w.eval(readProduction('static/app/app-character.js'));
+    w.eval(process.env.RECOMMENDATIONS_REVISION
+        ? flatDomainScriptAtRevision('static/app/app-character.js', process.env.RECOMMENDATIONS_REVISION)
+        : flatDomainScript('static/app/app-character.js'));
     w.invalidatePendingMusicSearch=()=>{};
     w.eval(source);
     const music=(id=rec.id)=>w.nekoMusicRecommendations.offer({...rec,id},'first-turn');

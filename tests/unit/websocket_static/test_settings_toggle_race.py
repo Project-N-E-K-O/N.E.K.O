@@ -3,6 +3,8 @@ import textwrap
 from pathlib import Path
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
@@ -28,7 +30,7 @@ def test_rapid_asr_toggle_double_flip_persists_final_state_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
@@ -261,7 +263,7 @@ def test_shared_settings_writes_carry_explicit_change_metadata():
     # Pin the metadata contract: every shared write goes through
     # _writeSharedSettings, which stamps a monotonic write id, the keys the user
     # explicitly changed, and whether the writer had hydrated.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # No raw write of the shared key may bypass the metadata stamp.
     assert (

@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_APP_DIR = REPO_ROOT / "static" / "app"
 ADAPTER_PATH = STATIC_APP_DIR / "app-chat-adapter.js"
@@ -591,7 +593,7 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
     """Ensure all migrated peripheral modules use AssistantTurnPipeline instead of bare globals."""
     violations: list[str] = []
     for filename in MIGRATED_PERIPHERAL_FILES:
-        js_file = STATIC_APP_DIR / filename
+        js_file = resolve_migrated_part_path(STATIC_APP_DIR / filename)
         assert js_file.exists(), f"Expected peripheral file missing: {filename}"
         code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
         for match in _WINDOW_REF_RE.finditer(code):

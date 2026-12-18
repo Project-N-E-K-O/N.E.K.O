@@ -48,12 +48,14 @@ import pytest
 
 from tests.node_harness import run_node_script
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
 APP_STATE_PATH = _STATIC_APP / "app-state.js"
 APP_BUTTONS_PATH = _STATIC_APP / "app-buttons.js"
 APP_WEBSOCKET_PATH = _STATIC_APP / "app-websocket.js"
 APP_AUDIO_CAPTURE_PATH = _STATIC_APP / "app-audio-capture.js"
-APP_SETTINGS_PATH = _STATIC_APP / "app-settings.js"
+APP_SETTINGS_PATH = resolve_migrated_part_path(_STATIC_APP / "app-settings.js")
 
 # Shared prologue: the real ownership helpers, the two real stand-down checks,
 # and a fresh environment per scenario so one scenario's claim sequence cannot

@@ -17,10 +17,12 @@ import pytest
 
 from tests.support.websocket_source_harness import _run_settings_node_harness
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_STATE_PATH = REPO_ROOT / "static" / "app" / "app-state.js"
 POPUP_PATH = REPO_ROOT / "static" / "avatar" / "avatar-ui-popup.js"
-APP_SETTINGS_PATH = REPO_ROOT / "static" / "app" / "app-settings.js"
+APP_SETTINGS_PATH = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-settings.js")
 
 pytestmark = pytest.mark.frontend_contract
 

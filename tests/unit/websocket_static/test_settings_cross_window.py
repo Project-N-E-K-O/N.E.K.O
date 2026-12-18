@@ -27,7 +27,7 @@ def test_cross_window_asr_flip_authoritative_over_pending_get_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
@@ -182,7 +182,7 @@ def test_server_provider_preference_reports_pending_only_when_adopted_harness():
         """
         const fs = require('node:fs');
         const vm = require('node:vm');
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
@@ -320,7 +320,7 @@ def test_unrelated_change_during_pending_get_preserves_server_asr_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
 
         function assert(cond, msg) {
           if (!cond) throw new Error('ASSERT: ' + msg);
@@ -474,7 +474,7 @@ def test_unsynced_optimization_decision_survives_reload_until_posted_harness():
         const fs = require('node:fs');
         const vm = require('node:vm');
 
-        const source = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
+        const source = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
         const optimizationKey = 'voiceInputResourceOptimizationEnabled';
 
         function assert(cond, msg) {

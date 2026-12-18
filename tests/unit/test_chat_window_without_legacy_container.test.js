@@ -1071,7 +1071,7 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
 
   const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
   for (const rel of fullFileTargets) {
-    const src = rel.startsWith('static/app/app-ui/')
+    const src = rel.startsWith('static/app/app-ui/') || rel === 'static/app/app-character.js'
       ? readMigratedPartSource(rel, { repoRoot: ROOT })
       : fs.readFileSync(path.join(ROOT, rel), 'utf8');
     for (const pattern of forbiddenPatterns) {

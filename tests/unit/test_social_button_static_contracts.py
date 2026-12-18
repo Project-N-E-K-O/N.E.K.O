@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from tests.node_harness import run_node_stdin
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, resolve_migrated_part_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -38,7 +38,7 @@ def _extract_social_listener(transpiled_source: str) -> str:
         )
         + ");"
     )
-APP_SETTINGS_PATH = PROJECT_ROOT / "static" / "app" / "app-settings.js"
+APP_SETTINGS_PATH = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-settings.js")
 AVATAR_UI_POPUP_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-popup.js"
 FORGE_DROP_OVERLAY_PATH = PROJECT_ROOT / "static" / "forge-drop-overlay.js"
 APP_SOCIAL_UI_PATH = PROJECT_ROOT / "static" / "app-social-ui.js"

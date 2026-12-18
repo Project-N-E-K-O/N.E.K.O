@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -932,7 +933,7 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     win._geminiTurnEndSealed = true;
     win.currentTurnGeminiBubbles = ['b1'];
     win.currentTurnGeminiAttachments = ['att1'];
-    const code = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
+    const code = flatDomainScript('static/app/app-character.js');
     vm.runInContext(code, ctx);
 
     // Case 1: failure in clearAudioQueue before connectWebSocket -> rolls back to CatA
@@ -1307,7 +1308,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     const realState = reactParts.state;
     reactParts.renderWindow = () => {};
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8'), ctx);
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-character.js'), ctx);
 
     // Seed pre-switch React messages, delayed choicePrompt, and launched mini-game session dedupe
     win.reactChatWindowHost.setMessages([

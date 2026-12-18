@@ -6,6 +6,7 @@
 // exactly which pixels were covered.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
@@ -1461,7 +1462,7 @@ test('reporter: scrolling (no DOM mutation) and text changes trigger a report', 
 // ---------------------------------------------------------------- review round 9: focus + user switch
 
 const stateSource = fs.readFileSync(path.join(repo, 'static/app/app-state.js'), 'utf8');
-const settingsSource = fs.readFileSync(path.join(repo, 'static/app/app-settings.js'), 'utf8');
+const settingsSource = flatDomainScript('static/app/app-settings.js');
 
 function spyReasons(w) {
     const src = maskSource.replace("    function decideWhenGeometryUnavailable(ctx, reason) {\n",

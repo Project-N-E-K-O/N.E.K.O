@@ -2,7 +2,7 @@
 
 Covers:
   - Storage location onboarding intro, selection panel, restart preview, maintenance progress,
-    and completion notice floating card (static/css/storage-location.css + static/app/app-storage-location.js)
+    and completion notice floating card (static/css/storage-location.css + frontend/app-shell/src/settings/app-storage-location.js)
   - Qingchuang (light), Xinghui (dark), and Blackgold (dark + data-nk-palette="blackgold") palettes
   - Typography (7-tier font sizes, weight <= 500, library font families) and zero off-theme colors
   - Legacy-host compatibility without neko-ui.css
@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Page, expect
+
+from tests.static_app_parts import add_migrated_domain_bundle
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -260,7 +262,7 @@ def test_storage_location_stellar_three_palettes_and_views(page: Page, theme: st
         "/api/storage/location/status": status_response,
     }
     _mount_host(page, theme=theme, palette=palette, api_mocks=mocks)
-    page.add_script_tag(url="http://neko.test/static/app/app-storage-location.js")
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.wait_for_selector("#storage-location-overlay:not([hidden]) .storage-location-intro-card", timeout=5000)
     page.wait_for_timeout(450)
 
@@ -393,8 +395,7 @@ def test_paused_migration_requires_confirmation_and_keeps_backups(page: Page, le
         "/api/storage/location/migration/accept-target": accept,
     }
     _mount_host(page, legacy=legacy, api_mocks=mocks)
-    script = "http://neko.test/static/app/app-storage-location.js"
-    page.add_script_tag(url=script)
+    add_migrated_domain_bundle(page, "app-storage-location")
     action = page.get_by_role("button", name="使用目标现有数据")
     prompts = []
     page.once("dialog", lambda dialog: (prompts.append(dialog.message), dialog.dismiss()))
@@ -434,7 +435,7 @@ def test_paused_migration_requires_confirmation_and_keeps_backups(page: Page, le
         "/api/storage/location/status": ready,
         "/api/storage/location/bootstrap": ready,
     })
-    page.add_script_tag(url=script)
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.evaluate("window.dispatchEvent(new CustomEvent('neko:startup-greeting-release', {detail:{released:true}}))")
     card = page.locator(".storage-location-completion-card")
     expect(card.get_by_text(retained, exact=True)).to_be_visible()
@@ -455,7 +456,7 @@ def test_legacy_hosts_without_neko_ui_render_storage_location_cleanly(page: Page
         },
     }
     _mount_host(page, theme=theme, legacy=True, api_mocks=mocks)
-    page.add_script_tag(url="http://neko.test/static/app/app-storage-location.js")
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.wait_for_selector("#storage-location-overlay:not([hidden]) .storage-location-intro-card", timeout=5000)
     storage_legacy = page.evaluate(
         """() => {
@@ -489,7 +490,7 @@ def test_storage_location_long_path_and_short_viewport_stay_scrollable(page: Pag
     }
     _mount_host(page, theme="light", api_mocks=mocks)
     page.set_viewport_size({"width": 900, "height": 420})
-    page.add_script_tag(url="http://neko.test/static/app/app-storage-location.js")
+    add_migrated_domain_bundle(page, "app-storage-location")
     page.wait_for_selector("#storage-location-overlay:not([hidden]) .storage-location-intro-card", timeout=5000)
     page.locator(".storage-location-intro-actions .nk-btn--secondary").click()
     page.wait_for_selector(".storage-location-selection-panel:visible", timeout=5000)

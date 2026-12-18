@@ -34,12 +34,13 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
 from utils.conversation_settings_constants import ALLOWED_CONVERSATION_SETTINGS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 POPUP = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-popup.js"
 POPUP_CONFIG = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-popup-config.js"
-APP_SETTINGS = PROJECT_ROOT / "static" / "app" / "app-settings.js"
+APP_SETTINGS = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-settings.js")
 APP_STATE = PROJECT_ROOT / "static" / "app" / "app-state.js"
 VISIT_SETTINGS = PROJECT_ROOT / "static" / "visit" / "visit-settings.js"
 INDEX = PROJECT_ROOT / "templates" / "index.html"
