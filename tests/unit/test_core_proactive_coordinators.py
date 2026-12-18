@@ -101,3 +101,52 @@ async def test_user_engagement_while_waiting_for_tts_preserves_the_user_turn():
 
     assert await pending is False
     assert queued == []
+
+
+@pytest.mark.asyncio
+async def test_pending_tts_rechecks_the_current_mixin_owner_hook(monkeypatch):
+    host = SimpleNamespace(
+        use_tts=True, tts_ready=False, tts_thread=None,
+        tts_cache_lock=asyncio.Lock(), tts_pending_chunks=[],
+    )
+    first, revoked = Mock(return_value=True), Mock(return_value=False)
+    final_guard = Mock(return_value=False)
+    monkeypatch.setattr(proactive.ProactiveMixin, "_proactive_round_owned", first)
+    async with host.tts_cache_lock:
+        pending = asyncio.create_task(core.LLMSessionManager.feed_tts_chunk(
+            host, "unsent", first_output_allowed=final_guard,
+        ))
+        await asyncio.sleep(0)
+        monkeypatch.setattr(proactive.ProactiveMixin, "_proactive_round_owned", revoked)
+    assert await pending is False
+    first.assert_called_once_with(host, None)
+    revoked.assert_called_once_with(host, None)
+    final_guard.assert_not_called()
+    assert host.tts_pending_chunks == []
+
+
+@pytest.mark.asyncio
+async def test_bound_context_uses_the_current_mixin_capture_hook(monkeypatch):
+    host = SimpleNamespace()
+    context = core.ProactiveContextAssembler.for_manager(host)
+    capture = AsyncMock(return_value=object())
+    monkeypatch.setattr(proactive.ProactiveMixin, "_capture_fresh_screenshot", capture)
+    result = await context.request_fresh_screenshot(0.1, request_id="pending", allow_backend_fallback=False)
+    assert result is capture.return_value
+    capture.assert_awaited_once_with(
+        host, 0.1, allow_backend_fallback=False, request_id="pending", scoped=True, records=[],
+    )
+
+
+@pytest.mark.asyncio
+async def test_bound_capture_keeps_the_mixin_consent_check(monkeypatch):
+    host = SimpleNamespace(websocket=None)
+    context = core.ProactiveContextAssembler.for_manager(host)
+    settings = AsyncMock(return_value={"proactiveVisionEnabled": False})
+    declined = AsyncMock(return_value=True)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", settings)
+    monkeypatch.setattr(proactive.ProactiveMixin, "_proactive_screenshot_declined", declined)
+    result = await context.request_fresh_screenshot(allow_backend_fallback=False)
+    assert result.declined
+    declined.assert_awaited_once_with(host)
+    settings.assert_not_awaited()

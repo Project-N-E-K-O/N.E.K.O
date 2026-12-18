@@ -74,6 +74,8 @@ class ToolDispatchCoordinator(SessionCollaborator):
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
+        from . import tool_calling as bridge
+
         host = self._host
         # Only the built-in toolkit's ``screen`` component (on offline sessions)
         # gets screen-capture gates and tracking: realtime sessions do not offer
@@ -83,7 +85,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
         turn_session = invoking_session if invoking_session is not None else current_session
         include_offline_only = not isinstance(turn_session, OmniRealtimeClient)
         screen_toolkit_call = host._is_screen_toolkit_call(call) and include_offline_only
-        builtin_screen_reader = screen_toolkit_call and self._held_by_builtin(
+        builtin_screen_reader = screen_toolkit_call and bridge.ToolCallingMixin._held_by_builtin(
             host.tool_registry, TOOLKIT_TOOL_NAME
         )
         if builtin_screen_reader:
@@ -236,7 +238,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # Lighting the bubble can yield to a replacement session or reply.
         # Recheck immediately before capture, with no intervening await.
         capture_owner = None
-        if screen_toolkit_call and self._held_by_builtin(
+        if screen_toolkit_call and bridge.ToolCallingMixin._held_by_builtin(
             host.tool_registry, TOOLKIT_TOOL_NAME
         ) != builtin_screen_reader:
             # Another registration took ``toolkit`` meanwhile: the screen gates

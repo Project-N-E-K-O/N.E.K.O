@@ -162,3 +162,19 @@ async def test_renewal_reads_current_turn_and_context_limits(monkeypatch, limit)
     host.sync_message_queue.put.assert_called_once_with({
         "type": "system", "data": "renew session", "boundary_id": host._memory_summary_boundary_id,
     })
+
+
+@pytest.mark.asyncio
+async def test_bound_dispatch_still_checks_mixin_tool_ownership(monkeypatch):
+    from main_logic.core import tool_calling
+
+    registry = Mock()
+    registry.get.side_effect = AssertionError("bypassed the mixin hook")
+    host = SimpleNamespace(tool_registry=registry, _is_screen_toolkit_call=lambda call: True)
+    dispatcher = core.ToolDispatchCoordinator.for_manager(host)
+    owner = Mock(side_effect=LookupError("stop before tool execution"))
+    monkeypatch.setattr(tool_calling.ToolCallingMixin, "_held_by_builtin", staticmethod(owner))
+    with pytest.raises(LookupError, match="stop before tool execution"):
+        await dispatcher._on_tool_call(SimpleNamespace())
+    owner.assert_called_once()
+    assert owner.call_args.args[0] is registry
