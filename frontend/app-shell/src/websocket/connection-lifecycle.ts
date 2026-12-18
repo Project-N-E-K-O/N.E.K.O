@@ -390,6 +390,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
         S._modelReady = false;
 
         console.log(window.t('console.websocketConnecting'), currentLanlanName, window.t('console.websocketUrl'), wsUrl);
+        window.nekoBrowserPairing?.reset();
         S.socket = new WebSocket(wsUrl);
         if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.reset();
         attachStartSessionHandshake(S.socket);
@@ -660,6 +661,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             window._agentBuiltinActivities = Object.create(null);
             window._agentBuiltinActivitySeen = Object.create(null);
             window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
+            window.nekoBrowserPairing?.reset();
             console.log(window.t('console.websocketClosed'));
             if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.disconnected();
             removeExternalAsrPreview();
@@ -782,6 +784,19 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
     mod.clearPendingAssistantTurnStart = clearPendingAssistantTurnStart;
 
     // ========================  Exported methods  ========================
+
+    mod.sendBrowserPairing = function (op: string, requestId: string, pairingId?: string) {
+        if (!S.socket || S.socket.readyState !== WebSocket.OPEN
+                || window.nekoTerminalControl?.isReadonly()) return false;
+        try {
+            const message: Payload = { action: 'browser_pairing', op: op, request_id: requestId };
+            if (op === 'forget') message.pairing_id = pairingId;
+            S.socket.send(JSON.stringify(message));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    };
 
     /** Send raw JSON action over WebSocket */
     mod.send = function (payload) {

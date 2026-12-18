@@ -749,6 +749,13 @@ def _handle_ws_telemetry(message: dict, *, lanlan_name: str) -> None:
         logger.debug(f"WS telemetry handler error (non-critical): {e}")
 
 
+@router.websocket("/ws/companion/visible")
+async def visible_captions(websocket: WebSocket):
+    from .browser_viewing import browser_host
+
+    await browser_host.serve(websocket)
+
+
 @router.websocket("/ws/{lanlan_name}")
 async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     _config_manager = get_config_manager()
@@ -792,6 +799,21 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     
     this_session_id = uuid.uuid4()
 
+    def _depart_viewing() -> None:
+        # A natural invitation can exist before the optional viewer is loaded.
+        # Withdraw only this window's invitation, never its successor's.
+        manager = session_manager.get(lanlan_name)
+        owner = getattr(manager, "_role_runtime", None)
+        view = owner and owner.component("viewing")
+        if view and view.invitation and view.invitation.controller is websocket:
+            view.withdraw_invitation()
+
+        # The extension can have opened the viewer on a different connection.
+        # Ordinary chat teardown must not import or construct that host.
+        host = getattr(sys.modules.get(f"{__package__}.browser_viewing"), "browser_host", None)
+        if host is not None:
+            host.depart(websocket)
+
     async def _on_terminal_demoted() -> None:
         # This socket just handed input control to another terminal: drop the
         # registrations that route microphone control and capture requests to
@@ -813,6 +835,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # session. Later frames and attached screenshots are kept. Done before
         # the first await below: the next controller is told its role once
         # this callback yields, and its own frames must come after this point.
+        _depart_viewing()
         demoted_manager = session_manager[lanlan_name] if lanlan_name in session_manager else None
         stop_share = getattr(demoted_manager, "handle_screen_share_stopped", None)
         if callable(stop_share):
@@ -1333,6 +1356,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 session_manager[lanlan_name].consume_goodbye_cycle_duration()
                 continue
 
+            if action == "browser_pairing":
+                from .browser_viewing import browser_host
+
+                await browser_host.control(session_manager[lanlan_name], websocket, message)
+                continue
+
             if action == "reviewed_input_activity":
                 await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],
                     message, lanlan_name, reviewed_input_activity)
@@ -1740,6 +1769,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         from main_routers.visit_router import display_socket as _visit_display
 
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
+                        continue
+                if (input_type == "text" and isinstance(message.get("data"), str)
+                        and message["data"].strip() == "/neko watch"):
+                    from .browser_viewing import browser_host
+                    from services.chat_sync.source import is_chat_input_source
+
+                    if is_chat_input_source(message.get("source")) and await browser_host.guide(
+                        stream_mgr, websocket, message.get("request_id"),
+                    ):
                         continue
                 # Only ordinary, selected text is observed here. Keep the original
                 # request_id and message publication semantics untouched.
@@ -2152,6 +2190,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # Synchronous, before any await: no frame is copied to this socket and
         # no handover picks it once it is closing.
         _terminal_departure = _terminals.depart(_terminal)
+        _depart_viewing()
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None
         activity_task = reviewed_input_activity.get("task")

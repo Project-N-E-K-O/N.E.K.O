@@ -91,6 +91,7 @@ UNMIRRORED_TYPES = frozenset({
     # Status codes change local state (e.g. stop recording).
     "status",
     # The controller's own input, microphone and screenshots.
+    "browser_pairing",
     "activity_context_prompt",
     "avatar_interaction_ack",
     "reviewed_input_activity",
@@ -901,6 +902,18 @@ def _remove_reader(roster: _Roster, terminal: Terminal) -> None:
 
 def is_readonly(terminal: Terminal | None) -> bool:
     return terminal is not None and terminal.role in (ROLE_READONLY, ROLE_CLOSING)
+
+
+def current_viewing_controller(manager: Any) -> Terminal | None:
+    """Only the live controller can invite a separate subtitle observer."""
+    roster = _rosters.get(manager.lanlan_name)
+    if roster is None or roster.manager() is not manager:
+        return None
+    holder = roster.holder
+    if (holder is not None and not holder.closing and holder.role == ROLE_CONTROLLER and not input_blocked(holder)
+            and holder.websocket is manager.websocket):
+        return holder
+    return None
 
 
 def input_blocked(terminal: Terminal | None, message: dict | None = None) -> bool:

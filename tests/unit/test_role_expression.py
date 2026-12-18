@@ -313,6 +313,7 @@ async def test_independent_transcript_reads_only_ready_advice_for_this_turn(monk
 
     await manager.handle_input_transcript(
         "first", source="independent_asr", on_role_advice=accept,
+        role_speech_rotation=("before-input", "accepted"),
     )
     [(context, initial, preparations)] = slot
     assert initial is base.ephemeral
@@ -322,6 +323,7 @@ async def test_independent_transcript_reads_only_ready_advice_for_this_turn(monk
     prepare.assert_called_once()
     turn = prepare.call_args.args[0]
     assert turn.can_read_advice and turn.text == "first"
+    assert turn.speech_rotation == ("before-input", "accepted")
     read.assert_not_called()
     reference = _reference("ready-plan", getattr(manager, "user_language", None))
     assert context.request_ephemeral().content == reference + "\n" + base.ephemeral.content

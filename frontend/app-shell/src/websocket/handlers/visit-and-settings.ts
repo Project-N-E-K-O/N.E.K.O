@@ -3,6 +3,7 @@ import type { WsFrame, WsHandlers } from '../types';
 
 export function createVisitAndSettingsHandlers(services: WebSocketServices) {
     const { window } = services;
+    const { clearPendingRollbackForRequest } = services.assistant;
     const { _isVisitChatFollowerWindow } = services.visit;
 
     let _lastAppliedUiLanguageRevision: number | null = null;
@@ -22,9 +23,21 @@ export function createVisitAndSettingsHandlers(services: WebSocketServices) {
     }
 
     return {
+        // Local management frames never become chat, status toasts or model input.
+        browser_pairing(response) {
+            if (response.prompt && response.request_id) {
+                window.appButtons?.finishPairingPrompt?.(response.request_id);
+                clearPendingRollbackForRequest(response.request_id);
+            }
+            window.nekoBrowserPairing?.receive(response);
+        },
+
         // Multi-terminal input control; never sent to a single terminal.
         terminal_control(response) {
             if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
+            if (window.nekoTerminalControl?.isReadonly() || response.event === 'handover_pending') {
+                window.nekoBrowserPairing?.reset();
+            }
         },
 
         // Read-only terminals skip their own emotion analysis and get the

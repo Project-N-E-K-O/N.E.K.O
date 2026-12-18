@@ -890,6 +890,28 @@
             "anti_slack": "Let’s focus for a little while."
         }
     },
+    "browserPairing": {
+        "title": "Pair browser extension",
+        "intro": "Use the button below to generate a code. You only need to pair this browser once.",
+        "begin": "Generate pairing code",
+        "instructions": "Within 5 minutes, paste the code into the N.E.K.O. Watch Together extension and select “Pair”. Wait for the extension to confirm pairing before returning to chat. Don’t share the code.",
+        "code": "Pairing code",
+        "copy": "Copy code",
+        "copied": "Copied",
+        "manualCopy": "Select the code and copy it manually.",
+        "paired": "Paired on this device. Wait for the extension to confirm pairing before typing /neko watch in chat to invite this character.",
+        "forget": "Unpair",
+        "confirmForget": "Unpairing stops sharing. You’ll need to pair again next time you watch together.",
+        "forgetFailed": "Couldn’t clear the old pairing. Select “Unpair” again or the old pairing may return after a restart.",
+        "changed": "Pairing changed. Refresh the status before deciding whether to unpair.",
+        "refresh": "Refresh status",
+        "expired": "This code has expired. Generate a new one.",
+        "error": "Couldn’t pair. Check that this window is connected and accepts input, then try again.",
+        "disabled": "Enable browser co-watching and set the extension ID first.",
+        "cancel": "Cancel",
+        "close": "Close",
+        "connecting": "Checking pairing status…"
+    },
     "chat": {
         "noCompletedJournal": "She hasn’t finished a story yet.",
         "noCompletedCover": "She hasn’t finished a playlist cover yet.",

@@ -205,6 +205,41 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         expect(errors).not.toHaveBeenCalled();
     });
 
+    it('keeps browser pairing on the live controlling window and clears it on handover', () => {
+        const { host, state, activate, errors } = renderer(pathname);
+        const pairing = { reset: vi.fn(), receive: vi.fn() };
+        const finish = vi.fn();
+        const rollback = vi.fn();
+        let readonly = false;
+        Object.assign(host, {
+            nekoBrowserPairing: pairing,
+            nekoTerminalControl: { urlQuery: () => 'tid=local', isReadonly: () => readonly, receive: vi.fn() },
+            appButtons: { finishPairingPrompt: finish },
+            reactChatWindowHost: { clearPendingRollbackDraft: rollback },
+        });
+        activate();
+        host.connectWebSocket();
+        const current = state.socket!;
+        expect(pairing.reset).toHaveBeenCalledTimes(1);
+        expect(host.appWebSocket.sendBrowserPairing('forget', 'r', 'p')).toBe(false);
+        current.open();
+        expect(host.appWebSocket.sendBrowserPairing('forget', 'r', 'p')).toBe(true);
+        expect(JSON.parse(current.sent.at(-1)!)).toEqual({
+            action: 'browser_pairing', op: 'forget', request_id: 'r', pairing_id: 'p',
+        });
+        current.deliver({ type: 'browser_pairing', prompt: true, request_id: 'r' });
+        expect(finish).toHaveBeenCalledWith('r');
+        expect(rollback).toHaveBeenCalledWith('r');
+        expect(pairing.receive).toHaveBeenCalledTimes(1);
+        current.deliver({ type: 'terminal_control', event: 'handover_pending' });
+        expect(pairing.reset).toHaveBeenCalledTimes(2);
+        readonly = true;
+        expect(host.appWebSocket.sendBrowserPairing('forget', 'r', 'p')).toBe(false);
+        current.onclose();
+        expect(pairing.reset).toHaveBeenCalledTimes(3);
+        expect(errors).not.toHaveBeenCalled();
+    });
+
     it('rejects retired socket output, retaining switch and dropped terminal evidence across reconnects', () => {
         const { host, state, activate, errors, timeouts } = renderer(pathname);
         activate();
