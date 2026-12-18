@@ -914,6 +914,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-18-game-handbook-and-album",
         "2026-12-18-browser-pairing-merge",
         "2026-12-18-browser-pairing-retry",
+        "2026-12-18-browser-pairing-confirmation",
     }
 )
 
@@ -926,7 +927,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "827e36ed5bdc1024463b01c34bb168ec0646347c7256abcbbfbf321754d740e7"
+LOCALE_KEY_SIGNATURE = "af0f5f0b17f73aa8c144c54f35d9c3e2be686e33d2a23bf9b3e5117cda67a35d"
 
 
 _BUMP_INSTRUCTIONS = (

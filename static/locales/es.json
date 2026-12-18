@@ -903,6 +903,8 @@
         "forget": "Desvincular",
         "confirmForget": "Se detendrá el uso compartido. Para volver a ver vídeos juntos, tendrás que vincular el navegador de nuevo.",
         "forgetFailed": "No se pudo eliminar la vinculación anterior. Pulsa «Desvincular» otra vez o la vinculación podría restablecerse al reiniciar.",
+        "changed": "La vinculación ha cambiado. Actualiza el estado antes de decidir si quieres desvincular el navegador.",
+        "refresh": "Actualizar estado",
         "expired": "El código ha caducado. Genera otro.",
         "error": "No se pudo vincular el navegador. Comprueba que esta ventana está conectada y te permite escribir, e inténtalo de nuevo.",
         "disabled": "Primero activa la opción de ver vídeos juntos en el navegador y configura el ID de la extensión.",

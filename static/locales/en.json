@@ -903,6 +903,8 @@
         "forget": "Unpair",
         "confirmForget": "Unpairing stops sharing. You’ll need to pair again next time you watch together.",
         "forgetFailed": "Couldn’t clear the old pairing. Select “Unpair” again or the old pairing may return after a restart.",
+        "changed": "Pairing changed. Refresh the status before deciding whether to unpair.",
+        "refresh": "Refresh status",
         "expired": "This code has expired. Generate a new one.",
         "error": "Couldn’t pair. Check that this window is connected and accepts input, then try again.",
         "disabled": "Enable browser co-watching and set the extension ID first.",

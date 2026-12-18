@@ -903,6 +903,8 @@
         "forget": "Desemparelhar",
         "confirmForget": "Ao desemparelhar, o compartilhamento será interrompido. Para assistir juntos de novo, será preciso refazer o emparelhamento.",
         "forgetFailed": "Não foi possível remover o emparelhamento anterior. Clique em “Desemparelhar” de novo ou ele poderá ser restaurado ao reiniciar.",
+        "changed": "O emparelhamento mudou. Atualize o status antes de decidir se quer desemparelhar o navegador.",
+        "refresh": "Atualizar status",
         "expired": "O código expirou. Gere outro.",
         "error": "Não foi possível emparelhar. Verifique se esta janela está conectada e permite digitar, depois tente de novo.",
         "disabled": "Primeiro, ative a opção de assistir juntos no navegador e configure o ID da extensão.",

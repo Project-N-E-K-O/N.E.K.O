@@ -4,7 +4,9 @@ import geometrySource from '../../../static/app/app-react-chat-window/geometry-a
 import BrowserPairing from './BrowserPairing';
 
 const code = 'a'.repeat(43);
-const send = vi.fn((_op: string, _requestId: string) => true);
+const original = '1'.repeat(32);
+const replacement = '2'.repeat(32);
+const send = vi.fn((_op: string, _requestId: string, _pairingId?: string) => true);
 const lastId = () => send.mock.calls[send.mock.calls.length - 1]?.[1];
 const pairing = () => (window as unknown as Window & {
   nekoBrowserPairing: { open: () => void; receive: (frame: object) => void; reset: () => void };
@@ -49,7 +51,7 @@ it('opens the invitation prompt without creating a code and clears it on success
   expect(screen.queryByRole('textbox')).toBeNull();
   begin();
   expect(screen.getByRole('textbox')).toHaveValue(code);
-  receive({ state: 'paired' });
+  receive({ state: 'paired', pairing_id: original });
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(screen.getByRole('status')).toHaveTextContent('/neko watch');
   expect(screen.getByRole('status')).toHaveTextContent(/Wait for the extension.*\/neko watch/);
@@ -58,7 +60,7 @@ it('opens the invitation prompt without creating a code and clears it on success
   expect(send.mock.calls.map(([op]) => op)).toEqual(['begin']);
   click('Unpair');
   click('Unpair');
-  expect(send).toHaveBeenLastCalledWith('forget', expect.any(String));
+  expect(send).toHaveBeenLastCalledWith('forget', expect.any(String), original);
   receive({ state: 'unpaired' });
   expect(screen.getByRole('button', { name: 'Generate pairing code' })).toBeVisible();
 });
@@ -151,16 +153,46 @@ it('ignores replies from a previous dialog after closing and reopening', () => {
 it('allows retry after an unpair failed and only reports success after confirmation', () => {
   render(<BrowserPairing />);
   act(() => pairing().open());
-  receive({ state: 'paired' });
+  receive({ state: 'paired', pairing_id: original });
   click('Unpair');
   click('Unpair');
-  receive({ state: 'forget_failed' });
+  receive({ state: 'forget_failed', pairing_id: original });
   expect(screen.getByRole('status')).toHaveTextContent('restart');
   expect(screen.queryByRole('button', { name: 'Generate pairing code' })).toBeNull();
   click('Unpair');
   expect(send.mock.calls.map(([op]) => op)).toEqual(['status', 'forget', 'forget']);
+  expect(send).toHaveBeenLastCalledWith('forget', expect.any(String), original);
   receive({ state: 'unpaired' });
   expect(screen.getByRole('button', { name: 'Generate pairing code' })).toBeVisible();
+});
+
+it('refreshes a changed pairing without reusing the previous confirmation', () => {
+  vi.useFakeTimers();
+  render(<BrowserPairing />);
+  act(() => pairing().open());
+  receive({ state: 'paired', pairing_id: original });
+  click('Unpair');
+  click('Unpair');
+  act(() => vi.advanceTimersByTime(8_000));
+  click('Unpair');
+  expect(send.mock.calls.slice(1).map(call => call[2])).toEqual([original, original]);
+  receive({ state: 'changed' });
+  expect(screen.queryByRole('button', { name: 'Unpair' })).toBeNull();
+  click('Refresh status');
+  receive({ state: 'paired', pairing_id: replacement });
+  click('Unpair');
+  expect(send.mock.calls.map(([op]) => op)).toEqual(['status', 'forget', 'forget', 'status']);
+  click('Unpair');
+  expect(send).toHaveBeenLastCalledWith('forget', expect.any(String), replacement);
+});
+
+it.each(['paired', 'forget_failed'])('requires a refresh before unpairing an unversioned %s', state => {
+  render(<BrowserPairing />);
+  act(() => pairing().open());
+  receive({ state });
+  expect(screen.queryByRole('button', { name: 'Unpair' })).toBeNull();
+  click('Refresh status');
+  expect(send.mock.calls.map(([op]) => op)).toEqual(['status', 'status']);
 });
 
 it.each([['/neko watch', 'text'], ['hello', 'dots']])('only settles a handled watch invitation (%s)', async (text, after) => {

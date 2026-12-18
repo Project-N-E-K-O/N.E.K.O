@@ -5,15 +5,16 @@ import './BrowserPairing.css';
 
 type Operation = 'status' | 'begin' | 'cancel' | 'forget';
 type PairingFrame = {
-  state: 'disabled' | 'unpaired' | 'pending' | 'paired' | 'forget_failed' | 'error';
+  state: 'disabled' | 'unpaired' | 'pending' | 'paired' | 'forget_failed' | 'changed' | 'error';
+  pairing_id?: string;
   request_id?: string;
   prompt?: boolean;
   code?: string;
   expiresIn?: number;
 };
-type Panel = { state: PairingFrame['state'] | 'connecting' | 'expired' | 'confirmForget'; code?: string };
+type Panel = { state: PairingFrame['state'] | 'connecting' | 'expired' | 'confirmForget'; code?: string; pairingId?: string };
 type PairingWindow = Window & {
-  appWebSocket?: { sendBrowserPairing: (op: Operation, requestId: string) => boolean };
+  appWebSocket?: { sendBrowserPairing: (op: Operation, requestId: string, pairingId?: string) => boolean };
   nekoBrowserPairing?: {
     open: () => void;
     receive: (frame: PairingFrame) => void;
@@ -21,8 +22,9 @@ type PairingWindow = Window & {
   };
 };
 
-function send(op: Operation, id = crypto.randomUUID()) {
-  return (window as PairingWindow).appWebSocket?.sendBrowserPairing?.(op, id) === true;
+function send(op: Operation, id = crypto.randomUUID(), pairingId?: string) {
+  const dispatch = (window as PairingWindow).appWebSocket?.sendBrowserPairing;
+  return (op === 'forget' ? dispatch?.(op, id, pairingId) : dispatch?.(op, id)) === true;
 }
 
 // Keep the local management command out of conversation, uploads and rollback drafts.
@@ -39,7 +41,7 @@ export default function BrowserPairing() {
   const [copy, setCopy] = useState<'copy' | 'copied' | 'manualCopy'>('copy');
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const active = useRef<{ op: Operation; id: string } | null>(null);
+  const active = useRef<{ op: Operation; id: string; pairingId?: string } | null>(null);
   const timeout = useRef<number>();
 
   const reset = useCallback(() => {
@@ -53,22 +55,22 @@ export default function BrowserPairing() {
     reset();
   }, [reset]);
 
-  const request = useCallback((op: Operation) => {
+  const request = useCallback((op: Operation, pairingId?: string) => {
     window.clearTimeout(timeout.current);
     const id = crypto.randomUUID();
-    active.current = { op, id };
+    active.current = { op, id, pairingId };
     setCopy('copy');
     const failure = op === 'forget' ? 'forget_failed' : 'error';
-    if (!send(op, id)) {
+    if (!send(op, id, pairingId)) {
       active.current = null;
-      setPanel({ state: failure });
+      setPanel({ state: failure, pairingId });
       return;
     }
     setPanel({ state: 'connecting' });
     timeout.current = window.setTimeout(() => {
       if (op === 'begin') send('cancel');
       active.current = null;
-      setPanel({ state: failure });
+      setPanel({ state: failure, pairingId });
     }, 8000);
   }, []);
 
@@ -102,6 +104,17 @@ export default function BrowserPairing() {
         window.clearTimeout(timeout.current);
         const busy = frame.state === 'pending' && current?.op === 'begin';
         active.current = null;
+        if (frame.state === 'paired' || frame.state === 'forget_failed') {
+          const pairingId = frame.pairing_id;
+          // Never transfer an old confirmation or retry to a replacement pairing.
+          if (!pairingId || !/^[0-9a-f]{32}$/.test(pairingId)
+              || (current?.op === 'forget' && current.pairingId !== pairingId)) {
+            setPanel({ state: 'changed' });
+          } else {
+            setPanel({ state: frame.state, pairingId });
+          }
+          return;
+        }
         setPanel({ state: busy ? 'error' : frame.state === 'pending' ? 'unpaired' : frame.state });
       },
     };
@@ -153,6 +166,7 @@ export default function BrowserPairing() {
     pending: tr('instructions', 'Within 5 minutes, paste the code in the N.E.K.O. extension and click Pair. Wait for confirmation in the extension before returning to chat. Do not share this code.'),
     paired: tr('paired', 'Paired on this device. Wait for the extension to confirm pairing before typing /neko watch in chat to invite this character.'),
     forget_failed: tr('forgetFailed', 'Could not clear the old pairing. Select Unpair again or the old pairing may return after a restart.'),
+    changed: tr('changed', 'Pairing changed. Refresh the status before deciding whether to unpair.'),
     expired: tr('expired', 'The code expired. Generate a new one.'),
     error: tr('error', 'Could not pair. Check that this window is connected and can send messages, then try again.'),
     connecting: tr('connecting', 'Checking pairing status…'),
@@ -172,7 +186,7 @@ export default function BrowserPairing() {
       {copy === 'manualCopy' && panel.code && <p>{tr('manualCopy', 'Select the code and copy it manually.')}</p>}
       <div>
         <button type="button" data-pair-op="cancel"
-          onClick={() => state === 'confirmForget' ? setPanel({ state: 'paired' }) : close()}>
+          onClick={() => state === 'confirmForget' ? setPanel({ ...panel, state: 'paired' }) : close()}>
           {state === 'confirmForget' || state === 'pending' ? tr('cancel', 'Cancel') : tr('close', 'Close')}
         </button>
         {(state === 'unpaired' || state === 'expired') && (
@@ -185,9 +199,14 @@ export default function BrowserPairing() {
             {copy === 'copied' ? tr('copied', 'Copied') : tr('copy', 'Copy code')}
           </button>
         )}
+        {state === 'changed' && (
+          <button type="button" data-pair-op="status" onClick={() => request('status')}>
+            {tr('refresh', 'Refresh status')}
+          </button>
+        )}
         {(state === 'paired' || state === 'confirmForget' || state === 'forget_failed') && (
           <button type="button" data-pair-op="forget"
-            onClick={() => state === 'paired' ? setPanel({ state: 'confirmForget' }) : request('forget')}>
+            onClick={() => state === 'paired' ? setPanel({ ...panel, state: 'confirmForget' }) : request('forget', panel.pairingId)}>
             {tr('forget', 'Unpair')}
           </button>
         )}

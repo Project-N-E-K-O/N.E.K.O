@@ -7192,11 +7192,13 @@
 
     // ========================  Exported methods  ========================
 
-    mod.sendBrowserPairing = function (op, requestId) {
+    mod.sendBrowserPairing = function (op, requestId, pairingId) {
         if (!S.socket || S.socket.readyState !== WebSocket.OPEN
                 || window.nekoTerminalControl?.isReadonly()) return false;
         try {
-            S.socket.send(JSON.stringify({ action: 'browser_pairing', op: op, request_id: requestId }));
+            const message = { action: 'browser_pairing', op: op, request_id: requestId };
+            if (op === 'forget') message.pairing_id = pairingId;
+            S.socket.send(JSON.stringify(message));
             return true;
         } catch (_) {
             return false;
