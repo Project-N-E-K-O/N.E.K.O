@@ -624,7 +624,7 @@ class TopicHookPool:
         name = str(lanlan_name or "default")
         batch = self._materials.get(name, [])
         # All alternatives came from one analysis. Only the first is deepened.
-        if any(not self._research.owns_report(name, item.get("_research_role_id")) for item in batch):
+        if any(self._research.delivery_state(name, item) != "ready" for item in batch):
             return []
         materials = sorted(
             [item for item in batch if item.get("status") == "pending"],
@@ -634,6 +634,7 @@ class TopicHookPool:
         ready = deepcopy(materials[:max_items])
         for item in ready:
             item.pop("_research_role_id", None)
+            item.pop("_topic_role_id", None)
         return ready
 
     async def process_now(
@@ -915,20 +916,36 @@ class TopicHookPool:
         if material.get("_signal_cutoff_at") is not None:
             await self._discard_delivered_signals_async(name, material)
 
+    async def _check_topic_owner(self, name: str, material: dict[str, Any], lang: str) -> bool:
+        state = self._research.delivery_state(name, material)
+        if state == "ready":
+            return True
+        if state == "unavailable":
+            self._reschedule_trigger_retry(name, material, lang)
+            return False
+        if state == "ordinary_only":
+            # The analyzer prepares at most two alternatives. Do not resurrect
+            # the rejected subject or spend another search on its replacement.
+            batch = self._materials[name]
+            for other in batch[1:]:
+                if (other.get("status") == "pending" and "_research_role_id" not in other
+                        and other.get("interest") != material.get("interest")):
+                    material["status"] = "skipped"
+                    other["_topic_role_id"] = material["_research_role_id"]
+                    other["deep_search_done"] = True
+                    self._materials[name] = [other]
+                    self._reschedule_trigger_retry(name, other, lang)
+                    return False
+        await self._skip_material_batch(name, material)
+        return False
+
     async def _check_trigger_usage_gates(
         self,
         name: str,
         current_material: dict[str, Any],
         lang: str,
     ) -> bool:
-        # Called both before opening the delivery gate and after preparing
-        # material. Only a temporary loss of the manager should be retried.
-        state = self._research.report_state(name, current_material.get("_research_role_id"))
-        if state in ("disabled", "replaced"):
-            await self._skip_material_batch(name, current_material)
-            return False
-        if state == "unavailable":
-            self._reschedule_trigger_retry(name, current_material, lang)
+        if not await self._check_topic_owner(name, current_material, lang):
             return False
         if self._daily_quota_reached(name):
             logger.debug("[%s] topic material trigger waiting: daily quota reached", name)
@@ -954,10 +971,8 @@ class TopicHookPool:
         batch = self._materials.get(name)
         if not batch or batch[0] is not material or material.get("status") != "pending":
             return
-        if self._research.report_state(name, material.get("_research_role_id")) in ("disabled", "replaced"):
-            await self._skip_material_batch(name, material)
-            return
-        self._reschedule_trigger_retry(name, material, lang)
+        if await self._check_topic_owner(name, material, lang):
+            self._reschedule_trigger_retry(name, material, lang)
 
     async def _run_trigger_when_available(
         self,
@@ -1002,12 +1017,13 @@ class TopicHookPool:
                 logger.debug("[%s] topic material trigger deferred after prepare", name)
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
-            report_owner = current_material.get("_research_role_id")
             delivery_material = deepcopy(current_material)
+            delivery_material.pop("_topic_role_id", None)
             if delivery_material.pop("_research_role_id", None) is not None:
                 delivery_material["_research_summary"] = delivery_material["material_hint"]["summary"]
             delivery_material["_topic_release_available"] = (
-                lambda: self._research.owns_report(name, report_owner)
+                lambda: current_material.get("status") == "pending"
+                and self._research.delivery_state(name, current_material) == "ready"
                 and self._delivery_available_now(name, include_manager_release=False)
             )
             triggered = await self._topic_trigger(

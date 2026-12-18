@@ -373,6 +373,77 @@ async def test_disabling_research_drains_prepared_batch_even_if_delivery_closed(
     host.enrich.assert_awaited_once()
 
 
+@pytest.mark.parametrize("phase", ["before_delivery", "refused", "error", "role_replaced"])
+async def test_unavailable_research_preserves_only_the_same_roles_ordinary_topic(
+    application, transport, monkeypatch, phase,
+):
+    import time
+
+    from tests.unit.test_topic_research_prepared import _role
+
+    host = transport
+    pool = host.pool
+    managers = application[0]
+    _search_and_read(host.llm)
+    host.llm.add(say('{"summary": "Piano.", "source_ids": ["1"]}'), finish())
+    cutoff = time.time()
+    pool._signal_store.note_turn("A", actor="user", text="Music and flowers", now=cutoff)
+    report = dict(_candidate(), hook_id="winter", status="pending", _signal_cutoff_at=cutoff)
+    ordinary = dict(interest="Flowers", hook_id="garden", status="pending", _signal_cutoff_at=cutoff)
+    pool._materials["A"] = [report, ordinary]
+    assert await pool._deepen_material("A", report, "en") == "researched"
+
+    async def trigger(**kwargs):
+        sent = kwargs["material"]
+        if sent["hook_id"] == "garden":
+            assert sent["_topic_release_available"]()
+            assert "_topic_role_id" not in sent and "_research_summary" not in sent
+            assert "Piano." not in str(sent)
+            return True
+        assert sent["_topic_release_available"]()
+        host.manager.agent_flags["agent_enabled"] = False
+        assert not sent["_topic_release_available"]()
+        if phase == "error":
+            raise RuntimeError("delivery unavailable")
+        return False
+
+    if phase == "before_delivery":
+        await get_runtime(host.manager).aclose()
+        managers["A"] = _role()
+        managers["A"].agent_flags = {"agent_enabled": False, "user_plugin_enabled": False}
+    retry = Mock()
+    sent = AsyncMock(side_effect=trigger)
+    monkeypatch.setattr(pool, "_topic_trigger", sent)
+    monkeypatch.setattr(pool, "_delivery_available_now", lambda *args, **kwargs: True)
+    monkeypatch.setattr(pool, "_reschedule_trigger_retry", retry)
+    await pool._run_trigger_when_available("A", report, "en")
+    assert report["status"] == "skipped"
+    assert pool._materials["A"] == [ordinary]
+    assert pool._signal_store.last_turn_at("A") is not None and not pool._used_topics["A"]
+    retry.assert_called_once_with("A", ordinary, "en")
+    assert "_topic_role_id" not in pool.get_ready_materials("A")[0]
+    if phase == "role_replaced":
+        await get_runtime(managers["A"]).aclose()
+        managers["A"] = _role("A", "c")
+        managers["A"].agent_flags = {"agent_enabled": False}
+        assert not pool.get_ready_materials("A")
+    else:
+        managers["A"].agent_flags.update(agent_enabled=True, user_plugin_enabled=True)
+        if phase != "before_delivery":
+            assert not sent.await_args.kwargs["material"]["_topic_release_available"]()
+    await pool._run_trigger_when_available("A", ordinary, "en")
+    assert not pool._materials["A"]
+    if phase == "role_replaced":
+        assert not pool._used_topics["A"]
+        assert sent.await_count == 1
+    else:
+        assert ordinary["status"] == "used" and len(pool._used_topics["A"]) == 1
+        assert pool._signal_store.last_turn_at("A") is None
+        assert sent.await_count == (1 if phase == "before_delivery" else 2)
+    host.create.assert_awaited_once()
+    host.derive.assert_not_awaited()
+
+
 @pytest.mark.parametrize("failure", ["refused", "error"])
 async def test_closed_while_waiting_for_delivery_never_requeues_a_prepared_report(
     transport, monkeypatch, failure,

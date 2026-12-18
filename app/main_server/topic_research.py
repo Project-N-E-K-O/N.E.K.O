@@ -6,7 +6,7 @@ from functools import partial
 
 from main_logic.role_runtime import resources, settings
 from main_logic.role_runtime.runtime import get_runtime
-from main_logic.topic.research import ResearchBinding, register_research_resolver
+from main_logic.topic.research import OrdinaryTopicsOnly, ResearchBinding, register_research_resolver
 
 
 def _record(role_id, turn):
@@ -62,7 +62,7 @@ def register_topic_research(get_manager) -> None:
         if not hasattr(manager, "agent_flags"):
             return ResearchBinding(owner)
         if not _can_research(manager):
-            return "disabled"
+            return OrdinaryTopicsOnly(owner)
 
         def available():
             return _enabled() and _can_research(manager) and get_manager(name) is manager

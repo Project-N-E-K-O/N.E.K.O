@@ -33,9 +33,17 @@ class ResearchBinding:
 
 
 ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout", "busy"]
-# None means the manager may still be reloading. An explicit opt-out is
-# terminal for this batch, even though the role can return later.
-Resolution = ResearchBinding | Literal["disabled"] | None
+
+
+@dataclass(frozen=True, slots=True)
+class OrdinaryTopicsOnly:
+    """The role is known, but the host cannot release research for it."""
+
+    owner: RoleRuntime
+
+
+# An unavailable manager may return. A disabled runtime cannot attest to a role.
+Resolution = ResearchBinding | OrdinaryTopicsOnly | Literal["disabled"] | None
 Resolver = Callable[[str], Resolution]
 _resolve: Resolver | None = None
 
@@ -97,19 +105,24 @@ class TopicResearch:
             _LOG.debug("Local topic research unavailable (%s)", type(exc).__name__)
             return None
 
-    def report_state(self, name: str, role_id: str | None) -> Literal["ready", "unavailable", "replaced", "disabled"]:
-        """Only a live binding can establish that a different role took over."""
-        if role_id is None:  # Ordinary topics have no research binding.
+    def delivery_state(
+        self, name: str, material: Mapping[str, object],
+    ) -> Literal["ready", "unavailable", "replaced", "disabled", "ordinary_only"]:
+        """An alternative from a research batch still belongs to its original role."""
+        report_owner = material.get("_research_role_id")
+        role_id = report_owner or material.get("_topic_role_id")
+        if role_id is None:
             return "ready"
         binding = self._binding(name)
         if binding == "disabled":
             return "disabled"
         if binding is None or not binding.owner.current():
             return "unavailable"
-        return "ready" if binding.owner.kernel.role_id == role_id else "replaced"
-
-    def owns_report(self, name: str, role_id: str | None) -> bool:
-        return self.report_state(name, role_id) == "ready"
+        if binding.owner.kernel.role_id != role_id:
+            return "replaced"
+        if report_owner is not None and isinstance(binding, OrdinaryTopicsOnly):
+            return "ordinary_only"
+        return "ready"
 
     def fallback_slot(self, name: str):
         """A released model turn cannot lend its slot to the single-query fallback."""
