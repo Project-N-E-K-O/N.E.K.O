@@ -90,12 +90,18 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
         appear: null        // { t0, ms }: the tail flicks out of a tail-less ball
     };
 
-    function webBallActive() {
+    // The page draws the ball and it is on screen right now, whatever the chat mode already says:
+    // when the desktop decides to unfold, the mode is 'compact' before the page has redrawn anything.
+    function webBallDrawn() {
         if (typeof I.usesPageMinimizedBall === 'function'
             ? !I.usesPageMinimizedBall()
             : (typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow())) return false;
         var shell = I.getShell && I.getShell();
-        return !!(shell && I.minimized && shell.classList.contains('is-minimized'));
+        return !!(shell && shell.classList.contains('is-minimized'));
+    }
+
+    function webBallActive() {
+        return !!I.minimized && webBallDrawn();
     }
 
     function skinOf(shell: any) {
@@ -474,7 +480,7 @@ export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any):
     var ghostTimer = 0;
     I.pinMinimizedYarnGhost = function pinMinimizedYarnGhost() {
         I.releaseMinimizedYarnGhost();
-        if (!webBallActive() || !st.parts || skinOf(st.parts.shell) !== 'yarn') return null;
+        if (!webBallDrawn() || !st.parts || skinOf(st.parts.shell) !== 'yarn') return null;
         var host = st.parts.icon.parentNode;
         var rect = host && host.getBoundingClientRect();
         if (!rect || rect.width <= 0) return null;
