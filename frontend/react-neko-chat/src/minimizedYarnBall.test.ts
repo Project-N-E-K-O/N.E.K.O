@@ -1,6 +1,9 @@
-// 网页上收起后的小球（宿主脚本 static/app/app-react-chat-window/minimized-yarn-ball.js）。
+// 网页上收起后的小球（宿主脚本 frontend/app-shell/src/chat-host/minimized-yarn-ball.ts）。
 // 小球落在刚点过它、没动过的鼠标底下时，浏览器会补一次移入：气泡不能因此自己弹出来；鼠标真的动了才补上那一下。
-import '../../../static/app/app-react-chat-window/yarn-ball.js';
+import { initYarnBall } from '../../app-shell/src/chat-host/yarn-ball';
+import { initMinimizedYarnBall } from '../../app-shell/src/chat-host/minimized-yarn-ball';
+
+initYarnBall();
 
 type Parts = Record<string, unknown> & {
   minimized: boolean;
@@ -59,9 +62,8 @@ describe('minimized yarn ball (host)', () => {
       isElectronChatWindow: () => false,
     };
     (window as unknown as { __appReactChatWindowParts: Parts }).__appReactChatWindowParts = parts;
-    // 宿主的经典脚本，没有类型声明；装上 window.__appReactChatWindowParts 之后再载入
-    // @ts-expect-error -- classic global script without a declaration file
-    await import('../../../static/app/app-react-chat-window/minimized-yarn-ball.js');
+    // 装上 window.__appReactChatWindowParts 之后再初始化 minimized-yarn-ball 切片
+    initMinimizedYarnBall();
   });
 
   function minimize() {

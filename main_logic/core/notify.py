@@ -791,8 +791,12 @@ class NotifyMixin:
             return None
         return socket
 
-    async def send_status(self, message: str) -> bool:
-        """Send a status message to the frontend. message should be a JSON string {"code": "XXX", "details": {...}}, translated by the frontend via i18next.
+    async def send_status(self, message: str, *, message_key: Optional[str] = None) -> bool:
+        """Send a status message to the frontend.
+
+        Structured statuses use a JSON string {"code": "XXX", "details": {...}}.
+        For plain text, an optional locale key lets the receiving window translate
+        the notice while older clients can still display the original message.
 
         The return value answers one question only: did the FRONTEND socket
         take this status. Callers keep a per-plane retry ledger, so once the
@@ -808,7 +812,10 @@ class NotifyMixin:
                 and hasattr(self.websocket, "client_state")
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
             ):
-                data = json.dumps({"type": "status", "message": message})
+                payload = {"type": "status", "message": message}
+                if message_key:
+                    payload["message_key"] = message_key
+                data = json.dumps(payload)
                 check_start()
                 if callable(check_tts) and not check_tts():
                     return False

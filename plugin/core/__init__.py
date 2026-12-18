@@ -20,6 +20,13 @@ from plugin.core.state import GlobalState, state
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "PluginContext": ("plugin.core.context", "PluginContext"),
+    # Split state services & primitives.
+    "PluginRuntimeRegistry": ("plugin.core.runtime_registry", "PluginRuntimeRegistry"),
+    "RWLock": ("plugin.core.runtime_registry", "RWLock"),
+    "timed_lock": ("plugin.core.runtime_registry", "timed_lock"),
+    "BusMemoryStore": ("plugin.core.bus_store", "BusMemoryStore"),
+    "BusChangeHub": ("plugin.core.bus_store", "BusChangeHub"),
+    "UserContextCache": ("plugin.core.user_context_cache", "UserContextCache"),
     # State manager.
     "status_manager": ("plugin.core.status", "status_manager"),
     "PluginStatusManager": ("plugin.core.status", "PluginStatusManager"),

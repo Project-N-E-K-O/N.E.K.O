@@ -425,3 +425,73 @@ async def test_accepted_final_identity_loss_before_dispatch_abandons_turn() -> N
     runtime.session.abandon_external_voice_turn.assert_called_once_with(
         f"asr-{epoch}-{sealed_turn_id}"
     )
+
+
+@pytest.mark.parametrize("supports_context", [False, True])
+async def test_final_transcript_projects_ready_role_advice_into_existing_turn(monkeypatch, supports_context):
+    from config.prompts import prompts_turn_context as prompts
+    from main_logic.role_runtime import composition, expression, runtime
+    from tests.unit.test_turn_context_request_view import _context
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    manager = _Runtime()
+    _install_ready_lifecycle(manager, "qwen")
+    manager.lanlan_basic_config = {manager.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
+    owner = runtime.get_runtime(manager)
+    read = MagicMock(return_value="ready-plan")
+    prepare = MagicMock(return_value=read)
+    expression.register(owner, "plan", prepare)
+    base = _context()
+    original_recall = base.ephemeral.content
+    session = manager.session
+    if supports_context:
+        session.resident_turn_context_ids = list
+    session.submit_external_voice_turn = AsyncMock()
+
+    async def accept(text, **kwargs):
+        expression.observe_voice(manager, text, on_role_advice=kwargs.get("on_role_advice"))
+        return True
+
+    async def collect(*args, **kwargs):
+        # Existing recall yields one tick. The role must not start a second turn.
+        await asyncio.sleep(0)
+        return base if supports_context else None
+
+    manager.handle_input_transcript = AsyncMock(side_effect=accept)
+    manager._start_turn_context = MagicMock(return_value=None)
+    manager._collect_turn_context = collect
+    try:
+        token = manager._asr_runtime._capture_turn_token(manager._asr_lifecycle)
+        event = VoiceTranscriptEvent(turn_token=token, provider="qwen", text="hello")
+        await manager._dispatch_core_asr_transcript(event, session_ref=session)
+
+        manager.handle_input_transcript.assert_awaited_once()
+        assert manager.handle_input_transcript.await_args.args == ("hello",)
+        session.submit_external_voice_turn.assert_awaited_once()
+        submitted = session.submit_external_voice_turn.await_args
+        assert submitted.args == ("hello",)
+        assert base.ephemeral.content == original_recall
+        prepare.assert_called_once()
+        assert prepare.call_args.args[0].can_read_advice is supports_context
+        read.assert_not_called()
+        if supports_context:
+            context = submitted.kwargs["turn_context"]
+            assert context.resident is base.resident and context.resident_ids == base.resident_ids
+            expected = "\n".join((
+                prompts.TURN_CONTEXT_TURN_BEGIN["en"],
+                prompts.TURN_CONTEXT_TURN_NOTE["en"],
+                "[Role reference]",
+                "ready-plan",
+                prompts.TURN_CONTEXT_TURN_END["en"],
+                prompts.TURN_CONTEXT_TURN_CLOSING["en"],
+                original_recall,
+            ))
+            assert context.request_ephemeral().content == expected
+            read.assert_called_once()
+            assert base.read_advice is None
+        else:
+            assert "on_role_advice" not in manager.handle_input_transcript.await_args.kwargs
+            assert "turn_context" not in submitted.kwargs
+    finally:
+        await owner.aclose()

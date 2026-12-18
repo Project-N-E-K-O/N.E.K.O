@@ -3123,6 +3123,7 @@ async def _apply_setting_mutation(
                             async with (getattr(mgr, "websocket_lock", None) or nullcontext()):
                                 if getattr(mgr, "websocket", None) in (None, old_ws):
                                     mgr._reload_pending = True
+                                    mgr._reload_generation = getattr(mgr, "_reload_generation", 0) + 1
                         try:
                             end_kwargs: dict[str, Any] = {
                                 "by_server": True,
@@ -3172,6 +3173,7 @@ async def _apply_setting_mutation(
                         )
                         kwargs: dict[str, Any] = {"is_new": False}
                         if still_waiting_reload:
+                            pending_generation = max(getattr(mgr, "_reload_generation", 0), 1)
                             if "reload_pending" in sig_params or accepts_varkw:
                                 kwargs["reload_pending"] = True
                             elif "skip_inherit_websocket" in sig_params:
@@ -3187,6 +3189,10 @@ async def _apply_setting_mutation(
                                         current_ws = None
                                     if current_ws is None:
                                         new_mgr._reload_pending = True
+                                        # init_one may reuse this manager or already carry the same reload.
+                                        new_mgr._reload_generation = max(
+                                            getattr(new_mgr, "_reload_generation", 0), pending_generation
+                                        )
                 except (Exception, asyncio.CancelledError) as exc:
                     logger.warning("[%s] self_settings persona_preset apply failed: %s", lanlan_name, exc)
                     if await _rollback_persona_override_surgically():

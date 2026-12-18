@@ -7,8 +7,23 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const { runMigratedPartInContext } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
+
+const MIGRATED_INIT_EXPORTS = {
+    'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js': 'initBootstrapShellStateMachine',
+    'static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js': 'initBootstrapLaunchCoordinator',
+    'static/app/app-react-chat-window/geometry-and-messages.js': 'initGeometryAndMessages',
+    'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js': 'initMessageBundleActionsAndPrompts',
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js': 'initMinimizeAndIdleDock',
+};
 
 function loadClassicScript(relPath, sandbox) {
+    const initExport = MIGRATED_INIT_EXPORTS[relPath];
+    if (initExport) {
+        const vmContext = vm.isContext(sandbox) ? sandbox : vm.createContext(sandbox);
+        runMigratedPartInContext(relPath, vmContext, { repoRoot: REPO_ROOT })[initExport]();
+        return;
+    }
     const code = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
     vm.runInNewContext(code, sandbox, { filename: relPath });
 }
@@ -162,6 +177,8 @@ function createDesktopHandoffHost() {
     const window = { addEventListener() {}, dispatchEvent() {} };
     const document = { body: { classList: { add() {}, remove() {} } } };
     const overlay = { hidden: false };
+    loadClassicScript('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js', { window });
+    loadClassicScript('static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js', { window, document, Event });
     loadClassicScript('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', { window });
     loadClassicScript('static/app/app-react-chat-window/minimize-and-idle-dock.js', { window, document, Event });
     const host = window.__appReactChatWindowParts;
@@ -184,7 +201,7 @@ function createDesktopHandoffHost() {
         scheduleMobileContentLayout() {},
         isElectronChatWindow: () => true,
         coerceChatSurfaceModeForHost: mode => mode,
-        getCurrentChatSurfaceMode: () => host.state.chatSurfaceMode,
+        getCurrentChatSurfaceMode: () => host.shellStateMachine.getSurfaceMode(),
         rememberCompactMinimizeBallTargetAnchor() {},
         resetCompactChatState() {},
         syncGoodbyeComposerHidden() {},
@@ -195,6 +212,7 @@ function createDesktopHandoffHost() {
         syncChatSurfaceModeUI() {},
         dispatchHostEvent() {},
     });
+    host.shellStateMachine.bindHostParts(host);
 
     function minimize(takenOver) {
         shell.style.opacity = '0';

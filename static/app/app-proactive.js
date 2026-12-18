@@ -23,7 +23,6 @@
     const C = window.appConst;
     const NEW_USER_ICEBREAKER_STORAGE_KEY = 'neko.new_user_icebreaker.v1';
     const NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS = 2 * 60 * 60 * 1000;
-    const MEME_LOAD_FAILED_STICKER_URL = '/static/icons/meme-image-load-failed-sticker.png';
 
     function isMusicOccupiedNow() {
         if (window.nekoMusicRecommendations && typeof window.nekoMusicRecommendations.hasPending === 'function'
@@ -99,6 +98,19 @@
     }
     const PROACTIVE_SELF_RANK = _computeSelfRank();
 
+    // The request uses the resolved chat character, including on an unpinned
+    // default page. Do not lead while a pinned page is still loading its role.
+    const _roleElection = document.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
+
+    function _proactiveChannelName() {
+        if (!_roleElection) return PROACTIVE_LEADER_CHANNEL;
+        const name = window.lanlan_config?.lanlan_name;
+        const pin = window.nekoWindowRole?.pinnedName;
+        if (!name || (pin && pin !== name) || S.isSwitchingCatgirl) return null;
+        return PROACTIVE_LEADER_CHANNEL + ':' + name;
+    }
+
+    let _leaderChannelName = _proactiveChannelName();
     // peer_id -> { rank, expireAt }
     const _proactivePeers = new Map();
     let _proactiveLeaderChannel = null;
@@ -107,18 +119,46 @@
     let _chatInputSlowdownUntil = 0;
     const _homeTutorialSuppressionSources = new Set();
 
-    function isProactiveVisionEnabledNow() {
-        // 跨窗口时 leader 可能还没收到 storage 事件；以 localStorage 的最新保存值兜底。
+    function readSettingsStoreBoolean(key) {
+        const store = window.NekoSettingsStore;
+        if (!store || typeof store.get !== 'function') return null;
         try {
-            const raw = localStorage.getItem('project_neko_settings');
-            if (raw) {
-                const settings = JSON.parse(raw);
-                if (settings && typeof settings.proactiveVisionEnabled === 'boolean') {
-                    return settings.proactiveVisionEnabled;
-                }
-            }
-        } catch (_) { }
+            const value = store.get(key);
+            return typeof value === 'boolean' ? value : null;
+        } catch (_) {
+            return null;
+        }
+    }
 
+    function isProactiveVisionEnabledNow() {
+        // 优先走 appSettings 的写令牌撤权判定（同区未达 storage 事件仍 fail-closed，
+        // 且隔离分区如 /chat_full 不会被陈旧 localStorage 拷贝误伤）。
+        const settingsApi = window.appSettings;
+        if (settingsApi && typeof settingsApi.sharedSwitchRevokedElsewhere === 'function') {
+            try {
+                if (settingsApi.sharedSwitchRevokedElsewhere('proactiveVisionEnabled')) {
+                    return false;
+                }
+            } catch (_) { }
+        }
+
+        const storeVal = readSettingsStoreBoolean('proactiveVisionEnabled');
+        if (storeVal === false) return false;
+
+        if (!settingsApi || typeof settingsApi.sharedSwitchRevokedElsewhere !== 'function') {
+            // 独立单测或未加载 appSettings 时，以 localStorage 的最新保存值兜底。
+            try {
+                const raw = localStorage.getItem('project_neko_settings');
+                if (raw) {
+                    const settings = JSON.parse(raw);
+                    if (settings && typeof settings.proactiveVisionEnabled === 'boolean') {
+                        return settings.proactiveVisionEnabled;
+                    }
+                }
+            } catch (_) { }
+        }
+
+        if (storeVal !== null) return storeVal;
         if (typeof window.proactiveVisionEnabled !== 'undefined') {
             return !!window.proactiveVisionEnabled;
         }
@@ -142,6 +182,13 @@
 
     function isSwitchOnNow(key) {
         if (!S[key]) return false;
+        if (readSettingsStoreBoolean(key) === false) return false;
+        var settingsApi = window.appSettings;
+        if (settingsApi && typeof settingsApi.sharedSwitchRevokedElsewhere === 'function') {
+            try {
+                return !settingsApi.sharedSwitchRevokedElsewhere(key);
+            } catch (_) { }
+        }
         try {
             var raw = localStorage.getItem('project_neko_settings');
             if (raw) {
@@ -161,6 +208,7 @@
     // turns it off. Without appSettings, falls back to isSwitchOnNow.
     function isTriggerSwitchOnNow(key) {
         if (!S[key]) return false;
+        if (readSettingsStoreBoolean(key) === false) return false;
         var settingsApi = window.appSettings;
         if (settingsApi && typeof settingsApi.sharedSwitchRevokedElsewhere === 'function') {
             try {
@@ -378,10 +426,12 @@
         return Math.max(5000, Math.min(remainingMs || 5000, 30000));
     }
 
-    try {
-        if (typeof BroadcastChannel !== 'undefined' && PROACTIVE_SELF_RANK !== 99) {
-            _proactiveLeaderChannel = new BroadcastChannel(PROACTIVE_LEADER_CHANNEL);
+    function _joinProactiveElection() {
+        if (typeof BroadcastChannel === 'undefined' || PROACTIVE_SELF_RANK === 99 || !_leaderChannelName) return;
+        try {
+            _proactiveLeaderChannel = new BroadcastChannel(_leaderChannelName);
             _proactiveLeaderChannel.onmessage = function (event) {
+                if (_roleElection && _leaderChannelName !== _proactiveChannelName()) return;
                 const data = event && event.data;
                 if (!data || typeof data !== 'object') return;
                 if (!data.id || data.id === PROACTIVE_SELF_ID) return;
@@ -428,9 +478,28 @@
                     _refreshChatInputSlowdown({ fromPeer: true });
                 }
             };
+        } catch (e) {
+            console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
         }
-    } catch (e) {
-        console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
+    }
+
+    function _syncProactiveElection() {
+        if (!_roleElection || PROACTIVE_SELF_RANK === 99) return false;
+        const name = _proactiveChannelName();
+        if (_leaderChannelName === name) return false;
+        if (_proactiveLeaderChannel) {
+            _proactiveBroadcast('goodbye');
+            _proactiveLeaderChannel.onmessage = null;
+            _proactiveLeaderChannel.close();
+            _proactiveLeaderChannel = null;
+        }
+        _proactivePeers.clear();
+        _wasLeaderLastTick = null;
+        _lastProactiveSuppression = false;
+        _leaderChannelName = name;
+        _joinProactiveElection();
+        _proactiveBroadcast('announce');
+        return true;
     }
 
     // Multi-terminal input control: a read-only terminal, or a controller about
@@ -442,6 +511,7 @@
 
     function _proactiveBroadcast(type, activity = {}) {
         if (!_proactiveLeaderChannel) return;
+        if (_roleElection && type !== 'goodbye' && _leaderChannelName !== _proactiveChannelName()) return;
         try {
             _proactiveLeaderChannel.postMessage({
                 type: type || 'heartbeat',
@@ -511,7 +581,6 @@
             return false;
         }
         if (!element.matches(
-            '#textInputBox, ' +
             '#react-chat-window-shell textarea.composer-input, ' +
             '#react-chat-window-root textarea.composer-input'
         )) {
@@ -825,6 +894,7 @@
     mod.refreshProactiveSuppression = refreshProactiveSuppression;
 
     function isProactiveLeader() {
+        if (_roleElection && (!_leaderChannelName || _leaderChannelName !== _proactiveChannelName())) return false;
         if (PROACTIVE_SELF_RANK === 99) return false; // 不参与的页面永远不是
         if (_terminalBlocksProactive()) return false;
         _purgeStaleProactivePeers();
@@ -888,9 +958,19 @@
         });
     }
 
-    if (_proactiveLeaderChannel) {
+    function _refreshProactiveRole() {
+        const active = S._proactiveSchedulerInitialized || S.proactiveChatTimer || _wasLeaderLastTick !== null;
+        if (!_syncProactiveElection()) return;
+        stopProactiveChatSchedule();
+        if (active) _onProactiveLeadershipMaybeChanged();
+    }
+
+    _joinProactiveElection();
+    if (_proactiveLeaderChannel || (_roleElection && PROACTIVE_SELF_RANK !== 99)) {
+        if (_roleElection) window.addEventListener('neko-character-switch-settled', _refreshProactiveRole);
         _proactiveBroadcast('announce');
         _proactiveLeaderHeartbeatTimer = setInterval(function () {
+            _refreshProactiveRole();
             // Before any takeover below: a woken follower must inherit the quiet window.
             _checkWallClockJump();
             _proactiveBroadcast('heartbeat');
@@ -1135,6 +1215,7 @@
      * 主动搭话定时触发功能
      */
     function scheduleProactiveChat() {
+        _syncProactiveElection();
         _checkWallClockJump();
         // 清除现有定时器
         if (S.proactiveChatTimer) {
@@ -2075,8 +2156,14 @@
         }
         
         if (attachments.links && attachments.links.length > 0) {
+            const origin = _roleElection && window.appChatAvatarState?.getIdentity?.();
+            const name = window.lanlan_config?.lanlan_name;
+            const attempt = S._switchAttemptCounter;
             setTimeout(function () {
-                _showProactiveSourceCards(attachments.links, turnId);
+                if (_roleElection && (S.isSwitchingCatgirl || attempt !== S._switchAttemptCounter
+                    || name !== window.lanlan_config?.lanlan_name
+                    || (origin && !window.appChatAvatarState?.isCurrent?.(origin)))) return;
+                _showProactiveSourceCards(attachments.links, turnId, _roleElection && !origin);
             }, 3000);
         }
         
@@ -2090,7 +2177,7 @@
     /**
      * 在聊天区域临时显示来源链接卡片
      */
-    function _showProactiveSourceCards(otherLinks, targetTurnId) {
+    function _showProactiveSourceCards(otherLinks, targetTurnId, localOnly) {
         try {
             if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
             var host = window.reactChatWindowHost;
@@ -2104,7 +2191,7 @@
                     return { type: 'link', url: link.safeUrl, title: link.title || link.url, siteName: link.source || '' };
                 })
             };
-            if (typeof window.__nekoMirrorChatAppend === 'function') window.__nekoMirrorChatAppend(host, message);
+            if (!localOnly && typeof window.__nekoMirrorChatAppend === 'function') window.__nekoMirrorChatAppend(host, message);
             else host.appendMessage(message);
         } catch (e) {
             console.warn('Proactive source card could not be displayed:', e);
@@ -2122,7 +2209,7 @@
      * WS 帧只送达最新连接的窗口，镜像广播经 BroadcastChannel、不跨
      * Electron partition——隔离 partition 内的窗口（如宠物窗）看不到该
      * 气泡，属既有限制。
-     * 返回 false 表示 React host 未就绪，调用方走旧 DOM 兜底。
+     * 返回 false 表示 React host 未就绪。
      */
     function _appendReactImageBubble(url, alt, turnId, idPrefix, logTag, logDetail) {
         var host = window.reactChatWindowHost;
@@ -2165,67 +2252,6 @@
     }
     mod._appendReactImageBubble = _appendReactImageBubble;
 
-    /**
-     * 构建旧 DOM 聊天窗的图片气泡脚手架。
-     *
-     * 气泡结构（message/gemini/attachment 容器、时间戳+🎀 头部、居中图片
-     * 容器、currentTurnGeminiAttachments 登记、追加后滚动到底）与图片来源
-     * 无关，抽在这里防止每个来源各抄一份后各自漂移。返回 { bubble, img }，
-     * 调用方在 img 上挂各自差异化的 click/error 行为（meme 挂的是外链重试
-     * + 失败贴纸）。容器存在但不可见（React 聊天窗为主显示时旧容器
-     * display:none）时大声警告——否则"渲染成功"日志会制造假安全网。容器
-     * 缺失返回 null，由调用方决定如何提示。
-     */
-    function _createLegacyImageBubble(chatContainer, imgSrc, altText, maxHeight) {
-        // 与上方 docstring 及调用方的 `if (!parts)` 守卫对齐：容器缺失时
-        // 返回 null（调用方决定如何提示），而不是无条件建气泡。
-        if (!chatContainer) {
-            return null;
-        }
-        var imgBubble = document.createElement('div');
-        imgBubble.classList.add('message', 'gemini', 'attachment');
-        imgBubble.style.padding = '12px';
-        imgBubble.style.textAlign = 'left';
-
-        // 复刻 createGeminiBubble 的头部（与 meme 兜底同一来源）
-        var now = new Date();
-        var timestamp = now.getHours().toString().padStart(2, '0') + ':' +
-            now.getMinutes().toString().padStart(2, '0') + ':' +
-            now.getSeconds().toString().padStart(2, '0');
-        var headerSpan = document.createElement('span');
-        headerSpan.textContent = "[" + (window.appChat ? window.appChat.getCurrentTimeString() : timestamp) + "] \uD83C\uDF80 ";
-        imgBubble.appendChild(headerSpan);
-
-        var imgOuter = document.createElement('div');
-        imgOuter.style.marginTop = '8px';
-        imgOuter.style.textAlign = 'center';
-
-        var img = document.createElement('img');
-        img.src = imgSrc;
-        img.alt = altText;
-        img.style.cssText = 'max-width: 100%; max-height: ' + maxHeight + 'px; border-radius: 8px; cursor: pointer; display: inline-block;';
-        img.addEventListener('load', function () {
-            chatContainer.scrollTop = chatContainer.scrollHeight;
-        });
-
-        imgOuter.appendChild(img);
-        imgBubble.appendChild(imgOuter);
-        chatContainer.appendChild(imgBubble);
-
-        if (window.currentTurnGeminiAttachments) {
-            window.currentTurnGeminiAttachments.push(imgBubble);
-        }
-
-        chatContainer.scrollTop = chatContainer.scrollHeight;
-
-        if (!chatContainer.offsetParent) {
-            console.warn('[LegacyChat] 旧 DOM 聊天容器当前不可见（React 聊天窗为主显示），图片气泡将不可见:', imgSrc);
-        }
-
-        return { bubble: imgBubble, img: img };
-    }
-    mod._createLegacyImageBubble = _createLegacyImageBubble;
-
     function _showMemeBubbles(memeLinks, targetTurnId) {
         if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
         // [优化] 不再此处手动 addToHistory，因为正向的对话流(response_text) 已经由 finish_proactive_delivery 记录。
@@ -2242,85 +2268,24 @@
             && targetTurnId !== '' && targetTurnId !== 'fallback')
             ? String(targetTurnId) : undefined;
 
-        // 优先通过 React 聊天窗口 API 显示表情包
+        // 通过 React 聊天窗口 API 显示表情包
         // （PR #780 之后 proactive 只在 leader 触发，meme 只会暂存在 leader
         // 的 _proactiveAttachmentBuffer 里；镜像广播由 _appendReactImageBubble
         // 内部的 __nekoMirrorChatAppend 同步到所有窗口。）
         var host = window.reactChatWindowHost;
-        if (host && typeof host.appendMessage === 'function') {
-            for (var i = 0; i < memeLinks.length; i++) {
-                var meme = memeLinks[i];
-                if (!meme || !meme.safeUrl) continue;
-                var proxyUrl = '/api/meme/proxy-image?url=' + encodeURIComponent(meme.safeUrl);
-                _appendReactImageBubble(
-                    proxyUrl, meme.title || 'Meme', memeTurnId, 'meme-',
-                    '[Meme] 已展示图片气泡 (React):', meme.title
-                );
-            }
-            return;
-        }
-
-        // 回退：旧 DOM 方式（chatContainer 可见时）
-        var chatContainer = S.dom.chatContainer || document.getElementById('chatContainer');
-        if (!chatContainer) {
-            console.warn('[Meme] chatContainer not found, cannot show meme bubbles');
+        if (!host || typeof host.appendMessage !== 'function') {
+            console.warn('[Meme] reactChatWindowHost not available, cannot show meme bubbles');
             return;
         }
 
         for (var i = 0; i < memeLinks.length; i++) {
-            (function (meme) {
-                if (!meme || !meme.safeUrl) return;
-
-                var proxyUrl = '/api/meme/proxy-image?url=' + encodeURIComponent(meme.safeUrl);
-                var parts = _createLegacyImageBubble(chatContainer, proxyUrl, meme.title || 'Meme', 350);
-                if (!parts) return;
-                var img = parts.img;
-
-                // 【修复】添加重试机制，最多重试 2 次
-                var retryCount = 0;
-                var maxRetries = 2;
-
-                img.addEventListener('click', function (e) {
-                    if (img.dataset.failed === 'true') return;
-                    e.preventDefault();
-                    if (window.electronShell && window.electronShell.openExternal) {
-                        window.electronShell.openExternal(meme.safeUrl);
-                    } else {
-                        window.open(meme.safeUrl, '_blank', 'noopener,noreferrer');
-                    }
-                });
-                img.addEventListener('error', function () {
-                    if (img.dataset.failed) return;
-                    retryCount++;
-                    if (retryCount <= maxRetries) {
-                        console.log('[Meme] 加载失败，重试第', retryCount, '次:', meme.title);
-                        // 添加随机参数避免缓存（proxyUrl 已包含 ?url=，所以用 &）
-                        img.src = proxyUrl + '&retry=' + retryCount + '&t=' + Date.now();
-                    } else {
-                        img.dataset.failed = "true";
-                        img.src = MEME_LOAD_FAILED_STICKER_URL;
-                        Object.assign(img.style, {
-                            objectFit: "contain",
-                            backgroundColor: "#fff",
-                            border: "none",
-                            minWidth: "160px",
-                            minHeight: "160px",
-                            cursor: "default"
-                        });
-                    }
-                });
-
-                // 【修复】拦截图片失效后的点击事件
-                img.addEventListener('click', function (e) {
-                    if (img.dataset.failed === "true") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        return false;
-                    }
-                });
-
-                console.log('[Meme] 已展示图片气泡:', meme.title);
-            })(memeLinks[i]);
+            var meme = memeLinks[i];
+            if (!meme || !meme.safeUrl) continue;
+            var proxyUrl = '/api/meme/proxy-image?url=' + encodeURIComponent(meme.safeUrl);
+            _appendReactImageBubble(
+                proxyUrl, meme.title || 'Meme', memeTurnId, 'meme-',
+                '[Meme] 已展示图片气泡 (React):', meme.title
+            );
         }
     }
     mod._showMemeBubbles = _showMemeBubbles;
@@ -2618,8 +2583,15 @@
 
         // 仅在条件满足时启动：已开启主动视觉 && 正在录音 && 未手动屏幕共享
         if (!canProactiveVisionRunDuringSpeech() || !S.isRecording) return;
-        var screenButton = document.getElementById('screenButton');
-        if (screenButton && screenButton.classList.contains('active')) return; // 手动共享时不启动
+        function isManualScreenShareActive() {
+            var sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return sessionControl.isScreenSharing();
+            }
+            var screenButton = document.getElementById('screenButton');
+            return !!(screenButton && screenButton.classList && screenButton.classList.contains('active'));
+        }
+        if (isManualScreenShareActive()) return; // 手动共享时不启动
         noteProactiveVisionInUse();
 
         S.proactiveVisionFrameTimer = setInterval(async function () {
@@ -2636,8 +2608,7 @@
             }
 
             // 如果手动开启了屏幕共享，重置计数器（即跳过发送）
-            var sb = document.getElementById('screenButton');
-            if (sb && sb.classList.contains('active')) {
+            if (isManualScreenShareActive()) {
                 // do nothing this tick, just wait for next interval
                 return;
             }
@@ -3208,8 +3179,11 @@
 
     function releaseProactiveVisionStream() {
         // 如果用户手动开启了屏幕共享，不要释放流
-        var screenButton = document.getElementById('screenButton');
-        if (screenButton && screenButton.classList.contains('active')) {
+        var sessionControl = window.nekoSessionControl;
+        var manualScreenShareActive = sessionControl && typeof sessionControl.isScreenSharing === 'function'
+            ? sessionControl.isScreenSharing()
+            : !!(document.getElementById('screenButton') && document.getElementById('screenButton').classList.contains('active'));
+        if (manualScreenShareActive) {
             console.log('[主动视觉] 手动屏幕共享活跃中，不释放流');
             return;
         }

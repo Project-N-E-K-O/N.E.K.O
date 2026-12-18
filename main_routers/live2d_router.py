@@ -48,7 +48,7 @@ from .system_router._shared import _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
 from contextlib import suppress
 
-from utils.file_utils import atomic_write_json_async, read_json_async
+from utils.file_utils import atomic_write_json, atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
     _is_within,
     _resolve_workshop_search_dirs,
@@ -1898,7 +1898,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
                 await _write_staged_upload_bytes(target_file_path, content)
             
             # Recursively find .model3.json in temp directory.
-            model_json_files = list(temp_path.rglob('*.model3.json'))
+            model_json_files = await _run_cancellation_safe_io(lambda: list(temp_path.rglob('*.model3.json')))
             
             if not model_json_files:
                 return JSONResponse(status_code=400, content={"success": False, "error": "未找到.model3.json文件"})
@@ -1938,7 +1938,9 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             # Existing target: error or overwrite; choose error here.
             if target_model_dir.exists():
                 # Check valid model file; absent means empty residue, automatically clean.
-                has_valid_model = any(target_model_dir.rglob('*.model3.json'))
+                has_valid_model = await _run_cancellation_safe_io(
+                    lambda: any(target_model_dir.rglob('*.model3.json'))
+                )
                 if has_valid_model:
                     return JSONResponse(status_code=400, content={
                         "success": False, 
@@ -1955,7 +1957,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             # After upload iterate all *.motion3.json files,
             # empty Segments=[] for official whitelist and model-declared .model3.json LipSync parameters.
             # Covers official/model-declared lip sync while ignoring undeclared custom names, avoiding false matches.
-            try:
+            def _strip_uploaded_motion_lipsync_curves() -> None:
                 import json as _json
 
                 # Official mouth/lip-sync whitelist, covering common and official names thoroughly.
@@ -2040,13 +2042,16 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
 
                         if modified:
                             try:
-                                await atomic_write_json_async(motion_path, motion_data, ensure_ascii=False, indent=4)
+                                atomic_write_json(motion_path, motion_data, ensure_ascii=False, indent=4)
                                 logger.info(f"已清除口型参数：{motion_path}")
                             except Exception:
                                 # Log write failures without blocking upload.
                                 logger.exception(f"写入 motion 文件失败: {motion_path}")
                     except Exception:
                         continue
+
+            try:
+                await _drain_sync(_strip_uploaded_motion_lipsync_curves)
             except Exception:
                 logger.exception("处理 motion 文件时发生错误")
             

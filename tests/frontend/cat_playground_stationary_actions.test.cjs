@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
+const { loadAvatarBasePartsIntoContext } = require('./_avatar_base_vm_helper.cjs');
 const visualKeys = ['happy', 'touch', 'cosplay1', 'change', 'cosplay2', 'eat2', 'eat3',
   'laugh', 'lionDance', 'love1', 'mouse', 'banana', 'catnip1', 'catnip2', 'cry',
   'ninjutsu', 'wag1', 'wag2', 'oiia', 'wave', 'sad', 'sad2', 'scared', 'stroke',
@@ -119,14 +119,11 @@ function runtime(tier = 'cat1', { playground = true, catOnly = false } = {}) {
     CustomEvent: function(type, init = {}) { this.type = type; this.detail = init.detail || {}; },
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
     setTimeout: window.setTimeout, clearTimeout: window.clearTimeout });
-  for (const name of ['cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
+  loadAvatarBasePartsIntoContext(context, [
+    'cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
     'idle-playground.js', 'idle-actions-and-audio.js', 'idle-drag-and-subactions.js',
-    'idle-journey-and-presentation.js']) {
-    const source = fs.readFileSync(path.join(avatar, name), 'utf8');
-    vm.runInContext(name === 'idle-journey-and-presentation.js'
-      ? source.replace(/\n_ensureNekoIdleReturnPresentationBridge\(\);\s*$/, '\n') : source,
-    context, { filename: name });
-  }
+    'idle-journey-and-presentation.js',
+  ], { repoRoot: root, skipInit: ['idle-journey-and-presentation.js'] });
   const no = () => false;
   Object.assign(context, {
     _getNekoGoodbyeIdleAppearance: () => 'cat',
@@ -305,7 +302,7 @@ for (const tier of ['cat1', 'cat2', 'cat3']) {
     assert.equal(r.decision(`${tier}_idle_random`).allowed, true);
     if (tier === 'cat1') {
       assert.equal(r.decision('cat1_eat_snack').allowed, true);
-      assert.equal(r.decision('cat1_inactive_sad').allowed, true);
+      assert.equal(r.decision('cat1_inactive_sad').allowed, false);
     }
     assert.equal(r.randomCalls(), 0, 'eligibility must not consume action selection');
     assert.equal(r.audios.length, 0);
@@ -379,12 +376,13 @@ test('delayed visual image load anchors the full animation and semantic started 
   await r.advance(1); assert.equal(r.results().length, 1); assert.equal(r.results()[0].result, 'done');
 });
 
-test('inactive sadness remains its own original semantic action', async () => {
-  const r = runtime(); r.request('cat1_inactive_sad');
-  assert.equal(r.visualState().actionKey, 'sad'); assert.equal(r.randomCalls(), 0);
+test('sadness is a preview or a visual variant, with no inactivity runner', async () => {
+  const r = runtime();
+  assert.equal(r.decision('cat1_inactive_sad').allowed, false);
+  assert.equal(r.window.NekoCatIdlePresentation.requestCat1Sad(), true);
+  assert.equal(r.visualState().actionKey, 'sad');
   await r.enter(); await r.advance(r.duration(r.art.src));
-  assert.equal(r.results().length, 1); assert.equal(r.results()[0].actionId, 'cat1_inactive_sad');
-  assert.equal(r.results()[0].result, 'done');
+  assert.equal(r.results().length, 0);
 });
 
 test('OIIA remains one action with three full image cycles and 510ms music cues', async () => {
@@ -851,7 +849,7 @@ for (const owner of ['eat', 'stretch', 'visual']) {
         r.window.NekoCatIdlePresentation.requestCat1HissStretch(),
         r.window.NekoCatIdlePresentation.requestCat1Banana(),
         r.context._playNekoCatMindIdleRandomVisualAction(r.button, options),
-        r.context._playNekoCatMindInactiveSadAction(r.button, options),
+        r.window.NekoCatIdlePresentation.requestCat1Sad(),
       );
     };
     if (owner === 'eat') {
@@ -907,5 +905,39 @@ for (const owner of ['eat', 'stretch', 'visual']) {
     await r.advance(duration + 700);
     assert.equal(r.stretchState().active, false); assert.equal(hiss.paused, true);
     assert.equal(r.state.active, false);
+  });
+}
+
+for (const playground of [false, true]) {
+  test(`sadness never replaces a random action or changes its duration (gravity ${playground})`, async () => {
+    for (const [hits, variant] of [[1, 'sad'], [2, 'sad_2'], [3, 'cry']]) {
+      const r = runtime('cat1', {playground});
+      const detach = attachRealCatMind(r, 'cat1');
+      r.random(.01);
+      const mind = r.window.nekoCatMind;
+      const defaults = r.context._getNekoIdleReturnAssetUrl('cat1');
+      for (let i = 0; i < hits; i++) mind.recordCatImpact(2400);
+      assert.equal(mind.getAppearanceState().sadVariant, variant);
+      assert.equal(r.context._getNekoIdleReturnAssetUrl('cat1'), defaults.replace('cat-idle-cat1.webp', 'cat-idle-cat1-sad.webp'));
+      assert.equal(mind.getState().pendingActionRequest, null);
+      await r.advance(30000);
+      const state = r.visualState();
+      assert.equal(state.actionKey, 'happy');
+      const registry = r.window.NekoCatResourceRegistry;
+      assert.ok(state.assetUrl.startsWith(registry.getAppearance('action.cat1.happy').url));
+      assert.ok(state.geometryAssetUrl.startsWith(registry.getAppearance('action.cat1.happy').url));
+      await r.enter();
+      const src = r.art.src;
+      const active = mind.getState().activeAction;
+      assert.equal(active.actionId, 'cat1_idle_random');
+      mind.recordCatImpact(2400);
+      assert.equal(r.art.src, src);
+      assert.equal(mind.getState().activeAction.runId, active.runId);
+      await r.advance(r.duration(src));
+      assert.equal(r.results().length, 1);
+      assert.equal(r.results()[0].result, 'done');
+      assert.equal(r.results()[0].detail.actionKey, 'happy');
+      detach();
+    }
   });
 }

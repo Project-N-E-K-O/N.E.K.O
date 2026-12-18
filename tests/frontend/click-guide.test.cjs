@@ -663,9 +663,10 @@ test('chat guide opens an initially unmounted host before waiting for its mount'
     root.document.body.append(overlay);
     let mounted = false;
     const calls = [];
+    const openOpts = [];
     root.reactChatWindowHost = {
         getState: () => ({ mounted, chatSurfaceMode: 'full', compactChatState: 'history', composerHidden: true }),
-        openWindow: () => { calls.push('open'); root.setTimeout(() => { mounted = true; }, 0); },
+        openWindow: (opts) => { openOpts.push(opts); calls.push('open'); root.setTimeout(() => { mounted = true; }, 0); },
         closeWindow: () => calls.push('close'),
         setChatSurfaceMode: mode => calls.push('surface:' + mode),
         setCompactChatState: mode => calls.push('chat:' + mode),
@@ -681,6 +682,7 @@ test('chat guide opens an initially unmounted host before waiting for its mount'
     try {
         const restore = await api.prepareChat();
         assert.equal(mounted, true);
+        assert.deepEqual(JSON.parse(JSON.stringify(openOpts)), [{ source: 'tutorial' }]);
         assert.deepEqual(calls.slice(0, 3), ['open', 'surface:compact', 'chat:input']);
         await restore();
         assert.deepEqual(calls.slice(-3), ['surface:full', 'chat:history', 'close']);

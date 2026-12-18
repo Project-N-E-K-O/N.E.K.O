@@ -146,7 +146,7 @@ ROW = """() => {
     return {
         text: status.textContent, title: status.title, row: box('.nk-quick__power'),
         words: box('.nk-quick__power-status'), head: box('.nk-quick__power-head'), arrow: box('.nk-quick__power-chev'), rail: box('.nk-starswitch__rail'),
-        star: box('.nk-starswitch__star'), paw: box('.nk-switch-shim'), name: document.querySelector('.nk-quick__power-go').getAttribute('aria-label') || '',
+        star: box('.nk-starswitch__star'), paw: box('.nk-quick__rows input.nk-switch, .nk-switch-shim'), name: document.querySelector('.nk-quick__power-go').getAttribute('aria-label') || '',
     };
 }"""
 

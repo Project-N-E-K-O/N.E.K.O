@@ -47,7 +47,9 @@ from .locale_state import (
     aget_subject_prompt_locale,
     run_with_character_prompt_locale,
 )
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from ._shared import logger, validate_lanlan_name
+from .task_registry import CharacterTaskKind
 from .gates import (
     IDLE_CHECK_INTERVAL,
     _INITIAL_DELAY_ARCHIVE,
@@ -76,6 +78,11 @@ REBUTTAL_SQL_ROW_LIMIT = 200
 async def _run_with_character_language(name: str, operation):
     """Run one async maintenance operation with the latest session locale."""
     return await run_with_character_prompt_locale(name, operation, name)
+
+
+async def _sleep(delay: float) -> None:
+    """Late-bound sleep so tests patching ``evidence_loops.asyncio`` work."""
+    await asyncio.sleep(delay)
 
 
 async def _get_batch_subject_prompt_locale(name: str, subject):
@@ -197,25 +204,28 @@ async def _review_pinned_facts(name: str):
         )
 
     async with review._get_review_spawn_lock(name):
-        if name in review._retired_derived_task_names:
+        if review.task_registry.is_retired(name):
             return None
         # A rename / delete that finished after the idle loop read the roster
         # has already lifted its retirement: ask the roster again.
         characters = await runtime._config_manager.aload_characters()
         if name not in (characters.get('猫娘') or {}):
             return None
-        existing = review.pinned_review_tasks.get(name)
-        if existing is not None and not existing.done():
+        if review.task_registry.has_active(
+            name, kinds=(CharacterTaskKind.PINNED_REVIEW,),
+        ):
             return None
-        task = runtime._spawn_background_task(
+        task = review.task_registry.spawn_for_character(
+            CharacterTaskKind.PINNED_REVIEW,
+            name,
             _run_with_character_language(name, operation),
         )
-        review.pinned_review_tasks[name] = task
     # wait(), not await: a release cancelling the check must not cancel the
     # idle loop with it.
     await asyncio.wait({task})
-    if review.pinned_review_tasks.get(name) is task:
-        review.pinned_review_tasks.pop(name, None)
+    review.task_registry.clear_if_same(
+        CharacterTaskKind.PINNED_REVIEW, name, task,
+    )
     if task.cancelled():
         return None
     return task.result()
@@ -319,549 +329,563 @@ def _rebuttal_clear_failures(name: str) -> None:
     _rebuttal_failures.pop(name, None)
 
 
-async def _periodic_rebuttal_loop():
-    """Every 5 minutes, check whether confirmed reflections are rebutted by recent conversation.
-
-    Queries all new conversation messages since the last check via time_indexed SQL,
-    ensuring no unconsumed user replies are missed.
-
-    Cursor persistence (P0 fix): `CURSOR_REBUTTAL_CHECKED_UNTIL` is written to
-    cursors.json and read back from disk after shutdown→restart, eliminating the
-    flaw where "the default 1-hour look-back loses rebuttals from the shutdown
-    period".
-
-    First run delayed by _INITIAL_DELAY_REBUTTAL seconds (staggered against the
-    other background loops).
-    """
-    await asyncio.sleep(_INITIAL_DELAY_REBUTTAL)
-    while True:
-        # Strong memory disabled: stop the entire rebuttal LLM path (one of the most expensive periodic
-        # LLM calls introduced by evidence-RFC, draining with thinking every 180s). User rebuttals
-        # can still enter evidence through per-turn check_feedback (proactive-chat responses).
-        #
-        # While disabled, advance cursor to now: otherwise _resolve_rebuttal_start_time gets the old
-        # cursor on re-enable, and the next round processes every user message accumulated
-        # while disabled (huge prompts + many LLM calls). Disabled should mean
-        # processed as a noop: accumulate anew from now on re-enable, without backfilling.
-        if not await gates._ais_powerful_memory_enabled():
-            try:
-                character_data = await runtime._config_manager.aload_characters()
-                catgirl_names = list(character_data.get('猫娘', {}).keys())
-                cursor_now = datetime.now()
-                for name in catgirl_names:
-                    # A fenced name keeps its cursor. If the rename / delete rolls back
-                    # and strong memory is turned on before the next round, the first
-                    # round catches up on the whole disabled-period backlog (rare, accepted).
-                    if not await review.ais_character_periodic_write_admitted(name):
-                        continue
-                    try:
-                        await runtime.cursor_store.aset_cursor(
-                            name, CURSOR_REBUTTAL_CHECKED_UNTIL, cursor_now,
-                        )
-                    except Exception as cursor_e:
-                        # A single character's cursor update failure is nonfatal: retry next round; at worst,
-                        # that character rescans a longer window after re-enable. Other characters are unaffected.
-                        logger.debug(
-                            f"[Rebuttal] {name}: 关态 cursor 推进失败: {cursor_e}"
-                        )
-                    # The off-mode tick still owns local SQLite recovery. Never
-                    # replay unrelated signals or backfill disabled LLM work.
-                    try:
-                        await outbox_infra._cache_index_ready(name)
-                    except Exception as repair_error:
-                        logger.debug("[Rebuttal] %s: 时间索引补写检查失败: %s", name, repair_error)
-            except Exception as e:
-                logger.debug(f"[Rebuttal] 关态 cursor 推进 batch 失败: {e}")
-            await asyncio.sleep(REBUTTAL_CHECK_INTERVAL)
-            continue
-
+async def _run_rebuttal_round() -> None:
+    """Execute one rebuttal-check pass across all configured characters."""
+    # Strong memory disabled: stop the entire rebuttal LLM path (one of the most expensive periodic
+    # LLM calls introduced by evidence-RFC, draining with thinking every 180s). User rebuttals
+    # can still enter evidence through per-turn check_feedback (proactive-chat responses).
+    #
+    # While disabled, advance cursor to now: otherwise _resolve_rebuttal_start_time gets the old
+    # cursor on re-enable, and the next round processes every user message accumulated
+    # while disabled (huge prompts + many LLM calls). Disabled should mean
+    # processed as a noop: accumulate anew from now on re-enable, without backfilling.
+    if not await gates._ais_powerful_memory_enabled():
         try:
             character_data = await runtime._config_manager.aload_characters()
             catgirl_names = list(character_data.get('猫娘', {}).keys())
+            cursor_now = datetime.now()
+            for name in catgirl_names:
+                # A fenced name keeps its cursor. If the rename / delete rolls back
+                # and strong memory is turned on before the next round, the first
+                # round catches up on the whole disabled-period backlog (rare, accepted).
+                if not await review.ais_character_periodic_write_admitted(name):
+                    continue
+                try:
+                    await runtime.cursor_store.aset_cursor(
+                        name, CURSOR_REBUTTAL_CHECKED_UNTIL, cursor_now,
+                    )
+                except Exception as cursor_e:
+                    # A single character's cursor update failure is nonfatal: retry next round; at worst,
+                    # that character rescans a longer window after re-enable. Other characters are unaffected.
+                    logger.debug(
+                        f"[Rebuttal] {name}: 关态 cursor 推进失败: {cursor_e}"
+                    )
+                # The off-mode tick still owns local SQLite recovery. Never
+                # replay unrelated signals or backfill disabled LLM work.
+                try:
+                    await outbox_infra._cache_index_ready(name)
+                except Exception as repair_error:
+                    logger.debug("[Rebuttal] %s: 时间索引补写检查失败: %s", name, repair_error)
         except Exception as e:
-            logger.debug(f"[Rebuttal] 加载角色列表失败: {e}")
-            await asyncio.sleep(REBUTTAL_CHECK_INTERVAL)
-            continue
+            logger.debug(f"[Rebuttal] 关态 cursor 推进 batch 失败: {e}")
+        return
 
-        now = datetime.now()
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[Rebuttal] 加载角色列表失败: {e}")
+        return
 
-        async def _check_one_rebuttal(name: str):
-            """Rebuttal check for a single neko. Characters are mutually independent; the outer gather runs them in parallel.
-            Internally, feedbacks still run areject_promotion serially (the same reflection must not be processed concurrently).
+    now = datetime.now()
 
-            Drain mode: each round processes at most ``REBUTTAL_DRAIN_BATCH_LIMIT`` (=20)
-            user messages, advancing the cursor to the Nth message's timestamp. Under
-            backpressure (high-frequency chat users or the 1h fallback) it drains over
-            multiple ticks with bounded LLM prompt size per tick; no messages are lost
-            (the cursor advances strictly by processed position).
-            """
-            from memory.introspection import is_permanently_suppressed
+    async def _check_one_rebuttal(name: str):
+        """Rebuttal check for a single neko. Characters are mutually independent; the outer gather runs them in parallel.
+        Internally, feedbacks still run areject_promotion serially (the same reflection must not be processed concurrently).
 
-            if not review.is_character_periodic_write_admitted(name):
+        Drain mode: each round processes at most ``REBUTTAL_DRAIN_BATCH_LIMIT`` (=20)
+        user messages, advancing the cursor to the Nth message's timestamp. Under
+        backpressure (high-frequency chat users or the 1h fallback) it drains over
+        multiple ticks with bounded LLM prompt size per tick; no messages are lost
+        (the cursor advances strictly by processed position).
+        """
+        from memory.introspection import is_permanently_suppressed
+
+        if not review.is_character_periodic_write_admitted(name):
+            return
+        try:
+            raw_confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
+            if not await outbox_infra._cache_index_ready(name):
+                # Anchor even the first look-back window across a long outage.
+                if review.is_character_periodic_write_admitted(name):
+                    await _resolve_rebuttal_start_time(name, now)
                 return
-            try:
-                raw_confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
-                if not await outbox_infra._cache_index_ready(name):
-                    # Anchor even the first look-back window across a long outage.
-                    if review.is_character_periodic_write_admitted(name):
-                        await _resolve_rebuttal_start_time(name, now)
-                    return
-                confirmed = [
-                    r for r in (raw_confirmed or [])
-                    if isinstance(r, dict)
-                    and r.get('id')
-                    and not r.get('protected')
-                    and not is_permanently_suppressed(r)
-                ]
-                if not confirmed:
-                    # Advance the cursor even without confirmed reflections: otherwise the first new confirmed
-                    # reflection causes all user messages accumulated between cursor and now to reach
-                    # check_feedback_for_confirmed, risking unrelated historical replies being classified as rebuttals.
-                    await runtime.cursor_store.aset_cursor(
-                        name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
-                    )
-                    _rebuttal_clear_failures(name)
-                    return
-                confirmed_by_id = {r['id']: r for r in confirmed}
-
-                start_time = await _resolve_rebuttal_start_time(name, now)
-                rows = await runtime.time_manager.aretrieve_original_by_timeframe(
-                    name, start_time, now,
-                    limit_rows=REBUTTAL_SQL_ROW_LIMIT,
+            confirmed = [
+                r for r in (raw_confirmed or [])
+                if isinstance(r, dict)
+                and r.get('id')
+                and not r.get('protected')
+                and not is_permanently_suppressed(r)
+            ]
+            if not confirmed:
+                # Advance the cursor even without confirmed reflections: otherwise the first new confirmed
+                # reflection causes all user messages accumulated between cursor and now to reach
+                # check_feedback_for_confirmed, risking unrelated historical replies being classified as rebuttals.
+                await runtime.cursor_store.aset_cursor(
+                    name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
                 )
-                if not rows:
-                    await runtime.cursor_store.aset_cursor(
-                        name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
-                    )
-                    _rebuttal_clear_failures(name)
-                    return
+                _rebuttal_clear_failures(name)
+                return
+            confirmed_by_id = {r['id']: r for r in confirmed}
 
-                # Extract (msg, ts) tuples (ascending ts; timestamps already normalized to datetime).
-                user_msgs_with_ts = _extract_user_messages_with_ts_from_rows(rows)
-                if not user_msgs_with_ts:
-                    # Only AI messages or no user content in the window: advance cursor to the final SQL
-                    # row's timestamp (if LIMIT was reached and more rows remain) or now (fully drained).
-                    last_row_ts = _coerce_db_ts(rows[-1][0])
-                    if len(rows) >= REBUTTAL_SQL_ROW_LIMIT and last_row_ts is not None:
-                        await runtime.cursor_store.aset_cursor(
-                            name, CURSOR_REBUTTAL_CHECKED_UNTIL, last_row_ts,
-                        )
-                    else:
-                        # LIMIT was not reached, so the entire window was scanned; advance directly to now.
-                        # Also take this conservative fallback if last_row_ts parsing fails.
-                        await runtime.cursor_store.aset_cursor(
-                            name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
-                        )
-                    _rebuttal_clear_failures(name)
-                    return
-
-                # Drain the first N user messages, then extend the batch to include subsequent user
-                # messages sharing the final timestamp. SQL uses
-                # ``timestamp BETWEEN`` (inclusive), so after advancing cursor to batch[-1].ts,
-                # the next round rereads rows with that timestamp. Without extension, multiple messages
-                # sharing a timestamp can be split at the boundary, causing an endless loop where
-                # only part is processed and the rest is split again at the next batch boundary
-                # (``store_conversation`` assigns one timestamp per message batch, so ties are common).
-                # The SQL row LIMIT bounds extension, preventing unbounded growth.
-                batch = user_msgs_with_ts[:REBUTTAL_DRAIN_BATCH_LIMIT]
-                if len(user_msgs_with_ts) > len(batch):
-                    boundary_ts = batch[-1][1]
-                    extend_idx = len(batch)
-                    while (
-                        extend_idx < len(user_msgs_with_ts)
-                        and user_msgs_with_ts[extend_idx][1] == boundary_ts
-                    ):
-                        extend_idx += 1
-                    if extend_idx > len(batch):
-                        batch = user_msgs_with_ts[:extend_idx]
-                user_msgs = [m for m, _ in batch]
-
-                # Reuse check_feedback to detect rebuttals.
-                feedbacks = await _check_feedback_for_confirmed(
-                    name, confirmed, user_msgs,
+            start_time = await _resolve_rebuttal_start_time(name, now)
+            rows = await runtime.time_manager.aretrieve_original_by_timeframe(
+                name, start_time, now,
+                limit_rows=REBUTTAL_SQL_ROW_LIMIT,
+            )
+            if not rows:
+                await runtime.cursor_store.aset_cursor(
+                    name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
                 )
-                if feedbacks is None:
-                    # LLM call failed: keep the cursor and retry these messages next time.
-                    # Liveness fallback: after repeated failures at the same cursor reach
-                    # MEMORY_LIVENESS_MAX_ATTEMPTS, force cursor to now and abandon this
-                    # window (dead letter) so a toxic user message cannot permanently stall the rebuttal
-                    # path. The cursor is persisted to cursors.json, so restarting cannot revive a stuck cursor;
-                    # it is more persistent than the in-memory signal-extraction cursor.
-                    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
-                    cursor_key = (
-                        start_time.isoformat(timespec='microseconds')
-                        if start_time else 'cold'
-                    )
-                    attempts = _rebuttal_bump_failure(name, cursor_key)
-                    if attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS:
-                        logger.warning(
-                            f"[Rebuttal] {name}: 反驳检查在 cursor {cursor_key!r} "
-                            f"累计失败 {attempts} 次 ≥ {MEMORY_LIVENESS_MAX_ATTEMPTS}，"
-                            f"强推 cursor 到 {now.isoformat(timespec='seconds')} "
-                            f"放弃该窗口（dead-letter）。Why: 毒窗口 liveness 兜底。"
-                        )
-                        await runtime.cursor_store.aset_cursor(
-                            name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
-                        )
-                        _rebuttal_clear_failures(name)
-                    else:
-                        logger.warning(
-                            f"[Rebuttal] {name}: 反驳检查失败，保留游标待重试 "
-                            f"({attempts}/{MEMORY_LIVENESS_MAX_ATTEMPTS})"
-                        )
-                    return
+                _rebuttal_clear_failures(name)
+                return
 
-                # Advance and persist the cursor only on success. Drain advancement rules:
-                # - Unprocessed user messages remain in this read (the batch includes all timestamp ties,
-                #   so every remaining timestamp is greater than batch[-1].ts):
-                #   advance to the first unprocessed user message's timestamp, the next read's
-                #   inclusive BETWEEN start; this row has not been processed, so no duplicate processing occurs.
-                # - SQL reached LIMIT but all user messages were processed: advance to the final row timestamp.
-                #   The next read repeats the tied cluster, but LLM calls are idempotent and harmless.
-                # - Fully drained: advance cursor to now.
-                more_user_msgs = len(user_msgs_with_ts) > len(batch)
-                hit_sql_limit = len(rows) >= REBUTTAL_SQL_ROW_LIMIT
-                if more_user_msgs:
-                    new_cursor = user_msgs_with_ts[len(batch)][1]
-                    logger.info(
-                        f"[Rebuttal] {name}: drain 处理 {len(batch)} 条，"
-                        f"cursor 推进到下一未处理 user msg ts，下轮续"
-                    )
-                elif hit_sql_limit:
-                    last_row_ts = _coerce_db_ts(rows[-1][0])
-                    new_cursor = last_row_ts if last_row_ts is not None else now
-                    logger.info(
-                        f"[Rebuttal] {name}: drain 处理 {len(batch)} 条 user msg，"
-                        f"SQL 命中 LIMIT，cursor 推进到最后一行 ts，下轮续"
+            # Extract (msg, ts) tuples (ascending ts; timestamps already normalized to datetime).
+            user_msgs_with_ts = _extract_user_messages_with_ts_from_rows(rows)
+            if not user_msgs_with_ts:
+                # Only AI messages or no user content in the window: advance cursor to the final SQL
+                # row's timestamp (if LIMIT was reached and more rows remain) or now (fully drained).
+                last_row_ts = _coerce_db_ts(rows[-1][0])
+                if len(rows) >= REBUTTAL_SQL_ROW_LIMIT and last_row_ts is not None:
+                    await runtime.cursor_store.aset_cursor(
+                        name, CURSOR_REBUTTAL_CHECKED_UNTIL, last_row_ts,
                     )
                 else:
-                    new_cursor = now
-                await runtime.cursor_store.aset_cursor(
-                    name, CURSOR_REBUTTAL_CHECKED_UNTIL, new_cursor,
-                )
-                # Cursor advanced: its old key will never be used again; clear the counter
-                # to prevent unbounded dictionary growth with cursor history (symmetric with Sites 0a/0b).
+                    # LIMIT was not reached, so the entire window was scanned; advance directly to now.
+                    # Also take this conservative fallback if last_row_ts parsing fails.
+                    await runtime.cursor_store.aset_cursor(
+                        name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
+                    )
                 _rebuttal_clear_failures(name)
-                for fb in feedbacks:
-                    if isinstance(fb, dict) and fb.get('feedback') == 'denied':
-                        rid = fb.get('reflection_id')
-                        target = (
-                            confirmed_by_id.get(rid)
-                            if isinstance(rid, str) and rid else None
-                        )
-                        if (
-                            target is None
-                            or target.get('protected')
-                            or is_permanently_suppressed(target)
-                        ):
-                            logger.debug(
-                                f"[Rebuttal] {name}: 跳过未在白名单或受保护/已压制的反思: {rid!r}"
-                            )
-                            continue
-                        rejected = await runtime.reflection_engine.areject_promotion(name, rid)
-                        if rejected:
-                            logger.info(f"[Rebuttal] {name}: confirmed 反思被反驳: {rid}")
-            except Exception as e:
-                logger.debug(f"[Rebuttal] {name}: 处理失败，跳过: {e}")
+                return
 
-        if catgirl_names:
-            await asyncio.gather(
-                *(_check_one_rebuttal(name) for name in catgirl_names),
-                return_exceptions=True,
+            # Drain the first N user messages, then extend the batch to include subsequent user
+            # messages sharing the final timestamp. SQL uses
+            # ``timestamp BETWEEN`` (inclusive), so after advancing cursor to batch[-1].ts,
+            # the next round rereads rows with that timestamp. Without extension, multiple messages
+            # sharing a timestamp can be split at the boundary, causing an endless loop where
+            # only part is processed and the rest is split again at the next batch boundary
+            # (``store_conversation`` assigns one timestamp per message batch, so ties are common).
+            # The SQL row LIMIT bounds extension, preventing unbounded growth.
+            batch = user_msgs_with_ts[:REBUTTAL_DRAIN_BATCH_LIMIT]
+            if len(user_msgs_with_ts) > len(batch):
+                boundary_ts = batch[-1][1]
+                extend_idx = len(batch)
+                while (
+                    extend_idx < len(user_msgs_with_ts)
+                    and user_msgs_with_ts[extend_idx][1] == boundary_ts
+                ):
+                    extend_idx += 1
+                if extend_idx > len(batch):
+                    batch = user_msgs_with_ts[:extend_idx]
+            user_msgs = [m for m, _ in batch]
+
+            # Reuse check_feedback to detect rebuttals.
+            feedbacks = await _check_feedback_for_confirmed(
+                name, confirmed, user_msgs,
             )
+            if feedbacks is None:
+                # LLM call failed: keep the cursor and retry these messages next time.
+                # Liveness fallback: after repeated failures at the same cursor reach
+                # MEMORY_LIVENESS_MAX_ATTEMPTS, force cursor to now and abandon this
+                # window (dead letter) so a toxic user message cannot permanently stall the rebuttal
+                # path. The cursor is persisted to cursors.json, so restarting cannot revive a stuck cursor;
+                # it is more persistent than the in-memory signal-extraction cursor.
+                from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+                cursor_key = (
+                    start_time.isoformat(timespec='microseconds')
+                    if start_time else 'cold'
+                )
+                attempts = _rebuttal_bump_failure(name, cursor_key)
+                if attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS:
+                    logger.warning(
+                        f"[Rebuttal] {name}: 反驳检查在 cursor {cursor_key!r} "
+                        f"累计失败 {attempts} 次 ≥ {MEMORY_LIVENESS_MAX_ATTEMPTS}，"
+                        f"强推 cursor 到 {now.isoformat(timespec='seconds')} "
+                        f"放弃该窗口（dead-letter）。Why: 毒窗口 liveness 兜底。"
+                    )
+                    await runtime.cursor_store.aset_cursor(
+                        name, CURSOR_REBUTTAL_CHECKED_UNTIL, now,
+                    )
+                    _rebuttal_clear_failures(name)
+                else:
+                    logger.warning(
+                        f"[Rebuttal] {name}: 反驳检查失败，保留游标待重试 "
+                        f"({attempts}/{MEMORY_LIVENESS_MAX_ATTEMPTS})"
+                    )
+                return
 
-        await asyncio.sleep(REBUTTAL_CHECK_INTERVAL)
+            # Advance and persist the cursor only on success. Drain advancement rules:
+            # - Unprocessed user messages remain in this read (the batch includes all timestamp ties,
+            #   so every remaining timestamp is greater than batch[-1].ts):
+            #   advance to the first unprocessed user message's timestamp, the next read's
+            #   inclusive BETWEEN start; this row has not been processed, so no duplicate processing occurs.
+            # - SQL reached LIMIT but all user messages were processed: advance to the final row timestamp.
+            #   The next read repeats the tied cluster, but LLM calls are idempotent and harmless.
+            # - Fully drained: advance cursor to now.
+            more_user_msgs = len(user_msgs_with_ts) > len(batch)
+            hit_sql_limit = len(rows) >= REBUTTAL_SQL_ROW_LIMIT
+            if more_user_msgs:
+                new_cursor = user_msgs_with_ts[len(batch)][1]
+                logger.info(
+                    f"[Rebuttal] {name}: drain 处理 {len(batch)} 条，"
+                    f"cursor 推进到下一未处理 user msg ts，下轮续"
+                )
+            elif hit_sql_limit:
+                last_row_ts = _coerce_db_ts(rows[-1][0])
+                new_cursor = last_row_ts if last_row_ts is not None else now
+                logger.info(
+                    f"[Rebuttal] {name}: drain 处理 {len(batch)} 条 user msg，"
+                    f"SQL 命中 LIMIT，cursor 推进到最后一行 ts，下轮续"
+                )
+            else:
+                new_cursor = now
+            await runtime.cursor_store.aset_cursor(
+                name, CURSOR_REBUTTAL_CHECKED_UNTIL, new_cursor,
+            )
+            # Cursor advanced: its old key will never be used again; clear the counter
+            # to prevent unbounded dictionary growth with cursor history (symmetric with Sites 0a/0b).
+            _rebuttal_clear_failures(name)
+            for fb in feedbacks:
+                if isinstance(fb, dict) and fb.get('feedback') == 'denied':
+                    rid = fb.get('reflection_id')
+                    target = (
+                        confirmed_by_id.get(rid)
+                        if isinstance(rid, str) and rid else None
+                    )
+                    if (
+                        target is None
+                        or target.get('protected')
+                        or is_permanently_suppressed(target)
+                    ):
+                        logger.debug(
+                            f"[Rebuttal] {name}: 跳过未在白名单或受保护/已压制的反思: {rid!r}"
+                        )
+                        continue
+                    rejected = await runtime.reflection_engine.areject_promotion(name, rid)
+                    if rejected:
+                        logger.info(f"[Rebuttal] {name}: confirmed 反思被反驳: {rid}")
+        except Exception as e:
+            logger.debug(f"[Rebuttal] {name}: 处理失败，跳过: {e}")
+
+    if catgirl_names:
+        await asyncio.gather(
+            *(_check_one_rebuttal(name) for name in catgirl_names),
+            return_exceptions=True,
+        )
+
+
+async def _periodic_rebuttal_loop():
+    """Periodically check whether confirmed reflections are rebutted by recent conversation.
+
+    Delegates sleep cadence, exception isolation, and cancellation handling to
+    ``default_loop_scheduler`` under the ``"rebuttal"`` loop spec while keeping
+    module-level monkeypatch compatibility.
+    """
+    await default_loop_scheduler.run_loop("rebuttal", sleep_fn=_sleep)
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="rebuttal",
+        tick=lambda: _run_rebuttal_round(),
+        interval=lambda: REBUTTAL_CHECK_INTERVAL,
+        initial_delay=lambda: _INITIAL_DELAY_REBUTTAL,
+        sleep_fn=_sleep,
+        loop_factory=lambda: _periodic_rebuttal_loop(),
+        log_tag="Rebuttal",
+    ),
+    replace=True,
+)
 
 
 AUTO_PROMOTE_CHECK_INTERVAL = 180  # Three minutes, matching rebuttal checks to cover the same degree of state change.
 
-async def _periodic_auto_promote_loop():
-    """Periodically run auto_promote_stale: pending→confirmed→promoted state migration.
+async def _run_auto_promote_round() -> None:
+    """Execute one auto-promote pass across all configured characters."""
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[AutoPromote] 加载角色列表失败: {e}")
+        return
 
-    PR-3 (RFC §3.9.1): `aauto_promote_stale` now has two parts:
-      1. in-lock pending → confirmed (score driven)
-      2. out-of-lock confirmed → promoted via `_apromote_with_merge` (LLM decides
-         merge / standalone promotion / rejection; throttled to prevent
-         LLM-failure DOS)
+    powerful = await gates._ais_powerful_memory_enabled()
 
-    Per-character via asyncio.gather in parallel — within each character operations
-    remain sequential (lock-serialized), but across characters it can saturate.
-
-    First run delayed by _INITIAL_DELAY_AUTO_PROMOTE seconds (staggered against the
-    other background loops).
-    """
-    await asyncio.sleep(_INITIAL_DELAY_AUTO_PROMOTE)
-    while True:
+    async def _promote_one(name: str):
+        if not review.is_character_periodic_write_admitted(name):
+            return
         try:
-            character_data = await runtime._config_manager.aload_characters()
-            catgirl_names = list(character_data.get('猫娘', {}).keys())
+            transitions = await _auto_promote_character(name, powerful)
+            if transitions:
+                from .long_term_sync import queue_capture
+                queue_capture(name)
+                logger.info(
+                    f"[AutoPromote] {name}: {transitions} 条状态迁移"
+                    f"({'score+merge' if powerful else 'time-driven'})"
+                )
         except Exception as e:
-            logger.debug(f"[AutoPromote] 加载角色列表失败: {e}")
-            await asyncio.sleep(AUTO_PROMOTE_CHECK_INTERVAL)
+            logger.debug(f"[AutoPromote] {name}: 处理失败: {e}")
+
+    if catgirl_names:
+        await asyncio.gather(
+            *(_promote_one(name) for name in catgirl_names),
+            return_exceptions=True,
+        )
+
+
+async def _periodic_auto_promote_loop():
+    """Periodically run auto_promote_stale: pending->confirmed->promoted migration.
+
+    Delegates sleep cadence, exception isolation, and cancellation handling to
+    ``default_loop_scheduler`` under the ``"auto_promote"`` loop spec while
+    keeping module-level monkeypatch compatibility.
+    """
+    await default_loop_scheduler.run_loop("auto_promote", sleep_fn=_sleep)
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="auto_promote",
+        tick=lambda: _run_auto_promote_round(),
+        interval=lambda: AUTO_PROMOTE_CHECK_INTERVAL,
+        initial_delay=lambda: _INITIAL_DELAY_AUTO_PROMOTE,
+        sleep_fn=_sleep,
+        loop_factory=lambda: _periodic_auto_promote_loop(),
+        log_tag="AutoPromote",
+    ),
+    replace=True,
+)
+
+
+async def _run_idle_maintenance_round() -> None:
+    """Execute one idle-maintenance pass across all configured characters."""
+    if not gates._is_idle():
+        return
+
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[IdleMaint] 加载角色列表失败: {e}")
+        return
+
+    # Strong memory controls whether tasks 1b (fact_dedup) and 2 (persona corrections)
+    # run. Tasks 1 (history compression) and 3 (recent.review) predate the RFC
+    # and always run. Snapshot the flag once per round and reuse across characters.
+    powerful_enabled = await gates._ais_powerful_memory_enabled()
+
+    for name in catgirl_names:
+        # Recheck idleness before each character; exit immediately when busy.
+        if not gates._is_idle():
+            logger.debug("[IdleMaint] 检测到新活动，中断本轮维护")
+            break
+        if not await review.ais_character_periodic_write_admitted(name):
             continue
 
-        powerful = await gates._ais_powerful_memory_enabled()
-
-        async def _promote_one(name: str):
-            if not review.is_character_periodic_write_admitted(name):
-                return
-            try:
-                transitions = await _auto_promote_character(name, powerful)
-                if transitions:
-                    from .long_term_sync import queue_capture
-                    queue_capture(name)
-                    logger.info(
-                        f"[AutoPromote] {name}: {transitions} 条状态迁移"
-                        f"({'score+merge' if powerful else 'time-driven'})"
-                    )
-            except Exception as e:
-                logger.debug(f"[AutoPromote] {name}: 处理失败: {e}")
-
-        if catgirl_names:
-            await asyncio.gather(
-                *(_promote_one(name) for name in catgirl_names),
-                return_exceptions=True,
+        try:
+            history = await runtime.recent_history_manager.aget_recent_history(name)
+            # Preserve theater capsules unchanged during compression; exclude them from update_history's threshold.
+            ordinary_history_len = sum(
+                1
+                for message in history
+                if not is_theater_memory_message(message)
             )
 
-        await asyncio.sleep(AUTO_PROMOTE_CHECK_INTERVAL)
+            # -- Task 1: Compress history when needed, independent of the global switch. --
+            # Match update_history's actual trigger: `ordinary_message_count > compress_threshold`
+            # (default 20). max_history_length (default 10, retained after compression) would
+            # keep triggering IdleMaint at 11-20 messages while update_history does no compression,
+            # producing idle-work logs every IDLE_CHECK_INTERVAL.
+            if ordinary_history_len > runtime.recent_history_manager.compress_threshold:
+                logger.info(
+                    f"[IdleMaint] {name}: 历史记录过长 ({ordinary_history_len} > "
+                    f"{runtime.recent_history_manager.compress_threshold})，触发压缩"
+                )
+                try:
+                    # Pass an empty message list to trigger compression only.
+                    submitted = await _compress_recent_history(name)
+                except Exception as e:
+                    cause = e.__cause__
+                    if cause is not None:
+                        logger.warning(
+                            "[IdleMaint] %s: 历史记录压缩失败: %s (cause=%s: %s)",
+                            name,
+                            type(e).__name__,
+                            type(cause).__name__,
+                            cause,
+                        )
+                    else:
+                        logger.warning(
+                            "[IdleMaint] %s: 历史记录压缩失败: %s: %s",
+                            name,
+                            type(e).__name__,
+                            e,
+                        )
+                else:
+                    if submitted is False:
+                        continue
+                    logger.info(f"[IdleMaint] {name}: 已提交历史记录后台压缩")
+
+            # -- Task 1b: Vector-based fact deduplication (P2 step 2). --
+            # Runs *before* the review-gate so a character with
+            # short history still gets paraphrase consolidation
+            # (Codex PR-957 P2). The embedding worker enqueued
+            # candidate paraphrase pairs after the last fact-sweep;
+            # resolve them here via a single LLM call.
+            # fact_dedup_resolver is None when vectors are disabled
+            # or bootstrap failed — legacy hash + FTS5 dedup
+            # remains the entire dedup pipeline in that case.
+            # Recover already-committed handoffs even when strong memory is now disabled; only LLM review is gated.
+            if runtime.fact_dedup_resolver is not None:
+                if not gates._is_idle():
+                    break
+                try:
+                    await runtime.fact_store.aretry_pending_near_dups(name)
+                    pending_dedup = await runtime.fact_dedup_resolver.aload_pending(name)
+                    if powerful_enabled and pending_dedup:
+                        logger.info(
+                            f"[IdleMaint] {name}: 发现 {len(pending_dedup)} 对未处理的 fact 候选去重，触发 LLM 审视"
+                        )
+                        resolved = await _resolve_fact_dedup_with_language(name)
+                        if resolved:
+                            logger.info(
+                                f"[IdleMaint] {name}: 完成 {resolved} 对 fact 去重决策"
+                            )
+                except Exception as e:
+                    logger.warning(f"[IdleMaint] {name}: fact 向量去重失败: {e}")
+
+            # -- Task 1b2: Legacy in-game gameplay fact consolidation (before legacy dedup). --
+            # Runs once per pre-cutoff legacy snapshot and incrementally on new pre-cutoff sync arrivals.
+            if not gates._is_idle():
+                break
+            try:
+                from . import legacy_ingame_cleanup
+                await _run_with_character_language(
+                    name, lambda character: legacy_ingame_cleanup.run(character, still_idle=gates._is_idle))
+            except Exception as e:
+                logger.warning(f"[IdleMaint] {name}: 历史局内游戏记忆清理失败: {type(e).__name__}")
+
+            # -- Task 1c: One-time cleanup of duplicates older versions left. --
+            # The organizer runs it once; the snapshot tells every other device.
+            if not gates._is_idle():
+                break
+            try:
+                from . import legacy_dedup
+                await _run_with_character_language(
+                    name, lambda character: legacy_dedup.run(character, still_idle=gates._is_idle))
+            except Exception as e:
+                logger.warning(f"[IdleMaint] {name}: 旧重复事实清理失败: {type(e).__name__}")
+
+            # -- Task 2: Review persona contradictions (skip when strong memory is disabled). --
+            # resolve_corrections came from evidence-RFC. Contradictions may still be queued
+            # by the keyword-overlap heuristic in aadd_fact triggering _aqueue_correction
+            # while strong memory is disabled (time-driven aadd_fact also runs this check),
+            # but batch LLM review is expensive, so do not consume the queue while disabled.
+            # The queue accumulates until the user re-enables strong memory.
+            if not gates._is_idle():
+                break
+            if powerful_enabled:
+                try:
+                    from memory.persona.corrections import (
+                        is_clarification_pending,
+                        is_pending_settle_sync,
+                    )
+
+                    pending_corrections = await runtime.persona_manager.aload_pending_corrections(name)
+                    arbitrable_corrections = [
+                        c for c in pending_corrections
+                        if not is_clarification_pending(c) and not is_pending_settle_sync(c)
+                    ]
+                    if arbitrable_corrections:
+                        logger.info(
+                            f"[IdleMaint] {name}: 发现 {len(arbitrable_corrections)} 条未处理的 persona 矛盾，触发审视"
+                        )
+                        resolved = await _resolve_persona_corrections_with_language(name)
+                        if resolved:
+                            logger.info(f"[IdleMaint] {name}: 审视了 {resolved} 条 persona 矛盾")
+                    if any(
+                        is_clarification_pending(c) or is_pending_settle_sync(c)
+                        for c in pending_corrections
+                    ):
+                        pruner = getattr(
+                            runtime.persona_manager, "aprune_settled_clarifications", None,
+                        )
+                        if pruner is not None:
+                            await pruner(name)
+                except Exception as e:
+                    logger.warning(f"[IdleMaint] {name}: persona 矛盾审视失败: {e}")
+            else:
+                # Settled/expired clarification pruning and pending_settle_sync
+                # sidecar flushes are 0-LLM local maintenance and should still
+                # converge while strong memory is toggled off.
+                try:
+                    pruner = getattr(
+                        runtime.persona_manager, "aprune_settled_clarifications", None,
+                    )
+                    if pruner is not None:
+                        await pruner(name)
+                except Exception as e:
+                    logger.debug(f"[IdleMaint] {name}: 0-LLM 澄清清理跳过: {e}")
+
+            # -- Task 3: Memory consolidation review. --
+            # Phase C: centralize all gates in maybe_spawn_review; IdleMaint
+            # no longer gates individually. The spawn function checks review_enabled / history length /
+            # min_interval / new messages / in-flight state itself, skipping when gates fail.
+            if not gates._is_idle():
+                break
+            try:
+                await _spawn_review_with_character_language(name)
+            except Exception as e:
+                logger.warning(f"[IdleMaint] {name}: 记忆整理启动失败: {e}")
+
+            # -- Task 4: Daily check of the pinned section. --
+            # Retires entries that are over (a kept promise, a cancelled
+            # plan, a date gone by). At most once a day, one cheap call,
+            # in both memory modes: the section renders in both.
+            if not gates._is_idle():
+                break
+            try:
+                counts = await _review_pinned_facts(name)
+                if counts and counts.get('retired'):
+                    logger.info(
+                        f"[IdleMaint] {name}: 常驻区补查移出 {counts['retired']} 条"
+                    )
+            except Exception as e:
+                logger.warning(
+                    f"[IdleMaint] {name}: 常驻区补查失败: {type(e).__name__}"
+                )
+
+        except Exception as e:
+            logger.debug(f"[IdleMaint] {name}: 处理失败，跳过: {e}")
+
+    # -- Task 5: Shared cross-character user profile dialectic maintenance --
+    # Runs inline on the idle loop (no extra background task spawn):
+    # 0-LLM fast path when cooldown has not elapsed or private-chat
+    # user evidence fingerprint is unchanged. Re-check powerful_memory
+    # here so toggling it off during earlier character steps blocks new
+    # profile synthesis calls immediately.
+    if await gates._ais_powerful_memory_enabled() and gates._is_idle():
+        try:
+            await _maintain_shared_user_profile()
+        except Exception as e:
+            logger.warning(
+                f"[IdleMaint] 共享用户画像维护失败: {type(e).__name__}"
+            )
 
 
 async def _periodic_idle_maintenance_loop():
-    """Periodically check whether the system is idle and run memory maintenance tasks when it is.
+    """Periodically check whether the system is idle and run memory maintenance tasks.
 
-    First run delayed by _INITIAL_DELAY_IDLE_MAINT seconds (letting startup-phase
-    cloudsave / outbox replay / migration tasks digest first), then polled every
-    IDLE_CHECK_INTERVAL seconds.
-
-    Each round runs, for every character in order:
-    1. History compression — runs when needed (history > compress_threshold)
-    1b. Fact vector dedup — runs when needed (vectors enabled and pending dedup queue non-empty)
-    2. Persona contradiction review — runs when needed (pending corrections non-empty); unaffected
-       by the recent_memory_auto_review switch or REVIEW_SKIP_HISTORY_LEN: persona corrections
-       don't read recent history; they are an independent contradiction-resolution pipeline and
-       shouldn't be blanket-disabled by the review switch.
-    3. Memory tidy-up review — subject to the REVIEW_MIN_INTERVAL
-       minimum interval; skipped when history < REVIEW_SKIP_HISTORY_LEN or review_enabled is off.
-    4. Pinned-section check — at most once per PINNED_FACT_REVIEW_INTERVAL_HOURS
-       (see _review_pinned_facts).
+    Delegates sleep cadence, exception isolation, and cancellation handling to
+    ``default_loop_scheduler`` under the ``"idle_maintenance"`` loop spec while
+    keeping module-level monkeypatch compatibility.
     """
-    await asyncio.sleep(_INITIAL_DELAY_IDLE_MAINT)
-    while True:
-        try:
-            if not gates._is_idle():
-                continue
+    await default_loop_scheduler.run_loop("idle_maintenance", sleep_fn=_sleep)
 
-            try:
-                character_data = await runtime._config_manager.aload_characters()
-                catgirl_names = list(character_data.get('猫娘', {}).keys())
-            except Exception as e:
-                logger.debug(f"[IdleMaint] 加载角色列表失败: {e}")
-                continue
 
-            # Strong memory controls whether tasks 1b (fact_dedup) and 2 (persona corrections)
-            # run. Tasks 1 (history compression) and 3 (recent.review) predate the RFC
-            # and always run. Snapshot the flag once per round and reuse across characters.
-            powerful_enabled = await gates._ais_powerful_memory_enabled()
-
-            for name in catgirl_names:
-                # Recheck idleness before each character; exit immediately when busy.
-                if not gates._is_idle():
-                    logger.debug("[IdleMaint] 检测到新活动，中断本轮维护")
-                    break
-                if not await review.ais_character_periodic_write_admitted(name):
-                    continue
-
-                try:
-                    history = await runtime.recent_history_manager.aget_recent_history(name)
-                    # Preserve theater capsules unchanged during compression; exclude them from update_history's threshold.
-                    ordinary_history_len = sum(
-                        1
-                        for message in history
-                        if not is_theater_memory_message(message)
-                    )
-
-                    # -- Task 1: Compress history when needed, independent of the global switch. --
-                    # Match update_history's actual trigger: `ordinary_message_count > compress_threshold`
-                    # (default 20). max_history_length (default 10, retained after compression) would
-                    # keep triggering IdleMaint at 11-20 messages while update_history does no compression,
-                    # producing idle-work logs every IDLE_CHECK_INTERVAL.
-                    if ordinary_history_len > runtime.recent_history_manager.compress_threshold:
-                        logger.info(
-                            f"[IdleMaint] {name}: 历史记录过长 ({ordinary_history_len} > "
-                            f"{runtime.recent_history_manager.compress_threshold})，触发压缩"
-                        )
-                        try:
-                            # Pass an empty message list to trigger compression only.
-                            submitted = await _compress_recent_history(name)
-                        except Exception as e:
-                            cause = e.__cause__
-                            if cause is not None:
-                                logger.warning(
-                                    "[IdleMaint] %s: 历史记录压缩失败: %s (cause=%s: %s)",
-                                    name,
-                                    type(e).__name__,
-                                    type(cause).__name__,
-                                    cause,
-                                )
-                            else:
-                                logger.warning(
-                                    "[IdleMaint] %s: 历史记录压缩失败: %s: %s",
-                                    name,
-                                    type(e).__name__,
-                                    e,
-                                )
-                        else:
-                            if submitted is False:
-                                continue
-                            logger.info(f"[IdleMaint] {name}: 已提交历史记录后台压缩")
-
-                    # -- Task 1b: Vector-based fact deduplication (P2 step 2). --
-                    # Runs *before* the review-gate so a character with
-                    # short history still gets paraphrase consolidation
-                    # (Codex PR-957 P2). The embedding worker enqueued
-                    # candidate paraphrase pairs after the last fact-sweep;
-                    # resolve them here via a single LLM call.
-                    # fact_dedup_resolver is None when vectors are disabled
-                    # or bootstrap failed — legacy hash + FTS5 dedup
-                    # remains the entire dedup pipeline in that case.
-                    # Recover already-committed handoffs even when strong memory is now disabled; only LLM review is gated.
-                    if runtime.fact_dedup_resolver is not None:
-                        if not gates._is_idle():
-                            break
-                        try:
-                            await runtime.fact_store.aretry_pending_near_dups(name)
-                            pending_dedup = await runtime.fact_dedup_resolver.aload_pending(name)
-                            if powerful_enabled and pending_dedup:
-                                logger.info(
-                                    f"[IdleMaint] {name}: 发现 {len(pending_dedup)} 对未处理的 fact 候选去重，触发 LLM 审视"
-                                )
-                                resolved = await _resolve_fact_dedup_with_language(name)
-                                if resolved:
-                                    logger.info(
-                                        f"[IdleMaint] {name}: 完成 {resolved} 对 fact 去重决策"
-                                    )
-                        except Exception as e:
-                            logger.warning(f"[IdleMaint] {name}: fact 向量去重失败: {e}")
-
-                    # -- Task 1b2: Legacy in-game gameplay fact consolidation (before legacy dedup). --
-                    # Runs once per pre-cutoff legacy snapshot and incrementally on new pre-cutoff sync arrivals.
-                    if not gates._is_idle():
-                        break
-                    try:
-                        from . import legacy_ingame_cleanup
-                        await _run_with_character_language(
-                            name, lambda character: legacy_ingame_cleanup.run(character, still_idle=gates._is_idle))
-                    except Exception as e:
-                        logger.warning(f"[IdleMaint] {name}: 历史局内游戏记忆清理失败: {type(e).__name__}")
-
-                    # -- Task 1c: One-time cleanup of duplicates older versions left. --
-                    # The organizer runs it once; the snapshot tells every other device.
-                    if not gates._is_idle():
-                        break
-                    try:
-                        from . import legacy_dedup
-                        await _run_with_character_language(
-                            name, lambda character: legacy_dedup.run(character, still_idle=gates._is_idle))
-                    except Exception as e:
-                        logger.warning(f"[IdleMaint] {name}: 旧重复事实清理失败: {type(e).__name__}")
-
-                    # -- Task 2: Review persona contradictions (skip when strong memory is disabled). --
-                    # resolve_corrections came from evidence-RFC. Contradictions may still be queued
-                    # by the keyword-overlap heuristic in aadd_fact triggering _aqueue_correction
-                    # while strong memory is disabled (time-driven aadd_fact also runs this check),
-                    # but batch LLM review is expensive, so do not consume the queue while disabled.
-                    # The queue accumulates until the user re-enables strong memory.
-                    if not gates._is_idle():
-                        break
-                    if powerful_enabled:
-                        try:
-                            from memory.persona.corrections import (
-                                is_clarification_pending,
-                                is_pending_settle_sync,
-                            )
-
-                            pending_corrections = await runtime.persona_manager.aload_pending_corrections(name)
-                            arbitrable_corrections = [
-                                c for c in pending_corrections
-                                if not is_clarification_pending(c) and not is_pending_settle_sync(c)
-                            ]
-                            if arbitrable_corrections:
-                                logger.info(
-                                    f"[IdleMaint] {name}: 发现 {len(arbitrable_corrections)} 条未处理的 persona 矛盾，触发审视"
-                                )
-                                resolved = await _resolve_persona_corrections_with_language(name)
-                                if resolved:
-                                    logger.info(f"[IdleMaint] {name}: 审视了 {resolved} 条 persona 矛盾")
-                            if any(
-                                is_clarification_pending(c) or is_pending_settle_sync(c)
-                                for c in pending_corrections
-                            ):
-                                pruner = getattr(
-                                    runtime.persona_manager, "aprune_settled_clarifications", None,
-                                )
-                                if pruner is not None:
-                                    await pruner(name)
-                        except Exception as e:
-                            logger.warning(f"[IdleMaint] {name}: persona 矛盾审视失败: {e}")
-                    else:
-                        # Settled/expired clarification pruning and pending_settle_sync
-                        # sidecar flushes are 0-LLM local maintenance and should still
-                        # converge while strong memory is toggled off.
-                        try:
-                            pruner = getattr(
-                                runtime.persona_manager, "aprune_settled_clarifications", None,
-                            )
-                            if pruner is not None:
-                                await pruner(name)
-                        except Exception as e:
-                            logger.debug(f"[IdleMaint] {name}: 0-LLM 澄清清理跳过: {e}")
-
-                    # -- Task 3: Memory consolidation review. --
-                    # Phase C: centralize all gates in maybe_spawn_review; IdleMaint
-                    # no longer gates individually. The spawn function checks review_enabled / history length /
-                    # min_interval / new messages / in-flight state itself, skipping when gates fail.
-                    if not gates._is_idle():
-                        break
-                    try:
-                        await _spawn_review_with_character_language(name)
-                    except Exception as e:
-                        logger.warning(f"[IdleMaint] {name}: 记忆整理启动失败: {e}")
-
-                    # -- Task 4: Daily check of the pinned section. --
-                    # Retires entries that are over (a kept promise, a cancelled
-                    # plan, a date gone by). At most once a day, one cheap call,
-                    # in both memory modes: the section renders in both.
-                    if not gates._is_idle():
-                        break
-                    try:
-                        counts = await _review_pinned_facts(name)
-                        if counts and counts.get('retired'):
-                            logger.info(
-                                f"[IdleMaint] {name}: 常驻区补查移出 {counts['retired']} 条"
-                            )
-                    except Exception as e:
-                        logger.warning(
-                            f"[IdleMaint] {name}: 常驻区补查失败: {type(e).__name__}"
-                        )
-
-                except Exception as e:
-                    logger.debug(f"[IdleMaint] {name}: 处理失败，跳过: {e}")
-
-            # -- Task 5: Shared cross-character user profile dialectic maintenance --
-            # Runs inline on the idle loop (no extra background task spawn):
-            # 0-LLM fast path when cooldown has not elapsed or private-chat
-            # user evidence fingerprint is unchanged. Re-check powerful_memory
-            # here so toggling it off during earlier character steps blocks new
-            # profile synthesis calls immediately.
-            if await gates._ais_powerful_memory_enabled() and gates._is_idle():
-                try:
-                    await _maintain_shared_user_profile()
-                except Exception as e:
-                    logger.warning(
-                        f"[IdleMaint] 共享用户画像维护失败: {type(e).__name__}"
-                    )
-        finally:
-            await asyncio.sleep(IDLE_CHECK_INTERVAL)
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="idle_maintenance",
+        tick=lambda: _run_idle_maintenance_round(),
+        interval=lambda: IDLE_CHECK_INTERVAL,
+        initial_delay=lambda: _INITIAL_DELAY_IDLE_MAINT,
+        sleep_fn=_sleep,
+        loop_factory=lambda: _periodic_idle_maintenance_loop(),
+        log_tag="IdleMaint",
+    ),
+    replace=True,
+)
 
 
 _last_user_profile_idle_check_mono: float | None = None
@@ -1102,84 +1126,77 @@ async def _aone_shot_archive_migration_if_needed(lanlan_name: str) -> None:
 _RECHECK_RR_CURSOR: int = 0
 
 
-async def _periodic_slow_memory_recheck_loop():
-    """Schema v1 → v2 slow memory re-judgement loop.
-
-    Re-judges 1 reflection / fact every MEMORY_RECHECK_INTERVAL_SECONDS seconds.
-    Priority: finish all characters' v1 reflections first, then facts. Only 1
-    entry per round, throttled so the LLM doesn't steal quota from the working
-    model (following the background-tier design of archive_sweep).
-
-    Multi-character fairness: `_RECHECK_RR_CURSOR` rotates the round-robin start —
-    each round scans from the cursor, breaks on a hit + advances the cursor. When
-    neko A has 100 v1 entries and neko B only 1, B still gets a scheduling
-    slot within N rounds rather than being monopolized by A's long tail.
-
-    LLM output:
-    - reflection: temporal_scope (pattern/state/episode) + event_when (relative offset)
-    - fact:       single event_when field
-    The system resolves event_start_at / event_end_at against created_at as the
-    anchor and writes them back.
-
-    Skip conditions (done in the store layer):
-    - schema_version >= CURRENT
-    - reflection status in REFLECTION_TERMINAL_STATUSES (archived etc.)
-    - archived reflections / facts live in shard files, never loaded on the main
-      path, so they naturally can't be selected
-
-    First run delayed by MEMORY_RECHECK_INITIAL_DELAY_SECONDS seconds (staggered
-    against the other background loops). When `MEMORY_RECHECK_ENABLED=False` the
-    whole loop never starts.
-    """
+async def _run_slow_memory_recheck_round() -> None:
+    """Execute one round-robin schema v1->v2 slow recheck pass."""
     global _RECHECK_RR_CURSOR
-    if not MEMORY_RECHECK_ENABLED:
-        logger.info("[MemoryRecheck] 重判循环未启用 (MEMORY_RECHECK_ENABLED=False)")
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[MemoryRecheck] 加载角色列表失败: {e}")
         return
-    await asyncio.sleep(MEMORY_RECHECK_INITIAL_DELAY_SECONDS)
-    logger.info("[MemoryRecheck] 慢速 schema v1→v2 重判循环启动")
-    while True:
+
+    # Round-robin: increment the starting point each round so all N characters are tried within N rounds.
+    n = len(catgirl_names)
+    if n == 0:
+        return
+    start = _RECHECK_RR_CURSOR % n
+    ordered = catgirl_names[start:] + catgirl_names[:start]
+    _RECHECK_RR_CURSOR = (start + 1) % n
+
+    # Stage 1: prioritize reflections (less data, direct prompt impact, high value).
+    # Stage 2: process facts only after all reflections (more data, indirect impact).
+    # Touch only one entry per outer loop to prevent one character's reflections monopolizing work.
+    did_one = False
+    for name in ordered:
+        if not await review.ais_character_periodic_write_admitted(name):
+            continue
         try:
-            character_data = await runtime._config_manager.aload_characters()
-            catgirl_names = list(character_data.get('猫娘', {}).keys())
+            if await runtime.reflection_engine.arecheck_one_legacy_reflection(name):
+                did_one = True
+                break
         except Exception as e:
-            logger.debug(f"[MemoryRecheck] 加载角色列表失败: {e}")
-            await asyncio.sleep(MEMORY_RECHECK_INTERVAL_SECONDS)
-            continue
-
-        # Round-robin: increment the starting point each round so all N characters are tried within N rounds.
-        n = len(catgirl_names)
-        if n == 0:
-            await asyncio.sleep(MEMORY_RECHECK_INTERVAL_SECONDS)
-            continue
-        start = _RECHECK_RR_CURSOR % n
-        ordered = catgirl_names[start:] + catgirl_names[:start]
-        _RECHECK_RR_CURSOR = (start + 1) % n
-
-        # Stage 1: prioritize reflections (less data, direct prompt impact, high value).
-        # Stage 2: process facts only after all reflections (more data, indirect impact).
-        # Touch only one entry per outer loop to prevent one character's reflections monopolizing work.
-        did_one = False
+            logger.debug(f"[MemoryRecheck] {name} reflection recheck 异常: {e}")
+    if not did_one:
         for name in ordered:
             if not await review.ais_character_periodic_write_admitted(name):
                 continue
             try:
-                if await runtime.reflection_engine.arecheck_one_legacy_reflection(name):
+                if await runtime.fact_store.arecheck_one_legacy_fact(name):
                     did_one = True
                     break
             except Exception as e:
-                logger.debug(f"[MemoryRecheck] {name} reflection recheck 异常: {e}")
-        if not did_one:
-            for name in ordered:
-                if not await review.ais_character_periodic_write_admitted(name):
-                    continue
-                try:
-                    if await runtime.fact_store.arecheck_one_legacy_fact(name):
-                        did_one = True
-                        break
-                except Exception as e:
-                    logger.debug(f"[MemoryRecheck] {name} fact recheck 异常: {e}")
+                logger.debug(f"[MemoryRecheck] {name} fact recheck 异常: {e}")
 
-        await asyncio.sleep(MEMORY_RECHECK_INTERVAL_SECONDS)
+
+async def _periodic_slow_memory_recheck_loop():
+    """Schema v1 -> v2 slow memory re-judgement loop.
+
+    Delegates sleep cadence, enabled gating, exception isolation, and
+    cancellation handling to ``default_loop_scheduler`` under the
+    ``"slow_memory_recheck"`` loop spec while keeping module-level monkeypatch
+    compatibility.
+    """
+    await default_loop_scheduler.run_loop("slow_memory_recheck", sleep_fn=_sleep)
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="slow_memory_recheck",
+        tick=lambda: _run_slow_memory_recheck_round(),
+        interval=lambda: MEMORY_RECHECK_INTERVAL_SECONDS,
+        initial_delay=lambda: MEMORY_RECHECK_INITIAL_DELAY_SECONDS,
+        enabled=lambda: bool(MEMORY_RECHECK_ENABLED),
+        on_disabled=lambda: logger.info(
+            "[MemoryRecheck] 重判循环未启用 (MEMORY_RECHECK_ENABLED=False)"
+        ),
+        on_start=lambda: logger.info("[MemoryRecheck] 慢速 schema v1→v2 重判循环启动"),
+        sleep_fn=_sleep,
+        loop_factory=lambda: _periodic_slow_memory_recheck_loop(),
+        log_tag="MemoryRecheck",
+    ),
+    replace=True,
+)
 
 
 # In-process throttling for time-based scoped-subject archival (day-level criteria need no persistence:
@@ -1267,186 +1284,170 @@ async def _amaybe_sweep_subject_archive(name: str, now: datetime) -> None:
         logger.warning(f"[SubjectArchive] {name}: sweep 失败: {e}")
 
 
-async def _periodic_archive_sweep_loop():
-    """Periodically scan all non-protected reflection / persona entries
-    and (a) bump `sub_zero_days` for those with `evidence_score < 0`
-    today, (b) move entries with `sub_zero_days >= EVIDENCE_ARCHIVE_DAYS`
-    into a sharded archive file.
-
-    Additionally runs the scoped-subject time-driven archival stage
-    (``_amaybe_sweep_subject_archive``) per character, throttled to
-    ``SCOPED_SUBJECT_ARCHIVE_MIN_INTERVAL_SECONDS``.
-
-    Runs every `EVIDENCE_ARCHIVE_SWEEP_INTERVAL_SECONDS`. The
-    `maybe_mark_sub_zero` helper has its own day-based debounce so a
-    sub-day cadence does not over-count (RFC §3.5.3).
-
-    Per-character iteration is parallel (`asyncio.gather`) — each
-    character has independent files + locks; one slow char must not
-    block another.
-
-    First run delayed by _INITIAL_DELAY_ARCHIVE seconds (much smaller than
-    INTERVAL=3600s, so even short-session users get one archive pass; afterwards
-    it runs at the INTERVAL cadence).
-    """
+async def _run_archive_sweep_round(*, subject_sweep_fn=None) -> None:
+    """Execute one archive sweep pass across all configured characters."""
     from memory.evidence import maybe_mark_sub_zero
     from memory.introspection import is_permanently_suppressed
     from memory.reflection import REFLECTION_TERMINAL_STATUSES
     from memory.scopes import SCOPED_PERSONA_PREFIX, is_legacy_private_entry
-    await asyncio.sleep(_INITIAL_DELAY_ARCHIVE)
-    while True:
+
+    sweep_subject = subject_sweep_fn or _amaybe_sweep_subject_archive
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[ArchiveSweep] 加载角色列表失败: {e}")
+        return
+
+    now = datetime.now()
+
+    async def _sweep_one(name: str):
+        """Scan one character's legacy-private reflections + persona entries."""
+        if not review.is_character_periodic_write_admitted(name):
+            return
         try:
-            character_data = await runtime._config_manager.aload_characters()
-            catgirl_names = list(character_data.get('猫娘', {}).keys())
-        except Exception as e:
-            logger.debug(f"[ArchiveSweep] 加载角色列表失败: {e}")
-            await asyncio.sleep(EVIDENCE_ARCHIVE_SWEEP_INTERVAL_SECONDS)
-            continue
-
-        now = datetime.now()
-
-        async def _sweep_one(name: str):
-            """Scan one character's legacy-private reflections + persona entries.
-
-            Skips protected, user-pinned, permanently suppressed (tombstones),
-            terminal reflections, and non-legacy-private (scoped / malformed)
-            entries — scoped subjects are archived by age via
-            ``_amaybe_sweep_subject_archive``.
-
-            For each eligible entry:
-              1. Snapshot-test `maybe_mark_sub_zero` (mutates a COPY so
-                 we don't dirty the cache; the real increment + event
-                 happen inside `aincrement_sub_zero` under the per-char
-                 lock).
-              2. Call `aincrement_sub_zero` if needed → returns the new
-                 count or None (no-op).
-              3. Determine the effective `sub_zero_days` for the archive
-                 check:
-                    - If we just incremented → use the returned count
-                    - Else → use the on-disk count from step 1's read
-                 Same-tick archival saves an extra sweep cycle for
-                 entries that were already at threshold but missed the
-                 last increment due to debounce.
-              4. If `effective_sz >= EVIDENCE_ARCHIVE_DAYS` → archive.
-
-            All three operations (increment / archive / their event
-            writes) re-read the view under the per-char lock, so this
-            outer scan can use a stale snapshot safely.
-            """
-            if not review.is_character_periodic_write_admitted(name):
-                return
-            try:
-                # ── reflections ──
-                refls = await runtime.reflection_engine._aload_reflections_full(name)
-                for r in refls:
-                    if not isinstance(r, dict):
-                        continue
-                    if (
-                        r.get('protected')
-                        or is_permanently_suppressed(r)
-                        or r.get('status') in REFLECTION_TERMINAL_STATUSES
-                        or not is_legacy_private_entry(r)
-                    ):
-                        continue
-                    rid = r.get('id')
-                    if not rid:
-                        continue
-                    pre_sz = int(r.get('sub_zero_days', 0) or 0)
-                    will_increment = maybe_mark_sub_zero(dict(r), now)
-                    new_count: int | None = None
-                    if will_increment:
-                        try:
-                            new_count = await runtime.reflection_engine.aincrement_sub_zero(
-                                name, rid, now,
-                            )
-                        except Exception as e:
-                            logger.warning(
-                                f"[ArchiveSweep] {name}: reflection {rid} "
-                                f"sub_zero 增量失败: {e}"
-                            )
-                    effective_sz = new_count if new_count is not None else pre_sz
-                    if effective_sz >= EVIDENCE_ARCHIVE_DAYS:
-                        try:
-                            await runtime.reflection_engine.aarchive_reflection(name, rid)
-                        except Exception as e:
-                            logger.warning(
-                                f"[ArchiveSweep] {name}: reflection {rid} 归档失败: {e}"
-                            )
-
-                # ── persona entries ──
-                persona = await runtime.persona_manager.aensure_persona(name)
-                # Snapshot (entity_key, entry_id, pre_sz) tuples; mutations
-                # go through aincrement / aarchive which re-load.
-                snapshots: list[tuple[str, str, int, bool]] = []
-                for entity_key, section in list(persona.items()):
-                    if not isinstance(section, dict):
-                        continue
-                    if isinstance(entity_key, str) and entity_key.startswith(SCOPED_PERSONA_PREFIX):
-                        continue
-                    for entry in section.get('facts', []):
-                        if not isinstance(entry, dict):
-                            continue
-                        if (
-                            entry.get('protected')
-                            or entry.get('user_pinned')
-                            or is_permanently_suppressed(entry)
-                            or not is_legacy_private_entry(entry)
-                        ):
-                            continue
-                        eid = entry.get('id')
-                        if not eid:
-                            continue
-                        pre_sz = int(entry.get('sub_zero_days', 0) or 0)
-                        will_inc = maybe_mark_sub_zero(dict(entry), now)
-                        snapshots.append((entity_key, eid, pre_sz, will_inc))
-
-                for entity_key, eid, pre_sz, will_inc in snapshots:
-                    new_count = None
-                    if will_inc:
-                        try:
-                            new_count = await runtime.persona_manager.aincrement_sub_zero(
-                                name, entity_key, eid, now,
-                            )
-                        except Exception as e:
-                            logger.warning(
-                                f"[ArchiveSweep] {name}: persona {entity_key}/{eid} "
-                                f"sub_zero 增量失败: {e}"
-                            )
-                    effective_sz = new_count if new_count is not None else pre_sz
-                    if effective_sz >= EVIDENCE_ARCHIVE_DAYS:
-                        try:
-                            await runtime.persona_manager.aarchive_persona_entry(
-                                name, entity_key, eid, skip_pinned=True,
-                            )
-                        except Exception as e:
-                            logger.warning(
-                                f"[ArchiveSweep] {name}: persona {entity_key}/{eid} 归档失败: {e}"
-                            )
-
-                # -- Scoped subjects (time-driven, group-memory series 5/7). --
-                await _amaybe_sweep_subject_archive(name, now)
-
-                # -- Aged unabsorbed weak clues (importance < 5, >30 days old). --
-                if runtime.fact_store is not None:
+            # ── reflections ──
+            refls = await runtime.reflection_engine._aload_reflections_full(name)
+            for r in refls:
+                if not isinstance(r, dict):
+                    continue
+                if (
+                    r.get('protected')
+                    or is_permanently_suppressed(r)
+                    or r.get('status') in REFLECTION_TERMINAL_STATUSES
+                    or not is_legacy_private_entry(r)
+                ):
+                    continue
+                rid = r.get('id')
+                if not rid:
+                    continue
+                pre_sz = int(r.get('sub_zero_days', 0) or 0)
+                will_increment = maybe_mark_sub_zero(dict(r), now)
+                new_count: int | None = None
+                if will_increment:
                     try:
-                        await runtime.fact_store.aarchive_stale_weak_facts(name)
+                        new_count = await runtime.reflection_engine.aincrement_sub_zero(
+                            name, rid, now,
+                        )
                     except Exception as e:
-                        logger.debug(
-                            f"[ArchiveSweep] {name}: 超龄弱线索归档失败: {e}"
+                        logger.warning(
+                            f"[ArchiveSweep] {name}: reflection {rid} "
+                            f"sub_zero 增量失败: {e}"
+                        )
+                effective_sz = new_count if new_count is not None else pre_sz
+                if effective_sz >= EVIDENCE_ARCHIVE_DAYS:
+                    try:
+                        await runtime.reflection_engine.aarchive_reflection(name, rid)
+                    except Exception as e:
+                        logger.warning(
+                            f"[ArchiveSweep] {name}: reflection {rid} 归档失败: {e}"
                         )
 
-                # ── Star Map 周级主题缓存刷新（7 天 + corpus_hash 门控，零成本跳过） ──
-                await _amaybe_refresh_star_map_labels(name, now)
-            except Exception as e:
-                logger.debug(f"[ArchiveSweep] {name}: 扫描失败，跳过: {e}")
+            # ── persona entries ──
+            persona = await runtime.persona_manager.aensure_persona(name)
+            # Snapshot (entity_key, entry_id, pre_sz) tuples; mutations
+            # go through aincrement / aarchive which re-load.
+            snapshots: list[tuple[str, str, int, bool]] = []
+            for entity_key, section in list(persona.items()):
+                if not isinstance(section, dict):
+                    continue
+                if isinstance(entity_key, str) and entity_key.startswith(SCOPED_PERSONA_PREFIX):
+                    continue
+                for entry in section.get('facts', []):
+                    if not isinstance(entry, dict):
+                        continue
+                    if (
+                        entry.get('protected')
+                        or entry.get('user_pinned')
+                        or is_permanently_suppressed(entry)
+                        or not is_legacy_private_entry(entry)
+                    ):
+                        continue
+                    eid = entry.get('id')
+                    if not eid:
+                        continue
+                    pre_sz = int(entry.get('sub_zero_days', 0) or 0)
+                    will_inc = maybe_mark_sub_zero(dict(entry), now)
+                    snapshots.append((entity_key, eid, pre_sz, will_inc))
 
-        if catgirl_names:
-            await asyncio.gather(
-                *(_sweep_one(name) for name in catgirl_names),
-                return_exceptions=True,
-            )
+            for entity_key, eid, pre_sz, will_inc in snapshots:
+                new_count = None
+                if will_inc:
+                    try:
+                        new_count = await runtime.persona_manager.aincrement_sub_zero(
+                            name, entity_key, eid, now,
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"[ArchiveSweep] {name}: persona {entity_key}/{eid} "
+                            f"sub_zero 增量失败: {e}"
+                        )
+                effective_sz = new_count if new_count is not None else pre_sz
+                if effective_sz >= EVIDENCE_ARCHIVE_DAYS:
+                    try:
+                        await runtime.persona_manager.aarchive_persona_entry(
+                            name, entity_key, eid, skip_pinned=True,
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"[ArchiveSweep] {name}: persona {entity_key}/{eid} 归档失败: {e}"
+                        )
 
-        await asyncio.sleep(EVIDENCE_ARCHIVE_SWEEP_INTERVAL_SECONDS)
+            # -- Scoped subjects (time-driven, group-memory series 5/7). --
+            await sweep_subject(name, now)
+
+            # -- Aged unabsorbed weak clues (importance < 5, >30 days old). --
+            if runtime.fact_store is not None:
+                try:
+                    await runtime.fact_store.aarchive_stale_weak_facts(name)
+                except Exception as e:
+                    logger.debug(
+                        f"[ArchiveSweep] {name}: 超龄弱线索归档失败: {e}"
+                    )
+
+            # ── Star Map 周级主题缓存刷新（7 天 + corpus_hash 门控，零成本跳过） ──
+            await _amaybe_refresh_star_map_labels(name, now)
+        except Exception as e:
+            logger.debug(f"[ArchiveSweep] {name}: 扫描失败，跳过: {e}")
+
+    if catgirl_names:
+        await asyncio.gather(
+            *(_sweep_one(name) for name in catgirl_names),
+            return_exceptions=True,
+        )
+
+
+async def _periodic_archive_sweep_loop():
+    """Periodically scan reflections, persona entries, and scoped subjects for archival.
+
+    Delegates sleep cadence, exception isolation, and cancellation handling to
+    ``default_loop_scheduler`` under the ``"archive_sweep"`` loop spec while
+    keeping module-level monkeypatch compatibility.
+    """
+    async def _tick() -> None:
+        await _run_archive_sweep_round(
+            subject_sweep_fn=lambda name, now: _amaybe_sweep_subject_archive(name, now),
+        )
+
+    await default_loop_scheduler.run_loop(
+        "archive_sweep",
+        tick_override=_tick,
+        sleep_fn=_sleep,
+    )
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="archive_sweep",
+        tick=lambda: _run_archive_sweep_round(),
+        interval=lambda: EVIDENCE_ARCHIVE_SWEEP_INTERVAL_SECONDS,
+        initial_delay=lambda: _INITIAL_DELAY_ARCHIVE,
+        sleep_fn=_sleep,
+        loop_factory=lambda: _periodic_archive_sweep_loop(),
+        log_tag="ArchiveSweep",
+    ),
+    replace=True,
+)
 
 
 # ── events.ndjson compaction ─────────────────────────────────────────────
@@ -1588,23 +1589,35 @@ async def _acompact_event_logs_once() -> None:
         await _acompact_event_log_one(raw_name)
 
 
+def _on_event_log_compact_error(
+    _name: str,
+    exc: Exception,
+    _consecutive_failures: int,
+    _next_delay: float,
+) -> None:
+    logger.warning(f"[EventLogCompact] 本轮失败，下一轮再试: {type(exc).__name__}: {exc}")
+
+
 async def _periodic_event_log_compact_loop():
     """Prune applied history from every character's events.ndjson.
 
-    Fire-and-forget background task: the first round runs
-    _INITIAL_DELAY_EVENT_LOG_COMPACT seconds after startup, then every
-    EVENT_LOG_COMPACT_INTERVAL_SECONDS. Nothing on the startup path waits
-    for it. Characters are processed one after another (a round is cheap
-    unless a journal is due, see EventLog.compact_applied_history).
-
-    The whole round body is guarded: any exception is logged and the loop
-    sleeps to the next round, so one transient error cannot stop compaction
-    for the rest of the process.
+    Delegates sleep cadence, exception isolation, and cancellation handling to
+    ``default_loop_scheduler`` under the ``"event_log_compact"`` loop spec
+    while keeping module-level monkeypatch compatibility.
     """
-    await asyncio.sleep(_INITIAL_DELAY_EVENT_LOG_COMPACT)
-    while True:
-        try:
-            await _acompact_event_logs_once()
-        except Exception as e:
-            logger.warning(f"[EventLogCompact] 本轮失败，下一轮再试: {type(e).__name__}: {e}")
-        await asyncio.sleep(EVENT_LOG_COMPACT_INTERVAL_SECONDS)
+    await default_loop_scheduler.run_loop("event_log_compact", sleep_fn=_sleep)
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="event_log_compact",
+        tick=lambda: _acompact_event_logs_once(),
+        interval=lambda: EVENT_LOG_COMPACT_INTERVAL_SECONDS,
+        initial_delay=lambda: _INITIAL_DELAY_EVENT_LOG_COMPACT,
+        on_error=_on_event_log_compact_error,
+        sleep_fn=_sleep,
+        loop_factory=lambda: _periodic_event_log_compact_loop(),
+        log_tag="EventLogCompact",
+    ),
+    replace=True,
+)

@@ -92,6 +92,7 @@ from plugin.core.tenant_kernel import (
     build_entry_executor_for_tenant,
     build_plugin_context,
     build_startup_result_payload,
+    ensure_async_lifecycle_handler,
     iter_autostart_custom_events,
     iter_autostart_interval_timers,
     rebuild_ui_context_map,
@@ -1470,16 +1471,16 @@ class _SharedWorkerRuntime:
                 startup_fn = lifecycle_events.get("startup")
                 if startup_fn is not None:
                     try:
+                        ensure_async_lifecycle_handler(startup_fn, "startup")
                         with ctx._handler_scope("lifecycle.startup"):
                             with self._sync_owner_scope(plugin_id, "lifecycle.startup", cold_start=True):
                                 res = startup_fn()
-                            if inspect.isawaitable(res):
-                                await self._run_tenant_with_downlink(
-                                    tenant,
-                                    res,
-                                    handler_name="lifecycle.startup",
-                                    cold_start=True,
-                                )
+                            await self._run_tenant_with_downlink(
+                                tenant,
+                                res,
+                                handler_name="lifecycle.startup",
+                                cold_start=True,
+                            )
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -1492,16 +1493,16 @@ class _SharedWorkerRuntime:
                 unfreeze_fn = lifecycle_events.get("unfreeze")
                 if unfreeze_fn is not None and getattr(ctx, "_restored_from_freeze", False):
                     try:
+                        ensure_async_lifecycle_handler(unfreeze_fn, "unfreeze")
                         with ctx._handler_scope("lifecycle.unfreeze"):
                             with self._sync_owner_scope(plugin_id, "lifecycle.unfreeze", cold_start=True):
                                 res = unfreeze_fn()
-                            if inspect.isawaitable(res):
-                                await self._run_tenant_with_downlink(
-                                    tenant,
-                                    res,
-                                    handler_name="lifecycle.unfreeze",
-                                    cold_start=True,
-                                )
+                            await self._run_tenant_with_downlink(
+                                tenant,
+                                res,
+                                handler_name="lifecycle.unfreeze",
+                                cold_start=True,
+                            )
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:

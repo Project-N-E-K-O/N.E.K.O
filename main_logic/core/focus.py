@@ -19,6 +19,7 @@ Method-only mixin: every instance attribute is assigned in
 ``LLMSessionManager.__init__`` (``main_logic.core.manager``).
 """
 
+import asyncio
 import time
 from typing import Optional
 from main_logic.omni_offline_client import OmniOfflineClient
@@ -329,20 +330,34 @@ class FocusMixin:
 
         getattr default guards bypass-__init__ constructions (bare test mgrs,
         cross-server / unpickled managers) — they simply have no bubble to sync."""
-        if not force and active == getattr(self, "_focus_thinking_active", False):
-            return
-        self._focus_thinking_active = active
-        msg = {"type": "focus_thinking", "active": active}
-        try:
-            ws = self.websocket
-            if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
-                if self.websocket_lock:
-                    async with self.websocket_lock:
+        # A realtime tool can cancel its own pulse while waiting to write.
+        # Serialize just the UI transitions, so a second caller can take over
+        # after cancellation and a clear cannot overtake a pending show.
+        gate = getattr(self, "_focus_thinking_lock", None)
+        if gate is None:
+            self._focus_thinking_lock = gate = asyncio.Lock()
+        replay = force and active == getattr(self, "_focus_thinking_active", False)
+        async with gate:
+            current = getattr(self, "_focus_thinking_active", False)
+            if replay:
+                # A new window needs the state *after* any preceding write.
+                active = current
+            elif not force and active == current:
+                return
+            msg = {"type": "focus_thinking", "active": active}
+            try:
+                ws = self.websocket
+                if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
+                    if self.websocket_lock:
+                        async with self.websocket_lock:
+                            await ws.send_json(msg)
+                    else:
                         await ws.send_json(msg)
-                else:
-                    await ws.send_json(msg)
-        except Exception as e:
-            logger.debug("[%s] focus_thinking ws push failed: %s", self.lanlan_name, e)
+            except Exception as e:
+                logger.debug("[%s] focus_thinking ws push failed: %s", self.lanlan_name, e)
+            # CancelledError bypasses this assignment. Never roll back a
+            # previously displayed pulse on behalf of a cancelled waiter.
+            self._focus_thinking_active = active
 
     async def handle_thinking_active(self, active: bool = True) -> None:
         """Session callback: the model started (active=True) or finished

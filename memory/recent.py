@@ -14,6 +14,7 @@
 
 from utils.config_manager import get_config_manager
 from utils.token_tracker import set_call_type
+from config.session_settings import role_runtime_enabled
 from memory.thinking_llm import (
     aclose_quietly,
     describe_output,
@@ -29,6 +30,7 @@ from memory.experiences import (
     span_event_window,
     span_fingerprint,
 )
+from memory.dialogue_window import OMISSION, dialogue_window
 from memory.message_sources import (
     is_game_archive_tail_message,
     is_theater_episode_summary,
@@ -393,7 +395,7 @@ async def _await_recent_mutation_to_completion(
     return result
 
 
-_REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
+_REVIEW_TRUNCATION_SEPARATOR = OMISSION
 _OUTER_FENCE_OPEN_RE = re.compile(
     r'^(?P<fence>`{3,})(?:[ \t]*(?P<lang>[a-zA-Z][a-zA-Z0-9_-]*))?(?:[ \t]*\r?\n|[ \t]+)'
 )
@@ -788,8 +790,6 @@ def _render_review_message_content(message) -> tuple[str, bool]:
     (head+tail). Truncated rows are restored verbatim from ``snapshot`` on
     commit so review never writes truncated content back to disk.
     """
-    from utils.tokenize import truncate_head_tail_tokens
-
     raw = _review_message_content(message)
     if not raw:
         return raw, False
@@ -797,9 +797,7 @@ def _render_review_message_content(message) -> tuple[str, bool]:
         rendered = _memo_for_refeed(raw)
         return rendered, (rendered != raw)
     half_cap = RECENT_PER_MESSAGE_MAX_TOKENS // 2
-    rendered = truncate_head_tail_tokens(
-        raw, half_cap, half_cap, separator=_REVIEW_TRUNCATION_SEPARATOR,
-    )
+    rendered = dialogue_window(message, raw, half_cap * 2)
     return rendered, (rendered != raw)
 
 
@@ -1187,7 +1185,39 @@ def _stamp_summary_boundary(history: list, boundary_id: str | None, target: int 
         )
 
 
-def _history_with_pending(history, pending, file_path=None):
+class _AppendRows:
+    """Keep the disk prefix alongside its model view for one locked append only."""
+
+    def __init__(self, rows=None):
+        self.raw = None
+        if role_runtime_enabled():
+            self.raw = [] if rows is None else rows
+        self.boundary = None
+
+    def payload(self, merged):
+        if self.raw is None:
+            return messages_to_dict(merged)
+        # The append owns only the suffix. If the existing pending ledger
+        # moved a marker, apply that exact decision to the raw prefix too.
+        if self.boundary is not None:
+            target, boundary_id = self.boundary
+            if target is not None:
+                row = self.raw[target]
+                if isinstance(row, str):
+                    # The fallback reader accepts bare strings as human messages.
+                    self.raw[target] = messages_to_dict([merged[target]])[0]
+                elif "type" in row and "data" not in row and row["type"] == merged[target].type:
+                    # Add only the missing container. Keep extension fields in place
+                    # and never reinterpret a conflicting legacy role.
+                    row["data"] = messages_to_dict([merged[target]])[0]["data"]
+                elif "type" in row and "data" in row and not isinstance(row["data"], dict):
+                    # Legacy scalar data needs a container for its first marker.
+                    row["data"] = {"content": row["data"]}
+            recent_file.replace_stored_summary_boundary(self.raw, target, boundary_id)
+        return self.raw + messages_to_dict(merged[len(self.raw):])
+
+
+def _history_with_pending(history, pending, file_path=None, *, append_rows=None):
     """Apply a queued settlement to its original prefix, never to a later cache append."""
     result = list(history)
     if isinstance(pending, recent_file.RecentPending) and pending.replaces_boundary:
@@ -1195,6 +1225,8 @@ def _history_with_pending(history, pending, file_path=None):
         target = _pending_boundary_target(result, pending, file_path)
         if target is not None or not pending.disk_boundary_id:
             _stamp_summary_boundary(result, pending.disk_boundary_id, target)
+            if append_rows is not None:
+                append_rows.boundary = (target, pending.disk_boundary_id)
     result.extend(pending)
     return result
 
@@ -1905,6 +1937,7 @@ class CompressedRecentHistoryManager:
 
     def _load_history_unlocked(
         self, file_path, lanlan_name, *, require_readable=False, preserve_invalid=False, pending_append=None,
+        raw_rows=None,
     ) -> tuple[str, list]:
         """Read and parse the recent file. The caller MUST already hold the file lock.
 
@@ -1963,7 +1996,10 @@ class CompressedRecentHistoryManager:
                 return invalid("JSON 根节点不是列表")
 
             try:
-                return (RECENT_READ_OK, messages_from_dict(file_content))
+                history = messages_from_dict(file_content)
+                if raw_rows is not None:
+                    raw_rows.extend(file_content)
+                return (RECENT_READ_OK, history)
             except (TypeError, ValueError, KeyError):
                 return invalid("消息格式无效", reset=False)
         except json.JSONDecodeError as exc:
@@ -2224,13 +2260,14 @@ class CompressedRecentHistoryManager:
                 if not isinstance(rows, list):
                     raise RecentHistoryPendingError("Invalid recent history during rename")
                 disk_history = messages_from_dict(rows)
-                history = _history_with_pending(disk_history, pending, file_path)
+                stored = _AppendRows(rows)
+                history = _history_with_pending(disk_history, pending, file_path, append_rows=stored)
                 if pending.after_flush(history).disk_boundary_id:
                     # Sync or trimming may have removed the only matching turn.
                     # Rename ends this session. Retire the unverified marker on
                     # this copy and clear the ledger only after persisting any text.
                     pending.clear_disk_boundary()
-                payload = messages_to_dict(history)
+                payload = stored.payload(history)
                 if time.monotonic() >= worker_deadline:
                     raise TimeoutError
                 if pending or pending.disk_boundary_id:
@@ -2274,10 +2311,11 @@ class CompressedRecentHistoryManager:
                     # Transient provenance for a refused disk write. Neither
                     # metadata nor messages_to_dict exposes this on disk.
                     message._recent_context = recent_context
+            stored = _AppendRows()
             previous_recovery = pending.corrupt_revision, pending.corrupt_appends
             status, history = self._load_history_unlocked(
                 file_path, lanlan_name, preserve_invalid=bool(boundary_id or resume_boundary_id),
-                pending_append=pending if new_messages else None,
+                pending_append=pending if new_messages else None, raw_rows=stored.raw,
             )
             if (pending.corrupt_revision, pending.corrupt_appends) != previous_recovery:
                 # Save progress (including an I/O reset) on the accepted batch
@@ -2326,10 +2364,12 @@ class CompressedRecentHistoryManager:
             recovered = status == _RECENT_READ_BACKED_UP
             # Never transfer an unverified disk marker to a later message.
             # Keep its intent on write failure, retire it only after replacement.
-            merged = list(pending) if recovered else _history_with_pending(history, pending, file_path)
+            merged = list(pending) if recovered else _history_with_pending(
+                history, pending, file_path, append_rows=stored,
+            )
             try:
                 recent_file.write_recent_payload_unlocked(
-                    file_path, messages_to_dict(merged),
+                    file_path, stored.payload(merged),
                 )
             except Exception as e:
                 # Persistence failure means target not replaced (_replace_with_busy_retry is atomic_write_text's
@@ -2772,17 +2812,20 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            presence, history, pending = self._keyed_presence_unlocked(file_path, lanlan_name, key)
+            stored = _AppendRows()
+            presence, history, pending = self._keyed_presence_unlocked(
+                file_path, lanlan_name, key, raw_rows=stored.raw,
+            )
             if presence != 'absent':
                 return presence
-            merged = _history_with_pending(history, pending, file_path) + list(new_messages)
-            recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(merged))
+            merged = _history_with_pending(history, pending, file_path, append_rows=stored) + list(new_messages)
+            recent_file.write_recent_payload_unlocked(file_path, stored.payload(merged))
             # Previously pending batches persisted together with this write.
             self._set_pending_batches(lanlan_name, pending.after_flush(merged), file_path)
             self._cache_history_view(file_path, lanlan_name, merged)
             return 'written'
 
-    def _keyed_presence_unlocked(self, file_path, lanlan_name, key) -> tuple[str, list, list]:
+    def _keyed_presence_unlocked(self, file_path, lanlan_name, key, *, raw_rows=None) -> tuple[str, list, list]:
         """``('present'|'retired'|'absent', history, pending)`` of ``key``. The caller holds the file lock.
 
         The single place both :meth:`keyed_state` and :meth:`append_keyed`
@@ -2790,7 +2833,7 @@ class CompressedRecentHistoryManager:
         "already written" differently. Raises when the file or the retired-key
         sidecar cannot be read (never guessed as absent).
         """
-        status, history = self._load_history_unlocked(file_path, lanlan_name)
+        status, history = self._load_history_unlocked(file_path, lanlan_name, raw_rows=raw_rows)
         if status == RECENT_READ_UNREADABLE:
             raise RuntimeError(f"recent history of {lanlan_name!r} unreadable")
         pending = recent_file.get_recent_pending_unlocked(file_path)
@@ -3054,14 +3097,12 @@ class CompressedRecentHistoryManager:
             logger.debug(f"[RecentHistory] {lanlan_name}: 写 recent_meta 失败: {e}")
 
     def _render_message_content(self, msg):
-        from utils.tokenize import truncate_head_tail_tokens, truncate_to_tokens
-
         content = getattr(msg, 'content', '')
         if _is_memo_message(msg):
             return _memo_for_refeed(content)
-        half_cap = self._summary_message_half_cap()
+        limit = self._summary_message_half_cap() * 2
         if isinstance(content, str):
-            return truncate_head_tail_tokens(content, half_cap, half_cap)
+            return dialogue_window(msg, content, limit)
         parts = []
         try:
             for item in content:
@@ -3071,31 +3112,21 @@ class CompressedRecentHistoryManager:
                     parts.append(str(item))
         except Exception:
             parts = [str(content)]
-        return truncate_head_tail_tokens(
-            "\n".join(parts),
-            half_cap,
-            half_cap,
-        )
+        return dialogue_window(msg, "\n".join(parts), limit)
 
     @staticmethod
     def _summary_message_half_cap():
         return RECENT_PER_MESSAGE_MAX_TOKENS // 2
 
     def _summary_prompt_locale_text(self, messages):
-        from utils.tokenize import truncate_head_tail_tokens
-
-        half_cap = self._summary_message_half_cap()
+        limit = self._summary_message_half_cap() * 2
         user_messages = [
             msg for msg in messages
             if _message_prompt_role(msg) in {'human', 'user'}
         ]
         locale_messages = user_messages or messages
         return "\n".join(
-            truncate_head_tail_tokens(
-                _message_locale_text(msg),
-                half_cap,
-                half_cap,
-            )
+            dialogue_window(msg, _message_locale_text(msg), limit)
             for msg in locale_messages
         )
 
@@ -4135,7 +4166,8 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            read_status, current = self._load_history_unlocked(file_path, lanlan_name)
+            raw_rows = [] if role_runtime_enabled() else None
+            read_status, current = self._load_history_unlocked(file_path, lanlan_name, raw_rows=raw_rows)
             if read_status == RECENT_READ_UNREADABLE:
                 # Unreadable disk means cutoff cannot be located. Never report 'white': _mutate_review_white
                 # clears last_reviewed_cutoff_tail and review_fail_attempts, deliberately leaving
@@ -4322,6 +4354,8 @@ class CompressedRecentHistoryManager:
 
             # The review may rewrite or remove the very row a failed settlement
             # identified. Carry its marker through the same verified sources.
+            # Stamping replaces entries in current, so keep their pre-stamp views.
+            originals = list(current) if raw_rows is not None else ()
             pending, boundary_id, target = _prepare_boundary_rewrite_unlocked(file_path, current)
             if target is not None:
                 _stamp_summary_boundary(current, boundary_id, target)
@@ -4332,21 +4366,26 @@ class CompressedRecentHistoryManager:
             take_count = len(final_retained)
             review_slot_set = set(review_slots)
             replacement_slots = review_slots[-take_count:]
-            replacements = dict(zip(
-                replacement_slots,
-                final_retained,
-                strict=True,
-            ))
+            replacements = {
+                slot: (message, source)
+                for slot, message, source in zip(replacement_slots, final_retained, final_sources, strict=True)
+            }
             new_history = []
+            preserved = {}
             patched_end = -1
             for index, message in enumerate(current):
-                if index not in review_slot_set:
-                    new_history.append(message)
-                    continue
-                replacement = replacements.get(index)
-                if replacement is not None:
-                    new_history.append(replacement)
-                    patched_end = len(new_history) - 1
+                source_slot = index
+                if index in review_slot_set:
+                    if index not in replacements:
+                        continue
+                    message, source = replacements[index]
+                    source_slot = review_slots[source - first_source] if source is not None else None
+                    patched_end = len(new_history)
+                # Reuse only an unchanged source row. Its destination may have
+                # held a different message before the review splice.
+                if raw_rows is not None and source_slot is not None and message == originals[source_slot]:
+                    preserved[len(new_history)] = raw_rows[source_slot]
+                new_history.append(message)
 
             # Fence follows wasted-review checks, matching pre-refactor placement after both early returns;
             # wasted review during maintenance still does not become failed.
@@ -4355,9 +4394,10 @@ class CompressedRecentHistoryManager:
                 operation="save",
                 target=f"memory/{lanlan_name}/recent.json",
             )
-            recent_file.write_recent_payload_unlocked(
-                file_path, messages_to_dict(new_history),
-            )
+            payload = messages_to_dict(new_history)
+            for position, row in preserved.items():
+                payload[position] = row
+            recent_file.write_recent_payload_unlocked(file_path, payload)
             if boundary_id:
                 recent_file.set_recent_pending_unlocked(file_path, pending)
             self._cache_history_view(file_path, lanlan_name, new_history, pending)

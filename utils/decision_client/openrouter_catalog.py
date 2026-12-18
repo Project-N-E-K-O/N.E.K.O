@@ -46,7 +46,8 @@ CATALOG_TTL_SECONDS = 24 * 60 * 60
 CATALOG_RETRY_SECONDS = 60 * 60
 CATALOG_FETCH_TIMEOUT_SECONDS = 10.0
 
-# GET /api/v1/models?output_modalities=decisions on 2026-11-25 (44 models).
+# GET /api/v1/models?output_modalities=decisions on 2026-11-25 (44 models),
+# plus google/gemini-decision-2.
 SNAPSHOT_DECISION_MODELS = frozenset({
     "baseten/bison-1",
     "baseten/elephant-1",
@@ -58,6 +59,7 @@ SNAPSHOT_DECISION_MODELS = frozenset({
     "cloudflare/clef-flash",
     "cloudflare/clef-omni",
     "google/gemini-decision-1",
+    "google/gemini-decision-2",
     "heygen/heygen-decision-1",
     "heygen/heygen-decision-1-turbo",
     "jaredpalmer/kev-4b",

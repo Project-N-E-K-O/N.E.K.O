@@ -803,14 +803,8 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
     assert.equal(doc.getElementById('screenshot-thumbnail-container').classList.contains('show'), false);
 });
 
-test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, title, and turn globals on rollback', async () => {
+test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn globals on rollback', async () => {
     const { doc } = createMiniDom();
-    const chatContainer = doc.createElement('div');
-    chatContainer.id = 'chatContainer';
-    const oldNode = doc.createElement('div');
-    oldNode.textContent = 'Old Legacy Bubble';
-    chatContainer.appendChild(oldNode);
-    doc.body.appendChild(chatContainer);
     doc.title = 'CatA Terminal - Project N.E.K.O.';
 
     let reactMessages = [
@@ -840,13 +834,9 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     const win = {
         document: doc,
         location: { pathname: '/' },
+        localStorage: { getItem: () => null, setItem() {} },
         appState,
         lanlan_config: { lanlan_name: 'CatA', model_type: 'live2d', live3d_sub_type: '' },
-        currentGeminiMessage: { id: 'g1' },
-        _geminiTurnFullText: 'partial reply',
-        _geminiTurnEndSealed: true,
-        currentTurnGeminiBubbles: ['b1'],
-        currentTurnGeminiAttachments: ['att1'],
         invalidatePendingMusicSearch() {},
         showStatusToast() {},
         clearAudioQueue: async () => {
@@ -882,7 +872,6 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
             clearMessages: () => { reactMessages = []; },
             setMessages: (msgs) => { reactMessages = msgs.slice(); },
         },
-        _resetReactChatSwitchState() {},
     };
     win.window = win;
 
@@ -911,10 +900,15 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
         return { ok: true, json: async () => ({ success: true }) };
     };
 
+    if (typeof doc.addEventListener !== 'function') {
+        doc.addEventListener = () => {};
+    }
+    doc.readyState = 'loading';
     const ctx = vm.createContext({
         window: win,
         document: doc,
         location: { pathname: '/' },
+        localStorage: win.localStorage,
         fetch: fakeFetch,
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
         Event,
@@ -931,6 +925,13 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
         clearInterval,
         encodeURIComponent,
     });
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), ctx);
+    win.currentGeminiMessage = { id: 'g1' };
+    win._geminiTurnFullText = 'partial reply';
+    win._geminiTurnEndSealed = true;
+    win.currentTurnGeminiBubbles = ['b1'];
+    win.currentTurnGeminiAttachments = ['att1'];
     const code = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
     vm.runInContext(code, ctx);
 
@@ -939,8 +940,6 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     await win.handleCatgirlSwitch('CatB', 'CatA');
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
     assert.equal(doc.title, 'CatA Terminal - Project N.E.K.O.');
-    assert.equal(chatContainer.children.length, 1);
-    assert.equal(chatContainer.children[0].textContent, 'Old Legacy Bubble');
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
     assert.equal(win._geminiTurnFullText, 'partial reply');
     assert.deepEqual(win.currentTurnGeminiBubbles, ['b1']);
@@ -955,7 +954,6 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     watchdogCallback();
     assert.equal(appState.isSwitchingCatgirl, false, 'watchdog must clear isSwitchingCatgirl itself');
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
-    assert.equal(chatContainer.children.length, 1);
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
 
     // Case 3: failure in loadModel AFTER connectWebSocket -> rolls forward to CatB and marks recovery
@@ -965,8 +963,7 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     assert.equal(postWsResult, false, 'incomplete model load must still return false');
     assert.equal(win.lanlan_config.lanlan_name, 'CatB', 'must stay on CatB to match switched WebSocket');
     assert.equal(doc.title, 'CatB Terminal - Project N.E.K.O.');
-    assert.equal(chatContainer.children.length, 0, 'must not restore CatA bubbles onto CatB session');
-    assert.equal(reactMessages.length, 0);
+    assert.equal(reactMessages.length, 0, 'must not restore CatA bubbles onto CatB session');
     assert.equal(win.appCharacter.needsCurrentCharacterRecovery('CatB'), true);
     assert.equal(win.appCharacter.needsModelRecovery('CatB'), true);
 
@@ -999,7 +996,6 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     assert.equal(win.lanlan_config.lanlan_name, 'CatB');
     assert.equal(win.appCharacter.needsModelRecovery('CatB'), false);
     assert.equal(reactMessages.length, 0);
-    assert.equal(chatContainer.children.length, 0);
 });
 
 test('PR3976 #7 & #8: optimistic React message reconciles removed screenshots on send and deletes message when nothing was sent', async () => {
@@ -1162,12 +1158,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     const docEl = doc.createElement('html');
     doc.documentElement = docEl;
 
-    const chatContainer = doc.createElement('div');
-    chatContainer.id = 'chatContainer';
-    const oldNode = doc.createElement('div');
-    oldNode.textContent = 'PreSwitch Legacy';
-    chatContainer.appendChild(oldNode);
-    doc.body.appendChild(chatContainer);
     doc.title = 'CatA Terminal - Project N.E.K.O.';
 
     const scheduledTimeouts = [];
@@ -1195,19 +1185,11 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         navigator: { userAgent: 'node-test' },
         appState,
         lanlan_config: { lanlan_name: 'CatA', model_type: 'live2d', live3d_sub_type: '' },
-        currentGeminiMessage: { id: 'old-g1' },
-        _geminiTurnFullText: 'old partial',
-        _geminiTurnEndSealed: true,
-        currentTurnGeminiBubbles: ['old-b1'],
-        currentTurnGeminiAttachments: ['old-att1'],
         invalidatePendingMusicSearch() {},
         showStatusToast() {},
         clearAudioQueue: async () => {
             // Simulate post-clear activity arriving BEFORE connectWebSocket replaces the socket,
             // then aborting pre-connection so rollback restores CatA's state without split-brain.
-            const postClearDom = doc.createElement('div');
-            postClearDom.textContent = 'PostClear Legacy';
-            chatContainer.appendChild(postClearDom);
             win.reactChatWindowHost.appendMessage({
                 id: 'post-clear-m1',
                 role: 'assistant',
@@ -1240,7 +1222,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         },
         innerWidth: 1280,
         innerHeight: 800,
-        _resetReactChatSwitchState() {},
         setTimeout(fn, ms) {
             if (ms === 45000 || (ms >= 4000 && ms <= 5000)) {
                 const id = tid++;
@@ -1307,10 +1288,21 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         encodeURIComponent,
     });
 
-    // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
-    for (const part of ['bootstrap-state-and-geometry.js', 'geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']) {
-        vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window', part), 'utf8'), ctx);
+    if (typeof doc.addEventListener !== 'function') {
+        doc.addEventListener = () => {};
     }
+    // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
+    const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+    runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', ctx).initBootstrapStateAndGeometry();
+    runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
+    runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), ctx);
+    win.currentGeminiMessage = { id: 'old-g1' };
+    win._geminiTurnFullText = 'old partial';
+    win._geminiTurnEndSealed = true;
+    win.currentTurnGeminiBubbles = ['old-b1'];
+    win.currentTurnGeminiAttachments = ['old-att1'];
     const reactParts = win.__appReactChatWindowParts;
     const realState = reactParts.state;
     reactParts.renderWindow = () => {};
@@ -1333,11 +1325,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
 
     // Rollback occurred before connectWebSocket (clearAudioQueue threw)
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
-    assert.deepEqual(
-        Array.from(chatContainer.children, n => n.textContent),
-        ['PreSwitch Legacy', 'PostClear Legacy'],
-        '#9b: post-clear DOM nodes must be preserved after pre-switch nodes'
-    );
     const finalMsgs = win.reactChatWindowHost.getState().messages;
     assert.deepEqual(
         finalMsgs.map(m => m.id),

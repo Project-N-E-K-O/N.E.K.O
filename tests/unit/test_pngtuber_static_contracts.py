@@ -1976,13 +1976,16 @@ def test_audio_playback_routes_lip_sync_to_pngtuber_when_active():
     assert "pngtuber-container" in model_type_block
     assert "modelType === 'pngtuber'" in model_type_block
     assert "return 'pngtuber';" in model_type_block
+    assert "AvatarRuntimeHost" in source
+    assert "resolveLipSyncRuntime(activeModelType)" in schedule_block
     assert "activeModelType === 'pngtuber'" in schedule_block
-    assert "typeof window.pngtuberManager.startLipSync === 'function'" in schedule_block
-    assert "window.pngtuberManager.startLipSync(S.globalAnalyser)" in schedule_block
+    assert "typeof activeLipSyncManager.startLipSync === 'function'" in schedule_block
+    assert "activeLipSyncManager.startLipSync(S.globalAnalyser)" in schedule_block
     assert "S.lipSyncActive = true;" in schedule_block
+    assert "resolveLipSyncRuntime(activeModelType)" in stop_block
     assert "activeModelType === 'pngtuber'" in stop_block
-    assert "typeof window.pngtuberManager.stopLipSync === 'function'" in stop_block
-    assert "window.pngtuberManager.stopLipSync()" in stop_block
+    assert "typeof activeManager.stopLipSync === 'function'" in stop_block
+    assert "activeManager.stopLipSync()" in stop_block
     assert "S.lipSyncActive = false;" in stop_block
 
 
@@ -2447,7 +2450,9 @@ def test_apply_emotion_prefers_pngtuber_runtime_when_active():
         source.index("    window.applyEmotion = mod.applyEmotion;")
     ]
 
+    assert "AvatarRuntimeHost" in source
     assert "window.lanlan_config && window.lanlan_config.model_type" in apply_block
     assert "modelType === 'pngtuber'" in apply_block
-    assert "window.pngtuberManager.setEmotion(emotion)" in apply_block
+    assert "var pngtuberManager = getAvatarManager('pngtuber');" in apply_block
+    assert "pngtuberManager.setEmotion(emotion)" in apply_block
     assert "window.LanLan1.setEmotion(emotion)" in apply_block

@@ -303,7 +303,12 @@ async def _prepare_core_voice_turn(
                     session_ref=session_ref,
                 )
             return False
-        await self.handle_new_message()
+        record = self._core_multimodal_turns.get(external_turn_id)
+        if (record is not None and getattr(self, "_role_runtime", None) is not None
+                and callable(getattr(session_ref, "resident_turn_context_ids", None))):
+            await self.handle_new_message(asr_turn=record)
+        else:
+            await self.handle_new_message()
         if operation_is_current():
             preparation_succeeded = True
             _asr_facade.logger.info(
@@ -495,6 +500,22 @@ async def _dispatch_core_asr_transcript(
         transcript_kwargs["source_game_route_identity"] = (
             source_game_route_identity
         )
+        role_reader = None
+        role_owner = getattr(self, "_role_runtime", None)
+        if (
+            role_owner is not None
+            and session_ref is self.session
+            and callable(getattr(session_ref, "resident_turn_context_ids", None))
+            and role_owner.current()
+        ):
+            def on_role_advice(reader):
+                nonlocal role_reader
+                role_reader = reader
+
+            transcript_kwargs["on_role_advice"] = on_role_advice
+            if turn_record is not None and turn_record.speech_rotation is not None:
+                transcript_kwargs["role_speech_rotation"] = turn_record.speech_rotation
+
         accepted = await self.handle_input_transcript(
             event.text,
             **transcript_kwargs,
@@ -660,6 +681,15 @@ async def _dispatch_core_asr_transcript(
             if turn_context_job is not None and session_ref is not turn_context_job.session:
                 # Replacement session selected: excluding knowledge resident in the old session no longer applies.
                 turn_context = None
+            elif (
+                role_reader is not None
+                and session_ref is prepared_session_ref
+                and role_owner.current()
+            ):
+                # Reuse the accepted transcript's reader. Never prepare another turn.
+                from main_logic.role_runtime import expression
+
+                turn_context = expression.with_advice(turn_context, role_reader)
             if multimodal_turn is None:
                 await self._submit_core_voice_turn(
                     event.text,

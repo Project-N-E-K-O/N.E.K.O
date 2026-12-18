@@ -111,6 +111,13 @@ _REQUIRED_ASSETS: tuple[tuple[str, str | None], ...] = (
     # CSS is generated separately by sync-css.mjs and can be missing independently of iife.js, so assert both.
     ("static/react/neko-chat", "neko-chat-window.iife.js"),
     ("static/react/neko-chat", "neko-chat-window.css"),
+    # App shell IIFE bundles (in a gitignored directory); if missing, migrated domains
+    # fail to register or activate across index.html, chat.html, subpages, and preview windows.
+    ("static/dist/app-shell", "neko-pet-shell.iife.js"),
+    ("static/dist/app-shell", "neko-chat-shell.iife.js"),
+    ("static/dist/app-shell", "neko-avatar-buttons-base.iife.js"),
+    ("static/dist/app-shell", "neko-minimized-preview.iife.js"),
+    ("static/dist/app-shell", "init.js"),
     ("templates", None),
     ("templates", "emote_template_license.html"),
     ("assets", None),

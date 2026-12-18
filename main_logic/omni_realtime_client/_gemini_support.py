@@ -582,7 +582,7 @@ class _GeminiMixin:
         the first place. It runs as a task this client owns and every caller
         awaits it through ``shield``, which matters because a caller here can
         genuinely be cancelled: besides ``close()``, the Gemini proactive
-        quarantine in ``_responses.py`` calls this from a fired task.
+        quarantine in ``_responses_gemini_quarantine.py`` calls this from a fired task.
         """
         if (
             not self._gemini_context_manager

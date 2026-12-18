@@ -1957,3 +1957,150 @@ def test_static_ui_dir_resolution_allows_plugin_data_dir_and_rejects_escapes(
         )
         is None
     )
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize("phase", ["startup", "unfreeze"])
+def test_plugin_process_runner_rejects_sync_startup_and_unfreeze_before_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    phase: str,
+) -> None:
+    """Sync startup/unfreeze hooks must fail cleanly without running side effects."""
+    side_effects: list[str] = []
+    logged_exceptions: list[str] = []
+    payloads: list[dict[str, object]] = []
+    started_threads: list[str] = []
+    config_path = tmp_path / "demo" / "plugin.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text("[plugin]\nid='demo'\ntype='adapter'\n", encoding="utf-8")
+
+    class _RecordingLogger(_FakeLogger):
+        def exception(self, msg: object, *args: object, **_kwargs: object) -> None:
+            rendered = str(msg)
+            if args:
+                try:
+                    rendered = rendered.format(*args)
+                except Exception:
+                    rendered = f"{rendered} {args!r}"
+            logged_exceptions.append(rendered)
+
+    class _FakeStatePersistence:
+        async def has_saved_state(self) -> bool:
+            return phase == "unfreeze"
+
+        async def load(self, _instance: object) -> bool:
+            return True
+
+        async def clear(self) -> bool:
+            return True
+
+    startup_meta = EventMeta(event_type="lifecycle", id="startup")
+    unfreeze_meta = EventMeta(event_type="lifecycle", id="unfreeze")
+
+    if phase == "startup":
+        def _startup() -> None:
+            side_effects.append("startup")
+
+        async def _unfreeze() -> None:
+            side_effects.append("unfreeze")
+    else:
+        async def _startup() -> None:
+            side_effects.append("startup")
+
+        def _unfreeze() -> None:
+            side_effects.append("unfreeze")
+
+    setattr(_startup, host_module.EVENT_META_ATTR, startup_meta)
+    setattr(_unfreeze, host_module.EVENT_META_ATTR, unfreeze_meta)
+
+    class _Plugin:
+        __freezable__ = ["counter"]
+
+        def __init__(self, ctx) -> None:
+            self.ctx = ctx
+            self.counter = 0
+            self._state_persistence = _FakeStatePersistence()
+
+        def collect_entries(self, wrap_with_hooks: bool = True) -> dict[str, EventHandler]:
+            del wrap_with_hooks
+            return {
+                "startup": EventHandler(meta=startup_meta, handler=_startup),
+                "unfreeze": EventHandler(meta=unfreeze_meta, handler=_unfreeze),
+            }
+
+    class _Sender:
+        def __init__(self, channel: str) -> None:
+            self.channel = channel
+
+        def put(self, payload: dict[str, object], *, timeout: float | None = None) -> None:
+            del timeout
+            payloads.append(payload)
+
+        def put_nowait(self, payload: dict[str, object]) -> None:
+            self.put(payload)
+
+    class _ChildTransport:
+        def __init__(
+            self,
+            downlink_endpoint: str,
+            uplink_endpoint: str,
+            uplink_token: str,
+            *,
+            message_uplink_endpoint: str,
+        ) -> None:
+            del downlink_endpoint, uplink_endpoint, uplink_token, message_uplink_endpoint
+
+        def channel_sender(self, channel: str) -> _Sender:
+            return _Sender(channel)
+
+        async def recv_downlink(self, timeout_ms: int = 1000):
+            del timeout_ms
+            return (host_module.CH_CMD, {"type": "STOP"})
+
+        def close(self) -> None:
+            return
+
+    class _RecordingThread:
+        def __init__(self, target, args=(), kwargs=None, daemon: bool | None = None) -> None:
+            del args, kwargs, daemon
+            self.target = target
+
+        def start(self) -> None:
+            started_threads.append(getattr(self.target, "__name__", repr(self.target)))
+
+    monkeypatch.setattr(host_module, "_setup_plugin_logger", lambda *args, **kwargs: _RecordingLogger())
+    monkeypatch.setattr(host_module, "_prepare_child_plugin_import_roots", lambda *args, **kwargs: None)
+    monkeypatch.setattr(host_module, "_prepare_child_current_plugin_import_root", lambda *args, **kwargs: None)
+    monkeypatch.setattr(host_module, "_prepare_child_plugin_vendor_path", lambda *args, **kwargs: None)
+    monkeypatch.setattr(host_module, "_import_plugin_module", lambda *args, **kwargs: SimpleNamespace(DemoPlugin=_Plugin))
+    monkeypatch.setattr(host_module, "ChildTransport", _ChildTransport)
+    _patch_host_thread(monkeypatch, _RecordingThread)
+
+    host_module._plugin_process_runner(
+        plugin_id="demo",
+        entry_point="tests.fake:DemoPlugin",
+        config_path=config_path,
+        downlink_endpoint="ipc://down",
+        uplink_endpoint="ipc://up",
+        uplink_token="test-uplink-token",
+        message_uplink_endpoint="ipc://msg",
+        startup_options={"startup_failure": "fail"},
+    )
+
+    startup_payload = next(
+        payload for payload in payloads if payload.get("req_id") == host_module.STARTUP_RESULT_REQ_ID
+    )
+    if phase == "startup":
+        assert side_effects == []
+        assert startup_payload["success"] is False
+        assert "Lifecycle handler 'startup' must be 'async def'" in str(startup_payload["error"])
+        assert started_threads == []
+    else:
+        assert side_effects == ["startup"]
+        assert startup_payload["success"] is True
+        assert any(
+            "Error in lifecycle.unfreeze" in msg
+            and "Lifecycle handler 'unfreeze' must be 'async def'" in msg
+            for msg in logged_exceptions
+        )

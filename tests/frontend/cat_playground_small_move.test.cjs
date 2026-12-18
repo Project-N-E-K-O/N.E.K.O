@@ -5,7 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const { loadAvatarBasePartsIntoContext } = require('./_avatar_base_vm_helper.cjs');
 function classList() {
   const names = new Set();
   return { add: (...values) => values.forEach(value => names.add(value)),
@@ -125,14 +126,11 @@ function runtime(tier = 'cat1', { playground = true, catOnly = false } = {}) {
     CustomEvent: function(type, init = {}) { this.type = type; this.detail = init.detail || {}; },
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
     setTimeout: window.setTimeout, clearTimeout: window.clearTimeout });
-  for (const name of ['cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
+  loadAvatarBasePartsIntoContext(context, [
+    'cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
     'idle-playground.js', 'idle-actions-and-audio.js', 'idle-drag-and-subactions.js',
-    'idle-journey-and-presentation.js']) {
-    const source = fs.readFileSync(path.join(avatar, name), 'utf8');
-    vm.runInContext(name === 'idle-journey-and-presentation.js'
-      ? source.replace(/\n_ensureNekoIdleReturnPresentationBridge\(\);\s*$/, '\n') : source,
-    context, { filename: name });
-  }
+    'idle-journey-and-presentation.js',
+  ], { repoRoot: root, skipInit: ['idle-journey-and-presentation.js'] });
   const no = () => false;
   Object.assign(context, {
     _getNekoGoodbyeIdleAppearance: () => 'cat',
@@ -163,7 +161,11 @@ function runtime(tier = 'cat1', { playground = true, catOnly = false } = {}) {
   Object.assign(state, { active: playground, released: !playground, container, button,
     phase: 'settled', frame: 0, catOnly, yarnEnabled: !catOnly,
     bodies: new Map([['cat', body], ...(!catOnly ? [['yarn', yarn]] : [])]) });
-  vm.runInContext(fs.readFileSync(path.join(avatar, 'idle-desktop-window-gravity.js'), 'utf8'), context, { filename: 'idle-desktop-window-gravity.js' });
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowGravity();
   window.dispatchEvent({ type: 'neko:idle-cat1-playground-state', detail: { active: playground } });
   const demotions = [];
   window.nekoAutoGoodbye = { demoteVisualTierToCat1(reason) {
@@ -768,6 +770,7 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
     for (let index = 0; index < 20 && !r.journey.pairMovePlan; index++) await r.advance(30000);
     const plan = r.journey.pairMovePlan; assert.ok(plan);
     const entryFields = r.window.nekoCatMind.getState().fields, x = r.body.x;
+    const heldAt = r.now();
     assert.ok(r.window.nekoCatMind.getState().pendingActionRequest.runId);
     assert.equal(r.context._handleNekoIdleCat1PlaygroundPointerDownForBody(r.button, r.body, {
       pointerId: 19, clientX: r.body.x + 48, clientY: r.body.y + 48,
@@ -777,7 +780,7 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
     await r.runFrames(scenario === 'short held' ? 1000 : 13000);
     assert.equal(r.body.x, x); assert.equal(r.window.nekoCatMind.getState().activeAction, null);
     assert.equal(r.window.nekoCatMind.getState().actionCooldowns.cat1_small_move, undefined);
-    for (const field of ['appetite', 'energy', 'sleepiness']) assert.equal(r.window.nekoCatMind.getState().fields[field], entryFields[field]);
+    for (const field of ['satiety', 'energy']) assert.equal(r.window.nekoCatMind.getState().fields[field], entryFields[field]);
     if (scenario === 'short held') {
       assert.equal(r.journey.pairMovePlan, plan);
       assert.equal(moveResults(r).length, 0);
@@ -786,7 +789,11 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
       pointerId: 19, clientX: r.body.x + 48, clientY: r.body.y + 48,
       type: 'pointerup', preventDefault() {}, stopPropagation() {},
     });
+    const providers = r.window.NekoCatMindActionProviders;
+    const settledOnRelease = providers.isResting('cat1');
+    const releasedAt = r.now();
     await r.frame();
+    const settledAt = settledOnRelease ? releasedAt : r.now();
     if (scenario === 'short held') {
       const started = r.window.nekoCatMind.getState();
       assert.equal(started.activeAction.actionId, 'cat1_small_move');
@@ -805,7 +812,10 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
       assert.notEqual(ended.pendingActionRequest?.actionId, 'cat1_small_move');
       assert.notEqual(ended.activeAction?.actionId, 'cat1_small_move');
       assert.equal(ended.actionCooldowns.cat1_small_move, undefined);
-      for (const field of ['appetite', 'energy', 'sleepiness']) assert.equal(ended.fields[field], entryFields[field]);
+      // Leaving the held/loading state bills elapsed time, never a movement cost.
+      assert.equal(providers.isResting('cat1'), true);
+      assert.equal(ended.fields.satiety, entryFields.satiety);
+      assert.equal(ended.fields.energy, entryFields.energy - .5622 * ((settledAt - heldAt) / 60000));
       r.load(); await r.runFrames(1000); assert.equal(moveResults(r).length, 1);
     }
   });
@@ -855,7 +865,7 @@ for (const terminal of ['done', 'cancelled']) {
     assert.equal(held.result.detail.durationMs, control.result.detail.durationMs);
     assert.equal(held.result.timestamp - held.r.window.nekoCatMind.getState().actionCooldowns.cat1_small_move.startedAt,
       control.result.timestamp - control.r.window.nekoCatMind.getState().actionCooldowns.cat1_small_move.startedAt + 1500);
-    for (const field of ['appetite', 'energy', 'sleepiness']) {
+    for (const field of ['satiety', 'energy']) {
       assert.equal(held.fields[field], control.fields[field], `held time must not change physical ${field}`);
     }
   });
@@ -874,7 +884,7 @@ test('ordinary small move retains its original elapsed result duration and no un
   assert.equal(moveResults(r)[0].detail.durationMs, r.now() - startedAt);
   assert.equal(moveResults(r)[0].detail.durationMs, 777);
   assert.equal(moveResults(r)[0].detail.pathDistancePx, 0);
-  for (const field of ['appetite', 'energy', 'sleepiness']) {
+  for (const field of ['satiety', 'energy']) {
     assert.equal(r.window.nekoCatMind.getState().fields[field], started.fields[field]);
   }
 });

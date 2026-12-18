@@ -259,7 +259,7 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 | ZeroMQ 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
 | 派发、查询、事后检查 | `nekopower/host/task_brain.py` |
 | 插件筛选和决策模型 | `nekopower/host/selection.py`、`decision.py` |
-| 台账、outbox、汇报、等级成长 | `nekopower/host/ledger.py`、`outbox.py`、`reports.py`、`growth.py` |
+| 台账、outbox、汇报、等级成长 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |
 | 新委托的去向、家族、老大和成员 | `nekopower/host/orchestrator.py`、`families.py`、`tests/unit/nekopower/fixtures/orchestrator_scenarios.json` |
 | 工作副本、分支/PR 交付、依赖链接、非 git 副本 | `nekopower/host/worktrees.py`、`_copy_trees.py`、`tree_work.py` |
 | 职能预设和模板、卡片、看板、召唤使魔的表单 | `nekopower/host/templates.py`、`board.py`、`drafts.py`、`config/prompts/prompts_nekopower_presets.py` |

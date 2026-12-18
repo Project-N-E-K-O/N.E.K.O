@@ -20,12 +20,12 @@ import json
 import os
 import shutil
 import stat
-import sys
 import threading
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterable
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -60,65 +60,87 @@ logger = get_module_logger(__name__, "Memory")
 # stale entry stays authoritative for both reads and the next flush — which
 # then writes it back over the new contents.
 #
-# Looked up through ``sys.modules`` rather than imported: eviction must not be
-# what drags the memory package into a process that never touched it, and a
-# module nobody loaded has no cache to evict.
-# (module, evictor, retiring evictor, reviving evictor). Every sidecar writer
-# needs all three:
-# each one lazily creates ``memory/<name>/`` on write, so a snapshot staged
-# while a delete was in flight would recreate the directory the caller had just
-# removed. Retiring is for identities that are going away; the plain evictor is
-# for live ones whose files changed underneath us, and it LIFTS retirement.
-_CHARACTER_RUNTIME_CACHE_EVICTORS = (
-    (
-        "memory.anti_repeat_effects",
-        "evict_cached_anti_repeat_effects",
-        "retire_cached_anti_repeat_effects",
-        "revive_cached_anti_repeat_effects",
-    ),
-    (
-        "memory.anti_repeat",
-        "evict_cached_anti_repeat_corpus",
-        "retire_cached_anti_repeat_corpus",
-        "revive_cached_anti_repeat_corpus",
-    ),
-    (
-        "memory.startup_greeting_history",
-        "evict_cached_startup_greeting_history",
-        "retire_cached_startup_greeting_history",
-        "revive_cached_startup_greeting_history",
-    ),
-    (
-        "memory.user_directives",
-        "evict_cached_user_directives",
-        "retire_cached_user_directives",
-        "revive_cached_user_directives",
-    ),
-)
+# Sidecar modules self-register here when imported via
+# ``register_character_sidecar_lifecycle``: eviction must not import ``memory.*``
+# from L1 ``utils``, must not drag the memory package into a process that never
+# touched it, and a module nobody loaded has no cache to evict. Keyed by
+# ``module_name`` so ``importlib.reload`` idempotently replaces its entry.
+@dataclass(frozen=True, slots=True)
+class SidecarLifecycleHandler:
+    """Three-state lifecycle callbacks registered by a character sidecar module."""
+
+    module_name: str
+    evict: Callable[..., None]
+    retire: Callable[..., None]
+    revive: Callable[..., None]
+
+
+_REGISTERED_SIDECAR_LIFECYCLE_HANDLERS: dict[str, SidecarLifecycleHandler] = {}
+_SIDECAR_LIFECYCLE_LOCK = threading.Lock()
+
+
+def register_character_sidecar_lifecycle(
+    module_name: str,
+    *,
+    evict: Callable[..., None],
+    retire: Callable[..., None],
+    revive: Callable[..., None],
+) -> None:
+    """Register or idempotently replace lifecycle callbacks for a sidecar module.
+
+    Every sidecar writer needs all three callbacks:
+    - ``evict``: drops cached state, advances sequence fence, and lifts retirement;
+    - ``retire``: drops cached state, advances sequence fence, and forbids lazy
+      directory creation so late writes cannot resurrect a deleted directory;
+    - ``revive``: lifts retirement without dropping a live identity's cache or
+      staged-but-unflushed sequence fence.
+
+    Keyed by ``module_name`` so ``importlib.reload`` overwrites the existing
+    registration without accumulating duplicate callbacks.
+    """
+    if not isinstance(module_name, str) or not module_name:
+        raise ValueError("module_name must be a non-empty string")
+    if not (callable(evict) and callable(retire) and callable(revive)):
+        raise TypeError("evict, retire, and revive must all be callable")
+    handler = SidecarLifecycleHandler(
+        module_name=module_name,
+        evict=evict,
+        retire=retire,
+        revive=revive,
+    )
+    with _SIDECAR_LIFECYCLE_LOCK:
+        _REGISTERED_SIDECAR_LIFECYCLE_HANDLERS[module_name] = handler
+
+
+def unregister_character_sidecar_lifecycle(module_name: str) -> None:
+    """Remove a registered sidecar lifecycle handler if present."""
+    if not module_name:
+        return
+    with _SIDECAR_LIFECYCLE_LOCK:
+        _REGISTERED_SIDECAR_LIFECYCLE_HANDLERS.pop(module_name, None)
 
 
 def _run_character_cache_evictors(names: tuple[str, ...], *, mode: str) -> None:
     """Best-effort by construction: one module failing must not abort a delete,
     rename or cloud-save import that has already touched the filesystem.
     """
-    for module_name, evictor_name, retiring_name, reviving_name in (
-        _CHARACTER_RUNTIME_CACHE_EVICTORS
-    ):
-        module = sys.modules.get(module_name)
-        wanted = evictor_name
-        if mode == "retire" and retiring_name:
-            wanted = retiring_name
-        elif mode == "revive" and reviving_name:
-            wanted = reviving_name
-        evict = getattr(module, wanted, None)
-        if not callable(evict):
-            continue
+    if mode not in ("evict", "retire", "revive"):
+        raise ValueError(f"unsupported sidecar lifecycle mode: {mode!r}")
+    with _SIDECAR_LIFECYCLE_LOCK:
+        handlers = tuple(_REGISTERED_SIDECAR_LIFECYCLE_HANDLERS.values())
+    for handler in handlers:
+        if mode == "retire":
+            callback = handler.retire
+        elif mode == "revive":
+            callback = handler.revive
+        else:
+            callback = handler.evict
         try:
-            evict(*names)
+            callback(*names)
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(
                 "[CharacterMemory] cache eviction skipped for %s: %s",
-                module_name,
+                handler.module_name,
                 type(exc).__name__,
             )
 

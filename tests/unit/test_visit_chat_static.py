@@ -53,12 +53,14 @@ LOCALES = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts
+
+    return read_path_or_parts(path)
 
 
 def _function_body(source: str, name: str) -> str:
     """Body of ``function name(...) {...}`` (brace matched; good enough for these files)."""
-    match = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", source)
+    match = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)(?:\s*:\s*[^{]+)?\s*\{", source)
     assert match, name
     depth, i = 1, match.end()
     while depth:
@@ -346,7 +348,10 @@ def test_cat_scene_visible_runner_is_loaded_after_chat_api_and_uses_group_resour
     assert "retainedCatPhase || lastDisplayState" in relay
 
     registry = _read(CAT_RESOURCE_REGISTRY)
-    assert "function getAppearanceForGroup(groupId, slot, options)" in registry
+    assert re.search(
+        r"function getAppearanceForGroup\(\s*groupId(?::\s*string)?,\s*slot(?::\s*string)?,\s*options\??(?::\s*Record<string,\s*any>)?,?\s*\)",
+        registry,
+    )
     read_slot = _function_body(registry, "readSlot")
     assert "Number.isSafeInteger(options.seed)" in read_slot
     assert "(options.seed >>> 0) % urls.length" in read_slot

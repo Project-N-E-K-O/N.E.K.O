@@ -388,6 +388,18 @@ async def test_imports_are_refused_before_their_body_is_read_when_full(client, m
     assert not slots.locked()  # released after the request
 
 
+@pytest.mark.parametrize(("reason", "expected"), [
+    ("model_file_missing", "model_missing"),
+    ("user_disabled_via_config", "disabled"),
+    ("onnxruntime_not_importable", "unavailable"),
+])
+def test_shared_embedder_reports_terminal_model_state(reason, expected):
+    from types import SimpleNamespace
+
+    service = SimpleNamespace(is_available=lambda: False, is_disabled=lambda: True, disable_reason=lambda: reason)
+    assert knowledge_routes._SharedEmbedder(service).state() == expected
+
+
 async def test_knowledge_embeddings_never_disable_vectors_for_memory(monkeypatch):
     from memory import embeddings
 

@@ -89,13 +89,11 @@ async def _get_plugin_friendly_name(plugin_id: str) -> str | None:
     except Exception as e:
         logger.warning("[AgentServer] Failed to fetch plugin names from port %s: %s", USER_PLUGIN_SERVER_PORT, e)
 
-    # HTTP call failed; try local state for compatibility with some deployments.
+    # HTTP call failed; fall back to the non-blocking read facade (never blocks on RWLocks).
     try:
-        from plugin.core.state import state
-        with state.acquire_plugins_read_lock():
-            meta = state.plugins.get(plugin_id)
-            if isinstance(meta, dict):
-                return meta.get("name") or meta.get("id")
+        from plugin.core.read_facade import get_plugin_host_read_facade
+
+        return get_plugin_host_read_facade().get_plugin_display_name_nowait(plugin_id)
     except Exception:
         pass
 

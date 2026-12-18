@@ -101,6 +101,11 @@ from config.prompts.prompts_directives import (
     render_directives_block,
     term_needs_case_sensitive_match,
 )
+from memory.sidecar_store import (
+    CharacterSidecarStoreBase,
+    SidecarSingletonController,
+)
+from utils.character_memory import register_character_sidecar_lifecycle
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
@@ -470,7 +475,7 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
     return hits
 
 
-class UserDirectivesManager:
+class UserDirectivesManager(CharacterSidecarStoreBase):
     """Per-character ban-topic store (thread-safe).
 
     Usage:
@@ -482,9 +487,20 @@ class UserDirectivesManager:
     A single process-wide instance ``_GLOBAL_MANAGER`` (see module tail).
     """  # noqa: DOCSTRING_CJK
 
+    _sidecar_filename = _SIDECAR_FILENAME
+
     def __init__(self) -> None:
-        self._config_manager = get_config_manager()
-        self._cache: Dict[str, List[Dict[str, Any]]] = {}
+        super().__init__(
+            filename=_SIDECAR_FILENAME,
+            config_manager=get_config_manager(),
+            log_prefix="[UserDirectives]",
+            logger_instance=logger,
+            pending_retirements_getter=lambda: _PENDING_RETIREMENTS,
+            writer=lambda p, d: atomic_write_json(
+                p, d, indent=2, ensure_ascii=False,
+            ),
+            name_resolver=lambda name: name if name else None,
+        )
         self._cache_stat: Dict[str, Optional[tuple[int, int, int]]] = {}
         # Wall time each cached read was taken; see ``_cache_trusted``.
         self._cache_read_at: Dict[str, float] = {}
@@ -495,8 +511,6 @@ class UserDirectivesManager:
         self._removed_at: Dict[str, Dict[Optional[str], int]] = {}
         # Increments on every removal / clear (see ``removal_mark``).
         self._removal_seq = 0
-        self._locks: Dict[str, threading.Lock] = {}
-        self._locks_guard = threading.Lock()
         # Process-local flags for characters with newly persisted directives not yet injected into live sessions.
         # Store names only, not term lists. Injection requires the complete active
         # list, symmetric with _build_initial_prompt; render_prompt_block
@@ -511,45 +525,6 @@ class UserDirectivesManager:
         # session prompt from it.
         self._injection_origin = _now()
         self._injection_watermark: Dict[str, float] = {}
-        # Names retired by ``retire_character``; see ``_write_file_path``.
-        self._retired: set[str] = set()
-
-    # ── path / lock ───────────────────────────────────────────
-
-    def _file_path(self, name: str) -> str:
-        """Return the storage path for reading; never creates the character directory."""
-        return os.path.join(
-            str(self._config_manager.memory_dir),
-            name,
-            _SIDECAR_FILENAME,
-        )
-
-    def _write_file_path(self, name: str) -> Optional[str]:
-        """Return the save target, or None when fenced, unsafe, or retired-and-absent."""
-        from memory import _is_within_memory_root, ensure_character_dir
-        from utils.character_memory import is_character_write_fenced
-
-        if is_character_write_fenced(name):
-            return None
-        memory_dir = self._config_manager.memory_dir
-        character_dir = os.path.join(str(memory_dir), name)
-        if not _is_within_memory_root(str(memory_dir), name, character_dir):
-            return None
-        if name in getattr(self, "_retired", ()):
-            if not os.path.isdir(character_dir):
-                return None
-            return os.path.join(character_dir, _SIDECAR_FILENAME)
-        return os.path.join(
-            ensure_character_dir(memory_dir, name),
-            _SIDECAR_FILENAME,
-        )
-
-    def _get_lock(self, name: str) -> threading.Lock:
-        if name not in self._locks:
-            with self._locks_guard:
-                if name not in self._locks:
-                    self._locks[name] = threading.Lock()
-        return self._locks[name]
 
     @staticmethod
     def _stat_path(path: str) -> Optional[tuple[int, int, int]]:
@@ -625,32 +600,13 @@ class UserDirectivesManager:
             self._cache.pop(name, None)
             self._cache_stat.pop(name, None)
 
-    def evict_character(self, name: str) -> None:
-        """Forget a live identity whose file changed underneath us, lifting retirement."""
-        if not name:
-            return
-        with self._get_lock(name):
-            self._retired.discard(name)
-            self._cache.pop(name, None)
-            self._cache_stat.pop(name, None)
+    def _evict_unlocked(self, name: str) -> None:
+        self._cache_stat.pop(name, None)
+        super()._evict_unlocked(name)
 
-    def retire_character(self, name: str) -> None:
-        """Drop cache and mark ``name`` retired so late writes do not recreate a deleted dir."""
-        if not name:
-            return
-        with self._get_lock(name):
-            self._retired.add(name)
-            self._cache.pop(name, None)
-            self._cache_stat.pop(name, None)
+    def _on_after_retire(self, name: str) -> None:
         with self._pending_guard:
             self._pending_injection.discard(name)
-
-    def revive_character(self, name: str) -> None:
-        """Lift retirement for a live character without touching its live cache."""
-        if not name:
-            return
-        with self._get_lock(name):
-            self._retired.discard(name)
 
     # -- Load/save under caller-held locks --
 
@@ -756,7 +712,7 @@ class UserDirectivesManager:
             "directives": self._cache.get(name, []),
         }
         try:
-            atomic_write_json(path, payload, indent=2, ensure_ascii=False)  # noqa: ASYNC_BLOCK — Sync by design, see the comment above.
+            self._write_payload(path, payload)  # noqa: ASYNC_BLOCK — Sync by design, see the comment above.
             self._cache_stat[name] = self._stat_path(path)
             # Our own save: the cache is exactly what is on disk. Only reads of
             # another process's writes need the racy-clean check.
@@ -1286,57 +1242,50 @@ _GLOBAL_MANAGER: Optional[UserDirectivesManager] = None
 _GLOBAL_MANAGER_LOCK = threading.Lock()
 
 
+def _set_global_manager(instance: UserDirectivesManager) -> None:
+    global _GLOBAL_MANAGER
+    _GLOBAL_MANAGER = instance
+
+
+_SINGLETON = SidecarSingletonController(
+    factory=UserDirectivesManager,
+    instance_getter=lambda: _GLOBAL_MANAGER,
+    instance_setter=_set_global_manager,
+    pending_retirements_getter=lambda: _PENDING_RETIREMENTS,
+    lock_getter=lambda: _GLOBAL_MANAGER_LOCK,
+    skip_empty_names=True,
+)
+
+
 def _record_pending_retirement(
     character_names: Iterable[str], *, retired: bool,
 ) -> Optional[UserDirectivesManager]:
     """Update the pending retirement set and return the singleton under one lock."""
-    with _GLOBAL_MANAGER_LOCK:
-        for character_name in character_names:
-            if not character_name:
-                continue
-            if retired:
-                _PENDING_RETIREMENTS.add(character_name)
-            else:
-                _PENDING_RETIREMENTS.discard(character_name)
-        return _GLOBAL_MANAGER
+    return _SINGLETON.record_pending_retirement(character_names, retired=retired)
 
 
 def evict_cached_user_directives(*character_names: str) -> None:
     """Evict loaded identities and lift retirement without creating the global manager."""
-    names = list(dict.fromkeys(character_names))
-    manager = _record_pending_retirement(names, retired=False)
-    if manager is None:
-        return
-    for character_name in names:
-        manager.evict_character(character_name)
+    _SINGLETON.evict(*character_names)
 
 
 def revive_cached_user_directives(*character_names: str) -> None:
     """Lift retirement for live identities without creating the global manager."""
-    names = list(dict.fromkeys(character_names))
-    manager = _record_pending_retirement(names, retired=False)
-    if manager is None:
-        return
-    for character_name in names:
-        manager.revive_character(character_name)
+    _SINGLETON.revive(*character_names)
 
 
 def retire_cached_user_directives(*character_names: str) -> None:
     """Retire removed identities without creating the global manager."""
-    names = list(dict.fromkeys(character_names))
-    manager = _record_pending_retirement(names, retired=True)
-    if manager is None:
-        return
-    for character_name in names:
-        manager.retire_character(character_name)
+    _SINGLETON.retire(*character_names)
 
 
 def get_user_directives_manager() -> UserDirectivesManager:
-    global _GLOBAL_MANAGER
-    if _GLOBAL_MANAGER is None:
-        with _GLOBAL_MANAGER_LOCK:
-            if _GLOBAL_MANAGER is None:
-                built = UserDirectivesManager()
-                built._retired.update(_PENDING_RETIREMENTS)
-                _GLOBAL_MANAGER = built
-    return _GLOBAL_MANAGER
+    return _SINGLETON.get_instance()
+
+
+register_character_sidecar_lifecycle(
+    __name__,
+    evict=lambda *names: evict_cached_user_directives(*names),
+    retire=lambda *names: retire_cached_user_directives(*names),
+    revive=lambda *names: revive_cached_user_directives(*names),
+)

@@ -575,8 +575,13 @@ class _KnowledgeVectorsMixin:
         if not indexing:
             # Knowledge is switched off, so nothing is being computed.
             return "paused"
-        if embedding_state != "ready":
+        if embedding_state == "loading":
             return "waiting"
+        if embedding_state != "ready":
+            # "unavailable" alone is reserved for a damaged pack.
+            return {"model_missing": "model_missing", "disabled": "model_disabled"}.get(
+                embedding_state, "model_unavailable"
+            )
         if ready + chunk["failed"] >= total:
             return "partial"
         return "building"

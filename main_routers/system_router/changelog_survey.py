@@ -83,7 +83,10 @@ async def get_changelog(since: str = "", lang: str = ""):
                 continue
         return zh_content
 
-    if os.path.isdir(changelog_dir):
+    def _load_changelog_entries() -> list[dict]:
+        loaded: list[dict] = []
+        if not os.path.isdir(changelog_dir):
+            return loaded
         for md_file in sorted(_glob.glob(os.path.join(changelog_dir, "*.md")),
                               key=lambda p: _parse_ver(os.path.splitext(os.path.basename(p))[0])):
             stem = os.path.splitext(os.path.basename(md_file))[0]
@@ -97,8 +100,10 @@ async def get_changelog(since: str = "", lang: str = ""):
                 except Exception:
                     zh_content = ""
                 content = _read_localized(stem, zh_content)
-                entries.append({"version": stem, "content": content})
+                loaded.append({"version": stem, "content": content})
+        return loaded
 
+    entries = await asyncio.to_thread(_load_changelog_entries)
     return {"current_version": APP_VERSION, "entries": entries}
 
 

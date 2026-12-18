@@ -52,6 +52,8 @@ X-Neko-Tool-Registration-Token: <token>
 | `role` | Existing character name; `null` targets every current role | `null` |
 | `source` | Lifecycle tag used by `clear`; plugins should use `plugin:<id>` | `"external"` |
 | `timeout_seconds` | Greater than 0 and at most 300 | `30` |
+| `permissions` | Optional list of permission IDs resolved by the plugin host from `plugin.toml` | `null` |
+| `risk_tier` | Optional highest permission tier (`"high"`, `"medium"`, `"low"`, `"safe"`) | `null` |
 
 Registration replaces a same-named tool in each target registry. An unknown non-null `role` returns HTTP `404`. Schema errors return HTTP `422`.
 
@@ -149,7 +151,7 @@ The response is `{"ok": true, "removed": <count>}`, with a count of removals acr
 
 ## List
 
-`GET /api/tools` lists every current role. `GET /api/tools?role=Lanlan` selects one role and returns HTTP `404` if it does not exist.
+`GET /api/tools` lists every current role. `GET /api/tools?role=Lanlan` selects one role and returns HTTP `404` if it does not exist. For plugin tools registered by a host that resolved `plugin.toml`, `permissions` and `risk_tier` report the read-only permission summary (`null` when undeclared or unparsed, e.g. built-in tools or legacy plugins without `[permissions]`).
 
 ```json
 {
@@ -161,7 +163,9 @@ The response is `{"ok": true, "removed": <count>}`, with a count of removals acr
         "description": "Get weather for a location.",
         "source": "plugin:weather",
         "callback_url": "http://127.0.0.1:9333/tools/get_weather",
-        "is_remote": true
+        "is_remote": true,
+        "permissions": ["system.network:connect"],
+        "risk_tier": "high"
       }
     ]
   }

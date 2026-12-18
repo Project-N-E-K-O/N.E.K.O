@@ -9,14 +9,7 @@ from tests.frontend.voice_popover_harness import (
     ROOT,
     install_voice_popover_harness,
 )
-
-BUTTON_PARTS = (
-    "core.js", "idle-assets-and-question.js", "idle-playground.js",
-    "idle-actions-and-audio.js", "idle-drag-and-subactions.js",
-    "idle-journey-and-presentation.js", "idle-cat-mind-observations.js",
-    "methods-setup.js", "methods-buttons.js", "methods-return.js",
-    "methods-state-and-cleanup.js",
-)
+from tests.static_app_parts import add_migrated_domain_bundle
 
 
 def _install_toolbar(
@@ -29,7 +22,7 @@ def _install_toolbar(
     page.evaluate("""({zh, pet}) => {
         document.getElementById('live2d-popup-mic').remove();
         document.body.insertAdjacentHTML('beforeend',
-            '<canvas id="live2d-canvas"></canvas><div id="chat-container"></div>');
+            '<canvas id="live2d-canvas"></canvas><div id="react-chat-window-root"></div>');
         window.isMobileWidth = () => !pet && innerWidth <= 768;
         window.Live2DManager = class {};
         window.t = key => {
@@ -41,12 +34,13 @@ def _install_toolbar(
         const style = document.createElement('style');
         style.textContent = 'body{margin:0;font-family:Segoe UI,Arial;pointer-events:none;overflow:hidden;'
             + '--neko-popup-text:#eee;--neko-popup-text-sub:#bbb;--neko-popup-bg:#444;'
-            + '--neko-popup-separator:#777;--neko-popup-hover:#666}';
+            + '--neko-popup-separator:#777;--neko-popup-hover:#666}'
+            + '[data-neko-sidepanel]{pointer-events:auto}'
+            + '[data-neko-pe-blocked="true"],[data-neko-pe-blocked="true"] *{pointer-events:none!important}';
         document.head.appendChild(style);
     }""", {"zh": json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8")),
            "pet": pet})
-    for part in BUTTON_PARTS:
-        page.add_script_tag(path=str(ROOT / "static/avatar/avatar-ui-buttons" / part))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-base")
     for filename in (
         "static/neko-ui.js",
         "static/avatar/avatar-popup-common.js", "static/avatar/avatar-ui-popup.js",

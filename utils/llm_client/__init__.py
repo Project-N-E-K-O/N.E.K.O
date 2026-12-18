@@ -136,5 +136,35 @@ from .anthropic_client import (
     _sanitize_anthropic_metadata,
 )
 from .factory import create_chat_llm, create_chat_llm_async, _close_cancelled_chat_llm_result
+from .genai_support import (
+    _EXTRA_CONTENT_VENDOR_KEY,
+    _GENAI_AVAILABLE,
+    _GENAI_PROXY_PLACEHOLDER_KEY,
+    _GENAI_SDK_HOSTS,
+    _GENAI_SDK_HOST_SUFFIX,
+    _GENAI_TRAILING_API_PATH,
+    _GenaiToolsUnsupported,
+    _THOUGHT_SIGNATURE_KEY,
+    _build_genai_client,
+    _ensure_genai,
+    _extra_content_from_thought_signature,
+    _extract_genai_thinking_config,
+    _extract_genai_usage_dict,
+    _genai,
+    _genai_client_base_url,
+    _genai_function_call_part,
+    _genai_messages_to_contents,
+    _genai_parts_from_content,
+    _genai_reason_str,
+    _genai_types,
+    _install_genai_state_proxy,
+    _record_genai_usage,
+    _resolve_genai_extra_body,
+    _should_use_genai_sdk,
+    _thought_signature_from_extra_content,
+)
 from .embeddings import OpenAIEmbeddings
 from .history import SQLChatMessageHistory
+
+_install_genai_state_proxy(__name__)
+del _install_genai_state_proxy

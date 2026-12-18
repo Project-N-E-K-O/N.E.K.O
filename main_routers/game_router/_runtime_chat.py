@@ -1116,11 +1116,21 @@ async def _run_game_chat(
             else:
                 event_payload = str(llm_visible_event)
             event_text = _rt.get_game_chat_event_user_prompt(_rt._entry_prompt_locale(entry)).format(event=event_payload)
+            options, aim_current = {}, None
+            if (not allow_postgame and game_type == "badminton" and isinstance(event, dict)
+                    and event.get("kind") in ("long_aim", "very_long_aim")):
+                from main_logic.role_runtime import settings
+
+                if settings.enabled():
+                    from main_logic.role_runtime.install_game import aim_options
+
+                    match = _rt._find_game_route_state_for_session(game_type, session_id, lanlan_name)
+                    options, aim_current = await aim_options(_rt.get_session_manager().get(lanlan_name), match, event)
 
             llm_started_at = _rt.time.perf_counter()
             try:
                 await _rt.asyncio.wait_for(
-                    session.stream_text(event_text),
+                    session.stream_text(event_text, **options),
                     timeout=15.0,
                 )
             except _rt.asyncio.TimeoutError:
@@ -1191,6 +1201,9 @@ async def _run_game_chat(
                         "control": {},
                         "skipped": "route_inactive",
                     }
+                if aim_current is not None and not aim_current():
+                    reply_chunks.clear()
+                    return {"line": "", "control": {}, "skipped": "aim_superseded", "suppress_fallback": True}
             full_reply = ''.join(reply_chunks)
 
     if short_circuit_route_inactive:

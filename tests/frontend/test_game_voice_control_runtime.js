@@ -67,12 +67,12 @@ async function main() {
   let socketOpen = true;
   const sentWsMessages = [];
   const stopMicCaptureCalls = [];
-  const micButton = {
-    disabled: false,
-    classList: { contains: () => false },
-    clickCount: 0,
-    click() {
-      this.clickCount += 1;
+  const storeModule = require(path.resolve(__dirname, '../../static/app/session-control-store.js'));
+  const sessionControl = storeModule.createSessionControlStore({ document: null });
+  let startVoiceCount = 0;
+  function registerDefaultStartVoiceHandler() {
+    sessionControl.registerAction('startVoice', () => {
+      startVoiceCount += 1;
       if (clickBehavior === 'no-listener') return;
       const receipt = windowMock.takeVoiceStartReceipt();
       lastClickReceipt = receipt;
@@ -93,10 +93,11 @@ async function main() {
       } else {
         appState.isRecording = true;
       }
-    },
-  };
+    });
+  }
+  registerDefaultStartVoiceHandler();
   const documentMock = {
-    getElementById(id) { return id === 'micButton' ? micButton : null; },
+    getElementById() { return null; },
   };
 
   class BroadcastChannelMock {
@@ -114,6 +115,7 @@ async function main() {
 
   const windowMock = {
     appState,
+    nekoSessionControl: sessionControl,
     appWebSocket: {
       isOpen() { return socketOpen; },
       send(payload) { sentWsMessages.push(payload); },
@@ -234,7 +236,7 @@ async function main() {
         : { sdk_route_instance_id: missingGeneration }),
     } });
     await flush();
-    assert(micButton.clickCount === 0 && posted.some((message) => (
+    assert(startVoiceCount === 0 && posted.some((message) => (
       message.request_id === `no-generation-${String(missingGeneration)}`
       && message.reason === 'route_mismatch'
     )), 'a request without a route generation controlled the microphone');
@@ -250,7 +252,7 @@ async function main() {
     sdk_route_instance_id: 'route-instance-a',
   } });
   await flush();
-  assert(micButton.clickCount === 0 && posted.some((message) => message.request_id === 'stale-start'
+  assert(startVoiceCount === 0 && posted.some((message) => message.request_id === 'stale-start'
     && message.reason === 'route_mismatch'
     && message.sdk_route_instance_id === 'route-instance-a'),
   'stale same-session voice client controlled the replacement route');
@@ -270,7 +272,7 @@ async function main() {
     detail: duplicatedStartRequest,
   }));
   await flush();
-  assert(appState.isRecording && micButton.clickCount === 1,
+  assert(appState.isRecording && startVoiceCount === 1,
     'dual voice transports executed the same start command more than once');
   assert(posted.some((message) => message.request_id === 'start-1' && message.reason === 'started' && message.active),
     'start request did not acknowledge the confirmed active state');
@@ -507,10 +509,10 @@ async function main() {
   resetMicrophone();
   openRoute('route-instance-e');
   holdMicStart = true;
-  const clicksBeforeOwnCommit = micButton.clickCount;
+  const clicksBeforeOwnCommit = startVoiceCount;
   sendStart('own-commit-after-exit', 'route-instance-e');
   await flush();
-  assert(micButton.clickCount === clicksBeforeOwnCommit + 1 && lastClickReceipt?.accepted === true,
+  assert(startVoiceCount === clicksBeforeOwnCommit + 1 && lastClickReceipt?.accepted === true,
     'the game-issued start did not hand its receipt to the host start');
   const ownReceipt = lastClickReceipt;
   closeRoute('route-instance-e');
@@ -562,14 +564,14 @@ async function main() {
   // command must not click, and must not claim that start.
   openRoute('route-instance-g');
   appState.voiceStartPending = true;
-  const clicksBeforeObserved = micButton.clickCount;
+  const clicksBeforeObserved = startVoiceCount;
   sendStart('observed-start', 'route-instance-g');
   await flush();
   closeRoute('route-instance-g');
   appState.voiceStartPending = false;
   appState.isRecording = true;
   const observedReply = await finalReply('observed-start');
-  assert(micButton.clickCount === clicksBeforeObserved, 'the bridge clicked over a start already in flight');
+  assert(startVoiceCount === clicksBeforeObserved, 'the bridge clicked over a start already in flight');
   assert(observedReply.reason === 'route_superseded'
     && observedReply.start_attribution === 'observed'
     && observedReply.start_outcome === 'not_applicable'

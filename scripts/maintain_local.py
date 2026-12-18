@@ -14,7 +14,18 @@ from urllib.parse import urlsplit
 
 
 OFFICIAL_URL = "https://github.com/Project-N-E-K-O/N.E.K.O.git"
-BUILD_OUTPUTS = ("static/react/neko-chat", "frontend/plugin-manager/dist")
+BUILD_OUTPUTS = (
+    "static/react/neko-chat",
+    "static/dist/app-shell",
+    "frontend/plugin-manager/dist",
+)
+APP_SHELL_REQUIRED_FILES = (
+    "neko-pet-shell.iife.js",
+    "neko-chat-shell.iife.js",
+    "neko-avatar-buttons-base.iife.js",
+    "neko-minimized-preview.iife.js",
+    "init.js",
+)
 
 
 def git(repo, *args):
@@ -273,6 +284,11 @@ def output_hashes(repo):
         files = sorted(p for p in directory.rglob("*") if p.is_file())
         if not files:
             raise ValueError(f"Missing build output: {relative}")
+        if relative == "static/dist/app-shell":
+            for required_name in APP_SHELL_REQUIRED_FILES:
+                required_path = directory / required_name
+                if not required_path.is_file() or required_path.stat().st_size == 0:
+                    raise ValueError(f"Missing build output: {relative}/{required_name}")
         hashes.update({p.relative_to(repo).as_posix(): digest(p) for p in files})
     return hashes
 
@@ -283,6 +299,7 @@ def build(repo):
     for relative, command in (
         ("frontend/plugin-manager", "build-only"),
         ("frontend/react-neko-chat", "build"),
+        ("frontend/app-shell", "build"),
     ):
         cwd = repo / relative
         subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=cwd, check=True)

@@ -145,7 +145,7 @@ USER_PENDING_IMAGE_MAX_BYTES = 2 * CALLBACK_IMAGE_MAX_TOTAL_BYTES
 # is 250_000 bytes for ONE serialized frame, measured on the JSON — i.e. after
 # base64 has already inflated every image by ~4/3 — so roughly 180 KB of actual
 # image bytes, some 45x tighter than the 8 MiB here. That path enforces it on
-# its own and never consults this figure: omni_realtime_client/_responses.py
+# its own and never consults this figure: omni_realtime_client/_responses_external_turns.py
 # re-compresses the item event and raises RealtimeImagePayloadTooLargeError if
 # that still does not fit, and _transport.py does the same per frame (raising
 # only when the caller asked for it, otherwise refusing the send). So passing

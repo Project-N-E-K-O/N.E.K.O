@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from memory.message_sources import is_theater_memory_message, theater_memory_episode_key
 from utils.llm_client import message_metadata
 from memory.recent import _positive_metadata_int, is_retracted_theater_episode, restored_theater_history
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
 
 from . import routes as _routes
@@ -171,6 +172,7 @@ class VisitFactsRequest(BaseModel):
 
 
 @app.post("/internal/memory/{lanlan_name}/visit_facts")
+@character_write_policy(CharacterWriteMode.PATH)
 async def write_visit_facts(lanlan_name: str, req: VisitFactsRequest):
     """Write the (at most three) facts of one visit's diary into the private fact pool.
 
@@ -294,6 +296,10 @@ async def write_visit_facts(lanlan_name: str, req: VisitFactsRequest):
 
 
 @app.get("/internal/memory/{lanlan_name}/theater/stories")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only projection of saved theater story summaries",
+)
 async def list_theater_memory_stories(lanlan_name: str):
     """Expose saved public summaries for management after a package is deleted."""
     lanlan_name = _routes.validate_lanlan_name(lanlan_name)
@@ -363,6 +369,7 @@ async def _drop_theater_memory_reindexed(
 
 
 @app.post("/internal/memory/{lanlan_name}/theater/forget")
+@character_write_policy(CharacterWriteMode.PATH)
 async def forget_theater_memory(
     lanlan_name: str,
     request: TheaterMemoryForgetRequest,
@@ -435,6 +442,7 @@ async def _sync_theater_experience(lanlan_name: str, story_id: str, session_id: 
 
 
 @app.post("/internal/memory/{lanlan_name}/theater/retract")
+@character_write_policy(CharacterWriteMode.PATH)
 async def retract_theater_episode(
     lanlan_name: str,
     request: TheaterEpisodeRetractRequest,

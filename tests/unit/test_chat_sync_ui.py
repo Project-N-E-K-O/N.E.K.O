@@ -7,6 +7,7 @@ import re
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -866,22 +867,42 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
         browser.close()
 
 
+def _strip_ts_for_browser(ts_source: str) -> str:
+    """Strip TypeScript annotations using Node's built-in type stripper."""
+    helper = (
+        "const { stripTypeScriptTypes } = require('node:module');"
+        "process.stdout.write(stripTypeScriptTypes(SOURCE, { mode: 'strip' }));"
+    ).replace("SOURCE", json.dumps(ts_source))
+    result = run_node_script("node", helper, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
 @pytest.mark.parametrize('preference_error', [False, True])
 @pytest.mark.parametrize('old_type', ['vrm', 'pngtuber'])
 @pytest.mark.parametrize('change', ['name', 'switching', 'returned'])
 def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(preference_error, old_type, change):
     from playwright.sync_api import sync_playwright
-    source = (ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js').read_text(encoding='utf-8')
-    start = source.index('await _waitForLive2DManagerIdle(30000);', source.index('// Ensure PIXI app is initialised'))
+    source = resolve_migrated_part_path(
+        ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
+    ).read_text(encoding='utf-8')
+    start = source.index(
+        'await _waitForLive2DManagerIdle(30000);',
+        source.index("initPIXI('live2d-canvas', 'live2d-container')"),
+    )
     end = source.index('preparedLive2DModel = null;', start) + len('preparedLive2DModel = null;')
-    rollback = source.index('            // 回滚提前写入的 config')
+    rollback = source.index('            const canRestoreModelConfig = !normalizedReloadOptions.preservePreviousUntilLoaded')
     rollback_body = source[rollback:source.index('            if (!suppressToast) {', rollback)]
+    browser_script = _strip_ts_for_browser(
+        'window.commitCandidate=async function(){try{' + source[start:end] +
+        '}catch(error){' + rollback_body + 'throw error;}};'
+    )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content('<canvas id="live2d-canvas"></canvas>')
         page.evaluate(r"""oldType => {
-            window.reloadOptions={preservePreviousUntilLoaded:true};
+            window.normalizedReloadOptions={preservePreviousUntilLoaded:true};
             window.currentLanlanName='Neko';
             window.currentSwitchAttempt=1;
             window.appState={isSwitchingCatgirl:false,_switchAttemptCounter:1};
@@ -903,8 +924,7 @@ def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(pre
                 loadModel:async(path)=>{loads.push(path);live2dManager.currentModel='candidate';}
             };
         }""", old_type)
-        page.add_script_tag(content='window.commitCandidate=async function(){try{' + source[start:end] +
-                            '}catch(error){' + rollback_body + 'throw error;}};')
+        page.add_script_tag(content=browser_script)
         page.evaluate('window.result=commitCandidate().then(()=>"loaded",error=>error.message); void 0')
         page.wait_for_function('!!window.preferencesReady')
         page.evaluate(r"""([failed,change]) => {
@@ -949,7 +969,9 @@ def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_hist
 @pytest.mark.parametrize('recording', [False, True])
 def test_memory_refresh_keeps_context_reset_and_manual_notices(silent, recording):
     """Automatic sync stays quiet while manual edits retain their existing feedback."""
-    interpage = ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
+    interpage = resolve_migrated_part_path(
+        ROOT / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
+    )
     run_script(r"""(async()=>{
         const silent=SILENT,recording=RECORDING,toasts=[],sent=[];
         let stopped=0,cleared=0,reconnected=0;
@@ -960,9 +982,15 @@ def test_memory_refresh_keeps_context_reset_and_manual_notices(silent, recording
         window.stopMicCapture=options=>{assert.deepEqual(options,{normalEnd:false});stopped++;};
         window.clearAudioQueue=async()=>{cleared++;};
         window.showStatusToast=(message,duration)=>toasts.push({message,duration});
-        document.getElementById=id=>id==='micButton'?{click(){reconnected++;}}:null;
-        vm.runInThisContext(fs.readFileSync(INTERPAGE,'utf8'));
-        const handler=window.__appInterpageParts.handleMemoryEdited;
+        window.nekoSessionControl={startVoice(){reconnected++;return true;}};
+        document.getElementById=()=>null;
+        const { stripTypeScriptTypes } = require('node:module');
+        let interpageJs = stripTypeScriptTypes(fs.readFileSync(INTERPAGE,'utf8'), { mode: 'strip' });
+        interpageJs = interpageJs.replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b)/gm, '');
+        vm.runInThisContext(interpageJs);
+        const rt = createInterpageRuntime();
+        initBootstrapResourcesAndModelReload(rt);
+        const handler = rt.handleMemoryEdited;
         if(silent)await handler('Neko',{silent:true});
         else await handler('Neko');
         assert.deepEqual(sent,[{action:'end_session'}]);

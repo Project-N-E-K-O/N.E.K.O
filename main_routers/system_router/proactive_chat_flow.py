@@ -42,6 +42,7 @@ from main_logic.proactive_chat.music_recommendation import (
     _record_music_played_through,
 )
 from main_logic.proactive_chat.music_refusal import record_music_card_choice
+from utils.takeover_lease import get_takeover_lease_registry
 from utils.theater_activity import is_theater_active
 from main_routers.recommendation_router import capture_owner, attach_music_recommendation, attach_proactive_recommendations
 
@@ -130,6 +131,23 @@ async def _push_mini_game_invite_options(mgr: Any, payload: dict) -> None:
     await websocket.send_json(payload)
 
 
+def _is_unpatched_helper(fn: Any, expected_module: str, expected_qualname: str) -> bool:
+    """Return True when ``fn`` is still the unpatched legacy helper from ``expected_module``."""
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == expected_module
+        and getattr(fn, "__qualname__", "") == expected_qualname
+        and not hasattr(fn, "__wrapped__")
+    )
+
+
+def _is_theater_blocking(lanlan_name: str) -> bool:
+    """Query theater activity via TakeoverLeaseRegistry while honoring module-level patches."""
+    if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
+        return get_takeover_lease_registry().is_theater_active(lanlan_name)
+    return bool(is_theater_active(lanlan_name))
+
+
 def _external_route_active_for(lanlan_name: str) -> bool:
     """Proactive chat stays out while any external route owns the character."""
     # Imported lazily to avoid router cycles; importing game_router is what
@@ -137,7 +155,20 @@ def _external_route_active_for(lanlan_name: str) -> bool:
     from main_routers import game_router  # noqa: F401
     from utils.external_route_registry import is_external_route_active
 
-    return bool(is_external_route_active(lanlan_name))
+    if not _is_unpatched_helper(
+        is_external_route_active,
+        "utils.external_route_registry",
+        "is_external_route_active",
+    ):
+        return bool(is_external_route_active(lanlan_name))
+    return bool(
+        get_takeover_lease_registry().has_blocking_activity(
+            lanlan_name,
+            include_theater=False,
+            include_icebreaker=False,
+        )
+        or is_external_route_active(lanlan_name)
+    )
 
 
 def _adapt_result(result) -> JSONResponse:
@@ -225,7 +256,7 @@ async def proactive_chat(request: Request):
                     system_inactive_reason=inactive_reason,
                 )
             )
-        if is_theater_active(lanlan_name):
+        if _is_theater_blocking(lanlan_name):
             # Server-side backstop for the frontend theater suppression: a
             # performance owns the character, so ordinary proactive chat passes.
             logger.info("[%s] 主动搭话本轮未发起：小剧场演绎中", lanlan_name)

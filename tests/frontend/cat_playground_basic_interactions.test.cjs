@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const avatar = path.join(projectRoot, 'static/avatar/avatar-ui-buttons');
+const { loadAvatarBasePartsIntoContext } = require('./_avatar_base_vm_helper.cjs');
 
 function classList() {
   const names = new Set();
@@ -106,14 +106,11 @@ function runtime(tier = 'cat1', { playground = true, catOnly = false } = {}) {
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
     setTimeout: window.setTimeout, clearTimeout: window.clearTimeout,
   });
-  for (const name of ['cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
+  loadAvatarBasePartsIntoContext(context, [
+    'cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
     'idle-playground.js', 'idle-actions-and-audio.js', 'idle-drag-and-subactions.js',
-    'idle-journey-and-presentation.js']) {
-    const source = fs.readFileSync(path.join(avatar, name), 'utf8');
-    vm.runInContext(name === 'idle-journey-and-presentation.js'
-      ? source.replace(/\n_ensureNekoIdleReturnPresentationBridge\(\);\s*$/, '\n') : source,
-    context, { filename: name });
-  }
+    'idle-journey-and-presentation.js',
+  ], { repoRoot: projectRoot, skipInit: ['idle-journey-and-presentation.js'] });
   const no = () => false;
   Object.assign(context, {
     _getNekoGoodbyeIdleAppearance: () => 'cat', _readNekoAutoGoodbyeVisualTier: () => button.getAttribute('data-neko-idle-tier'),

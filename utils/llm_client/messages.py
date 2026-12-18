@@ -160,6 +160,35 @@ def convert_to_messages(data: Any) -> list[BaseMessage]:
         return messages_from_dict(data)
     return []
 
+
+def _usage_with_openai_aliases(usage: dict[str, Any], *, add_cache: bool = False) -> dict[str, Any]:
+    """Keep partial receipts partial. Only native Anthropic inputs exclude cache."""
+    def valid(value: Any) -> bool:
+        return type(value) is int and value >= 0
+
+    result = dict(usage)
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        if not valid(result.get(key)):
+            result.pop(key, None)
+    inputs = usage.get("input_tokens")
+    if valid(inputs):
+        cache = ("cache_read_input_tokens", "cache_creation_input_tokens") if add_cache else ()
+        extras = [usage[key] for key in cache if usage.get(key) is not None]
+        if all(valid(value) for value in extras):
+            result.setdefault("prompt_tokens", inputs + sum(extras))
+    if valid(usage.get("output_tokens")):
+        result.setdefault("completion_tokens", usage["output_tokens"])
+    if "prompt_tokens" in result and "completion_tokens" in result:
+        result.setdefault("total_tokens", result["prompt_tokens"] + result["completion_tokens"])
+    for source, alias in (
+        ("input_tokens_details", "prompt_tokens_details"),
+        ("output_tokens_details", "completion_tokens_details"),
+    ):
+        if usage.get(source) is not None:
+            result.setdefault(alias, usage[source])
+    return result
+
+
 @dataclass
 class LLMResponse:
     content: str

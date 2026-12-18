@@ -44,7 +44,7 @@ from .lifecycle import (
     _active_character, _dialog_slop_lang, _close_async_openai_client_from_sync_best_effort,
     _close_chat_clients_best_effort, _substitute_character_placeholders,
 )
-from .messages import LLMResponse, LLMStreamChunk, _normalize_messages
+from .messages import LLMResponse, LLMStreamChunk, _normalize_messages, _usage_with_openai_aliases
 from .thinking import strip_thinking_segments
 
 Anthropic: Any = None
@@ -344,20 +344,7 @@ def _merge_anthropic_usage(target: dict[str, Any], usage: Any) -> None:
 
 def _anthropic_usage_with_openai_aliases(usage: dict[str, Any]) -> dict[str, Any]:
     """Expose Anthropic usage under both native and shared token field names."""
-    result = dict(usage)
-    prompt_tokens = sum(
-        int(result.get(key) or 0)
-        for key in (
-            "input_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        )
-    )
-    completion_tokens = int(result.get("output_tokens") or 0)
-    result.setdefault("prompt_tokens", prompt_tokens)
-    result.setdefault("completion_tokens", completion_tokens)
-    result.setdefault("total_tokens", prompt_tokens + completion_tokens)
-    return result
+    return _usage_with_openai_aliases(usage, add_cache=True)
 
 def _record_anthropic_token_usage(model: str, usage_dict: dict[str, Any]) -> None:
     if not usage_dict:
@@ -965,6 +952,7 @@ class ChatAnthropic:
         keepalive_expiry: float | None = None,
         use_shared_http_pool: bool = True,
         api_protocol: str | None = None,
+        normalize_sdk_base_url: bool = False,
         **_kwargs: Any,
     ):
         """``keepalive_expiry`` keeps idle connections open that many seconds
@@ -973,19 +961,24 @@ class ChatAnthropic:
 
         ``api_protocol`` is the slot's request dialect
         (``config.providers.normalize_api_dialect``): Anthropic's own dialect
-        and Kimi Code are told apart by it, not by the address."""
+        and Kimi Code are told apart by it, not by the address.
+
+        ``normalize_sdk_base_url`` applies the SDK's usual ``/v1`` and query
+        handling to existing Messages configurations with no explicit dialect.
+        """
         anthropic_cls, async_anthropic_cls = Anthropic, AsyncAnthropic
         if anthropic_cls is None or async_anthropic_cls is None:
             try:
                 from anthropic import Anthropic as anthropic_cls, AsyncAnthropic as async_anthropic_cls
             except Exception as exc:
                 raise RuntimeError("anthropic package is required for Anthropic-compatible providers") from exc
-        from config.providers import normalize_api_dialect
+        from config.providers import API_PROTOCOL_ANTHROPIC, normalize_api_dialect
 
         self.model = model
         self.api_protocol = normalize_api_dialect(api_protocol)
-        self.base_url = _normalize_anthropic_sdk_base_url(base_url, self.api_protocol)
-        _base_url_query = _anthropic_sdk_base_url_query(base_url, self.api_protocol)
+        url_dialect = API_PROTOCOL_ANTHROPIC if normalize_sdk_base_url else self.api_protocol
+        self.base_url = _normalize_anthropic_sdk_base_url(base_url, url_dialect)
+        _base_url_query = _anthropic_sdk_base_url_query(base_url, url_dialect)
         self.extra_body = dict(extra_body) if extra_body else {}
         self._max_tokens = _coerce_anthropic_max_tokens(
             max_tokens if max_tokens is not None else max_completion_tokens
@@ -1625,9 +1618,12 @@ class ChatAnthropic:
         usage = getattr(resp, "usage", None)
         usage_dict = _anthropic_usage_to_dict(usage)
         _record_anthropic_token_usage(self.model, usage_dict)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = any(getattr(block, "type", None) == "tool_use" for block in resp.content)
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": _anthropic_stop_reason_to_finish_reason(
                     getattr(resp, "stop_reason", None)
@@ -1646,9 +1642,12 @@ class ChatAnthropic:
         usage = getattr(resp, "usage", None)
         usage_dict = _anthropic_usage_to_dict(usage)
         _record_anthropic_token_usage(self.model, usage_dict)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = any(getattr(block, "type", None) == "tool_use" for block in resp.content)
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": _anthropic_stop_reason_to_finish_reason(
                     getattr(resp, "stop_reason", None)

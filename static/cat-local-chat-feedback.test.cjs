@@ -172,7 +172,7 @@ function createRuntime(options = {}) {
 }
 
 function mergeDose(current, dose) {
-  return current + dose * (1 - current) * (1 + 0.8 * current);
+  return current + 100 * dose * (1 - current / 100) * (1 + 0.8 * current / 100);
 }
 
 test('accepted local text adds one bounded feedback per request without retaining text', () => {
@@ -185,13 +185,10 @@ test('accepted local text adds one bounded feedback per request without retainin
   assert.equal(runtime.manager.submit({ requestId: 'same-ms-b', text: '第二条正文', enteredAt: 1000 }), true);
 
   const state = runtime.window.nekoCatMind.getState();
-  const expectedSocial = mergeDose(mergeDose(0.22, 0.10), 0.10);
-  const expectedStimulation = mergeDose(mergeDose(0.28, 0.10), 0.10);
-  assert.ok(Math.abs(state.fields.social_need - expectedSocial) < 1e-12);
-  assert.ok(Math.abs(state.fields.stimulation_need - expectedStimulation) < 1e-12);
-  assert.equal(state.fields.appetite, 0.22);
-  assert.equal(state.fields.sleepiness, 0.12);
-  assert.equal(state.fields.energy, 0.75);
+  const expected = mergeDose(mergeDose(22, 0.109828), 0.109828);
+  assert.ok(Math.abs(state.fields.interaction_need - expected) < 1e-12);
+  assert.equal(state.fields.satiety, 78);
+  assert.equal(state.fields.energy, 79.33333);
 
   const events = runtime.window.nekoCatMind.getRecentEvents()
     .filter(event => event.type === 'cat_local_text_received');
@@ -219,8 +216,7 @@ test('Cat Mind deduplicates one local request across timestamps and sources', ()
   assert.ok(observe('different-request', 3000, 'duplicated-window'));
 
   const state = runtime.window.nekoCatMind.getState();
-  assert.ok(Math.abs(state.fields.social_need - mergeDose(mergeDose(0.22, 0.10), 0.10)) < 1e-12);
-  assert.ok(Math.abs(state.fields.stimulation_need - mergeDose(mergeDose(0.28, 0.10), 0.10)) < 1e-12);
+  assert.ok(Math.abs(state.fields.interaction_need - mergeDose(mergeDose(22, 0.109828), 0.109828)) < 1e-12);
   const events = runtime.window.nekoCatMind.getRecentEvents()
     .filter(event => event.type === 'cat_local_text_received');
   assert.deepEqual(Array.from(events, event => event.detail.requestId), [
@@ -274,7 +270,7 @@ test('local feedback cannot bypass an existing hard gate', () => {
 
   assert.equal(runtime.requests.length, 0);
   assert.equal(runtime.manager.getSnapshot().items.filter(item => item.role === 'user').length, 3);
-  assert.ok(runtime.window.nekoCatMind.getState().fields.social_need > 0.22);
+  assert.ok(runtime.window.nekoCatMind.getState().fields.interaction_need > 22);
   assert.equal(runtime.window.nekoCatMind.getDebugSnapshot().lastDecision.reason, 'edge_peek_active');
 });
 

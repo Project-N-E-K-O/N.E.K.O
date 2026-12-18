@@ -602,9 +602,8 @@ _INTERNAL_HTTPX_EXEMPT_SITES = {
     ("plugin/server/routes/knowledge_market.py", "_report_unsubscribe_best_effort"),
     # This factory only fetches from Market. The relay to Main has its own signed client.
     ("plugin/server/routes/model_market.py", "_client"),
-    # Only the external Market upload is exempt; the Main artifact client
-    # in the same function must still carry hooks (one exemption per site).
-    ("plugin/server/routes/knowledge_publish.py", "_publish_owned"),
+    # Only the Market client shared by lookup and upload. Both calls to Main must sign.
+    ("plugin/server/routes/knowledge_publish.py", "_market_client"),
     ("plugin/server/routes/_market_bridge_proxy.py", "_proxy_market_catalog"),
     ("plugin/server/routes/_market_bridge_proxy.py", "_proxy_market_authenticated"),
     ("plugin/server/routes/market_bridge.py", "market_feedback_avatars"),

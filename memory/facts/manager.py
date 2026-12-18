@@ -22,6 +22,7 @@ from memory.scopes import MemorySubject, coerce_subject
 from typing import TYPE_CHECKING
 
 from memory import facts as _facts_facade
+from memory._store_state import FactStoreSharedState
 from .persistence import PersistenceMixin
 from .forget_archive import ForgetArchiveMixin
 from .speaker_trust import SpeakerTrustMixin
@@ -119,22 +120,36 @@ class FactStore(
                 f"{type(e).__name__}"
             )
 
-    def __init__(self, *, time_indexed_memory: TimeIndexedMemory | None = None):
+    def __init__(
+        self,
+        *,
+        time_indexed_memory: TimeIndexedMemory | None = None,
+        shared_state: FactStoreSharedState | None = None,
+    ):
+        state = shared_state if shared_state is not None else FactStoreSharedState()
+        self._shared_state = state
         self._config_manager = _facts_facade.get_config_manager()
         self._time_indexed = time_indexed_memory
-        self._facts: dict[str, list[dict]] = {}  # {lanlan_name: [fact, ...]}
-        self._locks: dict[str, threading.Lock] = {}  # Per-character file locks.
-        self._locks_guard = threading.Lock()  # Protect the _locks dictionary itself.
-        self._persist_alocks: dict[str, _facts_facade.asyncio.Lock] = {}
-        # Courtesy call-start interval for external daily imports: it lives on the shared FactStore, so several characters
-        # importing at once share one interval (they share one provider quota).
-        # The last call time is stored on the gate lock object (gate.last_call_at), so sharing this one lock
-        # when the runtime hot-replaces the FactStore shares the interval state as well.
-        # Built at construction (not lazily): runtime hot replacement copies this object to the new
-        # FactStore, and a lazily built gate could be copied as None, leaving old and new imports with separate gates.
+        self._facts: dict[str, list[dict]] = state.facts  # {lanlan_name: [fact, ...]}
+        self._locks: dict[str, threading.Lock] = state.locks  # Per-character file locks.
+        self._locks_guard = state.locks_guard  # Protect the _locks dictionary itself.
+        self._persist_alocks: dict[str, _facts_facade.asyncio.Lock] = state.persist_alocks
+        # Courtesy call-start interval for external daily imports: it lives on the shared FactStore state, so several
+        # characters importing at once share one interval (they share one provider quota).
+        # The last call time is stored on the gate lock object (gate.last_call_at), so initializing and writing it
+        # back into shared_state at construction guarantees subsequent hot reloads share both the lock and interval state.
         # asyncio.Lock only binds an event loop on its first wait, so creating it at construction is safe.
-        self._external_daily_call_gate: _facts_facade.asyncio.Lock = _facts_facade.asyncio.Lock()
-        self._external_daily_call_gate.last_call_at = 0.0
+        gate = state.external_daily_call_gate
+        if gate is None:
+            with state.locks_guard:
+                gate = state.external_daily_call_gate
+                if gate is None:
+                    gate = _facts_facade.asyncio.Lock()
+                    gate.last_call_at = 0.0
+                    state.external_daily_call_gate = gate
+        elif not hasattr(gate, "last_call_at"):
+            gate.last_call_at = 0.0
+        self._external_daily_call_gate: _facts_facade.asyncio.Lock = gate
         # Ordering hint for segmented external daily imports: days extracted in this process whose facts all matched existing
         # facts and left no completion marker ({character: {day fingerprint}}). Only used to order them after deferred days;
         # never skips a day on its own and is never persisted, so a rollback or restart clears it and restores the original order, keeping rollback self-healing intact.
@@ -142,16 +157,19 @@ class FactStore(
         # Per-character, per-subject erase generations. Scoped extraction
         # captures one before its LLM call and rechecks it under the persistence
         # lock, so an in-flight pre-forget request cannot recreate erased facts.
-        self._subject_forget_generations: dict[tuple[str, str, str], int] = {}
-        self._active_subject_forgets: set[tuple[str, str, str]] = set()
+        self._subject_forget_generations: dict[tuple[str, str, str], int] = (
+            state.forget_fence.generations
+        )
+        self._active_subject_forgets: set[tuple[str, str, str]] = (
+            state.forget_fence.active_forgets
+        )
         # Restore and forget are multi-store transactions.  A dedicated
         # per-subject lock prevents restore from re-appending an archive shard
-        # between the individual store erases.  runtime reload deliberately
-        # shares this registry with the replacement FactStore so requests that
-        # captured the old instance participate in the same transaction.
+        # between the individual store erases.  Shared via FactStoreSharedState
+        # so replacement generations participate in the same transaction.
         self._subject_forget_transaction_locks: dict[
             tuple[str, str, str], _facts_facade.asyncio.Lock
-        ] = {}
+        ] = state.forget_fence.transaction_locks
 
     def _get_lock(self, name: str) -> threading.Lock:
         """Get the character-specific file lock (lazily created)"""

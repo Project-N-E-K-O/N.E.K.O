@@ -40,6 +40,24 @@ async def setup(tmp_path, monkeypatch):
             events.append("artifact")
             return httpx.Response(200, content=raw)
         assert request.url.host == "market.test"
+        if request.method == "GET":
+            if request.url.path == "/api/v1/shares/10":
+                assert request.headers["authorization"] == "Bearer isolated-test-bearer"
+                events.append("share")
+                return httpx.Response(reply["status"], json=reply["content"])
+            assert request.url.path == "/api/v1/me/knowledge-packages"
+            return httpx.Response(200, json={"items": [{"id": 7, "material_type": "knowledge"},
+                                                       {"id": 9, "material_type": "corpus"}]})
+        if request.method == "PUT":
+            assert request.url.path == "/api/v1/shares/7/file"
+            if reply["content"] is not None:
+                return httpx.Response(reply["status"], content=reply["content"])
+            body = await request.aread()
+            assert b"release_notes" in body and b"New edition" in body and raw in body
+            assert b"client_request_id" in body and b'name="title"' not in body
+            assert b'submission_revision"\r\n\r\n2' in body
+            return httpx.Response(200, json={"id": 7, "kind": "knowledge", "file_sha256": "old",
+                                             "knowledge_update": {"file_sha256": digest}})
         assert request.method == "POST" and request.url.path == "/api/v1/shares"
         assert request.headers["authorization"] == "Bearer isolated-test-bearer"
         body = await request.aread()
@@ -77,6 +95,60 @@ async def setup(tmp_path, monkeypatch):
         await asyncio.gather(*owners, return_exceptions=True)
 
 
+@pytest.mark.parametrize("status,can_resubmit", [
+    ("rejected", True), ("withdrawn", True), ("pending_review", False), ("hidden", False),
+])
+async def test_missing_publication_target_checks_author_status(setup, status, can_resubmit):
+    client, data, events, reply = setup
+    reply.update(status=200, content={"id": 10, "kind": "knowledge", "status": status, "description": "private"})
+    params = {"token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"],
+              "material_type": "knowledge", "created_id": 10}
+    result = await client.get("/market/knowledge/publication-targets", params=params)
+    assert result.json()["can_resubmit"] is can_resubmit
+    assert events == ["account", "share"] and "private" not in result.text
+    # An already listed work needs no extra detail request.
+    result = await client.get("/market/knowledge/publication-targets", params={**params, "created_id": 7})
+    assert result.status_code == 200 and events.count("share") == 1
+
+
+@pytest.mark.parametrize("status,body,expected", [
+    (404, {"detail": {"code": "share_not_found"}}, 200),
+    (404, {"detail": "gateway"}, 503), (503, {}, 503), (401, {}, 401),
+])
+async def test_only_confirmed_deleted_publication_can_be_resubmitted(setup, status, body, expected):
+    client, data, _, reply = setup
+    reply.update(status=status, content=body)
+    result = await client.get("/market/knowledge/publication-targets", params={
+        "token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"],
+        "material_type": "knowledge", "created_id": 10})
+    assert result.status_code == expected
+    assert bool(result.json().get("can_resubmit")) == (expected == 200)
+
+
+async def test_publication_matches_and_updates_existing_work(setup):
+    client, data, _, _reply = setup
+    result = await client.get("/market/knowledge/publication-targets", params={
+        "token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"]})
+    assert [item["id"] for item in result.json()["items"]] == [7]
+    data["update"] = {"id": 7, "revision": 2, "submission_revision": 2, "release_notes": "New edition"}
+    result = await client.post("/market/knowledge/publish?token=test", json=data)
+    assert result.json()["share"] == {"id": 7, "status": "pending_review"}
+    data["update"]["release_notes"] = "a" * 501
+    assert (await client.post("/market/knowledge/publish?token=test", json=data)).status_code == 400
+
+
+@pytest.mark.parametrize("content,reason", [
+    (b"<html>conflict</html>", "market_update_conflict"),
+    (b'{"detail":{"code":"share_knowledge_unchanged"}}', "share_knowledge_unchanged"),
+])
+async def test_update_keeps_conflicts_distinct_from_lost_responses(setup, content, reason):
+    client, data, _, reply = setup
+    data["update"] = {"id": 7, "revision": 2, "submission_revision": 2, "release_notes": "New edition"}
+    reply.update(status=409, content=content)
+    result = await client.post("/market/knowledge/publish?token=test", json=data)
+    assert result.status_code == 409 and result.json()["reason"] == reason
+
+
 async def test_publication_streams_the_confirmed_artifact_to_existing_shares(setup):
     client, data, events, _reply = setup
     response = await client.post("/market/knowledge/publish?token=test", json=data)
@@ -86,7 +158,8 @@ async def test_publication_streams_the_confirmed_artifact_to_existing_shares(set
     assert "bearer" not in response.text
 
 
-async def test_publication_signs_only_the_local_artifact_hop(setup, monkeypatch):
+@pytest.mark.parametrize("lookup", [False, True])
+async def test_publication_signs_only_the_local_artifact_hop(setup, monkeypatch, lookup):
     """Proxy deployments authenticate Main without disclosing proof to Market."""
     from utils import deployment, instance_access
     from utils.http import internal_client
@@ -108,9 +181,13 @@ async def test_publication_signs_only_the_local_artifact_hop(setup, monkeypatch)
         return factory(**kwargs)
 
     monkeypatch.setattr(publish.httpx, "AsyncClient", observed_client)
-    response = await client.post("/market/knowledge/publish?token=test", json=data)
+    if lookup:
+        response = await client.get("/market/knowledge/publication-targets", params={
+            "token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"]})
+    else:
+        response = await client.post("/market/knowledge/publish?token=test", json=data)
     assert response.status_code == 200, response.text
-    local, market = requests
+    local, market = reversed(requests) if lookup else requests
     header = instance_access.INTERNAL_SERVICE_HEADER
     assert local.url.host == "127.0.0.1" and local.headers[header]
     incoming = Request({"type": "http", "method": "GET", "path": local.url.path,

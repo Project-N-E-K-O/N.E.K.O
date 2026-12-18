@@ -171,7 +171,7 @@ The browser-facing cancellation endpoint is proxied under `/api/agent`. The defe
 | Task cancellation and deferred completion | `app/agent_server/api_runtime.py` |
 | HUD task view, `sub_questions`, and `task_update` emission | `app/agent_server/nekopower_mount.py` |
 | Plugin-name lookup | `app/agent_server/plugin_host.py` |
-| Commission ledger and status changes | `nekopower/host/ledger.py` |
+| Commission ledger and status changes | `nekopower/host/ledger/` (`commissions.py`) |
 
 ## 2026-12-03 status
 

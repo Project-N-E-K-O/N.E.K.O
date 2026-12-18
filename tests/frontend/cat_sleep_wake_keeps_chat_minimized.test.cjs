@@ -8,10 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(
-  path.resolve(__dirname, '../../static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-  'utf8',
-);
+const { runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
 
 const EXPANDED = { x: 300, y: 260, width: 420, height: 520 };
 const CAT_RECT = { left: 900, top: 600, width: 120, height: 120, right: 1020, bottom: 720 };
@@ -132,7 +129,7 @@ function createHarness({ electron }) {
     }
   }
 
-  vm.runInNewContext(source, {
+  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', {
     window,
     document: { hidden: false, addEventListener() {}, querySelector() { return null; } },
     CustomEvent,
@@ -146,7 +143,7 @@ function createHarness({ electron }) {
     String,
     Boolean,
     JSON,
-  }, { filename: 'minimize-and-idle-dock.js' });
+  }).initMinimizeAndIdleDock();
 
   // The surface switch itself is covered elsewhere; record what the dock asks for.
   Object.assign(parts, {

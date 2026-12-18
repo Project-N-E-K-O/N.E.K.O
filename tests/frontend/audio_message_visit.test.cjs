@@ -209,8 +209,8 @@ test('the ordinary send path checks for a visit before the bubble and right befo
 });
 
 test('the chat window offers voice messages while a visit owns the composer', () => {
-  const props = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  const props = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
   const line = props.split('\n').find((text) => text.includes('audioMessageTarget:'));
   assert.ok(line, 'audioMessageTarget prop missing');
   assert.doesNotMatch(line, /visitOwnsComposer/);

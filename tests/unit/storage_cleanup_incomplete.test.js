@@ -83,6 +83,7 @@ function loadStorageLocation(cleanupResponse, startupResponses = {}) {
   };
   async function fetch(url, options) {
     requests.push(String(url));
+    if (typeof startupResponses[url] === 'function') return startupResponses[url](JSON.parse(options.body));
     if (startupResponses[url]) return { ok: true, status: 200, json: async () => startupResponses[url] };
     if (String(url).endsWith('/retained-source/cleanup')) {
       return { ok: cleanupResponse.status === 200, status: cleanupResponse.status, json: async () => cleanupResponse.body };
@@ -152,6 +153,132 @@ test('cleanup that removes the whole directory keeps the original message', asyn
   await openCardAndClickCleanup(env);
 
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
+});
+
+for (const afterRestart of [false, true]) {
+  test(`a migration needing a newer version offers the original folder on ${afterRestart ? 'restart' : 'startup'}`, async () => {
+    const bootstrap = '/api/storage/location/bootstrap';
+    const status = '/api/storage/location/status';
+    const select = '/api/storage/location/select';
+    const migration = { status: 'failed', error_code: 'migration_requires_newer_version', source_root: 'D:/old/N.E.K.O' };
+    const recovery = { blocking_reason: 'recovery_required', recovery_required: true, current_root: migration.source_root, migration };
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      [bootstrap]: afterRestart ? { migration_pending: true } : recovery,
+      [select]: { ok: true, result: 'continue_current_session' },
+    };
+    let release;
+    if (afterRestart) responses[status] = new Promise((resolve) => { release = resolve; });
+    const env = loadStorageLocation(null, responses);
+    const startup = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    if (afterRestart) {
+      responses[bootstrap] = recovery;
+      release({ ok: true, ready: false, blocking_reason: 'recovery_required', migration_stage: 'failed', migration });
+      await new Promise(setImmediate);
+    }
+    const banner = env.created.find((el) => el.className === 'storage-location-banner');
+    assert.strictEqual(banner.hidden, false);
+    assert.strictEqual(banner.textContent, messages.storage.migrationRequiresNewerVersion);
+    assert.strictEqual(env.requests.includes(select), false);
+    const current = env.created.find((el) => el.tagName === 'BUTTON' && el.textContent === messages.storage.useCurrent);
+    current.listeners.click[0]();
+    assert.strictEqual((await startup).reason, 'continue_current_session');
+    assert.strictEqual(env.requests.filter((url) => url === select).length, 1);
+  });
+}
+
+test('retained work directories are shown in the recovery banner before choosing the original folder', async () => {
+  const copies = ['D:/backups/first', 'E:/保留的作品'];
+  const migration = { status: 'failed', error_code: 'migration_requires_newer_version',
+    source_root: 'D:/old', retained_hobby_paths: copies };
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': { blocking_reason: 'recovery_required', recovery_required: true,
+      current_root: migration.source_root, migration },
+  });
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  const banner = env.created.find((el) => el.className === 'storage-location-banner');
+  assert.strictEqual(banner.textContent,
+    [messages.storage.migrationRequiresNewerVersion, messages.storage.retainedHobbyPaths, ...copies].join('\n'));
+  assert.deepStrictEqual(env.requests, ['/api/system/status', '/api/storage/location/bootstrap']);
+});
+
+test('a completed migration shows retained works on the existing card alongside any older skipped entries', async () => {
+  const copies = ['/kept/original'];
+  const notice = { completed: true, retained_root_exists: true, retained_root: '/old',
+    target_root: '/new', v1_catch_up_skipped: ['watch_together'] };
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true, completion_notice: notice,
+      migration: { status: 'completed', retained_hobby_paths: copies } },
+  });
+  const app = env.window.appStorageLocation;
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  await app.refreshCompletionNotice();
+  const note = env.created.find((el) => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.hidden, false);
+  assert.strictEqual(note.textContent,
+    [app.describeV1CatchUpSkipped(notice), messages.storage.retainedHobbyPaths, ...copies].join('\n'));
+  assert.notStrictEqual(app.buildCompletionNoticeDismissKey(notice),
+    app.buildCompletionNoticeDismissKey({ ...notice, retained_hobby_paths: copies }));
+  assert.ok(!env.requests.some((url) => url.endsWith('/cleanup')));
+});
+
+for (const status of ['', 'failed']) test('recovered copies are shown when ready without claiming success: ' + status, async () => {
+  const copy = '/other/companion/hobbies.neko-kept-111111111111';
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true, effective_root: '/original',
+      completion_notice: { completed: false }, migration: { status, retained_hobby_paths: [copy] } },
+  });
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  await env.window.appStorageLocation.refreshCompletionNotice();
+  const note = env.created.find(el => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.textContent, [messages.storage.retainedHobbyPaths, copy].join('\n'));
+  assert.ok(env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+  assert.ok(!env.created.some(el => el.textContent === messages.storage.completionTitle));
+  assert.ok(env.created.find(el => el.textContent === messages.storage.cleanupRetainedRoot).hidden);
+  assert.deepStrictEqual(env.requests, ['/api/storage/location/status']);
+});
+
+test('a remounted volume only shows a location to check, without claiming the original is there', async () => {
+  const copy = '/volume/companion/hobbies.neko-kept-111111111111';
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true,
+      migration: { status: '', retained_hobby_paths: [], unverified_hobby_paths: [copy] } },
+  });
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  const app = env.window.appStorageLocation;
+  await app.refreshCompletionNotice();
+  const note = env.created.find(el => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.textContent, [messages.storage.unverifiedHobbyPaths, copy].join('\n'));
+  assert.notStrictEqual(app.buildCompletionNoticeDismissKey({ retained_hobby_paths: [copy] }),
+    app.buildCompletionNoticeDismissKey({ unverified_hobby_paths: [copy] }));
+  assert.ok(env.created.find(el => el.textContent === messages.storage.cleanupRetainedRoot).hidden);
+});
+
+test('continuing at the original root fetches retained work without a reload and waits for the tutorial', async () => {
+  const copies = ['/volume/companion/hobbies.neko-kept-111111111111'];
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': { current_root: '/original', recovery_required: true,
+      blocking_reason: 'recovery_required', migration: { status: 'failed' } },
+    '/api/storage/location/select': { ok: true, result: 'continue_current_session' },
+    '/api/storage/location/status': { ok: true, ready: true,
+      migration: { status: '', retained_hobby_paths: copies } },
+  });
+  const queued = [];
+  env.window.setTimeout = (callback, delay) => { if (delay === 0) queued.push(callback); return 1; };
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  const button = env.created.find(el => el.textContent === messages.storage.useCurrent);
+  button.listeners.click[0]();
+  await new Promise(setImmediate);
+  for (const tick of queued) await tick();
+  assert.ok(env.requests.includes('/api/storage/location/status'));
+  assert.ok(!env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  assert.ok(env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
 });
 
 for (const fromStatus of [false, true]) {
@@ -279,3 +406,87 @@ for (const reason of ['recovery_required', 'selection_required', 'external resta
     assert.strictEqual(started, false);
   });
 }
+
+async function launchPreview(revision, requiresConfirmation) {
+  const target = 'E:/new/N.E.K.O';
+  const preview = { ok: true, result: 'restart_required', target_root: target, target_work_revision: revision,
+    requires_existing_target_confirmation: requiresConfirmation };
+  const posts = [];
+  const replies = [];
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': {
+      blocking_reason: 'recovery_required', recovery_required: true, current_root: 'D:/old/N.E.K.O', recommended_root: target,
+    },
+    '/api/storage/location/select': preview,
+    '/api/storage/location/restart': (body) => {
+      posts.push(body);
+      return replies.shift() || { ok: true, json: async () => ({ ok: true, result: 'restart_initiated' }) };
+    },
+    '/api/storage/location/status': new Promise(() => {}),
+  });
+  const button = label => env.created.find(el => el.tagName === 'BUTTON' && el.textContent === label);
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  button(messages.storage.useRecommended).listeners.click[0]();
+  await new Promise(setImmediate);
+  return {
+    window: env.window, posts,
+    click: () => button(messages.storage.confirmRestart).listeners.click[0](),
+    conflict: (options = {}) => replies.push({ ok: false, status: 409, json: async () => ({
+      ...preview, ok: false, error_code: 'target_confirmation_required',
+      requires_existing_target_confirmation: true, target_work_revision: 'changed', ...options,
+    }) }),
+  };
+}
+
+for (const existing of [true, false]) {
+  test('startup sends the selected work revision, existing=' + existing, async () => {
+    const page = await launchPreview('seen', existing);
+    await page.click();
+    assert.equal(page.posts[0].target_work_revision, 'seen');
+    assert.equal(page.posts[0].confirm_existing_target_content, existing);
+  });
+}
+
+test('an empty legacy preview needs a new confirmation for work that arrived later', async () => {
+  const page = await launchPreview(undefined, false);
+  page.conflict();
+  let asks = 0;
+  page.window.confirm = () => { asks++; return true; };
+  await page.click();
+  assert.equal(asks, 1);
+  assert.ok(!('target_work_revision' in page.posts[0]));
+  assert.equal(page.posts[1].target_work_revision, 'changed');
+  assert.equal(page.posts[1].confirm_existing_target_content, true);
+});
+
+test('a blocked refresh cannot lead to a second restart submission', async () => {
+  const page = await launchPreview('empty', false);
+  page.conflict({ blocking_error_code: 'target_confirmation_required', target_work_revision: '' });
+  await page.click();
+  assert.equal(page.posts.length, 1);
+});
+
+test('a stale confirmation is not reused after a conflict or a newer selection', async () => {
+  const page = await launchPreview('old', true);
+  page.conflict();
+  await page.click();
+  assert.equal(page.posts.length, 1);
+  page.window.confirm = () => false;
+  await page.click();
+  assert.equal(page.posts.length, 1);
+  page.window.confirm = () => true;
+  await page.click();
+  assert.deepEqual(page.posts.map(p => p.target_work_revision), ['old', 'changed']);
+});
+
+test('a different window taking over during confirmation cancels this restart', async () => {
+  const page = await launchPreview('seen', true);
+  page.window.confirm = () => {
+    page.window.appStorageLocation.enterExternalMaintenanceMode({ selected_root: 'F:/elsewhere' });
+    return true;
+  };
+  await page.click();
+  assert.deepEqual(page.posts, []);
+});

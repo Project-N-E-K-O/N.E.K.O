@@ -67,6 +67,7 @@ from utils.external_route_registry import (
 )
 from utils.theater_activity import is_theater_active
 from utils.external_route_registry import is_external_route_active
+from utils.takeover_lease import get_takeover_lease_registry
 from utils.visit_route_state import DISPLAY_SOCKET_CONNECTION, VISIT_ROUTE_KIND, VISIT_SOCKET_BOUND_ATTR
 from utils.icebreaker_route_state import (
     finalize_icebreaker_route,
@@ -87,6 +88,33 @@ _VOICE_BINARY_HEADER_BYTES = 8
 # control: the sibling JSON branch below carries the same materialization and
 # is bounded separately (MIC_PCM_FRAME_TOO_LONG in the Core bridge).
 _VOICE_BINARY_MAX_DURATION_MS = 120
+
+
+def _is_unpatched_helper(fn, expected_module: str, expected_qualname: str) -> bool:
+    """Return True when ``fn`` is still the unpatched legacy helper from ``expected_module``."""
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == expected_module
+        and getattr(fn, "__qualname__", "") == expected_qualname
+        and not hasattr(fn, "__wrapped__")
+    )
+
+
+def _is_theater_blocking(lanlan_name: str) -> bool:
+    """Query theater activity via TakeoverLeaseRegistry while honoring module-level patches."""
+    if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
+        return get_takeover_lease_registry().is_theater_active(lanlan_name)
+    return bool(is_theater_active(lanlan_name))
+
+
+def _has_active_external_route(lanlan_name: str) -> bool:
+    """Return True only when a registered external route actually accepts input.
+
+    Theater input guards must not be bypassed by a RESERVED lease (such as a
+    visit awaiting local-account resolution) or a CHARACTER_MUTATION barrier
+    where no external route dispatcher will consume text or PCM frames.
+    """
+    return bool(is_external_route_active(lanlan_name))
 
 
 async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
@@ -721,6 +749,13 @@ def _handle_ws_telemetry(message: dict, *, lanlan_name: str) -> None:
         logger.debug(f"WS telemetry handler error (non-critical): {e}")
 
 
+@router.websocket("/ws/companion/visible")
+async def visible_captions(websocket: WebSocket):
+    from .browser_viewing import browser_host
+
+    await browser_host.serve(websocket)
+
+
 @router.websocket("/ws/{lanlan_name}")
 async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     _config_manager = get_config_manager()
@@ -764,6 +799,21 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     
     this_session_id = uuid.uuid4()
 
+    def _depart_viewing() -> None:
+        # A natural invitation can exist before the optional viewer is loaded.
+        # Withdraw only this window's invitation, never its successor's.
+        manager = session_manager.get(lanlan_name)
+        owner = getattr(manager, "_role_runtime", None)
+        view = owner and owner.component("viewing")
+        if view and view.invitation and view.invitation.controller is websocket:
+            view.withdraw_invitation()
+
+        # The extension can have opened the viewer on a different connection.
+        # Ordinary chat teardown must not import or construct that host.
+        host = getattr(sys.modules.get(f"{__package__}.browser_viewing"), "browser_host", None)
+        if host is not None:
+            host.depart(websocket)
+
     async def _on_terminal_demoted() -> None:
         # This socket just handed input control to another terminal: drop the
         # registrations that route microphone control and capture requests to
@@ -785,6 +835,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # session. Later frames and attached screenshots are kept. Done before
         # the first await below: the next controller is told its role once
         # this callback yields, and its own frames must come after this point.
+        _depart_viewing()
         demoted_manager = session_manager[lanlan_name] if lanlan_name in session_manager else None
         stop_share = getattr(demoted_manager, "handle_screen_share_stopped", None)
         if callable(stop_share):
@@ -1305,6 +1356,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 session_manager[lanlan_name].consume_goodbye_cycle_duration()
                 continue
 
+            if action == "browser_pairing":
+                from .browser_viewing import browser_host
+
+                await browser_host.control(session_manager[lanlan_name], websocket, message)
+                continue
+
             if action == "reviewed_input_activity":
                 await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],
                     message, lanlan_name, reviewed_input_activity)
@@ -1532,7 +1589,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Pass input_mode to tell the session manager which mode to use.
                     # main_server preloads audio modules in the background; Python import locks wait for first import automatically.
                     mode = 'text' if input_type in _TEXT_SESSION_INPUT_TYPES else 'audio'
-                    if mode == "audio" and is_theater_active(lanlan_name):
+                    if mode == "audio" and _is_theater_blocking(lanlan_name):
                         # Server-side backstop for the frontend theater voice guard:
                         # decline before claiming the voice lease, then fail the
                         # pending start on this socket so the client does not wait
@@ -1616,8 +1673,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 input_type = message.get("input_type")
                 if (
                     input_type in _TEXT_SESSION_INPUT_TYPES
-                    and is_theater_active(lanlan_name)
-                    and not is_external_route_active(lanlan_name)
+                    and _is_theater_blocking(lanlan_name)
+                    and not _has_active_external_route(lanlan_name)
                 ):
                     # Decline before stamping ingress so a dropped turn never
                     # counts as user engagement.
@@ -1625,8 +1682,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     continue
                 if (
                     input_type == "audio"
-                    and is_theater_active(lanlan_name)
-                    and not is_external_route_active(lanlan_name)
+                    and _is_theater_blocking(lanlan_name)
+                    and not _has_active_external_route(lanlan_name)
                 ):
                     # External routes own their own voice and are offered input
                     # before ordinary chat; only ordinary PCM is dropped here.
@@ -1713,6 +1770,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
                         await _visit_display.refuse_orphan_line(websocket, message.get("request_id"))
                         continue
+                if (input_type == "text" and isinstance(message.get("data"), str)
+                        and message["data"].strip() == "/neko watch"):
+                    from .browser_viewing import browser_host
+                    from services.chat_sync.source import is_chat_input_source
+
+                    if is_chat_input_source(message.get("source")) and await browser_host.guide(
+                        stream_mgr, websocket, message.get("request_id"),
+                    ):
+                        continue
                 # Only ordinary, selected text is observed here. Keep the original
                 # request_id and message publication semantics untouched.
                 if input_type == "text" and isinstance(message.get("data"), str) and message["data"].strip():
@@ -1777,7 +1843,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                             )
 
             elif action == "avatar_interaction":
-                if is_theater_active(lanlan_name):
+                if _is_theater_blocking(lanlan_name):
                     await _decline_ordinary_input_for_theater(websocket, lanlan_name, "avatar_interaction")
                     continue
                 message = _stamp_user_input_ingress(message)
@@ -2124,6 +2190,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # Synchronous, before any await: no frame is copied to this socket and
         # no handover picks it once it is closing.
         _terminal_departure = _terminals.depart(_terminal)
+        _depart_viewing()
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None
         activity_task = reviewed_input_activity.get("task")

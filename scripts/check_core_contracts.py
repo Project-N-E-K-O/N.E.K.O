@@ -163,9 +163,15 @@ ASR_BRIDGE_OWNER_SUBMODULES = (
     "asr_multimodal",
     "asr_turn_dispatch",
 )
+SESSION_COLLABORATOR_OWNER_SUBMODULES = (
+    "session_renewal",
+    "session_start_guard",
+    "task_outcome",
+)
 OWNER_SUBMODULES = {
     "_shared",
     *ASR_BRIDGE_OWNER_SUBMODULES,
+    *SESSION_COLLABORATOR_OWNER_SUBMODULES,
     "callback_render",
     "game_speech_audio_cache",
     "multimodal_turn",
@@ -4208,7 +4214,10 @@ def run(root: Path) -> list[Violation]:
         | {manager_path}
         | {
             path
-            for name in ASR_BRIDGE_OWNER_SUBMODULES
+            for name in (
+                *ASR_BRIDGE_OWNER_SUBMODULES,
+                *SESSION_COLLABORATOR_OWNER_SUBMODULES,
+            )
             if (path := core_dir / f"{name}.py").exists()
         }
     )

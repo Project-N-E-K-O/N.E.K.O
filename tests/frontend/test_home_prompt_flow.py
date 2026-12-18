@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import add_js_parts
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES
 
 
@@ -174,6 +175,10 @@ _AUTOSTART_ELIGIBLE_FETCH_JS = """
 def _expand_script_dependencies(script_names: tuple[str, ...]) -> tuple[str, ...]:
     expanded = []
     for script_name in script_names:
+        if script_name == "app/app-react-chat-window":
+            if script_name not in expanded:
+                expanded.append(script_name)
+            continue
         script_path = PROJECT_ROOT / "static" / script_name
         if script_path.is_dir():
             for part_path in sorted(script_path.glob("*.js")):
@@ -250,6 +255,27 @@ def _bootstrap_page(
         .replace("__FETCH_JS__", fetch_js.strip())
     )
     for script_name in _expand_script_dependencies(script_names):
+        if script_name == "app/app-interpage":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || {};
+                    window.nekoCrossWindowBus = window.nekoCrossWindowBus || {};
+                    window.YuiGuideCommon = window.YuiGuideCommon || {};
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-interpage")
+            continue
+        if script_name == "app/app-ui":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || { dom: {} };
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-ui")
+            continue
+        if script_name == "app/app-react-chat-window":
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
+            continue
         mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
     if init_js:
         mock_page.evaluate(init_js)
@@ -1424,8 +1450,7 @@ def test_home_tutorial_feature_controller_restores_live_galgame_state(
         """,
         script_names=("tutorial/core/home-tutorial-runtime.js",),
     )
-    for script_name in _expand_script_dependencies(("app/app-react-chat-window",)):
-        mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
+    add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
 
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost && window.reactChatWindowHost.isGalgameModeEnabled() === false",
@@ -1537,8 +1562,7 @@ def test_home_tutorial_feature_controller_enforce_stops_runtime_without_rewritin
         }
         """
     )
-    for script_name in _expand_script_dependencies(("app/app-react-chat-window",)):
-        mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
+    add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost && window.reactChatWindowHost.isGalgameModeEnabled() === false",
         timeout=5000,

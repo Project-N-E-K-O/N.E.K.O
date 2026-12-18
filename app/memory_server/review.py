@@ -33,16 +33,20 @@ import asyncio
 import copy
 import functools
 import os
+import sys
 from collections import OrderedDict
 from concurrent.futures import Future
 from datetime import datetime
 from typing import NamedTuple
 from weakref import WeakKeyDictionary
 
-from fastapi import HTTPException
-
 from . import gates, runtime
-from ._shared import logger, validate_lanlan_name
+from ._shared import logger
+from .task_registry import (
+    CharacterTaskKind,
+    CharacterTaskRegistry,
+    DERIVED_TASK_KINDS,
+)
 from .gates import (
     LONG_IDLE_REVIEW_BYPASS_SECONDS,
     MIN_NEW_MSGS_FOR_REVIEW,
@@ -104,10 +108,16 @@ _released_derived_task_claim_tokens: OrderedDict[tuple[str, str], None] = (
 )
 _RELEASED_DERIVED_TASK_CLAIM_TOKEN_LIMIT = 4096
 
+# Unified per-character task registry late-bound to this module's containers
+# plus post_turn._character_post_turn_tasks and runtime helpers via SlotBinding.
+task_registry = CharacterTaskRegistry.bind_memory_server(
+    review_module=sys.modules[__name__],
+)
+
 
 def is_character_publication_held(lanlan_name: str) -> bool:
     """Return whether a lifecycle transaction has fenced the old identity."""
-    return lanlan_name in _publication_held_derived_task_names
+    return task_registry.is_publication_held(lanlan_name)
 
 
 def is_character_periodic_write_admitted(lanlan_name: str) -> bool:
@@ -123,19 +133,7 @@ def is_character_periodic_write_admitted(lanlan_name: str) -> bool:
     The release endpoint fences the normalized name while the loops iterate
     raw ``characters.json`` keys, so both spellings are checked.
     """
-    names = {lanlan_name}
-    try:
-        names.add(validate_lanlan_name(lanlan_name))
-    except HTTPException:
-        # Not a valid character name, so the release endpoint (which
-        # validates the same way) cannot have fenced a normalized spelling;
-        # checking the raw key alone is enough.
-        pass
-    return not any(
-        name in _retired_derived_task_names
-        or is_character_publication_held(name)
-        for name in names
-    )
+    return task_registry.is_periodic_write_admitted(lanlan_name)
 
 
 async def ais_character_periodic_write_admitted(lanlan_name: str) -> bool:
@@ -147,25 +145,14 @@ async def ais_character_periodic_write_admitted(lanlan_name: str) -> bool:
     the introspection and pinned-review spawns do. An unreadable roster skips
     the character for this round.
     """
-    if not is_character_periodic_write_admitted(lanlan_name):
-        return False
-    try:
-        characters = await runtime._config_manager.aload_characters()
-    except Exception as e:
-        logger.debug(f"[PeriodicGate] {lanlan_name}: 重新加载角色列表失败，本轮跳过: {e}")
-        return False
-    if lanlan_name not in (characters.get('猫娘') or {}):
-        return False
-    # A hold may have landed while the roster was being read.
-    return is_character_periodic_write_admitted(lanlan_name)
+    return await task_registry.ais_periodic_write_admitted(lanlan_name)
 
 
 def is_character_derived_task_claim_active(
     lanlan_name: str, claim_token: str,
 ) -> bool:
     """Return whether one lifecycle operation still owns its admission claim."""
-    claims = _derived_task_admission_claims.get(lanlan_name)
-    return bool(claims and claim_token in claims)
+    return task_registry.is_claim_active(lanlan_name, claim_token)
 
 
 def _capture_character_admission_generation(lanlan_name: str) -> int | None:
@@ -179,80 +166,21 @@ def _capture_character_admission_generation(lanlan_name: str) -> int | None:
 
 
 def _recompute_derived_task_admission_unlocked(lanlan_name: str) -> None:
-    claims = _derived_task_admission_claims.get(lanlan_name)
-    if claims:
-        _retired_derived_task_names.add(lanlan_name)
-        if any(hold for hold, _ in claims.values()):
-            _publication_held_derived_task_names.add(lanlan_name)
-        else:
-            _publication_held_derived_task_names.discard(lanlan_name)
-        return
-    _derived_task_admission_claims.pop(lanlan_name, None)
-    _publication_held_derived_task_names.discard(lanlan_name)
-    _retired_derived_task_names.discard(lanlan_name)
+    task_registry.recompute_admission_unlocked(lanlan_name)
 
 
 def _remember_released_claim_token_unlocked(
     lanlan_name: str, claim_token: str,
 ) -> None:
-    key = (lanlan_name, claim_token)
-    _released_derived_task_claim_tokens[key] = None
-    _released_derived_task_claim_tokens.move_to_end(key)
-    while (
-        len(_released_derived_task_claim_tokens)
-        > _RELEASED_DERIVED_TASK_CLAIM_TOKEN_LIMIT
-    ):
-        _released_derived_task_claim_tokens.popitem(last=False)
+    task_registry.remember_released_claim_token_unlocked(lanlan_name, claim_token)
 
 
 async def _cancel_character_derived_tasks_unlocked(lanlan_name: str) -> int:
     """Cancel and drain review/compression tasks derived from one character identity."""
-    cancel_event = correction_cancel_flags.get(lanlan_name)
-    if cancel_event is not None:
-        cancel_event.set()
-
-    candidates = []
-    registries = (
-        correction_tasks,
-        compress_backup_tasks,
-        introspection_tasks,
-        pinned_review_tasks,
-        persona_refine_tasks,
-        reflection_refine_tasks,
-        scoped_refine_tasks,
+    return await task_registry.cancel_and_drain(
+        lanlan_name,
+        kinds=DERIVED_TASK_KINDS,
     )
-    for registry in registries:
-        task = registry.get(lanlan_name)
-        if task is not None and not task.done() and task not in candidates:
-            candidates.append(task)
-            task.cancel()
-
-    # Displaced workers are already cancelling. Their shielded file writes
-    # still belong to this identity even if the replacement never started.
-    candidates.extend(
-        task for task in _draining_backups.get(lanlan_name, ())
-        if not task.done() and task not in candidates
-    )
-    for task in candidates:
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.warning(
-                "取消角色 %s 的派生记忆任务时出现异常: %s",
-                lanlan_name,
-                exc,
-            )
-
-    for registry in registries:
-        task = registry.get(lanlan_name)
-        if task is None or task.done():
-            registry.pop(lanlan_name, None)
-    if correction_cancel_flags.get(lanlan_name) is cancel_event:
-        correction_cancel_flags.pop(lanlan_name, None)
-    compress_backup_task_generations.pop(lanlan_name, None)
-    return len(candidates)
 
 
 def _clear_review_output_exhaustion_state(state: dict) -> bool:
@@ -323,11 +251,7 @@ def _mutate_clear_output_exhaustion(
 
 def _get_review_spawn_lock(name: str) -> asyncio.Lock:
     """Lazy per-name asyncio.Lock serializing the gate+spawn check."""
-    lock = _review_spawn_locks.get(name)
-    if lock is None:
-        lock = asyncio.Lock()
-        _review_spawn_locks[name] = lock
-    return lock
+    return task_registry.get_spawn_lock(name)
 
 
 async def cancel_character_derived_tasks(
@@ -338,26 +262,12 @@ async def cancel_character_derived_tasks(
     claim_generation: int | None = None,
 ) -> int | None:
     """Retire derived-task admission, then cancel and drain existing work."""
-    async with _get_review_spawn_lock(lanlan_name):
-        if claim_token:
-            released_key = (lanlan_name, claim_token)
-            if released_key in _released_derived_task_claim_tokens:
-                _released_derived_task_claim_tokens.move_to_end(released_key)
-                return None
-            claims = _derived_task_admission_claims.setdefault(lanlan_name, {})
-            previous = claims.get(claim_token)
-            claims[claim_token] = (
-                bool((previous and previous[0]) or hold_until_publication),
-                previous[1] if previous else (
-                    claim_generation
-                    if claim_generation is not None
-                    else _capture_character_admission_generation(lanlan_name)
-                ),
-            )
-        _retired_derived_task_names.add(lanlan_name)
-        if hold_until_publication:
-            _publication_held_derived_task_names.add(lanlan_name)
-        return await _cancel_character_derived_tasks_unlocked(lanlan_name)
+    return await task_registry.retire_and_cancel_derived(
+        lanlan_name,
+        hold_until_publication=hold_until_publication,
+        claim_token=claim_token,
+        claim_generation=claim_generation,
+    )
 
 
 async def release_character_derived_task_admission_claim(
@@ -365,13 +275,7 @@ async def release_character_derived_task_admission_claim(
     claim_token: str,
 ) -> None:
     """Release only the admission claim owned by one lifecycle operation."""
-    async with _get_review_spawn_lock(lanlan_name):
-        _remember_released_claim_token_unlocked(lanlan_name, claim_token)
-        claims = _derived_task_admission_claims.get(lanlan_name)
-        if not claims or claim_token not in claims:
-            return
-        claims.pop(claim_token)
-        _recompute_derived_task_admission_unlocked(lanlan_name)
+    await task_registry.release_admission_claim(lanlan_name, claim_token)
 
 
 async def resume_character_derived_task_admission(
@@ -379,18 +283,7 @@ async def resume_character_derived_task_admission(
     published_generation: int | None = None,
 ) -> None:
     """Open a published identity without clearing same-generation claims."""
-    async with _get_review_spawn_lock(lanlan_name):
-        generation = (
-            published_generation
-            if published_generation is not None
-            else _capture_character_admission_generation(lanlan_name)
-        )
-        claims = _derived_task_admission_claims.get(lanlan_name)
-        if claims:
-            for token, (_, claim_generation) in list(claims.items()):
-                if generation is None or claim_generation != generation:
-                    claims.pop(token, None)
-        _recompute_derived_task_admission_unlocked(lanlan_name)
+    await task_registry.resume_admission(lanlan_name, published_generation)
 
 
 async def reconcile_character_derived_task_admission(
@@ -400,28 +293,11 @@ async def reconcile_character_derived_task_admission(
     resume_generations: dict[str, int] | None = None,
 ) -> None:
     """Re-enable a retired name only after reload observes a published identity."""
-    explicit_resume = resume_names or set()
-    for name in sorted(_retired_derived_task_names.intersection(active_names)):
-        async with _get_review_spawn_lock(name):
-            if name in explicit_resume:
-                generation = (resume_generations or {}).get(name)
-                if generation is None:
-                    generation = _capture_character_admission_generation(name)
-                claims = _derived_task_admission_claims.get(name)
-                if claims:
-                    for token, (_, claim_generation) in list(claims.items()):
-                        if generation is None or claim_generation != generation:
-                            claims.pop(token, None)
-                _recompute_derived_task_admission_unlocked(name)
-                continue
-            # Token-owned holds survive unrelated reloads. Only their owner can
-            # release them; a newly published identity uses explicit_resume.
-            if _derived_task_admission_claims.get(name):
-                continue
-            if name in _publication_held_derived_task_names:
-                continue
-            _publication_held_derived_task_names.discard(name)
-            _retired_derived_task_names.discard(name)
+    await task_registry.reconcile_admission(
+        active_names,
+        resume_names=resume_names,
+        resume_generations=resume_generations,
+    )
 
 
 def _count_new_user_msgs_since_last_review(name: str, current_history: list) -> float:
@@ -459,11 +335,10 @@ async def maybe_spawn_review(name: str) -> None:
     5. user msgs accumulated since the last review cutoff < ``MIN_NEW_MSGS_FOR_REVIEW``
     """
     async with _get_review_spawn_lock(name):
-        if name in _retired_derived_task_names:
+        if task_registry.is_retired(name):
             return
         # Gate 1: in-flight
-        existing = correction_tasks.get(name)
-        if existing is not None and not existing.done():
+        if task_registry.has_active(name, kinds=(CharacterTaskKind.CORRECTION,)):
             return
         # Gate 2: review_enabled
         if not await gates._ais_review_enabled():
@@ -608,19 +483,20 @@ async def maybe_spawn_review(name: str) -> None:
                     f"且输入未变)，跳过本轮"
                 )
                 return
-        # All gates pass → spawn.
+        # All gates pass -> spawn.
         logger.info(f"[Review/spawn] {name}: 触发 review (history_len={len(history)})")
         cancel_event = asyncio.Event()
-        correction_cancel_flags[name] = cancel_event
         snapshot = list(history)  # Shallow copy suffices; message objects are immutable.
         # Pass cancel_event explicitly to the background task rather than looking it up in dict during finally,
         # preserving the task's event reference against concurrent new spawns.
-        task = asyncio.create_task(
+        task_registry.spawn_for_character(
+            CharacterTaskKind.CORRECTION,
+            name,
             _run_review_in_background(
                 name, snapshot, cancel_event, admission_generation,
-            )
+            ),
+            cancel_event=cancel_event,
         )
-        correction_tasks[name] = task
 
 
 def _mutate_reset_review_fail_backoff(
@@ -778,15 +654,7 @@ _pending_backup_trims: dict[str, tuple[list, Future, tuple[bool, str] | None, st
 
 def _track_draining_backup(lanlan_name: str, task: asyncio.Task) -> None:
     """Retain a displaced worker until cancellation has finished its writes."""
-    draining = _draining_backups.setdefault(lanlan_name, set())
-    draining.add(task)
-
-    def discard(done):
-        draining.discard(done)
-        if not draining and _draining_backups.get(lanlan_name) is draining:
-            del _draining_backups[lanlan_name]
-
-    task.add_done_callback(discard)
+    task_registry.track_multi(CharacterTaskKind.DRAINING_BACKUP, lanlan_name, task)
 
 
 def _summary_pause_signal(task):
@@ -797,7 +665,7 @@ def _summary_pause_signal(task):
 
 async def wait_for_background_summary(lanlan_name: str) -> str | None:
     """Release readers during prolonged maintenance without cancelling queued work."""
-    task = compress_backup_tasks.get(lanlan_name)
+    task = task_registry.get_task(CharacterTaskKind.COMPRESS_BACKUP, lanlan_name)
     if task is not None and not task.done():
         # A fence probe may still be queued on the executor. The event loop
         # can release this reader independently while the shared worker stays live.
@@ -1072,7 +940,7 @@ async def _compress_backup_gate(lanlan_name, snapshot, admission_generation) -> 
 def _backup_is_current(lanlan_name, admission_generation) -> bool:
     return (
         not asyncio.current_task().cancelling()
-        and lanlan_name not in _retired_derived_task_names
+        and not task_registry.is_retired(lanlan_name)
         and _generation_is_current(admission_generation)
     )
 
@@ -1269,7 +1137,9 @@ async def _run_backup_compress(
     try:
         # Wait in the replacement, outside the spawn and settlement locks.
         # A second replacement must also wait for the original writer.
-        draining = _draining_backups.get(lanlan_name)
+        draining = task_registry.multi_slot_map(
+            CharacterTaskKind.DRAINING_BACKUP
+        ).get(lanlan_name)
         if draining:
             await asyncio.wait(draining)
         if initial_trim_done is not None:
@@ -1325,9 +1195,9 @@ async def _run_backup_compress(
     finally:
         _queued_summaries.pop(task, None)
         _paused_summaries.pop(task, None)
-        if compress_backup_tasks.get(lanlan_name) is task:
-            compress_backup_tasks.pop(lanlan_name, None)
-            compress_backup_task_generations.pop(lanlan_name, None)
+        task_registry.clear_if_same(
+            CharacterTaskKind.COMPRESS_BACKUP, lanlan_name, task,
+        )
 
 
 async def _compress_backup_snapshot(
@@ -1562,19 +1432,21 @@ async def _on_compress_done(
         return
     if not _generation_is_current(admission_generation):
         return
-    if lanlan_name in _retired_derived_task_names:
+    if task_registry.is_retired(lanlan_name):
         return
     from memory.recent import CompressionSnapshot
 
     def _join_existing() -> bool:
-        existing = compress_backup_tasks.get(lanlan_name)
+        existing = task_registry.get_task(
+            CharacterTaskKind.COMPRESS_BACKUP, lanlan_name,
+        )
         if existing is None or existing.done():
             return False
         if isinstance(snapshot, CompressionSnapshot) and snapshot.retry_scope is not None:
             # An old repair must not replace a live settlement's options.
             # Revalidate its scope after the active worker has finished.
             raise OSError("Summary worker busy")
-        if compress_backup_task_generations.get(lanlan_name) != admission_generation:
+        if task_registry.compress_backup_generations().get(lanlan_name) != admission_generation:
             existing.cancel()
             return False
         from memory.recent import history_has_prefix
@@ -1612,7 +1484,7 @@ async def _on_compress_done(
     # before trimming or registering work under the admission lock.
     async with _get_review_spawn_lock(lanlan_name):
         if (
-            lanlan_name in _retired_derived_task_names
+            task_registry.is_retired(lanlan_name)
             or not _generation_is_current(admission_generation)
             or _join_existing()
         ):
@@ -1621,21 +1493,20 @@ async def _on_compress_done(
         # and drain an already claimed file write without waiting for this lock.
         trim_done = asyncio.get_running_loop().create_future() if decision == 'dead_letter' else None
         snapshot = copy.copy(snapshot) if isinstance(snapshot, CompressionSnapshot) else list(snapshot)
-        task = runtime._spawn_background_task(
+        task = task_registry.spawn_for_character(
+            CharacterTaskKind.COMPRESS_BACKUP,
+            lanlan_name,
             _run_backup_compress(
                 lanlan_name,
                 snapshot,
                 detailed,
                 admission_generation,
                 initial_trim_done=trim_done,
-            )
+            ),
+            generation=admission_generation,
+            displace_to_draining=True,
         )
         _queued_summaries[task] = (snapshot, detailed, get_global_language_full())
-        previous = compress_backup_tasks.get(lanlan_name)
-        if previous is not None and not previous.done():
-            _track_draining_backup(lanlan_name, previous)
-        compress_backup_tasks[lanlan_name] = task
-        compress_backup_task_generations[lanlan_name] = admission_generation
     if trim_done is not None:
         # A release may stop the task before it starts. A newer settlement may
         # need a follow-up merge under the settlement lock held by this caller.
@@ -1818,7 +1689,9 @@ async def _run_review_in_background(
         # Compare task/event identity before cleanup: if a concurrent spawn stored a new task /
         # new event, this task must not clear them.
         current_task = asyncio.current_task()
-        if correction_tasks.get(lanlan_name) is current_task:
-            correction_tasks.pop(lanlan_name, None)
-        if correction_cancel_flags.get(lanlan_name) is cancel_event:
-            correction_cancel_flags.pop(lanlan_name, None)
+        task_registry.clear_if_same(
+            CharacterTaskKind.CORRECTION,
+            lanlan_name,
+            current_task,
+            cancel_event=cancel_event,
+        )

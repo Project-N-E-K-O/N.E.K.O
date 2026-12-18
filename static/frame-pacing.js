@@ -2,7 +2,7 @@
  * Frame pacing gate (Electron Pet window only).
  *
  * Background: the "frame rate" setting only writes `window.targetFrameRate`, and each
- * renderer backend (Live2D / VRM / MMD) used to throttle on its own with rAF + frame
+ * renderer backend (Live2D / VRM / MMD / PNGTuber) used to throttle on its own with rAF + frame
  * skipping. Skipping only saves the draw itself; the pending rAF request still makes
  * Blink run a full main-frame lifecycle at the display refresh rate, so CPU/GPU never
  * actually go down.
@@ -191,6 +191,7 @@
             window.live2dManager,
             window.vrmManager,
             window.mmdManager && window.mmdManager.core,
+            window.pngtuberManager,
         ];
         for (const backend of candidates) {
             if (!backend || backend._idleTickMode !== true) continue;
@@ -201,11 +202,12 @@
     }
 
     /**
-     * Schedule one frame: setTimeout (same period as the render tick) while a backend is
-     * timer-driven, otherwise rAF. Returns a cancel function.
+     * Schedule one frame: setTimeout (same period as the render tick, or the Pet window's
+     * active timer-drive rate when all render backends are paused such as in cat form)
+     * while timer-driven, otherwise rAF. Returns a cancel function.
      */
     function requestPacedFrame(callback) {
-        const fps = currentTimerTickFps();
+        const fps = currentTimerTickFps() ?? activeTimerTickFps();
         if (fps != null) {
             const id = setTimeout(() => callback(performance.now()), Math.max(4, Math.round(1000 / fps)));
             return () => clearTimeout(id);

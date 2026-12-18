@@ -141,9 +141,12 @@ def test_avatar_drop_intake_hides_bubble_when_drag_leaves_model_hit_area():
     hide_overlay = _js_function_block(source, "hideOverlay")
     hide_overlay_now = _js_function_block(source, "hideOverlayNow")
 
+    assert "document.getElementById('react-chat-window-root')" in chat_surface_target
     assert "document.getElementById('react-chat-window-shell')" in chat_surface_target
-    assert "document.getElementById('text-input-area')" in chat_surface_target
-    assert "document.getElementById('textInputBox')" in chat_surface_target
+    assert "text-input-area" not in chat_surface_target
+    assert "textInputBox" not in chat_surface_target
+    assert "screenshots-list" not in chat_surface_target
+    assert "screenshot-thumbnail-container" not in chat_surface_target
     assert "'.composer-panel'" in chat_surface_target
     assert "'.composer-input-shell'" in chat_surface_target
     assert "'[data-compact-geometry-owner=\"surface\"]'" in chat_surface_target

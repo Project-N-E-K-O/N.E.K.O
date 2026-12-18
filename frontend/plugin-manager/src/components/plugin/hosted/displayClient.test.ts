@@ -107,6 +107,37 @@ describe('shared display document lifecycle', () => {
       state: { mode: 'normal', supportedModes: ['focus'] },
     })
   })
+  it('does not let a handled Escape swallow an immediate follow-up Escape, while still deduplicating unhandled and repeat presses', async () => {
+    const { child, post, show, respond } = client('static')
+    show({ mode: 'focus', supportedModes: ['focus'] })
+    post.mockClear()
+
+    // First Escape is consumed by a plugin modal; an auto-repeat from holding it
+    // must not exit focus mode, whereas a distinct follow-up Escape before the
+    // first event's timeout runs must still exit focus mode once.
+    const handled = new child.KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    child.dispatchEvent(handled)
+    handled.preventDefault()
+    child.dispatchEvent(new child.KeyboardEvent('keydown', { key: 'Escape', repeat: true }))
+    await flushKeyboard()
+    expect(post).not.toHaveBeenCalled()
+
+    const handledAgain = new child.KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    child.dispatchEvent(handledAgain)
+    handledAgain.preventDefault()
+    child.dispatchEvent(new child.KeyboardEvent('keydown', { key: 'Escape' }))
+    child.dispatchEvent(new child.KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushKeyboard()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls[0]![0]).toMatchObject({
+      method: 'display.exit',
+      payload: { reason: 'escape' },
+    })
+    respond(post.mock.calls[0]![0] as Request, {
+      status: 'applied',
+      state: { mode: 'normal', supportedModes: ['focus'] },
+    })
+  })
   it('disposes a document, cancels confirmation, and aborts readonly queries', async () => {
     const { child, api, post, show } = client('static')
     const identity = show()

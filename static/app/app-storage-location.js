@@ -56,6 +56,7 @@
         completionNoticeDeferredKey: '',
         completionCard: null,
         completionTitle: null,
+        completionPaths: null,
         completionTarget: null,
         completionRetained: null,
         completionRetainedLabel: null,
@@ -153,6 +154,25 @@
         } catch (_) {}
     }
 
+    function retainedHobbyPaths(migration, key) {
+        var paths = migration && migration[key || 'retained_hobby_paths'];
+        if (!Array.isArray(paths)) return [];
+        return Array.from(new Set(paths.filter(function (path) {
+            return typeof path === 'string' && path.trim();
+        })));
+    }
+
+    function withRetainedHobbyPaths(message, migration) {
+        var paths = retainedHobbyPaths(migration);
+        var locations = retainedHobbyPaths(migration, 'unverified_hobby_paths');
+        var lines = [message];
+        if (paths.length) lines.push(translate('storage.retainedHobbyPaths',
+            '请记下这些位置，核对作品并单独备份。副本不会随数据迁移，也不会自动备份或删除。'), ...paths);
+        if (locations.length) lines.push(translate('storage.unverifiedHobbyPaths',
+            '以下是上次记录的位置，无法确认当前目录是否仍是原副本。请先核对内容，再单独备份。'), ...locations);
+        return lines.filter(Boolean).join('\n');
+    }
+
     function buildCompletionNoticeDismissKey(notice) {
         if (!notice || typeof notice !== 'object') {
             return '';
@@ -175,6 +195,10 @@
         if (skipped) {
             parts.push(skipped);
         }
+        var copies = retainedHobbyPaths(notice);
+        if (copies.length) parts.push(copies);
+        var locations = retainedHobbyPaths(notice, 'unverified_hobby_paths');
+        if (locations.length) parts.push({ unverified: locations });
         return JSON.stringify(parts);
     }
 
@@ -184,7 +208,7 @@
     }
 
     function dismissCompletionNotice() {
-        if (state.completionNotice && state.completionNotice.completed === true) {
+        if (state.completionNotice && (state.completionNotice.completed || state.completionNotice.copiesOnly)) {
             writeStorageItem(
                 STORAGE_COMPLETION_NOTICE_DISMISSED_KEY,
                 buildCompletionNoticeDismissKey(state.completionNotice)
@@ -521,6 +545,7 @@
             warning_codes: normalizeWarningCodes(payload.warning_codes),
             restart_mode: String(payload.restart_mode || 'migrate_after_shutdown').trim(),
             target_has_existing_content: payload.target_has_existing_content === true,
+            target_work_revision: typeof payload.target_work_revision === 'string' ? payload.target_work_revision : '',
             requires_existing_target_confirmation: payload.requires_existing_target_confirmation === true,
             existing_target_confirmation_message: String(payload.existing_target_confirmation_message || '').trim(),
             blocking_error_code: String(payload.blocking_error_code || '').trim(),
@@ -765,6 +790,20 @@
         }
     }
 
+    function needsMigrationUpgrade(payload) {
+        var migration = payload && payload.migration;
+        var currentRoot = payload && (payload.current_root || payload.effective_root);
+        return !!(migration && migration.status === 'failed'
+            && migration.error_code === 'migration_requires_newer_version'
+            && (!payload.migration_stage || payload.migration_stage === 'failed')
+            && (!currentRoot || pathEquals(currentRoot, migration.source_root)));
+    }
+
+    function migrationUpgradeMessage() {
+        return translate('storage.migrationRequiresNewerVersion',
+            '当前版本无法迁移作品。请选择“保持当前路径”继续使用原目录，更新到支持作品迁移的版本后再发起迁移。');
+    }
+
     function updateSelectionSummary() {
         if (!state.bootstrap) return;
 
@@ -794,7 +833,10 @@
             );
         } else if (state.bootstrap.recovery_required) {
             state.banner.hidden = false;
-            state.banner.textContent = translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            var recovery = needsMigrationUpgrade(state.bootstrap)
+                ? migrationUpgradeMessage()
+                : translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            state.banner.textContent = withRetainedHobbyPaths(recovery, state.bootstrap.migration);
         } else {
             state.banner.hidden = true;
             state.banner.textContent = '';
@@ -1159,7 +1201,15 @@
                     percent = 100;
                     activeIndex = 2;
                     var migrationPayload = statusPayload && statusPayload.migration;
-                    if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
+                    if (needsMigrationUpgrade(statusPayload)) {
+                        label = migrationUpgradeMessage();
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_keep_failed') {
+                        label = translate('storage.progressHobbyKeepFailed', '未能另存作品。请保留原件和下方事务目录，关闭占用相关文件的程序后重启应用重试。若仍无法恢复，请联系支持人员。');
+                        if (migrationPayload.transaction_root) label += '\n' + migrationPayload.transaction_root;
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_stage_review') {
+                        label = translate('storage.progressHobbyStageReview', '暂存的作品与原件不一致，迁移已暂停。请保留原件和下方事务目录，联系支持人员核对后再继续。')
+                            + ' ' + maintenanceTransactionPath(migrationPayload);
+                    } else if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
                         // Nothing is rolled back until the source is back; tell
                         // the user which directory that is instead of "waiting".
                         label = translate('storage.progressSourceMissing', '原始数据目录或其中的数据不见了，迁移已暂停，新旧两边的数据都原样保留。请把原始数据目录恢复原样后重启：')
@@ -1178,6 +1228,7 @@
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
+                    label = withRetainedHobbyPaths(label, migrationPayload);
                     break;
                 default:
                     percent = isRebindOnly ? 38 : 14;
@@ -1341,6 +1392,7 @@
 
         state.completionCard = card;
         state.completionTitle = title;
+        state.completionPaths = pathList;
         state.completionRetainedLabel = retainedItem.children[0];
         state.completionOpenTargetButton = openTargetButton;
         state.completionOpenRetainedButton = openRetainedButton;
@@ -1365,7 +1417,7 @@
             return !!(
                 target
                 && target.closest
-                && target.closest('button, a, input, textarea, select, [role="button"]')
+                && target.closest('button, a, input, textarea, select, [role="button"], .storage-location-completion-skipped')
             );
         }
 
@@ -1423,7 +1475,8 @@
     function applyCompletionNotice(notice) {
         state.completionNotice = notice && typeof notice === 'object' ? notice : null;
         var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
-        if (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists)) {
+        var copiesOnly = state.completionNotice && state.completionNotice.copiesOnly;
+        if (!copiesOnly && (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists))) {
             if (state.completionCard) {
                 state.completionCard.hidden = true;
             }
@@ -1449,6 +1502,15 @@
         }
 
         var card = buildCompletionNoticeCard();
+        state.completionPaths.hidden = !!copiesOnly;
+        if (copiesOnly) {
+            state.completionTitle.textContent = translate('storage.retainedHobbyTitle', '另存的作品副本');
+            state.completionSkipped.textContent = withRetainedHobbyPaths('', state.completionNotice);
+            state.completionSkipped.hidden = false;
+            state.completionCleanupButton.hidden = true;
+            card.hidden = false;
+            return;
+        }
         state.completionTitle.textContent = targetAccepted
             ? translate('storage.acceptTargetCompleted', '已使用目标目录的现有数据')
             : translate('storage.completionTitle', '存储迁移已完成');
@@ -1464,7 +1526,7 @@
         state.completionOpenRetainedButton.hidden = !state.completionNotice.retained_root_exists
             || !String(state.completionNotice.retained_root || '').trim();
         state.completionCleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
-        var skippedText = describeV1CatchUpSkipped(state.completionNotice);
+        var skippedText = withRetainedHobbyPaths(describeV1CatchUpSkipped(state.completionNotice), state.completionNotice);
         state.completionSkipped.textContent = skippedText;
         state.completionSkipped.hidden = !skippedText;
         card.hidden = false;
@@ -1508,7 +1570,22 @@
             var statusPayload = await fetchStorageLocationStatus();
             if (generation !== state.completionPollGeneration) return false;
             if (statusPayload && statusPayload.ready === true) {
-                applyCompletionNotice(statusPayload.completion_notice);
+                var notice = statusPayload.completion_notice;
+                var migration = statusPayload.migration || {};
+                var copies = {
+                    retained_hobby_paths: retainedHobbyPaths(migration),
+                    unverified_hobby_paths: retainedHobbyPaths(migration, 'unverified_hobby_paths')
+                };
+                if (notice && migration.status === 'completed') {
+                    notice = Object.assign({}, notice, copies);
+                }
+                // Returning to the source is not a completed migration. No cleanup action.
+                if ((!migration.status || migration.status === 'failed')
+                    && (copies.retained_hobby_paths.length || copies.unverified_hobby_paths.length)) {
+                    applyCompletionNotice(Object.assign({ copiesOnly: true }, copies));
+                    return true;
+                }
+                applyCompletionNotice(notice);
                 return !!(
                     statusPayload.completion_notice
                     && statusPayload.completion_notice.completed === true
@@ -1709,6 +1786,7 @@
                     canContinue: true,
                     reason: 'continue_current_session',
                 });
+                scheduleCompletionNoticePolling();
                 return;
             }
 
@@ -1771,10 +1849,10 @@
                     failureCount = 0;
                     pollIntervalMs = Number(statusPayload.poll_interval_ms || 0);
 
-                    // A repaired root can still require /select in the restarted process.
-                    // Keep the barrier and poll ownership until we have its current paths.
-                    var refreshSelection = readRetryMs !== null && !statusPayload.error_code
-                        && shouldShowSelectionView(statusPayload);
+                    // A repaired root or a safely stopped migration can require /select.
+                    // Keep the barrier and poll ownership until we have the current paths.
+                    var refreshSelection = (readRetryMs !== null || needsMigrationUpgrade(statusPayload))
+                        && !statusPayload.error_code && shouldShowSelectionView(statusPayload);
                     if (refreshSelection) {
                         statusPayload = await fetchStorageLocationBootstrap();
                         if (state.maintenancePollPromise !== poll) return;
@@ -1936,7 +2014,14 @@
     }
 
     async function requestRestart() {
-        if (!state.pendingSelection.path) {
+        var selection = state.pendingSelection;
+        var targetPath = selection.path;
+        var source = selection.source;
+        function isCurrent(preflight) {
+            return state.pendingSelection === selection && selection.preflight === preflight
+                && selection.path === targetPath && selection.source === source;
+        }
+        if (!targetPath || !selection.preflight) {
             setSelectionStatusByKey('storage.selectPathRequired', '请先提供目标路径。', true);
             return;
         }
@@ -1945,15 +2030,11 @@
         setSelectionStatus('', false);
 
         try {
-            var confirmExistingTargetContent = false;
             while (true) {
-                var preflight = state.pendingSelection.preflight || {};
-                if (!confirmExistingTargetContent && preflight.requires_existing_target_confirmation === true) {
-                    if (!confirmExistingTargetContentForRestart(preflight)) {
-                        return;
-                    }
-                    confirmExistingTargetContent = true;
-                }
+                var preflight = selection.preflight;
+                var needsConfirmation = preflight.requires_existing_target_confirmation === true;
+                if (needsConfirmation && !confirmExistingTargetContentForRestart(preflight)) return;
+                if (!isCurrent(preflight)) return;
 
                 var response = await fetch('/api/storage/location/restart', {
                     method: 'POST',
@@ -1962,9 +2043,10 @@
                         'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
-                        selected_root: state.pendingSelection.path,
-                        selection_source: state.pendingSelection.source || 'user_selected',
-                        confirm_existing_target_content: confirmExistingTargetContent
+                        selected_root: targetPath,
+                        selection_source: source || 'user_selected',
+                        target_work_revision: preflight.target_work_revision || undefined,
+                        confirm_existing_target_content: needsConfirmation
                     })
                 });
 
@@ -1974,22 +2056,19 @@
                 } catch (_) {}
 
                 if (!response.ok) {
+                    if (!isCurrent(preflight)) return;
                     if (payload && state.previewPanel) {
-                        state.pendingSelection.preflight = extractPreflightDetails(payload, state.pendingSelection.path);
-                        updateRestartPreviewPreflight(state.pendingSelection.preflight);
-                        state.previewPanel.hidden = false;
-                    }
-                    if (
-                        payload
-                        && payload.error_code === 'target_confirmation_required'
-                        && !confirmExistingTargetContent
-                        && state.pendingSelection.preflight.requires_existing_target_confirmation === true
-                    ) {
-                        if (!confirmExistingTargetContentForRestart(state.pendingSelection.preflight)) {
-                            return;
+                        var updated = extractPreflightDetails(payload, targetPath);
+                        if (pathEquals(updated.target_root, targetPath)) {
+                            updateRestartPreviewPreflight(updated);
+                            state.previewPanel.hidden = false;
+                            if (payload.error_code === 'target_confirmation_required') {
+                                // A changed preview needs its own answer. Never repeat an accepted request.
+                                selection.preflight = updated;
+                                if (!needsConfirmation && !updated.blocking_error_code
+                                    && updated.requires_existing_target_confirmation) continue;
+                            }
                         }
-                        confirmExistingTargetContent = true;
-                        continue;
                     }
                     throw new Error(
                         extractResponseError(
@@ -2509,6 +2588,7 @@
         }
         state.completionCard = null;
         state.completionTitle = null;
+        state.completionPaths = null;
         state.completionTarget = null;
         state.completionRetained = null;
         state.completionRetainedLabel = null;

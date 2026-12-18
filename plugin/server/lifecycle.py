@@ -193,55 +193,47 @@ class ServerLifecycleService:
 
     @staticmethod
     def _clear_runtime_state() -> None:
-        with state.acquire_plugin_hosts_write_lock():
-            stale_hosts = list(state.plugin_hosts.items())
-            for plugin_id, host in stale_hosts:
-                process_obj = getattr(host, "process", None)
-                if process_obj is None:
-                    continue
+        stale_hosts = state.runtime_registry.clear_all(clear_lazy_state=False)
+        for plugin_id, host in stale_hosts:
+            process_obj = getattr(host, "process", None)
+            if process_obj is None:
+                continue
+            try:
+                is_alive = bool(process_obj.is_alive())
+            except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
+                is_alive = False
+            if not is_alive:
+                continue
+            try:
+                process_obj.terminate()
+                process_obj.join(timeout=1.0)
+            except (AttributeError, RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "failed to terminate stale plugin process: plugin_id={}, err_type={}, err={}",
+                    plugin_id,
+                    type(exc).__name__,
+                    str(exc),
+                )
+                continue
+            try:
+                still_alive = bool(process_obj.is_alive())
+            except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
+                still_alive = False
+            if still_alive:
                 try:
-                    is_alive = bool(process_obj.is_alive())
-                except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
-                    is_alive = False
-                if not is_alive:
-                    continue
-                try:
-                    process_obj.terminate()
-                    process_obj.join(timeout=1.0)
+                    process_obj.kill()
+                    process_obj.join(timeout=0.5)
                 except (AttributeError, RuntimeError, OSError, TypeError, ValueError) as exc:
                     logger.warning(
-                        "failed to terminate stale plugin process: plugin_id={}, err_type={}, err={}",
+                        "failed to kill stale plugin process: plugin_id={}, err_type={}, err={}",
                         plugin_id,
                         type(exc).__name__,
                         str(exc),
                     )
-                    continue
-                try:
-                    still_alive = bool(process_obj.is_alive())
-                except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
-                    still_alive = False
-                if still_alive:
-                    try:
-                        process_obj.kill()
-                        process_obj.join(timeout=0.5)
-                    except (AttributeError, RuntimeError, OSError, TypeError, ValueError) as exc:
-                        logger.warning(
-                            "failed to kill stale plugin process: plugin_id={}, err_type={}, err={}",
-                            plugin_id,
-                            type(exc).__name__,
-                            str(exc),
-                        )
-                    else:
-                        logger.debug("killed stale plugin process after terminate timeout: plugin_id={}", plugin_id)
                 else:
-                    logger.debug("cleaned stale plugin process: plugin_id={}", plugin_id)
-            state.plugin_hosts.clear()
-
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-
-        with state.acquire_event_handlers_write_lock():
-            state.event_handlers.clear()
+                    logger.debug("killed stale plugin process after terminate timeout: plugin_id={}", plugin_id)
+            else:
+                logger.debug("cleaned stale plugin process: plugin_id={}", plugin_id)
 
     def _delivery_path_threads_alive(self) -> bool:
         """Whether the components a latched path promises are still running.
@@ -1256,12 +1248,7 @@ class ServerLifecycleService:
         # Keep the shutdown latch closed until then: an old reload may still finish.
         _lifecycle_module._hot_reload_failed.clear()
         try:
-            with state.acquire_plugin_hosts_write_lock():
-                state.plugin_hosts.clear()
-            with state.acquire_plugins_write_lock():
-                state.plugins.clear()
-            with state.acquire_event_handlers_write_lock():
-                state.event_handlers.clear()
+            state.runtime_registry.clear_all(clear_lazy_state=True)
         except Exception as exc:
             had_errors = True
             logger.warning("failed to clear plugin registry during shutdown: {}", exc)

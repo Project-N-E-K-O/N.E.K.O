@@ -60,7 +60,13 @@ class _FakeQueue:
 
     def put(self, item):
         self.messages.append(item)
-        if item == ("__interrupt__", None):
+        if (
+            isinstance(item, tuple)
+            and len(item) == 2
+            and item[0] == "__interrupt__"
+            and isinstance(item[1], int)
+            and not isinstance(item[1], bool)
+        ):
             self.interrupt_enqueued.set()
 
     def empty(self):
@@ -247,7 +253,11 @@ async def test_pipeline_clear_resets_the_done_ledger_with_the_interrupt():
 
     await _clear_pipeline(mgr)
 
-    assert mgr.tts_request_queue.messages == [("__interrupt__", None)]
+    assert len(mgr.tts_request_queue.messages) == 1
+    assert mgr.tts_request_queue.messages[0][0] == "__interrupt__"
+    assert isinstance(mgr.tts_request_queue.messages[0][1], int)
+    assert not isinstance(mgr.tts_request_queue.messages[0][1], bool)
+    assert mgr.tts_request_queue.messages[0][1] >= 1
     assert mgr._tts_done_queued_for_turn is False
     assert mgr._tts_done_pending_until_ready is False
 
@@ -268,9 +278,13 @@ async def _cancel_inside_the_interrupt_sleep(mgr):
         (await asyncio.gather(task, return_exceptions=True))[0],
         asyncio.CancelledError,
     )
-    assert mgr.tts_request_queue.messages == [("__interrupt__", None)], (
-        "test must cancel after the interrupt was queued, or it proves nothing"
-    )
+    assert (
+        len(mgr.tts_request_queue.messages) == 1
+        and mgr.tts_request_queue.messages[0][0] == "__interrupt__"
+        and isinstance(mgr.tts_request_queue.messages[0][1], int)
+        and not isinstance(mgr.tts_request_queue.messages[0][1], bool)
+        and mgr.tts_request_queue.messages[0][1] >= 1
+    ), "test must cancel after the interrupt was queued, or it proves nothing"
 
 
 @pytest.mark.asyncio

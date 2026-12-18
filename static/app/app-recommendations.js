@@ -17,6 +17,7 @@
     const placeholders = new Map();
     const retiredIds = new Set();
     let snapshotRequestId = '';
+    let pendingSnapshot = null;
     let flushing = null;
     let queue = [];
     let retryTimer = null;
@@ -185,12 +186,40 @@
         void refreshCapture();
     }
     window.nekoFeedbackCapture = { capture: captureContext, refresh: refreshCapture };
-    const requestSnapshot = () => {
-        if (!disposed && hasCharacter() && typeof window.__nekoBroadcastChatMirror === 'function') {
-            snapshotRequestId = uid();
-            window.__nekoBroadcastChatMirror({ type: 'recommendation_request', requestId: snapshotRequestId, character: currentCharacter() });
+    const roleScoped = window.document?.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
+    function sendSnapshotWhenReady(event) {
+        if (!pendingSnapshot || disposed) return;
+        const { character } = pendingSnapshot;
+        if (roleScoped) {
+            const pin = window.nekoWindowRole?.pinnedName;
+            const identity = window.appChatAvatarState?.getIdentity?.();
+            const changedIdentity = identity?.uid && (identity.name !== character
+                || (pendingSnapshot.uid && pendingSnapshot.uid !== identity.uid));
+            if (event?.detail?.reason === 'switch-start' || !hasCharacter() || currentCharacter() !== character
+                || (pin && pin !== character) || changedIdentity) {
+                pendingSnapshot = null;
+                return;
+            }
+            // A restored page can have a UID before the switch settles, or
+            // settle before the UID arrives. Bind the first UID and wait for both.
+            if (!identity?.uid) return;
+            pendingSnapshot.uid = identity.uid;
+            if (window.appState?.isSwitchingCatgirl) return;
         }
-    };
+        pendingSnapshot = null;
+        snapshotRequestId = uid();
+        window.__nekoBroadcastChatMirror({ type: 'recommendation_request', requestId: snapshotRequestId, character });
+    }
+    function requestSnapshot() {
+        if (disposed || !hasCharacter() || typeof window.__nekoBroadcastChatMirror !== 'function') return;
+        snapshotRequestId = '';
+        pendingSnapshot ??= { character: currentCharacter() };
+        sendSnapshotWhenReady();
+    }
+    if (roleScoped) {
+        window.addEventListener('chat-avatar-display-updated', sendSnapshotWhenReady);
+        window.addEventListener('neko-character-switch-settled', sendSnapshotWhenReady);
+    }
     function observePageConfig() {
         // The templates load index.js after this controller, so its readiness
         // promise may only exist by DOMContentLoaded. Subscribe once per promise.
@@ -233,6 +262,7 @@
     window.addEventListener('react-chat-window:messages-cleared', () => {
         lifecycleEpoch++;
         snapshotRequestId = '';
+        pendingSnapshot = null;
         const ids = Array.from(messages.keys());
         retire(ids);
         closePlaceholders();
@@ -730,6 +760,7 @@
         for (const id of musicCountdowns.keys()) cancelMusicCountdown(id);
         inFlight.clear();
         snapshotRequestId = '';
+        pendingSnapshot = null;
         closePlaceholders();
     });
     window.addEventListener('pageshow', () => {

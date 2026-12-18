@@ -51,6 +51,7 @@ from memory.long_term_sync import FactEvidenceUnavailable
 from . import gates, outbox_infra, review, runtime
 from ._shared import logger
 from .gates import _INITIAL_DELAY_SIGNAL
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from .rows import (
     _coerce_db_ts,
     _extract_role_tagged_messages_from_rows,
@@ -695,14 +696,17 @@ async def _run_path_b(name: str, state: dict) -> None:
     state['b_extract_failures'] = {}
 
 
-async def _periodic_signal_extraction_loop():
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
     """Polls every EVIDENCE_SIGNAL_CHECK_INTERVAL_SECONDS; when the trigger condition is
     met, runs Stage-1 + Stage-2 + signal dispatch for each neko (RFC §3.4.3).
 
     First run delayed by _INITIAL_DELAY_SIGNAL seconds (staggered against the other background loops).
     """
-    await asyncio.sleep(_INITIAL_DELAY_SIGNAL)
-    while True:
+    async def _tick() -> None:
         # Strong memory disabled: stop Stage-1 + Stage-2 evidence extraction entirely. These are
         # evidence-RFC's largest token costs (polling every 40s, with two LLM calls
         # on trigger and thinking enabled in Stage-2). evidence_score then stops changing;
@@ -731,16 +735,14 @@ async def _periodic_signal_extraction_loop():
                         )
             except Exception as e:
                 logger.debug(f"[SignalLoop] 关态 cursor 推进 batch 失败: {e}")
-            await asyncio.sleep(EVIDENCE_SIGNAL_CHECK_INTERVAL_SECONDS)
-            continue
+            return
 
         try:
             character_data = await runtime._config_manager.aload_characters()
             catgirl_names = list(character_data.get('猫娘', {}).keys())
         except Exception as e:
             logger.debug(f"[SignalLoop] 加载角色列表失败: {e}")
-            await asyncio.sleep(EVIDENCE_SIGNAL_CHECK_INTERVAL_SECONDS)
-            continue
+            return
 
         now = datetime.now()
         # Snapshot counters in the same event-loop turn as the SQL window end.
@@ -933,7 +935,24 @@ async def _periodic_signal_extraction_loop():
                 return_exceptions=True,
             )
 
-        await asyncio.sleep(EVIDENCE_SIGNAL_CHECK_INTERVAL_SECONDS)
+    if single_tick:
+        await _tick()
+        return
+    await default_loop_scheduler.run_loop("signal_extraction", tick_override=_tick)
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="signal_extraction",
+        tick=lambda: _periodic_signal_extraction_loop(single_tick=True),
+        initial_delay=lambda: _INITIAL_DELAY_SIGNAL,
+        interval=lambda: EVIDENCE_SIGNAL_CHECK_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="SignalLoop",
+        loop_factory=lambda: _periodic_signal_extraction_loop(),
+    ),
+    replace=True,
+)
 
 
 # ── memory-evidence-rfc §3.4.5: negative-keyword hook helpers ───────

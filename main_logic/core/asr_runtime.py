@@ -41,6 +41,10 @@ from main_logic.asr_client.runtime import (
     SpeakerShadowFactory,
 )
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
+from main_logic.session_state import (
+    set_manager_hot_swap_imminent,
+    set_manager_voice_turn_wrap_up_hold,
+)
 from main_logic.voice_input import (
     BuiltinVoiceInputConsumer,
     VoiceInputConsumerCapabilities,
@@ -1829,7 +1833,7 @@ class AsrRuntimeMixin:
         still speaking. One hold at a time: a newer voice turn takes it over.
         See ``TurnMixin._voice_turn_holds_owed_wrap_up``.
         """
-        self._voice_turn_wrap_up_hold = turn_id
+        set_manager_voice_turn_wrap_up_hold(self, turn_id)
 
     def _release_voice_turn_wrap_up_hold(self, turn_id: str | None) -> None:
         """Voice turn ``turn_id`` ended (None: every turn): release its hold.
@@ -1846,7 +1850,7 @@ class AsrRuntimeMixin:
         hold = getattr(self, "_voice_turn_wrap_up_hold", None)
         if hold is None or (turn_id is not None and hold != turn_id):
             return
-        self._voice_turn_wrap_up_hold = None
+        set_manager_voice_turn_wrap_up_hold(self, None)
         if not getattr(self, "_turn_wrap_up_owed", False):
             return
         settle = getattr(self, "_settle_owed_turn_wrap_up", None)
@@ -2510,7 +2514,7 @@ class AsrRuntimeMixin:
                         ):
                             return
                         self.is_flushing_hot_swap_cache = False
-                        self.is_hot_swap_imminent = False
+                        set_manager_hot_swap_imminent(self, False)
                         flush_complete = True
                         return
                 if time.monotonic() >= flush_deadline:
@@ -2523,7 +2527,7 @@ class AsrRuntimeMixin:
                 if not flush_complete:
                     damaged_frames.extend(self.hot_swap_audio_cache.drain())
                     self.is_flushing_hot_swap_cache = False
-                    self.is_hot_swap_imminent = False
+                    set_manager_hot_swap_imminent(self, False)
             # One abort invalidates the whole candidate turn, however many
             # damaged tokens remain current. rebound_to_current_route covers the
             # frames whose send token was rebound onto the live session while

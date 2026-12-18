@@ -306,6 +306,7 @@ def test_soccer_direct_open_language_change_wins_inflight_character_response():
 def test_game_llm_paths_do_not_send_temperature_kwarg():
     assert check_no_temperature.main([
         "main_routers/game_router",
+        "services/game",
         "main_logic/omni_offline_client",
     ]) == 0
 
@@ -800,8 +801,9 @@ def test_soccer_voice_chat_uses_official_host_microphone_bridge():
     assert "maxPreloadEntries" in audio_host
     assert "controller.dispose()" in audio_host
 
-    assert "document.getElementById('micButton')" in host_bridge
-    assert "micButton.click()" in host_bridge
+    assert "window.nekoSessionControl" in host_bridge
+    assert "sessionControl.startVoice(" in host_bridge
+    assert "micButton.click()" not in host_bridge
     assert "window.stopMicCapture" in host_bridge
     assert "routeMatches(request)" in host_bridge
     assert "setInterval(function () { broadcastState({}, false); }, STATE_POLL_INTERVAL_MS)" in host_bridge

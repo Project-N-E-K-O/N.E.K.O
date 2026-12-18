@@ -25,3 +25,16 @@ for file in static/pngtuber-catalog.json static/js/model_manager/pngtuber-downlo
     exit 1
   fi
 done
+
+for app_shell_file in \
+  neko-pet-shell.iife.js \
+  neko-chat-shell.iife.js \
+  neko-avatar-buttons-base.iife.js \
+  neko-minimized-preview.iife.js \
+  init.js; do
+  required_app_shell_file="static/dist/app-shell/$app_shell_file"
+  if [ ! -s "$required_app_shell_file" ]; then
+    echo "ERROR: missing or empty $required_app_shell_file after build_frontend.sh" >&2
+    exit 1
+  fi
+done

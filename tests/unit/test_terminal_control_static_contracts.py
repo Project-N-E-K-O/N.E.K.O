@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _read(relative: str) -> str:
-    return (ROOT / relative).read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts
+
+    return read_path_or_parts(ROOT / relative)
 
 
 def _frontend_sources() -> dict[str, str]:
@@ -172,6 +174,7 @@ READONLY_DROPPED = {
     "capture_bridge_response": "screen capture comes from the controller only",
     "capture_bridge_region_response": "screen capture comes from the controller only",
     "capture_bridge_computer_use_response": "screen capture comes from the controller only",
+    "browser_pairing": "pairing belongs only to the local controlling window",
     "reviewed_input_activity": "controller's own input bookkeeping",
     "proactive_vision_invalidate": "proactive vision follows the controller",
     # Connect-time handshakes: re-sent by the page when it takes control.
@@ -401,15 +404,22 @@ def test_floating_mic_button_id_still_matches_the_input_selector() -> None:
 
 
 def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
-    # While a handover is pending, goodbye mode's side "come back" button is
-    # blocked with a hint (its session start would be dropped). On a
-    # read-only page the survey lets only its skip button through. A renamed
-    # button would fall out of these selectors without any error.
+    # While a handover is pending, goodbye return-session starts are blocked
+    # programmatically via SessionControlStore (`canExecuteSessionAction`),
+    # because the legacy hidden #sidebar / #returnSessionButton DOM has been
+    # removed. On a read-only page the survey lets only its skip button
+    # through. A renamed button would fall out of these selectors without any
+    # error.
     control = _read("static/app/app-terminal-control.js")
-    assert "RETURN_SELECTOR = '#returnSessionButton'" in control
-    assert 'id="returnSessionButton"' in _read("templates/index.html")
+    assert "returnSessionButton" not in control
+    assert "#micButton" not in control
+    assert "actionName === 'returnSession'" in control
+    assert 'id="returnSessionButton"' not in _read("templates/index.html")
+    assert 'id="returnSessionButton"' not in _read("templates/chat.html")
     assert '#survey-modal-overlay button[type="button"]' in _read("static/app/app-readonly-lock.js")
-    survey = _read("static/app/app-ui/bootstrap-goodbye-and-toasts.js")
+    from tests.static_app_parts import read_path_or_parts
+
+    survey = read_path_or_parts(ROOT / "static/app/app-ui/bootstrap-goodbye-and-toasts.js")
     assert "skipBtn.type = 'button';" in survey
     assert "submitBtn.type = 'submit';" in survey, "only the skip button may be type=button"
 

@@ -52,6 +52,8 @@ X-Neko-Tool-Registration-Token: <token>
 | `role` | 存在するキャラクター名。`null` は現在の全ロール | `null` |
 | `source` | `clear` 用のライフサイクルタグ。プラグインは `plugin:<id>` を推奨 | `"external"` |
 | `timeout_seconds` | 0 より大きく 300 以下 | `30` |
+| `permissions` | 任意。プラグインホストが `plugin.toml` から解決した権限 ID の一覧 | `null` |
+| `risk_tier` | 任意。最高リスクティア（`"high"` / `"medium"` / `"low"` / `"safe"`） | `null` |
 
 登録は対象 registry の同名ツールを置換します。存在しない非 null の `role` は HTTP `404`、フィールド検証失敗は HTTP `422` です。
 
@@ -149,7 +151,7 @@ X-Neko-Tool-Registration-Token: <token>
 
 ## 一覧
 
-`GET /api/tools` は現在の全ロールを一覧し、`GET /api/tools?role=Lanlan` は 1 ロールだけを選びます。存在しない場合は HTTP `404` です。
+`GET /api/tools` は現在の全ロールを一覧し、`GET /api/tools?role=Lanlan` は 1 ロールだけを選びます。存在しない場合は HTTP `404` です。プラグインホストが `plugin.toml` から権限サマリーを解決したプラグインツールでは、読み取り専用の `permissions` と `risk_tier` が含まれます（`[permissions]` 未宣言、解析不能、組み込みツールなどの場合は `null`）。
 
 ```json
 {
@@ -161,7 +163,9 @@ X-Neko-Tool-Registration-Token: <token>
         "description": "Get weather for a location.",
         "source": "plugin:weather",
         "callback_url": "http://127.0.0.1:9333/tools/get_weather",
-        "is_remote": true
+        "is_remote": true,
+        "permissions": ["system.network:connect"],
+        "risk_tier": "high"
       }
     ]
   }

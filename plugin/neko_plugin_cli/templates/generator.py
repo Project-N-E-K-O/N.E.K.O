@@ -409,8 +409,6 @@ def _render_plugin_init(spec: PluginSpec) -> str:
     if "settings" in spec.features:
         imports.append("PluginSettings")
 
-    is_async = "async_support" in spec.features
-
     lines = [
         "from typing import Any",
         "",
@@ -446,32 +444,18 @@ def _render_plugin_init(spec: PluginSpec) -> str:
 
     # lifecycle
     if "lifecycle" in spec.features:
-        if is_async:
-            lines.extend([
-                "",
-                '    @lifecycle(id="startup")',
-                "    async def on_startup(self, **_):",
-                f'        self.logger.info("{spec.class_name} started")',
-                '        return Ok({"status": "ready"})',
-                "",
-                '    @lifecycle(id="shutdown")',
-                "    async def on_shutdown(self, **_):",
-                f'        self.logger.info("{spec.class_name} stopped")',
-                '        return Ok({"status": "stopped"})',
-            ])
-        else:
-            lines.extend([
-                "",
-                '    @lifecycle(id="startup")',
-                "    def on_startup(self, **_):",
-                f'        self.logger.info("{spec.class_name} started")',
-                '        return Ok({"status": "ready"})',
-                "",
-                '    @lifecycle(id="shutdown")',
-                "    def on_shutdown(self, **_):",
-                f'        self.logger.info("{spec.class_name} stopped")',
-                '        return Ok({"status": "stopped"})',
-            ])
+        lines.extend([
+            "",
+            '    @lifecycle(id="startup")',
+            "    async def on_startup(self, **_):",
+            f'        self.logger.info("{spec.class_name} started")',
+            '        return Ok({"status": "ready"})',
+            "",
+            '    @lifecycle(id="shutdown")',
+            "    async def on_shutdown(self, **_):",
+            f'        self.logger.info("{spec.class_name} stopped")',
+            '        return Ok({"status": "stopped"})',
+        ])
 
     # entry point
     if "entry_point" in spec.features:
@@ -497,18 +481,17 @@ def _render_plugin_init(spec: PluginSpec) -> str:
         lines.extend([
             "",
             '    @timer_interval(id="heartbeat", seconds=60, auto_start=True)',
-            "    def heartbeat(self, **_):",
+            "    async def heartbeat(self, **_):",
             '        self.logger.debug("heartbeat")',
             '        return Ok({"alive": True})',
         ])
 
     # message
     if "message" in spec.features:
-        async_kw = "async " if is_async else ""
         lines.extend([
             "",
             '    @message(id="handle_message", auto_start=True)',
-            f"    {async_kw}def handle_message(self, text: str = \"\", **_):",
+            '    async def handle_message(self, text: str = "", **_):',
             '        self.logger.info(f"Received: {text}")',
             '        return Ok({"handled": True})',
         ])

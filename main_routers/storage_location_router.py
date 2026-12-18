@@ -79,6 +79,7 @@ from utils.storage_migration import (
     classify_entry_no_follow,
     copy_evidence_entries,
     create_pending_storage_migration,
+    target_work_revision,
     ensure_entry_parents,
     entry_parents_are_real_directories,
     delete_storage_migration,
@@ -157,6 +158,7 @@ class StorageLocationSelectionRequest(BaseModel):
     selected_root: str = Field(..., min_length=1, max_length=4096)
     selection_source: str = Field(default="user_selected", min_length=1, max_length=64)
     confirm_existing_target_content: bool = False
+    target_work_revision: str = Field(default="", max_length=64)
 
     @field_validator("selected_root", "selection_source")
     @classmethod
@@ -420,13 +422,6 @@ def _restore_state_file_from_preimage(path: Path, preimage: dict[str, Any]) -> N
 
 
 def _restore_storage_mutation_state(
-    config_manager, snapshot: dict[str, Any], *, anchor_root: Path,
-) -> None:
-    with root_state_transaction():
-        _restore_storage_mutation_state_locked(config_manager, snapshot, anchor_root=anchor_root)
-
-
-def _restore_storage_mutation_state_locked(
     config_manager,
     snapshot: dict[str, Any],
     *,
@@ -451,58 +446,59 @@ def _restore_storage_mutation_state_locked(
     ``_run_locked_storage_job``, which waits for the worker to finish before it
     propagates cancellation.
     """
-    # Empty snapshots mean writing never started; nonempty snapshots require byte pre-images, with missing fields never implying absent files.
-    if not snapshot:
-        logger.warning("skipping storage mutation rollback: snapshot was never taken")
-        return
+    with root_state_transaction():
+        # Empty snapshots mean writing never started; nonempty snapshots require byte pre-images, with missing fields never implying absent files.
+        if not snapshot:
+            logger.warning("skipping storage mutation rollback: snapshot was never taken")
+            return
 
-    failures: list[tuple[str, Path, BaseException]] = []
+        failures: list[tuple[str, Path, BaseException]] = []
 
-    for step, path_fn in (
-        ("migration", partial(get_storage_migration_path, anchor_root=anchor_root)),
-        ("policy", get_storage_policy_path),
-    ):
-        if not snapshot.get(f"include_{step}", True):
-            continue
-        state_path = path_fn(config_manager)
-        preimage = snapshot.get(f"{step}_preimage")
-        try:
-            if not isinstance(preimage, dict):
-                raise RuntimeError(f"missing {step} pre-image")
-            _restore_state_file_from_preimage(state_path, preimage)
-        except Exception as exc:
-            logger.exception("failed to restore %s, continuing remaining storage restores: %s", step, state_path)
-            failures.append((step, Path(state_path), exc))
-
-    # ---- Step three: root_state ----
-    previous_root_state = snapshot.get("root_state")
-    if isinstance(previous_root_state, dict):
-        # root_state uses loaded-value comparison instead of byte snapshots because rollback restores synthesized state
-        # reflecting original-path unavailability. Skip when disk already equals the snapshot,
-        # as in _restore_state_file_from_preimage: avoiding writes avoids failure.
-        # The shared recovery entry already holds root_state_transaction across reading and restoration writes.
-        root_state_path = Path(getattr(config_manager, "root_state_path", ""))
-        try:
+        for step, path_fn in (
+            ("migration", partial(get_storage_migration_path, anchor_root=anchor_root)),
+            ("policy", get_storage_policy_path),
+        ):
+            if not snapshot.get(f"include_{step}", True):
+                continue
+            state_path = path_fn(config_manager)
+            preimage = snapshot.get(f"{step}_preimage")
             try:
-                current_root_state = config_manager.load_raw_root_state(tolerate_replace=True)
-            except Exception:
-                current_root_state = None
-            if current_root_state == previous_root_state or (
-                "root_state_raw" in snapshot and current_root_state == snapshot["root_state_raw"]
-            ):
-                logger.info("[storage_location] root_state 已是快照内容，跳过回滚写入")
-            else:
-                config_manager.save_root_state(previous_root_state)
-        except Exception as exc:
-            logger.exception(
-                "[storage_location] 回滚 root_state 失败: %s",
-                root_state_path,
-            )
-            failures.append(("root_state", root_state_path, exc))
+                if not isinstance(preimage, dict):
+                    raise RuntimeError(f"missing {step} pre-image")
+                _restore_state_file_from_preimage(state_path, preimage)
+            except Exception as exc:
+                logger.exception("failed to restore %s, continuing remaining storage restores: %s", step, state_path)
+                failures.append((step, Path(state_path), exc))
 
-    # Attempt all three steps, then raise an aggregate error if any failed; return silently on full success.
-    if failures:
-        raise _StorageRollbackPartialError(failures)
+        # ---- Step three: root_state ----
+        previous_root_state = snapshot.get("root_state")
+        if isinstance(previous_root_state, dict):
+            # root_state uses loaded-value comparison instead of byte snapshots because rollback restores synthesized state
+            # reflecting original-path unavailability. Skip when disk already equals the snapshot,
+            # as in _restore_state_file_from_preimage: avoiding writes avoids failure.
+            # The shared recovery entry already holds root_state_transaction across reading and restoration writes.
+            root_state_path = Path(getattr(config_manager, "root_state_path", ""))
+            try:
+                try:
+                    current_root_state = config_manager.load_raw_root_state(tolerate_replace=True)
+                except Exception:
+                    current_root_state = None
+                if current_root_state == previous_root_state or (
+                    "root_state_raw" in snapshot and current_root_state == snapshot["root_state_raw"]
+                ):
+                    logger.info("[storage_location] root_state 已是快照内容，跳过回滚写入")
+                else:
+                    config_manager.save_root_state(previous_root_state)
+            except Exception as exc:
+                logger.exception(
+                    "[storage_location] 回滚 root_state 失败: %s",
+                    root_state_path,
+                )
+                failures.append(("root_state", root_state_path, exc))
+
+        # Attempt all three steps, then raise an aggregate error if any failed; return silently on full success.
+        if failures:
+            raise _StorageRollbackPartialError(failures)
 
 
 async def _run_locked_storage_job(job: Callable[[], Any]) -> Any:
@@ -698,6 +694,8 @@ async def _apply_storage_mutation_writes_or_rollback(
         # reject inside the transaction. Only a successful rollback may report
         # that latter conflict as a retryable model-workshop error.
         if not snapshot_out or snapshot_out.get("_write_outcome") == "rolled_back":
+            if isinstance(exc, StorageMigrationError) and exc.error_code == "target_confirmation_required":
+                return None, {"ok": False, "error_code": exc.error_code, "error": exc.message}
             blocked = _model_workshop_migration_error(exc)
             if blocked is not None:
                 return None, blocked
@@ -1041,8 +1039,17 @@ def _build_restart_preflight(
         blocking_error_code = "insufficient_space"
         blocking_error_message = "目标卷剩余空间不足，无法安全执行关闭后的迁移。"
 
+    revision = ""
+    if not blocking_error_code and not allow_existing_target_content:
+        try:
+            revision = target_work_revision(target_root)
+        except (OSError, StorageMigrationError):
+            blocking_error_code = "target_confirmation_required"
+            blocking_error_message = "无法核对目标作品，请刷新页面并重新选择目录后确认。"
+
     return {
         "target_root": str(target_root),
+        "target_work_revision": revision,
         "estimated_required_bytes": estimated_required_bytes,
         "target_free_bytes": target_free_bytes,
         "permission_ok": permission_ok,
@@ -2331,7 +2338,9 @@ async def _post_storage_location_select_locked(
                     }
 
                 def _recover_from_failed_migration() -> dict[str, Any]:
-                    delete_storage_migration(config_manager, anchor_root=anchor_root)
+                    delete_storage_migration(
+                        config_manager, anchor_root=anchor_root, recovering_original_root=True,
+                    )
                     recovered_policy = save_storage_policy(
                         config_manager,
                         selected_root=current_root,
@@ -2700,7 +2709,10 @@ async def _post_storage_location_restart_locked(
             }
 
         def _rebind_to_selected_root() -> None:
-            delete_storage_migration(config_manager, anchor_root=anchor_root)
+            delete_storage_migration(
+                config_manager, anchor_root=anchor_root,
+                recovering_original_root=True, keep_malformed_on_rebind=True,
+            )
             save_storage_policy(
                 config_manager,
                 selected_root=normalized_selected_root,
@@ -2790,6 +2802,7 @@ async def _post_storage_location_restart_locked(
             selection_source=payload.selection_source,
             anchor_root=anchor_root,
             confirmed_existing_target_content=bool(payload.confirm_existing_target_content),
+            expected_work_revision=payload.target_work_revision,
         )
         set_root_mode(
             config_manager,
@@ -2805,7 +2818,12 @@ async def _post_storage_location_restart_locked(
         write_guard=partial(model_workshop.prepare_migration, current_root, normalized_selected_root),
     )
     if write_error is not None:
-        response.status_code = 409 if write_error.get("error_code", "").startswith("model_workshop_") else 500
+        reason = write_error.get("error_code", "")
+        response.status_code = 409 if reason.startswith("model_workshop_") or reason == "target_confirmation_required" else 500
+        if reason == "target_confirmation_required":
+            restart_preflight = await asyncio.to_thread(
+                _build_restart_preflight, current_root, normalized_selected_root, config_manager=config_manager,
+            )
         return _restart_write_error(
             write_error, restart_mode="migrate_after_shutdown", preflight=restart_preflight,
         )

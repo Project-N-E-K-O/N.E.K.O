@@ -1,7 +1,5 @@
 """Scoped local references for remote voices, without vendor routing knowledge."""
 
-import asyncio
-import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,7 +9,11 @@ from uuid import uuid4
 from config import DEFAULT_CONFIG_DATA
 from utils.voice_config import is_imported_voice_ref
 
-VOICE_STORAGE_LOCK = threading.RLock()
+from .mutation_service import (
+    VOICE_STORAGE_LOCK,
+    get_mutation_service,
+)
+
 REMOTE_VOICE_BUCKET_PREFIX = "__REMOTE_VOICES__"
 
 
@@ -116,35 +118,37 @@ class ImportedVoiceStorageMixin:
     def import_remote_voice(self, scope_id, provider, remote_voice_id, voice_data):
         if not scope_id or not provider or not remote_voice_id:
             raise ValueError("VOICE_IMPORT_INVALID")
-        storage = self._load_voice_storage_for_write()
-        identity = {"scope_id": scope_id, "provider": provider}
-        if not self._imported_voice_scope_is_active(identity):
-            raise ValueError("VOICE_CONTEXT_CHANGED")
-        bucket = storage.setdefault(REMOTE_VOICE_BUCKET_PREFIX + scope_id, {})
-        for local_ref, metadata in bucket.items():
-            if isinstance(metadata, dict) and (
-                metadata.get("provider") == provider
-                and metadata.get("remote_voice_id") == remote_voice_id
-                and metadata.get("origin") == "import"
-            ):
-                return local_ref, deepcopy(metadata), False
-        local_ref = "voice_" + uuid4().hex
-        while any(local_ref in existing_bucket for existing_bucket in storage.values()):
+
+        def _mutate(storage: dict):
+            identity = {"scope_id": scope_id, "provider": provider}
+            if not self._imported_voice_scope_is_active(identity):
+                raise ValueError("VOICE_CONTEXT_CHANGED")
+            bucket = storage.setdefault(REMOTE_VOICE_BUCKET_PREFIX + scope_id, {})
+            for local_ref, metadata in bucket.items():
+                if isinstance(metadata, dict) and (
+                    metadata.get("provider") == provider
+                    and metadata.get("remote_voice_id") == remote_voice_id
+                    and metadata.get("origin") == "import"
+                ):
+                    return False, (local_ref, deepcopy(metadata), False)
             local_ref = "voice_" + uuid4().hex
-        now = datetime.now(timezone.utc).isoformat()
-        metadata = deepcopy(voice_data)
-        metadata.update({
-            "local_ref": local_ref, "scope_id": scope_id, "provider": provider,
-            "remote_voice_id": remote_voice_id, "source": "clone", "origin": "import",
-            "imported_at": now, "created_at": now,
-        })
-        metadata.setdefault("remote_created_at", None)
-        bucket[local_ref] = metadata
-        self.save_voice_storage(storage)
-        return local_ref, deepcopy(metadata), True
+            while any(local_ref in existing_bucket for existing_bucket in storage.values()):
+                local_ref = "voice_" + uuid4().hex
+            now = datetime.now(timezone.utc).isoformat()
+            metadata = deepcopy(voice_data)
+            metadata.update({
+                "local_ref": local_ref, "scope_id": scope_id, "provider": provider,
+                "remote_voice_id": remote_voice_id, "source": "clone", "origin": "import",
+                "imported_at": now, "created_at": now,
+            })
+            metadata.setdefault("remote_created_at", None)
+            bucket[local_ref] = metadata
+            return True, (local_ref, deepcopy(metadata), True)
+
+        return get_mutation_service(self).mutate_voice_storage(_mutate)
 
     async def aimport_remote_voice(self, scope_id, provider, remote_voice_id, voice_data):
-        return await asyncio.to_thread(
+        return await get_mutation_service(self).run_async(
             self.import_remote_voice, scope_id, provider, remote_voice_id, voice_data,
         )
 
@@ -154,41 +158,42 @@ class ImportedVoiceStorageMixin:
         return_receipt=False,
     ):
         """Update an owned record; a stale conditional refresh returns the stored winner."""
-        storage = self._load_voice_storage_for_write()
-        found = self._find_imported_voice(storage, local_ref)
-        if not found or found[1].get("scope_id") != scope_id:
-            raise ValueError("VOICE_CONTEXT_CHANGED")
-        if expected_operation_id is not None and (
-            found[1].get("overwrite_operation_id", "") != expected_operation_id
-        ):
-            raise ValueError("VOICE_CONTEXT_CHANGED")
-        revision = found[1].get("_record_revision", 0)
-        if type(revision) is not int or revision < 0:
-            raise ValueError("VOICE_STORAGE_INVALID")
-        if expected_record_revision is not None and revision != expected_record_revision:
-            # Scope and operation ownership were checked first. Return only an
-            # already persisted record, never the rejected upstream observation.
-            winner = deepcopy(found[1])
-            return ImportedVoiceWriteResult(False, winner) if return_receipt else winner
-        metadata = deepcopy(found[1])
-        immutable = {
-            "local_ref", "scope_id", "provider", "remote_voice_id", "source",
-            "origin", "imported_at", "created_at", "_record_revision",
-        }
-        metadata.update({key: deepcopy(value) for key, value in voice_data.items() if key not in immutable})
-        # Even a no-op write invalidates earlier observations. Missing on old
-        # records means zero; this counter is independent of vendor revisions.
-        metadata["_record_revision"] = revision + 1
-        storage[found[0]][local_ref] = metadata
-        self.save_voice_storage(storage)
-        saved = deepcopy(metadata)
-        return ImportedVoiceWriteResult(True, saved) if return_receipt else saved
+        def _mutate(storage: dict):
+            found = self._find_imported_voice(storage, local_ref)
+            if not found or found[1].get("scope_id") != scope_id:
+                raise ValueError("VOICE_CONTEXT_CHANGED")
+            if expected_operation_id is not None and (
+                found[1].get("overwrite_operation_id", "") != expected_operation_id
+            ):
+                raise ValueError("VOICE_CONTEXT_CHANGED")
+            revision = found[1].get("_record_revision", 0)
+            if type(revision) is not int or revision < 0:
+                raise ValueError("VOICE_STORAGE_INVALID")
+            if expected_record_revision is not None and revision != expected_record_revision:
+                # Scope and operation ownership were checked first. Return only an
+                # already persisted record, never the rejected upstream observation.
+                winner = deepcopy(found[1])
+                return False, ImportedVoiceWriteResult(False, winner) if return_receipt else winner
+            metadata = deepcopy(found[1])
+            immutable = {
+                "local_ref", "scope_id", "provider", "remote_voice_id", "source",
+                "origin", "imported_at", "created_at", "_record_revision",
+            }
+            metadata.update({key: deepcopy(value) for key, value in voice_data.items() if key not in immutable})
+            # Even a no-op write invalidates earlier observations. Missing on old
+            # records means zero; this counter is independent of vendor revisions.
+            metadata["_record_revision"] = revision + 1
+            storage[found[0]][local_ref] = metadata
+            saved = deepcopy(metadata)
+            return True, ImportedVoiceWriteResult(True, saved) if return_receipt else saved
+
+        return get_mutation_service(self).mutate_voice_storage(_mutate)
 
     async def aupdate_imported_voice(
         self, local_ref, scope_id, voice_data, *, expected_operation_id=None, expected_record_revision=None,
         return_receipt=False,
     ):
-        return await asyncio.to_thread(
+        return await get_mutation_service(self).run_async(
             self.update_imported_voice, local_ref, scope_id, voice_data,
             expected_operation_id=expected_operation_id,
             expected_record_revision=expected_record_revision,
@@ -204,58 +209,61 @@ class ImportedVoiceStorageMixin:
                 or not expected_operation_id or type(expected_record_revision) is not int
                 or expected_record_revision < 0):
             raise ValueError("VOICE_TRANSITION_INVALID")
-        storage = self._load_voice_storage_for_write()
-        found = self._find_imported_voice(storage, local_ref)
-        if not found or found[1].get("scope_id") != scope_id:
-            raise ValueError("VOICE_CONTEXT_CHANGED")
-        record = found[1]
-        revision = record.get("_record_revision", 0)
-        if type(revision) is not int or revision < 0:
-            raise ValueError("VOICE_STORAGE_INVALID")
-        if (record.get("overwrite_operation_id") != expected_operation_id
-                or revision != expected_record_revision
-                or (action != "abandon" and (
-                    record.get("overwrite_submission_phase") != "prepared"
-                    or record.get("overwrite_status") not in {"processing", "unknown"}))
-                or (action == "abandon" and (
-                    record.get("overwrite_status") != "unknown"
-                    or record.get("overwrite_abandon_revision") != revision))):
-            return ImportedVoiceWriteResult(False, deepcopy(record))
-        metadata = deepcopy(record)
-        if action == "submit":
-            metadata["overwrite_submission_phase"] = "submission_possible"
-        else:
-            metadata["overwrite_status"] = "failed"
-            metadata["overwrite_terminal_reason"] = (
-                "user_abandoned_unknown" if action == "abandon" else "not_submitted_recovered"
-            )
-            metadata["overwrite_abandon_revision"] = None
-        metadata["_record_revision"] = revision + 1
-        storage[found[0]][local_ref] = metadata
-        self.save_voice_storage(storage)
-        return ImportedVoiceWriteResult(True, deepcopy(metadata))
+
+        def _mutate(storage: dict):
+            found = self._find_imported_voice(storage, local_ref)
+            if not found or found[1].get("scope_id") != scope_id:
+                raise ValueError("VOICE_CONTEXT_CHANGED")
+            record = found[1]
+            revision = record.get("_record_revision", 0)
+            if type(revision) is not int or revision < 0:
+                raise ValueError("VOICE_STORAGE_INVALID")
+            if (record.get("overwrite_operation_id") != expected_operation_id
+                    or revision != expected_record_revision
+                    or (action != "abandon" and (
+                        record.get("overwrite_submission_phase") != "prepared"
+                        or record.get("overwrite_status") not in {"processing", "unknown"}))
+                    or (action == "abandon" and (
+                        record.get("overwrite_status") != "unknown"
+                        or record.get("overwrite_abandon_revision") != revision))):
+                return False, ImportedVoiceWriteResult(False, deepcopy(record))
+            metadata = deepcopy(record)
+            if action == "submit":
+                metadata["overwrite_submission_phase"] = "submission_possible"
+            else:
+                metadata["overwrite_status"] = "failed"
+                metadata["overwrite_terminal_reason"] = (
+                    "user_abandoned_unknown" if action == "abandon" else "not_submitted_recovered"
+                )
+                metadata["overwrite_abandon_revision"] = None
+            metadata["_record_revision"] = revision + 1
+            storage[found[0]][local_ref] = metadata
+            return True, ImportedVoiceWriteResult(True, deepcopy(metadata))
+
+        return get_mutation_service(self).mutate_voice_storage(_mutate)
 
     async def atransition_imported_voice_overwrite(
         self, local_ref, scope_id, *, action, expected_operation_id, expected_record_revision,
     ):
-        return await asyncio.to_thread(
+        return await get_mutation_service(self).run_async(
             self.transition_imported_voice_overwrite, local_ref, scope_id, action=action,
             expected_operation_id=expected_operation_id, expected_record_revision=expected_record_revision,
         )
 
     @voice_storage_transaction
     def delete_imported_voice(self, local_ref):
-        storage = self._load_voice_storage_for_write()
-        found = self._find_imported_voice(storage, local_ref)
-        if not found:
-            return False
-        # Retain the operation owner until remote completion/failure is proven.
-        # Otherwise reimport creates a fresh UUID and bypasses the pending guard.
-        if found[1].get("overwrite_status") in {"processing", "unknown"}:
-            raise ValueError("VOICE_OPERATION_IN_PROGRESS")
-        del storage[found[0]][local_ref]
-        self.save_voice_storage(storage)
-        return True
+        def _mutate(storage: dict):
+            found = self._find_imported_voice(storage, local_ref)
+            if not found:
+                return False, False
+            # Retain the operation owner until remote completion/failure is proven.
+            # Otherwise reimport creates a fresh UUID and bypasses the pending guard.
+            if found[1].get("overwrite_status") in {"processing", "unknown"}:
+                raise ValueError("VOICE_OPERATION_IN_PROGRESS")
+            del storage[found[0]][local_ref]
+            return True, True
+
+        return get_mutation_service(self).mutate_voice_storage(_mutate)
 
     async def adelete_imported_voice(self, local_ref):
-        return await asyncio.to_thread(self.delete_imported_voice, local_ref)
+        return await get_mutation_service(self).run_async(self.delete_imported_voice, local_ref)

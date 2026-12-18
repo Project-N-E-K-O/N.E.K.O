@@ -5,7 +5,14 @@ import shutil
 import pytest
 from pathlib import Path
 from tests.node_harness import run_node_script
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
+
+
+_TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
+
+
+def _normalize_contract_ts(source: str) -> str:
+    return _TS_ANY_PARAM_RE.sub(r"\1", source)
 
 
 class JavaScriptParts:
@@ -13,7 +20,7 @@ class JavaScriptParts:
         self.directory = directory
 
     def read_text(self, *, encoding: str) -> str:
-        return read_js_parts(self.directory, encoding=encoding)
+        return _normalize_contract_ts(read_js_parts(self.directory, encoding=encoding))
 
 
 APP_REACT_CHAT_WINDOW_PATH = JavaScriptParts(
@@ -332,7 +339,7 @@ def test_avatar_tool_result_names_track_the_current_participants():
         / "app-react-chat-window"
         / "geometry-and-messages.js"
     )
-    source = geometry_path.read_text(encoding="utf-8")
+    source = _normalize_contract_ts(read_path_or_parts(geometry_path))
 
     name_block = source.split("function getConfiguredAssistantName()", 1)[1].split(
         "function getCurrentAssistantName()",
@@ -386,8 +393,8 @@ def test_goodbye_composer_hidden_survives_surface_mode_switches():
     assert "function getEffectiveComposerHidden()" in source
     assert "function hasLocalGoodbyeModeSource()" in source
     assert "Standalone chat pages inherit window.isNekoGoodbyeModeActive" in source
-    assert "typeof window.isNekoGoodbyeModeActive === 'function'" in source
-    assert "&& window.isNekoGoodbyeModeActive()" in source
+    assert re.search(r"typeof (?:window|win)\.isNekoGoodbyeModeActive === 'function'", source)
+    assert re.search(r"&& (?:window|win)\.isNekoGoodbyeModeActive\(\)", source)
     assert "function getEffectiveComposerAttachmentsVisible()" in source
     assert "function syncComposerAttachmentsVisibility(previousVisible)" in source
     assert "!state.homeTutorialInputLocked" in effective_composer_hidden_block
@@ -473,27 +480,20 @@ def test_chat_templates_version_react_chat_bundle_from_react_assets():
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in chat_template
     assert 'neko-chat-window.css?v={{ react_chat_asset_version }}' in index_template
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in index_template
-    interpage_parts = (
-        'bootstrap-resources-and-model-reload.js',
-        'composer-voice-sync.js',
-        'cross-window-broadcast-and-bridge.js',
-        'guide-message-relay.js',
-        'guide-overlay.js',
-        'guide-targets.js',
-        'listeners-and-api.js',
-    )
-    for part_name in interpage_parts:
-        versioned_path = f'app-interpage/{part_name}?v={{{{ static_asset_version }}}}'
-        assert versioned_path in chat_template
-        assert versioned_path in index_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}' in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in index_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in chat_template
+    assert '/static/app/app-interpage/' not in index_template
+    assert '/static/app/app-interpage/' not in chat_template
 
 
 def test_static_app_part_filenames_are_semantic_not_numbered():
     app_root = Path(__file__).resolve().parents[2] / "static" / "app"
 
     for directory_name in ("app-react-chat-window", "app-ui", "app-interpage"):
-        part_names = [path.name for path in sorted((app_root / directory_name).glob("*.js"))]
-        assert part_names, f"no JavaScript parts found under {directory_name}"
+        part_names = [path.name for path in domain_source_paths(app_root / directory_name)]
+        assert part_names, f"no source parts found under {directory_name}"
         assert all(not re.match(r"^\d", name) for name in part_names), part_names
 
 
@@ -564,7 +564,7 @@ def test_chat_host_initial_surface_mode_prefers_template_override_before_storage
         "function persistChatSurfaceModePreference",
         1,
     )[0]
-    assert "var declaredModeAttr = body" in initial_reader_block
+    assert re.search(r"\b(?:var|const) declaredModeAttr = body", initial_reader_block)
     assert "body.getAttribute('data-initial-chat-surface-mode')" in initial_reader_block
     assert "declaredModeAttr ? normalizeChatSurfaceMode(declaredModeAttr) : ''" in initial_reader_block
     assert "normalizeChatSurfaceMode(body.getAttribute('data-initial-chat-surface-mode'))" not in initial_reader_block
@@ -584,11 +584,12 @@ def test_chat_host_initial_surface_mode_prefers_template_override_before_storage
         "function initAfterStorageBarrier()",
         1,
     )[0]
-    initial_assignment = "state.chatSurfaceMode = readInitialChatSurfaceMode();"
+    initial_assignment = "var initialSurfaceMode = readInitialChatSurfaceMode();"
     storage_read = "readChatSurfaceModePreference()"
 
     assert initial_assignment in init_block
-    assert init_block.index(initial_assignment) < init_block.index("lastRestorableChatSurfaceMode = state.chatSurfaceMode;")
+    assert "shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);" in init_block
+    assert init_block.index(initial_assignment) < init_block.index("shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);")
     assert storage_read not in init_block.split(initial_assignment, 1)[0]
 
 
@@ -599,16 +600,16 @@ def test_close_from_minimized_preserves_compact_surface_mode():
         "window.addEventListener('neko:main-ui-hidden-by-model-manager-changed'",
         1,
     )[0]
-    minimized_block = close_block.split("if (minimized)", 1)[1].split("overlay.hidden = true;", 1)[0]
+    minimized_block = close_block.split("if (isSurfaceMinimized() || shellMinimizedApplied)", 1)[1].split("overlay.hidden = true;", 1)[0]
 
     assert "state.chatSurfaceMode = 'full'" not in minimized_block
-    assert "minimized = false;" in minimized_block
+    assert "shellMinimizedApplied = false;" in minimized_block
     # closeWindow clears the minimized shell without routing through
     # setChatSurfaceMode, so it must restore the logical surface to the last
-    # restorable mode. Otherwise the next openWindow() rebuilds the React props
-    # with chatSurfaceMode:'minimized' and renders a blank body.
+    # restorable mode via the unified state machine. Otherwise the next
+    # openWindow() rebuilds the React props with chatSurfaceMode:'minimized'.
     assert (
-        "state.chatSurfaceMode = coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);"
+        "commitSurfaceMode(coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode),"
         in minimized_block
     )
     assert "syncChatSurfaceModeUI();" in minimized_block
@@ -619,28 +620,44 @@ def test_close_from_minimized_preserves_compact_surface_mode():
 def test_open_from_minimized_restores_surface_mode_before_mounting():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    open_block = source.split("function openWindow()", 1)[1].split(
-        "function closeWindow()",
+    open_block = source.split("function applyOpenWithIntent(", 1)[1].split(
+        "function openWindow(options)",
         1,
     )[0]
+    restore_branch = open_block.split("if (wasMinimized) {", 1)[1]
     # The minimized restore branch must reset the logical surface BEFORE
     # mountWindow() so React rebuilds the compact body instead of the blank
     # minimized surface — symmetric with closeWindow's reset.
-    restore_assignment = (
-        "state.chatSurfaceMode = coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);"
-    )
-    assert restore_assignment in open_block
-    assert open_block.index(restore_assignment) < open_block.index("if (!mountWindow())")
+    restore_assignment = "machine.commitLocalSurfaceMode(restoredMode,"
+    assert restore_assignment in restore_branch
+    assert restore_branch.index(restore_assignment) < restore_branch.index("!mountWindow()")
 
 
 def test_minimized_restore_uses_previous_real_surface_mode():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
     assert "lastRestorableChatSurfaceMode = 'compact';" in source
-    assert "var CHAT_SURFACE_MODE_SEQUENCE = ['compact', 'minimized'];" in source
-    assert "var COMPACT_CHAT_STATES = ['default', 'options', 'input'];" in source
+    assert "CHAT_SURFACE_MODE_SEQUENCE = ['compact', 'minimized']" in source
+    protocol_source = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "shared-contracts"
+        / "chat-surface-protocol.ts"
+    ).read_text(encoding="utf-8")
+    assert (
+        re.search(r"COMPACT_CHAT_STATES(?:\s*:\s*[^=]+)?\s*=\s*\['default', 'options', 'input'\]", source)
+        or (
+            "COMPACT_CHAT_STATES = VALID_COMPACT_CHAT_STATES" in source
+            and "'default'" in protocol_source
+            and "'options'" in protocol_source
+            and "'input'" in protocol_source
+        )
+    )
     assert "compactChatState: 'default'," in source
-    assert "return COMPACT_CHAT_STATES.indexOf(mode) >= 0 ? mode : 'default';" in source
+    assert re.search(
+        r"return (?:\(COMPACT_CHAT_STATES as readonly string\[\]\)|COMPACT_CHAT_STATES)\.indexOf\(mode\) >= 0 \? mode : 'default';",
+        source,
+    )
     assert "state.compactChatState = 'default';" in source
 
     next_mode_block = source.split("function getNextChatSurfaceMode(mode)", 1)[1].split(
@@ -662,12 +679,14 @@ def test_minimized_restore_uses_previous_real_surface_mode():
 
     assert "if (normalized === 'minimized')" in next_mode_block
     assert "lastRestorableChatSurfaceMode" in next_mode_block
-    assert "return coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);" in next_mode_block
+    assert re.search(r"return coerceChatSurfaceModeForHost!?\(lastRestorableChatSurfaceMode\);", next_mode_block)
     assert "lastRestorableChatSurfaceMode = normalized;" in set_mode_block
     assert "lastRestorableChatSurfaceMode = previousMode;" in set_mode_block
+    assert "shellStateMachine.applyViewPropsSurfaceMode(" in set_view_props_block
     assert "lastRestorableChatSurfaceMode = normalizedChatSurfaceMode;" in set_view_props_block
     assert "lastRestorableChatSurfaceMode = previousChatSurfaceMode;" in set_view_props_block
-    assert "lastRestorableChatSurfaceMode = state.chatSurfaceMode;" in init_block
+    assert "shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);" in init_block
+    assert "lastRestorableChatSurfaceMode = initialSurfaceMode;" in init_block
 
 
 def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
@@ -790,12 +809,16 @@ def test_icebreaker_home_template_loads_delivered_daily_guide_scripts():
 def test_idle_cat1_compact_mirror_ignores_pet_window_local_events():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "function shouldIgnoreIdleCat1CompactMirrorState(detail)" in source
-    ignore_block = source.split("function shouldIgnoreIdleCat1CompactMirrorState(detail)", 1)[1].split(
+    assert re.search(r"function shouldIgnoreIdleCat1CompactMirrorState\(detail(?:\s*:\s*[^)]+)?\)", source)
+    ignore_block = re.split(
+        r"function shouldIgnoreIdleCat1CompactMirrorState\(detail(?:\s*:\s*[^)]+)?\)",
+        source,
+        maxsplit=1,
+    )[1].split(
         "function handleIdleCat1CompactMirrorState(event)",
         1,
     )[0]
-    assert "window.__LANLAN_IS_ELECTRON_PET__" in ignore_block
+    assert re.search(r"(?:window|win)\.__LANLAN_IS_ELECTRON_PET__", ignore_block)
     assert "detail.via === 'local'" in ignore_block
     assert "detail.source === 'pet-window'" in ignore_block
 
@@ -918,9 +941,9 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
         1,
     )[0]
 
-    assert "var measuredWidth = rect && rect.width > 0 ? rect.width : 0;" in metrics_block
-    assert "var storedWidth = loadCompactSurfaceStoredWidth();" in metrics_block
-    assert "getCompactSurfaceResizeMaxWidth()" in metrics_block
+    assert re.search(r"\b(?:var|const) measuredWidth = rect && rect\.width > 0 \? rect\.width : 0;", metrics_block)
+    assert re.search(r"\b(?:var|const) storedWidth = loadCompactSurfaceStoredWidth\(\);", metrics_block)
+    assert re.search(r"getCompactSurfaceResizeMaxWidth!?\(\)", metrics_block)
     assert "item !== 'resizeHandle'" in include_block
     assert "function applyCompactSurfaceResizeRequest(detail)" in script
     assert "function isDesktopHomeCompactSurfaceRoute()" in script
@@ -932,7 +955,7 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     assert "function handleDesktopCompactLayoutChange(layout)" in script
     assert "if (baseAnchorChanged && !compactSurfaceDesktopResizeActive)" in script
     assert "compactSurfaceResizeSession = null;" in script
-    assert "surfaceScreenRect: surfaceScreenRect" in script
+    assert re.search(r"surfaceScreenRect(?::\s*surfaceScreenRect|,)", script)
     assert "function getCompactSurfaceDesktopWindowX()" in script
     assert "function getCompactSurfaceDesktopScreenRect()" in script
     assert "function getCompactDesktopWorkAreaEdge(workArea, edge)" in script
@@ -1033,8 +1056,8 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER" in script
     assert "COMPACT_SURFACE_RESIZE_MAX_WIDTH" in mobile_width_bounds_block
     assert "viewportWidth - COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER" in mobile_width_bounds_block
-    assert "isMobileWidth() && storedWidth" in metrics_block
-    assert "getCompactSurfaceMobileWidthBounds().minWidth" in stored_width_block
+    assert re.search(r"isMobileWidth!?\(\) && storedWidth", metrics_block)
+    assert re.search(r"getCompactSurfaceMobileWidthBounds!?\(\)\.minWidth", stored_width_block)
     assert "getCompactSurfaceMobileWidthBounds().minWidth" in resize_clamp_block
     assert "width: var(--compact-surface-width, calc(100vw - 16px)) !important;" in mobile_compact_block
     assert "left: var(--compact-surface-left, 8px) !important;" in mobile_compact_block
@@ -1055,16 +1078,61 @@ def test_compact_position_restores_legacy_top_and_current_bottom():
     if not node_path:
         pytest.skip("Node.js is required")
 
-    source = (APP_REACT_CHAT_WINDOW_PATH.directory / "bootstrap-state-and-geometry.js").read_text(encoding="utf-8")
-    start = source.index("I.loadCompactSurfacePosition = function")
-    end = source.index("function loadCompactSurfaceStoredWidth", start)
+    repo_root = Path(__file__).resolve().parents[2]
+    utils_path = json.dumps(str(repo_root / "static" / "app-part-test-utils.cjs"))
+    probe = run_node_script(
+        node_path,
+        (
+            f"const {{ resolveEsbuild }} = require({utils_path});\n"
+            "let hasEsbuild = false;\n"
+            "try { hasEsbuild = Boolean(resolveEsbuild()); } catch (_) {}\n"
+            "const hasStrip = typeof require('node:module').stripTypeScriptTypes === 'function';\n"
+            "process.exit(hasEsbuild || hasStrip ? 0 : 2);\n"
+        ),
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 2:
+        pytest.skip(
+            "TypeScript transpilation requires either esbuild or Node.js >=22.13.0 (module.stripTypeScriptTypes)"
+        )
+    assert probe.returncode == 0, probe.stderr or probe.stdout
+
     script = f"""
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {{ runMigratedPartInContext }} = require({utils_path});
 let position = {{ left: 100, top: 250 }};
-const window = {{ localStorage: {{ getItem: () => JSON.stringify(position) }} }};
-const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
-const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
-{source[start:end]}
+const win = {{
+    localStorage: {{ getItem: () => JSON.stringify(position), setItem: () => {{}} }},
+    innerWidth: 1280,
+    innerHeight: 720,
+    addEventListener: () => {{}},
+    removeEventListener: () => {{}},
+    setTimeout,
+    clearTimeout,
+}};
+win.window = win;
+const ctx = vm.createContext({{
+    window: win,
+    document: {{ body: {{ classList: {{ contains: () => false }}, getAttribute: () => '' }} }},
+    localStorage: win.localStorage,
+    console,
+    Math,
+    Number,
+    JSON,
+    Object,
+    Array,
+    Date,
+    setTimeout,
+    clearTimeout,
+}});
+const mod = runMigratedPartInContext('frontend/app-shell/src/chat-host/bootstrap-state-and-geometry.ts', ctx);
+mod.initBootstrapStateAndGeometry();
+const I = win.__appReactChatWindowParts;
+I.clampCompactSurfacePosition = (left, top) => ({{ left, top }});
 const measured = height => ({{ height, heightMeasured: true }});
 // A placeholder height before the composer mounts must not lock the legacy bottom.
 assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
@@ -1416,13 +1484,13 @@ def test_compact_geometry_snapshot_separates_base_surface_from_extra_islands():
 def test_externalized_chat_input_spotlight_uses_pc_overlay_rounded_rect_radius():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    rect_block = script.split("function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)", 1)[1].split(
+    rect_block = script.split("function updateYuiGuideChatSpotlight(", 1)[1].split(
         "function applyYuiGuideChatSpotlight",
         1,
     )[0]
 
     assert (
-        "var radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, "
+        "const radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, "
         "Math.round((sourceRect.height + padding * 2) / 2)));"
     ) in rect_block
 
@@ -1430,25 +1498,25 @@ def test_externalized_chat_input_spotlight_uses_pc_overlay_rounded_rect_radius()
 def test_externalized_chat_input_spotlight_uses_global_overlay_only():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    update_block = script.split("function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)", 1)[1].split(
-        "function applyYuiGuideChatSpotlight(kind, options)",
+    update_block = script.split("function updateYuiGuideChatSpotlight(", 1)[1].split(
+        "function applyYuiGuideChatSpotlight(",
         1,
     )[0]
 
-    assert "var pcOverlayAvailable = isYuiGuidePcOverlayAvailable();" in update_block
+    assert "const pcOverlayAvailable = rt.isYuiGuidePcOverlayAvailable();" in update_block
     assert "if (pcOverlayAvailable) {" in update_block
-    assert "var pcWindowMetrics = pcOverlayAvailable && typeof getYuiGuideWindowMetrics === 'function'" in update_block
-    assert "getYuiGuideChatSpotlightSourceRect(kind, yuiGuideChatSpotlightVariant, rect, pcWindowMetrics)" in update_block
+    assert "const pcWindowMetrics = pcOverlayAvailable && typeof rt.getYuiGuideWindowMetrics === 'function'" in update_block
+    assert "getYuiGuideChatSpotlightSourceRect(kind, rt.yuiGuideChatSpotlightVariant, rect, pcWindowMetrics)" in update_block
     assert "metrics.waylandWorkAreaCarrier === true" in script
     assert "metrics.niriWaylandRuntime !== true" in script
-    assert "var sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
-    assert "toYuiGuideScreenRect({" in update_block
-    assert "}, kind, yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
+    assert "const sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
+    assert "rt.toYuiGuideScreenRect({" in update_block
+    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
     assert "kind !== 'input' && isYuiGuidePcOverlayAvailable()" not in update_block
     assert "hideYuiGuideChatSpotlightElement" not in script
     assert "hideYuiGuideChatSpotlightElements" not in script
     assert "is-plain-capsule" not in update_block
-    assert "getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
+    assert "rt.getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
     assert "renderYuiGuideChatSpotlight(" not in update_block
     assert "function renderYuiGuideChatSpotlight" not in script
 
@@ -1456,7 +1524,7 @@ def test_externalized_chat_input_spotlight_uses_global_overlay_only():
 def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_do_not():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    bypass_block = script.split("function shouldBypassYuiGuideMessageDedup(action, message)", 1)[1].split(
+    bypass_block = script.split("function shouldBypassYuiGuideMessageDedup(", 1)[1].split(
         "function isMainUIHiddenByModelManager()",
         1,
     )[0]
@@ -1471,8 +1539,8 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "action === 'yui_guide_rotate_compact_tool_wheel'" in bypass_block
     assert "action === 'yui_guide_set_chat_spotlight'" in bypass_block
     assert "action === 'yui_guide_set_chat_buttons_disabled'" in bypass_block
-    assert "!shouldBypassYuiGuideMessageDedup(message.action, message)" in script
-    assert "!shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
+    assert "!rt.shouldBypassYuiGuideMessageDedup(message.action, message)" in script
+    assert "!rt.shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
     assert "case 'yui_guide_set_chat_cursor':" in script
     assert "case 'yui_guide_drag_chat_cursor':" in script
     assert "case 'yui_guide_arc_chat_cursor':" not in script
@@ -1489,63 +1557,62 @@ def test_yui_guide_external_compact_history_open_is_bridged_to_react_host():
     assert "compactHistoryOpenRequest" in react_host
     assert "setCompactHistoryOpen: setCompactHistoryOpen" in react_host
     assert "case 'yui_guide_set_compact_history_open'" in interpage
-    assert "function applyYuiGuideCompactHistoryOpen(open, reason)" in interpage
+    assert "function applyYuiGuideCompactHistoryOpen(" in interpage
     assert "host.setCompactHistoryOpen(open === true, reason || 'external-yui-guide');" in interpage
 
 
 def test_yui_guide_compact_chat_fixed_layout_is_bridged_to_standalone_chat_body():
     interpage = APP_INTERPAGE_PATH.read_text(encoding="utf-8")
 
-    relayed_block = interpage.split("function handleYuiGuideRelayedMessage(message)", 1)[1].split(
+    relayed_block = interpage.split("function handleYuiGuideRelayedMessage(", 1)[1].split(
         "function ensureYuiGuideStandaloneInteractionShield",
         1,
     )[0]
-    broadcast_block = interpage.split("handleNekoBroadcastMessage = async function (event)", 1)[1].split(
+    broadcast_block = interpage.split("rt.handleNekoBroadcastMessage = async function (event", 1)[1].split(
         "console.log('[BroadcastChannel] 初始化失败",
         1,
     )[0]
-    scoped_block = interpage.split("function isYuiGuideLifecycleScopedAction(action)", 1)[1].split(
+    scoped_block = interpage.split("function isYuiGuideLifecycleScopedAction(", 1)[1].split(
         "function resetYuiGuidePcOverlayRunForRetry()",
         1,
     )[0]
-    cleanup_block = interpage.split("function clearYuiGuidePcOverlayBridgeState(reason", 1)[1].split(
+    cleanup_block = interpage.split("function clearYuiGuidePcOverlayBridgeState(", 1)[1].split(
         "function cleanupAppInterpageTransientResources()",
         1,
     )[0]
 
-    assert "function applyYuiGuideCompactChatFixedLayout(fixed)" in interpage
+    assert "function applyYuiGuideCompactChatFixedLayout(" in interpage
     assert "document.body.classList.toggle('yui-guide-compact-chat-fixed', fixed === true);" in interpage
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in relayed_block
-    assert "applyYuiGuideCompactChatFixedLayout(message.fixed === true);" in relayed_block
+    assert "rt.applyYuiGuideCompactChatFixedLayout(message.fixed === true);" in relayed_block
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in broadcast_block
     assert "applyYuiGuideCompactChatFixedLayout(event.data.fixed === true);" in broadcast_block
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in scoped_block
     # prepare captures this tutorial's capsule restoration snapshot and must reject late old-run messages too.
     assert "case 'yui_guide_prepare_compact_chat':" in scoped_block
-    assert "applyYuiGuideCompactChatFixedLayout(false);" in cleanup_block
+    assert "rt.applyYuiGuideCompactChatFixedLayout(false);" in cleanup_block
 
 
 def test_interpage_defers_broadcast_binding_until_all_parts_are_loaded():
     root = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
-    relay_part = (root / "guide-message-relay.js").read_text(encoding="utf-8")
-    final_part = (root / "listeners-and-api.js").read_text(encoding="utf-8")
+    relay_part = read_path_or_parts(root / "guide-message-relay.js")
+    final_part = read_path_or_parts(root / "listeners-and-api.js")
 
-    assert "I.handleNekoBroadcastMessage = async function (event)" in relay_part
-    assert "I.nekoBroadcastChannel.onmessage =" not in relay_part
-    assert "I.nekoBroadcastChannel.onmessage = I.handleNekoBroadcastMessage;" in final_part
+    assert "rt.handleNekoBroadcastMessage = async function (event" in relay_part
+    assert "rt.nekoBroadcastChannel.onmessage =" not in relay_part
+    assert "rt.nekoBroadcastChannel.onmessage = rt.handleNekoBroadcastMessage;" in final_part
 
 
 def test_interpage_defers_tutorial_relay_listeners_until_all_parts_are_loaded():
     root = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
-    bridge_part = (root / "cross-window-broadcast-and-bridge.js").read_text(encoding="utf-8")
-    final_part = (root / "listeners-and-api.js").read_text(encoding="utf-8")
+    bridge_part = read_path_or_parts(root / "cross-window-broadcast-and-bridge.js")
+    final_part = read_path_or_parts(root / "listeners-and-api.js")
 
-    assert "I.handleYuiGuideRelayedCustomEvent = function" in bridge_part
-    assert "I.handleYuiGuideRelayedWindowMessage = function" in bridge_part
-    assert bridge_part.count("I.handleYuiGuideRelayedCustomEvent") == 1
-    assert bridge_part.count("I.handleYuiGuideRelayedWindowMessage") == 1
-    assert "I.handleYuiGuideRelayedCustomEvent" in final_part
-    assert "I.handleYuiGuideRelayedWindowMessage" in final_part
+    assert "rt.handleYuiGuideRelayedCustomEvent = handleYuiGuideRelayedCustomEvent;" in bridge_part
+    assert "rt.handleYuiGuideRelayedWindowMessage = handleYuiGuideRelayedWindowMessage;" in bridge_part
+    assert "addEventListener(window, 'neko:tutorial-overlay-relay'" not in bridge_part
+    assert "rt.handleYuiGuideRelayedCustomEvent" in final_part
+    assert "rt.handleYuiGuideRelayedWindowMessage" in final_part
 
 
 def test_new_user_icebreaker_choice_prompt_dispatches_host_event():
@@ -1657,10 +1724,12 @@ def test_galgame_history_excludes_new_user_icebreaker_messages():
 
 def test_completed_icebreaker_handoff_seeds_galgame_once():
     react_host = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    react_host_runtime = read_js_parts(
-        APP_REACT_CHAT_WINDOW_PATH.directory,
-        encoding="utf-8",
-        contract_view=False,
+    react_host_runtime = _normalize_contract_ts(
+        read_js_parts(
+            APP_REACT_CHAT_WINDOW_PATH.directory,
+            encoding="utf-8",
+            contract_view=False,
+        )
     )
 
     history_source = "function isNewUserIcebreakerChatMessage(message)" + react_host_runtime.split(
@@ -1698,16 +1767,40 @@ def test_completed_icebreaker_handoff_seeds_galgame_once():
     node_path = shutil.which("node")
     if not node_path:
         pytest.skip("node is required to verify the completed icebreaker handoff history")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    utils_path = json.dumps(str(repo_root / "static" / "app-part-test-utils.cjs"))
+    probe = run_node_script(
+        node_path,
+        (
+            f"const {{ resolveEsbuild }} = require({utils_path});\n"
+            "let hasEsbuild = false;\n"
+            "try { hasEsbuild = Boolean(resolveEsbuild()); } catch (_) {}\n"
+            "const hasStrip = typeof require('node:module').stripTypeScriptTypes === 'function';\n"
+            "process.exit(hasEsbuild || hasStrip ? 0 : 2);\n"
+        ),
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 2:
+        pytest.skip(
+            "TypeScript transpilation requires either esbuild or Node.js >=22.13.0 (module.stripTypeScriptTypes)"
+        )
+    assert probe.returncode == 0, probe.stderr or probe.stdout
+
     script = f"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
+const {{ transpileTsSource }} = require({utils_path});
 const context = {{}};
 vm.createContext(context);
-vm.runInContext(`
+vm.runInContext(transpileTsSource(`
 var I = {{ GALGAME_HISTORY_LIMIT: 6, state: {{ messages: [] }} }};
 function isYuiGuideChatMessage() {{ return false; }}
 ${{{json.dumps(history_source)}}}
-`, context);
+`, 'message-bundle-actions-and-prompts.ts'), context);
 
 const handoff = {{
     id: 'icebreaker-assistant-final',
@@ -1877,12 +1970,14 @@ def test_externalized_tutorial_chat_ready_replays_input_lock():
     interpage = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
     assert "yui_guide_set_chat_input_locked: true" in bridge_bus
-    bridge_replay_block = interpage.split("function handleYuiGuideChatBridgeData(data)", 1)[1].split(
-        "function drainPendingYuiGuideChatBridgeQueue",
+    relay_handler_block = interpage.split("function handleYuiGuideRelayedMessage(", 1)[1].split(
+        "function handleYuiGuideRelayedCustomEvent",
         1,
     )[0]
-    assert "case 'yui_guide_set_chat_input_locked':" in bridge_replay_block
-    assert "applyYuiGuideChatInputLocked(data.locked === true, data.reason || '')" in bridge_replay_block
+    assert "case 'yui_guide_set_chat_input_locked':" in relay_handler_block
+    assert "rt.applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_handler_block
+    assert "case 'yui_guide_set_chat_input_locked':" in interpage
+    assert "applyYuiGuideChatInputLocked(event.data.locked === true, event.data.reason || '')" in interpage
     ready_block = takeover.split("onExternalChatReady()", 1)[1].split(
         "destroy()",
         1,
@@ -1891,54 +1986,58 @@ def test_externalized_tutorial_chat_ready_replays_input_lock():
 
 
 def test_new_user_icebreaker_choice_listener_posts_context():
-    script = (Path(__file__).resolve().parents[2] / "static" / "icebreaker/new-user-icebreaker.js").read_text(encoding="utf-8")
-    choice_block = script.split("function completeFromChoice(detail)", 1)[1].split(
-        "function handleTutorialEnded",
+    script = (Path(__file__).resolve().parents[2] / "static" / "tutorial/icebreaker/new-user-icebreaker.js").read_text(encoding="utf-8")
+    choice_block = script.split("function handleChoice(detail)", 1)[1].split(
+        "function applyFreeTextInterpretation",
+        1,
+    )[0]
+    append_block = script.split("function appendChatMessage(role, text, meta)", 1)[1].split(
+        "function speakViaProjectTts",
+        1,
+    )[0]
+    context_block = script.split("function postContextWithHeaders(headers, allowRetry)", 1)[1].split(
+        "function recordChoiceToPool",
         1,
     )[0]
 
-    assert "const option = detail && detail.option" in choice_block
-    assert "const choice = String((detail && detail.choice) || option.choice || '')" in choice_block
-    assert "const label = String((detail && detail.label) || option.label || '')" in choice_block
-    assert "const contextSynced = await postContext('user', label || choice, session.id);" in choice_block
-    assert "completed: contextSynced" in choice_block
-    assert "contextSyncPending: !contextSynced" in choice_block
-    assert "activeSession = null;" in choice_block
-    assert "fetch('/api/icebreaker/context'" in script
-    assert "return !!(body && body.ok === true);" in script
+    assert "window.addEventListener('neko:icebreaker-choice-selected'" in script
+    assert "handleChoice(event && event.detail);" in script
+    assert "var choice = String(detail.choice || '');" in choice_block
+    assert "var label = (detail.option && detail.option.label) || getText(session.localeData, option.labelKey);" in choice_block
+    assert "appendChatMessage('user', label, {" in choice_block
+    assert "return advanceWithChoice(session, option, choice, label, choiceNodeId);" in choice_block
+    assert "return appendLlmContext(role, messageText, meta || {}).then(" in append_block
+    assert "var ICEBREAKER_API_BASE = '/api/icebreaker';" in script
+    assert "fetch(ICEBREAKER_API_BASE + '/context'" in context_block
+    assert "return !!(data && data.ok);" in script
 
 
 def test_interpage_bundle_uses_static_asset_version_on_home_and_chat():
     index_template = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
     chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    for part_name in (
-        'bootstrap-resources-and-model-reload.js',
-        'composer-voice-sync.js',
-        'cross-window-broadcast-and-bridge.js',
-        'guide-message-relay.js',
-        'guide-overlay.js',
-        'guide-targets.js',
-        'listeners-and-api.js',
-    ):
-        static_path = f'/static/app/app-interpage/{part_name}?v={{{{ static_asset_version }}}}'
-        react_path = f'/static/app/app-interpage/{part_name}?v={{{{ react_chat_asset_version }}}}'
-        assert static_path in index_template
-        assert static_path in chat_template
-        assert react_path not in index_template
-        assert react_path not in chat_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ react_chat_asset_version }}' not in index_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}' in chat_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ react_chat_asset_version }}' not in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in index_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ react_chat_asset_version }}' not in index_template
+    assert '/static/dist/app-shell/init.js?v={{ react_chat_asset_version }}' not in chat_template
+    assert '/static/app/app-interpage/' not in index_template
+    assert '/static/app/app-interpage/' not in chat_template
 
 
 def test_externalized_chat_input_spotlight_retries_after_message_layout():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    retry_block = script.split("function scheduleYuiGuideChatInputSpotlightRetry(kind, pcOverlayRunId)", 1)[1].split(
-        "function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)",
+    retry_block = script.split("function scheduleYuiGuideChatInputSpotlightRetry(", 1)[1].split(
+        "function updateYuiGuideChatSpotlight(",
         1,
     )[0]
 
     assert "if (!isYuiGuideChatInputSpotlightKind(retryKind))" in retry_block
-    assert "if (yuiGuideChatSpotlightKind === retryKind)" in retry_block
+    assert "if (rt.yuiGuideChatSpotlightKind === retryKind)" in retry_block
     assert "updateYuiGuideChatSpotlight(retryKind, retryRunId);" in retry_block
     assert "scheduleYuiGuideChatInputSpotlightRetry(normalizedKind, pcOverlayRunId);" in script
 
@@ -2181,7 +2280,7 @@ def test_compact_minimize_targets_inline_yarn_ball_button_center():
         "rememberCompactMinimizeBallTargetAnchor();"
     )
     assert set_mode_block.index("rememberCompactMinimizeBallTargetAnchor();") < set_mode_block.index(
-        "state.chatSurfaceMode = normalized;"
+        "commitSurfaceMode(normalized,"
     )
 
     target_block = script.split("function getMinimizedTarget(rect)", 1)[1].split(
@@ -2316,17 +2415,19 @@ def test_queued_surface_mode_preserves_compact_transition_options():
 def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_changes():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "var compactDesktopSurfaceAnchorSnapshot = '';" in script
-    assert "function serializeCompactSurfaceRectSnapshot(rect)" in script
-    assert "function getCompactDesktopLayoutAnchorSnapshot(layout)" in script
+    assert re.search(r"\b(?:var|let) compactDesktopSurfaceAnchorSnapshot = '';", script)
+    assert re.search(r"function serializeCompactSurfaceRectSnapshot\(rect(?:\s*:\s*[^)]+)?\)", script)
+    assert re.search(r"function getCompactDesktopLayoutAnchorSnapshot\(layout(?:\s*:\s*[^)]+)?\)", script)
     assert "return 'version:' + Math.round(anchorVersion);" in script
-    assert "var screenSnapshot = serializeCompactSurfaceRectSnapshot(layout.surfaceScreenRect);" in script
+    assert re.search(r"\b(?:var|const) screenSnapshot = serializeCompactSurfaceRectSnapshot\(layout\.surfaceScreenRect\);", script)
     assert "if (screenSnapshot) return 'screen:' + screenSnapshot;" in script
 
-    handler_block = script.split("function handleDesktopCompactLayoutChange(layout)", 1)[1].split(
-        "function normalizeCompactDesktopWorkArea(raw)",
-        1,
-    )[0]
+    after_handler = script.split("function handleDesktopCompactLayoutChange(layout)", 1)[1]
+    end_marker = "getElectronCompactLayoutOverride = function"
+    assert end_marker in after_handler, (
+        f"Expected end marker {end_marker!r} after handleDesktopCompactLayoutChange"
+    )
+    handler_block = after_handler.split(end_marker, 1)[0]
     resize_drag_script = (
         Path(__file__).resolve().parents[2]
         / "static"
@@ -2343,10 +2444,10 @@ def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_chan
         1,
     )[0]
 
-    assert "var nextAnchorSnapshot = getCompactDesktopLayoutAnchorSnapshot(layout);" in handler_block
+    assert re.search(r"\b(?:var|const) nextAnchorSnapshot = getCompactDesktopLayoutAnchorSnapshot\(layout\);", handler_block)
     assert "nextAnchorSnapshot !== compactDesktopSurfaceAnchorSnapshot" in handler_block
     assert "compactDesktopSurfaceAnchorSnapshot = nextAnchorSnapshot;" in handler_block
-    assert "if (baseAnchorChanged && !compactSurfaceDesktopResizeActive)" in handler_block
+    assert re.search(r"if \(baseAnchorChanged && !(?:I\.)?compactSurfaceDesktopResizeActive\)", handler_block)
     assert "compactSurfaceAnchorLocked = false;" in handler_block
     assert "compactSurfaceAnchorSnapshot = '';" in handler_block
     assert "noteCompactSurfaceManualDragRelease" in script
@@ -2977,7 +3078,8 @@ def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regi
     assert "function getCompactMusicMountTarget()" in music_ui_source
     assert "document.querySelector('[data-music-player-mount=\"compact-surface\"]')" in music_ui_source
     assert "document.querySelectorAll('#music-player-mount')" in music_ui_source
-    assert "document.getElementById(MUSIC_CONFIG.dom.containerId)" in music_ui_source
+    assert "chat-container" not in music_ui_source
+    assert "text-input-area" not in music_ui_source
     assert "mutation.type === 'attributes' && isMusicMountMutationTarget(mutation.target)" in music_ui_source
     assert "function isCompactMusicGeometryMutationTarget(node)" in music_ui_source
     assert "node.closest('[data-music-player-mount=\"compact-surface\"]')" in music_ui_source
@@ -3412,7 +3514,11 @@ def test_yarn_ball_new_reply_light_is_its_own_not_the_old_cyan_glow():
 
 def test_hover_bubble_aims_at_the_visible_yarn_ball_body():
     # 网页小球的球身偏左上（右下留给线头）：气泡摆放和尾巴按球身算，不按 51px 外框的中心
-    preview = (STATIC_INDEX_CSS_PATH.parents[1] / "app" / "app-react-chat-window" / "minimized-message-preview.js").read_text(encoding="utf-8")
+    preview = _normalize_contract_ts(
+        read_path_or_parts(
+            STATIC_INDEX_CSS_PATH.parents[1] / "app" / "app-react-chat-window" / "minimized-message-preview.js"
+        )
+    )
     place = preview.split("function placePreview()", 1)[1].split("function showPreview(", 1)[0]
     assert "I.getMinimizedBallAnchorRect(handle)" in place
     assert "ballCenter" in place

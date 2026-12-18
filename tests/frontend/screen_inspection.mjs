@@ -814,4 +814,51 @@ await test('a cached-only picker stream that ends sends the invalidate notice', 
     assert.equal(f.sent.filter(m => m.action === 'proactive_vision_invalidate').length, 1);
     assert.equal(f.sent.filter(m => m.action === 'screen_share_stopped').length, 0);
 });
+await test('1B-B1c isolated-partition screen inspection trusts NekoSettingsStore + sharedSwitchRevokedElsewhere over stale localStorage', async () => {
+    const prevStorage = global.localStorage;
+    try {
+        let storeVision = true;
+        let revoked = false;
+        global.localStorage = {
+            getItem: (k) => (k === 'project_neko_settings' ? JSON.stringify({ proactiveVisionChatEnabled: false }) : null),
+        };
+        const installStoreAndAppSettings = () => {
+            window.NekoSettingsStore = {
+                get: (k) => (k === 'proactiveVisionChatEnabled' ? storeVision : undefined),
+            };
+            window.appSettings = {
+                sharedSwitchRevokedElsewhere: (k) => k === 'proactiveVisionChatEnabled' && revoked,
+            };
+            window.appScreen = {
+                fetchBackendScreenshot: async () => ({ dataUrl: 'data:image/jpeg;base64,backend-ok' }),
+            };
+            delete window.electronDesktopCapturer;
+        };
+
+        const f = fixture();
+        installStoreAndAppSettings();
+        f.state.proactiveVisionChatEnabled = true;
+        await run({ operation: 'overview', request_id: 'b1c-store-true' }, f.state, f.socket);
+        assert.equal(f.sent[0].success, true, 'store=true & !revoked must allow inspection even if isolated localStorage is stale false');
+
+        storeVision = false;
+        const fOff = fixture();
+        installStoreAndAppSettings();
+        fOff.state.proactiveVisionChatEnabled = true;
+        await run({ operation: 'overview', request_id: 'b1c-store-false' }, fOff.state, fOff.socket);
+        assert.equal(fOff.sent[0].success, false, 'store=false must reject inspection');
+        assert.equal(fOff.sent[0].error, 'disabled');
+
+        storeVision = true;
+        revoked = true;
+        const fRevoked = fixture();
+        installStoreAndAppSettings();
+        fRevoked.state.proactiveVisionChatEnabled = true;
+        await run({ operation: 'overview', request_id: 'b1c-revoked' }, fRevoked.state, fRevoked.socket);
+        assert.equal(fRevoked.sent[0].success, false, 'sharedSwitchRevokedElsewhere=true must reject inspection');
+        assert.equal(fRevoked.sent[0].error, 'disabled');
+    } finally {
+        if (prevStorage === undefined) delete global.localStorage; else global.localStorage = prevStorage;
+    }
+});
 completed = true;

@@ -46,6 +46,9 @@ EXPECTED_MIXIN_MODULES = frozenset({
     "idle_compact",
     "messaging",
     "opening",
+    "runtime_events",
+    "scheduling",
+    "steering",
 })
 _PATCH_CALL_NAMES = frozenset({"setattr", "delattr", "patch", "object"})
 

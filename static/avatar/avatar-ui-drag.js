@@ -26,8 +26,10 @@
             'body.' + DRAGGING_CLASS + ' .live2d-trigger-btn,',
             'body.' + DRAGGING_CLASS + ' [id^="live2d-btn-"],',
             'body.' + DRAGGING_CLASS + ' .vrm-floating-btn,',
+            'body.' + DRAGGING_CLASS + ' .vrm-trigger-btn,',
             'body.' + DRAGGING_CLASS + ' [id^="vrm-btn-"],',
             'body.' + DRAGGING_CLASS + ' .mmd-floating-btn,',
+            'body.' + DRAGGING_CLASS + ' .mmd-trigger-btn,',
             'body.' + DRAGGING_CLASS + ' [id^="mmd-btn-"],',
             'body.' + DRAGGING_CLASS + ' .pngtuber-floating-btn,',
             'body.' + DRAGGING_CLASS + ' .pngtuber-trigger-btn,',
@@ -56,6 +58,10 @@
             'body.' + DRAGGING_CLASS + ' .mmd-popup *,',
             'body.' + DRAGGING_CLASS + ' [id^="mmd-popup-"],',
             'body.' + DRAGGING_CLASS + ' [id^="mmd-popup-"] *,',
+            'body.' + DRAGGING_CLASS + ' .pngtuber-popup,',
+            'body.' + DRAGGING_CLASS + ' .pngtuber-popup *,',
+            'body.' + DRAGGING_CLASS + ' [id^="pngtuber-popup-"],',
+            'body.' + DRAGGING_CLASS + ' [id^="pngtuber-popup-"] *,',
             'body.' + DRAGGING_CLASS + ' [data-neko-sidepanel],',
             'body.' + DRAGGING_CLASS + ' [data-neko-sidepanel] * {',
             '    pointer-events: none !important;',
@@ -71,11 +77,16 @@
     }
 
     /**
-     * 禁用按钮的 pointer-events
-     * 在拖动开始时调用，通过 body class 让 CSS 规则生效
+     * Disable pointer-events on avatar controls during model dragging via
+     * NekoPointerGate scope ref-counting (fallback to body.classList).
      */
     function disableButtonPointerEvents() {
-        document.body.classList.add(DRAGGING_CLASS);
+        var scopeReason = (arguments.length > 0 && arguments[0]) ? arguments[0] : 'drag';
+        if (window.NekoPointerGate && typeof window.NekoPointerGate.acquireScope === 'function') {
+            window.NekoPointerGate.acquireScope(DRAGGING_CLASS, scopeReason);
+        } else if (document.body && document.body.classList) {
+            document.body.classList.add(DRAGGING_CLASS);
+        }
         // 拖动开始时关闭所有已展开的弹窗
         [window.live2dManager, window.vrmManager, window.mmdManager, window.pngtuberManager].forEach(function(m) {
             if (m && typeof m.closeAllPopups === 'function') m.closeAllPopups();
@@ -83,11 +94,16 @@
     }
 
     /**
-     * 恢复按钮的 pointer-events
-     * 在拖动结束时调用，移除 body class 让 CSS 规则失效
+     * Restore pointer-events after model dragging completes via
+     * NekoPointerGate scope ref-counting (fallback to body.classList).
      */
     function restoreButtonPointerEvents() {
-        document.body.classList.remove(DRAGGING_CLASS);
+        var scopeReason = (arguments.length > 0 && arguments[0]) ? arguments[0] : 'drag';
+        if (window.NekoPointerGate && typeof window.NekoPointerGate.releaseScope === 'function') {
+            window.NekoPointerGate.releaseScope(DRAGGING_CLASS, scopeReason);
+        } else if (document.body && document.body.classList) {
+            document.body.classList.remove(DRAGGING_CLASS);
+        }
     }
 
     // 挂载到全局 window 对象，供其他脚本使用

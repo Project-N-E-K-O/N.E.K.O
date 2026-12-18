@@ -31,6 +31,7 @@ from ._shared import (
     base64,
     json,
 )
+from ._transport_contract import RealtimeTransportKind, resolve_realtime_transport_adapter
 
 
 class _TransportMediaMixin:
@@ -844,6 +845,7 @@ class _TransportMediaMixin:
             # A deliberate cue image (bypass_rate_limit) skips the interval check
             # so it's never silently dropped. The timestamp is updated only
             # after the provider confirms that the frame was sent.
+            current_time: float | None = None
             if self._supports_native_image:
                 current_time = _transport_facade.time.time()
                 if not bypass_rate_limit:
@@ -859,67 +861,17 @@ class _TransportMediaMixin:
                             generation=getattr(self, "_latest_image_generation", 0),
                         )
             # Gemini uses SDK, not WebSocket events (_audio_in_buffer is not set for Gemini)
-            if self._is_gemini:
-                if self._gemini_session:
-                    try:
-                        image_bytes = base64.b64decode(image_b64)
-                        if (
-                            getattr(
-                                self,
-                                "_visual_delivery_mode",
-                                VisualDeliveryMode.NATIVE,
-                            )
-                            != delivery_mode
-                            or (
-                                # Match entry gating: description mode is explicitly
-                                # exempt. set_visual_delivery_mode also sets
-                                # _raw_visual_delivery_blocked when entering it,
-                                # so checking that flag alone blocks description-mode one-shot cues,
-                                # breaking all Gemini proactive raw-image delivery.
-                                delivery_mode
-                                != VisualDeliveryMode.EXTERNAL_DESCRIPTION
-                                and getattr(
-                                    self,
-                                    "_raw_visual_delivery_blocked",
-                                    False,
-                                )
-                                and not callback_owned_raw_image
-                            )
-                        ):
-                            return ImageStageResult(
-                                accepted=False,
-                                mode=VisualDeliveryMode.NATIVE.value,
-                                generation=getattr(
-                                    self, "_latest_image_generation", 0
-                                ),
-                                rejection_reason="raw_visual_delivery_blocked",
-                            )
-                        await self._gemini_session.send_realtime_input(
-                            media={"data": image_bytes, "mime_type": "image/jpeg"}
-                        )
-                    except Exception as e:
-                        _transport_facade.logger.error(f"Error sending image to Gemini: {e}")
-                        if "closed" in str(e).lower():
-                            self._fatal_error_occurred = True
-                        raise
-                    if self._supports_native_image:
-                        self._last_native_image_time = current_time
-                    # Copy only after delivery. Gemini bypasses send_event's in-place recompression,
-                    # so image_b64 is exactly what the provider received.
-                    self._publish_provider_frame(
-                        image_b64,
-                        source=source,
-                        captured_at=captured_at,
-                    )
-                    return ImageStageResult(
-                        accepted=True,
-                        mode=VisualDeliveryMode.NATIVE.value,
-                        generation=getattr(self, "_latest_image_generation", 0),
-                    )
-                return ImageStageResult(
-                    accepted=False,
-                    mode=VisualDeliveryMode.NATIVE.value,
-                    generation=getattr(self, "_latest_image_generation", 0),
+            if (
+                resolve_realtime_transport_adapter(self).kind
+                is RealtimeTransportKind.GEMINI_LIVE
+            ):
+                return await self._stream_native_image_gemini(
+                    image_b64,
+                    delivery_mode=delivery_mode,
+                    callback_owned_raw_image=callback_owned_raw_image,
+                    current_time=current_time,
+                    source=source,
+                    captured_at=captured_at,
                 )
 
             if on_rejected is not None and self._supports_native_image:
@@ -1105,3 +1057,75 @@ class _TransportMediaMixin:
                 self._inject_rejection_handlers.pop(rejection_event_id, None)
             _transport_facade.logger.error(f"Error streaming image: {e}")
             raise e
+
+    async def _stream_native_image_gemini(
+        self,
+        image_b64: str,
+        *,
+        delivery_mode: VisualDeliveryMode,
+        callback_owned_raw_image: bool,
+        current_time: float | None,
+        source: str,
+        captured_at: float | None,
+    ) -> ImageStageResult:
+        """Deliver one native image frame over the Gemini Live SDK transport."""
+        from . import _transport as _transport_facade
+
+        if not self._gemini_session:
+            return ImageStageResult(
+                accepted=False,
+                mode=VisualDeliveryMode.NATIVE.value,
+                generation=getattr(self, "_latest_image_generation", 0),
+            )
+        try:
+            image_bytes = base64.b64decode(image_b64)
+            if (
+                getattr(
+                    self,
+                    "_visual_delivery_mode",
+                    VisualDeliveryMode.NATIVE,
+                )
+                != delivery_mode
+                or (
+                    # Match entry gating: description mode is explicitly
+                    # exempt. set_visual_delivery_mode also sets
+                    # _raw_visual_delivery_blocked when entering it,
+                    # so checking that flag alone blocks description-mode one-shot cues,
+                    # breaking all Gemini proactive raw-image delivery.
+                    delivery_mode != VisualDeliveryMode.EXTERNAL_DESCRIPTION
+                    and getattr(
+                        self,
+                        "_raw_visual_delivery_blocked",
+                        False,
+                    )
+                    and not callback_owned_raw_image
+                )
+            ):
+                return ImageStageResult(
+                    accepted=False,
+                    mode=VisualDeliveryMode.NATIVE.value,
+                    generation=getattr(self, "_latest_image_generation", 0),
+                    rejection_reason="raw_visual_delivery_blocked",
+                )
+            await self._gemini_session.send_realtime_input(
+                media={"data": image_bytes, "mime_type": "image/jpeg"}
+            )
+        except Exception as e:
+            _transport_facade.logger.error(f"Error sending image to Gemini: {e}")
+            if "closed" in str(e).lower():
+                self._fatal_error_occurred = True
+            raise
+        if self._supports_native_image and current_time is not None:
+            self._last_native_image_time = current_time
+        # Copy only after delivery. Gemini bypasses send_event's in-place recompression,
+        # so image_b64 is exactly what the provider received.
+        self._publish_provider_frame(
+            image_b64,
+            source=source,
+            captured_at=captured_at,
+        )
+        return ImageStageResult(
+            accepted=True,
+            mode=VisualDeliveryMode.NATIVE.value,
+            generation=getattr(self, "_latest_image_generation", 0),
+        )

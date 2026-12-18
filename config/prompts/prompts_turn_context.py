@@ -123,6 +123,17 @@ TURN_CONTEXT_TURN_END = {
     "pt": "======Acima, referência deste turno======",
 }
 
+TURN_CONTEXT_ROLE_HEADER = {
+    "zh": "[角色参考]",
+    "zh-TW": "[角色參考]",
+    "en": "[Role reference]",
+    "ja": "[キャラクターメモ]",
+    "ko": "[캐릭터 참고]",
+    "ru": "[Для персонажа]",
+    "es": "[Notas para el personaje]",
+    "pt": "[Notas para a personagem]",
+}
+
 TURN_CONTEXT_TURN_NOTE = {
     "zh": "系统根据用户上面这句话附上的参考，仅供参考；用户看不到，也不是用户说的话。不要提到这段参考本身。",
     "zh-TW": "系統根據使用者上面這句話附上的參考，僅供參考；使用者看不到，也不是使用者說的話。不要提到這段參考本身。",

@@ -19,6 +19,7 @@ mode = "build"             # build | dev
 dev_servers = ["plugin-manager"]
 dev_port = 5173
 dev_start_timeout_seconds = 60
+on_build_failure = "fail"  # fail | warn（产物缺失/过期/与模板不一致时的策略）
 
 [fastgithub]
 # 默认关闭。本工具不安装 FastGithub、不装根证书，只探测本机是否已有实例在监听。

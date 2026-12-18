@@ -13,10 +13,36 @@
 
     // ======================== 内部辅助 ========================
 
-    // 定时同步到服务器的 timer ID
-    let _syncTimerId = null;
-    // 周期同步因「设置未水合」被跳过时只 log 一次，避免 GET 持续失败刷屏
-    let _periodicSyncSkippedUnhydratedLogged = false;
+    // 变更驱动防抖落盘状态（已彻底移除周期 setInterval 盲推）
+    const SAVE_DEBOUNCE_MS = 250;
+    const _SYNC_RETRY_DELAYS_MS = [4000, 12000, 30000];
+    let _debouncedSaveTimerId = null;
+    let _debouncedSaveOptions = null;
+    let _syncRetryTimerId = null;
+    let _syncRetryAttempt = 0;
+    let _queuedSyncCount = 0;
+    let _hasFailedServerSync = false;
+    let _hasTutorialDeferredSync = false;
+
+    function _settingsStore() {
+        return (window.NekoSettingsStore && typeof window.NekoSettingsStore === 'object')
+            ? window.NekoSettingsStore
+            : null;
+    }
+
+    function _syncStoreHydrated(flag) {
+        const store = _settingsStore();
+        if (store && typeof store.markHydrated === 'function') {
+            store.markHydrated(flag === true);
+        }
+    }
+
+    function _syncStoreExplicitDirty(key) {
+        const store = _settingsStore();
+        if (store && typeof store.markExplicitDirty === 'function') {
+            store.markExplicitDirty(key);
+        }
+    }
     // Field-level user authority (Codex P2): _dirtySettingsKeys records which
     // conversation-settings keys the user explicitly changed since boot.
     // _pendingSettingsKeys is narrower: it contains only changes not yet
@@ -25,6 +51,8 @@
     // returned revision does not supersede the POST that acknowledged them.
     const _dirtySettingsKeys = new Set();
     const _pendingSettingsKeys = new Set();
+    const _forcedDirtySettingsKeys = new Set();
+    const _subtitleBusRolledBaselineKeys = new Map();
     let _crossWindowMutationVersion = 0;
     const _crossWindowKeyMutationVersions = Object.create(null);
     let _settingsBaseline = null;
@@ -224,8 +252,25 @@
             && left.writeId === right.writeId
             && (left.writerId || '') === (right.writerId || '');
     }
+    function _seedSubtitleKnownWriteTokens() {
+        const subtitleStore = window.nekoSubtitleShared;
+        if (!subtitleStore || typeof subtitleStore.seedKnownWriteTokens !== 'function') return;
+        const tokens = {};
+        let hasTokens = false;
+        for (const key of ['subtitleEnabled', 'userLanguage']) {
+            const tok = _knownSharedKeyWrites[key];
+            if (tok && typeof tok.writeId === 'number' && Number.isFinite(tok.writeId) && tok.writeId >= 0) {
+                tokens[key] = { writeId: tok.writeId, writerId: tok.writerId || '' };
+                hasTokens = true;
+            }
+        }
+        if (hasTokens) {
+            try { subtitleStore.seedKnownWriteTokens(tokens); } catch (_) { }
+        }
+    }
     function _rememberSharedKeyWrites(keys, token, acceptedSettings) {
         if (!Array.isArray(keys) || !token) return;
+        let updatedSubtitleFloor = false;
         for (const key of keys) {
             if (key === 'independentAsrEnabled') continue;
             if (_SHARED_SETTINGS_KEYS.indexOf(key) === -1) continue;
@@ -241,6 +286,9 @@
             }
             if (_sharedWriteTokenOutranks(candidate, _knownSharedKeyWrites[key])) {
                 _knownSharedKeyWrites[key] = candidate;
+                if (key === 'subtitleEnabled' || key === 'userLanguage') {
+                    updatedSubtitleFloor = true;
+                }
             } else if (_sharedWriteTokensEqual(
                 candidate,
                 _knownSharedKeyWrites[key]
@@ -252,6 +300,9 @@
                 _knownSharedKeyWrites[key].confirmedRevision =
                     candidate.confirmedRevision;
             }
+        }
+        if (updatedSubtitleFloor) {
+            _seedSubtitleKnownWriteTokens();
         }
     }
     function _rememberKnownSharedKeyWrites(knownWrites, acceptedSettings) {
@@ -454,7 +505,13 @@
             }
         }
         let shouldReschedule = hasSharedSchedulingChanges(acceptedSettings);
-        let changed = applySharedRuntimeSettings(acceptedSettings);
+        let changed = false;
+        _activeSubtitleSyncContext = { persist: true, serverAuthoritative: true };
+        try {
+            changed = applySharedRuntimeSettings(acceptedSettings);
+        } finally {
+            _activeSubtitleSyncContext = null;
+        }
         // Preserve server-only conversation keys that are intentionally not in
         // the cross-window shared-settings list.
         for (const key of Object.keys(acceptedSettings)) {
@@ -470,6 +527,7 @@
         }
         _settingsMergedFromServer = true;
         S.settingsHydrated = true;
+        _syncStoreHydrated(true);
         S.independentAsrAuthoritative = true;
         S.voiceInputResourceOptimizationAuthoritative = true;
         S.independentAsrProviderPreferenceAuthoritative = true;
@@ -478,6 +536,8 @@
                 if (protectedKeys.has(key)) continue;
                 if (serverSettings[key] !== undefined) {
                     _settingsBaseline[key] = S[key];
+                    _subtitleBusRolledBaselineKeys.delete(key);
+                    _forcedDirtySettingsKeys.delete(key);
                 }
             }
         }
@@ -568,6 +628,14 @@
     let _syncChainTail = Promise.resolve();
     let _conversationSettingsEtag = null;
     let _conversationSettingsRevision = null;
+    // Highest server revision whose full field set has been reconciled by this
+    // window (direct server GET, own confirmed 200 POST, or a peer server
+    // snapshot with zero filtered keys and zero unreconciled cross-window
+    // mutations). Used to deduplicate incoming WebSocket
+    // `conversation_settings_changed` notices so an observed-only CAS revision
+    // from a partially merged peer snapshot cannot suppress a same-revision
+    // server GET needed to advance per-key ETag watermarks.
+    let _reconciledConversationSettingsRevision = null;
     // Cross-window mutation version represented by the current ETag. A field
     // explicitly edited after this watermark is absent from that server
     // revision even when the edit arrived before the next CAS request began.
@@ -576,8 +644,6 @@
     const _conversationSettingsEtagKeyMutationVersions = Object.create(null);
     const _CONVERSATION_SETTINGS_MAX_ATTEMPTS = 3;
     const _CONVERSATION_SETTINGS_REQUEST_TIMEOUT_MS = 15000;
-    // 同步间隔（毫秒）：60秒
-    const SYNC_INTERVAL_MS = 60000;
     // 「首启等 settings/telemetry 决议」专属 marker：只有 localStorage 走过首启分支才会写
     // 「1」，branch 决议后清掉。用 marker 在不在判断「是否仍在等待首次决议」，避免拿
     // 「没见过 branch 」当首启代名——升级用户也都没见过 branch，那个口径会误伤他们的
@@ -745,7 +811,26 @@
      * so a toggle-and-back still leaves its key dirty (the set is monotone —
      * a key the user touched stays user-authoritative for the boot merge).
      */
-    function _markUserDirtySettings() {
+    function markUserDirtySettingsKeys(keys, options) {
+        if (!Array.isArray(keys)) return;
+        const force = !!(options && options.force === true);
+        for (const key of keys) {
+            if (key !== 'subtitleEnabled' && key !== 'userLanguage') continue;
+            if (force) {
+                _subtitleBusRolledBaselineKeys.delete(key);
+                _forcedDirtySettingsKeys.add(key);
+                continue;
+            }
+            if (_subtitleBusRolledBaselineKeys.has(key)
+                && _subtitleBusRolledBaselineKeys.get(key) === S[key]) {
+                _subtitleBusRolledBaselineKeys.delete(key);
+                _forcedDirtySettingsKeys.add(key);
+            }
+        }
+    }
+
+    function _markUserDirtySettings(options) {
+        const rollBaseline = !(options && options.rollBaseline === false);
         const current = getConversationSettings();
         if (_settingsBaseline) {
             const keys = new Set(
@@ -761,10 +846,25 @@
                 if (cur !== base) {
                     _dirtySettingsKeys.add(key);
                     _pendingSettingsKeys.add(key);
+                    _subtitleBusRolledBaselineKeys.delete(key);
+                    _syncStoreExplicitDirty(key);
                 }
             });
         }
-        _settingsBaseline = current;
+        if (_forcedDirtySettingsKeys.size > 0) {
+            for (const key of _forcedDirtySettingsKeys) {
+                if (Object.prototype.hasOwnProperty.call(current, key)) {
+                    _dirtySettingsKeys.add(key);
+                    _pendingSettingsKeys.add(key);
+                    _subtitleBusRolledBaselineKeys.delete(key);
+                    _syncStoreExplicitDirty(key);
+                }
+            }
+            _forcedDirtySettingsKeys.clear();
+        }
+        if (rollBaseline) {
+            _settingsBaseline = current;
+        }
     }
 
     /**
@@ -790,7 +890,17 @@
         // here. A genuinely CONCURRENT same-millisecond tie (neither window has
         // processed the other's storage event yet) cannot be broken at mint
         // time at all; the listener resolves it on explicit intent instead.
-        const idFloor = Math.max(_lastSharedWriteId, _lastAppliedSharedWriteId);
+        const baseFloor = Math.max(_lastSharedWriteId, _lastAppliedSharedWriteId);
+        const subtitleShared = window.nekoSubtitleShared;
+        const subtitleFloor = (
+            subtitleShared
+            && typeof subtitleShared.getLatestWriteId === 'function'
+        ) ? subtitleShared.getLatestWriteId() : 0;
+        const idFloor = (
+            typeof subtitleFloor === 'number'
+            && Number.isFinite(subtitleFloor)
+            && subtitleFloor > baseFloor
+        ) ? subtitleFloor : baseFloor;
         _lastSharedWriteId = now > idFloor ? now : idFloor + 1;
         return _lastSharedWriteId;
     }
@@ -826,7 +936,7 @@
             const divergedFromBaseline = !!_settingsBaseline
                 && Object.prototype.hasOwnProperty.call(_settingsBaseline, key)
                 && _settingsBaseline[key] !== snapshot[key];
-            if (_pendingSettingsKeys.has(key) || divergedFromBaseline) {
+            if (_pendingSettingsKeys.has(key) || _forcedDirtySettingsKeys.has(key) || divergedFromBaseline) {
                 keys.push(key);
             }
         });
@@ -865,6 +975,7 @@
             writerId: _SHARED_WRITER_ID,
             changedKeys: explicitKeys || [],
             hydrated: S.settingsHydrated === true,
+            serverMerged: _settingsMergedFromServer === true,
             asrAuthoritative: S.independentAsrAuthoritative === true,
             // A recovery write reasserts this window's pending values after it
             // filtered an incidental copy from another full snapshot. Another
@@ -950,14 +1061,551 @@
             ownMeta.optimizationDecisionPendingSync =
                 _optimizationDecisionPendingSync === true;
         }
+        let persistedLocally = false;
         try {
             localStorage.setItem('project_neko_settings', JSON.stringify(payload));
+            persistedLocally = true;
         } catch (error) {
             // Local persistence/cross-window fan-out is best-effort. Do not
             // abort saveSettings before its CAS sync can persist and apply the
             // user's choice to the backend and active runtime.
             console.warn('[app-settings] 本地设置持久化失败，继续服务器同步:', error);
         }
+        if (persistedLocally) {
+            _publishSharedSettingsOverBus(payload);
+        }
+        return ownMeta;
+    }
+
+    const _SETTINGS_SYNC_BUS_TOPIC = 'settings-sync';
+    const _SETTINGS_SYNC_BUS_KIND = 'conversation-snapshot';
+    let _boundSettingsSyncBus = null;
+    let _unsubscribeSettingsSyncBus = null;
+    let _settingsSyncBusDomReadyBound = false;
+    const _seenIncomingSnapshotTransports = new Map();
+    const _deferredPendingSharedSnapshots = new Map();
+    let _boundDeferredPendingStore = null;
+    let _deferredPendingStoreUnsub = null;
+    let _deferredPendingEventBound = false;
+    let _deferredPendingReplaying = false;
+
+    function _rememberIncomingSnapshotTransport(dedupKey, transport) {
+        if (!dedupKey) return true;
+        const prev = _seenIncomingSnapshotTransports.get(dedupKey);
+        if (prev && (prev !== transport || transport === 'bus')) {
+            return false;
+        }
+        _seenIncomingSnapshotTransports.set(dedupKey, transport);
+        if (_seenIncomingSnapshotTransports.size > 64) {
+            const oldest = _seenIncomingSnapshotTransports.keys().next().value;
+            _seenIncomingSnapshotTransports.delete(oldest);
+        }
+        return true;
+    }
+
+    function _publishSharedSettingsOverBus(payload) {
+        const bus = _ensureSettingsSyncBus();
+        if (!bus || typeof bus.publish !== 'function') return;
+        try {
+            bus.publish(
+                _SETTINGS_SYNC_BUS_TOPIC,
+                {
+                    kind: _SETTINGS_SYNC_BUS_KIND,
+                    snapshot: payload
+                },
+                { targetScope: 'others' }
+            );
+        } catch (error) {
+            console.warn('[app-settings] CrossWindowBus 广播设置快照失败:', error);
+        }
+    }
+
+    function _extractSharedKeyProvenance(meta, key) {
+        if (!meta) return null;
+        const isExplicit = Array.isArray(meta.changedKeys) && meta.changedKeys.indexOf(key) !== -1;
+        const isServerAuth = Number.isInteger(meta.serverRevision)
+            && Array.isArray(meta.serverAuthoritativeKeys)
+            && meta.serverAuthoritativeKeys.indexOf(key) !== -1;
+        const serverRev = isServerAuth
+            ? meta.serverRevision
+            : (meta.serverKeyRevisions && Number.isInteger(meta.serverKeyRevisions[key])
+                ? meta.serverKeyRevisions[key]
+                : null);
+        let token = null;
+        if (key === 'independentAsrEnabled') {
+            if (meta.asrDecision) {
+                token = { writeId: meta.asrDecision.writeId, writerId: meta.asrDecision.writerId || '' };
+            } else if (isExplicit) {
+                token = { writeId: meta.writeId, writerId: meta.writerId || '' };
+            }
+        } else if (key === 'voiceInputResourceOptimizationEnabled') {
+            if (meta.optimizationDecision) {
+                token = { writeId: meta.optimizationDecision.writeId, writerId: meta.optimizationDecision.writerId || '' };
+            } else if (isExplicit) {
+                token = { writeId: meta.writeId, writerId: meta.writerId || '' };
+            } else if (meta.knownKeyWrites && meta.knownKeyWrites[key]) {
+                token = meta.knownKeyWrites[key];
+            }
+        } else if (isExplicit) {
+            const known = meta.knownKeyWrites && meta.knownKeyWrites[key];
+            token = { writeId: meta.writeId, writerId: meta.writerId || '' };
+            if (
+                known
+                && known.writeId === meta.writeId
+                && (known.writerId || '') === (meta.writerId || '')
+                && Number.isInteger(known.confirmedRevision)
+            ) {
+                token.confirmedRevision = known.confirmedRevision;
+            }
+        } else if (meta.knownKeyWrites && meta.knownKeyWrites[key]) {
+            token = meta.knownKeyWrites[key];
+        } else if (!meta.knownKeyWritesPresent && !isServerAuth) {
+            token = { writeId: meta.writeId, writerId: meta.writerId || '' };
+        }
+        return {
+            isExplicit,
+            isServerAuth,
+            serverRev,
+            token
+        };
+    }
+
+    function _compareSharedKeyProvenance(key, candMeta, prevMeta) {
+        if (candMeta && !prevMeta) return 1;
+        if (!candMeta && prevMeta) return -1;
+        if (!candMeta && !prevMeta) return 0;
+        const cand = _extractSharedKeyProvenance(candMeta, key);
+        const prev = _extractSharedKeyProvenance(prevMeta, key);
+        if (cand.isServerAuth && !prev.isServerAuth) {
+            if (prev.token && !Number.isInteger(prev.token.confirmedRevision)) return -1;
+            if (prev.token && Number.isInteger(prev.token.confirmedRevision) && cand.serverRev < prev.token.confirmedRevision) return -1;
+            if (Number.isInteger(prev.serverRev) && cand.serverRev < prev.serverRev) return -1;
+            if (Number.isInteger(prev.serverRev) && cand.serverRev === prev.serverRev) return 0;
+            return 1;
+        }
+        if (prev.isServerAuth && !cand.isServerAuth) {
+            if (cand.token && !Number.isInteger(cand.token.confirmedRevision)) return 1;
+            if (cand.token && Number.isInteger(cand.token.confirmedRevision) && prev.serverRev < cand.token.confirmedRevision) return 1;
+            if (Number.isInteger(cand.serverRev) && prev.serverRev < cand.serverRev) return 1;
+            if (Number.isInteger(cand.serverRev) && prev.serverRev === cand.serverRev) return 0;
+            return -1;
+        }
+        if (cand.isServerAuth && prev.isServerAuth && cand.serverRev !== prev.serverRev) {
+            return cand.serverRev > prev.serverRev ? 1 : -1;
+        }
+        if (cand.token && Number.isInteger(cand.token.confirmedRevision)
+            && Number.isInteger(prev.serverRev)
+            && cand.token.confirmedRevision < prev.serverRev) {
+            return -1;
+        }
+        if (prev.token && Number.isInteger(prev.token.confirmedRevision)
+            && Number.isInteger(cand.serverRev)
+            && prev.token.confirmedRevision < cand.serverRev) {
+            return 1;
+        }
+        if (cand.token && prev.token) {
+            if (_sharedWriteTokenOutranks(cand.token, prev.token)) return 1;
+            if (_sharedWriteTokenOutranks(prev.token, cand.token)) return -1;
+            if (Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev) && cand.serverRev !== prev.serverRev) {
+                return cand.serverRev > prev.serverRev ? 1 : -1;
+            }
+            if (Number.isInteger(cand.serverRev) && !Number.isInteger(prev.serverRev)) return 1;
+            if (!Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev)) return -1;
+            if (cand.isExplicit !== prev.isExplicit) return cand.isExplicit ? 1 : -1;
+            const candConf = Number.isInteger(cand.token.confirmedRevision) ? cand.token.confirmedRevision : -1;
+            const prevConf = Number.isInteger(prev.token.confirmedRevision) ? prev.token.confirmedRevision : -1;
+            if (candConf !== prevConf) return candConf > prevConf ? 1 : -1;
+            return 0;
+        }
+        if (cand.token && !prev.token) return 1;
+        if (!cand.token && prev.token) return -1;
+        if (Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev) && cand.serverRev !== prev.serverRev) {
+            return cand.serverRev > prev.serverRev ? 1 : -1;
+        }
+        if (Number.isInteger(cand.serverRev) && !Number.isInteger(prev.serverRev)) return 1;
+        if (!Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev)) return -1;
+        if (cand.isExplicit !== prev.isExplicit) return cand.isExplicit ? 1 : -1;
+        return 0;
+    }
+
+    function _mergeMirroredSharedWriteMeta(existing, existingMeta, settings, meta, wroteKeys, fullAccept) {
+        const rawIncomingMeta = settings && settings[_SHARED_WRITE_META_KEY];
+        if (!meta || !rawIncomingMeta || typeof rawIncomingMeta !== 'object') {
+            return existing && existing[_SHARED_WRITE_META_KEY] ? existing[_SHARED_WRITE_META_KEY] : null;
+        }
+        if (fullAccept && !existingMeta) {
+            return JSON.parse(JSON.stringify(rawIncomingMeta));
+        }
+        const rawExistingMeta = (existing && existing[_SHARED_WRITE_META_KEY] && typeof existing[_SHARED_WRITE_META_KEY] === 'object')
+            ? existing[_SHARED_WRITE_META_KEY]
+            : null;
+        const existingWriteId = existingMeta ? existingMeta.writeId : 0;
+        const incomingWriteId = meta.writeId;
+        const advanceEnvelope = !existingMeta || incomingWriteId >= existingWriteId;
+        const nextKnownKeyWrites = {};
+        if (existingMeta) {
+            for (const key of Object.keys(existingMeta.knownKeyWrites)) {
+                nextKnownKeyWrites[key] = Object.assign({}, existingMeta.knownKeyWrites[key]);
+            }
+            if (!existingMeta.knownKeyWritesPresent && existingMeta.changedKeys.length > 0) {
+                for (const key of existingMeta.changedKeys) {
+                    if (key === 'independentAsrEnabled') continue;
+                    if (!nextKnownKeyWrites[key]) {
+                        nextKnownKeyWrites[key] = {
+                            writeId: existingMeta.writeId,
+                            writerId: existingMeta.writerId || ''
+                        };
+                    }
+                }
+            }
+        }
+        const nextServerKeyRevisions = {};
+        if (existingMeta) {
+            for (const key of Object.keys(existingMeta.serverKeyRevisions)) {
+                nextServerKeyRevisions[key] = existingMeta.serverKeyRevisions[key];
+            }
+        }
+        for (const key of wroteKeys) {
+            if (key !== 'independentAsrEnabled') {
+                if (meta.knownKeyWrites && meta.knownKeyWrites[key]) {
+                    nextKnownKeyWrites[key] = Object.assign({}, meta.knownKeyWrites[key]);
+                } else if (meta.changedKeys.indexOf(key) !== -1) {
+                    nextKnownKeyWrites[key] = {
+                        writeId: meta.writeId,
+                        writerId: meta.writerId || ''
+                    };
+                } else if (Number.isInteger(meta.serverRevision)
+                    && meta.serverAuthoritativeKeys.indexOf(key) !== -1) {
+                    delete nextKnownKeyWrites[key];
+                }
+            }
+            if (meta.serverKeyRevisions && Number.isInteger(meta.serverKeyRevisions[key])) {
+                nextServerKeyRevisions[key] = Math.max(
+                    Number.isInteger(nextServerKeyRevisions[key]) ? nextServerKeyRevisions[key] : 0,
+                    meta.serverKeyRevisions[key]
+                );
+            }
+            if (Number.isInteger(meta.serverRevision) && meta.serverAuthoritativeKeys.indexOf(key) !== -1) {
+                nextServerKeyRevisions[key] = Math.max(
+                    Number.isInteger(nextServerKeyRevisions[key]) ? nextServerKeyRevisions[key] : 0,
+                    meta.serverRevision
+                );
+            }
+        }
+        const nextChangedKeys = advanceEnvelope
+            ? meta.changedKeys.filter((key) => wroteKeys.has(key))
+            : (existingMeta ? existingMeta.changedKeys.filter((key) => !wroteKeys.has(key)) : []);
+        const nextMeta = {
+            writeId: Math.max(existingWriteId, incomingWriteId),
+            writerId: advanceEnvelope ? (meta.writerId || '') : (existingMeta ? (existingMeta.writerId || '') : ''),
+            changedKeys: nextChangedKeys,
+            hydrated: (existingMeta ? existingMeta.hydrated === true : false)
+                || (fullAccept && meta.hydrated === true)
+                || (wroteKeys.has('independentAsrEnabled') && meta.hydrated === true)
+                || (wroteKeys.has('voiceInputResourceOptimizationEnabled') && meta.hydrated === true),
+            serverMerged: (existingMeta ? existingMeta.serverMerged === true : false)
+                || (fullAccept && meta.serverMerged === true),
+            asrAuthoritative: wroteKeys.has('independentAsrEnabled')
+                ? meta.asrAuthoritative === true
+                : (existingMeta ? existingMeta.asrAuthoritative === true : false),
+            pendingRecovery: false,
+            knownKeyWrites: nextKnownKeyWrites,
+            serverKeyRevisions: nextServerKeyRevisions
+        };
+        const incomingAuthWrote = Number.isInteger(meta.serverRevision)
+            ? meta.serverAuthoritativeKeys.filter((key) => wroteKeys.has(key))
+            : [];
+        const existingRev = existingMeta && Number.isInteger(existingMeta.serverRevision)
+            ? existingMeta.serverRevision
+            : null;
+        const existingAuth = existingMeta && Array.isArray(existingMeta.serverAuthoritativeKeys)
+            ? existingMeta.serverAuthoritativeKeys.filter((key) => !wroteKeys.has(key))
+            : [];
+        if (incomingAuthWrote.length > 0 && (existingRev === null || meta.serverRevision > existingRev)) {
+            nextMeta.serverRevision = meta.serverRevision;
+            nextMeta.serverAuthoritativeKeys = incomingAuthWrote;
+        } else if (incomingAuthWrote.length > 0 && meta.serverRevision === existingRev) {
+            nextMeta.serverRevision = existingRev;
+            nextMeta.serverAuthoritativeKeys = Array.from(new Set(existingAuth.concat(incomingAuthWrote)));
+        } else if (existingRev !== null && existingAuth.length > 0) {
+            nextMeta.serverRevision = existingRev;
+            nextMeta.serverAuthoritativeKeys = existingAuth;
+        }
+        if (wroteKeys.has('independentAsrEnabled')) {
+            if (rawIncomingMeta.asrDecision) {
+                nextMeta.asrDecision = Object.assign({}, rawIncomingMeta.asrDecision);
+            }
+        } else if (rawExistingMeta && rawExistingMeta.asrDecision) {
+            nextMeta.asrDecision = Object.assign({}, rawExistingMeta.asrDecision);
+        }
+        if (wroteKeys.has('voiceInputResourceOptimizationEnabled')) {
+            if (rawIncomingMeta.optimizationDecision) {
+                nextMeta.optimizationDecision = Object.assign({}, rawIncomingMeta.optimizationDecision);
+                nextMeta.optimizationDecisionPendingSync = rawIncomingMeta.optimizationDecisionPendingSync === true;
+            }
+        } else if (rawExistingMeta && rawExistingMeta.optimizationDecision) {
+            nextMeta.optimizationDecision = Object.assign({}, rawExistingMeta.optimizationDecision);
+            nextMeta.optimizationDecisionPendingSync = rawExistingMeta.optimizationDecisionPendingSync === true;
+        }
+        return nextMeta;
+    }
+
+    function _mirrorBusSnapshotToIsolatedStorage(settings, incoming, meta) {
+        if (typeof localStorage === 'undefined' || !localStorage
+            || typeof localStorage.getItem !== 'function'
+            || typeof localStorage.setItem !== 'function') {
+            return;
+        }
+        try {
+            const existingRaw = localStorage.getItem('project_neko_settings');
+            const existing = existingRaw ? JSON.parse(existingRaw) : null;
+            const existingMeta = _readSharedWriteMeta(existing);
+            if (existingMeta && !meta) {
+                // 不允许无元数据的旧快照覆写带版本元数据的 localStorage。
+                return;
+            }
+            const merged = existing && typeof existing === 'object'
+                ? Object.assign({}, existing)
+                : {};
+            const candidateKeys = _SHARED_SETTINGS_KEYS.slice();
+            if (candidateKeys.indexOf('userLanguage') === -1) {
+                candidateKeys.push('userLanguage');
+            }
+            const wroteKeys = new Set();
+            for (const key of candidateKeys) {
+                if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                const incomingVal = incoming[key];
+                const hasExistingKey = !!existing && Object.prototype.hasOwnProperty.call(existing, key);
+                let shouldWrite = false;
+                if (!existing) {
+                    shouldWrite = true;
+                } else if (!existingMeta) {
+                    shouldWrite = !hasExistingKey || existing[key] !== incomingVal || !!meta;
+                } else {
+                    const candProv = _extractSharedKeyProvenance(meta, key);
+                    const prevProv = _extractSharedKeyProvenance(existingMeta, key);
+                    const sameTokenAlreadyStored = !!(
+                        hasExistingKey
+                        && existing[key] === incomingVal
+                        && candProv.token
+                        && prevProv.token
+                        && _sharedWriteTokensEqual(candProv.token, prevProv.token)
+                        && (
+                            !Number.isInteger(candProv.token.confirmedRevision)
+                            || (
+                                Number.isInteger(prevProv.token.confirmedRevision)
+                                && prevProv.token.confirmedRevision >= candProv.token.confirmedRevision
+                            )
+                        )
+                        && (
+                            !Number.isInteger(candProv.serverRev)
+                            || (
+                                Number.isInteger(prevProv.serverRev)
+                                && prevProv.serverRev >= candProv.serverRev
+                            )
+                        )
+                    );
+                    const cmp = _compareSharedKeyProvenance(key, meta, existingMeta);
+                    if (sameTokenAlreadyStored || cmp < 0) {
+                        // 严禁把共享或隔离 localStorage 中更新版本的键倒滚为旧值，也不对已落盘的同源版本重复回写。
+                        shouldWrite = false;
+                    } else if (cmp > 0) {
+                        shouldWrite = true;
+                    } else {
+                        const sameWriterAlreadyAtOrAhead = !!(
+                            meta.writerId
+                            && existingMeta.writerId === meta.writerId
+                            && existingMeta.writeId >= meta.writeId
+                        );
+                        if (!hasExistingKey) {
+                            shouldWrite = true;
+                        } else if (sameWriterAlreadyAtOrAhead) {
+                            shouldWrite = false;
+                        } else if (existing[key] !== incomingVal) {
+                            const incomingHydratesBoot = existingMeta.serverMerged === false && meta.serverMerged === true;
+                            const incomingRevertsHydrated = existingMeta.serverMerged === true && meta.serverMerged === false;
+                            shouldWrite = !incomingRevertsHydrated && (incomingHydratesBoot || meta.writeId > existingMeta.writeId);
+                        }
+                    }
+                }
+                if (shouldWrite) {
+                    merged[key] = incomingVal;
+                    wroteKeys.add(key);
+                }
+            }
+            if (wroteKeys.size === 0) return;
+            const nextMeta = _mergeMirroredSharedWriteMeta(
+                existing,
+                existingMeta,
+                settings,
+                meta,
+                wroteKeys,
+                incoming === settings
+            );
+            if (nextMeta) {
+                merged[_SHARED_WRITE_META_KEY] = nextMeta;
+            }
+            localStorage.setItem('project_neko_settings', JSON.stringify(merged));
+        } catch (_) { }
+    }
+
+    function _isSharedKeyPendingInStore(store, sharedKey) {
+        if (!store || typeof store.isPending !== 'function') return false;
+        if (store.isPending(sharedKey)) return true;
+        if (sharedKey === 'focusModeEnabled' && store.isPending('allowInterrupt')) return true;
+        if (sharedKey === 'proactiveVisionEnabled' && store.isPending('privacyMode')) return true;
+        return false;
+    }
+
+    function _sharedKeysForStoreKey(storeKey) {
+        if (storeKey === 'allowInterrupt') return ['focusModeEnabled'];
+        if (storeKey === 'privacyMode') return ['proactiveVisionEnabled'];
+        if (typeof storeKey === 'string' && storeKey) return [storeKey];
+        return [];
+    }
+
+    function _replaySettledPendingSharedSnapshots(settledDetail) {
+        if (_deferredPendingReplaying || _deferredPendingSharedSnapshots.size === 0) return;
+        const store = _settingsStore();
+        // 本窗写入以 ok: true 落定时，丢弃排队中的无元数据旧快照，防止无版本旧包盲覆写刚成功的本窗写入。
+        if (settledDetail && settledDetail.external !== true && settledDetail.ok === true) {
+            const settledSharedKeys = _sharedKeysForStoreKey(settledDetail.key);
+            for (const sharedKey of settledSharedKeys) {
+                const entry = _deferredPendingSharedSnapshots.get(sharedKey);
+                if (entry && !entry.meta && !_isSharedKeyPendingInStore(store, sharedKey)) {
+                    _deferredPendingSharedSnapshots.delete(sharedKey);
+                }
+            }
+        }
+        const readyByGroup = new Map();
+        for (const [sharedKey, entry] of Array.from(_deferredPendingSharedSnapshots.entries())) {
+            if (_isSharedKeyPendingInStore(store, sharedKey)) continue;
+            _deferredPendingSharedSnapshots.delete(sharedKey);
+            const groupKey = `${entry.fromBus ? '1' : '0'}:${entry.raw}`;
+            let group = readyByGroup.get(groupKey);
+            if (!group) {
+                group = { raw: entry.raw, fromBus: entry.fromBus, keys: new Set() };
+                readyByGroup.set(groupKey, group);
+            }
+            group.keys.add(sharedKey);
+        }
+        if (readyByGroup.size === 0) return;
+        _deferredPendingReplaying = true;
+        try {
+            for (const group of readyByGroup.values()) {
+                _handleIncomingSharedSettingsEvent({
+                    key: 'project_neko_settings',
+                    newValue: group.raw,
+                    _fromCrossWindowBus: group.fromBus,
+                    _isDeferredReplay: true,
+                    _deferredReplayKeys: group.keys
+                });
+            }
+        } finally {
+            _deferredPendingReplaying = false;
+        }
+    }
+
+    function _ensureDeferredPendingWatcher() {
+        const store = _settingsStore();
+        if (store && typeof store.subscribe === 'function') {
+            if (_boundDeferredPendingStore !== store) {
+                if (typeof _deferredPendingStoreUnsub === 'function') {
+                    try { _deferredPendingStoreUnsub(); } catch (_) { }
+                    _deferredPendingStoreUnsub = null;
+                }
+                _boundDeferredPendingStore = store;
+                _deferredPendingStoreUnsub = store.subscribe(function (detail) {
+                    if (detail && detail.external === true) return;
+                    _replaySettledPendingSharedSnapshots(detail);
+                });
+            }
+            return;
+        }
+        if (!_deferredPendingEventBound && typeof window.addEventListener === 'function') {
+            _deferredPendingEventBound = true;
+            window.addEventListener('neko:settings-changed', function (evt) {
+                if (evt && evt.detail && evt.detail.external === true) return;
+                _replaySettledPendingSharedSnapshots(evt && evt.detail ? evt.detail : null);
+            });
+        }
+    }
+
+    function _deferPendingSharedSnapshot(sharedKey, settingsSnapshot, fromCrossWindowBus, parsedMeta) {
+        if (!sharedKey || !settingsSnapshot || typeof settingsSnapshot !== 'object') return;
+        try {
+            const candidateMeta = parsedMeta !== undefined ? parsedMeta : _readSharedWriteMeta(settingsSnapshot);
+            const existingEntry = _deferredPendingSharedSnapshots.get(sharedKey);
+            if (existingEntry) {
+                const cmp = _compareSharedKeyProvenance(sharedKey, candidateMeta, existingEntry.meta);
+                if (cmp < 0 || (cmp === 0 && candidateMeta && existingEntry.meta)) {
+                    return;
+                }
+            }
+            _deferredPendingSharedSnapshots.set(sharedKey, {
+                raw: JSON.stringify(settingsSnapshot),
+                fromBus: Boolean(fromCrossWindowBus),
+                meta: candidateMeta || null
+            });
+            _ensureDeferredPendingWatcher();
+        } catch (_) { }
+    }
+
+    function _handleSettingsSyncBusMessage(envelope) {
+        const payload = envelope && envelope.payload;
+        if (!payload || typeof payload !== 'object' || payload.kind !== _SETTINGS_SYNC_BUS_KIND) {
+            return;
+        }
+        const snapshot = payload.snapshot;
+        if (!snapshot || typeof snapshot !== 'object') return;
+        try {
+            _handleIncomingSharedSettingsEvent({
+                key: 'project_neko_settings',
+                newValue: JSON.stringify(snapshot),
+                _fromCrossWindowBus: true
+            });
+        } catch (_) { }
+    }
+
+    function _ensureSettingsSyncBus(explicitBus) {
+        const candidate = explicitBus || (
+            window.nekoCrossWindowBus && typeof window.nekoCrossWindowBus.subscribe === 'function'
+                ? window.nekoCrossWindowBus
+                : null
+        );
+        if (!candidate) {
+            if (
+                !_settingsSyncBusDomReadyBound
+                && typeof document !== 'undefined'
+                && document
+                && document.readyState === 'loading'
+                && typeof document.addEventListener === 'function'
+            ) {
+                _settingsSyncBusDomReadyBound = true;
+                document.addEventListener('DOMContentLoaded', function () {
+                    _ensureSettingsSyncBus();
+                }, { once: true });
+            }
+            return null;
+        }
+        if (candidate === _boundSettingsSyncBus) {
+            return _boundSettingsSyncBus;
+        }
+        if (typeof _unsubscribeSettingsSyncBus === 'function') {
+            try { _unsubscribeSettingsSyncBus(); } catch (_) { }
+            _unsubscribeSettingsSyncBus = null;
+        }
+        try {
+            _unsubscribeSettingsSyncBus = candidate.subscribe(
+                _SETTINGS_SYNC_BUS_TOPIC,
+                _handleSettingsSyncBusMessage
+            );
+            _boundSettingsSyncBus = candidate;
+        } catch (_) {
+            _boundSettingsSyncBus = null;
+            _unsubscribeSettingsSyncBus = null;
+        }
+        return _boundSettingsSyncBus;
     }
 
     /**
@@ -1043,6 +1691,8 @@
             writerId: typeof meta.writerId === 'string' ? meta.writerId : '',
             changedKeys: Array.isArray(meta.changedKeys) ? meta.changedKeys : [],
             hydrated: meta.hydrated === true,
+            hydratedPresent: typeof meta.hydrated === 'boolean',
+            serverMerged: typeof meta.serverMerged === 'boolean' ? meta.serverMerged : null,
             // Absent on snapshots written by the previous build: default false
             // (fail closed). Such a writer's non-explicit ASR value is simply
             // not adopted by an already-hydrated receiver; a GENUINE toggle
@@ -1191,6 +1841,26 @@
             && serverSettings[key] !== getConversationSettings()[key];
     }
 
+    function _hasUnreconciledCrossWindowMutations() {
+        for (const key of _SHARED_SETTINGS_KEYS) {
+            if ((_crossWindowKeyMutationVersions[key] || 0)
+                > (_conversationSettingsEtagKeyMutationVersions[key] || 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function _markReconciledConversationSettingsRevision(revision) {
+        if (!Number.isInteger(revision)) return;
+        if (
+            !Number.isInteger(_reconciledConversationSettingsRevision)
+            || revision > _reconciledConversationSettingsRevision
+        ) {
+            _reconciledConversationSettingsRevision = revision;
+        }
+    }
+
     function _markEtagConfirmedSharedSettings(
         settingsAtSend,
         serverSettings,
@@ -1231,14 +1901,45 @@
             && S[key] !== settings[key]);
     }
 
+    let _activeSubtitleSyncContext = null;
+
+    function _buildSubtitleSyncContextForIncomingEvent(incoming, meta, event) {
+        const fromBus = !!(event && event._fromCrossWindowBus);
+        const syncWriteTokens = {};
+        const serverAuthoritativeKeys = [];
+        if (meta) {
+            for (const key of ['subtitleEnabled', 'userLanguage']) {
+                if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                const prov = _extractSharedKeyProvenance(meta, key);
+                if (!prov) continue;
+                if (prov.isServerAuth) {
+                    serverAuthoritativeKeys.push(key);
+                } else if (prov.token) {
+                    syncWriteTokens[key] = {
+                        writeId: prov.token.writeId,
+                        writerId: prov.token.writerId || ''
+                    };
+                }
+            }
+        }
+        return {
+            persist: fromBus,
+            serverAuthoritative: false,
+            serverAuthoritativeKeys,
+            syncWriteTokens
+        };
+    }
+
     function applySharedRuntimeSettings(settings) {
         if (!settings || typeof settings !== 'object') return false;
         let changed = false;
+        const changedKeys = [];
         _SHARED_SETTINGS_KEYS.forEach((key) => {
             if (!Object.prototype.hasOwnProperty.call(settings, key)) return;
             if (S[key] !== settings[key]) {
                 S[key] = settings[key];
                 changed = true;
+                changedKeys.push(key);
             }
             // saveSettings() prefers several window.* mirrors over S. Keep every
             // mirror already present on this window aligned with the accepted
@@ -1261,11 +1962,61 @@
         ) {
             S.userLanguage = settings.userLanguage;
             changed = true;
+            if (changedKeys.indexOf('userLanguage') === -1) {
+                changedKeys.push('userLanguage');
+            }
         }
         if (changed && S.renderQuality) {
             window.cursorFollowPerformanceLevel = U.mapRenderQualityToFollowPerf(S.renderQuality);
         }
+        const subtitlePatch = {};
+        if (Object.prototype.hasOwnProperty.call(settings, 'subtitleEnabled')
+            && typeof settings.subtitleEnabled === 'boolean') {
+            subtitlePatch.subtitleEnabled = S.subtitleEnabled;
+        }
+        if (Object.prototype.hasOwnProperty.call(settings, 'userLanguage')
+            && settings.userLanguage !== undefined) {
+            subtitlePatch.userLanguage = S.userLanguage;
+        }
+        if (
+            Object.keys(subtitlePatch).length > 0
+            && window.nekoSubtitleShared
+            && typeof window.nekoSubtitleShared.updateSettings === 'function'
+        ) {
+            try {
+                const subtitleSyncOptions = { source: 'app-settings-sync' };
+                if (_activeSubtitleSyncContext) {
+                    if (typeof _activeSubtitleSyncContext.persist === 'boolean') {
+                        subtitleSyncOptions.persist = _activeSubtitleSyncContext.persist;
+                    }
+                    if (_activeSubtitleSyncContext.serverAuthoritative === true) {
+                        subtitleSyncOptions.serverAuthoritative = true;
+                    }
+                    if (Array.isArray(_activeSubtitleSyncContext.serverAuthoritativeKeys)
+                        && _activeSubtitleSyncContext.serverAuthoritativeKeys.length > 0) {
+                        subtitleSyncOptions.serverAuthoritativeKeys = _activeSubtitleSyncContext.serverAuthoritativeKeys;
+                    }
+                    if (_activeSubtitleSyncContext.syncWriteTokens) {
+                        subtitleSyncOptions.syncWriteTokens = _activeSubtitleSyncContext.syncWriteTokens;
+                    }
+                }
+                window.nekoSubtitleShared.updateSettings(subtitlePatch, subtitleSyncOptions);
+            } catch (_) { }
+        }
+        _seedSubtitleKnownWriteTokens();
         syncActivityContextPromptSetting();
+        if (changedKeys.length > 0) {
+            const store = _settingsStore();
+            if (store && typeof store.notifyExternalChange === 'function') {
+                for (const key of changedKeys) {
+                    const notifyKey = key === 'focusModeEnabled' ? 'allowInterrupt' : key;
+                    try { store.notifyExternalChange(notifyKey); } catch (_) { }
+                    if (key === 'proactiveVisionEnabled') {
+                        try { store.notifyExternalChange('privacyMode'); } catch (_) { }
+                    }
+                }
+            }
+        }
         return changed;
     }
 
@@ -1277,8 +2028,15 @@
 
     function isManualScreenShareActive() {
         try {
-            const button = document.getElementById('screenButton');
-            return !!(button && button.classList.contains('active'));
+            const sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return Boolean(sessionControl.isScreenSharing());
+            }
+            if (sessionControl && typeof sessionControl.getState === 'function') {
+                const state = sessionControl.getState();
+                return Boolean(state && (state.screenSharing || (state.screen && state.screen.active)));
+            }
+            return false;
         } catch (_) {
             return false;
         }
@@ -1567,28 +2325,89 @@
         });
     }
 
+    function _hasPendingServerSync() {
+        return _pendingSettingsKeys.size > 0 || _optimizationDecisionPendingSync === true;
+    }
+
+    function _cancelFailedSyncRetry(resetAttempt) {
+        if (_syncRetryTimerId !== null) {
+            if (typeof clearTimeout === 'function') {
+                clearTimeout(_syncRetryTimerId);
+            }
+            _syncRetryTimerId = null;
+        }
+        if (resetAttempt === true) {
+            _syncRetryAttempt = 0;
+        }
+    }
+
+    function _canFlushPendingServerSync() {
+        return S.settingsHydrated === true
+            && _queuedSyncCount === 0
+            && _debouncedSaveTimerId === null
+            && _hasPendingServerSync();
+    }
+
+    function _canRetryFailedServerSync() {
+        return _hasFailedServerSync === true
+            && _canFlushPendingServerSync();
+    }
+
+    function _scheduleFailedSyncRetry() {
+        if (!_canRetryFailedServerSync()) {
+            _cancelFailedSyncRetry(true);
+            return;
+        }
+        if (_syncRetryTimerId !== null) return;
+        if (_syncRetryAttempt >= _SYNC_RETRY_DELAYS_MS.length) return;
+        const delayMs = _SYNC_RETRY_DELAYS_MS[_syncRetryAttempt];
+        _syncRetryAttempt += 1;
+        _syncRetryTimerId = setTimeout(() => {
+            _syncRetryTimerId = null;
+            if (!_canRetryFailedServerSync()) {
+                _syncRetryAttempt = 0;
+                return;
+            }
+            syncSettingsToServer({ isRetry: true });
+        }, delayMs);
+        if (_syncRetryTimerId && typeof _syncRetryTimerId.unref === 'function') {
+            _syncRetryTimerId.unref();
+        }
+    }
+
+    function _isHomeTutorialSuppressionActive() {
+        try {
+            const controller = window.NekoHomeTutorialFeatureController;
+            return !!(controller && typeof controller.isActive === 'function' && controller.isActive());
+        } catch (_) {
+            // keep settings sync best-effort if the tutorial controller is unavailable
+            return false;
+        }
+    }
+
     /**
      * 将对话设置同步到服务器（异步，不阻塞）
-     * 用于定期备份和跨会话持久化
+     * 仅由变更驱动触发，不设周期定时器盲推；POST 失败时仅对未确认的待同步键执行有界退避重试或联网补发。
      *
-     * @param {{ userInitiated?: boolean }} [options] 用户显式改设置的路径必须传
+     * @param {{ userInitiated?: boolean, isRetry?: boolean }} [options] 用户显式改设置的路径必须传
      *   userInitiated: true——只有这类调用才把设置标记为已水合（S.settingsHydrated）。
-     *   周期同步 startPeriodicSync 不传，永远不标记。
+     *   非用户发起的调用不传 userInitiated，永远不标记。
      */
     async function syncSettingsToServer(options) {
         const userInitiated = !!(options && options.userInitiated);
+        const isRetry = !!(options && options.isRetry);
+        const isPendingFlush = !!(options && options.isPendingFlush);
         // 只有用户显式改设置的路径（saveSettings 完整路径、app-audio-capture.js 的独立
         // ASR 开关 handler，均传 userInitiated: true）才标记设置已水合
         // （S.settingsHydrated，见 app-state.js）：用户动作即使发生在 server GET 之前
-        // 也是权威值，且本 POST 会把完整本地设置对象覆写到服务器；POST 失败也要立刻
+        // 也是权威值，且本 POST 会把本地变更持久化到服务器；POST 失败也要立刻
         // 算权威，否则 start_session 握手退回省略字段、后端读到的还是用户刚改掉的旧
         // 持久化值，握手兜底（attachStartSessionHandshake）就失效了，所以在 await 前
-        // 同步标记。周期同步 startPeriodicSync 不传 userInitiated、不标记——GET 持续
-        // 失败（catch/finally 也会启动 periodic）时它跑的是未水合的启动默认值，标记
-        // 会让握手把 boot 默认 false 盖掉后端持久化的 true。
+        // 同步标记。非 userInitiated 调用绝不标记，防止未水合启动默认值污染握手。
         // 首启初始化那次 saveSettings 走 skipServerSync 不进这里，不会误标记。
         if (userInitiated) {
             S.settingsHydrated = true;
+            _cancelFailedSyncRetry(true);
             // Synchronously (before any await) record WHICH keys this user
             // change touched: the in-flight boot GET's merge preserves exactly
             // these dirty keys while still hydrating every untouched field
@@ -1610,7 +2429,10 @@
             if (_dirtySettingsKeys.has('independentAsrProviderPreference')) {
                 S.independentAsrProviderPreferenceAuthoritative = true;
             }
+        } else if (!isRetry) {
+            _cancelFailedSyncRetry(false);
         }
+        _queuedSyncCount += 1;
         // Serialize the POST behind any in-flight sync (Codex P2): the
         // settings snapshot is built inside runSync, at SEND time — after the
         // predecessor completed — so the last-issued request always carries
@@ -1620,213 +2442,269 @@
         // stay synchronous at call time so the handshake stamp and the
         // field-level merge guard keep their pre-await semantics.
         const runSync = async () => {
-            // Wait (bounded, never rejecting) for the boot settings GET to
-            // settle before building the send-time snapshot: after the merge,
-            // fields the user never touched carry server truth, so this POST
-            // cannot overwrite persisted preferences with boot defaults. When
-            // the GET outlives the bound (or fails outright) the POST still
-            // goes out (liveness), but restricted to the user-dirty keys —
-            // see _settingsMergedFromServer.
-            await _settingsGetGate;
+            let syncFailed = false;
+            let syncSucceeded = false;
+            let skippedByTutorial = false;
             try {
-                const controller = window.NekoHomeTutorialFeatureController;
-                if (controller && typeof controller.isActive === 'function' && controller.isActive()) {
+                // Wait (bounded, never rejecting) for the boot settings GET to
+                // settle before building the send-time snapshot: after the merge,
+                // fields the user never touched carry server truth, so this POST
+                // cannot overwrite persisted preferences with boot defaults. When
+                // the GET outlives the bound (or fails outright) the POST still
+                // goes out (liveness), but restricted to the user-dirty keys —
+                // see _settingsMergedFromServer.
+                await _settingsGetGate;
+                if (isRetry && (!_hasFailedServerSync || !_hasPendingServerSync())) {
+                    return;
+                }
+                if (isPendingFlush && !_hasPendingServerSync()) {
+                    return;
+                }
+                if (_isHomeTutorialSuppressionActive()) {
+                    skippedByTutorial = true;
                     console.log('[app-settings] home tutorial suppression active, skip conversation settings sync');
                     return;
                 }
-            } catch (_) {
-                // keep settings sync best-effort if the tutorial controller is unavailable
-            }
-            for (let attempt = 0; attempt < _CONVERSATION_SETTINGS_MAX_ATTEMPTS; attempt += 1) {
-                const settings = getConversationSettings();
-                const mutationVersionAtSend = _crossWindowMutationVersion;
-                const etagKeyMutationVersionsAtSend =
-                    _etagKeyMutationVersionsSnapshot();
-                const mergedAtSend = _settingsMergedFromServer;
-                // Full snapshot only once server values were actually merged. If
-                // the gate opened on its timeout instead — or the GET resolved to
-                // null and merged nothing — a full body would clobber every
-                // untouched server-persisted preference with this boot's values.
-                // Rebuild on every CAS retry so a newer cross-window ASR decision
-                // adopted from the conflict response replaces the stale body.
-                const payload = _settingsMergedFromServer ? settings : _pickDirtySettings(settings);
-                if (Object.keys(payload).length === 0) {
-                    return;
-                }
-                const requestDecision = (
-                    Object.prototype.hasOwnProperty.call(payload, 'independentAsrEnabled')
-                    && _lastAsrDecision
-                    && _lastAsrDecision.value === payload.independentAsrEnabled
-                ) ? {
-                    writeId: _lastAsrDecision.writeId,
-                    writerId: _lastAsrDecision.writerId,
-                    value: _lastAsrDecision.value
-                } : null;
-                const optimizationDecisionAtSend = (
-                    Object.prototype.hasOwnProperty.call(
-                        payload,
-                        'voiceInputResourceOptimizationEnabled'
-                    )
-                    && _lastOptimizationDecision
-                    && _lastOptimizationDecision.value
-                        === payload.voiceInputResourceOptimizationEnabled
-                )
-                    ? Object.assign({}, _lastOptimizationDecision)
-                    : null;
-                const headers = { 'Content-Type': 'application/json' };
-                const revisionAtSend = _conversationSettingsRevision;
-                if (_conversationSettingsEtag) {
-                    headers['If-Match'] = _conversationSettingsEtag;
-                }
-                if (mergedAtSend) {
-                    headers['X-Conversation-Settings-Full-Snapshot'] = '1';
-                }
-                if (requestDecision) {
-                    headers['X-Conversation-Settings-ASR-Decision'] =
-                        JSON.stringify(requestDecision);
-                }
-                try {
-                    const { response, data } =
-                        await _fetchConversationSettingsJsonWithTimeout(
-                            '/api/config/conversation-settings',
-                            {
-                                method: 'POST',
-                                headers,
-                                body: JSON.stringify(payload)
-                            }
-                        );
-                    const nextEtag = _responseEtag(response);
-                    // A 412 that arrives late can carry a snapshot older than
-                    // the revision this window has since taken from a server
-                    // merge in another window. Keep the newer ETag, revision
-                    // and values, and just retry with them. A snapshot older
-                    // than the revision known when the request was sent is not
-                    // late (the server had reached that revision already): the
-                    // server's revision went back, so adopt it as before.
-                    // A skip still uses up an attempt. Known cost: if the
-                    // revision this window holds was raised while the request
-                    // was in flight, a 412 that is not late is skipped once
-                    // and adopted on the next attempt. That happens with a
-                    // losing ASR decision (its 412 has the If-Match
-                    // revision), or after a rollback when another window
-                    // broadcasts the pre-rollback revision. Only further
-                    // concurrent writes using up every attempt drop the sync;
-                    // the edit stays pending for the next save.
-                    if (response.status === 412
-                        && Number.isInteger(data.revision)
-                        && Number.isInteger(_conversationSettingsRevision)
-                        && data.revision < _conversationSettingsRevision
-                        && !(Number.isInteger(revisionAtSend)
-                            && data.revision < revisionAtSend)) {
-                        if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
-                            continue;
-                        }
-                        console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                for (let attempt = 0; attempt < _CONVERSATION_SETTINGS_MAX_ATTEMPTS; attempt += 1) {
+                    const settings = getConversationSettings();
+                    const mutationVersionAtSend = _crossWindowMutationVersion;
+                    const etagKeyMutationVersionsAtSend =
+                        _etagKeyMutationVersionsSnapshot();
+                    const mergedAtSend = _settingsMergedFromServer;
+                    // Full snapshot only once server values were actually merged. If
+                    // the gate opened on its timeout instead — or the GET resolved to
+                    // null and merged nothing — a full body would clobber every
+                    // untouched server-persisted preference with this boot's values.
+                    // Rebuild on every CAS retry so a newer cross-window ASR decision
+                    // adopted from the conflict response replaces the stale body.
+                    const payload = _settingsMergedFromServer ? settings : _pickDirtySettings(settings);
+                    if (Object.keys(payload).length === 0) {
                         return;
                     }
-                    if (nextEtag) _conversationSettingsEtag = nextEtag;
-                    if (Number.isInteger(data.revision)) {
-                        _conversationSettingsRevision = data.revision;
-                    }
-                    if (response.status === 412) {
-                        const preservedKeys = new Set(_pendingSettingsKeys);
-                        _crossWindowSettingsNewerThanEtag(
-                            etagKeyMutationVersionsAtSend
-                        ).forEach((key) => {
-                            preservedKeys.add(key);
-                        });
-                        _settingsChangedSince(settings, mutationVersionAtSend).forEach((key) => {
-                            preservedKeys.add(key);
-                        });
-                        // A value received from another window is kept over
-                        // the 412 snapshot only while it may be the newer
-                        // one. When its write was confirmed before a server
-                        // revision that holds a different value, the server
-                        // changed the key since: take the server's value.
-                        // Unsaved local edits stay preserved.
-                        const conflictServerSettings = _serverSettingsForMerge(data);
-                        for (const key of Array.from(preservedKeys)) {
-                            if (_pendingSettingsKeys.has(key)) continue;
-                            if (_confirmedValueSupersededOnServer(
-                                key,
-                                conflictServerSettings,
-                                data.revision
-                            )) {
-                                preservedKeys.delete(key);
-                            }
-                        }
-                        _mergeConversationSettingsSnapshot(data, preservedKeys);
-                        if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
-                            continue;
-                        }
-                    }
-                    if (!response.ok) {
-                        console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
-                        return;
-                    }
-                    if (!data.success) {
-                        console.error('[app-settings] 同步设置到服务器失败:', data.error || '未知错误');
-                        return;
-                    }
-                    if (
-                        optimizationDecisionAtSend
+                    const requestDecision = (
+                        Object.prototype.hasOwnProperty.call(payload, 'independentAsrEnabled')
+                        && _lastAsrDecision
+                        && _lastAsrDecision.value === payload.independentAsrEnabled
+                    ) ? {
+                        writeId: _lastAsrDecision.writeId,
+                        writerId: _lastAsrDecision.writerId,
+                        value: _lastAsrDecision.value
+                    } : null;
+                    const optimizationDecisionAtSend = (
+                        Object.prototype.hasOwnProperty.call(
+                            payload,
+                            'voiceInputResourceOptimizationEnabled'
+                        )
                         && _lastOptimizationDecision
-                        && optimizationDecisionAtSend.writeId
-                            === _lastOptimizationDecision.writeId
-                        && optimizationDecisionAtSend.writerId
-                            === _lastOptimizationDecision.writerId
-                        && optimizationDecisionAtSend.value
-                            === _lastOptimizationDecision.value
-                        && S.voiceInputResourceOptimizationEnabled
-                            === optimizationDecisionAtSend.value
-                    ) {
-                        _optimizationDecisionPendingSync = false;
-                        _writeSharedSettings(getConversationSettings(), []);
+                        && _lastOptimizationDecision.value
+                            === payload.voiceInputResourceOptimizationEnabled
+                    )
+                        ? Object.assign({}, _lastOptimizationDecision)
+                        : null;
+                    const headers = { 'Content-Type': 'application/json' };
+                    const revisionAtSend = _conversationSettingsRevision;
+                    if (_conversationSettingsEtag) {
+                        headers['If-Match'] = _conversationSettingsEtag;
                     }
-                    _confirmSharedKeyWrites(
-                        payload,
-                        data.settings,
-                        data.revision
-                    );
-                    if (nextEtag) {
-                        _markEtagConfirmedSharedSettings(
-                            settings,
+                    if (mergedAtSend) {
+                        headers['X-Conversation-Settings-Full-Snapshot'] = '1';
+                    }
+                    if (requestDecision) {
+                        headers['X-Conversation-Settings-ASR-Decision'] =
+                            JSON.stringify(requestDecision);
+                    }
+                    try {
+                        const { response, data } =
+                            await _fetchConversationSettingsJsonWithTimeout(
+                                '/api/config/conversation-settings',
+                                {
+                                    method: 'POST',
+                                    headers,
+                                    body: JSON.stringify(payload)
+                                }
+                            );
+                        const nextEtag = _responseEtag(response);
+                        // A 412 that arrives late can carry a snapshot older than
+                        // the revision this window has since taken from a server
+                        // merge in another window. Keep the newer ETag, revision
+                        // and values, and just retry with them. A snapshot older
+                        // than the revision known when the request was sent is not
+                        // late (the server had reached that revision already): the
+                        // server's revision went back, so adopt it as before.
+                        // A skip still uses up an attempt. Known cost: if the
+                        // revision this window holds was raised while the request
+                        // was in flight, a 412 that is not late is skipped once
+                        // and adopted on the next attempt. That happens with a
+                        // losing ASR decision (its 412 has the If-Match
+                        // revision), or after a rollback when another window
+                        // broadcasts the pre-rollback revision. Only further
+                        // concurrent writes using up every attempt drop the sync;
+                        // the edit stays pending for retry or next save.
+                        if (response.status === 412
+                            && Number.isInteger(data.revision)
+                            && Number.isInteger(_conversationSettingsRevision)
+                            && data.revision < _conversationSettingsRevision
+                            && !(Number.isInteger(revisionAtSend)
+                                && data.revision < revisionAtSend)) {
+                            if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
+                                continue;
+                            }
+                            console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                            syncFailed = true;
+                            return;
+                        }
+                        if (nextEtag) _conversationSettingsEtag = nextEtag;
+                        if (Number.isInteger(data.revision)) {
+                            _conversationSettingsRevision = data.revision;
+                            if (
+                                Number.isInteger(_reconciledConversationSettingsRevision)
+                                && data.revision < _reconciledConversationSettingsRevision
+                            ) {
+                                _reconciledConversationSettingsRevision = null;
+                            }
+                        }
+                        if (response.status === 412) {
+                            const preservedKeys = new Set(_pendingSettingsKeys);
+                            _crossWindowSettingsNewerThanEtag(
+                                etagKeyMutationVersionsAtSend
+                            ).forEach((key) => {
+                                preservedKeys.add(key);
+                            });
+                            _settingsChangedSince(settings, mutationVersionAtSend).forEach((key) => {
+                                preservedKeys.add(key);
+                            });
+                            // A value received from another window is kept over
+                            // the 412 snapshot only while it may be the newer
+                            // one. When its write was confirmed before a server
+                            // revision that holds a different value, the server
+                            // changed the key since: take the server's value.
+                            // Unsaved local edits stay preserved.
+                            const conflictServerSettings = _serverSettingsForMerge(data);
+                            for (const key of Array.from(preservedKeys)) {
+                                if (_pendingSettingsKeys.has(key)) continue;
+                                if (_confirmedValueSupersededOnServer(
+                                    key,
+                                    conflictServerSettings,
+                                    data.revision
+                                )) {
+                                    preservedKeys.delete(key);
+                                }
+                            }
+                            _mergeConversationSettingsSnapshot(data, preservedKeys);
+                            if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
+                                continue;
+                            }
+                        }
+                        if (!response.ok) {
+                            console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                            syncFailed = true;
+                            return;
+                        }
+                        if (!data.success) {
+                            console.error('[app-settings] 同步设置到服务器失败:', data.error || '未知错误');
+                            syncFailed = true;
+                            return;
+                        }
+                        if (
+                            optimizationDecisionAtSend
+                            && _lastOptimizationDecision
+                            && optimizationDecisionAtSend.writeId
+                                === _lastOptimizationDecision.writeId
+                            && optimizationDecisionAtSend.writerId
+                                === _lastOptimizationDecision.writerId
+                            && optimizationDecisionAtSend.value
+                                === _lastOptimizationDecision.value
+                            && S.voiceInputResourceOptimizationEnabled
+                                === optimizationDecisionAtSend.value
+                        ) {
+                            _optimizationDecisionPendingSync = false;
+                            _writeSharedSettings(getConversationSettings(), []);
+                        }
+                        _confirmSharedKeyWrites(
+                            payload,
                             data.settings,
+                            data.revision
+                        );
+                        if (nextEtag) {
+                            _markEtagConfirmedSharedSettings(
+                                settings,
+                                data.settings,
+                                mutationVersionAtSend
+                            );
+                        }
+                        const changedWhileInFlight = _settingsChangedSince(
+                            settings,
                             mutationVersionAtSend
                         );
+                        _clearAcknowledgedPendingSettings(payload);
+                        const adoptedServerAsrDecision =
+                            _adoptServerAsrDecision(data);
+                        // A successful dirty-only write returns the complete
+                        // authoritative snapshot. If the boot GET failed or lost
+                        // the gate race, hydrate untouched fields from this response
+                        // while preserving edits made after the request was sent.
+                        if (!mergedAtSend) {
+                            _crossWindowSettingsNewerThanEtag(
+                                _conversationSettingsEtagKeyMutationVersions
+                            ).forEach((key) => {
+                                changedWhileInFlight.add(key);
+                            });
+                            _mergeConversationSettingsSnapshot(data, changedWhileInFlight);
+                        } else if (adoptedServerAsrDecision) {
+                            // Re-broadcast a server-generated/confirmed tuple with
+                            // serverRevision authority. Its decision clock may be
+                            // ahead of a sibling browser's local Date.now() bound.
+                            saveSettings({
+                                skipServerSync: true,
+                                serverMerged: true,
+                                serverAuthoritativeKeys: ['independentAsrEnabled']
+                            });
+                        }
+                        if (
+                            Number.isInteger(data.revision)
+                            && !_hasUnreconciledCrossWindowMutations()
+                        ) {
+                            _markReconciledConversationSettingsRevision(data.revision);
+                        }
+                        syncSucceeded = true;
+                        return;
+                    } catch (err) {
+                        console.error('[app-settings] 同步设置到服务器失败:', err);
+                        syncFailed = true;
+                        return;
                     }
-                    const changedWhileInFlight = _settingsChangedSince(
-                        settings,
-                        mutationVersionAtSend
-                    );
-                    _clearAcknowledgedPendingSettings(payload);
-                    const adoptedServerAsrDecision =
-                        _adoptServerAsrDecision(data);
-                    // A successful dirty-only write returns the complete
-                    // authoritative snapshot. If the boot GET failed or lost
-                    // the gate race, hydrate untouched fields from this response
-                    // while preserving edits made after the request was sent.
-                    if (!mergedAtSend) {
-                        _crossWindowSettingsNewerThanEtag(
-                            _conversationSettingsEtagKeyMutationVersions
-                        ).forEach((key) => {
-                            changedWhileInFlight.add(key);
-                        });
-                        _mergeConversationSettingsSnapshot(data, changedWhileInFlight);
-                    } else if (adoptedServerAsrDecision) {
-                        // Re-broadcast a server-generated/confirmed tuple with
-                        // serverRevision authority. Its decision clock may be
-                        // ahead of a sibling browser's local Date.now() bound.
-                        saveSettings({
-                            skipServerSync: true,
-                            serverMerged: true,
-                            serverAuthoritativeKeys: ['independentAsrEnabled']
-                        });
+                }
+            } finally {
+                _queuedSyncCount = Math.max(0, _queuedSyncCount - 1);
+                if (!_hasPendingServerSync()) {
+                    _hasFailedServerSync = false;
+                    _hasTutorialDeferredSync = false;
+                    _cancelFailedSyncRetry(true);
+                } else if (syncFailed) {
+                    _hasFailedServerSync = true;
+                    if (_queuedSyncCount === 0) {
+                        _scheduleFailedSyncRetry();
                     }
-                    return;
-                } catch (err) {
-                    console.error('[app-settings] 同步设置到服务器失败:', err);
-                    return;
+                } else if (syncSucceeded) {
+                    // Only clear failed-sync recovery when no locally owned
+                    // pending keys remain: a newer local edit queued while an
+                    // older retry POST was in flight must keep recovery active
+                    // if its subsequent save is skipped by tutorial suppression.
+                    if (_pendingSettingsKeys.size === 0) {
+                        _hasFailedServerSync = false;
+                        _hasTutorialDeferredSync = false;
+                        _cancelFailedSyncRetry(true);
+                    }
+                } else if (skippedByTutorial) {
+                    _hasTutorialDeferredSync = true;
+                    if (_hasFailedServerSync && _queuedSyncCount === 0) {
+                        // Reschedule within the bounded backoff budget when
+                        // home tutorial suppression skips a retry while failed
+                        // pending edits remain; if the tutorial outlasts all
+                        // backoff slots, the suppression-ended event flushes
+                        // on tutorial exit.
+                        _scheduleFailedSyncRetry();
+                    }
                 }
             }
         };
@@ -1840,46 +2718,119 @@
     }
 
     /**
-     * 启动定期同步到服务器
-     *
-     * 首启 settings/telemetry 决议未完成（_FIRST_LAUNCH_PENDING_KEY 还在）时跳过 periodic
-     * POST：否则会把首启本地默认值抢先推到服务器，下次 GET 读到自家 echo 误判「云端已有
-     * 偏好」、干扰设置合并与首启决议时序。用户主动改设置走的 saveSettings 不受影响（那条
-     * 路径就是要持久化用户显式选择）。
-     *
-     * 设置未水合（S.settingsHydrated 为 false：GET 从没成功、用户也没改过设置）时同样
-     * 跳过：GET 持续失败时 catch/finally 也会启动 periodic，若照常 POST 会把 boot 默认
-     * 值（如 independentAsrEnabled=false）覆写掉服务器持久化的用户偏好。水合后（任一
-     * 来源）恢复正常同步。
+     * 取消尚未触发的变更防抖落盘定时器
      */
-    function startPeriodicSync() {
-        if (_syncTimerId !== null) return; // 防止重复启动
-        _syncTimerId = setInterval(() => {
-            if (S.settingsHydrated !== true) {
-                if (!_periodicSyncSkippedUnhydratedLogged) {
-                    _periodicSyncSkippedUnhydratedLogged = true;
-                    console.log('[app-settings] 设置尚未水合（server GET 未成功且用户未改过设置），跳过周期同步，避免用启动默认值覆盖服务器设置');
-                }
-                return;
-            }
-            try {
-                if (localStorage.getItem(_FIRST_LAUNCH_PENDING_KEY) === '1') {
-                    return;
-                }
-            } catch (_) { /* localStorage 不可用就当 pending 没 set，照常 sync */ }
-            syncSettingsToServer();
-        }, SYNC_INTERVAL_MS);
-        console.log('[app-settings] 已启动定期同步到服务器，间隔', SYNC_INTERVAL_MS / 1000, '秒');
+    function cancelDebouncedSave() {
+        if (_debouncedSaveTimerId !== null) {
+            clearTimeout(_debouncedSaveTimerId);
+            _debouncedSaveTimerId = null;
+        }
+        _debouncedSaveOptions = null;
     }
 
     /**
-     * 停止定期同步到服务器
+     * 立即执行排队的防抖落盘（若当前有待落盘变更）
      */
-    function stopPeriodicSync() {
-        if (_syncTimerId !== null) {
-            clearInterval(_syncTimerId);
-            _syncTimerId = null;
-            console.log('[app-settings] 已停止定期同步到服务器');
+    function flushDebouncedSave() {
+        if (_debouncedSaveTimerId === null) return false;
+        const options = _debouncedSaveOptions;
+        cancelDebouncedSave();
+        saveSettings(options || undefined);
+        return true;
+    }
+
+    function _syncMirroredGlobalsBeforeDirtyMark() {
+        if (!_settingsBaseline) return;
+        for (const key of Object.keys(_settingsBaseline)) {
+            if (typeof window[key] === 'undefined') continue;
+            if (window[key] !== _settingsBaseline[key] && S[key] === _settingsBaseline[key]) {
+                S[key] = window[key];
+            }
+        }
+    }
+
+    function _mergeStringKeyLists(prevList, nextList) {
+        const merged = [];
+        const seen = new Set();
+        const addAll = (list) => {
+            if (!Array.isArray(list)) return;
+            for (const key of list) {
+                if (typeof key !== 'string' || !key || seen.has(key)) continue;
+                seen.add(key);
+                merged.push(key);
+            }
+        };
+        addAll(prevList);
+        addAll(nextList);
+        return merged;
+    }
+
+    function _mergeDebouncedSaveOptions(prevOpts, nextOpts) {
+        if (!prevOpts) return nextOpts;
+        const merged = Object.assign({}, prevOpts, nextOpts);
+        // 只要前后任一次需要同步服务器，就不能降级为 skipServerSync / serverMerged / pendingRecovery
+        merged.skipServerSync = !!(prevOpts.skipServerSync && nextOpts.skipServerSync);
+        merged.serverMerged = !!(prevOpts.serverMerged && nextOpts.serverMerged);
+        merged.pendingRecovery = !!(prevOpts.pendingRecovery && nextOpts.pendingRecovery);
+        const prevHasExplicit = Array.isArray(prevOpts.explicitSharedKeys);
+        const nextHasExplicit = Array.isArray(nextOpts.explicitSharedKeys);
+        if (prevHasExplicit && nextHasExplicit) {
+            merged.explicitSharedKeys = _mergeStringKeyLists(
+                prevOpts.explicitSharedKeys,
+                nextOpts.explicitSharedKeys
+            );
+        } else if (prevHasExplicit && nextOpts.serverMerged) {
+            merged.explicitSharedKeys = prevOpts.explicitSharedKeys.slice();
+        } else if (nextHasExplicit && prevOpts.serverMerged) {
+            merged.explicitSharedKeys = nextOpts.explicitSharedKeys.slice();
+        } else {
+            // 混入普通用户编辑时交由 saveSettings 按 _collectExplicitSharedKeys 自动收集全部待同步键
+            delete merged.explicitSharedKeys;
+        }
+        const mergedServerAuth = _mergeStringKeyLists(
+            prevOpts.serverAuthoritativeKeys,
+            nextOpts.serverAuthoritativeKeys
+        );
+        if (mergedServerAuth.length > 0) {
+            merged.serverAuthoritativeKeys = mergedServerAuth;
+        } else {
+            delete merged.serverAuthoritativeKeys;
+        }
+        return merged;
+    }
+
+    /**
+     * 变更驱动的防抖落盘：仅在发生真实设置变更时触发，合并短时间内的连续写入。
+     * 不再使用周期性 setInterval 盲推，彻底避免未水合默认值定时覆盖服务端。
+     */
+    function scheduleDebouncedSave(options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const delayMs = Number.isFinite(Number(opts.debounceMs)) && Number(opts.debounceMs) >= 0
+            ? Number(opts.debounceMs)
+            : SAVE_DEBOUNCE_MS;
+        const saveOpts = Object.assign({}, opts);
+        delete saveOpts.debounce;
+        delete saveOpts.debounceMs;
+        // 在排队阶段即同步记录显式编辑的键，但不提前滚动 _settingsBaseline，
+        // 保留后续真正进入 saveSettings() 时的 _adoptUnseenVisionRevocation 与
+        // _writeSharedSettings fresh choice 基线比对不变量；同时取消旧失败重试定时防抢跑。
+        if (!saveOpts.skipServerSync && !saveOpts.serverMerged) {
+            _cancelFailedSyncRetry(false);
+            _syncMirroredGlobalsBeforeDirtyMark();
+            _markUserDirtySettings({ rollBaseline: false });
+        }
+        _debouncedSaveOptions = _mergeDebouncedSaveOptions(_debouncedSaveOptions, saveOpts);
+        if (_debouncedSaveTimerId !== null) {
+            clearTimeout(_debouncedSaveTimerId);
+        }
+        _debouncedSaveTimerId = setTimeout(() => {
+            const pendingOpts = _debouncedSaveOptions;
+            _debouncedSaveTimerId = null;
+            _debouncedSaveOptions = null;
+            saveSettings(pendingOpts || undefined);
+        }, delayMs);
+        if (_debouncedSaveTimerId && typeof _debouncedSaveTimerId.unref === 'function') {
+            _debouncedSaveTimerId.unref();
         }
     }
 
@@ -1898,8 +2849,8 @@
                     ? notice.revision
                     : null;
                 if (noticeRevision !== null
-                    && Number.isInteger(_conversationSettingsRevision)
-                    && noticeRevision <= _conversationSettingsRevision) {
+                    && Number.isInteger(_reconciledConversationSettingsRevision)
+                    && noticeRevision <= _reconciledConversationSettingsRevision) {
                     return false;
                 }
                 const mutationVersionAtGetStart = _crossWindowMutationVersion;
@@ -1948,6 +2899,14 @@
                 }
                 if (dataRevision !== null) {
                     _conversationSettingsRevision = dataRevision;
+                    if (!_hasUnreconciledCrossWindowMutations()) {
+                        _reconciledConversationSettingsRevision = dataRevision;
+                    } else if (
+                        Number.isInteger(_reconciledConversationSettingsRevision)
+                        && dataRevision < _reconciledConversationSettingsRevision
+                    ) {
+                        _reconciledConversationSettingsRevision = null;
+                    }
                 }
                 _mergeConversationSettingsSnapshot(data, preservedKeys);
                 return true;
@@ -1994,7 +2953,25 @@
      *   默认值写到服务器、回头被自己的 GET 当成「云端已有偏好」，干扰首启决议时序
      */
     function saveSettings(options) {
+        if (options && options.debounce === true) {
+            scheduleDebouncedSave(options);
+            return;
+        }
         const skipServerSync = !!(options && options.skipServerSync);
+        const pendingNeedsServerSync = _debouncedSaveTimerId !== null
+            && !(_debouncedSaveOptions && _debouncedSaveOptions.skipServerSync);
+        // 仅当本次保存会接管服务器写入，或排队保存本身也不写服务器时，才清除防抖计时器；
+        // 接管排队中的服务器写入时先合并选项，避免 boot GET 的 serverMerged:true 覆盖掉
+        // 排队中用户编辑的 changedKeys / explicitSharedKeys / 决策元组。
+        if (!skipServerSync && pendingNeedsServerSync) {
+            options = _mergeDebouncedSaveOptions(
+                _debouncedSaveOptions,
+                options && typeof options === 'object' ? options : {}
+            );
+            cancelDebouncedSave();
+        } else if (!skipServerSync || !pendingNeedsServerSync) {
+            cancelDebouncedSave();
+        }
         const serverMerged = !!(options && options.serverMerged);
         const pendingRecovery = !!(options && options.pendingRecovery);
         const explicitSharedKeys = options && Array.isArray(options.explicitSharedKeys)
@@ -2169,7 +3146,7 @@
         // into the shared snapshot: every save copies independentAsrEnabled
         // along, so the receiving window needs this metadata to tell a real
         // cross-window toggle from an unrelated save's incidental copy.
-        _writeSharedSettings(
+        const writtenMeta = _writeSharedSettings(
             settings,
             explicitSharedKeys !== null
                 ? explicitSharedKeys
@@ -2214,12 +3191,40 @@
         S.subtitleEnabled = currentSubtitleEnabled;
         S.userLanguage = currentUserLanguage;
         if (subtitleStore && typeof subtitleStore.updateSettings === 'function') {
+            const subtitleSaveTokens = {};
+            const writtenAuthKeys = writtenMeta && Array.isArray(writtenMeta.serverAuthoritativeKeys)
+                ? writtenMeta.serverAuthoritativeKeys
+                : [];
+            const writtenChangedKeys = writtenMeta && Array.isArray(writtenMeta.changedKeys)
+                ? writtenMeta.changedKeys
+                : [];
+            const writtenKnownKeyWrites = writtenMeta && writtenMeta.knownKeyWrites && typeof writtenMeta.knownKeyWrites === 'object'
+                ? writtenMeta.knownKeyWrites
+                : null;
+            for (const key of ['subtitleEnabled', 'userLanguage']) {
+                if (writtenAuthKeys.indexOf(key) !== -1) continue;
+                if (writtenMeta) {
+                    if (writtenChangedKeys.indexOf(key) !== -1) {
+                        subtitleSaveTokens[key] = {
+                            writeId: writtenMeta.writeId,
+                            writerId: writtenMeta.writerId || ''
+                        };
+                    } else if (writtenKnownKeyWrites && writtenKnownKeyWrites[key]) {
+                        subtitleSaveTokens[key] = {
+                            writeId: writtenKnownKeyWrites[key].writeId,
+                            writerId: writtenKnownKeyWrites[key].writerId || ''
+                        };
+                    }
+                }
+            }
             subtitleStore.updateSettings({
                 subtitleEnabled: S.subtitleEnabled,
                 userLanguage: S.userLanguage
             }, {
-                source: 'app-settings-save'
+                source: 'app-settings-save',
+                syncWriteTokens: subtitleSaveTokens
             });
+            _seedSubtitleKnownWriteTokens();
         }
 
         // 同步到服务器（异步，不阻塞）；首启走 skipServerSync 等 branch 解析后再 POST。
@@ -2555,6 +3560,7 @@
             : null;
         S.subtitleEnabled = subtitleState ? !!subtitleState.subtitleEnabled : (localStorage.getItem('subtitleEnabled') === 'true');
         S.userLanguage = subtitleState ? subtitleState.userLanguage : (localStorage.getItem('userLanguage') || null);
+        _seedSubtitleKnownWriteTokens();
 
         // 异步：从服务器加载对话设置并合并（不阻塞 UI）
         const _firstLaunchPending = (() => {
@@ -2599,6 +3605,7 @@
                 // nothing a full write could clobber (and the first-launch
                 // forced push below depends on it).
                 _settingsMergedFromServer = true;
+                _syncStoreHydrated(true);
                 const serverSnapshotOlderThanCurrent =
                     Number.isInteger(serverResult.revision)
                     && Number.isInteger(_conversationSettingsRevision)
@@ -2659,6 +3666,12 @@
                         _conversationSettingsEtagKeyMutationVersions[key] =
                             mutationVersionAtGetStart;
                     });
+                    if (
+                        Number.isInteger(serverResult.revision)
+                        && !_hasUnreconciledCrossWindowMutations()
+                    ) {
+                        _markReconciledConversationSettingsRevision(serverResult.revision);
+                    }
                 }
                 let hasUpdate = false;
                 let shouldReschedule = false;
@@ -2700,6 +3713,8 @@
                         if (_SHARED_SETTINGS_KEYS.indexOf(key) !== -1
                             || key === 'userLanguage') {
                             acceptedSharedSettings[key] = serverSettings[key];
+                            _subtitleBusRolledBaselineKeys.delete(key);
+                            _forcedDirtySettingsKeys.delete(key);
                         } else if (S[key] !== serverSettings[key]) {
                             S[key] = serverSettings[key];
                             hasUpdate = true;
@@ -2707,24 +3722,32 @@
                         }
                     }
                     shouldReschedule = shouldReschedule || hasSharedSchedulingChanges(acceptedSharedSettings);
-                    if (applySharedRuntimeSettings(acceptedSharedSettings)) {
-                        hasUpdate = true;
+                    _activeSubtitleSyncContext = { persist: true, serverAuthoritative: true };
+                    try {
+                        if (applySharedRuntimeSettings(acceptedSharedSettings)) {
+                            hasUpdate = true;
+                        }
+                    } finally {
+                        _activeSubtitleSyncContext = null;
                     }
-                    // Subtitle bridge mirrors follow the same dirty gating so
-                    // a user-changed subtitle preference survives the merge.
-                    if (serverSettings.subtitleEnabled !== undefined
-                        && !_pendingSettingsKeys.has('subtitleEnabled')
-                        && (!_dirtySettingsKeys.has('subtitleEnabled')
-                            || serverSnapshotNewerThanCurrent)
-                        && window.subtitleBridge) {
-                        window.subtitleBridge.setSubtitleEnabled(serverSettings.subtitleEnabled);
+                    // Subtitle bridge mirrors follow the same accepted-key gating so
+                    // user-changed or cross-window subtitle preferences survive the merge.
+                    if (Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'subtitleEnabled')
+                        && window.subtitleBridge
+                        && typeof window.subtitleBridge.setSubtitleEnabled === 'function') {
+                        window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {
+                            persist: false,
+                            source: 'server-settings-boot'
+                        });
                     }
-                    if (serverSettings.userLanguage !== undefined
-                        && !_pendingSettingsKeys.has('userLanguage')
-                        && (!_dirtySettingsKeys.has('userLanguage')
-                            || serverSnapshotNewerThanCurrent)
-                        && window.subtitleBridge) {
-                        window.subtitleBridge.setUserLanguage(serverSettings.userLanguage);
+                    if (Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'userLanguage')
+                        && window.subtitleBridge
+                        && typeof window.subtitleBridge.setUserLanguage === 'function') {
+                        window.subtitleBridge.setUserLanguage(S.userLanguage, {
+                            persist: false,
+                            saveSettings: false,
+                            source: 'server-settings-boot'
+                        });
                     }
                 }
                 if (!serverSnapshotOlderThanCurrent
@@ -2766,8 +3789,20 @@
 
                 // Roll the baseline to the merged state BEFORE the writeback
                 // save below: server-applied values must not be misattributed
-                // as user-dirty by the writeback's own userInitiated diff.
+                // as user-dirty by the writeback's own userInitiated diff, while
+                // queued/pending user edits preserve their pre-edit baseline so
+                // saveSettings() fresh-choice and vision-revocation checks stay intact.
+                const prevPendingBaseline = (_settingsBaseline && _pendingSettingsKeys.size > 0)
+                    ? Object.assign({}, _settingsBaseline)
+                    : null;
                 _settingsBaseline = getConversationSettings();
+                if (prevPendingBaseline) {
+                    for (const key of _pendingSettingsKeys) {
+                        if (Object.prototype.hasOwnProperty.call(prevPendingBaseline, key)) {
+                            _settingsBaseline[key] = prevPendingBaseline[key];
+                        }
+                    }
+                }
 
                 if (hasUpdate) {
                     console.log('[app-settings] 已从服务器合并对话设置');
@@ -2837,10 +3872,6 @@
                 // untouched persisted preference. The merged path already set
                 // the flag inside the callback above, before mergeSettled
                 // resolves, so a sync woken by the gate observes it.
-                // 必须等 GET 解析后再起 periodic sync：否则 60s 间隔的 POST 可能比 GET 先到，
-                // 把首启本地默认值写到服务器；GET 回来读到自家 echo 误判「云端已有偏好」、干扰
-                // 设置合并，marker 也可能错误留存。GET 走 finally 后周期同步才安全
-                startPeriodicSync();
                 // Settings are now final (merged, or local on a failed GET), and
                 // a merge without changes saves nothing: give the switch
                 // reconcile its baseline here, so the first switch-off in this
@@ -2861,34 +3892,60 @@
             // (No in-flight read can be clobbered here, but the local snapshot
             // is still pre-merge, so a full write would overwrite server-side
             // preferences with this boot's values just the same.)
-            // GET 链路本身就挂了，至少把 periodic sync 起来兜底，
-            // 避免用户的本地修改永远上不了服务器
-            startPeriodicSync();
             syncSpeechVisionWithSwitches(); // baseline, as in the finally above
         }
     }
 
     // ======================== 初始化调用 ========================
 
-    window.addEventListener('storage', function (event) {
+    function _handleIncomingSharedSettingsEvent(event) {
         if (event.key !== 'project_neko_settings' || !event.newValue) return;
         try {
             const settings = JSON.parse(event.newValue);
             // Cross-window independent-ASR flips are authoritative (Codex P2):
             // detect the flip BEFORE applySharedRuntimeSettings mutates S.
             const meta = _readSharedWriteMeta(settings);
-            const writeIdFloorBeforeIncoming = Math.max(
-                _lastSharedWriteId,
-                _lastAppliedSharedWriteId
+            if (event._fromCrossWindowBus && meta && meta.writerId === _SHARED_WRITER_ID) {
+                return;
+            }
+            if (!event._isDeferredReplay && meta && meta.writerId && Number.isFinite(meta.writeId)) {
+                const dedupKey = `${meta.writerId}:${meta.writeId}`;
+                const transport = event._fromCrossWindowBus ? 'bus' : 'storage';
+                if (!_rememberIncomingSnapshotTransport(dedupKey, transport)) {
+                    return;
+                }
+            }
+            const writeIdFloorBeforeIncoming = event._isDeferredReplay
+                ? _lastSharedWriteId
+                : Math.max(
+                    _lastSharedWriteId,
+                    _lastAppliedSharedWriteId
+                );
+            const deferredKeys = event._deferredReplayKeys || null;
+            const asrReplayWriteFloor = Math.max(
+                (_lastAsrDecision && Number.isFinite(_lastAsrDecision.writeId)) ? _lastAsrDecision.writeId : 0,
+                (_knownSharedKeyWrites.independentAsrEnabled && Number.isFinite(_knownSharedKeyWrites.independentAsrEnabled.writeId))
+                    ? _knownSharedKeyWrites.independentAsrEnabled.writeId
+                    : 0
             );
             const asrValueDiffers =
+                (!deferredKeys || deferredKeys.has('independentAsrEnabled')) &&
                 Object.prototype.hasOwnProperty.call(settings, 'independentAsrEnabled') &&
                 S.independentAsrEnabled !== settings.independentAsrEnabled;
             const asrMarkedExplicit = !!meta
                 && meta.changedKeys.indexOf('independentAsrEnabled') !== -1;
             const asrWriteIsNewer = !meta
-                || meta.writeId > _lastAppliedSharedWriteId
-                || (meta.writeId === _lastAppliedSharedWriteId && asrMarkedExplicit);
+                || (
+                    event._isDeferredReplay
+                        ? (
+                            meta.writeId > asrReplayWriteFloor
+                            || (meta.writeId === asrReplayWriteFloor && asrMarkedExplicit)
+                        )
+                        : (
+                            meta.writeId > _lastAppliedSharedWriteId
+                            || (meta.writeId === _lastAppliedSharedWriteId && asrMarkedExplicit)
+                        )
+                );
             // With metadata, a value difference alone proves nothing — every
             // saveSettings() copies independentAsrEnabled into the snapshot.
             // Require the writer to have marked the key as an explicit user
@@ -2915,16 +3972,37 @@
                     && asrOutranksLocalChoice)
                 : asrValueDiffers;
             const optimizationKey = 'voiceInputResourceOptimizationEnabled';
+            const optimizationReplayWriteFloor = Math.max(
+                (_lastOptimizationDecision && Number.isFinite(_lastOptimizationDecision.writeId))
+                    ? _lastOptimizationDecision.writeId
+                    : 0,
+                (_knownSharedKeyWrites[optimizationKey] && Number.isFinite(_knownSharedKeyWrites[optimizationKey].writeId))
+                    ? _knownSharedKeyWrites[optimizationKey].writeId
+                    : 0
+            );
             const optimizationValueDiffers =
+                (!deferredKeys || deferredKeys.has(optimizationKey)) &&
                 Object.prototype.hasOwnProperty.call(settings, optimizationKey)
                 && S[optimizationKey] !== settings[optimizationKey];
             const optimizationMarkedExplicit = !!meta
                 && meta.changedKeys.indexOf(optimizationKey) !== -1;
             const optimizationWriteIsNewer = !meta
-                || meta.writeId > _lastAppliedSharedWriteId
                 || (
-                    meta.writeId === _lastAppliedSharedWriteId
-                    && optimizationMarkedExplicit
+                    event._isDeferredReplay
+                        ? (
+                            meta.writeId > optimizationReplayWriteFloor
+                            || (
+                                meta.writeId === optimizationReplayWriteFloor
+                                && optimizationMarkedExplicit
+                            )
+                        )
+                        : (
+                            meta.writeId > _lastAppliedSharedWriteId
+                            || (
+                                meta.writeId === _lastAppliedSharedWriteId
+                                && optimizationMarkedExplicit
+                            )
+                        )
                 );
             const optimizationOutranksLocalChoice =
                 !meta || _optimizationWriteOutranksLocalChoice(meta);
@@ -2944,6 +4022,7 @@
                 && !!meta.optimizationDecision
                 && meta.optimizationDecisionPendingSync === false
                 && !!_lastOptimizationDecision
+                && !_isSharedKeyPendingInStore(_settingsStore(), optimizationKey)
                 && meta.optimizationDecision.writeId
                     === _lastOptimizationDecision.writeId
                 && meta.optimizationDecision.writerId
@@ -2958,16 +4037,33 @@
             // window may move it here; an incidental copy (possibly another
             // window's boot default) must not replace this window's value.
             const providerPreferenceKey = 'independentAsrProviderPreference';
+            const providerPreferenceReplayWriteFloor = (
+                _knownSharedKeyWrites[providerPreferenceKey]
+                && Number.isFinite(_knownSharedKeyWrites[providerPreferenceKey].writeId)
+            ) ? _knownSharedKeyWrites[providerPreferenceKey].writeId : 0;
             const providerPreferenceValueDiffers =
+                (!deferredKeys || deferredKeys.has(providerPreferenceKey)) &&
                 Object.prototype.hasOwnProperty.call(settings, providerPreferenceKey)
                 && S[providerPreferenceKey] !== settings[providerPreferenceKey];
             const providerPreferenceMarkedExplicit = !!meta
                 && meta.changedKeys.indexOf(providerPreferenceKey) !== -1;
             const providerPreferenceWriteIsNewer = !meta
-                || meta.writeId > _lastAppliedSharedWriteId
                 || (
-                    meta.writeId === _lastAppliedSharedWriteId
-                    && providerPreferenceMarkedExplicit
+                    event._isDeferredReplay
+                        ? (
+                            meta.writeId > providerPreferenceReplayWriteFloor
+                            || (
+                                meta.writeId === providerPreferenceReplayWriteFloor
+                                && providerPreferenceMarkedExplicit
+                            )
+                        )
+                        : (
+                            meta.writeId > _lastAppliedSharedWriteId
+                            || (
+                                meta.writeId === _lastAppliedSharedWriteId
+                                && providerPreferenceMarkedExplicit
+                            )
+                        )
                 );
             const providerPreferenceChangedByOtherWindow = meta
                 ? (
@@ -3123,6 +4219,58 @@
                     }
                 }
             }
+            // 逐键水合闸门：发送窗口尚未完成服务端 GET 合并时，只放行其显式编辑键、
+            // 服务端权威键或携带明确跨窗来源背书的键，丢弃顺带附带的未水合启动默认值，
+            // 防止未水合窗的普通编辑覆盖已水合窗的其余服务端偏好。
+            const senderUnhydrated = !!meta && (
+                meta.serverMerged === false
+                || (meta.serverMerged === null && meta.hydratedPresent && meta.hydrated === false)
+            );
+            if (senderUnhydrated) {
+                for (const key of _SHARED_SETTINGS_KEYS) {
+                    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                    if (meta.changedKeys.indexOf(key) !== -1) continue;
+                    const serverAuth = Number.isInteger(meta.serverRevision)
+                        && meta.serverAuthoritativeKeys.indexOf(key) !== -1;
+                    if (serverAuth) continue;
+                    if (meta.knownKeyWrites && meta.knownKeyWrites[key]) continue;
+                    if (meta.serverKeyRevisions && Number.isInteger(meta.serverKeyRevisions[key])) continue;
+                    if (incoming === settings) incoming = Object.assign({}, settings);
+                    delete incoming[key];
+                }
+            }
+            if (event._deferredReplayKeys) {
+                for (const key of _SHARED_SETTINGS_KEYS) {
+                    if (!event._deferredReplayKeys.has(key) && Object.prototype.hasOwnProperty.call(incoming, key)) {
+                        if (incoming === settings) incoming = Object.assign({}, settings);
+                        delete incoming[key];
+                    }
+                }
+            }
+            const storeForSync = _settingsStore();
+            if (storeForSync && typeof storeForSync.isPending === 'function') {
+                for (const key of _SHARED_SETTINGS_KEYS) {
+                    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                    const aliasPending = (key === 'focusModeEnabled' && storeForSync.isPending('allowInterrupt'))
+                        || (key === 'proactiveVisionEnabled' && storeForSync.isPending('privacyMode'));
+                    if (storeForSync.isPending(key) || aliasPending) {
+                        if (incoming === settings) incoming = Object.assign({}, settings);
+                        delete incoming[key];
+                        _deferPendingSharedSnapshot(key, settings, !!event._fromCrossWindowBus, meta);
+                    }
+                }
+            }
+            const subtitleSharedForSync = window.nekoSubtitleShared;
+            if (subtitleSharedForSync && typeof subtitleSharedForSync.isWriteTokenOutranked === 'function') {
+                for (const key of ['subtitleEnabled', 'userLanguage']) {
+                    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                    const prov = meta ? _extractSharedKeyProvenance(meta, key) : null;
+                    if ((!prov || !prov.isServerAuth) && subtitleSharedForSync.isWriteTokenOutranked(key, prov ? prov.token : null)) {
+                        if (incoming === settings) incoming = Object.assign({}, settings);
+                        delete incoming[key];
+                    }
+                }
+            }
             const pendingKeysToReassert = [];
             const supersededPendingKeys = [];
             if (meta) {
@@ -3131,28 +4279,49 @@
                 for (const key of _pendingSettingsKeys) {
                     // A full snapshot carries incidental copies of every other
                     // key. A sender-declared edit supersedes local pending
-                    // intent only when its per-key token is at least as new.
+                    // intent only when its per-key token is at least as new,
+                    // survived subtitle token filtering above, and (for
+                    // unconfirmed subtitle keys) actually replaces the local value.
                     const localToken = _knownSharedKeyWrites[key];
                     const incomingIsExplicit =
                         meta.changedKeys.indexOf(key) !== -1;
+                    const incomingHasKey = Object.prototype.hasOwnProperty.call(incoming, key);
+                    const isSubtitlePendingKey = key === 'subtitleEnabled' || key === 'userLanguage';
+                    const incomingSubtitleProv = isSubtitlePendingKey ? _extractSharedKeyProvenance(meta, key) : null;
+                    const incomingSubtitleConfirmed = !!(
+                        incomingSubtitleProv
+                        && (
+                            incomingSubtitleProv.isServerAuth
+                            || (incomingSubtitleProv.token && Number.isInteger(incomingSubtitleProv.token.confirmedRevision))
+                        )
+                    );
+                    const incomingSubtitleSameValueUnconfirmed = isSubtitlePendingKey
+                        && incomingHasKey
+                        && incoming[key] === S[key]
+                        && !incomingSubtitleConfirmed;
                     const incomingCanSupersede = incomingIsExplicit
+                        && incomingHasKey
                         && (!localToken
                             || _sharedWriteTokenOutranks(meta, localToken)
                             || (meta.writeId === localToken.writeId
                                 && meta.writerId === localToken.writerId));
                     if (incomingCanSupersede) {
+                        if (incomingSubtitleSameValueUnconfirmed) {
+                            // Peer explicitly wrote the same subtitle value without server
+                            // confirmation: keep this window's pending POST retry intact
+                            // rather than assuming the server already persisted it.
+                            continue;
+                        }
                         // The other window's newer edit replaces this
                         // window's unsaved one, so it is no longer this
                         // window's to send: the baseline rolls to it below.
                         // Left pending, the next unrelated save would send the
                         // received value out as this window's explicit write.
-                        if (Object.prototype.hasOwnProperty.call(incoming, key)) {
-                            supersededPendingKeys.push(key);
-                        }
+                        supersededPendingKeys.push(key);
                         continue;
                     }
                     if (!Object.prototype.hasOwnProperty.call(settings, key)) continue;
-                    if (Object.prototype.hasOwnProperty.call(incoming, key)) {
+                    if (incomingHasKey) {
                         if (incoming === settings) incoming = Object.assign({}, settings);
                         delete incoming[key];
                     }
@@ -3160,11 +4329,26 @@
                 }
                 for (const key of supersededPendingKeys) {
                     _pendingSettingsKeys.delete(key);
+                    _forcedDirtySettingsKeys.delete(key);
+                    _subtitleBusRolledBaselineKeys.delete(key);
+                }
+                if (supersededPendingKeys.length > 0 && !_hasPendingServerSync()) {
+                    _hasFailedServerSync = false;
+                    _hasTutorialDeferredSync = false;
+                    _cancelFailedSyncRetry(true);
                 }
             }
+            const asrAdoptedByOtherWindow = asrChangedByOtherWindow
+                && Object.prototype.hasOwnProperty.call(incoming, 'independentAsrEnabled');
+            const optimizationAdoptedByOtherWindow = optimizationChangedByOtherWindow
+                && Object.prototype.hasOwnProperty.call(incoming, optimizationKey);
+            const providerPreferenceAdoptedByOtherWindow = providerPreferenceChangedByOtherWindow
+                && Object.prototype.hasOwnProperty.call(incoming, providerPreferenceKey);
             _noteCrossWindowMutations(incoming, meta ? meta.changedKeys : null);
             const shouldReschedule = hasSharedSchedulingChanges(incoming);
+            _activeSubtitleSyncContext = _buildSubtitleSyncContextForIncomingEvent(incoming, meta, event);
             const changed = applySharedRuntimeSettings(incoming);
+            _activeSubtitleSyncContext = null;
             // Adopted = survived every stale / revision check and was applied.
             // Not this window's handshake authority, but an open voice panel
             // must still reconcile the local-ASR toggle with it. An older
@@ -3194,13 +4378,30 @@
                             `"conversation-settings-${meta.serverRevision}"`;
                     }
                     if (meta.serverRevision === _conversationSettingsRevision) {
+                        let allServerAuthKeysAdopted = Array.isArray(meta.serverAuthoritativeKeys)
+                            && meta.serverAuthoritativeKeys.length > 0;
                         for (const key of meta.serverAuthoritativeKeys) {
                             if (!Object.prototype.hasOwnProperty.call(
                                 incoming,
                                 key
-                            )) continue;
+                            )) {
+                                allServerAuthKeysAdopted = false;
+                                continue;
+                            }
                             _conversationSettingsEtagKeyMutationVersions[key] =
                                 _crossWindowKeyMutationVersions[key] || 0;
+                        }
+                        if (allServerAuthKeysAdopted) {
+                            for (const key of _SHARED_SETTINGS_KEYS) {
+                                if (!Object.prototype.hasOwnProperty.call(settings, key)) continue;
+                                if (meta.serverAuthoritativeKeys.indexOf(key) === -1) {
+                                    allServerAuthKeysAdopted = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (allServerAuthKeysAdopted && !_hasUnreconciledCrossWindowMutations()) {
+                            _markReconciledConversationSettingsRevision(meta.serverRevision);
                         }
                     }
                 }
@@ -3246,72 +4447,92 @@
             // extracts by string split.
             if (_settingsBaseline) {
                 for (const key of _SHARED_SETTINGS_KEYS) {
-                    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                    if (!Object.prototype.hasOwnProperty.call(incoming, key) || _pendingSettingsKeys.has(key)) continue;
                     _settingsBaseline[key] = S[key];
+                    if (_subtitleBusRolledBaselineKeys.has(key)) {
+                        const prov = meta ? _extractSharedKeyProvenance(meta, key) : null;
+                        const confirmedOrServer = !!(
+                            prov
+                            && (
+                                prov.isServerAuth
+                                || (prov.token && Number.isInteger(prov.token.confirmedRevision))
+                            )
+                        );
+                        if (confirmedOrServer || _subtitleBusRolledBaselineKeys.get(key) !== S[key]) {
+                            _subtitleBusRolledBaselineKeys.delete(key);
+                            _forcedDirtySettingsKeys.delete(key);
+                        }
+                    }
                 }
             }
-            if (asrChangedByOtherWindow) {
-                // The writer marked independentAsrEnabled as an explicit user
-                // change (or is a metadata-less legacy window, where a value
-                // difference is the only signal available). Either way this is
-                // a real cross-window toggle, not the incidental copy an
-                // unrelated save carries. Treat it exactly like a local user
-                // change: mark hydration so the next start_session handshake stamps the new
-                // value (app-websocket.js attachStartSessionHandshake gates on
-                // S.settingsHydrated; without it the backend would read the OLD
-                // persisted value while the other window's POST is in flight),
-                // and mark the key dirty so this window's still-pending settings
-                // GET preserves the flip during its field-level merge instead of
-                // overwriting it and POSTing the old value back via
-                // saveSettings(). Deliberately no
-                // POST from here: the originating window owns persistence, and a
-                // receiving-window POST would duplicate writes and loop storage
-                // events. Other shared keys stay non-authoritative — they never
-                // reach the handshake, and marking hydration for them would let
-                // a first-launch write in another window arm this window's
-                // periodic sync with non-authoritative boot values.
-                S.settingsHydrated = true;
-                _dirtySettingsKeys.add('independentAsrEnabled');
-                S.independentAsrAuthoritative = true;
-                if (meta) {
-                    const adopted = meta.asrDecision || meta;
-                    _noteAsrDecision(adopted.writeId, adopted.writerId, settings.independentAsrEnabled);
+            if (Object.prototype.hasOwnProperty.call(incoming, 'independentAsrEnabled')) {
+                if (asrChangedByOtherWindow) {
+                    // The writer marked independentAsrEnabled as an explicit user
+                    // change (or is a metadata-less legacy window, where a value
+                    // difference is the only signal available). Either way this is
+                    // a real cross-window toggle, not the incidental copy an
+                    // unrelated save carries. Treat it exactly like a local user
+                    // change: mark hydration so the next start_session handshake stamps the new
+                    // value (app-websocket.js attachStartSessionHandshake gates on
+                    // S.settingsHydrated; without it the backend would read the OLD
+                    // persisted value while the other window's POST is in flight),
+                    // and mark the key dirty so this window's still-pending settings
+                    // GET preserves the flip during its field-level merge instead of
+                    // overwriting it and POSTing the old value back via
+                    // saveSettings(). Deliberately no
+                    // POST from here: the originating window owns persistence, and a
+                    // receiving-window POST would duplicate writes and loop storage
+                    // events. Other shared keys stay non-authoritative — they never
+                    // reach the handshake, and marking hydration for them would let
+                    // a first-launch write in another window arm this window's
+                    // periodic sync with non-authoritative boot values.
+                    S.settingsHydrated = true;
+                    _dirtySettingsKeys.add('independentAsrEnabled');
+                    S.independentAsrAuthoritative = true;
+                    if (meta) {
+                        const adopted = meta.asrDecision || meta;
+                        _noteAsrDecision(adopted.writeId, adopted.writerId, settings.independentAsrEnabled);
+                    }
                 }
             }
-            if (optimizationChangedByOtherWindow) {
-                // Preserve a genuine cross-window toggle across this window's
-                // still-pending server merge without granting unrelated fields
-                // handshake authority or emitting a duplicate POST.
-                S.settingsHydrated = true;
-                S.voiceInputResourceOptimizationAuthoritative = true;
-                _dirtySettingsKeys.add(optimizationKey);
-                _optimizationDecisionPendingSync = !meta
-                    || meta.optimizationDecisionPendingSync;
-                if (meta) {
-                    const adopted = meta.optimizationDecision || meta;
-                    _noteOptimizationDecision(
-                        adopted.writeId,
-                        adopted.writerId,
-                        settings[optimizationKey]
-                    );
+            if (Object.prototype.hasOwnProperty.call(incoming, optimizationKey)) {
+                if (optimizationChangedByOtherWindow) {
+                    // Preserve a genuine cross-window toggle across this window's
+                    // still-pending server merge without granting unrelated fields
+                    // handshake authority or emitting a duplicate POST.
+                    S.settingsHydrated = true;
+                    S.voiceInputResourceOptimizationAuthoritative = true;
+                    _dirtySettingsKeys.add(optimizationKey);
+                    _optimizationDecisionPendingSync = !meta
+                        || meta.optimizationDecisionPendingSync;
+                    if (meta) {
+                        const adopted = meta.optimizationDecision || meta;
+                        _noteOptimizationDecision(
+                            adopted.writeId,
+                            adopted.writerId,
+                            settings[optimizationKey]
+                        );
+                    }
                 }
             }
-            if (providerPreferenceChangedByOtherWindow) {
-                // A real cross-window provider choice: authoritative for this
-                // window's next handshake, and preserved across its pending GET.
-                S.settingsHydrated = true;
-                S.independentAsrProviderPreferenceAuthoritative = true;
-                _dirtySettingsKeys.add(providerPreferenceKey);
+            if (Object.prototype.hasOwnProperty.call(incoming, providerPreferenceKey)) {
+                if (providerPreferenceChangedByOtherWindow) {
+                    // A real cross-window provider choice: authoritative for this
+                    // window's next handshake, and preserved across its pending GET.
+                    S.settingsHydrated = true;
+                    S.independentAsrProviderPreferenceAuthoritative = true;
+                    _dirtySettingsKeys.add(providerPreferenceKey);
+                }
             }
             if (
-                asrChangedByOtherWindow
-                || optimizationChangedByOtherWindow
-                || providerPreferenceChangedByOtherWindow
+                asrAdoptedByOtherWindow
+                || optimizationAdoptedByOtherWindow
+                || providerPreferenceAdoptedByOtherWindow
                 || providerPreferenceAdoptedFromServer
             ) {
                 const targetEpoch = (Number(S.voiceSessionStartEpoch) || 0) + 1;
                 if (
-                    asrChangedByOtherWindow
+                    asrAdoptedByOtherWindow
                     && (
                         S.voiceSettingsPendingUntilEpoch !== targetEpoch
                         || S.pendingVoiceRouteIndependentAsr === null
@@ -3330,6 +4551,13 @@
             if (changed && shouldReschedule && typeof window.scheduleProactiveChat === 'function') {
                 window.scheduleProactiveChat();
             }
+            if (event._fromCrossWindowBus) {
+                _mirrorBusSnapshotToIsolatedStorage(
+                    settings,
+                    incoming,
+                    meta
+                );
+            }
             if (pendingKeysToReassert.length > 0 && !(meta && meta.pendingRecovery)) {
                 // A server-merge broadcast can have been built before this
                 // window's latest pending edit reached its sender. Restore the
@@ -3346,8 +4574,129 @@
             }
         } catch (error) {
             console.warn('[app-settings] 跨窗口设置同步失败:', error);
+        } finally {
+            _activeSubtitleSyncContext = null;
         }
-    });
+    }
+
+    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);
+    _ensureSettingsSyncBus();
+
+    // 网络恢复、页面重新可见或首页教程抑制结束时仅补发已水合且此前 POST 失败的待同步设置；
+    // 页面隐藏前主动 flush 尚未落盘的防抖队列，避免关页丢写入。
+    if (typeof window.addEventListener === 'function') {
+        const retryFailedSyncOnResume = function () {
+            if (!_canRetryFailedServerSync()) return;
+            _cancelFailedSyncRetry(true);
+            syncSettingsToServer({ isRetry: true });
+        };
+        window.addEventListener('online', retryFailedSyncOnResume);
+        window.addEventListener('neko:home-tutorial-features-suppressed', function (event) {
+            const detail = event && event.detail ? event.detail : null;
+            if (!detail || detail.active !== false) return;
+            if (_isHomeTutorialSuppressionActive()) return;
+            if (!(_hasFailedServerSync || _hasTutorialDeferredSync)) return;
+            if (!_canFlushPendingServerSync()) return;
+            _hasTutorialDeferredSync = false;
+            _cancelFailedSyncRetry(true);
+            syncSettingsToServer({ isPendingFlush: true });
+        });
+        const subtitleSettingsEventName = (
+            window.nekoSubtitleShared && typeof window.nekoSubtitleShared.SETTINGS_EVENT === 'string'
+        ) ? window.nekoSubtitleShared.SETTINGS_EVENT : 'neko-subtitle-settings-change';
+        window.addEventListener(subtitleSettingsEventName, function (event) {
+            const detail = event && event.detail ? event.detail : null;
+            if (!detail || (detail.source !== 'subtitle-bus-sync' && detail.source !== 'subtitle-storage-sync')) {
+                return;
+            }
+            const changedKeys = Array.isArray(detail.changedKeys) ? detail.changedKeys : [];
+            const state = detail.state && typeof detail.state === 'object' ? detail.state : null;
+            if (!state || !changedKeys.length) return;
+            const appliedKeys = [];
+            const storeNotifyKeys = [];
+            let removedPending = false;
+            const incomingTokens = detail.keyWriteTokens && typeof detail.keyWriteTokens === 'object'
+                ? detail.keyWriteTokens
+                : null;
+            for (const key of ['subtitleEnabled', 'userLanguage']) {
+                if (changedKeys.indexOf(key) === -1) continue;
+                if (!Object.prototype.hasOwnProperty.call(state, key)) continue;
+                const rawToken = incomingTokens && Object.prototype.hasOwnProperty.call(incomingTokens, key)
+                    ? incomingTokens[key]
+                    : null;
+                const normalizedToken = (
+                    rawToken
+                    && typeof rawToken === 'object'
+                    && typeof rawToken.writeId === 'number'
+                    && Number.isFinite(rawToken.writeId)
+                    && rawToken.writeId >= 0
+                )
+                    ? {
+                        writeId: Math.floor(rawToken.writeId),
+                        writerId: typeof rawToken.writerId === 'string' ? rawToken.writerId : ''
+                    }
+                    : null;
+                const existingToken = _knownSharedKeyWrites[key];
+                if (existingToken && (!normalizedToken || _sharedWriteTokenOutranks(existingToken, normalizedToken))) {
+                    continue;
+                }
+                const valueChanged = S[key] !== state[key];
+                appliedKeys.push(key);
+                if (valueChanged) {
+                    storeNotifyKeys.push(key);
+                }
+                S[key] = state[key];
+                if (_settingsBaseline && (valueChanged || !_pendingSettingsKeys.has(key))) {
+                    _settingsBaseline[key] = state[key];
+                }
+                if (valueChanged) {
+                    _subtitleBusRolledBaselineKeys.set(key, state[key]);
+                    _forcedDirtySettingsKeys.delete(key);
+                    if (_pendingSettingsKeys.delete(key)) {
+                        removedPending = true;
+                    }
+                }
+                if (normalizedToken && _sharedWriteTokenOutranks(normalizedToken, existingToken)) {
+                    // Store as an unconfirmed write token (without confirmedRevision):
+                    // _confirmedValueSupersededOnServer stays false (won't treat this
+                    // newer subtitle write as superseded by an older server revision),
+                    // while _serverSnapshotIsOlderForKey still shields it against
+                    // delayed same-revision server-authoritative snapshots from peers.
+                    _knownSharedKeyWrites[key] = normalizedToken;
+                }
+            }
+            if (appliedKeys.length > 0) {
+                _noteCrossWindowMutations(state, appliedKeys);
+            }
+            if (
+                storeNotifyKeys.length > 0
+                && (detail.source === 'subtitle-bus-sync' || detail.source === 'subtitle-storage-sync')
+            ) {
+                const store = _settingsStore();
+                if (store && typeof store.notifyExternalChange === 'function') {
+                    for (const key of storeNotifyKeys) {
+                        try { store.notifyExternalChange(key); } catch (_) { }
+                    }
+                }
+            }
+            if (removedPending && !_hasPendingServerSync()) {
+                _hasFailedServerSync = false;
+                _hasTutorialDeferredSync = false;
+                _cancelFailedSyncRetry(true);
+            }
+        });
+        window.addEventListener('pagehide', function () {
+            flushDebouncedSave();
+        });
+    }
+    if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState !== 'visible') return;
+            if (!_canRetryFailedServerSync()) return;
+            _cancelFailedSyncRetry(true);
+            syncSettingsToServer({ isRetry: true });
+        });
+    }
 
     // 加载设置
     loadSettings();
@@ -3438,6 +4787,11 @@
     // ======================== 导出 ========================
 
     mod.saveSettings = saveSettings;
+    mod.markUserDirtySettingsKeys = markUserDirtySettingsKeys;
+    mod.scheduleDebouncedSave = scheduleDebouncedSave;
+    mod.flushDebouncedSave = flushDebouncedSave;
+    mod.cancelDebouncedSave = cancelDebouncedSave;
+    mod.connectCrossWindowBus = _ensureSettingsSyncBus;
     mod.visionConsentForBackend = visionConsentForBackend;
     mod.sharedSwitchRevokedElsewhere = sharedSwitchRevokedElsewhere;
     mod.loadSettings = loadSettings;
@@ -3446,9 +4800,27 @@
     mod.getConversationSettings = getConversationSettings;
     mod.initProactiveChatScheduler = initProactiveChatScheduler;
     mod._isUserRegionChina = _isUserRegionChina;
-    mod.stopPeriodicSync = stopPeriodicSync;
 
     window.appSettings = mod;
+
+    // 与权威 NekoSettingsStore 共享持久化与水合状态桥接（未加载 store 的页面安全跳过）
+    const store = _settingsStore();
+    if (store && typeof store.bindPersistenceBridge === 'function') {
+        store.bindPersistenceBridge({
+            isServerMerged: () => _settingsMergedFromServer === true,
+            isHydrated: () => S.settingsHydrated === true,
+            getDirtyKeys: () => Array.from(_dirtySettingsKeys),
+            getPendingPersistenceKeys: () => Array.from(_pendingSettingsKeys),
+            save: (options) => saveSettings(options),
+            scheduleDebouncedSave,
+            flushDebouncedSave,
+            cancelDebouncedSave,
+            syncToServer: (options) => syncSettingsToServer(options)
+        });
+        if (typeof store.connectCrossWindowBus === 'function') {
+            store.connectCrossWindowBus();
+        }
+    }
 
     // 暴露到全局作用域，供 live2d.js 等其他模块调用（向后兼容）
     window.saveNEKOSettings = saveSettings;

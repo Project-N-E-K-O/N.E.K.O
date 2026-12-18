@@ -301,6 +301,67 @@
     function stopButton()         { return dom('stopButton'); }
     function resetSessionButton() { return dom('resetSessionButton'); }
 
+    function isScreenControlActive() {
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+            return sessionControl.isScreenSharing();
+        }
+        var screen = screenButton();
+        return !!(screen && screen.classList && screen.classList.contains('active'));
+    }
+
+    function isStopControlDisabled() {
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.isStopDisabled === 'function') {
+            return sessionControl.isStopDisabled();
+        }
+        var stop = stopButton();
+        return !stop || !!stop.disabled;
+    }
+
+    function isMuteControlDisabled() {
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.isMuteDisabled === 'function') {
+            return sessionControl.isMuteDisabled();
+        }
+        var mute = muteButton();
+        return !mute || !!mute.disabled;
+    }
+
+    function patchSessionControls(updates, reason) {
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.patch === 'function') {
+            sessionControl.patch(updates, reason);
+            return;
+        }
+        if (updates.mic) {
+            var mic = micButton();
+            if (mic && typeof updates.mic.disabled === 'boolean') mic.disabled = updates.mic.disabled;
+        }
+        if (updates.mute) {
+            var mute = muteButton();
+            if (mute && typeof updates.mute.disabled === 'boolean') mute.disabled = updates.mute.disabled;
+        }
+        if (updates.screen) {
+            var screen = screenButton();
+            if (screen) {
+                if (typeof updates.screen.disabled === 'boolean') screen.disabled = updates.screen.disabled;
+                if (typeof updates.screen.active === 'boolean' && screen.classList) {
+                    if (updates.screen.active) screen.classList.add('active');
+                    else screen.classList.remove('active');
+                }
+            }
+        }
+        if (updates.stop) {
+            var stop = stopButton();
+            if (stop && typeof updates.stop.disabled === 'boolean') stop.disabled = updates.stop.disabled;
+        }
+        if (updates.reset) {
+            var reset = resetSessionButton();
+            if (reset && typeof updates.reset.disabled === 'boolean') reset.disabled = updates.reset.disabled;
+        }
+    }
+
     // ======================== Restore persisted screen source ========================
     S.selectedScreenSourceId = (function () {
         try {
@@ -916,7 +977,7 @@
                     var tutorialHoldsVision = typeof window.isNekoHomeTutorialProactiveSuppressed === 'function'
                         && window.isNekoHomeTutorialProactiveSuppressed() === true;
                     var proactiveVisionActive = !tutorialHoldsVision && isProactiveVisionHoldingStream();
-                    var isManualScreenShare = screenButton() && screenButton().classList.contains('active');
+                    var isManualScreenShare = isScreenControlActive();
                     if (proactiveVisionActive && !isManualScreenShare) {
                         console.log('[屏幕流闲置] 主动视觉活跃中，跳过释放并续约定时器');
                         S.screenCaptureStreamLastUsed = Date.now();
@@ -1668,21 +1729,20 @@
     mod.syncFloatingScreenButtonState = syncFloatingScreenButtonState;
 
     function resetScreenSharingControls() {
-        var mic = micButton();
-        var mute = muteButton();
-        var screen = screenButton();
-        var stop = stopButton();
-        var reset = resetSessionButton();
-
         if (S.isRecording) {
-            if (mic) mic.disabled = true;
-            if (mute) mute.disabled = false;
-            if (screen) screen.disabled = false;
-            if (stop) stop.disabled = true;
-            if (reset) reset.disabled = false;
+            patchSessionControls({
+                mic: { disabled: true },
+                mute: { disabled: false },
+                screen: { disabled: false, active: false },
+                stop: { disabled: true },
+                reset: { disabled: false }
+            }, 'screen-share-reset-recording');
+        } else {
+            patchSessionControls({
+                screen: { active: false }
+            }, 'screen-share-reset');
         }
         manualScreenShareRunning = false;
-        if (screen) screen.classList.remove('active');
         syncFloatingScreenButtonState(false);
     }
 
@@ -2139,6 +2199,11 @@
 
     function isScreenSharingActiveForSourceChange() {
         if (activeNativeCaptureSourceId || S.videoSenderInterval) return true;
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.isStopDisabled === 'function'
+                && typeof sessionControl.isScreenSharing === 'function') {
+            return !sessionControl.isStopDisabled() || sessionControl.isScreenSharing();
+        }
         var stop = stopButton();
         if (stop && !stop.disabled) return true;
         var screen = screenButton();
@@ -2293,13 +2358,12 @@
     // source switch, holding a native capture source, still sending frames, or
     // shown as sharing. The voice-time vision heartbeat does not count.
     function isManualScreenShareEngaged() {
-        var screen = screenButton();
         return manualScreenShareRunning
             || isScreenSharingStartPending()
             || sourceSwitchRestart !== null
             || activeNativeCaptureSourceId !== null
             || !!S.videoSenderInterval
-            || !!(screen && screen.classList.contains('active'));
+            || isScreenControlActive();
     }
 
     // Tell the backend the manual share has ended so it forgets earlier share
@@ -2376,10 +2440,10 @@
 
     function clearScreenSharingIndicators() {
         manualScreenShareRunning = false;
-        var screen = screenButton();
-        var stop = stopButton();
-        if (stop) stop.disabled = true;
-        if (screen) screen.classList.remove('active');
+        patchSessionControls({
+            stop: { disabled: true },
+            screen: { active: false }
+        }, 'screen-share-clear-indicators');
         syncFloatingScreenButtonState(false);
     }
 
@@ -3044,13 +3108,13 @@
 
             if (discardCancelledScreenSharingStart(attempt)) return;
 
-            micButton().disabled = true;
-            muteButton().disabled = false;
-            screenButton().disabled = true;
-            stopButton().disabled = false;
-            resetSessionButton().disabled = false;
-
-            screenButton().classList.add('active');
+            patchSessionControls({
+                mic: { disabled: true },
+                mute: { disabled: false },
+                screen: { disabled: true, active: true },
+                stop: { disabled: false },
+                reset: { disabled: false }
+            }, 'screen-share-started');
             syncFloatingScreenButtonState(true);
             manualScreenShareRunning = true;
 
@@ -3194,22 +3258,19 @@
     // 选择来源时判断「是否在分享」：看用户看到的状态（停止按钮可用）、原生
     // 捕获和进行中的换源重启。
     function isScreenShareRunning() {
-        var stop = stopButton();
         // 原生捕获在等首帧时已经占了来源，但那次启动还没结束：算「启动中」，
         // 不算在跑，换来源走「取消并用新来源重新启动」，不走停顿。
         var nativeRunning = activeNativeCaptureSourceId !== null
             && !isScreenSharingStartPending();
         return nativeRunning
-            || !!(stop && !stop.disabled)
+            || !isStopControlDisabled()
             || sourceSwitchRestart !== null;
     }
 
     // 复位界面前判断分享是否真在跑或正在启动。不能看按钮：换源重启期间界面
     // 故意保持「共享中」。按钮被别处撤掉 active 时，启动成功的标志也不再算数。
     function isScreenShareRunningOrStarting() {
-        var screen = screenButton();
-        var markedRunning = manualScreenShareRunning
-            && !!(screen && screen.classList.contains('active'));
+        var markedRunning = manualScreenShareRunning && isScreenControlActive();
         return markedRunning
             || isScreenSharingStartPending()
             || sourceSwitchRestart !== null;
@@ -3220,16 +3281,13 @@
     // 复位过（例如停止分享时）就不再重复收尾。
     function resetControlsIfNotSharing() {
         if (isScreenShareRunningOrStarting()) return;
-        var screen = screenButton();
-        var stop = stopButton();
-        var showsSharing = !!(screen && screen.classList.contains('active'))
-            || !!(stop && !stop.disabled);
+        var showsSharing = isScreenControlActive() || !isStopControlDisabled();
         if (showsSharing) finishScreenSharingStopped({ notify: true });
     }
 
     // ======================== switchMicCapture ========================
     window.switchMicCapture = async function () {
-        if (muteButton().disabled) {
+        if (isMuteControlDisabled()) {
             if (window.startMicCapture) await window.startMicCapture();
         } else {
             if (window.stopMicCapture) await window.stopMicCapture();
@@ -3240,7 +3298,7 @@
     window.switchScreenSharing = async function () {
         if (isScreenSharingStartPending()) {
             await stopScreenSharing();
-        } else if (stopButton().disabled) {
+        } else if (isStopControlDisabled()) {
             // 检查是否在录音状态
             if (!S.isRecording) {
                 window.showStatusToast(window.t ? window.t('app.micRequired') : '请先开启麦克风录音！', 3000);
@@ -3350,7 +3408,6 @@
         }
 
         // 智能刷新：如果当前正在屏幕分享中，自动重启以应用新的屏幕源
-        var stopBtn = document.getElementById('stopButton');
         // Native first-frame startup has already claimed a source, but the Stop
         // button is enabled only after that awaited frame returns. Treat this
         // pending interval as active so switching sources invalidates the old

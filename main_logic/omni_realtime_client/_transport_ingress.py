@@ -20,6 +20,7 @@ Patchable symbols on ``_transport`` are resolved lazily via function-local
 """
 
 from ._shared import base64
+from ._transport_contract import resolve_realtime_transport_adapter
 
 
 class _TransportIngressMixin:
@@ -145,10 +146,7 @@ class _TransportIngressMixin:
         """
         if getattr(self, "_fatal_error_occurred", False):
             return False
-        if getattr(self, "_is_gemini", False):
-            if getattr(self, "_gemini_session", None) is None:
-                return False
-        elif getattr(self, "ws", None) is None:
+        if resolve_realtime_transport_adapter(self).live_handle(self) is None:
             return False
         input_open = bool(
             getattr(self, "_voice_handoff_input_open", False)
@@ -559,36 +557,44 @@ class _TransportIngressMixin:
                 self._silence_reset_pending = False
                 await self.clear_audio_buffer()
 
-            # Gemini uses different API (16kHz, no uplink resample needed)
-            if self._is_gemini:
-                await self._stream_audio_gemini(
-                    audio_chunk,
-                    raise_on_error=raise_on_error,
-                )
-                return True if require_output_commit else None
-
-            # By this point audio_chunk is always 16kHz (RNNoise-downsampled,
-            # mobile-native, or hot-swap-cache replay). Upsample to the provider
-            # uplink rate as the very last step (24kHz for OpenAI; no-op others).
-            audio_chunk = self._resample_uplink(audio_chunk)
-            if not audio_chunk:
-                self._rollback_voice_handoff_input_open(handoff_input_sequence)
-                return None  # resampler still buffering — nothing to send this frame
-
-            audio_b64 = base64.b64encode(audio_chunk).decode()
-
-            append_event = {
-                "type": "input_audio_buffer.append",
-                "audio": audio_b64
-            }
-            sent = await self.send_event(
-                append_event,
+            return await resolve_realtime_transport_adapter(self).send_audio_pcm16(
+                self,
+                audio_chunk,
+                handoff_input_sequence=handoff_input_sequence,
+                raise_on_error=raise_on_error,
+                require_output_commit=require_output_commit,
             )
-            if sent:
-                self._note_voice_handoff_audio_append(
-                    samples=len(audio_chunk) // 2,
-                    input_sequence=handoff_input_sequence,
-                )
-            elif sent is False:
-                self._rollback_voice_handoff_input_open(handoff_input_sequence)
-            return sent if require_output_commit else None
+
+    async def _stream_audio_websocket(
+        self,
+        audio_chunk: bytes,
+        *,
+        handoff_input_sequence: int,
+        require_output_commit: bool = False,
+    ) -> bool | None:
+        """Upsample and emit one 16kHz PCM audio chunk over the WebSocket transport."""
+        # By this point audio_chunk is always 16kHz (RNNoise-downsampled,
+        # mobile-native, or hot-swap-cache replay). Upsample to the provider
+        # uplink rate as the very last step (24kHz for OpenAI; no-op others).
+        audio_chunk = self._resample_uplink(audio_chunk)
+        if not audio_chunk:
+            self._rollback_voice_handoff_input_open(handoff_input_sequence)
+            return None  # resampler still buffering — nothing to send this frame
+
+        audio_b64 = base64.b64encode(audio_chunk).decode()
+
+        append_event = {
+            "type": "input_audio_buffer.append",
+            "audio": audio_b64
+        }
+        sent = await self.send_event(
+            append_event,
+        )
+        if sent:
+            self._note_voice_handoff_audio_append(
+                samples=len(audio_chunk) // 2,
+                input_sequence=handoff_input_sequence,
+            )
+        elif sent is False:
+            self._rollback_voice_handoff_input_open(handoff_input_sequence)
+        return sent if require_output_commit else None

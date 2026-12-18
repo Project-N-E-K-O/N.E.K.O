@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const sourcePath = path.resolve(__dirname, '../../static/app/app-ui/bootstrap-goodbye-and-toasts.js');
-const source = fs.readFileSync(sourcePath, 'utf8');
+const repoRoot = path.resolve(__dirname, '../..');
+const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
 
 function createElement(tagName) {
   return {
@@ -44,14 +44,13 @@ function createHarness() {
   };
   const window = {
     appUi: {},
-    __appUiParts: {},
     appState: { localAsrPreparingMessage: null },
     appConst: {},
     t(_key, options) { return options && options.defaultValue ? options.defaultValue : ''; },
     addEventListener() {},
     dispatchEvent() {},
   };
-  vm.runInNewContext(source, {
+  const ctx = vm.createContext({
     window,
     document,
     navigator: {},
@@ -66,12 +65,14 @@ function createHarness() {
     CustomEvent: class CustomEvent {
       constructor(type, init) { this.type = type; this.detail = init && init.detail; }
     },
-  }, { filename: sourcePath });
-  const I = window.__appUiParts;
+  });
+  const mod = runMigratedPartInContext('static/app/app-ui/bootstrap-goodbye-and-toasts.js', ctx, { repoRoot });
+  const rt = mod.createUiRuntime();
+  mod.initBootstrapGoodbyeAndToasts(rt);
   return {
     S: window.appState,
-    show: (message) => I.showVoicePreparingToast(message),
-    hide: (options) => I.hideVoicePreparingToast(options),
+    show: (message) => rt.showVoicePreparingToast(message),
+    hide: (options) => rt.hideVoicePreparingToast(options),
     toast: () => document.getElementById('voice-preparing-toast'),
     runTimers() {
       for (const [id, timer] of Array.from(timers.entries())) {

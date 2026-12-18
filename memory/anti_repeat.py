@@ -91,6 +91,11 @@ from config import (
     ANTI_REPEAT_UNANSWERED_SIMILARITY_THRESHOLD,
     ANTI_REPEAT_UNANSWERED_WINDOW,
 )
+from memory.sidecar_store import (
+    CharacterSidecarStoreBase,
+    SidecarSingletonController,
+)
+from utils.character_memory import register_character_sidecar_lifecycle
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
@@ -305,7 +310,7 @@ def bm25_score(
 # ── manager ─────────────────────────────────────────────────────
 
 
-class AntiRepeatCorpus:
+class AntiRepeatCorpus(CharacterSidecarStoreBase):
     """Per-character rolling corpus (thread-safe).
 
     Usage:
@@ -316,166 +321,33 @@ class AntiRepeatCorpus:
         hint_terms = store.top_recent_topics(name, k=6)
     """
 
+    _sidecar_filename = _SIDECAR_FILENAME
+
     def __init__(self) -> None:
-        self._config_manager = get_config_manager()
-        self._cache: Dict[str, List[Dict[str, Any]]] = {}
-        self._locks: Dict[str, threading.Lock] = {}
-        self._locks_guard = threading.Lock()
-        # Second persistence lock, separate from data lock; see _flush_snapshot comments.
-        self._write_locks: Dict[str, threading.Lock] = {}
-        self._staged_seq: Dict[str, int] = {}
-        self._written_seq: Dict[str, int] = {}
-        # Detached persistence tasks need strong references here until completion: locally referenced tasks can be garbage-collected,
-        # and event loop does not guarantee their completion. See flush_staged_detached.
-        self._detached_flushes: set = set()
-        # Names retired by ``retire_character``; see ``_write_file_path``.
-        self._retired: set[str] = set()
-
-    # ── path / lock ────────────────────────────────────────
-
-    def _file_path(self, name: str) -> str:
-        """Return the path for READING; it never creates the directory.
-
-        Creation belongs to ``_write_file_path`` alone. Creating it here made a
-        cache MISS resurrect a directory that a delete had just removed: the
-        eviction dropped the cache, so the very next record re-read from disk
-        and ``makedirs`` the tree back before any write was attempted.
-        """
-        return os.path.join(
-            str(self._config_manager.memory_dir),
-            name,
-            _SIDECAR_FILENAME,
+        super().__init__(
+            filename=_SIDECAR_FILENAME,
+            config_manager=get_config_manager(),
+            log_prefix="[AntiRepeat]",
+            logger_instance=logger,
+            pending_retirements_getter=lambda: _PENDING_RETIREMENTS,
+            writer=lambda p, d: atomic_write_json(
+                p, d, indent=2, ensure_ascii=False,
+            ),
+            name_resolver=_resolve_name,
+            asyncio_getter=lambda: asyncio,
+            detached_sync_fallback=False,
+            pop_cache_on_write_fence=False,
+            log_error_type_only=False,
         )
-
-    def _write_file_path(self, name: str) -> str | None:
-        """Return the save target, or None for a retired, removed identity.
-
-        The normal path is the lazy ``ensure_character_dir`` every sibling
-        memory writer uses. The exception is a name ``retire_character``
-        retired: fencing alone only covers snapshots staged BEFORE the
-        eviction, so a write staged while a delete or rename-away was still in
-        flight would run once the lifecycle operation released its fence and
-        ``makedirs`` the directory back into existence -- making a deleted
-        identity look like it still has memory.
-
-        A retired name may only write into a directory that already exists; it
-        never creates one. Only ``evict_character`` lifts retirement, and only
-        callers that KNOW the identity is live reach for it.
-
-        A same-named identity reusing a recreated directory can still pick up
-        the old one's data through the cache. It reproduces here too; what
-        holds it shut, why it is left as is, and what a new writer has to do
-        are recorded once in ``memory/anti_repeat_effects.py``
-        ``_write_file_path`` rather than three times over.
-        """
-        from memory import _is_within_memory_root, ensure_character_dir
-        from utils.character_memory import is_character_write_fenced
-
-        # Refused for the WHOLE of an operation that will create this
-        # directory partway through. Retirement below only declines to make
-        # one, so once a rename's merge has made it, a late write from the
-        # identity that used to own the name would land on the history just
-        # moved in -- and staging copies the whole payload, so it replaces
-        # it rather than adding to it.
-        if is_character_write_fenced(name):
-            return None
-
-        memory_dir = self._config_manager.memory_dir
-        character_dir = os.path.join(str(memory_dir), name)
-        if not _is_within_memory_root(str(memory_dir), name, character_dir):
-            # A historical unsafe name resolves outside its own
-            # directory: "." lands on the memory root itself and ".."
-            # escapes it entirely, so the sidecar would be written
-            # beside -- or above -- the whole memory tree. Refused for a
-            # LIVE name as well as a retired one, and refused BEFORE
-            # ensure_character_dir below can create anything.
-            return None
-        if name in self._retired:
-            if not os.path.isdir(character_dir):
-                return None
-            return os.path.join(character_dir, _SIDECAR_FILENAME)
-        return os.path.join(
-            ensure_character_dir(memory_dir, name),
-            _SIDECAR_FILENAME,
-        )
-
-    def _get_lock(self, name: str) -> threading.Lock:
-        if name not in self._locks:
-            with self._locks_guard:
-                if name not in self._locks:
-                    self._locks[name] = threading.Lock()
-        return self._locks[name]
-
-    def _get_write_lock(self, name: str) -> threading.Lock:
-        if name not in self._write_locks:
-            with self._locks_guard:
-                if name not in self._write_locks:
-                    self._write_locks[name] = threading.Lock()
-        return self._write_locks[name]
 
     def _stage_snapshot_unlocked(self, name: str) -> Tuple[Dict[str, Any], int]:
         """Take a numbered copy of the in-memory window. Caller holds the data lock."""
-        seq = self._staged_seq.get(name, 0) + 1
-        self._staged_seq[name] = seq
+        seq = self._next_stage_seq_unlocked(name)
         payload = {
             "version": _SCHEMA_VERSION,
             "window": list(self._cache.get(name, [])),
         }
         return payload, seq
-
-    def _flush_snapshot(self, name: str, payload: Dict[str, Any], seq: int) -> None:
-        """Write a staged snapshot to disk **without** holding the data lock.
-
-        The data lock must not be held across the write. ``arecord_output``
-        runs the whole record on a worker thread, while the scoring paths
-        (``score_draft`` / ``score_unanswered_proactive_draft`` /
-        ``top_recent_topics``) still take that lock synchronously on the event
-        loop. Holding it across ``atomic_write_json`` — whose tail is an
-        unbounded fsync — would make those readers block the loop waiting on a
-        worker, which is the exact stall this off-loading exists to remove.
-        Same shape as the RLock transitivity fixed in
-        ``main_routers/system_router/prompt_flows.py``.
-
-        Writers instead serialize on a second, writer-only lock. Ordering is
-        settled by the staged sequence number rather than by which worker wins
-        the lock: a snapshot older than what is already on disk is dropped, so
-        a late writer can never resurrect a stale window.
-        """
-        # Establish write barrier inside critical section: cloud import replaces all memory/<name>/,
-        # but snapshots staged before replacement still have seq greater than _written_seq,
-        # so later eviction alone cannot stop them acquiring write lock, passing sequence checks, and replacing imported
-        # contents with old data. A later fence cannot restore overwritten files.
-        # Use cloudsave_writable_transaction: while import fence is closed it immediately raises
-        # MaintenanceModeError, skipping this persistence attempt. Same pattern as
-        # memory/anti_repeat_effects.py's write path.
-        try:
-            from utils.cloudsave_runtime import cloudsave_writable_transaction
-
-            with cloudsave_writable_transaction(
-                self._config_manager,
-                operation="save",
-                target=f"memory/{name}/{_SIDECAR_FILENAME}",
-            ):
-                with self._get_write_lock(name):
-                    if seq <= self._written_seq.get(name, 0):
-                        return
-                    target = self._write_file_path(name)
-                    if target is None:
-                        # Directory is gone (deleted or renamed away while this
-                        # turn was in flight). Fence the sequence and drop this
-                        # snapshot rather than recreating the directory.
-                        self._written_seq[name] = seq
-                        logger.debug(
-                            "[AntiRepeat] skip save for removed character %s",
-                            name,
-                        )
-                        return
-                    atomic_write_json(
-                        target, payload, indent=2, ensure_ascii=False,
-                    )
-                    self._written_seq[name] = seq
-        except Exception as exc:
-            logger.warning("[AntiRepeat] save failed for %s: %s", name, exc)
 
     # ── load / save (caller holds lock) ───────────────────────
 
@@ -649,59 +521,6 @@ class AntiRepeatCorpus:
         cannot be a cancellation point. Returns None when the text is skipped.
         """
         return self._record_in_memory(name, text, is_proactive=is_proactive, now=now)
-
-    async def aflush_staged(
-        self, staged: Optional[Tuple[str, Dict[str, Any], int]],
-    ) -> None:
-        """Write a snapshot staged by ``stage_output`` off the event loop."""
-        if staged is None:
-            return
-        name, payload, seq = staged
-        await asyncio.to_thread(self._flush_snapshot, name, payload, seq)
-
-    def flush_staged_detached(
-        self, staged: Optional[Tuple[str, Dict[str, Any], int]],
-    ) -> None:
-        """Schedule the disk half without adding a cancellation point.
-
-        Use this wherever the caller still has to report a commit after the
-        flush. ``aflush_staged`` is an ``await``, and by the time it runs the
-        reply is already visible and the turn's terminal signals are already
-        out — the turn has happened no matter what the caller's task does next.
-        A ``CancelledError`` raised at that await is a ``BaseException``, so it
-        slips past the caller's ``except Exception`` and past the ``return``
-        that records the delivery. The caller's bookkeeping then reports "not
-        delivered" for a turn the user watched, and the same proactive line
-        becomes eligible to be sent a second time.
-
-        Detaching keeps that stretch free of cancellation points. Ordering
-        survives losing the caller: ``_flush_snapshot`` discards any snapshot
-        older than what is already on disk.
-        """
-        if staged is None:
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            # No event loop available (synchronous caller / loop shut down). Persistence is best effort; abandoning
-            # it is safer than synchronous fsync here, precisely what this change moves off the event loop.
-            logger.debug("[AntiRepeat] detached flush skipped: no running loop")
-            return
-
-        task = loop.create_task(self.aflush_staged(staged))
-        self._detached_flushes.add(task)
-
-        def _done(finished: "asyncio.Task") -> None:
-            self._detached_flushes.discard(finished)
-            if finished.cancelled():
-                return
-            exc = finished.exception()
-            if exc is not None:
-                # Nobody awaits detached tasks; retrieve exceptions proactively or they become
-                # "Task exception was never retrieved"。
-                logger.debug("[AntiRepeat] detached flush failed: %s", exc)
-
-        task.add_done_callback(_done)
 
     async def arecord_output(
         self,
@@ -943,78 +762,6 @@ class AntiRepeatCorpus:
         # blocks on fsync. Clearing also uses seq to prevent in-flight old snapshots restoring data.
         self._flush_snapshot(name, payload, seq)
 
-    def _evict_unlocked(self, name: str) -> None:
-        fence = max(
-            self._staged_seq.get(name, 0),
-            self._written_seq.get(name, 0),
-        )
-        self._cache.pop(name, None)
-        self._staged_seq[name] = fence
-        self._written_seq[name] = fence
-
-    def evict_character(self, name: str) -> None:
-        """Forget a LIVE identity whose file changed underneath us.
-
-        Distinct from ``clear``, which WIPES the data and persists an empty
-        payload. Eviction is for when the file on disk changed underneath us --
-        a cloud-save import replaces ``memory/<name>/`` wholesale -- and the
-        cache would otherwise shadow the new contents and get flushed back over
-        them. The sequence fence stops a snapshot staged before the replacement
-        from doing exactly that.
-
-        This is also the explicit "the identity is live" event that lifts
-        retirement: a created, imported or renamed-to name is a real character,
-        and leaving it retired would deny it the lazy directory creation every
-        sibling memory writer gets. Directory existence never lifts retirement;
-        only this call does.
-        """
-        name = _resolve_name(name)
-        with self._get_lock(name):
-            with self._get_write_lock(name):
-                self._evict_unlocked(name)
-                self._retired.discard(name)
-
-    def revive_character(self, name: str) -> None:
-        """Mark a name live again WITHOUT dropping its cache or fencing it.
-
-        The cloud APPLY never rewrites this sidecar -- it is not in
-        ``MANAGED_MEMORY_FILENAMES`` -- so the cache still matches the file and
-        evicting would only raise the sequence fence, silently discarding a
-        snapshot that was staged and not yet flushed. What such an import DOES
-        need is the retirement lifted: a name reused after an earlier delete
-        cannot create its directory until something says it is live again.
-        """
-        name = _resolve_name(name)
-        with self._get_lock(name):
-            with self._get_write_lock(name):
-                if name not in self._retired:
-                    # Live identity: the cloud apply never rewrites this
-                    # sidecar, so the cache matches the file and the sequence
-                    # fence must not move -- moving it discards a snapshot
-                    # staged and not yet flushed.
-                    return
-                # Retired: everything cached or staged under this name belongs
-                # to the identity that was deleted -- a decision recorded
-                # between the retire and the rmtree repopulates the cache from
-                # the still-present file. Dropping and fencing it loses nothing
-                # the reused name is entitled to, and keeping it would flush a
-                # deleted character's aggregates under the new one.
-                self._evict_unlocked(name)
-                self._retired.discard(name)
-
-    def retire_character(self, name: str) -> None:
-        """Forget one identity whose directory is being REMOVED, and fence it.
-
-        The sequence fence only covers snapshots staged BEFORE this call.
-        Retirement is what stops a write staged while the delete or
-        rename-away is still in flight from recreating the directory.
-        """
-        name = _resolve_name(name)
-        with self._get_lock(name):
-            with self._get_write_lock(name):
-                self._evict_unlocked(name)
-                self._retired.add(name)
-
 
 # ── Process-wide singleton ─────────────────────────────────────────────
 # A retirement recorded BEFORE the singleton exists must not be lost. Delete
@@ -1022,77 +769,53 @@ class AntiRepeatCorpus:
 # singleton is built lazily on the first runtime event -- so a generation
 # already in flight could construct a fresh instance with an empty retirement
 # set, whose first flush calls ``ensure_character_dir`` and puts the deleted
-# directory straight back. Measured: retiring before construction recreated
-# ``memory/<name>/`` and its sidecar, retiring after did not.
+# directory straight back.
 _PENDING_RETIREMENTS: set[str] = set()
-
-
-def _record_pending_retirement(character_names, *, retired: bool):
-    """Update the pending set and return the singleton, under ONE lock.
-
-    The lock is _GLOBAL_LOCK, deliberately, and not a second lock of its own.
-    A builder that had copied the pending set but not yet published would
-    otherwise race a concurrent retire/revive: that caller reads ``None``,
-    returns early, and leaves its update only in the set the builder had
-    already copied -- so the published instance carries stale state, and a
-    delete can be resurrected or a live character blocked from creating
-    its directory. Sharing the lock makes both interleavings safe: either
-    the update lands before the copy, or it sees the published instance.
-    """
-    with _GLOBAL_LOCK:
-        for character_name in character_names:
-            if retired:
-                _PENDING_RETIREMENTS.add(character_name)
-            else:
-                # Eviction and revival both LIFT retirement, so they have
-                # to clear the pending record too -- otherwise a name
-                # retired and revived before construction would stay
-                # retired forever.
-                _PENDING_RETIREMENTS.discard(character_name)
-        return _GLOBAL_CORPUS
-
-
 _GLOBAL_CORPUS: Optional[AntiRepeatCorpus] = None
 _GLOBAL_LOCK = threading.Lock()
 
 
+def _set_global_corpus(instance: AntiRepeatCorpus) -> None:
+    global _GLOBAL_CORPUS
+    _GLOBAL_CORPUS = instance
+
+
+_SINGLETON = SidecarSingletonController(
+    factory=AntiRepeatCorpus,
+    instance_getter=lambda: _GLOBAL_CORPUS,
+    instance_setter=_set_global_corpus,
+    pending_retirements_getter=lambda: _PENDING_RETIREMENTS,
+    lock_getter=lambda: _GLOBAL_LOCK,
+)
+
+
+def _record_pending_retirement(character_names, *, retired: bool):
+    """Update the pending set and return the singleton, under ONE lock."""
+    return _SINGLETON.record_pending_retirement(character_names, retired=retired)
+
+
 def evict_cached_anti_repeat_corpus(*character_names: str) -> None:
     """Evict loaded identities without creating the global corpus."""
-    names = list(dict.fromkeys(character_names))
-    corpus = _record_pending_retirement(names, retired=False)
-    if corpus is None:
-        return
-    for character_name in names:
-        corpus.evict_character(character_name)
+    _SINGLETON.evict(*character_names)
+
 
 def revive_cached_anti_repeat_corpus(*character_names: str) -> None:
     """Lift retirement for live identities without touching their caches."""
-    names = list(dict.fromkeys(character_names))
-    corpus = _record_pending_retirement(names, retired=False)
-    if corpus is None:
-        return
-    for character_name in names:
-        corpus.revive_character(character_name)
+    _SINGLETON.revive(*character_names)
 
 
 def retire_cached_anti_repeat_corpus(*character_names: str) -> None:
     """Retire removed identities without creating the global corpus."""
-    names = list(dict.fromkeys(character_names))
-    corpus = _record_pending_retirement(names, retired=True)
-    if corpus is None:
-        return
-    for character_name in names:
-        corpus.retire_character(character_name)
+    _SINGLETON.retire(*character_names)
 
 
 def get_anti_repeat_corpus() -> AntiRepeatCorpus:
-    global _GLOBAL_CORPUS
-    if _GLOBAL_CORPUS is None:
-        with _GLOBAL_LOCK:
-            if _GLOBAL_CORPUS is None:
-                built = AntiRepeatCorpus()
-                # Already under the lock, so read the set directly: a
-                # helper that re-acquired it would deadlock.
-                built._retired.update(_PENDING_RETIREMENTS)
-                _GLOBAL_CORPUS = built
-    return _GLOBAL_CORPUS
+    return _SINGLETON.get_instance()
+
+
+register_character_sidecar_lifecycle(
+    __name__,
+    evict=lambda *names: evict_cached_anti_repeat_corpus(*names),
+    retire=lambda *names: retire_cached_anti_repeat_corpus(*names),
+    revive=lambda *names: revive_cached_anti_repeat_corpus(*names),
+)

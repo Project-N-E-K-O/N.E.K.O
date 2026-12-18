@@ -356,7 +356,7 @@ galgame = [
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Ruff: enforce zero-blocking-call policy in async def bodies.
-# Covers: time.sleep / requests / urllib.request / subprocess.* (run, Popen…).
+# Covers: open() / time.sleep / requests / urllib.request / subprocess.* (run, Popen…).
 # Gaps (threading.Thread.join timeout, queue.Queue.get, threading.Event.wait
 # timeout, raw socket.recv/send/accept/connect) are caught by the companion
 # script scripts/check_async_blocking.py which the CI Analyze job also runs.
@@ -375,8 +375,14 @@ select = [
   "ASYNC220",  # create-subprocess (Popen) in async function
   "ASYNC221",  # subprocess.run / call / check_output / check_call
   "ASYNC222",  # Popen.wait / Popen.communicate
+  "ASYNC230",  # blocking open() in async function
   "ASYNC251",  # time.sleep in async function
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Legacy async test fixtures/helpers open small temp files directly; keep ASYNC230
+# strict across all production modules and clean up tests/ separately if needed.
+"tests/**" = ["ASYNC230"]
 
 [tool.coverage.report]
 fail_under = 80

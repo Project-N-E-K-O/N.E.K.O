@@ -757,10 +757,14 @@ def test_a_proactive_inject_rotation_continues_no_user_turn():
 
 
 def test_the_response_done_rotation_runs_with_its_marker():
-    source = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_transport_lifecycle.py").read_text(encoding="utf-8")
+    omni_dir = REPO_ROOT / "main_logic" / "omni_realtime_client"
+    source = (omni_dir / "_transport_lifecycle.py").read_text(encoding="utf-8")
     start = source.index("rotation_token = RESPONSE_DONE_SID_ROTATION.set(True)")
     assert "await self.on_sid_rotate()" in source[start:start + 200]
-    responses = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_responses.py").read_text(encoding="utf-8")
+    responses = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [omni_dir / "_responses.py", *sorted(omni_dir.glob("_responses_*.py"))]
+    )
     assert "RESPONSE_DONE_SID_ROTATION" not in responses
 
 
@@ -932,7 +936,11 @@ def test_a_proactive_voice_rotation_does_not_continue_the_turn_before_it():
 
 
 def test_every_realtime_proactive_inject_records_its_turn():
-    source = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_responses.py").read_text(encoding="utf-8")
+    omni_dir = REPO_ROOT / "main_logic" / "omni_realtime_client"
+    source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [omni_dir / "_responses.py", *sorted(omni_dir.glob("_responses_*.py"))]
+    )
     marks = source.count("self._proactive_inject_awaiting_outcome = True")
     assert marks == 2
     assert source.count("self._proactive_inject_turn_id = self._read_host_turn_id()") == marks
@@ -1059,20 +1067,44 @@ def test_routine_receipts_go_to_the_model_without_the_builtin_toolkit(monkeypatc
 
 
 def test_every_turn_she_starts_records_its_speech_id():
+    import ast
+
     sources = {
-        "proactive.py": ("async def prepare_proactive_delivery(", "async def _deliver_agent_callbacks_text("),
+        "proactive.py": ("prepare_proactive_delivery", "_deliver_agent_callbacks_text"),
         "greeting.py": (
-            "async def handle_avatar_interaction(", "async def trigger_greeting(",
-            "async def trigger_cat_greeting(", "async def trigger_new_character_greeting(",
+            "handle_avatar_interaction", "trigger_greeting",
+            "trigger_cat_greeting", "trigger_new_character_greeting",
         ),
     }
     for module, functions in sources.items():
-        source = (REPO_ROOT / "main_logic" / "core" / module).read_text(encoding="utf-8")
+        tree = ast.parse(
+            (REPO_ROOT / "main_logic" / "core" / module).read_bytes(),
+            filename=module,
+        )
+        funcs_by_name = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
         for function in functions:
-            start = source.index(function)
-            rotation = source.index("self.current_speech_id = str(uuid4())", start)
-            window = source[rotation:rotation + 300]
-            assert "self._assistant_turn_speech_id = self.current_speech_id" in window, (module, function)
+            fn_node = funcs_by_name[function]
+            rotate_calls = [
+                call
+                for call in ast.walk(fn_node)
+                if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "rotate_manager_speech_id"
+            ]
+            assert rotate_calls, (module, function)
+            assert all(
+                any(
+                    kw.arg == "assistant_initiated"
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value is True
+                    for kw in call.keywords
+                )
+                for call in rotate_calls
+            ), (module, function)
 
 
 def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
@@ -1093,9 +1125,12 @@ def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
 
 
 def test_the_page_no_longer_plays_songs_named_in_text():
-    chat = (REPO_ROOT / "static" / "app" / "app-chat.js").read_text(encoding="utf-8")
+    music_dispatch = (REPO_ROOT / "static" / "app" / "app-music-dispatch.js").read_text(encoding="utf-8")
+    adapter = (REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
     ws = (REPO_ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
-    assert "processMusicCommands" not in chat and "processMusicCommands" not in ws
+    assert "processMusicCommands" not in music_dispatch
+    assert "processMusicCommands" not in adapter
+    assert "processMusicCommands" not in ws
     assert "response.action === 'music'" not in ws
     assert "response.type === 'music_command'" in ws
     # Stray tags are still taken out of what is shown.

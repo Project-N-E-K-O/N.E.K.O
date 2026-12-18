@@ -190,23 +190,14 @@
             window.isRecording = false;
             window.isMicStarting = false;
 
-            var micButton = document.getElementById('micButton');
-            if (micButton) {
-                micButton.classList.remove('active');
-                micButton.classList.remove('recording');
-                micButton.disabled = false;
+            if (window.nekoSessionControl && typeof window.nekoSessionControl.patch === 'function') {
+                window.nekoSessionControl.patch({
+                    mic: { active: false, recording: false, disabled: false },
+                    screen: { active: false, disabled: true },
+                    mute: { disabled: true },
+                    stop: { disabled: true }
+                }, 'avatar-drop-voice-cleanup');
             }
-            var screenButton = document.getElementById('screenButton');
-            if (screenButton) {
-                screenButton.classList.remove('active');
-                screenButton.disabled = true;
-            }
-            var muteButton = document.getElementById('muteButton');
-            if (muteButton) muteButton.disabled = true;
-            var stopButton = document.getElementById('stopButton');
-            if (stopButton) stopButton.disabled = true;
-            var textInputArea = document.getElementById('text-input-area');
-            if (textInputArea) textInputArea.classList.remove('hidden');
             if (typeof window.syncVoiceChatComposerHidden === 'function') {
                 window.syncVoiceChatComposerHidden(false);
             }
@@ -811,6 +802,14 @@
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('neko-screenshot-local-save-changed', mod.resetScreenshotSaveAvailability);
+        var settingsChangeEventName = (window.NekoSettingsStore && window.NekoSettingsStore.CHANGE_EVENT)
+            || 'neko:settings-changed';
+        window.addEventListener(settingsChangeEventName, function (event) {
+            var detail = event && event.detail;
+            if (detail && detail.key === 'screenshotLocalSave' && (detail.ok !== false || detail.value === false)) {
+                mod.resetScreenshotSaveAvailability();
+            }
+        });
         window.addEventListener('storage', function (event) {
             if (event && event.key === 'nekoScreenshotLocalSaveSync') {
                 mod.resetScreenshotSaveAvailability();
@@ -916,6 +915,76 @@
         });
         return true;
     };
+
+    // Migrated from legacy templates/chat.html inline script: receive screenshot
+    // results captured by the Pet window proxy in multi-window Electron mode and
+    // route through the shared 720p compression + React attachment pipeline.
+    mod.handleProxyScreenshotResult = function handleProxyScreenshotResult(event) {
+        var body = typeof document !== 'undefined' ? document.body : null;
+        var isElectronChatPage = !!(body && body.classList && body.classList.contains('electron-chat-window'));
+        if (window.__LANLAN_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
+            return;
+        }
+        if (
+            !isElectronChatPage
+            && !window.nekoChatWindow
+            && !(window.nekoDesktopHost && window.nekoDesktopHost.chatSurface)
+        ) {
+            return;
+        }
+        var result = event && event.detail;
+        if (!result || typeof result !== 'object') return;
+        if (result.dataUrl) {
+            if (typeof mod.enqueueCapturedScreenshotResult === 'function') {
+                Promise.resolve(mod.enqueueCapturedScreenshotResult(result)).catch(function (error) {
+                    console.warn('[Screenshot] proxy result queue failed:', error);
+                    if (typeof window.showStatusToast === 'function') {
+                        window.showStatusToast(
+                            typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25',
+                            5000
+                        );
+                    }
+                });
+                return;
+            }
+            if (
+                window.reactChatWindowHost
+                && typeof window.reactChatWindowHost.getState === 'function'
+                && typeof window.reactChatWindowHost.setComposerAttachments === 'function'
+            ) {
+                var state = window.reactChatWindowHost.getState();
+                var attachments = (state && state.composerAttachments) ? state.composerAttachments.slice() : [];
+                attachments.push({
+                    id: 'screenshot-' + Date.now(),
+                    url: result.dataUrl,
+                    alt: (typeof window.t === 'function'
+                        ? window.t('chat.pendingImageAlt', { index: attachments.length + 1 })
+                        : '') || ('\u56FE\u7247 ' + (attachments.length + 1))
+                });
+                window.reactChatWindowHost.setComposerAttachments(attachments);
+                if (typeof window.showStatusToast === 'function') {
+                    window.showStatusToast(
+                        typeof window.t === 'function'
+                            ? window.t('app.screenshotAdded')
+                            : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
+                        3000
+                    );
+                }
+            }
+        } else if (result.error) {
+            if (typeof window.showStatusToast === 'function') {
+                window.showStatusToast(
+                    (typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25')
+                        + (result.error ? ': ' + result.error : ''),
+                    5000
+                );
+            }
+        }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:screenshot-result', mod.handleProxyScreenshotResult);
+    }
 
     /**
      * Remove a screenshot item from the list with animation.
@@ -1235,8 +1304,12 @@
         var addedItems = [];
         function restoreExistingItems() {
             addedItems.forEach(function (item) {
-                if (item && item.isConnected) {
-                    item.remove();
+                if (item && (item.parentNode === screenshotsList || item.isConnected)) {
+                    if (typeof item.remove === 'function') {
+                        item.remove();
+                    } else if (item.parentNode && typeof item.parentNode.removeChild === 'function') {
+                        item.parentNode.removeChild(item);
+                    }
                 }
             });
             detachedExistingItems.forEach(function (item) {
@@ -1358,18 +1431,67 @@
     };
     window.fetchEmotionReaction = mod.fetchEmotionReaction;
 
+    var AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'];
+    var LEGACY_AVATAR_MANAGER_KEYS = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager'
+    };
+
+    function getAvatarHost() {
+        return window.AvatarRuntimeHost || null;
+    }
+
+    function getAvatarManager(kind) {
+        var normalized = String(kind || '').trim().toLowerCase();
+        var host = getAvatarHost();
+        if (host && typeof host.getAdapter === 'function') {
+            var adapter = host.getAdapter(normalized);
+            if (adapter && typeof adapter.getManager === 'function') {
+                var manager = adapter.getManager();
+                if (manager) return manager;
+            }
+        }
+        var legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized];
+        return legacyKey ? (window[legacyKey] || null) : null;
+    }
+
+    function forEachAvatarManager(callback) {
+        if (typeof callback !== 'function') return;
+        var seen = {};
+        var host = getAvatarHost();
+        if (host && typeof host.forEachAdapter === 'function') {
+            host.forEachAdapter(function (adapter, mgr) {
+                var kind = String((adapter && adapter.kind) || '').trim().toLowerCase();
+                if (!kind) return;
+                seen[kind] = true;
+                var resolved = mgr || (adapter && typeof adapter.getManager === 'function' ? adapter.getManager() : null);
+                callback(kind, resolved || null, adapter || null);
+            });
+        }
+        for (var i = 0; i < AVATAR_HOST_KINDS.length; i += 1) {
+            var fallbackKind = AVATAR_HOST_KINDS[i];
+            if (seen[fallbackKind]) continue;
+            callback(fallbackKind, getAvatarManager(fallbackKind), null);
+        }
+    }
+
     /**
-     * Apply an emotion to the Live2D model.
+     * Apply an emotion to the active avatar runtime.
      * @param {string} emotion
      */
     mod.applyEmotion = function applyEmotion(emotion) {
-        var modelType = String(window.lanlan_config && window.lanlan_config.model_type || '').toLowerCase();
+        var host = getAvatarHost();
+        var hostKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+        var modelType = String((window.lanlan_config && window.lanlan_config.model_type) || hostKind || '').toLowerCase();
         if (modelType === 'pngtuber') {
-            if (window.pngtuberManager && typeof window.pngtuberManager.setEmotion === 'function') {
-                var pngtuberApplied = window.pngtuberManager.setEmotion(emotion);
+            var pngtuberManager = getAvatarManager('pngtuber');
+            if (pngtuberManager && typeof pngtuberManager.setEmotion === 'function') {
+                var pngtuberApplied = pngtuberManager.setEmotion(emotion);
                 if (pngtuberApplied) return;
-                var debugState = typeof window.pngtuberManager.getDebugState === 'function'
-                    ? window.pngtuberManager.getDebugState()
+                var debugState = typeof pngtuberManager.getDebugState === 'function'
+                    ? pngtuberManager.getDebugState()
                     : null;
                 console.warn('[PNGTuber] emotion unavailable:', emotion, debugState);
                 return;
@@ -2553,12 +2675,14 @@
     }
 
     function waitForAssistantTurnEnd(timeoutMs) {
-        // 不监听 neko-assistant-speech-cancel：response_discarded 即使 will_retry=true
-        // 也会 emit speech-cancel，过早 resolve 会让 end_session 掐掉 retry 那次的
-        // LLM 流，复发 ReadError。改成轮询 isAssistantTextResponseInFlight()——
-        // turn-end 事件做主信号、200ms 轮询兜 "无 event 的真完成"（如 final
-        // discard），15s timeout 防卡死。retry 期间由 response_discarded 里
-        // will_retry 分支刷新 pendingTextTurnSubmitAt 保持 in-flight 为真。
+        // 事件与 AssistantTurnPipeline 驱动（零 200ms 轮询）：
+        // - neko-assistant-turn-end 作为主完成信号立即 resolve；
+        // - AssistantTurnPipeline.subscribe + 生命周期事件在微任务后重查
+        //   isAssistantTextResponseInFlight()，确保 response_discarded(will_retry=true)
+        //   同步刷新 pendingTextTurnSubmitAt 后不会误判空闲，而 final discard /
+        //   断线 / 切角能零延迟收口；
+        // - pendingTextTurnSubmitAt 的 15s 新鲜度窗口用单次 one-shot setTimeout
+        //   精准到期触发，外加整体 timeoutMs 防卡死。
         return new Promise(function (resolve) {
             if (!isAssistantTextResponseInFlight()) {
                 resolve('not_in_flight');
@@ -2567,22 +2691,97 @@
             var startedAt = Date.now();
             console.log('[VoiceSwitch] wait start — in-flight flags:', JSON.stringify(snapshotInFlightFlags()));
             var settled = false;
+            var freshnessTimer = null;
+            var unsubscribePipeline = null;
+
+            function clearFreshnessTimer() {
+                if (freshnessTimer !== null) {
+                    clearTimeout(freshnessTimer);
+                    freshnessTimer = null;
+                }
+            }
+
+            function armFreshnessTimer() {
+                clearFreshnessTimer();
+                if (settled) return;
+                if (!S.pendingTextTurnSubmitAt) return;
+                var remaining = 15000 - (Date.now() - S.pendingTextTurnSubmitAt);
+                if (remaining <= 0) {
+                    if (!isAssistantTextResponseInFlight()) {
+                        done('not_in_flight_event');
+                    }
+                    return;
+                }
+                freshnessTimer = setTimeout(function () {
+                    freshnessTimer = null;
+                    if (settled) return;
+                    if (!isAssistantTextResponseInFlight()) {
+                        done('submit_window_expired');
+                        return;
+                    }
+                    armFreshnessTimer();
+                }, Math.max(1, remaining + 1));
+            }
+
+            function checkIdleAfterTick(reason) {
+                if (settled) return;
+                Promise.resolve().then(function () {
+                    if (settled) return;
+                    if (!isAssistantTextResponseInFlight()) {
+                        done(reason || 'not_in_flight_event');
+                        return;
+                    }
+                    armFreshnessTimer();
+                });
+            }
+
             function done(reason) {
                 if (settled) return;
                 settled = true;
                 window.removeEventListener('neko-assistant-turn-end', onEnd);
-                clearInterval(pollTimer);
+                window.removeEventListener('neko-assistant-speech-end', onStateEvent);
+                window.removeEventListener('neko-assistant-speech-cancel', onStateEvent);
+                window.removeEventListener('neko-realistic-queue-idle', onStateEvent);
+                window.removeEventListener('neko:websocket-disconnected', onStateEvent);
+                window.removeEventListener('neko-sticker-turn-state', onStateEvent);
+                window.removeEventListener('neko-character-switch-settled', onStateEvent);
+                if (typeof unsubscribePipeline === 'function') {
+                    try { unsubscribePipeline(); } catch (_) {}
+                    unsubscribePipeline = null;
+                }
+                clearFreshnessTimer();
                 clearTimeout(timeoutTimer);
                 console.log('[VoiceSwitch] wait done reason=' + reason
                     + ' elapsed=' + (Date.now() - startedAt) + 'ms — flags now:',
                     JSON.stringify(snapshotInFlightFlags()));
                 resolve(reason);
             }
-            function onEnd() { done('turn_end'); }
-            window.addEventListener('neko-assistant-turn-end', onEnd, { once: true });
-            var pollTimer = setInterval(function () {
-                if (!isAssistantTextResponseInFlight()) done('not_in_flight_polled');
-            }, 200);
+
+            function onEnd(event) {
+                if (event && event.detail && event.detail.will_retry) {
+                    checkIdleAfterTick('not_in_flight_event');
+                    return;
+                }
+                done('turn_end');
+            }
+            function onStateEvent() { checkIdleAfterTick('not_in_flight_event'); }
+
+            window.addEventListener('neko-assistant-turn-end', onEnd);
+            window.addEventListener('neko-assistant-speech-end', onStateEvent);
+            window.addEventListener('neko-assistant-speech-cancel', onStateEvent);
+            window.addEventListener('neko-realistic-queue-idle', onStateEvent);
+            window.addEventListener('neko:websocket-disconnected', onStateEvent);
+            window.addEventListener('neko-sticker-turn-state', onStateEvent);
+            window.addEventListener('neko-character-switch-settled', onStateEvent);
+
+            var pipeline = window.AssistantTurnPipeline;
+            if (pipeline && typeof pipeline.subscribe === 'function') {
+                unsubscribePipeline = pipeline.subscribe(function () {
+                    checkIdleAfterTick('pipeline_idle');
+                });
+            }
+
+            armFreshnessTimer();
             var timeoutTimer = setTimeout(function () { done('timeout'); }, timeoutMs);
         });
     }
@@ -2592,13 +2791,7 @@
     mod.init = function init() {
         mod.ensureAvatarInteractionTextContinuationLifecycle();
 
-        // Cache DOM references
-        var micButton            = S.dom.micButton            = document.getElementById('micButton');
-        var muteButton           = S.dom.muteButton           = document.getElementById('muteButton');
-        var screenButton         = S.dom.screenButton         = document.getElementById('screenButton');
-        var stopButton           = S.dom.stopButton           = document.getElementById('stopButton');
-        var resetSessionButton   = S.dom.resetSessionButton   = document.getElementById('resetSessionButton');
-        var returnSessionButton  = S.dom.returnSessionButton  = document.getElementById('returnSessionButton');
+        // Cache DOM references (detached fallback screenshotsList stays active for React composer queueing)
         var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton');
         var textInputBox         = S.dom.textInputBox         = document.getElementById('textInputBox');
         var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton');
@@ -2663,16 +2856,19 @@
         }
 
         // ----------------------------------------------------------------
-        // Mic button click
+        // Start voice action (registered on SessionControlStore)
         // ----------------------------------------------------------------
-        micButton.addEventListener('click', async function () {
+        async function handleStartVoiceAction() {
             // A host-mediated (mini-game) start offers a receipt right before it
-            // clicks. Take it before any early return so it can only ever
+            // dispatches. Take it before any early return so it can only ever
             // describe THIS dispatch; a user's own press finds the slot empty.
             var voiceStartReceipt = typeof window.takeVoiceStartReceipt === 'function'
                 ? window.takeVoiceStartReceipt()
                 : null;
-            if (micButton.disabled || S.isRecording) return;
+            var sessionControl = window.nekoSessionControl;
+            var micDisabled = !!(sessionControl && typeof sessionControl.isMicDisabled === 'function'
+                && sessionControl.isMicDisabled());
+            if (micDisabled || S.isRecording) return;
             // 邀请等待也已占用串门输入通道，在修改启动状态或结束文本会话前直接提示。
             if (typeof window.isNekoVisitVoiceBlocked === 'function' && window.isNekoVisitVoiceBlocked()) {
                 var visitVoiceBlockReason = window.getNekoVisitVoiceBlockReason();
@@ -2702,10 +2898,14 @@
                 );
                 return;
             }
-            if (micButton.classList.contains('active')) return;
+            var micActive = !!(sessionControl && typeof sessionControl.isMicActive === 'function'
+                && sessionControl.isMicActive());
+            if (micActive) return;
 
             // Immediately activate
-            micButton.classList.add('active');
+            if (sessionControl && typeof sessionControl.setMicState === 'function') {
+                sessionControl.setMicState({ active: true }, 'voice-start-activate');
+            }
             if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(true);
             window.isMicStarting = true;
             S.voiceStartPending = true;
@@ -2732,7 +2932,9 @@
                         : new Error('Voice start cancelled'));
                 }
             }
-            micButton.disabled = true;
+            if (sessionControl && typeof sessionControl.setMicState === 'function') {
+                sessionControl.setMicState({ disabled: true }, 'voice-start-disable-mic');
+            }
 
             // Show preparing toast
             window.showVoicePreparingToast(window.t ? window.t('app.voiceSystemPreparing') : '\u8BED\u97F3\u7CFB\u7EDF\u51C6\u5907\u4E2D...');
@@ -2775,11 +2977,15 @@
             }
 
             // Disable all voice buttons
-            muteButton.disabled = true;
-            screenButton.disabled = true;
-            stopButton.disabled = true;
-            resetSessionButton.disabled = true;
-            returnSessionButton.disabled = true;
+            if (sessionControl && typeof sessionControl.patch === 'function') {
+                sessionControl.patch({
+                    mute: { disabled: true },
+                    screen: { disabled: true },
+                    stop: { disabled: true },
+                    reset: { disabled: true },
+                    returnSession: { disabled: true }
+                }, 'voice-start-disable-controls');
+            }
 
             window.showStatusToast(window.t ? window.t('app.initializingVoice') : '\u6B63\u5728\u521D\u59CB\u5316\u8BED\u97F3\u5BF9\u8BDD...', 3000);
             window.showVoicePreparingToast(window.t ? window.t('app.connectingToServer') : '\u6B63\u5728\u8FDE\u63A5\u670D\u52A1\u5668...');
@@ -3189,8 +3395,9 @@
                 }
                 window.stopRecording();
 
-                micButton.classList.remove('active');
-                micButton.classList.remove('recording');
+                if (sessionControl && typeof sessionControl.setMicState === 'function') {
+                    sessionControl.setMicState({ active: false, recording: false }, 'voice-start-failed-clear');
+                }
 
                 S.isRecording = false;
                 S.voiceChatActive = false;
@@ -3202,12 +3409,19 @@
                 window.syncFloatingMicButtonState(false);
                 window.syncFloatingScreenButtonState(false);
 
-                micButton.disabled = preserveGoodbyeUi ? true : false;
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                resetSessionButton.disabled = preserveGoodbyeUi ? true : false;
-                returnSessionButton.disabled = preserveGoodbyeUi ? false : returnSessionButton.disabled;
+                if (sessionControl && typeof sessionControl.patch === 'function') {
+                    var failedControlsPatch = {
+                        mic: { disabled: !!preserveGoodbyeUi },
+                        mute: { disabled: true },
+                        screen: { disabled: true, active: false },
+                        stop: { disabled: true },
+                        reset: { disabled: !!preserveGoodbyeUi }
+                    };
+                    if (preserveGoodbyeUi) {
+                        failedControlsPatch.returnSession = { disabled: false };
+                    }
+                    sessionControl.patch(failedControlsPatch, 'voice-start-failed-restore');
+                }
                 if (textInputArea) {
                     if (preserveGoodbyeUi) {
                         textInputArea.classList.add('hidden');
@@ -3225,30 +3439,31 @@
                 } else if (!isMicrophoneStartCancelled) {
                     window.showStatusToast(window.t ? window.t('app.startFailed', { error: voiceStartErrorMessage }) : '\u542F\u52A8\u5931\u8D25: ' + voiceStartErrorMessage, 5000);
                 }
-
-                screenButton.classList.remove('active');
             }
-        });
+        }
+
+        function handleStartScreenShareAction() {
+            if (typeof window.startScreenSharing === 'function') {
+                return window.startScreenSharing();
+            }
+        }
+
+        function handleStopScreenShareAction(triggerOpts) {
+            if (typeof window.stopScreenSharing === 'function') {
+                return window.stopScreenSharing(!!(triggerOpts && triggerOpts.forceRelease === true));
+            }
+        }
+
+        function handleStopVoiceAction() {
+            if (typeof window.stopMicCapture === 'function') {
+                return window.stopMicCapture();
+            }
+        }
 
         // ----------------------------------------------------------------
-        // Screen button click
+        // Reset session action (registered on SessionControlStore)
         // ----------------------------------------------------------------
-        screenButton.addEventListener('click', window.startScreenSharing);
-
-        // ----------------------------------------------------------------
-        // Stop button click
-        // ----------------------------------------------------------------
-        stopButton.addEventListener('click', window.stopScreenSharing);
-
-        // ----------------------------------------------------------------
-        // Mute button click
-        // ----------------------------------------------------------------
-        muteButton.addEventListener('click', window.stopMicCapture);
-
-        // ----------------------------------------------------------------
-        // Reset session button click
-        // ----------------------------------------------------------------
-        resetSessionButton.addEventListener('click', function () {
+        function handleResetSessionAction() {
             console.log(window.t('console.resetButtonClicked'));
             if (typeof window.cancelPendingSessionStart === 'function') {
                 window.cancelPendingSessionStart('Voice start cancelled by goodbye');
@@ -3262,16 +3477,25 @@
             S.voiceChatActive = false;
             S.isSwitchingMode = true;
 
+            var goodbyeFlags = {
+                live2d: 'undefined',
+                vrm: 'undefined',
+                mmd: 'undefined',
+                pngtuber: 'undefined'
+            };
+            var anyAvatarGoodbye = false;
+            forEachAvatarManager(function (kind, manager) {
+                if (Object.prototype.hasOwnProperty.call(goodbyeFlags, kind)) {
+                    goodbyeFlags[kind] = manager ? manager._goodbyeClicked : 'undefined';
+                }
+                if (manager && manager._goodbyeClicked) {
+                    anyAvatarGoodbye = true;
+                }
+            });
             var isGoodbyeMode = (typeof window.isNekoGoodbyeModeActive === 'function')
                 ? window.isNekoGoodbyeModeActive()
-                : !!((window.live2dManager && window.live2dManager._goodbyeClicked)
-                    || (window.vrmManager && window.vrmManager._goodbyeClicked)
-                    || (window.mmdManager && window.mmdManager._goodbyeClicked));
-            console.log(window.t('console.checkingGoodbyeMode'), isGoodbyeMode, window.t('console.goodbyeClicked'), {
-                live2d: window.live2dManager ? window.live2dManager._goodbyeClicked : 'undefined',
-                vrm: window.vrmManager ? window.vrmManager._goodbyeClicked : 'undefined',
-                mmd: window.mmdManager ? window.mmdManager._goodbyeClicked : 'undefined'
-            });
+                : anyAvatarGoodbye;
+            console.log(window.t('console.checkingGoodbyeMode'), isGoodbyeMode, window.t('console.goodbyeClicked'), goodbyeFlags);
 
             var live2dContainer = document.getElementById('live2d-container');
             console.log(window.t('console.hideLive2dBeforeStatus'), {
@@ -3313,8 +3537,13 @@
 
             S.isTextSessionActive = false;
 
-            micButton.classList.remove('active');
-            screenButton.classList.remove('active');
+            var resetSessionControl = window.nekoSessionControl;
+            if (resetSessionControl && typeof resetSessionControl.patch === 'function') {
+                resetSessionControl.patch({
+                    mic: { active: false },
+                    screen: { active: false }
+                }, 'reset-session-clear-active');
+            }
 
             // Clear all screenshots
             if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
@@ -3339,17 +3568,20 @@
                     window.syncVoiceChatComposerHidden(false);
                 }
 
-                micButton.disabled = false;
+                if (resetSessionControl && typeof resetSessionControl.patch === 'function') {
+                    resetSessionControl.patch({
+                        mic: { disabled: false },
+                        mute: { disabled: true },
+                        screen: { disabled: true },
+                        stop: { disabled: true },
+                        reset: { disabled: true },
+                        returnSession: { disabled: true }
+                    }, 'reset-session-normal');
+                }
                 if (textSendButton) textSendButton.disabled = false;
                 if (textInputBox) textInputBox.disabled = false;
                 if (screenshotButton) screenshotButton.disabled = false;
                 refreshHomeTutorialLockedControls(false);
-
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                resetSessionButton.disabled = true;
-                returnSessionButton.disabled = true;
 
                 window.showStatusToast(window.t ? window.t('app.sessionEnded') : '\u4F1A\u8BDD\u5DF2\u7ED3\u675F', 3000);
             } else {
@@ -3362,15 +3594,19 @@
                     window.syncVoiceChatComposerHidden(true);
                 }
 
-                micButton.disabled = true;
+                if (resetSessionControl && typeof resetSessionControl.patch === 'function') {
+                    resetSessionControl.patch({
+                        mic: { disabled: true },
+                        mute: { disabled: true },
+                        screen: { disabled: true },
+                        stop: { disabled: true },
+                        reset: { disabled: true },
+                        returnSession: { disabled: false }
+                    }, 'reset-session-goodbye');
+                }
                 if (textSendButton) textSendButton.disabled = true;
                 if (textInputBox) textInputBox.disabled = true;
                 if (screenshotButton) screenshotButton.disabled = true;
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                resetSessionButton.disabled = true;
-                returnSessionButton.disabled = false;
 
                 window.stopProactiveChatSchedule();
                 if (typeof window.stopProactiveVisionDuringSpeech === 'function') {
@@ -3383,31 +3619,25 @@
             setTimeout(function () {
                 S.isSwitchingMode = false;
             }, 500);
-        });
+        }
 
         // ----------------------------------------------------------------
-        // Return session button click ("ask her back")
+        // Return session action ("ask her back")
         // ----------------------------------------------------------------
-        returnSessionButton.addEventListener('click', async function () {
+        async function handleReturnSessionAction() {
             S.isSwitchingMode = true;
 
             try {
-                if (window.live2dManager) {
-                    window.live2dManager._goodbyeClicked = false;
-                }
-                if (window.vrmManager) {
-                    window.vrmManager._goodbyeClicked = false;
-                }
-                if (window.mmdManager) {
-                    window.mmdManager._goodbyeClicked = false;
-                }
-                if (window.pngtuberManager) {
-                    window.pngtuberManager._goodbyeClicked = false;
-                    // 侧栏返回不派发 return-click 事件，pngtuber 的 returnHandler
-                    // 没机会清 _isInReturnState；残留会让工具栏早退分支与锁图标
-                    // 守卫继续按"她还在离开态"处理，回来后半边 UI 不再出现。
-                    window.pngtuberManager._isInReturnState = false;
-                }
+                forEachAvatarManager(function (kind, manager) {
+                    if (!manager) return;
+                    manager._goodbyeClicked = false;
+                    if (kind === 'pngtuber' || kind === 'mmd' || kind === 'vrm') {
+                        // 侧栏返回不派发 return-click 事件，pngtuber / mmd / vrm 的 returnHandler
+                        // 没机会清 _isInReturnState；残留会让工具栏早退分支、锁图标守卫以及
+                        // vrm-init 跨类型交接继续按"她还在离开态"处理。
+                        manager._isInReturnState = false;
+                    }
+                });
 
                 if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                     S.socket.send(JSON.stringify({
@@ -3417,9 +3647,13 @@
                     }));
                 }
 
-                micButton.classList.remove('recording');
-                micButton.classList.remove('active');
-                screenButton.classList.remove('active');
+                var returnSessionControl = window.nekoSessionControl;
+                if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                    returnSessionControl.patch({
+                        mic: { recording: false, active: false },
+                        screen: { active: false }
+                    }, 'return-session-clear-active');
+                }
 
                 S.isRecording = false;
                 S.voiceChatActive = false;
@@ -3491,48 +3725,21 @@
 
                 await window.showCurrentModel();
 
-                // Restore chat container if minimized
-                var chatContainerEl = document.getElementById('chat-container');
-                if (chatContainerEl && (chatContainerEl.classList.contains('minimized') || chatContainerEl.classList.contains('mobile-collapsed'))) {
-                    console.log('[App] \u81EA\u52A8\u6062\u590D\u5BF9\u8BDD\u533A');
-                    chatContainerEl.classList.remove('minimized');
-                    chatContainerEl.classList.remove('mobile-collapsed');
-
-                    var chatContentWrapper = document.getElementById('chat-content-wrapper');
-                    var chatHeader = document.getElementById('chat-header');
-                    var tia = document.getElementById('text-input-area');
-                    if (chatContentWrapper) chatContentWrapper.style.display = '';
-                    if (chatHeader) chatHeader.style.display = '';
-                    if (tia) tia.style.display = '';
-
-                    var toggleChatBtn = document.getElementById('toggle-chat-btn');
-                    if (toggleChatBtn) {
-                        var iconImg = toggleChatBtn.querySelector('img');
-                        if (iconImg) {
-                            iconImg.src = '/static/icons/expand_icon_off.png';
-                            iconImg.alt = window.t ? window.t('common.minimize') : '\u6700\u5C0F\u5316';
-                        }
-                        toggleChatBtn.title = window.t ? window.t('common.minimize') : '\u6700\u5C0F\u5316';
-
-                        if (typeof window.scrollToBottom === 'function') {
-                            setTimeout(window.scrollToBottom, 300);
-                        }
-                    }
+                // Enable basic input buttons and disable voice control buttons
+                if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                    returnSessionControl.patch({
+                        mic: { disabled: false },
+                        reset: { disabled: false },
+                        mute: { disabled: true },
+                        screen: { disabled: true },
+                        stop: { disabled: true },
+                        returnSession: { disabled: true }
+                    }, 'return-session-started');
                 }
-
-                // Enable basic input buttons
-                micButton.disabled = false;
                 if (textSendButton) textSendButton.disabled = false;
                 if (textInputBox) textInputBox.disabled = false;
                 if (screenshotButton) screenshotButton.disabled = false;
-                resetSessionButton.disabled = false;
                 refreshHomeTutorialLockedControls(false);
-
-                // Disable voice control buttons
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                returnSessionButton.disabled = true;
 
                 // Reset proactive chat
                 if (S.proactiveChatEnabled && window.hasAnyChatModeEnabled()) {
@@ -3554,7 +3761,9 @@
                 if (error && error.sessionStartCancelled
                         && !window.sessionStartIsCurrent(textStartOwner)) {
                     window.hideVoicePreparingToast();
-                    returnSessionButton.disabled = false;
+                    if (window.nekoSessionControl && typeof window.nekoSessionControl.setReturnSessionState === 'function') {
+                        window.nekoSessionControl.setReturnSessionState({ disabled: false }, 'return-session-cancelled');
+                    }
                     return;
                 }
 
@@ -3578,13 +3787,30 @@
                     window.releaseSessionStart(textStartOwner);
                 }
 
-                returnSessionButton.disabled = false;
+                if (window.nekoSessionControl && typeof window.nekoSessionControl.setReturnSessionState === 'function') {
+                    window.nekoSessionControl.setReturnSessionState({ disabled: false }, 'return-session-failed');
+                }
             } finally {
                 setTimeout(function () {
                     S.isSwitchingMode = false;
                 }, 500);
             }
-        });
+        }
+
+        // Register explicit actions on SessionControlStore (pure JS, no hidden DOM buttons)
+        var initSessionControl = window.nekoSessionControl;
+        if (initSessionControl && typeof initSessionControl.registerAction === 'function') {
+            initSessionControl.registerAction('startVoice', handleStartVoiceAction);
+            initSessionControl.registerAction('startScreenShare', handleStartScreenShareAction);
+            initSessionControl.registerAction('stopScreenShare', handleStopScreenShareAction);
+            initSessionControl.registerAction('stopVoice', handleStopVoiceAction);
+            initSessionControl.registerAction('resetSession', handleResetSessionAction);
+            initSessionControl.registerAction('returnSession', handleReturnSessionAction);
+            // One-shot reconciliation after DOM ready so any early patches stay synced.
+            if (typeof initSessionControl.syncToDom === 'function') {
+                initSessionControl.syncToDom();
+            }
+        }
 
         function markFirstUserInputForAchievement() {
             if (window.appChat && typeof window.appChat.isFirstUserInput === 'function' && window.appChat.isFirstUserInput()) {
@@ -3784,7 +4010,9 @@
                 if (textSendButton) textSendButton.disabled = true;
                 if (textInputBox) textInputBox.disabled = true;
                 if (screenshotButton) screenshotButton.disabled = true;
-                resetSessionButton.disabled = false;
+                if (window.nekoSessionControl && typeof window.nekoSessionControl.setResetState === 'function') {
+                    window.nekoSessionControl.setResetState({ disabled: false }, 'text-session-start');
+                }
 
                 var composerStartOwner = null;
                 try {
@@ -3912,6 +4140,9 @@
                 if (requestId && window._lastSubmittedRequestId === requestId) {
                     window._lastSubmittedText = '';
                     window._lastSubmittedRequestId = '';
+                    try {
+                        window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                    } catch (_) { /* noop */ }
                 }
             }
             if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
@@ -3926,10 +4157,13 @@
                         && typeof window.reactChatWindowHost.removeMessage === 'function') {
                     window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
                 }
-                // 这句没发出：撤掉它记下的「回复在途」（只撤自己的，别的请求的记录不动）
+                // 这句没发出：撤掉它记下的「回复在途」（只撤自己的，别的请求的记录不动）并通知等待者
                 if (requestId && window._lastSubmittedRequestId === requestId) {
                     window._lastSubmittedText = '';
                     window._lastSubmittedRequestId = '';
+                    try {
+                        window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                    } catch (_) { /* noop */ }
                 }
                 // 这次开会话时串门已在接管：那多半只是串门路由的 ack、并没起普通会话（同 markTextSubmissionRefused）。
                 // 撤回标记，串门句会自己发开会话请求并由 visit-chat 记下、串门结束时撤掉，之后普通聊天照常显式开会话
@@ -3947,6 +4181,7 @@
             }
 
             if (isStickerPayload && isRealtimeVoiceBusy()) {
+                forgetRefusedSubmission();
                 window.showStatusToast(
                     window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
                     3000
@@ -4329,6 +4564,17 @@
         var lastTurnRequestId = '';   // 最近一句开了普通回复轮（置了 pendingTextTurnSubmitAt）的请求
         var lastSessionStartRequestId = '';   // 最近一次顺带开文本会话的那句（当前会话归它）
 
+        // An unpaired /neko watch was handled by the setup panel. Only end this
+        // request's pending indicator; a later message may be awaiting its own reply.
+        mod.finishPairingPrompt = function (requestId) {
+            const id = String(requestId || '');
+            if (!id || id !== lastTurnRequestId) return;
+            lastTurnRequestId = '';
+            S.pendingTextTurnSubmitAt = 0;
+            window.dispatchEvent(new Event('neko:browser-pairing-prompt'));
+            window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+        };
+
         function rememberSentTextSubmission(requestId, messageId, opensTurn, startedSession) {
             if (!requestId) return;
             if (opensTurn) lastTurnRequestId = String(requestId);
@@ -4359,15 +4605,23 @@
                 window.reactChatWindowHost.updateMessage(record.messageId, { status: 'failed' });
             }
             // 「回复在途」按开轮的那句认（头像拖放这类 rollbackText 为空的提交不写 _lastSubmittedRequestId）
+            var clearedInFlight = false;
             if (lastTurnRequestId === id) {
                 lastTurnRequestId = '';
                 S.pendingTextTurnSubmitAt = 0;
+                clearedInFlight = true;
             }
             if (window._lastSubmittedRequestId === id) {
                 var legacyInput = document.getElementById('textInputBox');
                 if (legacyInput && !legacyInput.value && window._lastSubmittedText) legacyInput.value = window._lastSubmittedText;
                 window._lastSubmittedText = '';
                 window._lastSubmittedRequestId = '';
+                clearedInFlight = true;
+            }
+            if (clearedInFlight) {
+                try {
+                    window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                } catch (_) { /* noop */ }
             }
             return true;
         };
@@ -5125,6 +5379,26 @@
                 showHomeTutorialLockedToast();
                 return false;
             }
+            if (typeof window.isNekoGoodbyeModeActive === 'function' && window.isNekoGoodbyeModeActive()) {
+                return false;
+            }
+            if ((window.nekoReadonlyLock && typeof window.nekoReadonlyLock.isLocked === 'function' && window.nekoReadonlyLock.isLocked())
+                || (window.nekoTerminalControl && (
+                    (typeof window.nekoTerminalControl.isReadonly === 'function' && window.nekoTerminalControl.isReadonly())
+                    || (typeof window.nekoTerminalControl.isHandoverPending === 'function' && window.nekoTerminalControl.isHandoverPending())
+                ))) {
+                return false;
+            }
+            // Keep parity with syncVoiceChatComposerHidden: desktop hides composer during voice
+            // sessions, while mobile intentionally keeps the composer/camera button active.
+            var isMobile = typeof U !== 'undefined' && U && typeof U.isMobile === 'function' && U.isMobile();
+            if (!isMobile && ((typeof S !== 'undefined' && S && S.isRecording) || window.isRecording === true)) {
+                return false;
+            }
+            if (mod._textSessionStartPromise || mod._captureScreenshotToPendingListBusy) {
+                return false;
+            }
+            mod._captureScreenshotToPendingListBusy = true;
             try {
                 if (screenshotButton) screenshotButton.disabled = true;
                 window.showStatusToast(window.t ? window.t('app.capturing') : '\u6B63\u5728\u622A\u56FE...', 2000);
@@ -5178,6 +5452,7 @@
 
                 window.showStatusToast(errorMsg, 5000);
             } finally {
+                mod._captureScreenshotToPendingListBusy = false;
                 if (isHomeTutorialInteractionLocked()) {
                     refreshHomeTutorialLockedElement(screenshotButton, false);
                 } else if (screenshotButton) {

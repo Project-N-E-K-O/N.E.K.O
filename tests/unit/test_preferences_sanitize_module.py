@@ -21,6 +21,8 @@ import sys
 
 import pytest
 
+from utils.conversation_settings_constants import ALLOWED_CONVERSATION_SETTINGS
+
 REPO_ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
 
 
@@ -54,7 +56,7 @@ def test_cloud_restore_of_a_nan_setting_keeps_the_reset_marker(monkeypatch):
 
     monkeypatch.setattr(bindings, "_load_user_preferences_entries", lambda *a, **k: [])
 
-    settings = {key: True for key in bindings._ALLOWED_CONVERSATION_SETTINGS}
+    settings = {key: True for key in ALLOWED_CONVERSATION_SETTINGS}
     settings["proactiveChatInterval"] = float("nan")
     settings["proactiveVisionInterval"] = float("inf")
 
@@ -79,7 +81,7 @@ def test_cloud_restore_of_an_unsafe_integer_keeps_the_reset_marker(monkeypatch):
 
     monkeypatch.setattr(bindings, "_load_user_preferences_entries", lambda *a, **k: [])
 
-    settings = {key: True for key in bindings._ALLOWED_CONVERSATION_SETTINGS}
+    settings = {key: True for key in ALLOWED_CONVERSATION_SETTINGS}
     settings["textGuardMaxLength"] = 2 ** 53 + 1
 
     payload = bindings._build_runtime_preferences_payload(object(), settings)
@@ -100,7 +102,7 @@ def test_cloud_restore_of_a_complete_archive_still_clears_the_reset_marker(monke
 
     monkeypatch.setattr(bindings, "_load_user_preferences_entries", lambda *a, **k: [])
 
-    settings = {key: True for key in bindings._ALLOWED_CONVERSATION_SETTINGS}
+    settings = {key: True for key in ALLOWED_CONVERSATION_SETTINGS}
     settings[bindings._CONVERSATION_SETTINGS_RESET_KEY] = True
 
     payload = bindings._build_runtime_preferences_payload(object(), settings)
@@ -111,7 +113,7 @@ def test_cloud_restore_of_a_complete_archive_still_clears_the_reset_marker(monke
         if entry.get("model_path") == bindings.GLOBAL_CONVERSATION_KEY
     )
     assert bindings._CONVERSATION_SETTINGS_RESET_KEY not in global_entry
-    assert all(key in global_entry for key in bindings._ALLOWED_CONVERSATION_SETTINGS)
+    assert all(key in global_entry for key in ALLOWED_CONVERSATION_SETTINGS)
 
 
 @pytest.mark.unit

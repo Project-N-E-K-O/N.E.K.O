@@ -18,6 +18,7 @@ from utils.tokenize import truncate_to_tokens
 
 from . import review, runtime
 from ._shared import logger
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 
 # How long the device that said a message keeps the first turn, by this device's clock.
 RECEIVED_EXTRACTION_DELAY_MS = 15 * 60 * 1000
@@ -148,27 +149,46 @@ async def extract_owner_dm_messages(
     return len(unread)
 
 
-async def _periodic_received_extraction_loop():
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _run_received_extraction_round() -> None:
     from utils.config_manager.reserved_schema import get_character_uid
     from .signal_extraction import _run_signal_check_with_character_locale
 
-    await asyncio.sleep(_INITIAL_DELAY_SECONDS)
-    while True:
-        try:
-            if getattr(runtime._config_manager, 'app_docs_dir', None):
-                characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
-                for name, profile in characters.items():
-                    if not await review.ais_character_periodic_write_admitted(name):
-                        continue
-                    uid = get_character_uid(profile) if isinstance(profile, dict) else None
-                    if not uid:
-                        continue
-                    try:
-                        async def run(_name, _uid=uid):
-                            return await extract_received(_name, _uid)
-                        await _run_signal_check_with_character_locale(name, run)
-                    except Exception as error:
-                        logger.debug(f"[ReceivedExtraction] {name}: 本轮跳过: {error}")
-        except Exception as error:
-            logger.debug(f"[ReceivedExtraction] 加载角色列表失败: {error}")
-        await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+    try:
+        if getattr(runtime._config_manager, 'app_docs_dir', None):
+            characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
+            for name, profile in characters.items():
+                if not await review.ais_character_periodic_write_admitted(name):
+                    continue
+                uid = get_character_uid(profile) if isinstance(profile, dict) else None
+                if not uid:
+                    continue
+                try:
+                    async def run(_name, _uid=uid):
+                        return await extract_received(_name, _uid)
+                    await _run_signal_check_with_character_locale(name, run)
+                except Exception as error:
+                    logger.debug(f"[ReceivedExtraction] {name}: 本轮跳过: {error}")
+    except Exception as error:
+        logger.debug(f"[ReceivedExtraction] 加载角色列表失败: {error}")
+
+
+async def _periodic_received_extraction_loop():
+    await default_loop_scheduler.run_loop("received_extraction")
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="received_extraction",
+        tick=lambda: _run_received_extraction_round(),
+        initial_delay=lambda: _INITIAL_DELAY_SECONDS,
+        interval=lambda: CHECK_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="ReceivedExtraction",
+        loop_factory=lambda: _periodic_received_extraction_loop(),
+    ),
+    replace=True,
+)

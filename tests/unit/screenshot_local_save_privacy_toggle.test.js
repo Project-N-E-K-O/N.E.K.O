@@ -567,3 +567,365 @@ test('app-buttons skips /api/screenshot/save upload when probe generation change
     assert.equal(result.reason, 'stale_probe');
     assert.equal(saveCalls.length, 0, 'superseded probe must not upload screenshot');
 });
+
+test('app-buttons invalidates screenshot probe cache via real NekoSettingsStore neko:settings-changed on Bus disable and 403 terminal failure (#4950 CR R2 #4)', async () => {
+    const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
+    const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
+    const busSource = fs.readFileSync(busPath, 'utf8');
+    const storeSource = fs.readFileSync(storePath, 'utf8');
+
+    for (const loadButtonsFirst of [true, false]) {
+        let serverAvailable = true;
+        let serverEnabled = true;
+        let postMode = 'ok';
+        const requests = [];
+        const busPublishes = [];
+        const busSubscribers = new Set();
+        const storageWrites = [];
+        const windowListeners = new Map();
+        const dispatchedEvents = [];
+
+        const hostBus = {
+            publish(topic, payload, opts) {
+                busPublishes.push({ topic, payload, opts });
+                return Promise.resolve({ ok: true, deliveredCount: 1 });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function'
+                    ? { topic: null, fn: topicOrFn }
+                    : { topic: topicOrFn, fn: maybeFn };
+                busSubscribers.add(entry);
+                return () => busSubscribers.delete(entry);
+            },
+        };
+
+        const storageMap = new Map();
+        const localStorageObj = {
+            getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
+            setItem(k, v) { storageWrites.push({ k, v: String(v) }); storageMap.set(k, String(v)); },
+            removeItem(k) { storageMap.delete(k); },
+        };
+
+        const fetchImpl = async (url, init = {}) => {
+            const method = init.method || 'GET';
+            requests.push({ url, method });
+            if (url === '/api/screenshot/available') {
+                return { ok: true, status: 200, json: async () => ({ available: serverAvailable, enabled: serverEnabled }) };
+            }
+            if (url === '/api/screenshot/save') {
+                return { ok: true, status: 200, json: async () => ({ success: true, path: '/tmp/shot.png' }) };
+            }
+            if (url === '/api/screenshot/settings' && method === 'POST') {
+                if (postMode === '500') {
+                    return { ok: false, status: 500, json: async () => ({ success: false, error: 'io_error' }) };
+                }
+                if (postMode === '403') {
+                    serverAvailable = false;
+                    serverEnabled = false;
+                    return { ok: false, status: 403, json: async () => ({ success: false, error: 'local_access_required' }) };
+                }
+                const body = JSON.parse(init.body || '{}');
+                serverEnabled = body.enabled === true;
+                return { ok: true, status: 200, json: async () => ({ success: true, enabled: serverEnabled }) };
+            }
+            if (url === '/api/config/core_api') {
+                return { ok: true, status: 200, json: async () => ({ disableTts: true }) };
+            }
+            if (url === '/api/memory/review_config' || url === '/api/memory/powerful_memory_config') {
+                return { ok: true, status: 200, json: async () => ({ enabled: false }) };
+            }
+            throw new Error(`Unexpected URL: ${method} ${url}`);
+        };
+
+        const win = {
+            location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: { dom: {} },
+            appConst: {},
+            appUtils: {},
+            localStorage: localStorageObj,
+            fetch: fetchImpl,
+            addEventListener(type, fn) {
+                if (!windowListeners.has(type)) windowListeners.set(type, []);
+                windowListeners.get(type).push(fn);
+            },
+            removeEventListener() {},
+            dispatchEvent(evt) {
+                dispatchedEvents.push(evt);
+                (windowListeners.get(evt.type) || []).slice().forEach((fn) => fn(evt));
+                return true;
+            },
+        };
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', getElementById() { return null; }, addEventListener() {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            fetch: fetchImpl,
+            localStorage: localStorageObj,
+            AbortController,
+            console: { log() {}, warn() {}, error() {}, info() {} },
+            setTimeout,
+            clearTimeout,
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSource, sandbox, { filename: busPath });
+        if (loadButtonsFirst) {
+            vm.runInContext(BUTTONS_SOURCE, sandbox, { filename: BUTTONS_PATH });
+            vm.runInContext(storeSource, sandbox, { filename: storePath });
+        } else {
+            vm.runInContext(storeSource, sandbox, { filename: storePath });
+            vm.runInContext(BUTTONS_SOURCE, sandbox, { filename: BUTTONS_PATH });
+        }
+
+        const mod = win.appButtons;
+        const store = win.NekoSettingsStore;
+        const flush = async () => {
+            for (let i = 0; i < 6; i += 1) {
+                await flushMicrotasks();
+            }
+        };
+        const deliverPeerBus = (payload, msgId) => {
+            for (const sub of busSubscribers) {
+                if (sub.topic && sub.topic !== 'settings-sync') continue;
+                sub.fn({
+                    protocolVersion: 1,
+                    msgId,
+                    topic: 'settings-sync',
+                    senderId: 77,
+                    senderRole: 'full-chat',
+                    targetScope: 'others',
+                    origin: 'http://127.0.0.1:48911',
+                    payload,
+                });
+            }
+        };
+
+        // Prime both store and app-buttons cache: available + enabled -> saveScreenshotToDisk succeeds.
+        await store.read();
+        assert.equal(store.get('screenshotLocalSave'), true);
+        requests.length = 0;
+
+        const first = await mod.saveScreenshotToDisk('data:image/png;base64,AAAA');
+        assert.equal(first.status, 'saved');
+        assert.equal(requests.filter((r) => r.url === '/api/screenshot/available').length, 1);
+        assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 1);
+
+        // Unrelated Bus change (disableTts) AND failed local set(false) returning 500 while server stays enabled=true
+        // must NOT invalidate app-buttons cached positive probe.
+        deliverPeerBus({ kind: 'store-sync', hydrated: true, explicitDirtyKeys: ['disableTts'], values: { disableTts: true } }, 10);
+        await flush();
+        postMode = '500';
+        const failedRes = await store.set('screenshotLocalSave', false);
+        assert.equal(failedRes.ok, false);
+        assert.equal(store.get('screenshotLocalSave'), true);
+        const availCountBeforeCached = requests.filter((r) => r.url === '/api/screenshot/available').length;
+        const cached = await mod.saveScreenshotToDisk('data:image/png;base64,BBBB');
+        assert.equal(cached.status, 'saved');
+        assert.equal(
+            requests.filter((r) => r.url === '/api/screenshot/available').length,
+            availCountBeforeCached,
+            `loadButtonsFirst=${loadButtonsFirst}: unrelated/failed-true events must keep app-buttons probe cache warm`,
+        );
+        assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 2);
+
+        // Real cross-partition Bus screenshot-local-save notice after isolated peer disables on server:
+        // store re-reads /available, converges to false, emits ONLY real local neko:settings-changed (zero Bus/storage rebroadcast).
+        serverEnabled = false;
+        busPublishes.length = 0;
+        storageWrites.length = 0;
+        dispatchedEvents.length = 0;
+        deliverPeerBus({ kind: 'screenshot-local-save', enabled: false, ts: Date.now(), noticeId: `peer-off-${loadButtonsFirst}` }, 20);
+        await flush();
+        assert.equal(store.get('screenshotLocalSave'), false);
+        assert.equal(busPublishes.length, 0, 'cross-partition notice must NOT rebroadcast over CrossWindowBus');
+        assert.equal(storageWrites.length, 0, 'cross-partition notice must NOT write localStorage');
+        assert.ok(
+            dispatchedEvents.some((e) => e.type === 'neko:settings-changed' && e.detail && e.detail.key === 'screenshotLocalSave' && e.detail.value === false),
+            'real NekoSettingsStore must dispatch neko:settings-changed',
+        );
+        assert.equal(
+            dispatchedEvents.some((e) => e.type === 'neko-screenshot-local-save-changed'),
+            false,
+            'must rely on neko:settings-changed without emitting neko-screenshot-local-save-changed',
+        );
+
+        const availBeforeThird = requests.filter((r) => r.url === '/api/screenshot/available').length;
+        const third = await mod.saveScreenshotToDisk('data:image/png;base64,CCCC');
+        assert.equal(third.status, 'unavailable', `loadButtonsFirst=${loadButtonsFirst}: must abort upload after Bus disable`);
+        assert.equal(
+            requests.filter((r) => r.url === '/api/screenshot/available').length,
+            availBeforeThird + 1,
+            `loadButtonsFirst=${loadButtonsFirst}: real neko:settings-changed must force fresh /api/screenshot/available probe`,
+        );
+        assert.equal(
+            requests.filter((r) => r.url === '/api/screenshot/save').length,
+            2,
+            `loadButtonsFirst=${loadButtonsFirst}: must NOT POST /api/screenshot/save after cross-partition disable`,
+        );
+
+        // Terminal 403 local_access_required on local set(): detail is { ok: false, value: false } -> MUST also invalidate cache!
+        serverAvailable = true;
+        serverEnabled = true;
+        postMode = 'ok';
+        await store.read();
+        const fourth = await mod.saveScreenshotToDisk('data:image/png;base64,DDDD');
+        assert.equal(fourth.status, 'saved');
+        assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 3);
+
+        postMode = '403';
+        const terminalRes = await store.set('screenshotLocalSave', false);
+        assert.equal(terminalRes.ok, false);
+        assert.equal(store.get('screenshotLocalSave'), false);
+        const availBeforeFifth = requests.filter((r) => r.url === '/api/screenshot/available').length;
+        const fifth = await mod.saveScreenshotToDisk('data:image/png;base64,EEEE');
+        assert.equal(fifth.status, 'unavailable', `loadButtonsFirst=${loadButtonsFirst}: 403 terminal failure must invalidate cache`);
+        assert.equal(requests.filter((r) => r.url === '/api/screenshot/available').length, availBeforeFifth + 1);
+        assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 3);
+    }
+});
+
+test('app-buttons invalidates cached probe when public refreshScreenshotLocalSave succeeds after failed cross-partition disable notice (#4950 CR R3 pc=4955564228)', async () => {
+    const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
+    const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
+    const busSource = fs.readFileSync(busPath, 'utf8');
+    const storeSource = fs.readFileSync(storePath, 'utf8');
+
+    let availMode = 'enabled';
+    const requests = [];
+    const busSubscribers = new Set();
+    const busPublishes = [];
+    const windowListeners = new Map();
+    const dispatchedEvents = [];
+    const activeTimers = new Map();
+    let nextTimerId = 1;
+
+    const hostBus = {
+        publish(topic, payload, opts) {
+            busPublishes.push({ topic, payload, opts });
+            return Promise.resolve({ ok: true, deliveredCount: 1 });
+        },
+        subscribe(topicOrFn, maybeFn) {
+            const entry = typeof topicOrFn === 'function'
+                ? { topic: null, fn: topicOrFn }
+                : { topic: topicOrFn, fn: maybeFn };
+            busSubscribers.add(entry);
+            return () => busSubscribers.delete(entry);
+        },
+    };
+    const storageMap = new Map();
+    const localStorageObj = {
+        getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
+        setItem(k, v) { storageMap.set(k, String(v)); },
+        removeItem(k) { storageMap.delete(k); },
+    };
+    const fetchImpl = async (url, init = {}) => {
+        const method = init.method || 'GET';
+        requests.push({ url, method });
+        if (url === '/api/screenshot/available') {
+            if (availMode === '500') {
+                return { ok: false, status: 500, json: async () => ({ success: false }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ available: true, enabled: availMode === 'enabled' }) };
+        }
+        if (url === '/api/screenshot/save') {
+            return { ok: true, status: 200, json: async () => ({ success: true, path: '/tmp/shot.png' }) };
+        }
+        if (url === '/api/config/core_api') {
+            return { ok: true, status: 200, json: async () => ({ disableTts: false }) };
+        }
+        if (url === '/api/memory/review_config' || url === '/api/memory/powerful_memory_config') {
+            return { ok: true, status: 200, json: async () => ({ enabled: false }) };
+        }
+        throw new Error(`Unexpected URL: ${method} ${url}`);
+    };
+    const win = {
+        location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+        nekoDesktopHost: { bus: hostBus },
+        appState: { dom: {} },
+        appConst: {},
+        appUtils: {},
+        localStorage: localStorageObj,
+        fetch: fetchImpl,
+        addEventListener(type, fn) {
+            if (!windowListeners.has(type)) windowListeners.set(type, []);
+            windowListeners.get(type).push(fn);
+        },
+        removeEventListener() {},
+        dispatchEvent(evt) {
+            dispatchedEvents.push(evt);
+            (windowListeners.get(evt.type) || []).slice().forEach((fn) => fn(evt));
+            return true;
+        },
+    };
+    const sandbox = {
+        window: win,
+        document: { readyState: 'complete', getElementById() { return null; }, addEventListener() {} },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        fetch: fetchImpl,
+        localStorage: localStorageObj,
+        AbortController,
+        console: { log() {}, warn() {}, error() {}, info() {} },
+        setTimeout(fn, ms) {
+            const id = nextTimerId++;
+            activeTimers.set(id, { fn, ms });
+            return id;
+        },
+        clearTimeout(id) { activeTimers.delete(id); },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(busSource, sandbox, { filename: busPath });
+    vm.runInContext(storeSource, sandbox, { filename: storePath });
+    vm.runInContext(BUTTONS_SOURCE, sandbox, { filename: BUTTONS_PATH });
+
+    const store = win.NekoSettingsStore;
+    const mod = win.appButtons;
+
+    await store.read();
+    const first = await mod.saveScreenshotToDisk('data:image/png;base64,AAAA');
+    assert.equal(first.status, 'saved');
+    assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 1);
+
+    // Cross-partition disable notice hits transient GET 500 -> arms 1500ms retry, store still cached true.
+    availMode = '500';
+    dispatchedEvents.length = 0;
+    busPublishes.length = 0;
+    for (const sub of busSubscribers) {
+        if (sub.topic && sub.topic !== 'settings-sync') continue;
+        sub.fn({
+            protocolVersion: 1,
+            msgId: 91,
+            topic: 'settings-sync',
+            senderId: 77,
+            senderRole: 'full-chat',
+            targetScope: 'others',
+            origin: 'http://127.0.0.1:48911',
+            payload: { kind: 'screenshot-local-save', enabled: false, ts: Date.now(), noticeId: 'r15-e2e-500' },
+        });
+    }
+    for (let i = 0; i < 6; i += 1) await flushMicrotasks();
+    assert.equal(Array.from(activeTimers.values()).filter((t) => t.ms === 1500).length, 1);
+
+    // Server recovers with enabled=false; public refreshScreenshotLocalSave() runs BEFORE retry timer fires ->
+    // cancels retry, dispatches local neko:settings-changed once, and invalidates real app-buttons probe cache!
+    availMode = 'disabled';
+    await store.refreshScreenshotLocalSave();
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks();
+
+    assert.equal(store.get('screenshotLocalSave'), false);
+    assert.equal(Array.from(activeTimers.values()).filter((t) => t.ms === 1500).length, 0);
+    assert.equal(busPublishes.length, 0);
+    const shotChangedNotifs = dispatchedEvents.filter(
+        (e) => e.type === 'neko:settings-changed' && e.detail && e.detail.key === 'screenshotLocalSave',
+    );
+    assert.equal(shotChangedNotifs.length, 1, 'public refresh recovery must dispatch neko:settings-changed once');
+    assert.equal(shotChangedNotifs[0].detail.value, false);
+
+    const saveBeforeSecond = requests.filter((r) => r.url === '/api/screenshot/save').length;
+    const second = await mod.saveScreenshotToDisk('data:image/png;base64,BBBB');
+    assert.equal(second.status, 'unavailable', 'app-buttons must invalidate positive cache and abort upload');
+    assert.equal(
+        requests.filter((r) => r.url === '/api/screenshot/save').length,
+        saveBeforeSecond,
+        'must NOT POST /api/screenshot/save after public refresh recovered cross-partition disable',
+    );
+});

@@ -7,8 +7,9 @@
 import { computed, inject, provide, reactive, ref, watch, type InjectionKey } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { createKnowledgePublicationId, knowledgeApi, knowledgeFailureReason, type KnowledgePackJob } from '@/api/knowledge'
+import { createKnowledgePublicationId, knowledgeApi, knowledgeFailureReason, type KnowledgePackJob, type PublicationTarget } from '@/api/knowledge'
 import { formatKnowledgeTime } from '@/utils/knowledgeDisplay'
+import { openExternalUrl } from '@/utils/openExternal'
 import { useMarketAuth } from '@/composables/useMarketAuth'
 
 interface ExportsOptions {
@@ -40,8 +41,69 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     && (!marketAuthStateMessageKey.value || marketAuth.value.market_state === 'token_rejected'))
   let marketAccountGeneration = 0
   let publicationId = ''
+  const accountKey = computed(() => {
+    const user = marketAuth.value.user
+    return user?.auth_user_id ?? user?.ory_subject ?? user?.sub ?? user?.id ?? user?.username
+  })
   // Keep uncertain requests per immutable artifact, even after opening another form.
-  const publicationRequests = new Map<string, { id: string; title: string; description: string }>()
+  const publicationRequests = new Map<string, {
+    account: string | number | undefined; id: string; title: string; description: string
+    update?: { id: number; revision: number; submission_revision?: number; release_notes: string }
+  }>()
+  const targets = ref<PublicationTarget[]>([])
+  // The market lists only published works. A new submission may still be in review.
+  const createdWorks = new Map<string, number>()
+  const creationKey = computed(() => JSON.stringify([accountKey.value, publicationJob.value?.result?.artifact_id]))
+  const awaitingPublication = ref(false)
+  const targetId = ref<number>()
+  const alreadySubmitted = computed(() => targetId.value === 0 && awaitingPublication.value)
+  const notes = ref('')
+  const lookup = ref<'loading' | 'failed' | 'ready'>('loading')
+  const target = computed(() => targets.value.find(item => item.id === targetId.value))
+  const canSubmit = computed(() => lookup.value === 'ready' && !alreadySubmitted.value && (targetId.value === 0
+    ? Boolean(publicationTitle.value.trim()) : Boolean(target.value && (!target.value.pending || publicationStarted.value))))
+  let lookupId = 0
+  async function findTargets() {
+    const id = ++lookupId
+    const job = publicationJob.value
+    lookup.value = 'loading'
+    targets.value = []
+    targetId.value = undefined
+    publicationConfirmed.value = false
+    if (!publicationMarketReady.value || !publicationOpen.value || !job?.result) return
+    try {
+      const key = creationKey.value
+      const createdId = createdWorks.get(key)
+      const { items, can_resubmit } = await knowledgeApi.publicationTargets(job.pack_id, job.result, createdId)
+      if (id !== lookupId) return
+      targets.value = items
+      if (can_resubmit || items.some(item => item.id === createdId)) createdWorks.delete(key)
+      awaitingPublication.value = createdWorks.has(key)
+      // The session may have changed while the dialog was closed. Do not display
+      // another author's frozen text or lock a target they no longer own.
+      let frozen = publicationRequests.get(job.result.artifact_id)
+      if (frozen && (frozen.account !== accountKey.value || !accountKey.value
+          || (frozen.update && !items.some(item => item.id === frozen?.update?.id)))) {
+        publicationRequests.delete(job.result.artifact_id)
+        frozen = undefined
+      }
+      publicationStarted.value = Boolean(frozen)
+      if (frozen) {
+        publicationId = frozen.id
+        publicationTitle.value = frozen.title
+        publicationDescription.value = frozen.description
+      }
+      targetId.value = frozen ? frozen.update?.id ?? 0 : items.length === 1 ? items[0]!.id : items.length ? undefined : 0
+      notes.value = frozen?.update?.release_notes ?? ''
+      lookup.value = 'ready'
+    } catch (error) {
+      if (id !== lookupId) return
+      lookup.value = 'failed'
+      if (knowledgeFailureReason(error) === 'market_auth_required') marketAuth.value = { authenticated: false }
+    }
+  }
+  watch([publicationMarketReady, publicationOpen, publicationJob], findTargets)
+  watch(targetId, () => { publicationConfirmed.value = false })
 
   // Retain old tasks on disk without exposing a retired JSON artifact's download.
   const exportJobs = computed(() => jobs().filter(job => job.kind === 'pack_export'
@@ -57,6 +119,12 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     if (!open) return
     onCleanup(onExternalAccountChange(() => {
       marketAccountGeneration += 1
+      publicationRequests.clear()
+      publicationStarted.value = false
+      publicationId = createKnowledgePublicationId()
+      if (publicationJob.value) resetText(publicationJob.value)
+      targetId.value = undefined
+      notes.value = ''
       publicationConfirmed.value = false
       void loadMarketAuthStatus()
     }))
@@ -106,19 +174,32 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     finally { deleting.value = '' }
   }
 
+  function openPendingUpdate() {
+    const base = marketAuth.value.market_web_url
+    if (!target.value?.pending || !base) {
+      ElMessage.error(t('knowledge.marketUnavailable'))
+      return
+    }
+    // Use the existing author editor. The market owns withdrawal and its permission check.
+    openExternalUrl(`${base.replace(/\/+$/, '')}/#/shares/${target.value.id}/edit?kind=knowledge`)
+  }
+
   function checkPublicationAuth() {
     if (authCheck.value !== 'loading') void loadMarketAuthStatus()
   }
 
+  function resetText(job: KnowledgePackJob) {
+    publicationTitle.value = Array.from(job.result?.name || packName(job.pack_id) || job.pack_id).slice(0, 120).join('')
+    publicationDescription.value = ''
+    notes.value = ''
+  }
+
   function preparePublication(job: KnowledgePackJob) {
     if (!job.result || deleting.value === job.job_id) return
-    const frozen = publicationRequests.get(job.result.artifact_id)
     publicationJob.value = job
-    publicationId = frozen?.id ?? createKnowledgePublicationId()
-    // Count Unicode code points like the market contract, preserving surrogate pairs.
-    publicationTitle.value = frozen?.title ?? Array.from(job.result.name || packName(job.pack_id) || job.pack_id).slice(0, 120).join('')
-    publicationDescription.value = frozen?.description ?? ''
-    publicationStarted.value = Boolean(frozen)
+    publicationId = createKnowledgePublicationId()
+    resetText(job)
+    publicationStarted.value = false
     publicationConfirmed.value = false
     publicationOpen.value = true
     void checkPublicationAuth()
@@ -126,25 +207,42 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
 
   async function publish() {
     const job = publicationJob.value
-    if (!job?.result || !publicationMarketReady.value || !publicationConfirmed.value || publishing.value || !publicationTitle.value.trim()) return
+    if (!job?.result || !publicationMarketReady.value || !publicationConfirmed.value || publishing.value || !canSubmit.value) return
     const accountGeneration = marketAccountGeneration
+    const key = creationKey.value
     publishing.value = true
     publicationStarted.value = true
     const frozen = publicationRequests.get(job.result.artifact_id) ?? {
-      id: publicationId, title: publicationTitle.value.trim(), description: publicationDescription.value,
+      account: accountKey.value, id: publicationId,
+      // The new-work fields are hidden when updating an existing listing.
+      title: target.value ? Array.from(target.value.title.trim()).slice(0, 120).join('') : publicationTitle.value.trim(),
+      description: target.value ? '' : publicationDescription.value,
+      update: target.value ? { id: target.value.id, revision: target.value.revision,
+        submission_revision: target.value.submission_revision, release_notes: notes.value.trim() } : undefined,
     }
     publicationRequests.set(job.result.artifact_id, frozen)
     try {
       // A retry reuses the frozen artifact, payload and UUID after a response loss.
       // Credentials remain in the existing plugin bridge, never in this form.
-      await knowledgeApi.publish({
+      const { share } = await knowledgeApi.publish({
         pack_id: job.pack_id, artifact_id: job.result.artifact_id, publish_confirmed: true,
+        ...(frozen.update ? { update: frozen.update } : {}),
         client_request_id: frozen.id, title: frozen.title, description: frozen.description,
       })
+      if (!frozen.update) createdWorks.set(key, share.id)
+      publicationRequests.delete(job.result.artifact_id)
       ElMessage.success(t('knowledge.publishSucceeded'))
       publicationOpen.value = false
     } catch (error) {
-      if (knowledgeFailureReason(error) === 'market_auth_required') {
+      const reason = knowledgeFailureReason(error)
+      if (['invalid_request', 'share_knowledge_unchanged', 'market_update_conflict'].includes(reason)) {
+        publicationRequests.delete(job.result.artifact_id)
+        publicationStarted.value = false
+        publicationConfirmed.value = false
+        publicationId = createKnowledgePublicationId()
+        if (reason !== 'invalid_request') void findTargets()
+      }
+      if (reason === 'market_auth_required') {
         // An account change already triggered a status check for the new session.
         if (accountGeneration !== marketAccountGeneration) return
         marketAuth.value = { authenticated: false }
@@ -155,11 +253,11 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
   }
 
   return reactive({
-    finished, ofPack, nameOf,
+    finished, ofPack, nameOf, targets, target, targetId, notes, lookup, canSubmit, findTargets, alreadySubmitted,
     downloading, deleting, download, remove, inPublication,
     publicationOpen, publicationJob, publicationTitle, publicationDescription, publicationConfirmed, publicationStarted,
     publicationMarketReady, publicationNeedsLogin, publishing, authCheck, marketAuthBusy, marketAuthStateMessageKey,
-    preparePublication, checkPublicationAuth, startMarketLogin, publish,
+    preparePublication, checkPublicationAuth, startMarketLogin, publish, openPendingUpdate,
   })
 }
 

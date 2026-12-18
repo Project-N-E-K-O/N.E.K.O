@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { createRequire } = require('node:module');
@@ -166,14 +167,90 @@ for (const error_code of ['feedback_capacity_reached','feedback_upload_capacity_
     });
 }
 
+function loadChatHostPartForRevision(w, dom, t, legacyPath, initExport) {
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const revision = process.env.RECOMMENDATIONS_REVISION;
+    if (!revision) {
+        runMigratedPartInContext(legacyPath, dom.getInternalVMContext(), { repoRoot: root })[initExport]();
+        return;
+    }
+    let legacySource = null;
+    try {
+        legacySource = execFileSync('git', ['show', `${revision}:${legacyPath}`], {
+            cwd: root,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+        });
+    } catch (_) {
+        legacySource = null;
+    }
+    if (legacySource !== null) {
+        w.eval(legacySource);
+        return;
+    }
+    const manifest = JSON.parse(readProduction('frontend/app-shell/domain-sources.json'));
+    const mappedTs = manifest && manifest.files && manifest.files[legacyPath];
+    assert.ok(
+        typeof mappedTs === 'string' && mappedTs,
+        `Missing ${legacyPath} mapping in ${revision}:frontend/app-shell/domain-sources.json`,
+    );
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-music-rec-rev-'));
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    const materialized = new Set();
+    const materializeRevFile = (relPath) => {
+        const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+        if (materialized.has(normalized)) return;
+        materialized.add(normalized);
+        const content = readProduction(normalized);
+        const dest = path.join(tmpRoot, normalized);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, content, 'utf8');
+        if (/\.(?:ts|tsx|js|mjs|cjs)$/.test(normalized)) {
+            for (const match of content.matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)) {
+                const spec = match[1];
+                if (spec === '@neko/shared-contracts') {
+                    materializeRevFile('frontend/shared-contracts/index.ts');
+                } else if (spec.startsWith('@neko/shared-contracts/')) {
+                    const sub = spec.slice('@neko/shared-contracts/'.length);
+                    materializeRevFile(
+                        `frontend/shared-contracts/${/\.[a-z]+$/i.test(sub) ? sub : `${sub}.ts`}`,
+                    );
+                } else if (spec.startsWith('.')) {
+                    const baseDir = path.posix.dirname(normalized);
+                    const joined = path.posix.normalize(path.posix.join(baseDir, spec));
+                    const candidates = /\.[a-z]+$/i.test(joined)
+                        ? [joined]
+                        : [`${joined}.ts`, `${joined}.js`, `${joined}/index.ts`, `${joined}/index.js`];
+                    for (const candidate of candidates) {
+                        try {
+                            materializeRevFile(candidate);
+                            break;
+                        } catch (_) {}
+                    }
+                }
+            }
+        }
+    };
+    materializeRevFile('frontend/app-shell/domain-sources.json');
+    materializeRevFile(mappedTs);
+    const mod = runMigratedPartInContext(legacyPath, dom.getInternalVMContext(), {
+        repoRoot: tmpRoot,
+        appShellPackageJson: path.join(root, 'frontend/app-shell/package.json'),
+        reactChatPackageJson: path.join(root, 'frontend/react-neko-chat/package.json'),
+    });
+    if (mod && typeof mod[initExport] === 'function') {
+        mod[initExport]();
+    }
+}
+
 function lifecycleSurface(t,{name='First',respond,broadcast,browser=false}={}) {
     const dom=new JSDOM('<!doctype html><body></body>',{url:'http://localhost:48911/chat',runScripts:'outside-only'});
     t.after(()=>dom.window.close());
     const w=dom.window,calls=[],plays=[],opens=[],popups=[],broadcasts=[];
     w.appState={};w.lanlan_config={lanlan_name:name};w.AbortSignal.timeout=()=>undefined;
-    for(const file of ['bootstrap-state-and-geometry.js','geometry-and-messages.js','message-bundle-actions-and-prompts.js']) {
-        w.eval(readProduction('static/app/app-react-chat-window/'+file));
-    }
+    loadChatHostPartForRevision(w, dom, t, 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js', 'initBootstrapStateAndGeometry');
+    loadChatHostPartForRevision(w, dom, t, 'static/app/app-react-chat-window/geometry-and-messages.js', 'initGeometryAndMessages');
+    loadChatHostPartForRevision(w, dom, t, 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'initMessageBundleActionsAndPrompts');
     const I=w.__appReactChatWindowParts;I.renderWindow=()=>{};
     Object.assign(w.reactChatWindowHost,{appendMessage:I.appendMessage,updateMessage:I.updateMessage,
         removeMessage:I.removeMessage,clearMessages:I.clearMessages,getState:I.getStateSnapshot});

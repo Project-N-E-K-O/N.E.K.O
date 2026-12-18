@@ -802,6 +802,62 @@ def _apply_form(raw: bytes, subscription: dict, *, protocol: str = "2"):
     }
 
 
+async def test_confirmed_update_preserves_preferences_and_cannot_replace_a_later_install(client):
+    http, service = client
+    await _subscribe(service)
+    key = "market-memes"
+    await service.set_pack_enabled(key, False)
+    await service.set_pack_auto_context(key, True)
+    await service.set_entry_disabled(key, "Kotatsu", True)
+    await service.set_pack_material_type(key, "corpus")
+    original = load_registry(service.root).packs[key]
+
+    async def apply(content, version):
+        raw = _raw(_pack(content=content))
+        form = _apply_form(raw, _subscription(raw, version=version).to_json())
+        form["data"].update(install_id=original.import_job_id, installed_sha256=original.subscription.artifact_sha256)
+        return (await http.post("/internal/knowledge/subscriptions/apply", **form)).json()
+
+    completed = await _settle(service, await apply("Updated body", "2"))
+    assert completed["state"] == "active" and completed["is_update"]
+    updated = load_registry(service.root).packs[key]
+    assert updated.subscription.version == "2"
+    assert updated.disabled_titles == original.disabled_titles and updated.disabled_titles
+    assert updated.auto_context and not updated.enabled
+    assert updated.material_type_override == "corpus" and updated.installed_at == original.installed_at
+    assert (await apply("Stale task", "3"))["reason"] == "pack_changed"
+    await service.remove_pack(key)
+    assert (await apply("Removed", "4"))["reason"] == "pack_changed"
+    assert key not in load_registry(service.root).packs
+
+
+async def test_notices_are_claimed_once_per_install_and_only_saved_when_visible(client):
+    http, service = client
+    await _subscribe(service)
+    pack = service.subscription_state()["installed"][0]
+    item = dict(pack_id=pack["pack_id"], install_id=pack["install_id"], release_number=2,
+                installed_sha256=pack["subscription"]["artifact_sha256"])
+
+    async def notice(action, owner):
+        result = await http.post("/internal/knowledge/subscriptions/notices",
+                                 json={"action": action, "owner": owner, "items": [item]})
+        return result.json()["pack_ids"]
+
+    assert await notice("claim", "a")
+    assert not await notice("claim", "b")
+    assert not await notice("shown", "b")
+    assert await notice("release", "a")
+    assert await notice("claim", "b")
+    assert await notice("shown", "b")
+    assert not await notice("claim", "a")
+    record = load_registry(service.root).packs[item["pack_id"]]
+    assert record.notified_release == 2 and record.updated_at == pack["updated_at"]
+    item["release_number"] = 3
+    assert await notice("claim", "a")
+    item["install_id"] = "removed"
+    assert not await notice("shown", "a")
+
+
 async def test_apply_route_installs_a_subscription(client):
     http, service = client
     raw = _raw(_pack())
@@ -897,3 +953,22 @@ def test_subscription_writes_are_main_only():
         assert path not in knowledge_proxy.WRITE_PATHS
     assert "subscriptions" in knowledge_proxy.READ_PATHS
     assert "packs/remove/status" not in knowledge_proxy.READ_PATHS
+
+
+async def test_old_market_retry_cannot_overwrite_newer_install(tmp_path, monkeypatch):
+    service = await _started(tmp_path)
+    try:
+        with monkeypatch.context() as patch:
+            def fail(*args):
+                raise service_module.KnowledgePackError("operation_failed")
+
+            patch.setattr(service, "_check_commit_capacity", fail)
+            first = await _subscribe(service)
+        assert first["state"] == "failed"
+        retry = await _settle(service, await service.retry_job(first["job_id"]))
+        assert retry["state"] == "active"
+        await _subscribe(service, _pack(content="Newer"), version="2.0.0")
+        assert await service.retry_job(first["job_id"]) == {"ok": False, "reason": "pack_changed"}
+        assert (await service.list_packs())[0]["subscription"]["version"] == "2.0.0"
+    finally:
+        await service.stop()

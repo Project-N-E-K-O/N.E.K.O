@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "parts": [
+    "minimized-message-view.js",
+    "cat-local-chat-lexicon.js",
+    "cat-local-chat.js",
+    "visit-chat.js",
+    "resize-drag-and-api.js"
+  ]
+}

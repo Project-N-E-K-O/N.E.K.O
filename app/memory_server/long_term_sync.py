@@ -28,6 +28,7 @@ from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writa
 
 from . import review, runtime
 from ._shared import logger, validate_lanlan_name
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from .post_turn import _track_character_post_turn_task
 
 
@@ -130,15 +131,12 @@ def _publishable(uid):
 
 @asynccontextmanager
 async def _views_locked(name):
-    admission = runtime._begin_character_request(name)
-    if admission is None:
-        raise ValueError('character_release_in_progress')
-    try:
+    with runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise ValueError('character_release_in_progress')
         async with runtime._get_settle_lock(name), runtime._reload_lock:
             async with runtime.fact_store._get_persist_alock(name), runtime.reflection_engine._get_alock(name), runtime.persona_manager._get_alock(name):
                 yield
-    finally:
-        runtime._end_character_request(name, admission)
 
 
 def _recover_snapshot(name):
@@ -856,23 +854,42 @@ ORGANIZER_CHECK_INTERVAL_SECONDS = 5 * 60
 _ORGANIZER_INITIAL_DELAY_SECONDS = 120
 
 
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _run_organizer_round() -> None:
+    try:
+        if getattr(runtime._config_manager, 'app_docs_dir', None):
+            characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
+            for name in list(characters):
+                if not await review.ais_character_periodic_write_admitted(name):
+                    continue
+                try:
+                    await resume_owed_capture(validate_lanlan_name(name))
+                    await tend_organizer(validate_lanlan_name(name))
+                except Exception as error:
+                    logger.debug(f'[LongTermSync] {name}: organizer check skipped: {error}')
+    except Exception as error:
+        logger.debug(f'[LongTermSync] organizer check skipped: {error}')
+
+
 async def _periodic_organizer_loop():
-    await asyncio.sleep(_ORGANIZER_INITIAL_DELAY_SECONDS)
-    while True:
-        try:
-            if getattr(runtime._config_manager, 'app_docs_dir', None):
-                characters = (await runtime._config_manager.aload_characters()).get('猫娘', {})
-                for name in list(characters):
-                    if not await review.ais_character_periodic_write_admitted(name):
-                        continue
-                    try:
-                        await resume_owed_capture(validate_lanlan_name(name))
-                        await tend_organizer(validate_lanlan_name(name))
-                    except Exception as error:
-                        logger.debug(f'[LongTermSync] {name}: organizer check skipped: {error}')
-        except Exception as error:
-            logger.debug(f'[LongTermSync] organizer check skipped: {error}')
-        await asyncio.sleep(ORGANIZER_CHECK_INTERVAL_SECONDS)
+    await default_loop_scheduler.run_loop("organizer")
+
+
+default_loop_scheduler.register(
+    PollingLoopSpec(
+        name="organizer",
+        tick=lambda: _run_organizer_round(),
+        initial_delay=lambda: _ORGANIZER_INITIAL_DELAY_SECONDS,
+        interval=lambda: ORGANIZER_CHECK_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="LongTermSync",
+        loop_factory=lambda: _periodic_organizer_loop(),
+    ),
+    replace=True,
+)
 
 
 def resume_captures(characters):
@@ -1141,7 +1158,11 @@ async def consume(uid):
             or name in _capture_requests):
         return False
     from . import review
-    if any(name in tasks and not tasks[name].done() for tasks in (review.correction_tasks, review.compress_backup_tasks)):
+    from .task_registry import CharacterTaskKind
+    if review.task_registry.has_active(
+        name,
+        kinds=(CharacterTaskKind.CORRECTION, CharacterTaskKind.COMPRESS_BACKUP),
+    ):
         return False
     async with _views_locked(name):
         await _complete_file_commit(_recover_snapshot, name)

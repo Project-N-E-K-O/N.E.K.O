@@ -1358,6 +1358,40 @@ async def test_user_preemption_during_messenger_await_aborts_without_fallback_or
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["success", "timeout", "cancel"])
+async def test_messenger_starts_in_calling_task_and_preserves_deadlines(monkeypatch, mode):
+    started = asyncio.Event()
+    callers = []
+
+    async def post(_url, **kwargs):
+        callers.append(asyncio.current_task())
+        started.set()
+        if mode == "success":
+            return _FakeResponse(json_data={"ok": True, "text": "hello"})
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(messenger, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    if mode == "timeout":
+        # Expire at the next suspension without a wall-clock delay.
+        monkeypatch.setattr(messenger, "PROACTIVE_MESSENGER_TIMEOUT_SECONDS", 0)
+
+    turn = asyncio.create_task(messenger.request_messenger_proactive_turn({}, lanlan_name="Yui"))
+    if mode == "cancel":
+        async with asyncio.timeout(2):
+            await started.wait()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    else:
+        result = await turn
+        if mode == "timeout":
+            assert result.fallback and result.reason == "timeout"
+        else:
+            assert result.succeeded and result.text == "hello"
+    assert callers == [turn]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_error_during_messenger_await_propagates_and_cleans_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

@@ -206,6 +206,8 @@ BUNDLED_ROOTS: tuple[str, ...] = (
     # costs a rename; missing one costs the whole mac release.
     "frontend/plugin-manager/src",
     "frontend/react-neko-chat/src",
+    "frontend/app-shell/src",
+    "frontend/shared-contracts",
     "plugin/plugins",
     # --include-package=steamworks pulls every native lib in this directory in
     # as package data; the workflow's cleanup only removes the fixed

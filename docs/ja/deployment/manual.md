@@ -26,6 +26,8 @@ uv run python -m app.main_server
 uv run python -m app.agent_server
 ```
 
+ソースからメインサーバーを単独で起動すると、フロントエンドの必須ファイルがない場合や空の場合に警告を表示し、起動を続けます。リポジトリのルートで表示されたビルドスクリプトを実行してください。`NEKO_SKIP_FRONTEND_BUNDLE_CHECK=1` でこの警告を非表示にできます。
+
 Agent、hosted plugin、browser/computer-use は agent/tool が必要です。Split mode は launcher fallback/lifecycle を再現しません。
 
 Split mode で 3 つのプロセスを手動起動する場合は、3 つの端末すべてで同じ `NEKO_INSTANCE_ID`（または `NEKO_AUTOSTART_CSRF_TOKEN`）を export してください。設定しない場合、各プロセスが個別の `AUTOSTART_CSRF_TOKEN` を生成するため、`agent_server` や plugin の `console_proxy` から `main_server` への内部転送リクエストが `403` / `502` で失敗します。

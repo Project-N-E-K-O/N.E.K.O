@@ -20,6 +20,7 @@ from typing import Annotated
 from fastapi import HTTPException, Query
 from pydantic import BaseModel, Field
 from utils.cloudsave_runtime import MaintenanceModeError
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
 
 from . import routes as _routes
@@ -52,6 +53,7 @@ _FORGET_TARGET_EPOCHS_MAX = 64
 
 
 @app.post("/internal/memory/{lanlan_name}/scoped_forget")
+@character_write_policy(CharacterWriteMode.PATH)
 async def forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest):
     """Erase one subject domain; epoch-tagged forgets of a subject run one at a time.
 
@@ -827,6 +829,10 @@ _FORGET_EPOCHS_MAX_SUBJECTS = 64
 
 
 @app.get("/internal/memory/{lanlan_name}/forget_epochs")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only forget-epoch tombstone query; no character-file writes",
+)
 async def get_forget_epochs(lanlan_name: str, subject: list[str] = Query(default=[])):
     """Current forget-epoch fence of each requested subject key (read-only).
 
@@ -862,6 +868,10 @@ async def get_forget_epochs(lanlan_name: str, subject: list[str] = Query(default
 
 
 @app.get("/internal/memory/{lanlan_name}/scoped_subjects")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only scoped subject listing; reads disk directly without writes",
+)
 async def list_scoped_subjects(lanlan_name: str, platform: str):
     """List the scoped subjects stored for one platform (read-only).
 

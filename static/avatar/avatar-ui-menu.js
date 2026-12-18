@@ -6,10 +6,12 @@
  *   喵能力那一行在 avatar-ui-menu-power.js。
  * - 「设置」窗口：其余设置按分区放在一个窗口里，左侧导航。
  *
- * 设置项的读写不在这里另写一套：
- * - 带副作用的开关（主动搭话、看屏幕、保存截图……）直接用 AvatarPopupMixin 建出来的旧开关项，
- *   只换外观，元素 id 也不变（新手教程和多窗口同步都按 id 找它们）；
- * - 其余的读写同一批 window 全局变量、调同一批函数，和桌面端聚合设置页是同一份状态。
+ * 设置项的读写统一走读写层（static/app/app-settings-store.js / window.NekoSettingsStore）：
+ * - 快捷面板与页内「设置」窗口的所有开关均采用声明式控件（pillRow / switchRow / checkCell），
+ *   读写与副作用全部收口到 NekoSettingsStore，并同步保留外层 id="${prefix}-toggle-${id}"
+ *   （pillRow / switchRow 保持 role="switch"，checkCell 保持原生 checkbox 语义以免命中 neko-ui.js 旧勾选格动画钩子）
+ *   与内层原生 <input type="checkbox" id="${prefix}-${id}" data-neko-setting="${key}"> 供教程与测试锚定；
+ * - 和桌面端独立设置窗口共用同一套声明式控件与状态契约。
  *
  * 样式在 static/css/neko-avatar-menu.css。
  */
@@ -60,6 +62,13 @@
     // 同一份界面在她所在的页面里是直接读写，在桌面端的独立设置窗口里是通过壳读写，区别只在读写层换一种来源。
     const store = () => window.NekoSettingsStore || null;
     const sget = (key) => (store() ? store().get(key) : undefined);
+    const sdisplay = (key) => {
+        const current = store();
+        if (!current) return undefined;
+        if (typeof current.getDisplayState === 'function') return current.getDisplayState(key).value;
+        return current.get(key);
+    };
+    const spending = (key) => !!store() && typeof store().isPending === 'function' && store().isPending(key) === true;
     const sset = (key, value) => (store() ? store().set(key, value) : Promise.resolve({ ok: false }));
     const spreview = (key, value) => { if (store()) store().preview(key, value); };
     const savailable = (key) => !!store() && store().isAvailable(key);
@@ -72,7 +81,7 @@
         if (!opts || !opts.key) return opts;
         const key = opts.key;
         const next = Object.assign({}, opts);
-        if (typeof next.get !== 'function') next.get = () => sget(key);
+        if (typeof next.get !== 'function') next.get = () => sdisplay(key);
         if (typeof next.set !== 'function') next.set = (value) => sset(key, value);
         if (next.settlesLater === undefined && store()) next.settlesLater = store().settlesLater(key);
         return next;
@@ -113,80 +122,135 @@
         return (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
     }
 
-    // ── 旧开关项换外观 ──────────────────────────────────────
-    // manager._createSettingsToggleItem 建出来的结构：[隐藏的 checkbox][label][滑块]。
-    // 状态读写、保存、副作用（重排搭话计时、申请屏幕流……）都在它自己的点击处理里，这里只加样式钩子。
-
-    // 三种样子（少量的功能总开关用胶囊，数量多的小开关用猫爪勾选格）：
-    //   variant: 'pill'    快捷面板里的一行，右边是胶囊开关
-    //   variant: 'master'  设置窗口里的功能总开关，一整行，右边是胶囊开关
-    //   不写               小开关：一个勾选格（样式库的 .nk-check），放进 checkGrid() 建的容器里
-    //
-    // opts.key：这一项在读写层里的键。独立的设置窗口里没有她的管理器，旧开关项建不出来，
-    // 就按这个键建一个长得一样的行（读写层里的写法和旧开关项的点击处理做的是同一件事）。没给键的项在那里不显示
-    function legacyToggle(manager, prefix, config, options) {
-        const opts = options || {};
-        if (!manager || typeof manager._createSettingsToggleItem !== 'function') {
-            if (!opts.key || opts.variant === 'pill') return null;
-            const rowOpts = {
-                key: opts.key,
-                titleKey: config.labelKey, title: config.label,
-                hintKey: opts.hintKey || config.tooltipKey || '', hint: opts.hint || '',
-                // 有自己的一行说明时，旧开关的完整说明放进鼠标移上去的提示，不丢
-                tipKey: opts.hintKey && config.tooltipKey ? config.tooltipKey : ''
-            };
-            return opts.variant === 'master' ? switchRow(rowOpts) : checkCell(rowOpts);
+    // ── 声明式开关锚点与快捷行 ──────────────────────────────
+    // 统一为 pillRow / switchRow / checkCell 补齐外层容器 id="${prefix}-toggle-${legacyId}"
+    // 与内层原生 <input type="checkbox" id="${prefix}-${legacyId}" data-neko-setting="${key}">。
+    // 快捷面板（preferAnchor=true）对同名锚点享有优先权（若设置窗先开着且占用了 id，先释放设置窗的 id 再由快捷面板接管）；
+    // 设置窗在原持有者断开 DOM 后，下次 _nkSync() 会自动补领回锚点，全程保证文档内 0 重名 id。
+    function bindControlAnchors(outer, input, opts, control) {
+        if (!opts) return () => {};
+        if (input && opts.key) {
+            input.dataset.nekoSetting = opts.key;
         }
-        const item = manager._createSettingsToggleItem(Object.assign({ controlStyle: 'slider' }, config));
-        const indicator = item.querySelector(`.${prefix}-toggle-indicator`);
-        if (opts.variant === 'pill') {
-            if (indicator) indicator.classList.add('nk-switch-shim');
-            item.classList.add('nk-toggle-row');
-            if (opts.icon) {
-                item.insertBefore(icon(opts.icon), item.querySelector('label'));
+        if (input && opts.inverted !== undefined) {
+            input.dataset.nekoInverted = opts.inverted ? 'true' : 'false';
+        }
+        const claimAnchors = () => {
+            if (!opts.prefix || !opts.legacyId || typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+                return;
             }
-            return item;
-        }
-        const master = opts.variant === 'master';
-        if (master) {
-            if (indicator) indicator.classList.add('nk-switch-shim');
-            item.classList.add('nk-setrow', 'nk-setrow--legacy');
-        } else {
-            if (indicator) indicator.classList.add('nk-pawmark');
-            item.classList.add('nk-check');
-            const label = item.querySelector('label');
-            if (label) label.classList.add('nk-check__title');
-        }
-        const hintKey = opts.hintKey || config.tooltipKey || '';
-        const hintText = tr(hintKey, opts.hint || '');
-        if (hintText) {
-            const hint = el('span', master ? 'nk-setrow__hint' : 'nk-check__hint', hintText);
-            if (hintKey) hint.setAttribute('data-i18n', hintKey);
-            item.appendChild(hint);
-            // 行里写的就是那条提示：不再用浏览器自带的悬停提示重复一遍。
-            // 行里写的是另一条短说明（长的原文放不下）：原来的提示留着，鼠标移上去能看到完整的
-            if (!opts.hintKey || opts.hintKey === config.tooltipKey) {
-                item.removeAttribute('title');
-                item.removeAttribute('data-i18n-title');
+            const outerId = `${opts.prefix}-toggle-${opts.legacyId}`;
+            const inputId = `${opts.prefix}-${opts.legacyId}`;
+            if (outer && outer.id !== outerId) {
+                const existingOuter = document.getElementById(outerId);
+                if (opts.preferAnchor === true) {
+                    if (existingOuter && existingOuter !== outer) existingOuter.removeAttribute('id');
+                    outer.id = outerId;
+                } else if (!existingOuter || !existingOuter.isConnected) {
+                    outer.id = outerId;
+                }
             }
-        }
-        if (opts.key) {
-            // 旧开关只在快捷面板打开时补同步；设置窗口开着时水合晚到、别处改了值，按读写层的值对齐。
-            // 读写层这些键的值和勾选框「勾上」是同一个意思（允许打断在读写层里已经是 focusModeEnabled 取反后的值）
-            const checkbox = item.querySelector('input[type="checkbox"]');
-            item._nkSync = () => {
-                const value = sget(opts.key);
-                if (!checkbox || typeof value !== 'boolean' || checkbox.checked === value) return;
-                checkbox.checked = value;
-                if (typeof item._nekoUpdateSettingsToggleStyle === 'function') item._nekoUpdateSettingsToggleStyle();
+            if (input && input.id !== inputId) {
+                const existingInput = document.getElementById(inputId);
+                if (opts.preferAnchor === true) {
+                    if (existingInput && existingInput !== input) existingInput.removeAttribute('id');
+                    input.id = inputId;
+                } else if (!existingInput || !existingInput.isConnected) {
+                    input.id = inputId;
+                }
+            }
+        };
+        claimAnchors();
+        // input.updateStyle 供 createSettingsPopupShowSync 等调用方在写入 input.checked 后刷新视觉/ARIA，
+        // 绝不反调 opts.get() 覆写刚写入的 input.checked（避免覆盖 MMD 鼠标跟踪或无 store 回退值）；
+        // 主动从 NekoSettingsStore 拉取刷新仍走 outer._nkSync。
+        if (input && outer) {
+            input.updateStyle = () => {
+                const checked = input.checked === true;
+                if (outer.getAttribute('role') === 'switch') {
+                    outer.setAttribute('aria-checked', checked ? 'true' : 'false');
+                }
+                if (control && typeof control.setChecked === 'function') {
+                    control.setChecked(checked);
+                }
             };
-            item._nkSync();
-            follow(item, [opts.key]);
         }
-        return item;
+        return claimAnchors;
     }
 
-    // 往里放一行；这一行在这台环境里建不出来（legacyToggle 返回空）就跳过
+    // 快捷面板里的开关行：行首图标 + 名字 + 右侧原生胶囊开关（NekoUI.createSwitch）。
+    // 整行可点、可键盘切换，直接读写 NekoSettingsStore。
+    function pillRow(options) {
+        const opts = bound(options);
+        const row = el('div', 'nk-toggle-row');
+        applyTip(row, opts);
+        row.setAttribute('role', 'switch');
+        row.tabIndex = 0;
+        const labelText = tr(opts.titleKey, opts.title);
+        if (labelText) row.setAttribute('aria-label', labelText);
+        if (opts.titleKey) row.setAttribute('data-i18n-aria', opts.titleKey);
+
+        if (opts.icon) {
+            row.appendChild(icon(opts.icon));
+        }
+        row.appendChild(textNode('span', 'nk-toggle-row__label', opts.titleKey, opts.title));
+
+        const control = window.NekoUI.createSwitch({});
+        control.input.removeAttribute('role');
+        control.input.setAttribute('aria-hidden', 'true');
+        control.input.tabIndex = -1;
+        control.input.style.pointerEvents = 'none';
+        row.appendChild(control.element);
+
+        const syncDisabled = () => {
+            const disabled = typeof opts.isDisabled === 'function' && opts.isDisabled();
+            control.setDisabled(disabled);
+            row.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+            row.tabIndex = disabled ? -1 : 0;
+        };
+        let claimAnchors = () => {};
+        const sync = () => {
+            claimAnchors();
+            const on = !!opts.get();
+            row.setAttribute('aria-checked', on ? 'true' : 'false');
+            control.setChecked(on);
+            syncDisabled();
+            if (typeof opts.onSync === 'function') opts.onSync(row, control);
+        };
+        claimAnchors = bindControlAnchors(row, control.input, Object.assign({}, opts, { preferAnchor: true }), control);
+
+        onActivate(row, () => {
+            if (row.getAttribute('aria-disabled') === 'true') return;
+            const next = !opts.get();
+            const done = opts.set(next);
+            if (opts.settlesLater) {
+                row.setAttribute('aria-checked', next ? 'true' : 'false');
+                control.setChecked(next);
+                syncDisabled();
+            } else {
+                sync();
+            }
+            if (next && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                window.NekoUI.flash(control.input);
+            }
+            if (done && typeof done.then === 'function') {
+                done.then((result) => {
+                    sync();
+                    if (typeof opts.onSettled === 'function') opts.onSettled(result);
+                }, () => {
+                    sync();
+                    if (typeof opts.onSettled === 'function') opts.onSettled({ ok: false });
+                });
+            }
+            if (typeof opts.after === 'function') opts.after();
+        });
+        row._nkSync = sync;
+        sync();
+        if (opts.key) follow(row, [opts.key].concat(opts.watch || []));
+        return row;
+    }
+
+    // 往里放一行；节点为空就跳过
     function put(parent, node) {
         if (node) parent.appendChild(node);
         return node;
@@ -244,6 +308,8 @@
     }
 
     // 小开关（勾选格）。opts 和 switchRow 一样：key（读写层里的键）或者自己写 get / set，titleKey/title、hintKey/hint、isDisabled、after
+    // 外层 <label class="nk-check"> 不设 role="switch"（原生 checkbox 语义落在内层 input 上），
+    // 避免命中 static/neko-ui.js 全局点击捕获里的旧勾选格兼容选择器 .nk-check[role="switch"] 导致爪印动画连播 2～3 次。
     function checkCell(options) {
         const opts = bound(options);
         const control = window.NekoUI.createCheck({
@@ -251,18 +317,35 @@
             hintKey: opts.hintKey, hint: opts.hint,
             onChange: (checked) => {
                 const done = opts.set(checked);
-                // settlesLater：值要等答复才变，勾选框已经按新值画了，答复回来再对齐（没成就画回去）
+                // settlesLater：值要等答复才变，勾选框已经按新值画了，但禁用态（如在途防重入）需立即同步，答复回来再全量对齐
                 if (!opts.settlesLater) sync();
-                if (done && typeof done.then === 'function') done.then(sync, sync);
+                else syncDisabled();
+                if (done && typeof done.then === 'function') {
+                    done.then((result) => {
+                        sync();
+                        if (typeof opts.onSettled === 'function') opts.onSettled(result);
+                    }, () => {
+                        sync();
+                        if (typeof opts.onSettled === 'function') opts.onSettled({ ok: false });
+                    });
+                }
                 if (typeof opts.after === 'function') opts.after();
             }
         });
         const cell = control.element;
         applyTip(cell, opts);
-        const sync = () => {
-            control.setChecked(!!opts.get());
+        const syncDisabled = () => {
             control.setDisabled(typeof opts.isDisabled === 'function' && opts.isDisabled());
         };
+        let claimAnchors = () => {};
+        const sync = () => {
+            claimAnchors();
+            const checked = !!opts.get();
+            control.setChecked(checked);
+            syncDisabled();
+            if (typeof opts.onSync === 'function') opts.onSync(cell, control);
+        };
+        claimAnchors = bindControlAnchors(cell, control.input, opts, control);
         cell._nkSync = sync;
         sync();
         if (opts.key) follow(cell, [opts.key].concat(opts.watch || []));
@@ -290,41 +373,63 @@
         return row;
     }
 
-    // 功能总开关：一整行，右边是胶囊开关。小开关不要用它，用下面的 checkCell
+    // 功能总开关：一整行，右边是胶囊开关。小开关不要用它，用上面的 checkCell
     function switchRow(options) {
         const opts = bound(options);
         const row = rowShell('nk-setrow nk-setrow--legacy', opts);
         row.setAttribute('role', 'switch');
         row.tabIndex = 0;
         row.setAttribute('aria-label', tr(opts.titleKey, opts.title));
+        if (opts.titleKey) row.setAttribute('data-i18n-aria', opts.titleKey);
         // 右边那颗是通用开关组件；整行都能点，所以它自己不接收点击和键盘焦点（由行来代理）
         const control = window.NekoUI.createSwitch({});
+        control.input.removeAttribute('role');
         control.input.setAttribute('aria-hidden', 'true');
         control.input.tabIndex = -1;
         control.input.style.pointerEvents = 'none';
         row.appendChild(control.element);
 
-        const sync = () => {
-            const on = !!opts.get();
+        const syncDisabled = () => {
             const disabled = typeof opts.isDisabled === 'function' && opts.isDisabled();
-            row.setAttribute('aria-checked', on ? 'true' : 'false');
-            control.setChecked(on);
             control.setDisabled(disabled);
             row.setAttribute('aria-disabled', disabled ? 'true' : 'false');
             row.tabIndex = disabled ? -1 : 0;
         };
+        let claimAnchors = () => {};
+        const sync = () => {
+            claimAnchors();
+            const on = !!opts.get();
+            row.setAttribute('aria-checked', on ? 'true' : 'false');
+            control.setChecked(on);
+            syncDisabled();
+            if (typeof opts.onSync === 'function') opts.onSync(row, control);
+        };
+        claimAnchors = bindControlAnchors(row, control.input, opts, control);
+
         onActivate(row, () => {
             if (row.getAttribute('aria-disabled') === 'true') return;
             const next = !opts.get();
             const done = opts.set(next);
             if (opts.settlesLater) {
-                // 这个值要等答复才变（贴边探身、通过壳读写的每一项）：先按新值画，答复回来再对齐（没成就画回去）
+                // 这个值要等答复才变（贴边探身、通过壳读写的每一项）：先按新值画，并立即同步禁用态，答复回来再对齐（没成就画回去）
                 row.setAttribute('aria-checked', next ? 'true' : 'false');
                 control.setChecked(next);
+                syncDisabled();
             } else {
                 sync();
             }
-            if (done && typeof done.then === 'function') done.then(sync, sync);
+            if (next && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                window.NekoUI.flash(control.input);
+            }
+            if (done && typeof done.then === 'function') {
+                done.then((result) => {
+                    sync();
+                    if (typeof opts.onSettled === 'function') opts.onSettled(result);
+                }, () => {
+                    sync();
+                    if (typeof opts.onSettled === 'function') opts.onSettled({ ok: false });
+                });
+            }
             if (typeof opts.after === 'function') opts.after();
         });
         row._nkSync = sync;
@@ -717,21 +822,24 @@
         if (typeof window.NekoAvatarMenu.buildPowerRow === 'function') {
             rows.appendChild(window.NekoAvatarMenu.buildPowerRow({ prefix, popup, open: () => openPower(manager, prefix) }));
         }
-        rows.appendChild(legacyToggle(manager, prefix, {
-            id: 'proactive-chat',
-            label: tr('settings.toggles.proactiveChat', '主动搭话'),
-            labelKey: 'settings.toggles.proactiveChat',
-            tooltipKey: 'avatarMenu.settings.chat.proactiveHint',
-            storageKey: 'proactiveChatEnabled'
-        }, { variant: 'pill', icon: 'chat' }));
+        const proactiveChatRow = pillRow({
+            prefix, legacyId: 'proactive-chat',
+            key: 'proactiveChatEnabled',
+            icon: 'chat',
+            titleKey: 'settings.toggles.proactiveChat', title: '主动搭话',
+            tipKey: 'avatarMenu.settings.chat.proactiveHint'
+        });
+        rows.appendChild(proactiveChatRow);
         // 「看屏幕」和原来的「隐私模式」是同一个设置（proactiveVisionEnabled），只是不再反着显示：开 = 她可以主动看
-        rows.appendChild(legacyToggle(manager, prefix, {
-            id: 'proactive-vision',
-            label: tr('avatarMenu.quick.screenWatch', '看屏幕'),
-            labelKey: 'avatarMenu.quick.screenWatch',
-            tooltipKey: 'avatarMenu.quick.screenWatchHint',
-            storageKey: 'proactiveVisionEnabled'
-        }, { variant: 'pill', icon: 'eye' }));
+        const proactiveVisionRow = pillRow({
+            prefix, legacyId: 'proactive-vision',
+            key: 'proactiveVisionEnabled',
+            inverted: false,
+            icon: 'eye',
+            titleKey: 'avatarMenu.quick.screenWatch', title: '看屏幕',
+            tipKey: 'avatarMenu.quick.screenWatchHint'
+        });
+        rows.appendChild(proactiveVisionRow);
         const volumeRow = buildVolumeRow();
         rows.appendChild(volumeRow);
         root.appendChild(rows);
@@ -756,10 +864,12 @@
         // 装不下时，底部提示下面还有
         window.NekoUI.attachScrollHint(root);
 
-        // 每次打开面板前按实际值刷新（名字、昼夜、音量可能在别处变了；两个开关由原来的同步逻辑负责）
+        // 每次打开面板前按实际值刷新（名字、昼夜、开关、音量可能在别处变了）
         popup._nkQuickSync = () => {
             nameText.textContent = getCharacterName();
             themeButton._nkSync();
+            proactiveChatRow._nkSync();
+            proactiveVisionRow._nkSync();
             volumeRow._nkSync();
         };
         return root;
@@ -773,27 +883,6 @@
     });
 
     // ── 「设置」窗口的各个分区 ──────────────────────────────
-
-    function proxyRow(prefix, legacyId, opts) {
-        // 快捷面板里已经有这项的旧开关（同一个 id 不能出现两次），这里放一个替身：
-        // 显示读全局变量，切换时去点快捷面板里那个，副作用只走一处。
-        // 独立的设置窗口里没有快捷面板：直接按 opts.key 写
-        return switchRow(Object.assign({}, opts, {
-            set: (next) => {
-                const legacy = document.getElementById(`${prefix}-toggle-${legacyId}`);
-                const checkbox = document.getElementById(`${prefix}-${legacyId}`);
-                if (legacy && checkbox) {
-                    // 快捷面板关着的时候别处改过这项，隐藏的旧勾选可能还是旧值；
-                    // 先对齐到当前值再点，点完才一定落到 next，副作用仍只走旧开关那一处
-                    const inverted = checkbox.dataset.nekoInverted === 'true';
-                    checkbox.checked = inverted ? next : !next;
-                    legacy.click();
-                    return undefined;
-                }
-                return sset(opts.key, !!next);
-            }
-        }));
-    }
 
     const PROACTIVE_FREQUENCY = { low: 60, high: 10 };
 
@@ -822,9 +911,10 @@
         // 第一组：主动搭话。总开关就是卡头；下面两项只在它开着时起作用，关着时变淡（仍然能调，方便先配好再开）
         const proactive = groupCard();
         const syncProactive = () => {
-            proactive.setAttribute('data-nk-off', sget('proactiveChatEnabled') === true ? 'false' : 'true');
+            proactive.setAttribute('data-nk-off', sdisplay('proactiveChatEnabled') === true ? 'false' : 'true');
         };
-        const master = proxyRow(prefix, 'proactive-chat', {
+        const master = switchRow({
+            prefix, legacyId: 'proactive-chat',
             key: 'proactiveChatEnabled',
             titleKey: 'settings.toggles.proactiveChat', title: '主动搭话',
             hintKey: 'avatarMenu.settings.chat.proactiveHint', hint: '你不说话的时候，她会自己找话题',
@@ -913,18 +1003,19 @@
         pane.appendChild(reply);
         // 「回复长度」其实是文字回复的护栏上限，在「进阶」里；这里只留两个日常会动的小开关
         const replyChecks = checkGrid(reply);
-        put(replyChecks, legacyToggle(manager, prefix, {
-            id: 'focus-mode',
-            label: tr('settings.toggles.allowInterrupt', '允许打断'),
-            labelKey: 'settings.toggles.allowInterrupt',
-            storageKey: 'focusModeEnabled',
-            inverted: true
-        }, { key: 'allowInterrupt', hintKey: 'avatarMenu.settings.chat.interruptHint', hint: '你一开口，她就停下来听' }));
-        put(replyChecks, legacyToggle(manager, prefix, {
-            id: 'merge-messages',
-            label: tr('settings.toggles.mergeMessages', '合并消息'),
-            labelKey: 'settings.toggles.mergeMessages'
-        }, { key: 'mergeMessagesEnabled', hintKey: 'avatarMenu.settings.advanced.mergeHint', hint: '连着说的几句并成一个气泡' }));
+        replyChecks.appendChild(checkCell({
+            prefix, legacyId: 'focus-mode',
+            key: 'allowInterrupt',
+            inverted: true,
+            titleKey: 'settings.toggles.allowInterrupt', title: '允许打断',
+            hintKey: 'avatarMenu.settings.chat.interruptHint', hint: '你一开口，她就停下来听'
+        }));
+        replyChecks.appendChild(checkCell({
+            prefix, legacyId: 'merge-messages',
+            key: 'mergeMessagesEnabled',
+            titleKey: 'settings.toggles.mergeMessages', title: '合并消息',
+            hintKey: 'avatarMenu.settings.advanced.mergeHint', hint: '连着说的几句并成一个气泡'
+        }));
 
         buildChatWindowCard(pane);
     }
@@ -1404,16 +1495,17 @@
         const expression = groupCard('avatarMenu.settings.avatar.expressionGroup', '神态');
         pane.appendChild(expression);
         const expressionChecks = checkGrid(expression);
-        put(expressionChecks, legacyToggle(manager, prefix, {
-            id: 'avatar-reaction-bubble',
-            label: tr('settings.toggles.avatarReactionBubble', '表情气泡'),
-            labelKey: 'settings.toggles.avatarReactionBubble',
-            storageKey: 'avatarReactionBubbleEnabled'
-        }, { key: 'avatarReactionBubbleEnabled', hintKey: 'avatarMenu.settings.avatar.bubbleHint', hint: '她头顶冒出来的思考和情绪小气泡' }));
+        expressionChecks.appendChild(checkCell({
+            prefix, legacyId: 'avatar-reaction-bubble',
+            key: 'avatarReactionBubbleEnabled',
+            titleKey: 'settings.toggles.avatarReactionBubble', title: '表情气泡',
+            hintKey: 'avatarMenu.settings.avatar.bubbleHint', hint: '她头顶冒出来的思考和情绪小气泡'
+        }));
 
-        const trackingOn = () => sget('mouseTrackingEnabled') !== false;
+        const trackingOn = () => sdisplay('mouseTrackingEnabled') !== false;
         let modeRow = null;
         expressionChecks.appendChild(checkCell({
+            prefix, legacyId: 'mouse-tracking-toggle',
             // 通知各形象、写全局变量、保存，都在读写层里（设置窗口打开时已经把当前形象的管理器交给它）
             key: 'mouseTrackingEnabled',
             titleKey: 'settings.toggles.mouseTracking', title: '跟踪鼠标',
@@ -1443,24 +1535,24 @@
         const cat = groupCard('avatarMenu.settings.avatar.catGroup', '变猫');
         pane.appendChild(cat);
         const catChecks = checkGrid(cat);
-        put(catChecks, legacyToggle(manager, prefix, {
-            id: 'auto-cat',
-            label: tr('settings.toggles.autoCat', '自动变猫'),
-            labelKey: 'settings.toggles.autoCat',
-            tooltipKey: 'settings.toggles.autoCatTooltip'
-        }, { key: 'autoCatEnabled' }));
-        put(catChecks, legacyToggle(manager, prefix, {
-            id: 'cat-audio',
-            label: tr('settings.toggles.catAudio', '猫猫音效'),
-            labelKey: 'settings.toggles.catAudio',
-            tooltipKey: 'settings.toggles.catAudioTooltip'
-        }, { key: 'catAudioEnabled' }));
-        put(catChecks, legacyToggle(manager, prefix, {
-            id: 'gravity-cat',
-            label: tr('settings.toggles.gravityCat', '重力猫猫'),
-            labelKey: 'settings.toggles.gravityCat',
-            tooltipKey: 'settings.toggles.gravityCatTooltip'
-        }, { key: 'gravityCatEnabled' }));
+        catChecks.appendChild(checkCell({
+            prefix, legacyId: 'auto-cat',
+            key: 'autoCatEnabled',
+            titleKey: 'settings.toggles.autoCat', title: '自动变猫',
+            hintKey: 'settings.toggles.autoCatTooltip'
+        }));
+        catChecks.appendChild(checkCell({
+            prefix, legacyId: 'cat-audio',
+            key: 'catAudioEnabled',
+            titleKey: 'settings.toggles.catAudio', title: '猫猫音效',
+            hintKey: 'settings.toggles.catAudioTooltip'
+        }));
+        catChecks.appendChild(checkCell({
+            prefix, legacyId: 'gravity-cat',
+            key: 'gravityCatEnabled',
+            titleKey: 'settings.toggles.gravityCat', title: '重力猫猫',
+            hintKey: 'settings.toggles.gravityCatTooltip'
+        }));
         appendFormRows(cat);
 
         buildEdgePeekCard(pane);
@@ -1622,37 +1714,161 @@
         buildEdgePeekCard(pane);
     }
 
+    // 无 avatar-ui-popup.js 场景下的跨窗 screenshotLocalSave 模块级单例对账器（与 avatar-ui-popup.js 结构对偶）：
+    // 每页最多 1 个 storage 监听 + 按 page store 去重的 1 个订阅，覆盖自点击、在途关窗/切页签/重开隐私页、
+    // 以及外部直接调用 NekoSettingsStore.set('screenshotLocalSave', ...) 等全部路径，写落定后仅补发 1 次 GET 并同步挂载控件。
+    let standaloneScreenshotStorageBound = false;
+    let standaloneScreenshotPendingRefresh = false;
+    let subscribedStandaloneScreenshotStore = null;
+    let unsubscribeStandaloneScreenshotStore = null;
+
+    function getStandalonePageScreenshotStore() {
+        if (typeof window === 'undefined' || window.nekoScreenshotLocalSaveSettings) return null;
+        const current = store();
+        if (!current || current.provider !== 'page' || typeof current.refreshScreenshotLocalSave !== 'function') {
+            return null;
+        }
+        return current;
+    }
+
+    function syncMountedScreenshotLocalSaveEntries() {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        const grids = new Set();
+        document.querySelectorAll('[data-neko-screenshot-local-save-entry]').forEach((entry) => {
+            if (!entry || !entry.isConnected) return;
+            if (typeof entry._nkSync === 'function') entry._nkSync();
+            if (entry.parentElement && entry.parentElement.classList && entry.parentElement.classList.contains('nk-checks')) {
+                grids.add(entry.parentElement);
+            }
+        });
+        if (window.NekoUI && typeof window.NekoUI.fitChecks === 'function') {
+            grids.forEach((grid) => window.NekoUI.fitChecks(grid));
+        }
+    }
+
+    function refreshScreenshotLocalSaveEntryStore(targetStore) {
+        const activeStore = targetStore || store();
+        if (!activeStore || activeStore.provider !== 'page' || typeof activeStore.refreshScreenshotLocalSave !== 'function') {
+            return;
+        }
+        void Promise.resolve(activeStore.refreshScreenshotLocalSave()).then(() => {
+            if (store() !== activeStore) return;
+            syncMountedScreenshotLocalSaveEntries();
+        }, () => {});
+    }
+
+    function ensureStandaloneScreenshotReconciler() {
+        const current = getStandalonePageScreenshotStore();
+        if (!current) return;
+        if (subscribedStandaloneScreenshotStore !== current) {
+            if (typeof unsubscribeStandaloneScreenshotStore === 'function') {
+                try { unsubscribeStandaloneScreenshotStore(); } catch (_) {}
+            }
+            subscribedStandaloneScreenshotStore = current;
+            standaloneScreenshotPendingRefresh = false;
+            unsubscribeStandaloneScreenshotStore = typeof current.subscribe === 'function'
+                ? current.subscribe((detail) => {
+                    if (detail && detail.key && detail.key !== 'screenshotLocalSave') return;
+                    if (getStandalonePageScreenshotStore() !== current) {
+                        standaloneScreenshotPendingRefresh = false;
+                        return;
+                    }
+                    const isStillPending = typeof current.isPending === 'function'
+                        && current.isPending('screenshotLocalSave') === true;
+                    if (standaloneScreenshotPendingRefresh && !isStillPending) {
+                        standaloneScreenshotPendingRefresh = false;
+                        refreshScreenshotLocalSaveEntryStore(current);
+                    }
+                })
+                : null;
+        }
+        if (!standaloneScreenshotStorageBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            standaloneScreenshotStorageBound = true;
+            window.addEventListener('storage', (event) => {
+                if (!event || event.key !== 'nekoScreenshotLocalSaveSync') return;
+                const active = getStandalonePageScreenshotStore();
+                if (!active) {
+                    standaloneScreenshotPendingRefresh = false;
+                    return;
+                }
+                if (typeof active.isPending === 'function' && active.isPending('screenshotLocalSave') === true) {
+                    ensureStandaloneScreenshotReconciler();
+                    standaloneScreenshotPendingRefresh = true;
+                }
+            });
+        }
+    }
+
     function buildPrivacySection(manager, prefix, pane) {
         const screen = groupCard('avatarMenu.settings.privacy.screenGroup', '屏幕');
         pane.appendChild(screen);
-        screen.appendChild(proxyRow(prefix, 'proactive-vision', {
+        screen.appendChild(switchRow({
+            prefix, legacyId: 'proactive-vision',
+            key: 'proactiveVisionEnabled',
+            inverted: false,
             titleKey: 'avatarMenu.quick.screenWatch', title: '看屏幕',
             hintKey: 'avatarMenu.settings.privacy.screenWatchHint', hint: '她能看到你的屏幕，知道你在用哪个窗口',
             // 完整的说明（和主动搭话、话题的关系，关掉以后还能做什么）放在鼠标移上去的提示里
-            tipKey: 'avatarMenu.quick.screenWatchHint',
-            key: 'proactiveVisionEnabled'
+            tipKey: 'avatarMenu.quick.screenWatchHint'
         }));
         const screenChecks = checkGrid(screen);
-        put(screenChecks, legacyToggle(manager, prefix, {
-            id: 'capture-self-ui-mask',
-            label: tr('settings.toggles.captureSelfUiMask', '截图遮住聊天记录'),
-            labelKey: 'settings.toggles.captureSelfUiMask',
-            tooltipKey: 'settings.toggles.captureSelfUiMaskTooltip',
-            storageKey: 'captureSelfUiMaskEnabled'
-        }, { key: 'captureSelfUiMaskEnabled', hintKey: 'avatarMenu.settings.privacy.maskHint', hint: '尽量涂掉聊天记录再发给模型，涂不上就原样发出，输入框不涂' }));
-        const localSave = legacyToggle(manager, prefix, {
-            id: 'screenshot-local-save',
-            label: tr('settings.toggles.screenshotLocalSave', '保存截图到本地'),
-            labelKey: 'settings.toggles.screenshotLocalSave',
-            tooltipKey: 'settings.toggles.screenshotLocalSaveTooltip'
-        }, { hintKey: 'avatarMenu.settings.privacy.localSaveHint', hint: '手动截的图同时存一份到图片文件夹' });
-        // 「保存截图到本地」的读写还在旧开关项自己手里（它要先问后端、可能弹出选文件夹），读写层里还没有它：
-        // 独立的设置窗口里这一项先不显示
-        const parts = window.NekoAvatarPopupParts;
-        if (localSave && parts && typeof parts.attachScreenshotLocalSaveEntry === 'function') {
-            parts.attachScreenshotLocalSaveEntry(localSave);
+        screenChecks.appendChild(checkCell({
+            prefix, legacyId: 'capture-self-ui-mask',
+            key: 'captureSelfUiMaskEnabled',
+            titleKey: 'settings.toggles.captureSelfUiMask', title: '截图遮住聊天记录',
+            hintKey: 'avatarMenu.settings.privacy.maskHint', hint: '尽量涂掉聊天记录再发给模型，涂不上就原样发出，输入框不涂',
+            tipKey: 'settings.toggles.captureSelfUiMaskTooltip'
+        }));
+        // 「保存截图到本地」：仅在后端确认本机直连（/api/screenshot/available）时显示，
+        // 远端 / 代理部署与独立设置窗不可用时保持隐藏；读写与串行写队列全部由 NekoSettingsStore 托管。
+        const currentStore = store();
+        const localSave = checkCell({
+            prefix, legacyId: 'screenshot-local-save',
+            key: 'screenshotLocalSave',
+            titleKey: 'settings.toggles.screenshotLocalSave', title: '保存截图到本地',
+            hintKey: 'avatarMenu.settings.privacy.localSaveHint', hint: '手动截的图同时存一份到图片文件夹',
+            tipKey: 'settings.toggles.screenshotLocalSaveTooltip',
+            isDisabled: () => !savailable('screenshotLocalSave') || spending('screenshotLocalSave'),
+            onSync: (cell) => {
+                cell.style.display = savailable('screenshotLocalSave') ? '' : 'none';
+            },
+            onSettled: (result) => {
+                if (result && result.ok === false && result.stale !== true && typeof window.showStatusToast === 'function') {
+                    window.showStatusToast(
+                        tr('settings.toggles.screenshotLocalSaveFailed', '保存截图到本地设置更新失败，请稍后重试'),
+                        3000
+                    );
+                }
+                // 最小化 mock store（无 subscribe）的兜底消费；正常 store 已由模块级订阅率先清零，不重复发 GET。
+                if (standaloneScreenshotPendingRefresh && !spending('screenshotLocalSave')) {
+                    const active = getStandalonePageScreenshotStore();
+                    standaloneScreenshotPendingRefresh = false;
+                    if (active) refreshScreenshotLocalSaveEntryStore(active);
+                }
+            }
+        });
+        localSave.setAttribute('data-neko-screenshot-local-save-entry', '');
+        screenChecks.appendChild(localSave);
+        ensureStandaloneScreenshotReconciler();
+        if (currentStore && currentStore.provider === 'page') {
+            if (
+                window.nekoScreenshotLocalSaveSettings
+                && typeof window.nekoScreenshotLocalSaveSettings.refresh === 'function'
+            ) {
+                // 有弹窗模块时统一走其 refresh 入口：非 pending 立即探测并同步旧版 getState() 快照；
+                // 若当前有在途写入，则登记 pendingRefreshAfterSave 待写入落定后补查一次。
+                void Promise.resolve(window.nekoScreenshotLocalSaveSettings.refresh({ force: true })).then(() => {
+                    syncMountedScreenshotLocalSaveEntries();
+                }, () => {});
+            } else if (spending('screenshotLocalSave')) {
+                if (getStandalonePageScreenshotStore()) {
+                    standaloneScreenshotPendingRefresh = true;
+                }
+            } else {
+                refreshScreenshotLocalSaveEntryStore(currentStore);
+            }
         }
-        put(screenChecks, localSave);
+        const parts = window.NekoAvatarPopupParts;
 
         // 声纹和屏幕无关，单独一张没有卡头的卡（这一项被关掉时整张卡跟着不显示，样式里处理）
         const identity = groupCard();
@@ -1949,22 +2165,22 @@
         visitCard._nkSync();
         follow(visitCard, ['visitEnabled']);
         pane.appendChild(visitCard);
-        const visitEnabled = legacyToggle(manager, prefix, {
-            id: 'visit-enabled',
-            label: tr('visit.settings.groupTitle', '串门'),
-            labelKey: 'visit.settings.groupTitle',
-            tooltipKey: 'visit.settings.enabledTooltip',
-            storageKey: 'visitEnabled'
-        }, { key: 'visitEnabled', variant: 'master', hintKey: 'avatarMenu.settings.social.visitHint', hint: '她可以去别人家串门，也能接待来访' });
+        const visitEnabled = switchRow({
+            prefix, legacyId: 'visit-enabled',
+            key: 'visitEnabled',
+            titleKey: 'visit.settings.groupTitle', title: '串门',
+            hintKey: 'avatarMenu.settings.social.visitHint', hint: '她可以去别人家串门，也能接待来访',
+            tipKey: 'visit.settings.enabledTooltip'
+        });
         visitEnabled.classList.add('nk-setrow--head');
         visitCard.appendChild(visitEnabled);
-        const visitVoice = legacyToggle(manager, prefix, {
-            id: 'visit-voice',
-            label: tr('visit.settings.voice', '串门时出声'),
-            labelKey: 'visit.settings.voice',
-            tooltipKey: 'visit.settings.voiceTooltip',
-            storageKey: 'visitVoiceEnabled'
-        }, { key: 'visitVoiceEnabled', hintKey: 'avatarMenu.settings.social.visitVoiceHint', hint: '她在别人家说的话，你在家也听得见' });
+        const visitVoice = checkCell({
+            prefix, legacyId: 'visit-voice',
+            key: 'visitVoiceEnabled',
+            titleKey: 'visit.settings.voice', title: '串门时出声',
+            hintKey: 'avatarMenu.settings.social.visitVoiceHint', hint: '她在别人家说的话，你在家也听得见',
+            tipKey: 'visit.settings.voiceTooltip'
+        });
         checkGrid(visitCard).appendChild(visitVoice);
         // 出镜构图、画质、自我介绍：读写还是串门模块自己的，这里只按统一的行来摆（原来是它塞进来的一块旧控件，右边对不齐）
         if (savailable('visitCrop')) {
@@ -2473,7 +2689,7 @@
         return root;
     }
 
-    // 换模型、她离开时，旧的圆钮和弹窗会被拆掉重建：窗口里引用的是旧的开关项，一并关掉
+    // 换模型、她离开时，形象侧圆钮和弹窗会被拆掉重建：顺手关掉页内设置窗
     window.addEventListener('live2d-goodbye-click', () => closeSettings(true));
 
     window.NekoAvatarMenu = {
@@ -2485,9 +2701,9 @@
         // 给另外的分区文件用的零件：和这个文件里各分区用的是同一套，行的样子、读写、跟着重画都在里面
         kit: {
             tr, el, textNode, icon, onActivate,
-            store, sget, sset, spreview, savailable, scanRun, srun, bound, follow, put,
+            store, sget, sdisplay, sset, spreview, savailable, scanRun, srun, bound, follow, put,
             groupCard, checkGrid, checkCell, rowShell, applyTip,
-            switchRow, trackRow, sliderRow, selectRow, linkRow, actionRow, buildCard
+            pillRow, switchRow, trackRow, sliderRow, selectRow, linkRow, actionRow, buildCard
         }
     };
 })();

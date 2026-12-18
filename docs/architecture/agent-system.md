@@ -259,7 +259,7 @@ Managers and the Agent Server initialize these switches off. Persisted runtime i
 | ZeroMQ bridge and ACK/retry | `main_logic/agent_event_bus.py` |
 | Dispatch, query, turn check | `nekopower/host/task_brain.py` |
 | Plugin selection and the decision model | `nekopower/host/selection.py`, `decision.py` |
-| Ledger, outbox, reports, growth | `nekopower/host/ledger.py`, `outbox.py`, `reports.py`, `growth.py` |
+| Ledger, outbox, reports, growth | `nekopower/host/ledger/`, `outbox.py`, `reports.py`, `growth.py` |
 | Where a new commission goes, families, leaders and members | `nekopower/host/orchestrator.py`, `families.py`, `tests/unit/nekopower/fixtures/orchestrator_scenarios.json` |
 | Worktrees, branch/PR landing, dependency links, non-git copies | `nekopower/host/worktrees.py`, `_copy_trees.py`, `tree_work.py` |
 | Presets and templates, cards, the board, the form for summoning a familiar | `nekopower/host/templates.py`, `board.py`, `drafts.py`, `config/prompts/prompts_nekopower_presets.py` |

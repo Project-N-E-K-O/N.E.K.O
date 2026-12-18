@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 
@@ -31,6 +32,7 @@ from ._shared import (
     logger,
     time,
 )
+from ._transport_contract import resolve_realtime_transport_adapter
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,7 @@ class _ToolBatchEntry:
     # the race against a tool that finishes right after being abandoned and
     # its result would still be collected.
     abandoned: bool = False
+    announced_voice: bool = False
 
 
 @dataclass
@@ -153,7 +156,7 @@ class _ToolingMixin:
             return False
         if owner.scope_generation != getattr(self, "_tool_scope_generation", 0):
             return False
-        live_session = self._gemini_session if self._is_gemini else self.ws
+        live_session = resolve_realtime_transport_adapter(self).live_handle(self)
         if owner.provider_session is not live_session:
             return False
         if owner.host_turn_id is None:
@@ -182,7 +185,7 @@ class _ToolingMixin:
     def _tool_task_connection_is_current(self, owner: _ToolTaskOwner) -> bool:
         """Keep cancellation on the captured connection, independent of turn scope."""
 
-        live_session = self._gemini_session if self._is_gemini else self.ws
+        live_session = resolve_realtime_transport_adapter(self).live_handle(self)
         return bool(
             owner.connection_generation == self._connection_generation
             and owner.provider_session is live_session
@@ -363,10 +366,27 @@ class _ToolingMixin:
             if registry.get(batch.registry_key) is batch:
                 registry.pop(batch.registry_key, None)
 
+    @property
+    def delivering_scoped_transcript(self) -> bool:
+        """Only the native callback for an already identified utterance."""
+        return self._scoped_transcript_task is not None and self._scoped_transcript_task is asyncio.current_task()
+
+    def capture_voice_tool(self, call: ToolCall) -> Callable[[], bool] | None:
+        """Reuse the owner of a live tool from an identified speech start."""
+        entry = self._tool_batch_entries_by_task().get(asyncio.current_task())
+        if entry is None or entry.call is not call or not entry.announced_voice:
+            return None
+        owner = entry.owner
+        return lambda: self._tool_task_owner_is_current(owner)
+
     def _advance_tool_scope(self) -> tuple[asyncio.Task, ...]:
         """Retire every tool owned by the preceding user/connection scope."""
 
         self._tool_scope_generation = getattr(self, "_tool_scope_generation", 0) + 1
+        self._identified_voice_scope = None
+        self._pending_voice_origin = None
+        self._announced_voice_epoch = None
+        self._scoped_transcript_task = None
         getattr(self, "_cancelled_tool_call_ids", set()).clear()
         # Batches are keyed by the scope they were opened in, so the entries
         # below could never be matched again anyway; dropping them keeps the
@@ -685,7 +705,13 @@ class _ToolingMixin:
 
         task = self._create_tool_task(_run(), call_ids=(call.call_id,))
         batch = self._open_raw_tool_batch(owner, response_id)
-        self._register_tool_batch_entry(batch, call, owner, task)
+        entry = self._register_tool_batch_entry(batch, call, owner, task)
+        # Capture at dispatch: response.done can clear the live ID before the
+        # handler runs. Seeing an announcement on an earlier reply is insufficient.
+        entry.announced_voice = (
+            response_id is not None and response_id == self._current_response_id
+            and self._announced_voice_epoch == self._current_turn_epoch
+        )
         if batch.collector is None:
             self._register_tool_batch_collector(
                 batch,
@@ -700,7 +726,13 @@ class _ToolingMixin:
     ) -> None:
         results = await self._collect_tool_batch(batch, owner)
         if results:
-            await self._send_tool_results_openai_realtime(results, owner=owner)
+            # One continuation covers the whole batch. Sending an answer
+            # cannot turn an unverified parent into a known voice request.
+            await self._send_tool_results_openai_realtime(
+                results,
+                owner=owner,
+                announced_voice=all(entry.announced_voice for entry in batch.entries),
+            )
 
     def _start_gemini_tool_batch(
         self,
@@ -764,9 +796,10 @@ class _ToolingMixin:
         """Push the current tools list to the connected session
         mid-conversation. Caller is responsible for calling this only
         after the session is connected."""
-        if not self.ws and not self._gemini_session:
+        transport = resolve_realtime_transport_adapter(self)
+        if not transport.is_connected(self):
             return
-        if self._is_gemini:
+        if not transport.capabilities.supports_mid_session_tool_update:
             # Gemini Live API does not support session.update mid-session;
             # tool list is fixed at connect time. Log + ignore.
             logger.info("apply_tools_to_session: Gemini Live does not support mid-session tools update — ignoring")
@@ -879,6 +912,7 @@ class _ToolingMixin:
         results: List[ToolResult],
         *,
         owner: _ToolTaskOwner | None = None,
+        announced_voice: bool = False,
     ) -> None:
         """OpenAI Realtime / GLM Realtime / StepFun / Qwen / Free —
         send every tool result of one provider response as
@@ -926,6 +960,9 @@ class _ToolingMixin:
 
         async def _send_owned_event(event: Dict[str, Any]) -> None:
             is_cancel = event.get("type") == "response.cancel"
+            # An item-driven continuation can start before send_event returns.
+            if not is_cancel and owner.scope_generation == self._identified_voice_scope:
+                self._pending_voice_origin = ("tool_result", owner.scope_generation) if announced_voice else None
             await self.send_event(
                 event,
                 send_guard=(

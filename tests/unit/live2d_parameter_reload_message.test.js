@@ -5,13 +5,25 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { loadRuntime, createMao, deferred } = require('./fixtures/live2d_runtime_fixture.cjs');
 
-const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-interpage/bootstrap-resources-and-model-reload.js'), 'utf8');
-const start = source.indexOf('    I.handleReloadModelParametersMessage = async function');
-const end = source.indexOf('    /**', start);
+const repoRoot = path.resolve(__dirname, '../..');
+const {
+    readMigratedPartSource,
+    resolveMigratedPartPath,
+} = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+
+const source = readMigratedPartSource(
+    'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+    { repoRoot, transpile: true },
+);
+const start = source.indexOf('async function handleReloadModelParametersMessage(');
+const end = source.indexOf('function _injectMotionGroupSafely(', start);
 assert.ok(start >= 0 && end > start, 'production parameter reload handler must exist');
 // Preserve source offsets for useful stack traces and changed-line coverage.
-const handlerSource = source.slice(0, start).replace(/[^\r\n]/g, ' ') + source.slice(start, end);
-const handlerFilename = path.join(__dirname, '../../static/app/app-interpage/bootstrap-resources-and-model-reload.js');
+const handlerSource = `${source.slice(0, start).replace(/[^\r\n]/g, ' ')}${source.slice(start, end)}\nI.handleReloadModelParametersMessage = handleReloadModelParametersMessage;`;
+const handlerFilename = resolveMigratedPartPath(
+    'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+    { repoRoot },
+);
 
 function harness() {
     const coreModel = {};
@@ -28,8 +40,10 @@ function harness() {
         reloadModelParameters: async () => ({ applied: true }),
     };
     let fallbackCalls = 0;
+    const handleModelReload = async () => { fallbackCalls++; };
     const context = { console: { warn() {}, log() {} },
-        I: { handleModelReload: async () => { fallbackCalls++; } },
+        handleModelReload,
+        I: { handleModelReload },
         window: { live2dManager: manager } };
     vm.createContext(context);
     vm.runInContext(handlerSource, context, { filename: handlerFilename });
@@ -117,8 +131,10 @@ async function actualHandler() {
     const runtime = await loadRuntime();
     const fixture = createMao(runtime);
     let fallbackCalls = 0;
+    const handleModelReload = async () => { fallbackCalls++; };
     runtime.context.live2dManager = fixture.manager;
-    runtime.context.I = { handleModelReload: async () => { fallbackCalls++; } };
+    runtime.context.handleModelReload = handleModelReload;
+    runtime.context.I = { handleModelReload };
     vm.runInContext(handlerSource, runtime.context, { filename: handlerFilename });
     return { fixture, runtime, get fallbackCalls() { return fallbackCalls; },
         run: () => runtime.context.I.handleReloadModelParametersMessage({ model_name: 'mao_pro',

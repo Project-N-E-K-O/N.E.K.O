@@ -32,6 +32,8 @@
         queueToken: 0, pendingTurn: null, pendingEnd: null, channel: null, hostReadyTimer: 0,
         draftRestore: null, ordinaryDraftRestore: null, composerVisibilityRestore: null,
         chatSurfaceModeRestore: null, windowClaimed: false,
+        theaterLeaseId: '', theaterLeaseCompactState: '', theaterLeaseState: 'idle',
+        theaterLeaseRequestToken: 0, theaterLeaseRetryAttempt: 0,
         errorMessage: '', tokenUsage: null, endInFlight: null
     };
     var launchRequests = Object.create(null);
@@ -66,7 +68,13 @@
     var PEER_SPEECH_ALLOWLIST_MIN_TTL_MS = 1000;
     var PEER_SPEECH_ALLOWLIST_MAX_TTL_MS = 120000;
     var speechAllowlistRefreshTimer = 0;
+    var speechAllowlistPublishSeq = 0;
     var speechEventRelays = [];
+    var THEATER_LEASE_RENEW_INTERVAL_MS = 15000;
+    var THEATER_LEASE_RETRY_BASE_MS = 5000;
+    var THEATER_LEASE_RETRY_MAX_MS = 30000;
+    var theaterLeaseRenewTimer = 0;
+    var theaterLeaseRetryTimer = 0;
 
     function t(key, fallback) {
         if (typeof window.t === 'function') {
@@ -75,8 +83,61 @@
         }
         return fallback;
     }
+    var THEATER_RUNTIME_BUS_TOPIC = 'theater-runtime';
+    var THEATER_MIRROR_BUS_TOPIC = 'theater-mirror';
+    var SELECTOR_MIRRORED_ACTIONS = Object.freeze({
+        'theater:host-candidate': true,
+        'theater:start-accepted': true,
+        'theater:launch-ready': true,
+        'theater:start-ready': true,
+        'theater:start-failed': true,
+        'theater:post-end': true
+    });
+    function getCrossWindowBus() {
+        var bus = window.nekoCrossWindowBus;
+        return (bus && typeof bus.publish === 'function' && typeof bus.subscribe === 'function') ? bus : null;
+    }
     function postMessage(message) {
         var payload = transport.createMessage('theater-runtime', message);
+        var allowlistSeq = 0;
+        if (payload.action === 'theater:speech-allowlist') {
+            speechAllowlistPublishSeq += 1;
+            allowlistSeq = speechAllowlistPublishSeq;
+        }
+        var bus = getCrossWindowBus();
+        if (bus) {
+            var publishResult = bus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' });
+            if (publishResult && publishResult.ok === true) {
+                if (state.channel && SELECTOR_MIRRORED_ACTIONS[payload.action]) {
+                    try { state.channel.postMessage(Object.assign({}, payload, { __nekoBusMirrored: true })); } catch (_) {}
+                }
+                if (
+                    payload.action === 'theater:speech-allowlist'
+                    && Array.isArray(payload.request_ids)
+                    && payload.request_ids.length === 0
+                    && publishResult.ack
+                    && typeof publishResult.ack.then === 'function'
+                ) {
+                    publishResult.ack.then(function (ackResult) {
+                        if (ackResult && ackResult.ok === true) return;
+                        if (allowlistSeq !== speechAllowlistPublishSeq) return;
+                        var retryBus = getCrossWindowBus();
+                        var retryRes = retryBus
+                            ? retryBus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' })
+                            : null;
+                        if (!(retryRes && retryRes.ok === true) && state.channel) {
+                            try { state.channel.postMessage(payload); } catch (_) {}
+                        }
+                    }, function () {
+                        if (allowlistSeq !== speechAllowlistPublishSeq) return;
+                        if (state.channel) {
+                            try { state.channel.postMessage(payload); } catch (_) {}
+                        }
+                    });
+                }
+                return payload;
+            }
+        }
         if (state.channel) { try { state.channel.postMessage(payload); } catch (_) {} }
         return payload;
     }
@@ -101,7 +162,7 @@
     }
     function relayLaunchToDesktopChat(message) {
         var launchId = String(message && message.launch_id || '');
-        if (!launchId || !state.channel) return false;
+        if (!launchId || (!getCrossWindowBus() && !state.channel)) return false;
         stopDesktopLaunchRelay(launchId);
         var attempts = 0;
         function relay() {
@@ -147,6 +208,195 @@
     function captureChatSurfaceMode(chatHost) {
         if (state.chatSurfaceModeRestore !== null || !chatHost || typeof chatHost.getChatSurfaceMode !== 'function') return;
         state.chatSurfaceModeRestore = String(chatHost.getChatSurfaceMode() || 'compact');
+    }
+    function stopTheaterLeaseRenewal() {
+        if (theaterLeaseRenewTimer) {
+            window.clearInterval(theaterLeaseRenewTimer);
+            theaterLeaseRenewTimer = 0;
+        }
+    }
+    function stopTheaterLeaseRetry() {
+        if (theaterLeaseRetryTimer) {
+            window.clearTimeout(theaterLeaseRetryTimer);
+            theaterLeaseRetryTimer = 0;
+        }
+    }
+    function scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact) {
+        stopTheaterLeaseRetry();
+        if (!state.active) {
+            state.theaterLeaseState = 'idle';
+            state.theaterLeaseId = '';
+            state.theaterLeaseCompactState = '';
+            state.theaterLeaseRetryAttempt = 0;
+            return;
+        }
+        var attempt = state.theaterLeaseRetryAttempt;
+        var delayMs = Math.min(THEATER_LEASE_RETRY_MAX_MS, THEATER_LEASE_RETRY_BASE_MS * Math.pow(2, attempt));
+        state.theaterLeaseRetryAttempt = attempt + 1;
+        state.theaterLeaseId = expectedLeaseId;
+        state.theaterLeaseCompactState = desiredCompact;
+        if (typeof window.setTimeout !== 'function') {
+            state.theaterLeaseState = 'idle';
+            return;
+        }
+        state.theaterLeaseState = 'backoff';
+        var scheduledToken = state.theaterLeaseRequestToken;
+        theaterLeaseRetryTimer = window.setTimeout(function () {
+            theaterLeaseRetryTimer = 0;
+            if (
+                !state.active
+                || scheduledToken !== state.theaterLeaseRequestToken
+                || state.theaterLeaseState !== 'backoff'
+                || state.theaterLeaseId !== expectedLeaseId
+                || state.theaterLeaseCompactState !== desiredCompact
+            ) {
+                return;
+            }
+            state.theaterLeaseState = 'idle';
+            var activeHost = host();
+            if (activeHost && typeof activeHost.acquireLease === 'function') {
+                claimTheaterLease(activeHost, desiredCompact);
+            } else {
+                scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            }
+        }, delayMs);
+    }
+    function recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew) {
+        if (
+            !state.active
+            || tokenAtRenew !== state.theaterLeaseRequestToken
+            || state.theaterLeaseId !== activeLeaseId
+        ) {
+            return;
+        }
+        stopTheaterLeaseRenewal();
+        state.theaterLeaseState = 'idle';
+        state.theaterLeaseId = '';
+        state.theaterLeaseCompactState = '';
+        state.theaterLeaseRetryAttempt = 0;
+        var activeHost = host();
+        if (activeHost && typeof activeHost.acquireLease === 'function') {
+            claimTheaterLease(activeHost, activeCompactState);
+        } else {
+            scheduleTheaterLeaseRetry(activeLeaseId, activeCompactState);
+        }
+    }
+    function ensureTheaterLeaseRenewal() {
+        if (theaterLeaseRenewTimer || state.theaterLeaseState !== 'active' || !state.theaterLeaseId) return;
+        var proto = window.nekoChatSurfaceProtocol;
+        if (!proto || typeof proto.isSupported !== 'function' || !proto.isSupported() || typeof proto.dispatchCommand !== 'function') {
+            return;
+        }
+        theaterLeaseRenewTimer = window.setInterval(function () {
+            if (!state.active || state.theaterLeaseState !== 'active' || !state.theaterLeaseId) {
+                stopTheaterLeaseRenewal();
+                return;
+            }
+            var activeLeaseId = state.theaterLeaseId;
+            var activeCompactState = state.theaterLeaseCompactState;
+            var tokenAtRenew = state.theaterLeaseRequestToken;
+            try {
+                Promise.resolve(proto.dispatchCommand({
+                    kind: 'renew-lease',
+                    owner: 'theater',
+                    leaseId: activeLeaseId
+                })).then(function (reply) {
+                    if (reply && reply.accepted === false) {
+                        recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+                    }
+                }).catch(function () {
+                    recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+                });
+            } catch (_) {
+                recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+            }
+        }, THEATER_LEASE_RENEW_INTERVAL_MS);
+    }
+    function claimTheaterLease(chatHost, compactState) {
+        if (!state.active || !chatHost || typeof chatHost.acquireLease !== 'function') return;
+        var desiredCompact = compactState === 'input' ? 'input' : 'default';
+        var expectedLeaseId = 'theater:' + String(state.sessionId || runtimeInstanceId);
+        var sameTarget = state.theaterLeaseId === expectedLeaseId
+            && state.theaterLeaseCompactState === desiredCompact;
+        if (
+            sameTarget
+            && (
+                state.theaterLeaseState === 'active'
+                || state.theaterLeaseState === 'acquiring'
+                || state.theaterLeaseState === 'backoff'
+            )
+        ) {
+            return;
+        }
+        if (!sameTarget) {
+            stopTheaterLeaseRetry();
+            state.theaterLeaseRetryAttempt = 0;
+        }
+        stopTheaterLeaseRenewal();
+        state.theaterLeaseRequestToken += 1;
+        var requestToken = state.theaterLeaseRequestToken;
+        var res = null;
+        try {
+            res = chatHost.acquireLease({
+                owner: 'theater',
+                leaseId: expectedLeaseId,
+                desiredPresentation: 'expanded',
+                desiredCompactState: desiredCompact
+            });
+        } catch (_) {
+            scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            return;
+        }
+        if (res && res.delegatedToHost && res.promise && typeof res.promise.then === 'function') {
+            stopTheaterLeaseRetry();
+            state.theaterLeaseId = expectedLeaseId;
+            state.theaterLeaseCompactState = desiredCompact;
+            state.theaterLeaseState = 'acquiring';
+            Promise.resolve(res.promise).then(function (reply) {
+                if (requestToken !== state.theaterLeaseRequestToken || !state.active) return;
+                if (reply && reply.accepted === true) {
+                    state.theaterLeaseRetryAttempt = 0;
+                    stopTheaterLeaseRetry();
+                    state.theaterLeaseState = 'active';
+                    ensureTheaterLeaseRenewal();
+                } else {
+                    stopTheaterLeaseRenewal();
+                    scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+                }
+            }).catch(function () {
+                if (requestToken !== state.theaterLeaseRequestToken) return;
+                stopTheaterLeaseRenewal();
+                scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            });
+            return;
+        }
+        if (res && res.accepted === false) {
+            stopTheaterLeaseRenewal();
+            scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            return;
+        }
+        state.theaterLeaseRetryAttempt = 0;
+        stopTheaterLeaseRetry();
+        state.theaterLeaseId = expectedLeaseId;
+        state.theaterLeaseCompactState = desiredCompact;
+        state.theaterLeaseState = 'active';
+        ensureTheaterLeaseRenewal();
+    }
+    function releaseTheaterLease(chatHost) {
+        var leaseId = state.theaterLeaseId;
+        stopTheaterLeaseRenewal();
+        stopTheaterLeaseRetry();
+        state.theaterLeaseRequestToken += 1;
+        state.theaterLeaseId = '';
+        state.theaterLeaseCompactState = '';
+        state.theaterLeaseState = 'idle';
+        state.theaterLeaseRetryAttempt = 0;
+        if (!leaseId) return;
+        var targetHost = chatHost || host();
+        if (!targetHost || typeof targetHost.releaseLease !== 'function') return;
+        try {
+            targetHost.releaseLease('theater', { leaseId: leaseId });
+        } catch (_) {}
     }
     function restoreChatSurfaceMode(chatHost) {
         var mode = state.chatSurfaceModeRestore;
@@ -658,7 +908,23 @@
     // find the channel open.
     var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
     function openMirrorChannel() {
-        if (mirrorChan || typeof BroadcastChannel === 'undefined') return mirrorChan;
+        if (mirrorChan) return mirrorChan;
+        var bus = getCrossWindowBus();
+        if (bus) {
+            var unsub = bus.subscribe(THEATER_MIRROR_BUS_TOPIC, function (envelope) {
+                onMirrorMessage({ data: envelope && envelope.payload });
+            });
+            mirrorChan = {
+                postMessage: function (payload) {
+                    return bus.publish(THEATER_MIRROR_BUS_TOPIC, payload, { targetScope: 'pet' });
+                },
+                close: function () {
+                    if (typeof unsub === 'function') { unsub(); unsub = null; }
+                }
+            };
+            return mirrorChan;
+        }
+        if (typeof BroadcastChannel === 'undefined') return null;
         try { mirrorChan = new BroadcastChannel('neko-gal-mirror'); } catch (_) { mirrorChan = null; }
         if (mirrorChan) mirrorChan.onmessage = onMirrorMessage;
         return mirrorChan;
@@ -668,14 +934,100 @@
         return !!(state.active && mirrorChan && Date.now() - mirrorAliveAt < 3500
             && c && typeof c.enabled === 'function' && c.enabled() && desktopRuntimeRole() === 'compact');
     }
+    function buildTrimmedMirrorProps(viewProps, keepHistoryCount) {
+        var tp = viewProps && viewProps.theaterPresentation;
+        if (!tp || !Array.isArray(tp.history)) return viewProps;
+        return Object.assign({}, viewProps, {
+            theaterPresentation: Object.assign({}, tp, {
+                history: tp.history.slice(tp.history.length - keepHistoryCount)
+            })
+        });
+    }
+    function watchMirrorPropsAck(res, sessionId, propsKey) {
+        if (!res || typeof res !== 'object' || !res.ack || typeof res.ack.then !== 'function') {
+            return;
+        }
+        res.ack.then(function (ackResult) {
+            if (ackResult && ackResult.ok === true) return;
+            if (state.sessionId === sessionId && mirrorLast === propsKey) {
+                releaseMirror();
+            }
+        }, function () {
+            if (state.sessionId === sessionId && mirrorLast === propsKey) {
+                releaseMirror();
+            }
+        });
+    }
+    function publishMirrorProps(viewProps, sessionId, propsKey) {
+        var res;
+        try {
+            res = mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId });
+        } catch (_) {
+            return false;
+        }
+        if (!(res && typeof res === 'object' && res.ok === false)) {
+            watchMirrorPropsAck(res, sessionId, propsKey);
+            return true;
+        }
+        if (res.reason === 'payload-too-large') {
+            var tp = viewProps && viewProps.theaterPresentation;
+            var history = tp && Array.isArray(tp.history) ? tp.history : null;
+            if (history && history.length > 1) {
+                var bus = getCrossWindowBus();
+                var lo = 1, hi = history.length - 1, best = 0;
+                if (bus && typeof bus.validateMessage === 'function') {
+                    while (lo <= hi) {
+                        var mid = Math.floor((lo + hi) / 2);
+                        var candidate = {
+                            t: 'props',
+                            props: buildTrimmedMirrorProps(viewProps, mid),
+                            sessionId: state.sessionId
+                        };
+                        var check = bus.validateMessage({
+                            protocolVersion: 1,
+                            topic: THEATER_MIRROR_BUS_TOPIC,
+                            targetScope: 'pet',
+                            payload: candidate
+                        });
+                        if (check && check.ok) {
+                            best = mid;
+                            lo = mid + 1;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    if (best > 0) {
+                        try {
+                            var retryRes = mirrorChan.postMessage({
+                                t: 'props',
+                                props: buildTrimmedMirrorProps(viewProps, best),
+                                sessionId: state.sessionId
+                            });
+                            if (!(retryRes && typeof retryRes === 'object' && retryRes.ok === false)) {
+                                watchMirrorPropsAck(retryRes, sessionId, propsKey);
+                                return true;
+                            }
+                            return false;
+                        } catch (_) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
     function mirrorProps(viewProps) {
         if (!mirrorActive()) { if (mirrorHidden) releaseMirror(); return; }
         // The session is part of the key: a replaced session with identical props still reaches the mirror.
         var key = state.sessionId + '\u0001' + JSON.stringify(viewProps);
         if (key !== mirrorLast) {
-            mirrorLast = key;
             // The session travels with the box, and comes back with every input from it.
-            try { mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId }); } catch (_) {}
+            if (!publishMirrorProps(viewProps, state.sessionId, key)) {
+                releaseMirror();
+                return;
+            }
+            mirrorLast = key;
         }
         if (!mirrorHidden && state.phase !== 'loading') {
             mirrorHidden = true;
@@ -753,10 +1105,16 @@
         chatHost.setViewProps(viewProps);
         mirrorProps(viewProps);
         claimComposerVisibility(chatHost);
+        if (state.active) {
+            claimTheaterLease(chatHost, compactState);
+        }
         // 打字机每个字都会渲染；openWindow 会重挂窗口并重新请求普通 Galgame 选项，每个 Session 只需打开一次。
         if (state.active && !state.windowClaimed && typeof chatHost.openWindow === 'function') {
             state.windowClaimed = true;
-            chatHost.openWindow();
+            chatHost.openWindow({
+                source: 'theater',
+                desiredCompactState: 'input'
+            });
         }
         return true;
     }
@@ -1560,6 +1918,7 @@
         committedSnapshot = null;
         rememberPointer();
         var chatHost = host();
+        releaseTheaterLease(chatHost);
         restoreComposerVisibility(chatHost);
         restoreChatSurfaceMode(chatHost);
         if (chatHost && typeof chatHost.setViewProps === 'function') {
@@ -1980,11 +2339,50 @@
     };
     window.nekoTheaterRuntime = runtime;
 
+    var theaterBusUnsubscribers = [];
+    var initialBus = getCrossWindowBus();
+    if (initialBus) {
+        theaterBusUnsubscribers.push(initialBus.subscribe(THEATER_RUNTIME_BUS_TOPIC, function (envelope) {
+            if (!envelope || !envelope.payload) return;
+            handleCrossWindowMessage({ data: envelope.payload });
+        }));
+        theaterBusUnsubscribers.push(initialBus.subscribe('interpage', function (envelope) {
+            if (!envelope || !envelope.payload || envelope.payload.action !== 'catgirl_switched') return;
+            handleCrossWindowMessage({ data: envelope.payload });
+        }));
+    }
     if (typeof BroadcastChannel !== 'undefined') {
-        try { state.channel = new BroadcastChannel('neko_page_channel'); state.channel.addEventListener('message', handleCrossWindowMessage); } catch (_) { state.channel = null; }
+        try {
+            state.channel = new BroadcastChannel('neko_page_channel');
+            state.channel.addEventListener('message', function (event) {
+                if (initialBus && event && event.data && event.data.__nekoBusMirrored === true) return;
+                handleCrossWindowMessage(event);
+            });
+        } catch (_) { state.channel = null; }
     }
     window.addEventListener('message', handleCrossWindowMessage);
-    window.addEventListener('pagehide', withdrawSpeechAllowlistOnUnload);
+    window.addEventListener('pagehide', function (event) {
+        withdrawSpeechAllowlistOnUnload();
+        releaseTheaterLease();
+        if (event && event.persisted) return;
+        while (theaterBusUnsubscribers.length) {
+            var unsub = theaterBusUnsubscribers.pop();
+            try { if (typeof unsub === 'function') unsub(); } catch (_) {}
+        }
+        if (mirrorChan && typeof mirrorChan.close === 'function') {
+            try { mirrorChan.close(); } catch (_) {}
+            mirrorChan = null;
+        }
+        if (state.channel && typeof state.channel.close === 'function') {
+            try { state.channel.close(); } catch (_) {}
+            state.channel = null;
+        }
+    });
+    window.addEventListener('pageshow', function (event) {
+        if (event && event.persisted && state.active) {
+            render();
+        }
+    });
     window.addEventListener('beforeunload', withdrawSpeechAllowlistOnUnload);
     if (window.document && typeof window.document.addEventListener === 'function') {
         window.document.addEventListener('visibilitychange', republishSpeechAllowlistOnVisibilityChange);

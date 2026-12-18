@@ -18,6 +18,8 @@ import tempfile
 import time
 import wave
 from collections import OrderedDict
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 from main_logic.proactive_delivery import (
@@ -209,16 +211,70 @@ def _validator(mode: str):
     return validate
 
 
+class _MissedWindow(Exception):
+    """An optional live reaction has no current opportunity to speak."""
+
+
+def capture_window(manager, mode: str, callbacks):
+    """Keep the same live opportunity through composition, synthesis and delivery."""
+    from main_logic.role_runtime import settings
+
+    # The player has already selected its role. Never create a host or attribute
+    # a legacy call to a display name. The scene chooses the playback gap
+    # after synthesis. "seconds" only tells the model how short to write.
+    owner = getattr(manager, "_role_runtime", None) if settings.enabled() else None
+    if owner is not None:
+        revision, generation = owner.input_revision, owner.reload_generation
+
+    def current():
+        if owner is None:
+            return True
+        if owner.manager is not manager or not owner.current() or owner.reload_generation != generation:
+            return False
+        # An intermission has a summary of its own. Only an interjection
+        # depends on the current turn and at least one still-live cue.
+        if mode != "interject":
+            return True
+        return owner.input_revision == revision and (not callbacks or any(
+            not item.get(DELIVERY_RETRACTED_KEY) and not callback_is_expired(item) for item in callbacks
+        ))
+
+    return owner, current
+
+
 async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
-                  position: float = 0.0, seconds: float = 6.0, cm=None) -> list[str]:
-    """Write the lines to speak: one gap response, or a summary plus replies."""
+                  position: float = 0.0, seconds: float = 6.0, cm=None, window=None) -> list[str] | None:
+    """Return prepared lines (possibly empty), or None if the request was skipped."""
     from config.prompts.prompts_watch_together import (
         WATCH_LIVE_EMPTY_TEXT, WATCH_LIVE_INTERJECT_PROMPT, WATCH_LIVE_INTERMISSION_PROMPT,
         WATCH_LIVE_SYSTEM_PROMPT, watch_live_template,
     )
     from main_logic.core.callback_render import _build_callback_instruction
     from utils.tokenize import truncate_to_tokens
-    from .engine import image_json_completion, vision_model_choice
+    from .engine import _usage_context, image_json_completion, vision_model_choice
+
+    owner, current = window if window is not None else capture_window(manager, mode, callbacks)
+    if owner is not None:
+        from main_logic.role_runtime import resources
+
+        if not current():
+            return None
+        pool, role = resources.inference_budget, owner.kernel.role_id
+        if pool.preflight_external(role, "watch_live") != "available":
+            return None
+
+    @contextmanager
+    def attempt():
+        # Preflight spends nothing. A user question can still arrive during setup.
+        if not current():
+            raise _MissedWindow
+        with pool.admission(role, "watch_live") as decision:
+            if decision != "admitted":
+                raise _MissedWindow
+            yield partial(pool.record_usage, role, "watch_live")
+        # Keep an actual receipt even if the line became stale during generation.
+        if not current():
+            raise _MissedWindow
 
     async def bounded(text, budget):
         text = str(text or "").strip()
@@ -262,17 +318,21 @@ async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
         from utils.config_manager import get_config_manager
         cm = get_config_manager()
     choice = await vision_model_choice(cm)
-    value = await image_json_completion(
-        choice, system, content, {}, _validator(mode),
-        stage=f"Live {mode}", label=f"live_{mode}", where="watch-together live",
-        max_completion_tokens=1024)
+    try:
+        with _usage_context("watch_live"):
+            value = await image_json_completion(
+                choice, system, content, {}, _validator(mode),
+                stage=f"Live {mode}", label=f"live_{mode}", where="watch-together live",
+                max_completion_tokens=1024, request_scope=attempt if owner is not None else None)
+    except _MissedWindow:
+        return None
     raw = [value["line"]] if mode == "interject" else [value["summary"], *value.get("replies", [])[:MAX_REPLIES]]
     lines = []
     for line in raw:
         clean = " ".join(line.split())
         if clean:
             lines.append(await bounded(clean, LINE_TOKEN_LIMIT))
-    return lines
+    return lines if current() else None
 
 
 async def synthesize(manager, text: str, language: str) -> tuple[bytes, float]:

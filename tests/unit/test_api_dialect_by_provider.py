@@ -576,8 +576,8 @@ def test_decision_protocol_matches_the_address_lookup(dialect, url, provider_typ
     host = (urlsplit(url).hostname or '').lower()
     path = urlsplit(url.rstrip('/').lower()).path
     legacy_systemone_routers = {'api.orcarouter.ai', 'router.requesty.ai', 'router.eu.requesty.ai', 'api.opper.ai'}
-    for model in ('google/gemini-decision-1', 'Kev-4B', 'semif', 'decision-model', 'gpt-6-luna',
-                  'gemini-decision-1', 'decision-model-preview', 'qwen3.8-flash'):
+    for model in ('google/gemini-decision-1', 'google/gemini-decision-2', 'Kev-4B', 'semif', 'decision-model',
+                  'gpt-6-luna', 'gemini-decision-1', 'gemini-decision-2', 'decision-model-preview', 'qwen3.8-flash'):
         got = infer_decision_protocol(model, url, dialect=dialect)
         # The pre-dialect expectations, from the old host rules.
         m = model.lower()

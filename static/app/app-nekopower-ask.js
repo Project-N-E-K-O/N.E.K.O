@@ -835,7 +835,10 @@
             return false;
         }
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.openWindow === 'function') {
-            window.reactChatWindowHost.openWindow();
+            // Only invoked by an explicit user click on the approval card's expand-chat
+            // button (`focusChatBtn`); pass 'user' so authoritative desktop hosts preserve
+            // window focus, active-game suppression override, and priority 6.
+            window.reactChatWindowHost.openWindow({ source: 'user' });
             return true;
         }
         return false;

@@ -1668,9 +1668,11 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # A plugin that starts, stops, reloads, is installed or removed
             # changes the capability list. The callback only sets a flag, so
             # it is fine that it runs on the plugin server's thread.
-            from plugin.core.state import state as plugin_state
+            from plugin.core.read_facade import get_plugin_host_read_facade
 
-            _unsubscribe = plugin_state.bus_change_hub.subscribe("lifecycle", mount.notify_plugins_changed)
+            _unsubscribe = get_plugin_host_read_facade().subscribe_lifecycle_changes(
+                mount.notify_plugins_changed
+            )
     except Exception as e:
         # Failing to register must not affect startup; dispatches then find nothing to do.
         logger.warning("[Agent] NekoPower host registration failed: %s", e)

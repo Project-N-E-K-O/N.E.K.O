@@ -161,11 +161,9 @@ async def llm_tool_callback(
             "channel": "chat_tool",
         }
     elif "_ctx" in arguments:
-        raw_ctx = arguments.get("_ctx")
         arguments = dict(arguments)
-        arguments["_ctx"] = dict(raw_ctx) if isinstance(raw_ctx, dict) else {}
-        arguments["_ctx"].pop("host_reply", None)
-        arguments["_ctx"]["channel"] = "chat_tool"
+        # Reserved context is strictly host-owned; drop any model-supplied keys.
+        arguments["_ctx"] = {"channel": "chat_tool"}
     call_id = body.get("call_id") or ""
 
     # First sanity check: do we even know about this tool? Without this,

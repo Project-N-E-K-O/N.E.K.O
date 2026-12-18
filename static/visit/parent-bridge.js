@@ -180,48 +180,100 @@
       return fallback;
     }
 
+    var LEGACY_AVATAR_MANAGER_KEYS = {
+      live2d: 'live2dManager',
+      vrm: 'vrmManager',
+      mmd: 'mmdManager',
+      pngtuber: 'pngtuberManager',
+    };
+
+    function avatarHost() {
+      return win.AvatarRuntimeHost || null;
+    }
+
     function modelType() {
       var portrait = win.avatarPortrait;
       if (portrait && typeof portrait.normalizeModelType === 'function') return portrait.normalizeModelType();
+      var host = avatarHost();
+      if (host && typeof host.getActiveKind === 'function') {
+        var activeKind = host.getActiveKind();
+        if (activeKind) return activeKind;
+      }
       return 'live2d';
     }
 
     function activeManager(type) {
-      if (type === 'vrm') return win.vrmManager || null;
-      if (type === 'mmd') return win.mmdManager || null;
-      if (type === 'pngtuber') return win.pngtuberManager || null;
-      return win.live2dManager || null;
+      var normalized = type || modelType();
+      var host = avatarHost();
+      if (host && typeof host.getAdapter === 'function') {
+        var adapter = host.getAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+          var mgr = adapter.getManager();
+          if (mgr) return mgr;
+        }
+      }
+      var legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized] || 'live2dManager';
+      return win[legacyKey] || null;
     }
 
-    function pngtuberDrawable() {
-      var m = win.pngtuberManager;
-      if (m && m.image && (m.image.naturalWidth || m.image.width)) return m.image;
-      var c = doc.getElementById('pngtuber-container');
-      return c ? c.querySelector('canvas.pngtuber-layered-canvas, img.pngtuber-image') : null;
+    function isDrawableReady(el, type) {
+      if (!el) return false;
+      if (type === 'pngtuber') return !!(el.naturalWidth || el.width);
+      return true;
     }
 
-    /** 当前模型的取帧源（只能是四个模型容器里的画布 / 图片）。 */
+    /** 当前模型的取帧源（优先走 AvatarRuntimeHost.getCaptureDrawable / forActive，绝不硬编码 PNGTuber DOM 选择器）。 */
     function captureSource(type) {
+      var host = avatarHost();
+      if (host && typeof host.getCaptureDrawable === 'function') {
+        var captured = host.getCaptureDrawable({ kind: type });
+        if (captured && isDrawableReady(captured.element, type)) {
+          return captured.element;
+        }
+      }
+      if (host && typeof host.forActive === 'function') {
+        var activeDrawable = host.forActive(function (adapter) {
+          if (!adapter || adapter.kind !== type || typeof adapter.getCaptureDrawable !== 'function') return null;
+          return adapter.getCaptureDrawable({ kind: type }) || null;
+        });
+        if (isDrawableReady(activeDrawable, type)) {
+          return activeDrawable;
+        }
+      }
+      var m = activeManager(type);
+      if (!m) return null;
+      if (typeof m.getCaptureDrawable === 'function') {
+        var direct = m.getCaptureDrawable();
+        return isDrawableReady(direct, type) ? direct : null;
+      }
       if (type === 'live2d') {
-        var lm = win.live2dManager;
-        return lm && lm.pixi_app && lm.pixi_app.renderer ? lm.pixi_app.renderer.view : null;
+        return m.pixi_app && m.pixi_app.renderer ? m.pixi_app.renderer.view : null;
       }
       if (type === 'vrm' || type === 'mmd') {
-        var m = activeManager(type);
-        return m && m.renderer ? m.renderer.domElement : null;
+        return m.renderer ? m.renderer.domElement : null;
       }
-      return pngtuberDrawable();
+      if (m._reviewedHidden) return null;
+      if (isDrawableReady(m.image, 'pngtuber')) return m.image;
+      if (isDrawableReady(m.canvasElement, 'pngtuber')) return m.canvasElement;
+      return null;
     }
 
     function modelBounds(type) {
       if (type === 'pngtuber') {
-        var d = pngtuberDrawable();
+        var d = captureSource('pngtuber');
         if (!d || typeof d.getBoundingClientRect !== 'function') return null;
         var r = d.getBoundingClientRect();
         if (!(r && r.width > 0 && r.height > 0)) return null;
         // 与其它模型一样只用视口内可见部分构框：挂在屏幕边缘 / 完全移出时不把看不见的部分发出去
         return geo.intersectRect({ x: r.left, y: r.top, width: r.width, height: r.height },
           { x: 0, y: 0, width: win.innerWidth || 0, height: win.innerHeight || 0 });
+      }
+      var host = avatarHost();
+      if (host && typeof host.getFloatingAnchor === 'function') {
+        var anchorInfo = host.getFloatingAnchor({ kind: type });
+        if (anchorInfo && anchorInfo.bounds) {
+          return geo.intersectRect(anchorInfo.bounds, { x: 0, y: 0, width: win.innerWidth || 0, height: win.innerHeight || 0 });
+        }
       }
       var m = activeManager(type);
       if (!m || typeof m.getModelScreenBounds !== 'function') return null;
@@ -717,7 +769,7 @@
 
     function stopCapture() {
       flagLive2d(null);
-      var lm = win.live2dManager;
+      var lm = activeManager('live2d');
       if (lm) lm._visitCaptureActive = false;
       releaseFrameRate();
       unhookRenderer();
@@ -731,7 +783,7 @@
     }
 
     function onPostrender() {
-      var lm = win.live2dManager;
+      var lm = activeManager('live2d');
       var app = lm && lm.pixi_app;
       var renderer = app && app.renderer;
       if (!renderer) return;
@@ -757,7 +809,7 @@
     function hookRenderer() {
       // 只有当前模型是 Live2D 时才挂它的渲染钩子、打活跃标记：切到 VRM / MMD / PNG 后留着的
       // Live2D 管理器不能被拉回满速渲染
-      var lm = modelType() === 'live2d' ? win.live2dManager : null;
+      var lm = modelType() === 'live2d' ? activeManager('live2d') : null;
       flagLive2d(lm);
       if (!lm) {
         unhookRenderer();
@@ -1093,7 +1145,7 @@
     }
 
     function notifyReviewedVisit(action, visitId, side, recovery) {
-      var manager = win.pngtuberManager;
+      var manager = activeManager('pngtuber');
       if (manager && typeof manager.handleReviewedVisit === 'function') {
         try { manager.handleReviewedVisit({ action: action, visit_id: visitId, side: side, recovery: !!recovery }); }
         catch (error) { logFrame('warn', 'PNGTuber notification failed: ' + String(error)); }

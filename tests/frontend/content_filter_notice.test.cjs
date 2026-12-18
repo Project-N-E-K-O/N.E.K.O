@@ -63,6 +63,7 @@ function buildWebsocketStatusHarness(locale) {
     const outputTimeline = [];
     const clearedRollbacks = [];
     let hidePreparingCount = 0;
+    let stickerTurnStateNotifyCount = 0;
     const S = {
         pendingTextTurnSubmitAt: 123456,
         _lastAutoCloseMicToastAt: 0,
@@ -141,6 +142,30 @@ function buildWebsocketStatusHarness(locale) {
         window._isProcessingRealisticQueue = false;
         window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
     };
+    window.AssistantTurnPipeline = {
+        getVersion() {
+            return Number(window._realisticGeminiVersion) || 0;
+        },
+        hasPendingOutputBacklog() {
+            return (
+                !!window._isProcessingRealisticQueue
+                || (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0)
+                || Boolean(window._realisticGeminiBuffer && window._realisticGeminiBuffer.trim())
+            );
+        },
+        flushAndSealTurnEnd(endingTurnId) {
+            if (window._realisticGeminiBuffer && window._realisticGeminiBuffer.trim()) {
+                window._realisticGeminiQueue.push({
+                    text: window._realisticGeminiBuffer.trim(),
+                    turnId: endingTurnId || null,
+                });
+                window._realisticGeminiBuffer = '';
+            }
+            if (window._realisticGeminiQueue.length > 0 && !window._isProcessingRealisticQueue) {
+                window.processRealisticQueue();
+            }
+        },
+    };
     const helperFns = vm.runInNewContext(
         `${wsSource.slice(helperStart, helperEnd)}
         window.addEventListener('neko-realistic-queue-idle', function () { flushPendingPartialPolicyStatus(false); });
@@ -148,12 +173,18 @@ function buildWebsocketStatusHarness(locale) {
         helperScope,
     );
 
+    const notifyStickerTurnState = () => {
+        stickerTurnStateNotifyCount += 1;
+        window.dispatchEvent({ type: 'neko-sticker-turn-state' });
+    };
+
     const statusRunner = vm.runInNewContext(
         `(function(response, statusCode, statusPayload, statusDetails, S, appendAssistantStatusMessage, clearPendingRollbackForRequest, chatContainer, schedulePartialPolicyStatusMessage, clearPendingPartialPolicyStatus) {
             ${wsSource.slice(statusStart, statusEnd)}
         })`,
         {
             window,
+            notifyStickerTurnState,
             console: { log() {}, warn() {}, error() {} },
             document: { getElementById() { return null; } },
         },

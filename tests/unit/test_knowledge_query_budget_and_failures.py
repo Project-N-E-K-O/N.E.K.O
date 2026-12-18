@@ -20,13 +20,21 @@ from tests.knowledge_fixtures import FakeEmbedder, _import, _pack, _started, fas
 pytestmark = pytest.mark.unit
 
 
-async def test_embedding_not_ready_means_waiting_and_bm25(tmp_path, fast_indexer):
-    service = await _started(tmp_path, FakeEmbedder(state="loading"))
+@pytest.mark.parametrize(("state", "expected"), [
+    ("loading", "waiting"),
+    ("model_missing", "model_missing"),
+    ("disabled", "model_disabled"),
+    ("unavailable", "model_unavailable"),
+])
+async def test_only_loading_waits_and_keyword_search_stays_available(tmp_path, fast_indexer, state, expected):
+    service = await _started(tmp_path, FakeEmbedder(state=state))
     try:
         await _import(service, _pack())
         await asyncio.sleep(0.2)
         (pack,) = await service.list_packs()
-        assert pack["vector_state"] == "waiting"
+        assert pack["vector_state"] == expected
+        assert not pack["broken"]
+        assert (await service.status())["embedding"]["state"] == state
         assert (await service.query(query="绝绝子"))["retrieval_mode"] == "bm25"
     finally:
         await service.stop()

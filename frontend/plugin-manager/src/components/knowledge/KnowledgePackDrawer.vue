@@ -36,7 +36,7 @@
             </KnowledgeRow>
             <KnowledgeRow :name="t('knowledge.localVectors')">
               <template #hint>
-                {{ t('knowledge.localVectorsHint') }}
+                {{ t(modelIssue?.hint ?? 'knowledge.localVectorsHint') }}
                 <span class="pack-drawer__index" data-testid="pack-drawer-index">
                   <StateDot :kind="indexKind" :text="vectorStateLabel(pack.vector_state)" />
                   <span v-if="pack.chunks_total > 0" :title="t('knowledge.vectorCounts', { ready: pack.chunks_ready, total: pack.chunks_total })">{{ pack.chunks_ready }} / {{ pack.chunks_total }}</span>
@@ -74,7 +74,15 @@
               </template>
             </dl>
             <p v-if="pack.subscription" class="pack-drawer__subscribed">{{ t('knowledge.subscribedHint') }}</p>
-            <KnowledgeRow class="pack-drawer__remove" :name="w('pack.removePack')" :hint="w('pack.removeHint')">
+            <KnowledgeRow v-if="packUpdate" class="pack-drawer__action" :name="t('knowledge.availableUpdates')">
+              <template #hint>
+                {{ t('knowledge.edition', { n: packUpdate.installed_number }) }} → {{ t('knowledge.edition', { n: packUpdate.release_number }) }}
+              </template>
+              <el-button type="primary" plain @click="updates?.manual(pack.pack_id)">
+                {{ t('pluginUpdates.update') }}
+              </el-button>
+            </KnowledgeRow>
+            <KnowledgeRow class="pack-drawer__action" :name="w('pack.removePack')" :hint="w('pack.removeHint')">
               <el-button type="danger" :disabled="pack.retained || busy" data-testid="pack-drawer-remove" @click="emit('remove-pack', pack)">
                 {{ t('knowledge.remove') }}
               </el-button>
@@ -162,6 +170,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useKnowledgeUpdates } from '@/composables/useKnowledgeUpdates'
 import { useI18n } from 'vue-i18n'
 import { knowledgeApi, knowledgeFailureReason, type KnowledgeDocument, type KnowledgeDocumentVersion, type KnowledgeImportResponse, type KnowledgePack, type KnowledgePackJob, type KnowledgeVectorState } from '@/api/knowledge'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
@@ -169,7 +178,7 @@ import SectionTabs, { type SectionTab } from '@/components/console/SectionTabs.v
 import StateDot, { type StateKind } from '@/components/console/StateDot.vue'
 import { useKnowledgeExports } from '@/composables/useKnowledgeExports'
 import MotionTransition from '@/motion/MotionTransition.vue'
-import { formatKnowledgeTime } from '@/utils/knowledgeDisplay'
+import { embeddingIssues, formatKnowledgeTime, vectorModelIssue } from '@/utils/knowledgeDisplay'
 import { openExternalUrl } from '@/utils/openExternal'
 import KnowledgeExportRows from './KnowledgeExportRows.vue'
 import KnowledgeIconButton from './KnowledgeIconButton.vue'
@@ -204,6 +213,8 @@ const grouped = (count: number) => new Intl.NumberFormat(locale.value).format(co
 const drawer = ref<InstanceType<typeof ConsoleDrawer> | null>(null)
 // The name stays while the drawer slides out after its pack is gone.
 const lastTitle = ref('')
+const updates = useKnowledgeUpdates()
+const packUpdate = computed(() => props.pack && updates?.find(props.pack.pack_id))
 const title = computed(() => props.pack?.source?.name || props.pack?.pack_id || lastTitle.value)
 watch(title, (name) => { lastTitle.value = name })
 
@@ -245,6 +256,7 @@ function keepFrame(element: Element) {
   body.scrollTop = 0
 }
 
+const modelIssue = computed(() => vectorModelIssue(props.pack?.vector_state))
 const VECTOR_KEYS: Record<KnowledgeVectorState, string> = {
   // This is the same repair state already described by the pack badge.
   unavailable: 'knowledge.brokenTag',
@@ -252,6 +264,9 @@ const VECTOR_KEYS: Record<KnowledgeVectorState, string> = {
   complete: 'knowledge.vectorComplete',
   building: 'knowledge.vectorBuilding',
   waiting: 'knowledge.vectorWaiting',
+  model_missing: embeddingIssues.model_missing.label,
+  model_disabled: embeddingIssues.disabled.label,
+  model_unavailable: embeddingIssues.unavailable.label,
   paused: 'knowledge.vectorPaused',
   off: 'knowledge.vectorOff',
   partial: 'knowledge.vectorPartial',
@@ -261,6 +276,8 @@ function vectorStateLabel(state: KnowledgeVectorState): string {
 }
 const indexKind = computed<StateKind>(() => {
   switch (props.pack?.vector_state) {
+    case 'model_missing':
+    case 'model_unavailable':
     case 'unavailable': return 'error'
     case 'complete': return 'on'
     case 'building': return 'update'
@@ -307,6 +324,7 @@ const exportReady = computed(() => props.pack?.export_ready === true)
 const exportReadinessHint = computed(() => {
   if (exportReady.value) return 'knowledge.exportReadyHint'
   if (props.pack?.broken) return 'knowledge.brokenHint'
+  if (modelIssue.value) return modelIssue.value.hint
   // Only missing vectors can be filled by turning local vectors on; other
   // readiness gaps (a stale revision or mixed specs) keep the waiting hint.
   const pack = props.pack
@@ -452,7 +470,7 @@ async function exportPack() {
 .pack-facts__mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
 .pack-facts__link { color: var(--nk-primary-ink); letter-spacing: 0; }
 .pack-drawer__subscribed { margin: calc(var(--nk-s-3) * -1) 0 var(--nk-s-5); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.pack-drawer__remove { border-top: 1px solid var(--nk-line); }
+.pack-drawer__action { border-top: 1px solid var(--nk-line); }
 
 .pack-drawer__bar { display: flex; justify-content: flex-end; margin-bottom: var(--nk-s-2); }
 .pack-drawer__docs { min-height: 64px; }

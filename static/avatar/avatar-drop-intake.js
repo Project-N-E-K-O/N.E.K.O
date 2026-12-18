@@ -218,21 +218,15 @@
         var targetElement = getTargetElement(event.target);
         if (!targetElement) return false;
 
+        var root = document.getElementById('react-chat-window-root');
+        if (root && root.contains(targetElement)) return true;
         var shell = document.getElementById('react-chat-window-shell');
         if (shell && shell.contains(targetElement)) return true;
-        var inputArea = document.getElementById('text-input-area');
-        if (inputArea && inputArea.contains(targetElement)) return true;
-        var textInput = document.getElementById('textInputBox');
-        if (textInput && textInput.contains(targetElement)) return true;
 
         if (typeof targetElement.closest !== 'function') return false;
         return !!targetElement.closest([
             '#react-chat-window-root',
             '#react-chat-window-shell',
-            '#text-input-area',
-            '#textInputBox',
-            '#screenshot-thumbnail-container',
-            '#screenshots-list',
             '.compact-chat-surface-frame',
             '.compact-chat-surface-shell',
             '.composer-panel',

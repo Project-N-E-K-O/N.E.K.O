@@ -68,6 +68,27 @@ function isYuiGuideFloatingToolbarSuppressed() {
     );
 }
 
+function setLive2DControlPointerBlocked(element, reason, blocked, options) {
+    if (!element) return;
+    if (window.NekoPointerGate && typeof window.NekoPointerGate.setElementBlocked === 'function') {
+        window.NekoPointerGate.setElementBlocked(element, reason, blocked, options);
+        return;
+    }
+    if (blocked) {
+        if (typeof element.setAttribute === 'function') element.setAttribute('data-neko-pe-blocked', 'true');
+        if (element.style && typeof element.style.setProperty === 'function') {
+            element.style.setProperty('pointer-events', 'none', 'important');
+        }
+    } else {
+        if (typeof element.removeAttribute === 'function') element.removeAttribute('data-neko-pe-blocked');
+        if (element.style && typeof element.style.getPropertyValue === 'function' &&
+            typeof element.style.removeProperty === 'function' &&
+            element.style.getPropertyValue('pointer-events') === 'none') {
+            element.style.removeProperty('pointer-events');
+        }
+    }
+}
+
 function hideYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
     if (!buttonsContainer || !buttonsContainer.style || typeof buttonsContainer.style.removeProperty !== 'function') {
         return;
@@ -76,7 +97,7 @@ function hideYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
     buttonsContainer.style.setProperty('display', 'none', 'important');
     buttonsContainer.style.setProperty('visibility', 'hidden', 'important');
     buttonsContainer.style.setProperty('opacity', '0', 'important');
-    buttonsContainer.style.setProperty('pointer-events', 'none', 'important');
+    setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', true);
 }
 
 function restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
@@ -84,13 +105,24 @@ function restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
         return;
     }
     const forcedHidden = buttonsContainer.dataset.yuiGuideForcedHidden === 'true';
+    const hasPreparingGate = !!(
+        window.NekoPointerGate &&
+        typeof window.NekoPointerGate.isElementBlocked === 'function' &&
+        window.NekoPointerGate.isElementBlocked(buttonsContainer, 'yui-guide-preparing')
+    );
+    if (hasPreparingGate) {
+        setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', false, { clearLegacyInlineNone: true });
+    }
     if (!forcedHidden) {
         return;
     }
-    const forcedProperties = ['display', 'visibility', 'opacity', 'pointer-events'];
+    const forcedProperties = ['display', 'visibility', 'opacity'];
     forcedProperties.forEach((property) => {
         buttonsContainer.style.removeProperty(property);
     });
+    if (!hasPreparingGate) {
+        setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', false, { clearLegacyInlineNone: true });
+    }
     delete buttonsContainer.dataset.yuiGuideForcedHidden;
 }
 
@@ -118,7 +150,7 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
         return;
     }
 
-    if (!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) {
+    if (!document.getElementById('react-chat-window-root')) {
         this.isLocked = false;
         container.style.pointerEvents = 'auto';
         return;
@@ -150,7 +182,6 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
         height: '32px',
         cursor: 'pointer',
         userSelect: 'none',
-        pointerEvents: 'auto',
         transition: 'opacity 0.3s ease',
         display: 'none'
     });
@@ -201,7 +232,7 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
     this._lockIconLastTop = undefined;
     this._lockIconLastTransform = undefined;
     this._lockIconLastOpacity = undefined;
-    this._lockIconLastPointerEvents = undefined;
+    this._lockIconLastOverlapBlocked = undefined;
     this._lockIconLastOverlapScanAt = 0;
     this._lockIconElement = lockIcon;
     this._lockIconImages = {
@@ -318,10 +349,9 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
                 this._lockIconLastOpacity = nextOpacity;
                 lockIcon.style.opacity = nextOpacity;
             }
-            const nextPointerEvents = isPointerOverlapped ? 'none' : 'auto';
-            if (nextPointerEvents !== this._lockIconLastPointerEvents) {
-                this._lockIconLastPointerEvents = nextPointerEvents;
-                lockIcon.style.pointerEvents = nextPointerEvents;
+            if (isPointerOverlapped !== this._lockIconLastOverlapBlocked) {
+                this._lockIconLastOverlapBlocked = isPointerOverlapped;
+                setLive2DControlPointerBlocked(lockIcon, 'overlap', isPointerOverlapped, { clearLegacyInlineNone: true });
             }
         } catch (_) {}
     };
@@ -349,7 +379,7 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
         this._floatingButtonsResizeHandler = null;
     }
 
-    if (!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) {
+    if (!document.getElementById('react-chat-window-root')) {
         this.isLocked = false;
         container.style.pointerEvents = 'auto';
         return;
@@ -419,19 +449,26 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
             e.stopPropagation();
 
             if (config.id === 'mic') {
-                const micButton = document.getElementById('micButton');
-                if (micButton && micButton.classList.contains('active')) {
-                    const isMicStarting = window.isMicStarting || false;
-                    if (isMicStarting) {
-                        if (btn.dataset.active !== 'true') {
-                            btn.dataset.active = 'true';
-                            if (imgOff && imgOn) {
-                                imgOff.style.opacity = '0';
-                                imgOn.style.opacity = '1';
-                            }
-                        }
-                        return;
+                const isMicStarting = window.isMicStarting || false;
+                const sessionControl = window.nekoSessionControl;
+                let isMicActive = Boolean(isMicStarting);
+                if (sessionControl) {
+                    if (typeof sessionControl.isMicActive === 'function') {
+                        isMicActive = Boolean(sessionControl.isMicActive());
+                    } else if (typeof sessionControl.getState === 'function') {
+                        const controlState = sessionControl.getState();
+                        isMicActive = Boolean(controlState && controlState.mic && controlState.mic.active);
                     }
+                }
+                if (isMicActive && isMicStarting) {
+                    if (btn.dataset.active !== 'true') {
+                        btn.dataset.active = 'true';
+                        if (imgOff && imgOn) {
+                            imgOff.style.opacity = '0';
+                            imgOn.style.opacity = '1';
+                        }
+                    }
+                    return;
                 }
             }
 
@@ -559,7 +596,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                     userSelect: 'none',
                     boxShadow: 'var(--neko-btn-shadow)',
                     transition: 'all 0.1s ease',
-                    pointerEvents: 'auto',
                     marginLeft: '-10px'
                 });
 
@@ -791,7 +827,16 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
     this._floatingButtonsTicker = tick;
     this.pixi_app.ticker.add(tick);
 
-    setTimeout(() => {
+    if (this._floatingButtonsShowTimer) {
+        clearTimeout(this._floatingButtonsShowTimer);
+        this._floatingButtonsShowTimer = null;
+    }
+    if (this._floatingButtonsAutoHideTimer) {
+        clearTimeout(this._floatingButtonsAutoHideTimer);
+        this._floatingButtonsAutoHideTimer = null;
+    }
+    this._floatingButtonsShowTimer = setTimeout(() => {
+        this._floatingButtonsShowTimer = null;
         if (this.isLocked) {
             return;
         }
@@ -811,7 +856,8 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
         restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer);
         buttonsContainer.style.display = 'flex';
 
-        setTimeout(() => {
+        this._floatingButtonsAutoHideTimer = setTimeout(() => {
+            this._floatingButtonsAutoHideTimer = null;
             if (
                 typeof this.isLive2DPeekActive === 'function'
                 && this.isLive2DPeekActive()
@@ -862,6 +908,9 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                 console.log('[Live2D] 引导中：恢复浮动按钮显示');
             }
         } else {
+            if (!isYuiGuideLive2DPreparing() && !isYuiGuideFloatingToolbarSuppressed()) {
+                restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer);
+            }
             if (this.tutorialProtectionTimer) {
                 clearInterval(this.tutorialProtectionTimer);
                 this.tutorialProtectionTimer = null;
@@ -895,8 +944,88 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
     ) {
         this._setLive2DPeekControlsSuppressed(true);
     }
-    window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready'));
+    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
+        window.AvatarRuntimeHost.emitFloatingButtonsReady('live2d', this);
+    } else {
+        window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+            detail: { kind: 'live2d', manager: this }
+        }));
+        window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready'));
+    }
     console.log('[Live2D] 浮动按钮就绪事件已发送');
+};
+
+/**
+ * 统一清理 Live2D 浮动 UI 资源（与 VRM / MMD / PNGTuber 的 cleanupUI 对偶）
+ */
+Live2DManager.prototype.cleanupUI = function() {
+    if (this._floatingButtonsShowTimer) {
+        clearTimeout(this._floatingButtonsShowTimer);
+        this._floatingButtonsShowTimer = null;
+    }
+    if (this._floatingButtonsAutoHideTimer) {
+        clearTimeout(this._floatingButtonsAutoHideTimer);
+        this._floatingButtonsAutoHideTimer = null;
+    }
+    if (this.tutorialProtectionTimer) {
+        clearInterval(this.tutorialProtectionTimer);
+        this.tutorialProtectionTimer = null;
+    }
+    if (this._floatingButtonsResizeHandler) {
+        window.removeEventListener('resize', this._floatingButtonsResizeHandler);
+        this._floatingButtonsResizeHandler = null;
+    }
+    if (this._outsideClickHandler) {
+        document.removeEventListener('click', this._outsideClickHandler);
+        this._outsideClickHandler = null;
+    }
+    if (typeof this.closeAllPopups === 'function') {
+        try { this.closeAllPopups(); } catch (_) {}
+    }
+    if (this._popupTimers) {
+        Object.values(this._popupTimers).forEach((timer) => clearTimeout(timer));
+    }
+    this._popupTimers = {};
+    if (this._lockIconTicker) {
+        if (this.pixi_app && this.pixi_app.ticker) {
+            try { this.pixi_app.ticker.remove(this._lockIconTicker); } catch (_) {}
+        }
+        this._lockIconTicker = null;
+    }
+    if (this._floatingButtonsTicker) {
+        if (this.pixi_app && this.pixi_app.ticker) {
+            try { this.pixi_app.ticker.remove(this._floatingButtonsTicker); } catch (_) {}
+        }
+        this._floatingButtonsTicker = null;
+    }
+    this._floatingButtonsLastTransform = undefined;
+    this._floatingButtonsLastLeft = undefined;
+    this._floatingButtonsLastTop = undefined;
+    this._lockIconLastTransform = undefined;
+    this._lockIconLastLeft = undefined;
+    this._lockIconLastTop = undefined;
+    this._lockIconLastOpacity = undefined;
+    this._lockIconLastPointerEvents = undefined;
+
+    if (typeof this.cleanupFloatingButtons === 'function') {
+        this.cleanupFloatingButtons();
+    } else {
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('#live2d-floating-buttons, #live2d-lock-icon, #live2d-return-button-container, [data-neko-sidepanel-owner^="live2d-popup-"]')
+                .forEach((el) => {
+                    if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                        window._removeNekoFloatingButtonsElement(el);
+                    } else {
+                        el.remove();
+                    }
+                });
+        }
+        this._floatingButtons = null;
+        this._floatingButtonsContainer = null;
+        this._returnButtonContainer = null;
+    }
+    this._lockIconElement = null;
+    this._lockIconImages = null;
 };
 
 /**

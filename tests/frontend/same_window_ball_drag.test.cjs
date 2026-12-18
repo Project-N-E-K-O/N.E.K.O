@@ -22,15 +22,18 @@ function slice(name) {
 
 function harness(options = {}) {
   const calls = [];
-  let view = { x: 1700, y: 600, width: 88, height: 88 };
+  let view = options.view ? { ...options.view } : { x: 1700, y: 600, width: 88, height: 88 };
+  const workArea = options.workArea ? { ...options.workArea } : { x: 0, y: 0, width: 1920, height: 1040 };
+  const zoomFactor = options.zoomFactor ?? 1;
+  let hostDragActive = Boolean(options.hostDragActive);
   const api = {
     getBounds: () => ({ ...view }),
     // 游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
-    getHostBounds: () => (options.followingHost ? { ...view } : { x: 0, y: 0, width: 1920, height: 1080 }),
-    getWorkArea: () => ({ x: 0, y: 0, width: 1920, height: 1040 }),
+    getHostBounds: () => (options.followingHost ? { ...view } : { x: 0, y: 0, width: workArea.width, height: workArea.height + 40 }),
+    getWorkArea: () => ({ ...workArea }),
     setBounds(next) { calls.push(['setBounds', next]); view = { ...view, x: next.x, y: next.y }; return { ...view }; },
-    beginHostDrag(options) { calls.push(['beginHostDrag', options]); return true; },
-    moveHostDrag(options) { calls.push(['moveHostDrag', options]); },
+    beginHostDrag(opts) { calls.push(['beginHostDrag', opts]); return true; },
+    moveHostDrag(opts) { calls.push(['moveHostDrag', opts]); },
   };
   const shell = {
     classList: { add() {}, remove() {} },
@@ -44,7 +47,17 @@ function harness(options = {}) {
     getCurrentChatSurfaceMode: () => 'minimized',
     usesPageMinimizedBall: () => true,
     getSameWindowChatApi: () => api,
+    isHostDragActive: () => hostDragActive || Boolean(I.dragState && I.dragState.hostDrag),
   };
+  if (options.useSurfaceGeometry) {
+    I.getSurfaceGeometry = () => ({
+      bounds: { ...view },
+      workArea: { ...workArea },
+      hostBounds: api.getHostBounds(),
+      zoomFactor,
+      hostKind: 'pet',
+    });
+  }
   const context = vm.createContext({
     I,
     window: { dispatchEvent: () => true, __nekoIdleChatLifecycleSequence: 1 },
@@ -62,7 +75,8 @@ function harness(options = {}) {
   return {
     I,
     calls,
-    start: (clientX, clientY) => vm.runInContext('startDrag', context)(clientX, clientY, { screenX: 1700 + clientX, screenY: 600 + clientY }),
+    setHostDragActive: (value) => { hostDragActive = Boolean(value); },
+    start: (clientX, clientY) => vm.runInContext('startDrag', context)(clientX, clientY, { screenX: view.x + clientX, screenY: view.y + clientY }),
     move: (clientX, clientY, screenX, screenY) => vm.runInContext('updateDrag', context)(clientX, clientY, screenX, screenY),
     release: (detail) => vm.runInContext('finishSameWindowHostDragRelease', context)(detail),
   };
@@ -113,4 +127,46 @@ test('release after a host drag uses the real cursor point, or none at all', () 
   g.move(220, 44, 1940, 644);
   g.release({ bounds: { x: 2400, y: 300, width: 88, height: 88 } });
   assert.deepEqual(g.calls.at(-1), ['stopDrag', {}]);
+});
+
+test('getGeometry with zoomFactor 1.5 scales CSS pointer coords to DIP before host-boundary check', () => {
+  // 1366x768 @ 150% DPI -> DIP workArea 911x512; view at DIP x=800, y=300.
+  // CSS clientX=50 -> DIP 800 + 50 * 1.5 = 875 (< 911 -> stays on page).
+  const staysInside = harness({
+    useSurfaceGeometry: true,
+    view: { x: 800, y: 300, width: 132, height: 132 },
+    workArea: { x: 0, y: 0, width: 911, height: 480 },
+    zoomFactor: 1.5,
+  });
+  staysInside.start(44, 44);
+  staysInside.move(50, 44, 875, 366);
+  assert.deepEqual(staysInside.calls.map(([name]) => name), ['setBounds']);
+  assert.equal(staysInside.I.dragState.hostDrag, false);
+
+  // Separate fixture starting at x=800 so without zoomFactor (800 + 100 = 900 < 911)
+  // it would stay on page, while with zoomFactor 1.5 (800 + 100 * 1.5 = 950 >= 911)
+  // it crosses the workArea edge and hands off to desktop host drag.
+  const crossesWithZoom = harness({
+    useSurfaceGeometry: true,
+    view: { x: 800, y: 300, width: 132, height: 132 },
+    workArea: { x: 0, y: 0, width: 911, height: 480 },
+    zoomFactor: 1.5,
+  });
+  crossesWithZoom.start(44, 44);
+  crossesWithZoom.move(100, 44, 950, 366);
+  assert.deepEqual(crossesWithZoom.calls.map(([name]) => name), ['beginHostDrag']);
+  assert.equal(crossesWithZoom.I.dragState.hostDrag, true);
+});
+
+test('V3-9 hostDragActive blocks page startDrag and updateDrag setBounds calls', () => {
+  const blockedAtStart = harness({ useSurfaceGeometry: true, hostDragActive: true });
+  blockedAtStart.start(44, 44);
+  assert.equal(blockedAtStart.I.dragState, undefined);
+  assert.deepEqual(blockedAtStart.calls, []);
+
+  const blockedMidDrag = harness({ useSurfaceGeometry: true });
+  blockedMidDrag.start(44, 44);
+  blockedMidDrag.setHostDragActive(true);
+  blockedMidDrag.move(64, 44, 1764, 644);
+  assert.deepEqual(blockedMidDrag.calls, [], 'must not emit setBounds once authoritative hostDragActive becomes true');
 });

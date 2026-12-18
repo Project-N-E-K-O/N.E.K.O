@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_CHAT_AVATAR_PATH = PROJECT_ROOT / "static" / "app" / "app-chat-avatar.js"
@@ -12,7 +14,7 @@ GUIDE_MESSAGE_RELAY_PATH = (
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return read_path_or_parts(path)
 
 
 @pytest.mark.unit
@@ -281,7 +283,7 @@ def test_character_reference_pending_capture_is_bound_to_model_revision():
 def test_card_drop_character_reference_keeps_full_body_capture_contract():
     source = _read(GUIDE_MESSAGE_RELAY_PATH)
     character_reference_block = source.split(
-        "var captureOptions = captureMode === 'character_reference'",
+        "const captureOptions = captureMode === 'character_reference'",
         1,
     )[1].split(
         ": {",
