@@ -632,6 +632,7 @@ async def test_create_market_launch_validation_no_leak_and_cancel_propagation(mo
     assert (lan_err.value.reason, lan_err.value.status_code) == ("theater_market_local_required", 400)
     assert binding_calls == 0
 
+    binding_calls = 0
     full = {"r1": {"expires": 9999.0}}
     with pytest.raises(theater_market_svc.TheaterMarketError) as busy_err:
         await theater_market_svc.create_market_launch(
@@ -728,7 +729,7 @@ async def test_import_market_story_package_offloads_existing_hash_compile(tmp_pa
 
     hooks = theater_market_svc.TheaterStorageHooks(
         get_character_id=lambda: "char-1",
-        get_config=lambda: SimpleNamespace(),
+        get_config=SimpleNamespace,
         load_registry=fake_load_registry,
         numeric_root=lambda _cfg: tmp_path,
         assert_story_recovered=lambda _reg, _sid: None,

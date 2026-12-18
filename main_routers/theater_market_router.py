@@ -42,12 +42,12 @@ def _current_character_id() -> str:
 def _storage_hooks() -> _svc.TheaterStorageHooks:
     return _svc.TheaterStorageHooks(
         get_character_id=_current_character_id,
-        get_config=lambda: theater.get_config_manager(),
-        load_registry=lambda cfg: theater._registry(cfg),
-        numeric_root=lambda cfg: theater._numeric_root(cfg),
-        assert_story_recovered=lambda reg, sid: theater._assert_story_recovered(reg, sid),
-        assert_writable=lambda cfg, target: theater._assert_numeric_writable(cfg, target),
-        write_transaction=lambda cfg, root: theater._numeric_write_transaction(cfg, root),
+        get_config=theater.get_config_manager,
+        load_registry=theater._registry,
+        numeric_root=theater._numeric_root,
+        assert_story_recovered=theater._assert_story_recovered,
+        assert_writable=theater._assert_numeric_writable,
+        write_transaction=theater._numeric_write_transaction,
     )
 
 
@@ -82,7 +82,7 @@ async def create_launch(request: Request):
             launches=_launches, hostname=request.url.hostname,
             origin=str(request.base_url).rstrip("/"), payload=payload,
             get_character_id=_current_character_id, market_story_fn=market_story,
-            max_launches=_MAX_LAUNCHES, ttl_seconds=_TTL, now_fn=lambda: time.monotonic(),
+            max_launches=_MAX_LAUNCHES, ttl_seconds=_TTL, now_fn=time.monotonic,
         )
     except _svc.TheaterMarketError as error:
         return theater._error(error.reason, error.status_code)
@@ -117,7 +117,7 @@ async def import_market_story(
             character_lock=_resolve_character_lock(),
             storage_mutation_runner=run_storage_mutation,
             story_session_guard=numeric_v2_story_session_guard,
-            validate_launch=lambda: _launch(request_id), now_fn=lambda: time.monotonic(),
+            validate_launch=lambda: _launch(request_id), now_fn=time.monotonic,
         )
     except _svc.TheaterMarketError as error:
         return theater._error(error.reason, error.status_code)
