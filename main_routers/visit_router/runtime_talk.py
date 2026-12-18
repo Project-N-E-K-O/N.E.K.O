@@ -20,6 +20,7 @@ import asyncio  # noqa: F401
 
 from config.visit_settings import VISIT_CEREMONY_TIMEOUT_S, VISIT_GOODBYE_LLM_TIMEOUT_S, VISIT_LLM_TIMEOUT_S
 from main_routers.visit_router import session_pool
+from main_routers.visit_router.line_speaker import LineSpeaker, drive
 from services.visit.runtime import talk as _svc
 from services.visit.runtime.talk import (  # noqa: F401
     _await_stray,
@@ -35,7 +36,6 @@ from services.visit.runtime.talk import (  # noqa: F401
     clamp_text_utf8,
     decode_addressee,
     defang_markdown_media,
-    drive,
     estimate_speech_ms,
     estimate_turn_usage,
     fixed_line_kind,
@@ -44,7 +44,6 @@ from services.visit.runtime.talk import (  # noqa: F401
     LineHeader,
     LineRef,
     LineResult,
-    LineSpeaker,
     logger,
     make_envelope_nonce,
     NATURAL_REASONS,
@@ -83,6 +82,8 @@ def _mirror_meta(**kwargs) -> dict:
 
 _svc.ports.install(_svc.TalkPorts(
     mirror_meta=lambda **kw: _mirror_meta(**kw),
+    new_speaker=lambda **kw: LineSpeaker(**kw),
+    drive=lambda speaker, **kw: drive(speaker, **kw),
     close_session=lambda session: session_pool.close_visit_session(session),
     fit_text=lambda *args, **kw: fit_text_to_wire(*args, **kw),
     stream=lambda *args, **kw: _stream_bounded(*args, **kw),

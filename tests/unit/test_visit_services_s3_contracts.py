@@ -206,3 +206,53 @@ async def test_activation_resolves_current_room_and_name_adapters(tmp_path, monk
         runtime._reset_for_tests()
         transport_ws._reset_for_tests()
         visit_route_state._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_session_speech_factories_stay_replaceable_after_import(monkeypatch, tmp_path):
+    from tests.unit.visit_memory_test_helpers import vid
+
+    speech_router = Mock(wraps=runtime.SpeechRouter)
+    voice_state = Mock(wraps=runtime.VoiceState)
+    monkeypatch.setattr(runtime, "SpeechRouter", speech_router)
+    monkeypatch.setattr(runtime, "VoiceState", voice_state)
+    monkeypatch.setattr(runtime, "VisitOutbox", Mock())
+    monkeypatch.setattr(runtime, "UploadJournal", Mock())
+    monkeypatch.setattr(runtime, "VISIT_VOICE_DEFAULT", not runtime.VISIT_VOICE_DEFAULT)
+    rt = runtime.VisitRuntime(
+        lanlan_name="Host", side="host", visit_id=vid(7), host=SimpleNamespace(park_proactive=Mock()),
+        character_uid="c" * 32, persona_text="test", deps=SimpleNamespace(config_dir=lambda: tmp_path),
+    )
+    speech_router.assert_called_once_with()
+    voice_state.assert_called_once_with(enabled=runtime.VISIT_VOICE_DEFAULT)
+    # A second construction at activation replaces the provisional state.
+    rt.grant = SimpleNamespace(current=object())
+    rt.peer = object()
+    rt.cat_scene_requested = rt.cat_scene_active = True
+    await rt._activate()
+    assert voice_state.call_count == 2
+    voice_state.assert_called_with(enabled=False)
+    assert not rt.voice.enabled
+
+
+@pytest.mark.asyncio
+async def test_line_speaker_and_driver_follow_current_talk_adapter(monkeypatch):
+    speaker = Mock(side_effect=LookupError("stop at speaker construction"))
+    driver = AsyncMock()
+    monkeypatch.setattr(runtime_talk, "LineSpeaker", speaker)
+    monkeypatch.setattr(runtime_talk, "drive", driver)
+    rt = Mock(finalizing=False, side="host", lang="en", own_line_lp={}, _line_kinds={})
+    rt._next_ln.return_value = "h:1"
+    rt.room.next_lp.return_value = 1
+    rt._addressee_of.return_value = "gc"
+    rt._prompt_for.return_value = "test"
+    with pytest.raises(LookupError, match="speaker construction"):
+        await talk.TalkMixin.speak_line(rt, reply_to=None, goodbye=False)
+    assert speaker.call_args.kwargs["router"] is rt.speech_router
+    assert speaker.call_args.kwargs["voice"] is rt.voice
+
+    line = SimpleNamespace(speaker=object(), llm_task=None)
+    rt._finish_line = AsyncMock()
+    await talk.TalkMixin._run_line(rt, line)
+    driver.assert_awaited_once_with(line.speaker, clock=rt.clock)
+    rt._finish_line.assert_awaited_once_with(line)

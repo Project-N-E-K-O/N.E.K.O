@@ -30,7 +30,7 @@ from typing import Any, Optional, Protocol
 
 from services.visit.credentials import VisitCredentials, VisitGrant
 from services.visit.host import HostBinding
-from services.visit.line_speaker import SpeechStream
+from services.visit.line_speaker import SpeechRouter, SpeechStream, VoiceState
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -218,6 +218,9 @@ class SessionProcess:
     memory: Callable[[], SessionMemory]
     new_room: Callable[..., Any]
     new_journal: Callable[..., Any]
+    new_speech_router: Callable[[], SpeechRouter]
+    new_voice_state: Callable[..., VoiceState]
+    voice_default: Callable[[], bool]
     side_rank: Callable[[], dict[str, int]]
     run_debrief: Callable[..., Awaitable[None]]
 

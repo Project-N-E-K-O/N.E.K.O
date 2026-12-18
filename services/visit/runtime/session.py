@@ -57,11 +57,9 @@ from config.visit_settings import (
     VISIT_PEER_WORLD_PER_S,
     VISIT_SPOOL_DIRNAME,
     VISIT_VIDEO_TIER_DEFAULT,
-    VISIT_VOICE_DEFAULT,
 )
 from services.visit import credentials as cr
 from services.visit import inbox_handoff
-from services.visit.line_speaker import SpeechRouter, VoiceState
 from services.visit.runtime_common import (
     EXPLICIT_VENDOR_LEAVES,
     KICKED_VENDOR_REASONS,
@@ -147,7 +145,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
                                         peer_ln_prefix=side_prefix(self.peer_side))
         self.limiter = transport().new_limiter(clock=clock)
         self.journal = process().new_journal(self.config_dir, visit_id)
-        self.speech_router = SpeechRouter()
+        self.speech_router = process().new_speech_router()
         self.transport = transport().new_session(self)
         self.room = None
         self.spool = None
@@ -173,7 +171,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         self._cat_world_commit: Optional[dict] = None
         self._cat_world_pointer_bucket = transport().new_bucket(VISIT_PEER_WORLD_PER_S, 4, now)
         self._cat_world_frame_bucket = transport().new_bucket(VISIT_PEER_WORLD_PER_S, 4, now)
-        self.voice = VoiceState(enabled=VISIT_VOICE_DEFAULT)
+        self.voice = process().new_voice_state(enabled=process().voice_default())
         self.memory_enabled: Optional[bool] = None
         self.lang: Optional[str] = None
         self.family_names: tuple[str, ...] = ()
@@ -1336,7 +1334,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
             if not self.cat_scene_active:
                 raise RuntimeError("cat-scene activation before capability agreement")
             self.memory_enabled = False
-            self.voice = VoiceState(enabled=False)
+            self.voice = process().new_voice_state(enabled=False)
             self.host.park_proactive()
             self.activated = True
             now = self.clock()
@@ -1352,7 +1350,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         if self.finalizing:
             return
         self.memory_enabled = bool(settings.get("visitMemoryEnabled", VISIT_MEMORY_DEFAULT))
-        self.voice = VoiceState(enabled=bool(settings.get("visitVoiceEnabled", VISIT_VOICE_DEFAULT)))
+        self.voice = process().new_voice_state(enabled=bool(settings.get("visitVoiceEnabled", process().voice_default())))
         self.lang = names().prompt_lang()
         ctx = await self.deps.character_context()
         if self.finalizing:
