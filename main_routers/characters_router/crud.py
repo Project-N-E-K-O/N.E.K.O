@@ -3032,6 +3032,16 @@ async def _notify_local_character_deleted(_config_manager, uid):
         logger.warning("Deleted character chat sync tombstone update failed: %s", type(exc).__name__)
 
 
+async def _run_post_delete_commit_cleanups(_config_manager, avatar_directory, uid) -> bool:
+    """Run both avatar cleanup and sync tombstoning even if caller cancellation arrives mid-way."""
+    avatar_cleanup_ok = True
+    try:
+        avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(avatar_directory, uid)
+    finally:
+        await _notify_local_character_deleted(_config_manager, uid)
+    return avatar_cleanup_ok
+
+
 async def _delete_catgirl_by_name_serialized(name: str):
     _config_manager = get_config_manager()
     try:
@@ -3176,8 +3186,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                 # on cancellation. Retire only its UID-owned display resource.
                 if unsafe_config_deleted:
                     _observe_character_delete_commit()
-                    await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
-                    await _notify_local_character_deleted(_config_manager, deleted_character_uid)
+                    await _run_post_delete_commit_cleanups(_config_manager, deleted_avatar_directory, deleted_character_uid)
                 else:
                     # Cancelled before the entry was removed, while her theater
                     # data was being purged. Leaving this block drops the
@@ -3248,8 +3257,9 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
         # characters.json retired and silently drop every later write.
         retire_character_runtime_caches(name)
 
-        avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
-        await _notify_local_character_deleted(_config_manager, deleted_character_uid)
+        avatar_cleanup_ok = await _run_post_delete_commit_cleanups(
+            _config_manager, deleted_avatar_directory, deleted_character_uid
+        )
         return {
             "success": True,
             "unsafe_name_rescue": True,
@@ -3619,8 +3629,9 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
         finally:
             release_character_recent_transaction(recent_transaction)
             if delete_committed:
-                avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
-                await _notify_local_character_deleted(_config_manager, deleted_character_uid)
+                avatar_cleanup_ok = await _run_post_delete_commit_cleanups(
+                    _config_manager, deleted_avatar_directory, deleted_character_uid
+                )
 
         # Still inside the journal: a process that dies here leaves the marker,
         # and the launch that completes the delete drops the greeting state.

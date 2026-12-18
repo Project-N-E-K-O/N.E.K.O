@@ -35,7 +35,11 @@ from services.chat_sync.protocol import validate_sync_domain
 from services.chat_sync.prototype import PrototypeChatSyncClient
 from services.chat_sync.scheduler import ChatSyncScheduler, ORPHAN_RETIREMENT_INTERVAL_MS, now_ms
 from services.chat_sync.trace import get_trace, route_class
-from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync
+from services.chat_sync.profile_sync import (
+    DesktopProfileAdapter,
+    DesktopProfileSync,
+    aload_authoritative_characters,
+)
 from utils import community_session as _community_session
 from utils.asyncio_executor import to_thread_through_cancellation
 
@@ -416,10 +420,33 @@ class DesktopSyncState:
             conn.execute("INSERT OR REPLACE INTO sync_choices VALUES (?,0)", (character_uid,))
             conn.commit()
 
+    def disable_for_local_delete(
+        self, character_uid: str, *, expected_binding: dict | None = None,
+    ) -> dict | None:
+        """Pause a binding and drop choices/new-role intents before clearing outbound queues."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            if row is None:
+                return None
+            current = dict(row)
+            if expected_binding is not None and current != expected_binding:
+                return None
+            if current["enabled"]:
+                conn.execute(
+                    "UPDATE sync_bindings SET enabled=0, generation=generation+1 WHERE character_uid=?",
+                    (character_uid,),
+                )
+            conn.execute("DELETE FROM sync_new_roles WHERE character_uid=?", (character_uid,))
+            conn.execute("DELETE FROM sync_choices WHERE character_uid=?", (character_uid,))
+            updated = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
+            conn.commit()
+            return dict(updated) if updated else None
+
     def mark_local_deleted(
         self, character_uid: str, deleted_at: int, *, expected_binding: dict | None = None,
     ) -> dict | None:
-        """Mark a locally deleted character's binding as tombstoned without deleting cloud state."""
+        """Stamp local_deleted_at after outbound queues for this role have been cleared."""
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM sync_bindings WHERE character_uid=?", (character_uid,)).fetchone()
@@ -1041,29 +1068,24 @@ class DesktopChatSyncRuntime:
                     continue
 
     async def _local_character_uids(self) -> set[str] | None:
-        """Read durable local character UIDs without holding the mutation lock; None on read failure."""
+        """Read durable local character UIDs authoritatively; return None on any read failure."""
         config = getattr(self.profiles.adapter, "config", None)
         if config is None:
             return None
         try:
-            data = await config.aload_characters()
+            data = await aload_authoritative_characters(config)
         except (OSError, ValueError, TypeError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        entries = data.get("猫娘")
-        if not isinstance(entries, dict):
             return None
         from utils.config_manager.reserved_schema import get_character_uid
         return {
-            uid for raw in entries.values()
+            uid for raw in data["猫娘"].values()
             if isinstance(raw, dict) and (uid := get_character_uid(raw))
         }
 
     def _tombstone_local_deleted_binding(
         self, uid: str, *, expected_binding: dict | None = None, skip_if_unfinished_import: bool = False,
     ) -> dict | None:
-        """Tombstone a locally deleted role's binding and drop pending outbound queues."""
+        """Disable binding, purge outbound queues, then stamp tombstone so crash recovery retries cleanly."""
         if not uid:
             return None
         directory = self.state.path.parent
@@ -1078,9 +1100,12 @@ class DesktopChatSyncRuntime:
             domain = ChatDomain(current["owner_id"], uid).key()
             if skip_if_unfinished_import and self.profiles.store.unfinished_import(domain) is not None:
                 return None
-            tombstoned = self.state.mark_local_deleted(uid, self.scheduler.clock(), expected_binding=current)
-            if tombstoned is None:
+            # Step 1: disable sync immediately so no worker can pick up outbound work.
+            disabled = self.state.disable_for_local_delete(uid, expected_binding=current)
+            if disabled is None:
                 return None
+            # Step 2: clear outbound queues BEFORE stamping local_deleted_at so a crash
+            # between steps leaves local_deleted_at NULL and restarts re-run queue cleanup.
             with closing(store_connection(directory / "originals.sqlite3")) as conn, conn:
                 for table in ("chat_pending", "chat_batches", "chat_deletions"):
                     conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
@@ -1093,7 +1118,8 @@ class DesktopChatSyncRuntime:
                              "(SELECT task_id FROM source_history_tasks WHERE uid=?)", (uid,))
                 for table in ("source_history_tasks", "source_unbound"):
                     conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
-            return tombstoned
+            # Step 3: stamp tombstone only after outbound queues are durably cleared.
+            return self.state.mark_local_deleted(uid, self.scheduler.clock(), expected_binding=disabled)
 
     async def on_character_deleted(self, uid: str) -> bool:
         """Record a local character deletion tombstone without deleting the cloud copy."""
@@ -1112,59 +1138,76 @@ class DesktopChatSyncRuntime:
     async def migrate_orphan_bindings(self) -> int:
         """Tombstone historical bindings whose local character is gone and has no unfinished import."""
         from services.chat_sync.writer import WriterQuarantined
+        from utils.character_memory import character_config_mutation_lock
         if self._closing:
             return 0
-        local_uids = await self._local_character_uids()
-        if local_uids is None:
-            return 0
-        bindings = await asyncio.to_thread(self.state.bindings)
-        migrated = 0
-        for binding in bindings:
-            if self._closing:
-                return migrated
-            uid = binding["character_uid"]
-            if uid in local_uids or binding.get("local_deleted_at") is not None:
-                continue
-            try:
-                updated = await asyncio.to_thread(
-                    self._tombstone_local_deleted_binding,
-                    uid,
-                    expected_binding=binding,
-                    skip_if_unfinished_import=True,
-                )
-            except (WriterQuarantined, ValueError, OSError, sqlite3.Error):
-                return migrated
-            if updated is not None:
-                migrated += 1
-        self._orphan_migration_done = True
-        return migrated
+        # Serialize authoritative config reads and tombstoning against concurrent
+        # local deletes (which may roll back) and cloud imports (which may finish).
+        async with character_config_mutation_lock:
+            local_uids = await self._local_character_uids()
+            if local_uids is None:
+                return 0
+            bindings = await asyncio.to_thread(self.state.bindings)
+            migrated = 0
+            for binding in bindings:
+                if self._closing:
+                    return migrated
+                uid = binding["character_uid"]
+                if uid in local_uids or binding.get("local_deleted_at") is not None:
+                    continue
+                try:
+                    updated = await asyncio.to_thread(
+                        self._tombstone_local_deleted_binding,
+                        uid,
+                        expected_binding=binding,
+                        skip_if_unfinished_import=True,
+                    )
+                except (WriterQuarantined, ValueError, OSError, sqlite3.Error):
+                    return migrated
+                if updated is not None:
+                    migrated += 1
+            self._orphan_migration_done = True
+            return migrated
 
     async def reconcile_deleted_characters(self):
         """Accept only the pinned owner's explicit retirement, even for paused/noncurrent roles."""
         if self.profiles.adapter is None:
             return
-        local_uids = await self._local_character_uids()
-        for binding in await asyncio.to_thread(self.state.bindings):
-            uid = binding["character_uid"]
-            domain = ChatDomain(binding["owner_id"], uid).key()
-            presence = await self.session_presence_provider()
-            try:
+        from utils.character_memory import character_config_mutation_lock
+        # Hold character_config_mutation_lock only for the local orphan decision and
+        # tombstoning phase; release it before any remote HTTP request or adapter.delete.
+        reconciled_bindings: list[tuple[dict, bool]] = []
+        async with character_config_mutation_lock:
+            local_uids = await self._local_character_uids()
+            for binding in await asyncio.to_thread(self.state.bindings):
+                uid = binding["character_uid"]
+                domain = ChatDomain(binding["owner_id"], uid).key()
                 orphan_tombstone = False
                 if local_uids is not None and uid not in local_uids:
                     if await asyncio.to_thread(self.profiles.store.unfinished_import, domain) is None:
                         if binding.get("local_deleted_at") is None:
-                            updated = await asyncio.to_thread(
-                                self._tombstone_local_deleted_binding,
-                                uid,
-                                expected_binding=binding,
-                                skip_if_unfinished_import=True,
-                            )
+                            try:
+                                updated = await asyncio.to_thread(
+                                    self._tombstone_local_deleted_binding,
+                                    uid,
+                                    expected_binding=binding,
+                                    skip_if_unfinished_import=True,
+                                )
+                            except (ValueError, OSError, sqlite3.Error):
+                                continue
                             if updated is None:
                                 continue
                             binding = updated
                         orphan_tombstone = True
                 elif local_uids is None and binding.get("local_deleted_at") is not None:
                     orphan_tombstone = True
+                reconciled_bindings.append((binding, orphan_tombstone))
+
+        for binding, orphan_tombstone in reconciled_bindings:
+            uid = binding["character_uid"]
+            domain = ChatDomain(binding["owner_id"], uid).key()
+            presence = await self.session_presence_provider()
+            try:
                 epoch = await asyncio.to_thread(self.writer.epoch)
                 due_interval_ms = ORPHAN_RETIREMENT_INTERVAL_MS if orphan_tombstone else None
                 if not await asyncio.to_thread(
@@ -1247,7 +1290,7 @@ class DesktopChatSyncRuntime:
             if self.recent_memory is not None:
                 for table in ('recent_memory_state', 'recent_memory_preferences', 'recent_memory_apply'):
                     conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
-            tables = ("sync_new_roles", "sync_choices", "sync_bindings") if delete_binding else ("sync_new_roles", "sync_choices")
+            tables = ("sync_new_roles", "sync_choices", "sync_bindings", "sync_cloud_deletions") if delete_binding else ("sync_new_roles", "sync_choices")
             for table in tables:
                 conn.execute(f"DELETE FROM {table} WHERE character_uid=?", (uid,))
         if self.long_term_memory is not None:

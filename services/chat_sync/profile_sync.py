@@ -7,8 +7,10 @@ from contextlib import closing
 import copy
 from functools import partial
 import hashlib
+import inspect
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -26,6 +28,33 @@ from utils.config_manager.persona_payload import _is_default_yui_character
 
 class LocalProfileExportError(ValueError):
     """Invalid local card bytes can be corrected without reauthorizing the grant."""
+
+
+async def aload_authoritative_characters(config) -> dict:
+    """Load persisted character config authoritatively without falling back to default roles."""
+    aload = getattr(config, "aload_characters", None)
+    if not callable(aload):
+        raise ValueError("chat_sync_unavailable")
+    kwargs: dict[str, object] = {}
+    try:
+        params = list(inspect.signature(aload).parameters.values())
+    except (TypeError, ValueError):
+        params = []
+    has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params)
+    param_names = {param.name for param in params}
+    if has_var_kw or "require_authoritative" in param_names:
+        kwargs["require_authoritative"] = True
+    if has_var_kw or "allow_missing_default" in param_names:
+        kwargs["allow_missing_default"] = False
+    get_runtime_path = getattr(config, "get_runtime_config_path", None)
+    if callable(get_runtime_path) and (has_var_kw or "character_json_path" in param_names):
+        candidate = get_runtime_path("characters.json")
+        if isinstance(candidate, (str, os.PathLike)):
+            kwargs["character_json_path"] = os.fspath(candidate)
+    characters = await aload(**kwargs)
+    if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
+        raise ValueError("character_config_not_authoritative")
+    return characters
 
 
 def _canonical(value):
@@ -416,9 +445,7 @@ class DesktopProfileAdapter:
 
     async def has_local_character(self, uid) -> bool:
         """Return whether a saved local character currently carries this durable UID."""
-        characters = await self.config.aload_characters()
-        if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
-            raise ValueError("chat_sync_unavailable")
+        characters = await aload_authoritative_characters(self.config)
         return any(
             isinstance(raw, dict) and get_character_uid(raw) == uid
             for raw in characters["猫娘"].values()
@@ -870,11 +897,14 @@ class DesktopProfileSync:
             await self.runtime._same_session(fingerprint)
             await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
 
-            async def assert_unbound():
+            async def _check_unbound_locked():
                 await self.runtime._same_session(fingerprint)
                 await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
                 if hasattr(self.adapter, "has_local_character"):
-                    has_local = await self.adapter.has_local_character(uid)
+                    try:
+                        has_local = await self.adapter.has_local_character(uid)
+                    except (OSError, ValueError, TypeError) as exc:
+                        raise ValueError("chat_sync_unavailable") from exc
                 else:
                     raise ValueError("chat_sync_unavailable")
                 if has_local:
@@ -888,7 +918,11 @@ class DesktopProfileSync:
                 if await asyncio.to_thread(self.store.unfinished_import, domain) is not None:
                     raise ValueError("chat_sync_delete_bound_forbidden")
 
-            await assert_unbound()
+            from utils.character_memory import character_config_mutation_lock
+
+            async def assert_unbound():
+                async with character_config_mutation_lock:
+                    await _check_unbound_locked()
 
             def persist_intent():
                 with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
@@ -905,7 +939,9 @@ class DesktopProfileSync:
                         raise ValueError("chat_sync_delete_bound_forbidden")
                     return self.runtime.state.get_or_create_cloud_deletion(owner, uid)
 
-            intent = await asyncio.to_thread(persist_intent)
+            async with character_config_mutation_lock:
+                await _check_unbound_locked()
+                intent = await asyncio.to_thread(persist_intent)
             if not intent["cloud_deleted"]:
                 from services.chat_sync.runtime import ChatSyncServiceError
                 try:

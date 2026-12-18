@@ -393,3 +393,165 @@ async def test_crud_delete_calls_tombstone_hook_on_success_and_rescue_but_not_on
     # 4. Remote retirement delete (_delete_synced_character) -> hook NOT called so active() binding check stays intact.
     assert await crud._delete_synced_character(uid_remote, AsyncMock()) is True
     assert [uid for _, uid in notified] == [uid_normal, uid_rescue]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken_mode", ["missing", "list_json"])
+async def test_authoritative_read_rejects_default_fallback_on_missing_or_corrupt_config(tmp_path, broken_mode):
+    """Missing or corrupt characters.json must not fall back to default roles and disable live bindings or allow cloud delete."""
+    from tests.unit.test_character_memory_regression import _make_config_manager
+
+    cm = _make_config_manager(tmp_path / "cm")
+    char_path = cm.get_runtime_config_path("characters.json")
+    char_path.parent.mkdir(parents=True, exist_ok=True)
+    # Write a valid character first so we can enable binding.
+    valid_payload = {
+        "当前猫娘": "LiveRole",
+        "猫娘": {"LiveRole": {"昵称": "live", "设定": "saved", "_reserved": {"character_uid": UID}}},
+    }
+    char_path.write_text(json.dumps(valid_payload), encoding="utf-8")
+
+    runtime, service, _session = setup_runtime(tmp_path / "rt", CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(cm)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "LiveRole")
+
+        # Now break characters.json and clear in-memory cache so non-authoritative read would return defaults.
+        cm._characters_cache = None
+        cm._characters_cache_dirty = False
+        if broken_mode == "missing":
+            char_path.unlink()
+        else:
+            char_path.write_text("[]", encoding="utf-8")
+
+        # Orphan migration and retirement reconciliation must treat config as unreadable (None) and keep live binding intact.
+        assert await runtime.migrate_orphan_bindings() == 0
+        assert runtime._orphan_migration_done is False
+        await runtime.reconcile_deleted_characters()
+        binding = runtime.state.binding(UID)
+        assert binding["enabled"] == 1
+        assert binding["local_deleted_at"] is None
+
+        # Cloud deletion must also fail closed on unreadable config even for an unbound UID.
+        unbound_uid = "9" * 32
+        with pytest.raises(ValueError, match="chat_sync_unavailable"):
+            await runtime.profiles.delete_cloud_role(unbound_uid)
+        assert service.delete_calls == []
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_orphan_scan_waits_for_character_config_mutation_lock_during_rolled_back_delete(tmp_path, config):
+    """Holding character_config_mutation_lock prevents orphan scans from tombstoning an uncommitted delete that rolls back."""
+    from utils.character_memory import character_config_mutation_lock
+
+    runtime, _service, _session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        await runtime.profiles.local(UID)
+
+        saved_entry = config.data["猫娘"]["Synthetic"]
+        scan_task = None
+        async with character_config_mutation_lock:
+            # Simulate CRUD saving config without the role before reload fails and rolls back.
+            config.data["猫娘"].pop("Synthetic")
+            scan_task = asyncio.create_task(runtime.migrate_orphan_bindings())
+            await asyncio.sleep(0.05)
+            assert not scan_task.done()
+            # Rollback restores the character before releasing the mutation lock.
+            config.data["猫娘"]["Synthetic"] = saved_entry
+
+        assert await scan_task == 0
+        binding = runtime.state.binding(UID)
+        assert binding["enabled"] == 1
+        assert binding["local_deleted_at"] is None
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_post_delete_commit_cleanups_still_notify_sync_when_cancelled_during_avatar_cleanup(monkeypatch):
+    """Caller cancellation during avatar cleanup must not skip the chat sync tombstone notification."""
+    from main_routers.characters_router import crud
+
+    avatar_started = asyncio.Event()
+    avatar_release = asyncio.Event()
+    notified = []
+
+    async def slow_avatar_cleanup(directory, uid):
+        avatar_started.set()
+        await avatar_release.wait()
+        return True
+
+    async def fake_notify(cm, uid):
+        notified.append(uid)
+
+    monkeypatch.setattr(crud, "_cleanup_deleted_chat_avatar", slow_avatar_cleanup)
+    monkeypatch.setattr(crud, "_notify_local_character_deleted", fake_notify)
+
+    # Simulate _cleanup_deleted_chat_avatar raising CancelledError after finishing its own retirement work.
+    async def cancelling_avatar(directory, uid):
+        avatar_started.set()
+        await avatar_release.wait()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(crud, "_cleanup_deleted_chat_avatar", cancelling_avatar)
+
+    task = asyncio.create_task(crud._run_post_delete_commit_cleanups(SimpleNamespace(), None, UID))
+    await avatar_started.wait()
+    task.cancel()
+    avatar_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert notified == [UID]
+
+
+@pytest.mark.asyncio
+async def test_410_retirement_clears_stale_cloud_deletion_intent_and_queue_failure_keeps_tombstone_retryable(tmp_path, config, monkeypatch):
+    """Stale sync_cloud_deletions rows converge on 410 purge, and mid-tombstone queue failure leaves local_deleted_at NULL."""
+    from main_routers.characters_router import crud
+    from services.chat_sync import host as chat_sync_host
+    from services.chat_sync import runtime as runtime_mod
+
+    runtime, _service, _session = await retiring_runtime(tmp_path, config)
+    try:
+        config.data["猫娘"].pop("Synthetic")
+        # Simulate a failure while clearing originals.sqlite3 mid-tombstone: enabled becomes 0 but local_deleted_at stays NULL.
+        real_store_connection = runtime_mod.store_connection
+        failed_once = {"flag": False}
+
+        def flaky_store_connection(path):
+            if str(path).endswith("originals.sqlite3") and not failed_once["flag"]:
+                failed_once["flag"] = True
+                raise sqlite3.OperationalError("synthetic queue cleanup failure")
+            return real_store_connection(path)
+
+        monkeypatch.setattr(runtime_mod, "store_connection", flaky_store_connection)
+        assert await runtime.migrate_orphan_bindings() == 0
+        partial = runtime.state.binding(UID)
+        assert partial["enabled"] == 0
+        assert partial["local_deleted_at"] is None
+
+        # Retry succeeds, clears queues, and stamps local_deleted_at.
+        assert await runtime.migrate_orphan_bindings() == 1
+        assert runtime.state.binding(UID)["local_deleted_at"] is not None
+
+        # Plant a stale cloud deletion intent, then let 410 retirement purge everything including sync_cloud_deletions.
+        runtime.state.get_or_create_cloud_deletion(OWNER, UID)
+        monkeypatch.setattr(crud, "get_config_manager", lambda: config)
+        monkeypatch.setattr(crud, "character_config_mutation_lock", asyncio.Lock())
+        monkeypatch.setattr(
+            chat_sync_host,
+            "_delete_character",
+            lambda uid, before_delete: crud._delete_synced_character(uid, before_delete),
+        )
+        await runtime.reconcile_deleted_characters()
+        assert runtime.state.binding(UID) is None
+        with closing(runtime.state._connect()) as conn:
+            assert conn.execute("SELECT count(*) FROM sync_cloud_deletions WHERE character_uid=?", (UID,)).fetchone()[0] == 0
+    finally:
+        await runtime.close()
