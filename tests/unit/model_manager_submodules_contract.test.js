@@ -1,0 +1,643 @@
+// Contract and behavior tests for the Wave 3 modular split of
+// static/js/model_manager/page-controller.js into four cohesive submodules.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+const MODEL_MANAGER_DIR = path.join(PROJECT_ROOT, 'static', 'js', 'model_manager');
+const MODEL_MANAGER_TEMPLATE = path.join(PROJECT_ROOT, 'templates', 'model_manager.html');
+const PAGE_CONTROLLER_PATH = path.join(MODEL_MANAGER_DIR, 'page-controller.js');
+
+const SUBMODULES = [
+    { file: 'delete-modal-focus.js', exportName: 'createModelManagerDeleteModalFocus' },
+    { file: 'mmd-delete-modals.js', exportName: 'createModelManagerMmdDeleteModals' },
+    { file: 'vrm-expression-controls.js', exportName: 'createModelManagerVrmExpressionControls' },
+    { file: 'lighting-mmd-controls.js', exportName: 'createModelManagerLightingMmdControls' },
+];
+
+function createClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+        add(...names) { names.forEach((n) => set.add(n)); },
+        remove(...names) { names.forEach((n) => set.delete(n)); },
+        contains(name) { return set.has(name); },
+        toggle(name, force) {
+            if (force === undefined) {
+                if (set.has(name)) { set.delete(name); return false; }
+                set.add(name); return true;
+            }
+            if (force) { set.add(name); return true; }
+            set.delete(name); return false;
+        },
+    };
+}
+
+function createFakeElement(tag = 'div', props = {}) {
+    const listeners = {};
+    const attrs = {};
+    const el = {
+        tagName: tag.toUpperCase(),
+        id: props.id || '',
+        value: props.value ?? '',
+        checked: Boolean(props.checked),
+        disabled: Boolean(props.disabled),
+        hidden: Boolean(props.hidden),
+        isConnected: true,
+        textContent: props.textContent || '',
+        innerHTML: '',
+        title: '',
+        src: '',
+        tabIndex: 0,
+        dataset: {},
+        style: {
+            display: '',
+            opacity: '',
+            removeProperty(prop) { delete this[prop]; },
+        },
+        classList: createClassList(props.classes || []),
+        children: [],
+        options: [],
+        selectedIndex: -1,
+        parentElement: null,
+        focusCalls: 0,
+        focus(opts) {
+            this.focusCalls += 1;
+            this.lastFocusOpts = opts;
+            if (this._ownerDoc) this._ownerDoc.activeElement = this;
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.hasOwn(attrs, k) ? attrs[k] : null; },
+        getClientRects() { return this.hidden ? [] : [{ width: 10, height: 10 }]; },
+        appendChild(child) {
+            child.parentElement = this;
+            child._ownerDoc = this._ownerDoc;
+            this.children.push(child);
+            if (this.tagName === 'SELECT' && child.tagName === 'OPTION') {
+                this.options.push(child);
+            }
+            return child;
+        },
+        addEventListener(type, fn) {
+            (listeners[type] ||= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+            listeners[type] = (listeners[type] || []).filter((f) => f !== fn);
+        },
+        dispatchEvent(evt) {
+            const event = {
+                target: this,
+                currentTarget: this,
+                preventDefault() { this.defaultPrevented = true; },
+                stopPropagation() { this.propagationStopped = true; },
+                ...evt,
+            };
+            for (const fn of listeners[event.type] || []) {
+                fn(event);
+            }
+            return event;
+        },
+        contains(target) {
+            if (target === this) return true;
+            return this.children.some((c) => typeof c.contains === 'function' && c.contains(target));
+        },
+        querySelector(sel) {
+            if (sel.startsWith('.')) {
+                const cls = sel.slice(1);
+                for (const c of this.children) {
+                    if (c.classList?.contains(cls)) return c;
+                    const nested = c.querySelector?.(sel);
+                    if (nested) return nested;
+                }
+            }
+            return null;
+        },
+        querySelectorAll(sel) {
+            if (typeof this._querySelectorAllOverride === 'function') {
+                return this._querySelectorAllOverride(sel);
+            }
+            return this.children.filter((c) => !c.disabled && !c.hidden);
+        },
+    };
+    return el;
+}
+
+function createFakeDocument(elementsById = {}) {
+    const docListeners = {};
+    const body = createFakeElement('body');
+    const doc = {
+        body,
+        activeElement: body,
+        _hasOverlay: false,
+        getElementById(id) {
+            return elementsById[id] || null;
+        },
+        createElement(tag) {
+            const el = createFakeElement(tag);
+            el._ownerDoc = doc;
+            return el;
+        },
+        querySelector(sel) {
+            if (sel === '.modal-overlay') {
+                return doc._hasOverlay ? createFakeElement('div', { classes: ['modal-overlay'] }) : null;
+            }
+            return null;
+        },
+        addEventListener(type, fn) {
+            (docListeners[type] ||= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+            docListeners[type] = (docListeners[type] || []).filter((f) => f !== fn);
+        },
+        dispatchKeydown(evt) {
+            const event = {
+                type: 'keydown',
+                defaultPrevented: false,
+                preventDefault() { this.defaultPrevented = true; },
+                ...evt,
+            };
+            for (const fn of docListeners.keydown || []) fn(event);
+            return event;
+        },
+    };
+    for (const el of Object.values(elementsById)) {
+        if (el) el._ownerDoc = doc;
+    }
+    return doc;
+}
+
+function loadSubmodulesInVm() {
+    const win = {};
+    win.window = win;
+    win.globalThis = win;
+    const context = vm.createContext({
+        window: win,
+        globalThis: win,
+        console,
+        setTimeout,
+        clearTimeout,
+        Event: class FakeEvent {
+            constructor(type, init = {}) {
+                this.type = type;
+                this.bubbles = Boolean(init.bubbles);
+            }
+        },
+    });
+    for (const mod of SUBMODULES) {
+        const filePath = path.join(MODEL_MANAGER_DIR, mod.file);
+        const code = fs.readFileSync(filePath, 'utf8');
+        vm.runInContext(code, context, { filename: mod.file });
+    }
+    return win;
+}
+
+test('templates/model_manager.html loads extracted submodules in strict dependency order before page-controller.js', () => {
+    const html = fs.readFileSync(MODEL_MANAGER_TEMPLATE, 'utf8');
+    const expectedOrder = [
+        'path-request-fullscreen.js',
+        'delete-modal-focus.js',
+        'mmd-delete-modals.js',
+        'vrm-expression-controls.js',
+        'lighting-mmd-controls.js',
+        'page-controller.js',
+    ];
+    const scriptRegex = /<script\s+[^>]*src=(?:"([^"]+)"|'([^']+)')/g;
+    let match;
+    const loadedScripts = [];
+    while ((match = scriptRegex.exec(html)) !== null) {
+        loadedScripts.push(match[1] || match[2]);
+    }
+
+    const positions = expectedOrder.map((name) => {
+        const needle = `/static/js/model_manager/${name}?v={{ static_asset_version | default('0') }}`;
+        const idx = loadedScripts.findIndex(src => src === needle);
+        assert.ok(idx >= 0, `Expected versioned script src for ${name} in templates/model_manager.html`);
+        return idx;
+    });
+    for (let i = 1; i < positions.length; i += 1) {
+        assert.ok(
+            positions[i - 1] < positions[i],
+            `${expectedOrder[i - 1]} must load before ${expectedOrder[i]}`
+        );
+    }
+});
+
+test('all four extracted submodules register expected factories on window in browser-like vm and avoid trailing API slashes', () => {
+    const win = loadSubmodulesInVm();
+    for (const mod of SUBMODULES) {
+        assert.equal(
+            typeof win[mod.exportName],
+            'function',
+            `${mod.file} must export window.${mod.exportName}`
+        );
+        const src = fs.readFileSync(path.join(MODEL_MANAGER_DIR, mod.file), 'utf8');
+        assert.doesNotMatch(
+            src,
+            /['"`]\/api\/[^'"`]*\/['"`]/,
+            `${mod.file} must not contain trailing-slash API URLs`
+        );
+    }
+});
+
+test('page-controller.js initializes vrmExpressionControls before synchronous localization refresh to prevent TDZ', () => {
+    const controllerSource = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+    const initPos = controllerSource.indexOf('window.createModelManagerVrmExpressionControls(');
+    const dropdownInitPos = controllerSource.indexOf('function initDropdownManagers()');
+    const refreshPos = controllerSource.indexOf('refreshLocalizedInteractiveTexts();');
+    assert.ok(initPos > 0, 'page-controller.js must call window.createModelManagerVrmExpressionControls');
+    assert.ok(initPos < dropdownInitPos, 'vrmExpressionControls must initialize before initDropdownManagers');
+    assert.ok(initPos < refreshPos, 'vrmExpressionControls must initialize before refreshLocalizedInteractiveTexts');
+    assert.ok(controllerSource.includes('window.createModelManagerDeleteModalFocus('));
+    assert.ok(controllerSource.includes('window.createModelManagerMmdDeleteModals('));
+    assert.ok(controllerSource.includes('window.createModelManagerLightingMmdControls('));
+});
+
+test('delete-modal-focus restores trigger focus, yields to .modal-overlay, and traps Tab/Escape', () => {
+    const win = loadSubmodulesInVm();
+    const triggerBtn = createFakeElement('button', { id: 'open-btn' });
+    const firstBtn = createFakeElement('button', { id: 'first' });
+    const lastBtn = createFakeElement('button', { id: 'last' });
+    const modal = createFakeElement('div', { id: 'delete-modal' });
+    modal.appendChild(firstBtn);
+    modal.appendChild(lastBtn);
+    const doc = createFakeDocument({ 'open-btn': triggerBtn, 'delete-modal': modal });
+    firstBtn._ownerDoc = doc;
+    lastBtn._ownerDoc = doc;
+    doc.activeElement = triggerBtn;
+
+    const focusCtrl = win.createModelManagerDeleteModalFocus({ document: doc });
+    let hiddenCalls = 0;
+    const unbind = focusCtrl.bindDeleteModalKeydown(() => [
+        { modal, hide: () => { hiddenCalls += 1; modal.classList.remove('show'); } },
+    ]);
+
+    modal.classList.add('show');
+    focusCtrl.openDeleteModalFocus(modal, triggerBtn);
+    assert.equal(doc.activeElement, firstBtn);
+
+    // Shift+Tab from first loops to last
+    const shiftTab = doc.dispatchKeydown({ key: 'Tab', shiftKey: true });
+    assert.equal(shiftTab.defaultPrevented, true);
+    assert.equal(doc.activeElement, lastBtn);
+
+    // Tab from last loops to first
+    const forwardTab = doc.dispatchKeydown({ key: 'Tab', shiftKey: false });
+    assert.equal(forwardTab.defaultPrevented, true);
+    assert.equal(doc.activeElement, firstBtn);
+
+    // Top-level .modal-overlay takes precedence over delete modal Escape
+    doc._hasOverlay = true;
+    const ignoredEsc = doc.dispatchKeydown({ key: 'Escape' });
+    assert.equal(ignoredEsc.defaultPrevented, false);
+    assert.equal(hiddenCalls, 0);
+
+    // Without overlay, Escape closes modal; closing restores saved trigger
+    doc._hasOverlay = false;
+    const esc = doc.dispatchKeydown({ key: 'Escape' });
+    assert.equal(esc.defaultPrevented, true);
+    assert.equal(hiddenCalls, 1);
+
+    focusCtrl.closeDeleteModalFocus(modal, triggerBtn, true);
+    assert.equal(doc.activeElement, triggerBtn);
+    unbind();
+});
+
+test('mmd-delete-modals protects bound MMD model, deletes selected user models, and stops deleted VMD animation', async () => {
+    const win = loadSubmodulesInVm();
+    const deleteMmdModelBtn = createFakeElement('button', { id: 'delete-mmd-model-btn' });
+    const deleteMmdModelModal = createFakeElement('div', { id: 'delete-mmd-model-modal' });
+    const mmdUserModelList = createFakeElement('div', { id: 'mmd-user-model-list' });
+    const confirmDeleteMMDBtn = createFakeElement('button', { id: 'confirm-delete-mmd-btn' });
+    const cancelDeleteMMDBtn = createFakeElement('button', { id: 'cancel-delete-mmd-btn' });
+    const closeDeleteMMDModal = createFakeElement('button', { id: 'close-delete-mmd-modal' });
+
+    const deleteMmdAnimModal = createFakeElement('div', { id: 'delete-mmd-animation-modal' });
+    const mmdUserAnimList = createFakeElement('div', { id: 'mmd-user-animation-list' });
+    const confirmDeleteMmdAnimBtn = createFakeElement('button', { id: 'confirm-delete-mmd-animation-btn' });
+    const cancelDeleteMmdAnimBtn = createFakeElement('button', { id: 'cancel-delete-mmd-animation-btn' });
+    const closeDeleteMmdAnimModal = createFakeElement('button', { id: 'close-delete-mmd-animation-modal' });
+
+    const mmdModelSelect = createFakeElement('select', { id: 'mmd-model-select', value: '/user_mmd/active.pmx' });
+    const mmdAnimationSelect = createFakeElement('select', { id: 'mmd-animation-select', value: '/user_vmd/dance.vmd' });
+    const playMmdAnimationBtn = createFakeElement('button', { id: 'play-mmd-animation-btn' });
+    const deleteMmdAnimationBtn = createFakeElement('button', { id: 'delete-mmd-animation-btn' });
+
+    const doc = createFakeDocument({
+        'delete-mmd-model-btn': deleteMmdModelBtn,
+        'delete-mmd-model-modal': deleteMmdModelModal,
+        'mmd-user-model-list': mmdUserModelList,
+        'confirm-delete-mmd-btn': confirmDeleteMMDBtn,
+        'cancel-delete-mmd-btn': cancelDeleteMMDBtn,
+        'close-delete-mmd-modal': closeDeleteMMDModal,
+        'delete-mmd-animation-modal': deleteMmdAnimModal,
+        'mmd-user-animation-list': mmdUserAnimList,
+        'confirm-delete-mmd-animation-btn': confirmDeleteMmdAnimBtn,
+        'cancel-delete-mmd-animation-btn': cancelDeleteMmdAnimBtn,
+        'close-delete-mmd-animation-modal': closeDeleteMmdAnimModal,
+    });
+
+    let stoppedCount = 0;
+    let resetPlaybackCount = 0;
+    const statusCalls = [];
+    const fetchCalls = [];
+    let modelListReloaded = 0;
+    let animListReloaded = 0;
+
+    win.mmdManager = {
+        currentAnimationUrl: '/user_vmd/dance.vmd',
+        stopAnimation() { stoppedCount += 1; },
+    };
+
+    const requestHelper = {
+        async fetchJson(url, opts = {}) {
+            fetchCalls.push({ url, method: opts.method || 'GET', body: opts.body || null });
+            if (url === '/api/model/mmd/models') {
+                return {
+                    success: true,
+                    models: [
+                        { name: 'BuiltIn', filename: 'builtin.pmx', url: '/builtin/b.pmx', location: 'builtin', size: 1024 },
+                        { name: 'Active', filename: 'active.pmx', url: '/user_mmd/active.pmx', location: 'user', size: 2048 },
+                        { name: 'Spare', filename: 'spare.pmx', url: '/user_mmd/spare.pmx', location: 'user', size: 4096 },
+                    ],
+                };
+            }
+            if (url === '/api/model/mmd/animations/list') {
+                return {
+                    success: true,
+                    animations: [
+                        { name: 'Dance', filename: 'dance.vmd', url: '/user_vmd/dance.vmd' },
+                    ],
+                };
+            }
+            if (url === '/api/model/mmd/model' || url === '/api/model/mmd/animation') {
+                return { success: true };
+            }
+            throw new Error(`Unexpected url: ${url}`);
+        },
+    };
+
+    const focusCtrl = win.createModelManagerDeleteModalFocus({ document: doc });
+    const modals = win.createModelManagerMmdDeleteModals({
+        document: doc,
+        window: win,
+        requestHelper,
+        showConfirm: async () => true,
+        showStatus: (msg, dur, tone) => statusCalls.push({ msg, dur, tone }),
+        t: (_k, fallback, params = {}) => fallback.replace(/\{\{(\w+)\}\}/g, (_, k) => String(params[k] ?? '')),
+        focusController: focusCtrl,
+        getMmdModelSelect: () => mmdModelSelect,
+        getMmdAnimationSelect: () => mmdAnimationSelect,
+        getPlayMmdAnimationBtn: () => playMmdAnimationBtn,
+        getDeleteMmdAnimationBtn: () => deleteMmdAnimationBtn,
+        loadMMDModels: async () => { modelListReloaded += 1; },
+        loadMMDAnimations: async () => {
+            animListReloaded += 1;
+            mmdAnimationSelect.options = [];
+        },
+        resetMmdPlaybackState: () => { resetPlaybackCount += 1; },
+    });
+
+    await modals.loadMMDUserModels();
+    assert.equal(mmdUserModelList.children.length, 2, 'only user-location MMD models should render');
+    const activeCheckbox = mmdUserModelList.children[0].children[0];
+    const spareCheckbox = mmdUserModelList.children[1].children[0];
+    assert.equal(activeCheckbox.disabled, true, 'currently bound MMD model must be disabled');
+    assert.equal(spareCheckbox.disabled, false);
+
+    spareCheckbox.checked = true;
+    spareCheckbox.dispatchEvent({ type: 'change' });
+    assert.equal(confirmDeleteMMDBtn.disabled, false);
+    assert.equal(confirmDeleteMMDBtn.textContent, '删除选中 (1)');
+
+    fetchCalls.length = 0;
+    await modals.deleteSelectedMMDModels();
+    const modelDeletes = fetchCalls.filter((c) => c.url === '/api/model/mmd/model' && c.method === 'DELETE');
+    assert.equal(modelDeletes.length, 1);
+    assert.deepEqual(JSON.parse(modelDeletes[0].body), { url: '/user_mmd/spare.pmx' });
+    assert.equal(modelListReloaded, 1);
+
+    await modals.loadMMDUserAnimations();
+    const danceCheckbox = mmdUserAnimList.children[0].children[0];
+    danceCheckbox.checked = true;
+    danceCheckbox.dispatchEvent({ type: 'change' });
+    fetchCalls.length = 0;
+    await modals.deleteSelectedMMDAnimations();
+
+    const animDeletes = fetchCalls.filter((c) => c.url === '/api/model/mmd/animation' && c.method === 'DELETE');
+    assert.equal(animDeletes.length, 1);
+    assert.deepEqual(JSON.parse(animDeletes[0].body), { url: '/user_vmd/dance.vmd' });
+    assert.equal(stoppedCount, 1);
+    assert.ok(resetPlaybackCount >= 1);
+    assert.equal(playMmdAnimationBtn.disabled, true);
+    assert.equal(animListReloaded, 1);
+    assert.ok(statusCalls.length >= 2);
+});
+
+test('vrm-expression-controls populates expressions and toggles play/stop state with live getters', () => {
+    const win = loadSubmodulesInVm();
+    const select = createFakeElement('select', { id: 'vrm-expression-select' });
+    const selectBtn = createFakeElement('button', { id: 'vrm-expression-select-btn' });
+    const dropdown = createFakeElement('div', { id: 'vrm-expression-dropdown' });
+    const triggerBtn = createFakeElement('button', { id: 'trigger-vrm-expression-btn', disabled: true });
+    const playIcon = createFakeElement('img', { classes: ['vrm-expression-play-icon'] });
+    triggerBtn.appendChild(playIcon);
+
+    const doc = createFakeDocument({
+        'vrm-expression-select': select,
+        'vrm-expression-select-btn': selectBtn,
+        'vrm-expression-dropdown': dropdown,
+        'trigger-vrm-expression-btn': triggerBtn,
+    });
+
+    let isPlaying = false;
+    const exprCalls = [];
+    const vrmManager = {
+        expression: {
+            autoReturnToNeutral: true,
+            getExpressionList: () => ['happy', 'sad'],
+            setBaseExpression(name) { exprCalls.push(['set', name]); },
+            resetBaseExpression() { exprCalls.push(['reset']); },
+        },
+    };
+    let buttonTextUpdates = 0;
+
+    const controls = win.createModelManagerVrmExpressionControls({
+        document: doc,
+        vrmExpressionSelect: select,
+        vrmExpressionSelectBtn: selectBtn,
+        vrmExpressionDropdown: dropdown,
+        triggerVrmExpressionBtn: triggerBtn,
+        getVrmManager: () => vrmManager,
+        getVrmExpressionManager: () => ({ updateButtonText() { buttonTextUpdates += 1; } }),
+        getIsVrmExpressionPlaying: () => isPlaying,
+        setIsVrmExpressionPlaying: (val) => { isPlaying = val; },
+        showStatus: () => {},
+        t: (_k, fallback) => fallback,
+    });
+    controls.bindEvents();
+    controls.loadVRMExpressions();
+
+    assert.equal(select.options.length, 3);
+    assert.equal(select.value, '_no_expression_');
+    assert.equal(triggerBtn.disabled, true);
+    assert.ok(buttonTextUpdates >= 1);
+
+    // Select an expression -> enables play button
+    select.value = 'happy';
+    select.dispatchEvent({ type: 'change' });
+    assert.equal(triggerBtn.disabled, false);
+
+    // Play expression
+    triggerBtn.dispatchEvent({ type: 'click' });
+    assert.equal(isPlaying, true);
+    assert.equal(vrmManager.expression.autoReturnToNeutral, false);
+    assert.deepEqual(exprCalls[0], ['set', 'happy']);
+    assert.equal(playIcon.src, '/static/icons/vrm_pause_icon.png?v=1');
+
+    // Click again -> stop expression
+    triggerBtn.dispatchEvent({ type: 'click' });
+    assert.equal(isPlaying, false);
+    assert.deepEqual(exprCalls[1], ['reset']);
+    assert.equal(playIcon.src, '/static/icons/motion_play_icon.png?v=1');
+});
+
+test('lighting-mmd-controls guards non-VRM lighting apply, preserves popup-ui MMD storage fields, and deduplicates server loads', async () => {
+    const win = loadSubmodulesInVm();
+    const elements = {
+        'ambient-light-slider': createFakeElement('input', { value: '0.5' }),
+        'ambient-light-value': createFakeElement('span'),
+        'main-light-slider': createFakeElement('input', { value: '1.0' }),
+        'main-light-value': createFakeElement('span'),
+        'exposure-slider': createFakeElement('input', { value: '1.0' }),
+        'exposure-value': createFakeElement('span'),
+        'tonemapping-select': createFakeElement('select', { value: '4' }),
+        'vrm-outline-width-slider': createFakeElement('input', { value: '1.0' }),
+        'vrm-outline-width-value': createFakeElement('span'),
+        'mmd-ambient-intensity-slider': createFakeElement('input', { value: '3.5' }),
+        'mmd-ambient-intensity-value': createFakeElement('span'),
+        'mmd-ambient-color-picker': createFakeElement('input', { value: '#112233' }),
+        'mmd-ambient-color-value': createFakeElement('span'),
+        'mmd-directional-intensity-slider': createFakeElement('input', { value: '2.2' }),
+        'mmd-directional-intensity-value': createFakeElement('span'),
+        'mmd-directional-color-picker': createFakeElement('input', { value: '#445566' }),
+        'mmd-directional-color-value': createFakeElement('span'),
+        'mmd-tonemapping-select': createFakeElement('select', { value: '0' }),
+        'mmd-exposure-slider': createFakeElement('input', { value: '1.25' }),
+        'mmd-exposure-value': createFakeElement('span'),
+        'mmd-outline-toggle': createFakeElement('input', { checked: false }),
+    };
+    const doc = createFakeDocument(elements);
+
+    const store = new Map([
+        ['mmdSettings', JSON.stringify({ physics: true, rendering: { pixelRatio: 2 } })],
+    ]);
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+    };
+
+    let currentModelType = 'live3d';
+    let currentLive3dSubType = 'mmd';
+    let pendingTimers = [];
+    let rendered = 0;
+    let appliedOutline = null;
+    let sharedPromise = null;
+    const fetchedUrls = [];
+
+    const vrmManager = {
+        ambientLight: { intensity: 0 },
+        mainLight: { intensity: 0 },
+        fillLight: { intensity: 0 },
+        rimLight: { intensity: 0 },
+        renderer: {
+            toneMapping: 0,
+            toneMappingExposure: 1,
+            render() { rendered += 1; },
+        },
+        scene: {},
+        camera: {},
+        core: { applyOutlineWidth(scale) { appliedOutline = scale; } },
+    };
+
+    const controls = win.createModelManagerLightingMmdControls({
+        document: doc,
+        window: win,
+        localStorage,
+        setTimeout: (fn, ms) => { pendingTimers.push({ fn, ms }); return pendingTimers.length; },
+        requestHelper: {
+            async fetchJson(url) {
+                fetchedUrls.push(url);
+                return {
+                    success: true,
+                    settings: {
+                        lighting: { ambientIntensity: 4.5, ambientColor: '#abcdef' },
+                        rendering: { toneMapping: 4, exposure: 1.4, outline: true },
+                    },
+                };
+            },
+        },
+        getVrmManager: () => vrmManager,
+        getCurrentModelType: () => currentModelType,
+        getCurrentLive3dSubType: () => currentLive3dSubType,
+        getLanlanName: async () => 'TestCat',
+        getMmdSettingsLoadPromise: () => sharedPromise,
+        setMmdSettingsLoadPromise: (p) => { sharedPromise = p; },
+    });
+
+    // Guard: MMD subtype must skip VRM applyLightingValues completely without retry timer
+    controls.applyLightingValues({ ambient: 0.9, main: 1.5, exposure: 1.2, toneMapping: 4, outlineWidthScale: 1.5 });
+    assert.equal(rendered, 0);
+    assert.equal(pendingTimers.length, 0);
+
+    // Switch to VRM subtype: lighting, outline, and render apply immediately
+    currentLive3dSubType = 'vrm';
+    controls.applyLightingValues({ ambient: 0.9, main: 1.5, exposure: 1.2, toneMapping: 4, outlineWidthScale: 1.5 });
+    assert.equal(vrmManager.ambientLight.intensity, 0.9);
+    assert.equal(vrmManager.mainLight.intensity, 1.5);
+    assert.equal(vrmManager.renderer.toneMappingExposure, 1.2);
+    assert.equal(appliedOutline, 1.5);
+    assert.equal(rendered, 1);
+
+    // applyMmdSettings preserves popup-ui fields in localStorage
+    controls.applyMmdSettings();
+    const merged = JSON.parse(localStorage.getItem('mmdSettings'));
+    assert.equal(merged.physics, true);
+    assert.equal(merged.rendering.pixelRatio, 2);
+    assert.equal(merged.lighting.ambientIntensity, 3.5);
+    assert.equal(merged.rendering.outline, false);
+
+    // loadMmdSettingsFromServer deduplicates concurrent requests and clears sharedPromise when done
+    const p1 = controls.loadMmdSettingsFromServer();
+    const p2 = controls.loadMmdSettingsFromServer();
+    assert.equal(p1, p2);
+    assert.equal(sharedPromise, p1);
+    await p1;
+    assert.equal(sharedPromise, null);
+    assert.deepEqual(fetchedUrls, ['/api/characters/catgirl/TestCat/mmd_settings']);
+    assert.equal(elements['mmd-ambient-intensity-slider'].value, 4.5);
+    assert.equal(elements['mmd-tonemapping-select'].value, '4');
+});
+
+test('page-controller.js initializes all submodules before switchModelDisplay is called to prevent TDZ', () => {
+    const controllerSource = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+    const initVrm = controllerSource.indexOf('window.createModelManagerVrmExpressionControls(');
+    const initFocus = controllerSource.indexOf('window.createModelManagerDeleteModalFocus(');
+    const initMmd = controllerSource.indexOf('window.createModelManagerMmdDeleteModals(');
+    const initLighting = controllerSource.indexOf('window.createModelManagerLightingMmdControls(');
+    
+    // The first actual invocation of switchModelDisplay during page load
+    const firstSwitchCall = controllerSource.indexOf('await switchModelDisplay(savedModelType, savedSubType);');
+    
+    assert.ok(initVrm > 0, 'vrmExpressionControls init missing');
+    assert.ok(initFocus > 0, 'deleteModalFocus init missing');
+    assert.ok(initMmd > 0, 'mmdDeleteModals init missing');
+    assert.ok(initLighting > 0, 'lightingMmdControls init missing');
+    assert.ok(firstSwitchCall > 0, 'first switchModelDisplay call missing');
+    
+    assert.ok(initVrm < firstSwitchCall, 'vrmExpressionControls must initialize before first switchModelDisplay call');
+    assert.ok(initFocus < firstSwitchCall, 'deleteModalFocus must initialize before first switchModelDisplay call');
+    assert.ok(initMmd < firstSwitchCall, 'mmdDeleteModals must initialize before first switchModelDisplay call');
+    assert.ok(initLighting < firstSwitchCall, 'lightingMmdControls must initialize before first switchModelDisplay call');
+});

@@ -1,7 +1,26 @@
-(function () {
-    'use strict';
+/**
+ * frontend/app-shell/src/chat-host/minimized-message-preview.ts
+ * Migrated from `static/app/app-react-chat-window/minimized-message-preview.js`.
+ * Strictly zero top-level side effects.
+ */
 
-    const I = window.__appReactChatWindowParts;
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+function getDefaultWindow(): any {
+    if (typeof window !== 'undefined') return window;
+    return globalThis as any;
+}
+
+function getDefaultDocument(targetWindow: any): any {
+    if (targetWindow && targetWindow.document) return targetWindow.document;
+    if (typeof document !== 'undefined') return document;
+    return null;
+}
+
+export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?: any): void {
+    const window: any = targetWindow || getDefaultWindow();
+    const document: any = targetDocument || getDefaultDocument(window);
+    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     const LONG_PRESS_MS = 500;
     const MOVE_TOLERANCE = 8;
     const HOVER_EXIT_MS = 100;
@@ -16,10 +35,10 @@
     const SAME_WINDOW_VIEWPORT_TOLERANCE_PX = 2;
     const SAME_WINDOW_VIEW_PAD_PX = 15;
     const SAME_WINDOW_INPUT_PAD_PX = 2;
-    let pendingViewportWait = null;
+    let pendingViewportWait: any = null;
     let lastCommittedViewportRevision = -1;
-    let lastCommittedHostSession = null;
-    let legacyHiddenWatchCancel = null;
+    let lastCommittedHostSession: any = null;
+    let legacyHiddenWatchCancel: any = null;
     let syncingSameWindowBounds = false;
     let pendingDragShrinkCleanup = false;
     // 上次摆气泡时它有多宽，以及内容想要多高（上下放不下时，摆出来的比想要的矮）。
@@ -27,23 +46,23 @@
     let placedPreferredHeight = 0;
     // 每次发起打开加一；关闭动画放完时若已经又发起了打开，旧的关闭回调不再藏面板。
     let previewOpenGeneration = 0;
-    let message = null;
+    let message: any = null;
     // Recent read reply keys, so an older reply stays read when a newer one is withdrawn.
     const readKeys = new Set();
-    let restoredReplyKeys = null;
-    let published = null;
-    let handle;
-    let panel;
-    let view;
-    let dismissTimer;
-    let touch;
+    let restoredReplyKeys: any = null;
+    let published: any = null;
+    let handle: any;
+    let panel: any;
+    let view: any;
+    let dismissTimer: any;
+    let touch: any;
     let suppressTouchEnd = false;
     let hovering = false;
     let desktopRequested = false;
     let desktopPinned = false;
     const previewShownTerminalKeys = new Set();
 
-    function recordPreviewShownTasks(list) {
+    function recordPreviewShownTasks(list: any) {
         if (!Array.isArray(list)) return;
         list.forEach(item => {
             if (item && typeof item._terminalSeenKey === 'string' && item._terminalSeenKey) {
@@ -90,18 +109,18 @@
         return !!(I.dragState && I.dragState.hostDrag === true);
     }
 
-    function normalizeZoomFactor(raw) {
+    function normalizeZoomFactor(raw: any) {
         const z = Number(raw);
         return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
     }
 
-    function normalizeViewportRevision(raw) {
+    function normalizeViewportRevision(raw: any) {
         if (raw === null || raw === undefined || raw === '') return null;
         const n = Number(raw);
         return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
     }
 
-    function normalizeRect(raw) {
+    function normalizeRect(raw: any) {
         if (!raw || typeof raw !== 'object') return null;
         const x = Number(raw.x !== undefined ? raw.x : raw.left);
         const y = Number(raw.y !== undefined ? raw.y : raw.top);
@@ -111,7 +130,7 @@
         return { x, y, width, height };
     }
 
-    function normalizePageRect(raw) {
+    function normalizePageRect(raw: any) {
         if (!raw || typeof raw !== 'object') return null;
         const left = Number(raw.left !== undefined ? raw.left : raw.x);
         const top = Number(raw.top !== undefined ? raw.top : raw.y);
@@ -264,7 +283,7 @@
         };
     }
 
-    function handlePreviewAction(action) {
+    function handlePreviewAction(action: any) {
         if (!action || typeof action !== 'object') return;
         hovering = false;
         closePreview();
@@ -278,7 +297,7 @@
         }
     }
 
-    function sendGesture(gesture) {
+    function sendGesture(gesture: any) {
         const rect = window.__nekoMinimizedChatBallScreenRect;
         I.dispatchHostEvent('minimized-message-preview-gesture', { gesture, anchor: rect });
     }
@@ -330,7 +349,7 @@
         return wait;
     }
 
-    function deriveSnapshotEffectiveMode(snapshot) {
+    function deriveSnapshotEffectiveMode(snapshot: any) {
         if (!snapshot || typeof snapshot !== 'object') return null;
         if (
             snapshot.effectiveSurfaceMode === 'compact'
@@ -356,7 +375,7 @@
         return null;
     }
 
-    function isHostDragRejectedResult(result) {
+    function isHostDragRejectedResult(result: any) {
         if (isHostDragActive()) return true;
         const reason = result && typeof result.rejectedReason === 'string' ? result.rejectedReason : '';
         return reason === 'host-drag-active' || reason === 'host_drag_active';
@@ -424,7 +443,7 @@
         const wasOpen = Boolean(view?.isOpen() || desktopRequested);
         if (view?.isOpen()) {
             const closingGeneration = previewOpenGeneration;
-            void view.setOpen(false).then(finished => {
+            void view.setOpen(false).then((finished: any) => {
                 if (!finished || view.isOpen() || closingGeneration !== previewOpenGeneration) return;
                 panel.hidden = true;
                 // 同窗：气泡收完，视图缩回只包着球。
@@ -459,21 +478,21 @@
         dismissTimer = window.setTimeout(closePreview, HOVER_EXIT_MS);
     }
 
-    function rememberRead(key) {
+    function rememberRead(key: any) {
         if (!key) return;
         readKeys.delete(key);
         readKeys.add(key);
         if (readKeys.size > READ_KEY_LIMIT) readKeys.delete(readKeys.values().next().value);
     }
 
-    function markRead(key) {
+    function markRead(key: any) {
         if (message?.key !== key || readKeys.has(key)) return;
         rememberRead(key);
         // 只有球上的未读标记变了，气泡的内容和大小没变，不用重摆。
         I.syncMinimizedChatMessage({ relayout: false });
     }
 
-    function collectMinimizedCssRects(api, extraRects) {
+    function collectMinimizedCssRects(api: any, extraRects: any) {
         const rects = [];
         if (api && typeof api.collectMinimizedPageRects === 'function') {
             try {
@@ -530,7 +549,7 @@
 
     // 同窗：本页叠在宿主窗上，视图只贴着球。气泡打开前先把视图撑到够放（球上方或下方，
     // 按工作区里哪边放得下），放好、打开以后再收紧到球加气泡；元素在屏幕上的位置不变。
-    function fitSameWindowView(reason, extraRects) {
+    function fitSameWindowView(reason: any, extraRects?: any) {
         const emptyResult = {
             applied: false,
             viewportChanged: false,
@@ -707,7 +726,7 @@
     }
 
     // 本页 CSS 视口是否已匹配目标 DIP bounds / zoomFactor（容差 2px）。
-    function isViewportMatched(bounds, zoomFactor) {
+    function isViewportMatched(bounds: any, zoomFactor: any) {
         if (!bounds) return true;
         const z = normalizeZoomFactor(zoomFactor);
         const expectedW = bounds.width / z;
@@ -717,7 +736,7 @@
             && Math.abs(height - expectedH) <= SAME_WINDOW_VIEWPORT_TOLERANCE_PX;
     }
 
-    function extractHostSessionKey(snapshot) {
+    function extractHostSessionKey(snapshot: any) {
         if (!snapshot || typeof snapshot !== 'object') return null;
         const raw = snapshot.hostSession !== undefined && snapshot.hostSession !== null
             ? String(snapshot.hostSession).trim()
@@ -750,7 +769,7 @@
         }
     }
 
-    function syncCommittedHostSession(sessionKey) {
+    function syncCommittedHostSession(sessionKey: any) {
         if (!sessionKey) return false;
         const changed = lastCommittedHostSession !== sessionKey;
         if (changed) {
@@ -761,7 +780,7 @@
         return changed;
     }
 
-    function reportViewportCommitted(viewportRevision) {
+    function reportViewportCommitted(viewportRevision: any) {
         if (!Number.isFinite(viewportRevision) || viewportRevision < 0) return;
         const sessionAtSend = readCurrentHostSessionKey();
         syncCommittedHostSession(sessionAtSend);
@@ -772,7 +791,7 @@
         const { width, height } = readViewportSize();
         const actualCssWidth = Number.isFinite(width) && width >= 0 ? Math.round(width) : 0;
         const actualCssHeight = Number.isFinite(height) && height >= 0 ? Math.round(height) : 0;
-        const recordAcceptedCommit = (reply) => {
+        const recordAcceptedCommit = (reply: any) => {
             const accepted = reply === true
                 || Boolean(reply && typeof reply === 'object'
                     && (reply.accepted === true || (reply.accepted === undefined && reply.ok === true)));
@@ -799,7 +818,7 @@
 
     // A5.1 严格 fast-path 门控：仅当无挂起等待、本次未改尺寸、viewportRevision 已提交且当前视口已匹配，
     // 才允许同步排版打开；否则走事件驱动等待 + 150ms 安全兜底。
-    function canUseSyncFastPath(syncResult) {
+    function canUseSyncFastPath(syncResult: any) {
         if (pendingViewportWait) return false;
         if (!syncResult || syncResult.viewportChanged) return false;
         syncCommittedHostSession(readCurrentHostSessionKey());
@@ -814,7 +833,7 @@
         return isViewportMatched(targetBounds, targetZoom);
     }
 
-    function cancelStaleHostSessionViewportWait(sessionKey, { resetHover = true } = {}) {
+    function cancelStaleHostSessionViewportWait(sessionKey: any, { resetHover = true } = {}) {
         if (!pendingViewportWait || !sessionKey) return false;
         if (pendingViewportWait.hostSession === sessionKey) return false;
         cancelPendingViewportWait();
@@ -823,7 +842,7 @@
     }
 
     // 视口就绪（或 150ms 安全兜底到期）：按权威几何排版一次、打开一次、收紧视图。
-    function settlePendingViewportWait(matched) {
+    function settlePendingViewportWait(matched: any) {
         const wait = cancelPendingViewportWait();
         if (!wait) return;
         const currentSession = readCurrentHostSessionKey();
@@ -859,7 +878,7 @@
         }
     }
 
-    function armPendingViewportFallbackTimer(wait) {
+    function armPendingViewportFallbackTimer(wait: any) {
         if (!wait) return;
         if (wait.fallbackTimer) {
             window.clearTimeout(wait.fallbackTimer);
@@ -881,7 +900,7 @@
         }, SAME_WINDOW_VIEWPORT_FALLBACK_MS);
     }
 
-    function waitForSameWindowViewport(reason, open, syncResult) {
+    function waitForSameWindowViewport(reason: any, open: any, syncResult: any) {
         const currentSession = readCurrentHostSessionKey();
         syncCommittedHostSession(currentSession);
         cancelStaleHostSessionViewportWait(currentSession);
@@ -915,7 +934,7 @@
         }
 
         const initialViewport = readViewportSize();
-        const wait = {
+        const wait: any = {
             reason,
             open,
             hostSession: currentSession,
@@ -1001,7 +1020,7 @@
 
     // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
     // 免得按已经收紧的视图把气泡压窄压矮。
-    function replaceOpenPreview(reason) {
+    function replaceOpenPreview(reason: any) {
         if (!isSameWindowHost()) {
             placePreview();
             return true;
@@ -1058,7 +1077,7 @@
         return Boolean(view.isOpen() || pendingViewportWait);
     }
 
-    function handleAuthoritativeSnapshot(snapshot) {
+    function handleAuthoritativeSnapshot(snapshot: any) {
         if (!snapshot || typeof snapshot !== 'object') return;
         const incomingSession = extractHostSessionKey(snapshot);
         const sessionChanged = syncCommittedHostSession(incomingSession);
@@ -1168,7 +1187,7 @@
         view.syncCopyOverflow();
     }
 
-    function showPreview(gesture) {
+    function showPreview(gesture: any) {
         if (!canPreview() || !hasPreviewContent()) return false;
         if (!usesPageBall()) {
             if (!desktopRequested || gesture === 'pin') desktopPinned = gesture === 'pin';
@@ -1179,7 +1198,7 @@
         }
         if (!view) {
             view = window.createNekoMinimizedMessageView({
-                onGesture: action => {
+                onGesture: (action: any) => {
                     if (action === 'dismiss') {
                         // An explicit close (Esc / close button) holds until the pointer re-enters the ball.
                         hovering = false;
@@ -1295,15 +1314,15 @@
         touch = null;
     }
 
-    function bindBall(nextHandle) {
+    function bindBall(nextHandle: any) {
         if (!nextHandle || handle === nextHandle) return;
         handle = nextHandle;
-        handle.addEventListener('pointerenter', event => {
+        handle.addEventListener('pointerenter', (event: any) => {
             if (event.pointerType !== 'mouse' || event.buttons) return;
             hovering = true;
             showPreview('hover');
         });
-        handle.addEventListener('pointerleave', event => {
+        handle.addEventListener('pointerleave', (event: any) => {
             if (event.pointerType !== 'mouse') return;
             hovering = false;
             if (!usesPageBall() || panel?.dataset.pinned !== 'true') scheduleClose();
@@ -1311,14 +1330,14 @@
         handle.addEventListener('focus', () => {
             if (handle.matches(':focus-visible')) showPreview('pin');
         });
-        handle.addEventListener('keydown', event => {
+        handle.addEventListener('keydown', (event: any) => {
             if (!canPreview() || !['Enter', ' '].includes(event.key)) return;
             event.preventDefault();
             I.toggleMinimized();
         });
     }
 
-    window.addEventListener('pointerdown', event => {
+    window.addEventListener('pointerdown', (event: any) => {
         if (!(event.target instanceof Node)) return;
         if (panel?.contains(event.target)) return;
         if (event.pointerType === 'mouse' && event.button === 0 && handle?.contains(event.target)) hovering = false;
@@ -1335,7 +1354,7 @@
             I.stopDrag?.({ suppressClick: true });
         }, LONG_PRESS_MS);
     }, true);
-    window.addEventListener('pointermove', event => {
+    window.addEventListener('pointermove', (event: any) => {
         if (touch?.id === event.pointerId && Math.hypot(event.clientX - touch.x, event.clientY - touch.y) >= MOVE_TOLERANCE) clearTouch();
     }, true);
     window.addEventListener('pointerup', clearTouch, true);
@@ -1343,15 +1362,15 @@
         clearTouch();
         suppressTouchEnd = false;
     }, true);
-    window.addEventListener('touchend', event => {
+    window.addEventListener('touchend', (event: any) => {
         if (!suppressTouchEnd) return;
         suppressTouchEnd = false;
         event.preventDefault();
     }, { capture: true, passive: false });
-    window.addEventListener('contextmenu', event => {
+    window.addEventListener('contextmenu', (event: any) => {
         if ((touch || suppressTouchEnd) && handle?.contains(event.target)) event.preventDefault();
     }, true);
-    window.addEventListener('keydown', event => {
+    window.addEventListener('keydown', (event: any) => {
         if (event.key !== 'Escape') return;
         if (pendingViewportWait?.open && !view?.isOpen()) {
             // 同窗时还在等视口跟上、没打开：Esc 直接取消这次打开。
@@ -1376,7 +1395,7 @@
     if (initialProto && typeof initialProto.subscribe === 'function') {
         initialProto.subscribe(handleAuthoritativeSnapshot);
     } else {
-        window.addEventListener('neko:chat-surface-state-snapshot', event => {
+        window.addEventListener('neko:chat-surface-state-snapshot', (event: any) => {
             if (event && event.detail && typeof event.detail === 'object') {
                 handleAuthoritativeSnapshot(event.detail);
             }
@@ -1394,8 +1413,8 @@
         });
     }
     window.addEventListener('react-chat-window:closed', closePreview);
-    window.addEventListener('react-chat-window:minimized-message-preview-read', event => markRead(event.detail?.key));
-    window.addEventListener('react-chat-window:messages-replaced', event => {
+    window.addEventListener('react-chat-window:minimized-message-preview-read', (event: any) => markRead(event.detail?.key));
+    window.addEventListener('react-chat-window:messages-replaced', (event: any) => {
         restoredReplyKeys = event.detail?.historyRestore === true
             ? new Set(event.detail.restoredReplyKeys)
             : null;
@@ -1410,7 +1429,7 @@
     window.addEventListener('localechange', () => I.syncMinimizedChatMessage());
     window.addEventListener('neko-theme-changed', () => I.syncMinimizedChatMessage());
 
-    I.reopenMinimizedMessageAfterDrag = function (clientX, clientY) {
+    I.reopenMinimizedMessageAfterDrag = function (clientX: any, clientY: any) {
         hovering = handle?.contains(document.elementFromPoint(clientX, clientY)) === true;
         if (hovering) showPreview('hover');
     };
@@ -1478,7 +1497,7 @@
         I.dispatchHostEvent('minimized-message-preview-change', { message: next });
     };
 
-    I.handleMinimizedChatMessageChange = function (next) {
+    I.handleMinimizedChatMessageChange = function (next: any) {
         message = next;
         if (message && restoredReplyKeys?.has(message.key)) {
             rememberRead(message.key);
@@ -1495,4 +1514,4 @@
             showPreview('hover');
         }
     };
-})();
+}

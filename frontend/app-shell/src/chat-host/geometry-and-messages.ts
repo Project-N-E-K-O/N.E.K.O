@@ -1,5 +1,5 @@
 /**
- * app-react-chat-window/geometry-and-messages.js
+ * frontend/app-shell/src/chat-host/geometry-and-messages.ts
  * Host-side controller for the exported React chat window.
  *
  * Contract copied from the original entrypoint:
@@ -9,11 +9,25 @@
  * - Exposes a stable bridge for host code / IPC adapters
  * Load all parts in filename order; this is a classic global script (no import/export).
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+function getDefaultWindow(): any {
+    if (typeof window !== 'undefined') return window;
+    return globalThis as any;
+}
+
+function getDefaultDocument(targetWindow: any): any {
+    if (targetWindow && targetWindow.document) return targetWindow.document;
+    if (typeof document !== 'undefined') return document;
+    return null;
+}
+
+export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any): void {
+    const window: any = targetWindow || getDefaultWindow();
+    const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     function getCompactSurfaceDesktopWindowY() {
         var windowBounds = I.getCompactSurfaceDesktopWindowBounds();
         var y = Number(windowBounds && windowBounds.y);
@@ -27,7 +41,7 @@
             : null;
     }
 
-    function getCompactDesktopWorkAreaEdge(workArea, edge) {
+    function getCompactDesktopWorkAreaEdge(workArea: any, edge: any) {
         if (!workArea) return NaN;
         var explicit = Number(workArea[edge]);
         if (Number.isFinite(explicit)) return explicit;
@@ -42,7 +56,7 @@
         return NaN;
     }
 
-    function clampCompactSurfaceResizeWidthForSide(side, desiredWidth, currentRect) {
+    function clampCompactSurfaceResizeWidthForSide(side: any, desiredWidth: any, currentRect: any) {
         var width = Number(desiredWidth);
         if (!Number.isFinite(width) || width <= 0) {
             width = currentRect && currentRect.width ? currentRect.width : I.COMPACT_SURFACE_MAX_WIDTH;
@@ -83,7 +97,7 @@
         return Math.round(Math.max(minWidth, Math.min(width, maxWidth)));
     }
 
-    I.applyCompactSurfaceResizeRequest = function applyCompactSurfaceResizeRequest(detail) {
+    I.applyCompactSurfaceResizeRequest = function applyCompactSurfaceResizeRequest(detail: any) {
         if (!I.isHomeCompactSurfaceRoute() && !I.isDesktopHomeCompactSurfaceRoute()) return;
         var side = detail && detail.side === 'left' ? 'left' : 'right';
         var phase = detail && detail.phase;
@@ -141,7 +155,7 @@
         }
     }
 
-    I.getCompactSurfaceTarget = function getCompactSurfaceTarget(layoutOverride) {
+    I.getCompactSurfaceTarget = function getCompactSurfaceTarget(layoutOverride: any) {
         layoutOverride = layoutOverride || I.getElectronCompactLayoutOverride();
         if (layoutOverride && layoutOverride.surface) {
             var surface = layoutOverride.surface;
@@ -231,7 +245,7 @@
         };
     }
 
-    I.normalizeCompactDomRect = function normalizeCompactDomRect(rect) {
+    I.normalizeCompactDomRect = function normalizeCompactDomRect(rect: any) {
         if (!rect) return null;
         var left = Number(rect.left);
         var top = Number(rect.top);
@@ -272,13 +286,13 @@
         return null;
     }
 
-    function unionCompactRects(rects) {
+    function unionCompactRects(rects: any) {
         var valid = (rects || []).filter(Boolean);
         if (!valid.length) return null;
-        var left = valid.reduce(function (min, rect) { return Math.min(min, rect.left); }, valid[0].left);
-        var top = valid.reduce(function (min, rect) { return Math.min(min, rect.top); }, valid[0].top);
-        var right = valid.reduce(function (max, rect) { return Math.max(max, rect.right); }, valid[0].right);
-        var bottom = valid.reduce(function (max, rect) { return Math.max(max, rect.bottom); }, valid[0].bottom);
+        var left = valid.reduce(function (min: any, rect: any) { return Math.min(min, rect.left); }, valid[0].left);
+        var top = valid.reduce(function (min: any, rect: any) { return Math.min(min, rect.top); }, valid[0].top);
+        var right = valid.reduce(function (max: any, rect: any) { return Math.max(max, rect.right); }, valid[0].right);
+        var bottom = valid.reduce(function (max: any, rect: any) { return Math.max(max, rect.bottom); }, valid[0].bottom);
         return {
             left: left,
             top: top,
@@ -289,7 +303,7 @@
         };
     }
 
-    function getIdleCat1CompactMirrorNativeReserveRect(mirrorRect, surfaceRect) {
+    function getIdleCat1CompactMirrorNativeReserveRect(mirrorRect: any, surfaceRect: any) {
         var mirror = I.normalizeCompactDomRect(mirrorRect);
         var surface = I.normalizeCompactDomRect(surfaceRect);
         if (!mirror) return null;
@@ -307,7 +321,7 @@
         });
     }
 
-    function intersectCompactRects(a, b) {
+    function intersectCompactRects(a: any, b: any) {
         var leftRect = I.normalizeCompactDomRect(a);
         var rightRect = I.normalizeCompactDomRect(b);
         if (!leftRect || !rightRect) return null;
@@ -326,7 +340,7 @@
         };
     }
 
-    function shouldIncludeCompactGeometryElement(element) {
+    function shouldIncludeCompactGeometryElement(element: any) {
         if (!element || typeof element.getBoundingClientRect !== 'function') return false;
         var item = element.getAttribute('data-compact-geometry-item') || '';
         if (item === 'choice' && element.getAttribute('data-choice-layer-open') !== 'true') return false;
@@ -337,7 +351,7 @@
         return true;
     }
 
-    function getCompactGeometryElementRect(element) {
+    function getCompactGeometryElementRect(element: any) {
         if (!element || typeof element.getBoundingClientRect !== 'function') return null;
         var item = element.getAttribute('data-compact-geometry-item') || '';
         if (item === 'choice') {
@@ -364,7 +378,7 @@
         return unionCompactRects(childRects);
     }
 
-    function getCompactHistoryScrollbarRect(element, parentRect) {
+    function getCompactHistoryScrollbarRect(element: any, parentRect: any) {
         if (!element || !parentRect) return null;
         var scrollNode = element.querySelector('.compact-export-history-scroll');
         if (!scrollNode || typeof scrollNode.getBoundingClientRect !== 'function') return null;
@@ -398,27 +412,27 @@
         };
     }
 
-    function isCompactSurfaceBaseAnchorKind(kind) {
+    function isCompactSurfaceBaseAnchorKind(kind: any) {
         return kind === 'surfaceShell' || kind === 'capsule' || kind === 'input';
     }
 
-    function isCompactSurfaceBaseHitKind(kind) {
+    function isCompactSurfaceBaseHitKind(kind: any) {
         return kind === 'inputControl';
     }
 
-    function getCompactSurfaceGeometryRole(kind) {
+    function getCompactSurfaceGeometryRole(kind: any) {
         if (isCompactSurfaceBaseAnchorKind(kind)) return 'baseAnchor';
         if (isCompactSurfaceBaseHitKind(kind)) return 'baseHit';
         return 'extraIsland';
     }
 
-    function assignCompactSurfaceGeometryRole(item) {
+    function assignCompactSurfaceGeometryRole(item: any) {
         if (!item) return item;
         item.geometryRole = getCompactSurfaceGeometryRole(item.kind);
         return item;
     }
 
-    function getCompactGeometryItemBoundsRects(item) {
+    function getCompactGeometryItemBoundsRects(item: any) {
         if (!item) return [];
         var rects = [];
         if (item.visualRect) rects.push(item.visualRect);
@@ -426,10 +440,10 @@
         return rects;
     }
 
-    function collectCompactInputSurfaceGeometryItems(element) {
+    function collectCompactInputSurfaceGeometryItems(element: any) {
         var parentRect = getCompactGeometryElementRect(element);
         var inputSurfaceIsDragSurface = element.getAttribute('data-compact-drag-surface') === 'true';
-        var items = [];
+        var items: any[] = [];
         if (parentRect) {
             items.push({
                 id: element.id || 'input:surface',
@@ -472,9 +486,9 @@
             .filter(Boolean));
     }
 
-    function collectCompactVisitGeometryItems(element) {
+    function collectCompactVisitGeometryItems(element: any) {
         var visualRect = I.normalizeCompactDomRect(element.getBoundingClientRect());
-        var items = [];
+        var items: any[] = [];
         if (visualRect) {
             items.push({
                 id: 'visit:visual',
@@ -507,9 +521,9 @@
             .filter(Boolean));
     }
 
-    function collectCompactCompositeGeometryItems(element, kind) {
+    function collectCompactCompositeGeometryItems(element: any, kind: any) {
         var parentRect = getCompactGeometryElementRect(element);
-        var items = [];
+        var items: any[] = [];
         if (parentRect) {
             items.push({
                 id: kind + ':native',
@@ -659,19 +673,19 @@
         if (!I.isHomeCompactMinimizeBallRoute()) return null;
         var layoutOverride = I.getElectronCompactLayoutOverride();
         var surfaceItems = I.isCompactHomeMinimizeBallEnabled() ? collectCompactSurfaceGeometryItems() : [];
-        var baseSurfaceItems = surfaceItems.filter(function (item) {
+        var baseSurfaceItems = surfaceItems.filter(function (item: any) {
             return item && item.geometryRole === 'baseAnchor';
         });
-        var extraIslandItems = surfaceItems.filter(function (item) {
+        var extraIslandItems = surfaceItems.filter(function (item: any) {
             return item && item.geometryRole === 'extraIsland';
         });
-        var baseSurfaceNativeItems = surfaceItems.filter(function (item) {
+        var baseSurfaceNativeItems = surfaceItems.filter(function (item: any) {
             return item && (item.geometryRole === 'baseAnchor' || item.geometryRole === 'baseHit');
         });
-        var surfaceRects = surfaceItems.reduce(function (rects, item) {
+        var surfaceRects = surfaceItems.reduce(function (rects: any, item: any) {
             return rects.concat(getCompactGeometryItemBoundsRects(item));
         }, []);
-        var baseSurfaceRects = baseSurfaceItems.reduce(function (rects, item) {
+        var baseSurfaceRects = baseSurfaceItems.reduce(function (rects: any, item: any) {
             return rects.concat(getCompactGeometryItemBoundsRects(item));
         }, []);
         // compact 态不再渲染模型旁的悬浮最小化球，故不再上报其 hit/native 区域，
@@ -688,15 +702,15 @@
             surfaceUnion: unionCompactRects(surfaceRects),
             baseSurfaceItems: baseSurfaceItems,
             baseSurfaceRect: unionCompactRects(baseSurfaceRects),
-            baseSurfaceNativeRects: baseSurfaceNativeItems.map(function (item) { return item.nativeRect; }).filter(Boolean),
+            baseSurfaceNativeRects: baseSurfaceNativeItems.map(function (item: any) { return item.nativeRect; }).filter(Boolean),
             baseSurfaceHitRects: baseSurfaceNativeItems
-                .map(function (item) { return item.hitRect; })
+                .map(function (item: any) { return item.hitRect; })
                 .filter(Boolean),
             extraIslandItems: extraIslandItems,
-            extraIslandNativeRects: extraIslandItems.map(function (item) { return item.nativeRect; }).filter(Boolean),
-            extraIslandHitRects: extraIslandItems.map(function (item) { return item.hitRect; }).filter(Boolean),
-            surfaceHitRects: surfaceItems.map(function (item) { return item.hitRect; }).filter(Boolean),
-            surfaceNativeRects: surfaceItems.map(function (item) { return item.nativeRect; }).filter(Boolean),
+            extraIslandNativeRects: extraIslandItems.map(function (item: any) { return item.nativeRect; }).filter(Boolean),
+            extraIslandHitRects: extraIslandItems.map(function (item: any) { return item.hitRect; }).filter(Boolean),
+            surfaceHitRects: surfaceItems.map(function (item: any) { return item.hitRect; }).filter(Boolean),
+            surfaceNativeRects: surfaceItems.map(function (item: any) { return item.nativeRect; }).filter(Boolean),
             compactChoicePlacement: layoutOverride ? layoutOverride.compactChoicePlacement : null,
             ballRect: ballRect,
             externalBall: I.isElectronCompactExternalBallEnabled()
@@ -825,7 +839,7 @@
         I.syncCompactInteractionGeometry();
     }
 
-    I.republishCompactSurfaceLayoutChange = function republishCompactSurfaceLayoutChange(reason) {
+    I.republishCompactSurfaceLayoutChange = function republishCompactSurfaceLayoutChange(reason: any) {
         if (!I.isCompactHomeMinimizeBallEnabled()) return false;
         var currentRect = I.getCurrentCompactSurfaceRect();
         if (!currentRect) return false;
@@ -908,7 +922,7 @@
         I.scheduleMobileContentLayout();
         if (I.state.galgameModeEnabled) {
             var seqAtReveal = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+            I.waitForAssistantBubblesFlushed(2000).then(function (drainResult: any) {
                 if (drainResult && drainResult.cancelled === true) {
                     if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
                         I.handleCancelledGalgameBubbleWait(seqAtReveal);
@@ -936,7 +950,7 @@
         }
     }
 
-    I.armMobileExpandClickGuard = function armMobileExpandClickGuard(clientX, clientY) {
+    I.armMobileExpandClickGuard = function armMobileExpandClickGuard(clientX: any, clientY: any) {
         if (!I.isMobileWidth()) return;
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
         I.mobileExpandClickGuard = {
@@ -954,7 +968,7 @@
         I.mobileExpandVisualGuardTimer = window.setTimeout(clearMobileExpandVisualGuard, I.MOBILE_EXPAND_VISUAL_GUARD_MS);
     }
 
-    function shouldBlockMobileExpandClick(event) {
+    function shouldBlockMobileExpandClick(event: any) {
         if (!I.mobileExpandClickGuard) return false;
         var guard = I.mobileExpandClickGuard;
         if (Date.now() > guard.expiresAt) {
@@ -980,7 +994,7 @@
         return true;
     }
 
-    I.blockMobileExpandSyntheticPointerEvent = function blockMobileExpandSyntheticPointerEvent(event) {
+    I.blockMobileExpandSyntheticPointerEvent = function blockMobileExpandSyntheticPointerEvent(event: any) {
         if (!shouldBlockMobileExpandClick(event)) return;
         // 手机端触摸展开后浏览器会补发同坐标鼠标事件；从 mousedown 起吞掉，避免按钮出现按压反馈。
         event.preventDefault();
@@ -1003,7 +1017,7 @@
         }, 0);
     }
 
-    I.consumeDragReleaseClickGuard = function consumeDragReleaseClickGuard(event) {
+    I.consumeDragReleaseClickGuard = function consumeDragReleaseClickGuard(event: any) {
         if (!I.suppressDragReleaseClick) return;
         I.suppressDragReleaseClick = false;
         event.preventDefault();
@@ -1057,7 +1071,7 @@
         }
     }
 
-    function resetMobileContentLayoutState(shell, topbar, composer, messageList) {
+    function resetMobileContentLayoutState(shell: any, topbar: any, composer: any, messageList: any) {
         [topbar, composer, messageList].forEach(function (element) {
             if (!element) return;
             element.style.removeProperty('height');
@@ -1136,7 +1150,7 @@
         });
     }
 
-    I.getI18nText = function getI18nText(key, fallback) {
+    I.getI18nText = function getI18nText(key: any, fallback: any) {
         if (typeof window.safeT === 'function') {
             return window.safeT(key, fallback);
         }
@@ -1153,11 +1167,11 @@
         return fallback;
     }
 
-    function getTextContent(node) {
+    function getTextContent(node: any) {
         return node && node.textContent ? node.textContent.trim() : '';
     }
 
-    function sanitizeDisplayName(value) {
+    function sanitizeDisplayName(value: any) {
         if (value == null) return '';
         return String(value).trim();
     }
@@ -1215,7 +1229,7 @@
         return currentUserName && currentUserName !== 'You' ? currentUserName : '';
     }
 
-    function getDefaultAuthorByRole(role) {
+    function getDefaultAuthorByRole(role: any) {
         return role === 'user' ? I.getCurrentUserName() : getCurrentAssistantName();
     }
 
@@ -1285,7 +1299,7 @@
         return I.state.viewProps;
     }
 
-    function createTutorialChatRequest(payload) {
+    function createTutorialChatRequest(payload: any) {
         I.tutorialChatRequestSeq += 1;
         return Object.assign({
             id: 'tutorial-chat-' + Date.now() + '-' + I.tutorialChatRequestSeq
@@ -1300,7 +1314,7 @@
         compactToolWheelIndexRequest: true
     };
 
-    I.setTutorialChatRequest = function setTutorialChatRequest(propName, payload) {
+    I.setTutorialChatRequest = function setTutorialChatRequest(propName: any, payload: any) {
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
             [propName]: createTutorialChatRequest(payload)
         });
@@ -1312,7 +1326,7 @@
         return true;
     }
 
-    I.cloneMessage = function cloneMessage(message) {
+    I.cloneMessage = function cloneMessage(message: any) {
         if (!message || typeof message !== 'object') return null;
         return {
             id: message.id,
@@ -1324,12 +1338,12 @@
             avatarLabel: message.avatarLabel,
             baseAvatarUrl: message.baseAvatarUrl || message.avatarUrl,
             avatarUrl: message.avatarUrl,
-            blocks: Array.isArray(message.blocks) ? message.blocks.map(function (block) {
+            blocks: Array.isArray(message.blocks) ? message.blocks.map(function (block: any) {
                 if (!block || typeof block !== 'object') return null;
                 if (block.type === 'buttons' && Array.isArray(block.buttons)) {
                     return {
                         type: 'buttons',
-                        buttons: block.buttons.map(function (button) {
+                        buttons: block.buttons.map(function (button: any) {
                             if (!button || typeof button !== 'object') return null;
                             return {
                                 id: button.id,
@@ -1344,7 +1358,7 @@
                 }
                 return Object.assign({}, block);
             }).filter(Boolean) : [],
-            actions: Array.isArray(message.actions) ? message.actions.map(function (action) {
+            actions: Array.isArray(message.actions) ? message.actions.map(function (action: any) {
                 if (!action || typeof action !== 'object') return null;
                 return {
                     id: action.id,
@@ -1362,7 +1376,7 @@
         };
     }
 
-    I.normalizeMessage = function normalizeMessage(rawMessage, fallbackSortKey) {
+    I.normalizeMessage = function normalizeMessage(rawMessage: any, fallbackSortKey: any) {
         var message = I.cloneMessage(rawMessage);
         if (!message || !message.id) return null;
 
@@ -1400,7 +1414,7 @@
 
     // A persisted custom avatar can be restored away, so it never stays behind as a message's
     // fallback; the model avatar takes its place.
-    function fallbackAvatarUrl(role, url) {
+    function fallbackAvatarUrl(role: any, url: any) {
         if (role !== 'assistant') return url;
         try {
             var state = window.appChatAvatarState;
@@ -1412,7 +1426,7 @@
         return url;
     }
 
-    function resolveCurrentAssistantAvatarUrl(role, baseAvatarUrl) {
+    function resolveCurrentAssistantAvatarUrl(role: any, baseAvatarUrl: any) {
         if (role !== 'assistant') return baseAvatarUrl || undefined;
         try {
             if (window.appChatAvatar && typeof window.appChatAvatar.getCurrentAvatarDataUrl === 'function') {
@@ -1422,9 +1436,9 @@
         return baseAvatarUrl || undefined;
     }
 
-    I.refreshAssistantAvatarUrls = function refreshAssistantAvatarUrls(event) {
+    I.refreshAssistantAvatarUrls = function refreshAssistantAvatarUrls(_event?: any) {
         var changed = false;
-        I.state.messages = I.state.messages.map(function (message) {
+        I.state.messages = I.state.messages.map(function (message: any) {
             if (!message || message.role !== 'assistant') return message;
             var baseAvatarUrl = fallbackAvatarUrl('assistant', message.baseAvatarUrl || message.avatarUrl || '');
             var avatarUrl = resolveCurrentAssistantAvatarUrl('assistant', baseAvatarUrl);
@@ -1438,8 +1452,8 @@
         if (changed) I.renderWindow({ type: 'replaceMessages' });
     }
 
-    I.sortMessages = function sortMessages(messages) {
-        return messages.slice().sort(function (a, b) {
+    I.sortMessages = function sortMessages(messages: any) {
+        return messages.slice().sort(function (a: any, b: any) {
             var sortA = typeof a.sortKey === 'number' ? a.sortKey : (typeof a.createdAt === 'number' ? a.createdAt : 0);
             var sortB = typeof b.sortKey === 'number' ? b.sortKey : (typeof b.createdAt === 'number' ? b.createdAt : 0);
             if (sortA !== sortB) return sortA - sortB;
@@ -1448,7 +1462,7 @@
     }
 
     // React host callback (Zod validates void return value — never return a Window handle).
-    I.handleOpenPowerDetail = function handleOpenPowerDetail(ref) {
+    I.handleOpenPowerDetail = function handleOpenPowerDetail(ref: any) {
         if (!ref || typeof ref !== 'object') return;
         if (typeof window.openReactPowerDetail === 'function') {
             window.openReactPowerDetail(ref);
@@ -1467,7 +1481,7 @@
             : [];
         // 串门（visit-chat.js）：工具条、输入框禁用与占位文字；没在串门时为 null，不覆盖任何既有值
         var visitView = typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null;
-        var visitOverrides = {};
+        var visitOverrides: Record<string, any> = {};
         if (visitView && visitView.composerDisabled) visitOverrides.composerDisabled = true;
         if (visitView && visitView.inputPlaceholder) visitOverrides.inputPlaceholder = visitView.inputPlaceholder;
         // 串门接管输入框时不出 GalGame 选项：那是给普通聊天生成的，点了会被当成串门台词发给客人
@@ -1541,7 +1555,7 @@
         });
     }
 
-    I.showToast = function showToast(message, duration) {
+    I.showToast = function showToast(message: any, duration: any) {
         if (typeof window.showStatusToast === 'function') {
             window.showStatusToast(message, duration || 3000);
         }
@@ -1587,7 +1601,7 @@
         };
     };
 
-    I.buildComposerSlice = function buildComposerSlice(visitViewArg) {
+    I.buildComposerSlice = function buildComposerSlice(visitViewArg: any) {
         var viewProps = I.ensureViewProps();
         var visitView = visitViewArg !== undefined
             ? visitViewArg
@@ -1618,7 +1632,7 @@
         };
     };
 
-    I.buildExtensionsSlice = function buildExtensionsSlice(visitViewArg) {
+    I.buildExtensionsSlice = function buildExtensionsSlice(visitViewArg: any) {
         var viewProps = I.ensureViewProps();
         var visitView = visitViewArg !== undefined
             ? visitViewArg
@@ -1723,4 +1737,4 @@
         };
     };
 
-})();
+}

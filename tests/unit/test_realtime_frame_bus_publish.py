@@ -555,9 +555,13 @@ def test_prompt_ephemeral_labels_every_cue_image_proactive() -> None:
     import inspect
     from pathlib import Path
 
-    from main_logic.omni_realtime_client import _responses
+    from main_logic.omni_realtime_client import OmniRealtimeClient
 
-    tree = ast.parse(Path(inspect.getfile(_responses)).read_text(encoding="utf-8"))
+    tree = ast.parse(
+        Path(inspect.getfile(OmniRealtimeClient.prompt_ephemeral)).read_text(
+            encoding="utf-8"
+        )
+    )
 
     target = None
     for node in ast.walk(tree):

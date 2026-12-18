@@ -88,29 +88,46 @@ async def test_explicit_host_factory_remains_authoritative(dedicated, decline):
         await owner.aclose()
 
 
-@pytest.mark.parametrize(("url", "override", "expected"), [
-    ("https://api.anthropic.com/v1", None, "https://api.anthropic.com"),
-    ("https://api.anthropic.com/v1", "custom", "https://api.anthropic.com/v1"),
-    ("https://example.invalid/v1", None, "https://example.invalid/v1"),
+@pytest.mark.parametrize(("provider", "url", "protocol", "request_path", "tenant"), [
+    ("anthropic", "https://api.anthropic.com/v1?tenant=blue", None, "/v1/messages", "blue"),
+    ("anthropic", "https://example.invalid/v1", None, "/v1/v1/messages", None),
+    ("anthropic", "https://api.anthropic.com/v1", "custom", "/v1/v1/messages", None),
+    ("anthropic", "https://example.invalid/v1", "anthropic", "/v1/messages", None),
+    (None, "https://api.anthropic.com/v1", None, None, None),
 ])
-async def test_only_default_anthropic_dialect_normalizes_the_official_api(
-    dedicated, monkeypatch, url, override, expected,
+async def test_dedicated_protocol_and_anthropic_request_url(
+    dedicated, monkeypatch, provider, url, protocol, request_path, tenant,
 ):
-    monkeypatch.setenv("NEKO_DELIBERATION_PROVIDER", "anthropic")
+    from anthropic._models import FinalRequestOptions
+
+    if provider is not None:
+        monkeypatch.setenv("NEKO_DELIBERATION_PROVIDER", provider)
     monkeypatch.setenv("NEKO_DELIBERATION_BASE_URL", url)
-    if override:
-        monkeypatch.setenv("NEKO_DELIBERATION_PROTOCOL", override)
+    if protocol is not None:
+        monkeypatch.setenv("NEKO_DELIBERATION_PROTOCOL", protocol)
     owner = runtime.get_runtime(manager())
     try:
         say(owner, QUESTION)
         await collect(owner.component("reviews"))
         options = dedicated[0].await_args.kwargs
-        protocol = options["api_protocol"]
-        if override:
-            assert protocol == override
-        assert llm_client._normalize_anthropic_sdk_base_url(options["base_url"], protocol) == expected
+        assert options["provider_type"] == provider
+        assert options["api_protocol"] == protocol
     finally:
         await owner.aclose()
+
+    client = llm_client.create_chat_llm(**options)
+    try:
+        if request_path is None:
+            assert isinstance(client, llm_client.ChatOpenAI)
+        else:
+            assert isinstance(client, llm_client.ChatAnthropic)
+            request = client._aclient._build_request(
+                FinalRequestOptions.construct(method="post", url="/v1/messages", json_data={}),
+            )
+            assert request.url.path == request_path
+            assert request.url.params.get("tenant") == tenant
+    finally:
+        await client.aclose()
 
 
 async def test_close_failure_preserves_valid_advice(dedicated):

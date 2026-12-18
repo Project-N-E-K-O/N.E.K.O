@@ -1,5 +1,5 @@
 /**
- * app-react-chat-window/message-bundle-actions-and-prompts.js
+ * frontend/app-shell/src/chat-host/message-bundle-actions-and-prompts.ts
  * Host-side controller for the exported React chat window.
  *
  * Contract copied from the original entrypoint:
@@ -9,11 +9,25 @@
  * - Exposes a stable bridge for host code / IPC adapters
  * Load all parts in filename order; this is a classic global script (no import/export).
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+function getDefaultWindow(): any {
+    if (typeof window !== 'undefined') return window;
+    return globalThis as any;
+}
+
+function getDefaultDocument(targetWindow: any): any {
+    if (targetWindow && targetWindow.document) return targetWindow.document;
+    if (typeof document !== 'undefined') return document;
+    return null;
+}
+
+export function initMessageBundleActionsAndPrompts(targetWindow?: any, targetDocument?: any): void {
+    const window: any = targetWindow || getDefaultWindow();
+    const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     I.ensureBundleLoaded = function ensureBundleLoaded() {
         if (hasReactChatMountApi(window.NekoChatWindow)) {
             return Promise.resolve(window.NekoChatWindow);
@@ -97,14 +111,14 @@
         return null;
     }
 
-    I.persistPosition = function persistPosition(left, top) {
+    I.persistPosition = function persistPosition(left: any, top: any) {
         try {
             localStorage.setItem(I.STORAGE_LEFT_KEY, String(Math.round(left)));
             localStorage.setItem(I.STORAGE_TOP_KEY, String(Math.round(top)));
         } catch (_) {}
     }
 
-    I.rememberExpandedShellPosition = function rememberExpandedShellPosition(left, top) {
+    I.rememberExpandedShellPosition = function rememberExpandedShellPosition(left: any, top: any) {
         if (I.isMobileWidth()) return;
         if (!Number.isFinite(left) || !Number.isFinite(top)) return;
         I.savedExpandedShellPosition = {
@@ -119,8 +133,9 @@
         var rect = shell.getBoundingClientRect();
         I.rememberExpandedShellPosition(rect.left, rect.top);
     }
+    void snapshotExpandedShellPositionFromShell;
 
-    I.persistSize = function persistSize(width, height) {
+    I.persistSize = function persistSize(width: any, height: any) {
         try {
             localStorage.setItem(I.STORAGE_WIDTH_KEY, String(Math.round(width)));
             localStorage.setItem(I.STORAGE_HEIGHT_KEY, String(Math.round(height)));
@@ -152,7 +167,7 @@
         }
     }
 
-    I.clampPosition = function clampPosition(left, top, options) {
+    I.clampPosition = function clampPosition(left: any, top: any, options: any) {
         var shell = I.getShell();
         if (!shell) {
             return { left: left, top: top };
@@ -217,7 +232,7 @@
         return true;
     }
 
-    I.applyPosition = function applyPosition(left, top) {
+    I.applyPosition = function applyPosition(left: any, top: any) {
         var shell = I.getShell();
         if (!shell) return;
 
@@ -227,7 +242,7 @@
         shell.style.transform = 'none';
     }
 
-    I.applyCompactSurfacePosition = function applyCompactSurfacePosition(left, top) {
+    I.applyCompactSurfacePosition = function applyCompactSurfacePosition(left: any, top: any) {
         var shell = I.getShell();
         if (!shell) return;
 
@@ -308,7 +323,7 @@
             && typeof I.buildHandlersSlice === 'function';
     }
 
-    function hasReactChatStoreApi(api) {
+    function hasReactChatStoreApi(api: any) {
         return !!(
             api
             && typeof api.createStore === 'function'
@@ -317,7 +332,7 @@
         );
     }
 
-    function hasReactChatMountApi(api) {
+    function hasReactChatMountApi(api: any) {
         return !!(
             api
             && (
@@ -328,7 +343,7 @@
         );
     }
 
-    function isValidChatStore(store) {
+    function isValidChatStore(store: any) {
         return !!(
             store
             && typeof store.appendMessage === 'function'
@@ -375,7 +390,7 @@
         return I._chatStoreSyncState;
     }
 
-    function markChatStoreDirtyFromHint(renderHint) {
+    function markChatStoreDirtyFromHint(renderHint: any) {
         var syncState = ensureStoreSyncState();
         if (!renderHint || typeof renderHint !== 'object') {
             syncState.messagesDirty = true;
@@ -414,7 +429,7 @@
         }
     }
 
-    function teardownOwnedChatStore(releaseAudioLease) {
+    function teardownOwnedChatStore(releaseAudioLease: any) {
         var oldStore = I.chatStore;
         if (!oldStore) return;
         if (releaseAudioLease) {
@@ -437,7 +452,7 @@
         }
     }
 
-    function recordSurfaceScalars(syncState, surface) {
+    function recordSurfaceScalars(syncState: any, surface: any) {
         syncState.chatSurfaceMode = surface.chatSurfaceMode;
         syncState.compactChatState = surface.compactChatState;
         syncState.catLocalTextOnly = surface.catLocalTextOnly;
@@ -446,13 +461,13 @@
         syncState.compactMinimizeCancelSeq = surface.compactMinimizeCancelSeq;
     }
 
-    function recordComposerScalars(syncState, composer) {
+    function recordComposerScalars(syncState: any, composer: any) {
         syncState.rollbackDraft = composer.rollbackDraft || '';
         syncState.rollbackKey = composer._rollbackKey || '';
         syncState.avatarToolDeactivationKey = composer._avatarToolDeactivationKey || '';
     }
 
-    function recordChromeScalars(syncState, chrome) {
+    function recordChromeScalars(syncState: any, chrome: any) {
         syncState.userName = chrome.userName;
         syncState.assistantName = chrome.assistantName;
     }
@@ -468,7 +483,7 @@
         };
     }
 
-    function syncAllNonMessageSlices(store, syncState) {
+    function syncAllNonMessageSlices(store: any, syncState: any) {
         var slices = buildAllNonMessageSlices();
         store.patchSurface(slices.surface);
         store.patchComposer(slices.composer);
@@ -483,7 +498,7 @@
         return slices;
     }
 
-    function buildErrorResetLegacyProps(syncedSlices, store, fallbackMessages) {
+    function buildErrorResetLegacyProps(syncedSlices: any, store: any, fallbackMessages: any) {
         var snapshot = typeof store.getSnapshot === 'function' ? store.getSnapshot() : null;
         var extensions = syncedSlices && syncedSlices.extensions ? syncedSlices.extensions : null;
         var avatarToolRequests = extensions && extensions.avatarToolRequests ? extensions.avatarToolRequests : null;
@@ -505,7 +520,7 @@
         return props;
     }
 
-    function triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedSlices, fallbackMessages) {
+    function triggerErrorResetIfFlat(store: any, errorResetSeqBefore: any, syncedSlices: any, fallbackMessages: any) {
         if (errorResetSeqBefore === null
                 || store.getErrorResetSeq() !== errorResetSeqBefore
                 || typeof store.ingestLegacyProps !== 'function') {
@@ -519,7 +534,7 @@
         store.ingestLegacyProps(buildErrorResetLegacyProps(slices, store, fallbackMessages));
     }
 
-    function syncDriftedScalarsToStore(store, syncState, skipSlices) {
+    function syncDriftedScalarsToStore(store: any, syncState: any, skipSlices: any) {
         var skipSurface = Array.isArray(skipSlices) && skipSlices.indexOf('surface') >= 0;
         var skipComposer = Array.isArray(skipSlices) && skipSlices.indexOf('composer') >= 0;
         var skipChrome = Array.isArray(skipSlices) && skipSlices.indexOf('chrome') >= 0;
@@ -583,7 +598,7 @@
         }
     }
 
-    function applySlicePatches(store, slices, syncState) {
+    function applySlicePatches(store: any, slices: any, syncState: any) {
         var list = Array.isArray(slices) ? slices : [];
         var seen = Object.create(null);
         var needsVisitView = list.indexOf('composer') >= 0 || list.indexOf('extensions') >= 0 || syncState.extensionsDirty;
@@ -619,7 +634,7 @@
         }
     }
 
-    function syncChatStore(store, renderHint) {
+    function syncChatStore(store: any, renderHint: any) {
         var syncState = ensureStoreSyncState();
         try {
             syncChatStoreBody(store, renderHint, syncState);
@@ -630,7 +645,7 @@
         }
     }
 
-    function syncChatStoreBody(store, renderHint, syncState) {
+    function syncChatStoreBody(store: any, renderHint: any, syncState: any) {
         var errorResetSeqBefore = typeof store.getErrorResetSeq === 'function'
             ? store.getErrorResetSeq()
             : null;
@@ -798,7 +813,7 @@
         syncState.lastHostMessagesRef = hostMessages;
     }
 
-    function mountOrSyncWithStore(root, api, renderHint) {
+    function mountOrSyncWithStore(root: any, api: any, renderHint: any) {
         if (I.chatStore && I.chatStoreRoot === root && I.chatStoreApi === api && I.mounted) {
             syncChatStore(I.chatStore, renderHint);
             return true;
@@ -891,14 +906,14 @@
         return true;
     }
 
-    function normalizeHostCompactCaptionText(text) {
+    function normalizeHostCompactCaptionText(text: any) {
         return String(text || '')
             .replace(/\[play_music:[^\]]*(\]|$)/g, '')
             .replace(/\s+/g, ' ')
             .trim();
     }
 
-    function accumulateHostCompactCaption(current, incoming) {
+    function accumulateHostCompactCaption(current: any, incoming: any) {
         if (!incoming || typeof incoming !== 'object') return null;
         var turnId = incoming.turnId ? String(incoming.turnId) : '';
         if (!turnId) return null;
@@ -912,7 +927,7 @@
                 if (!seg || typeof seg !== 'object') continue;
                 var segText = normalizeHostCompactCaptionText(seg.text);
                 if (!segText) continue;
-                var segId = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
+                var segId: any = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
                 clonedSegments.push({ segmentId: segId, text: segText });
             }
             if (clonedSegments.length === 0) return null;
@@ -935,7 +950,7 @@
                 return current || null;
             }
             var settledSegments = (Array.isArray(current.segments) && current.segments.length > 0)
-                ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+                ? current.segments.map(function (s: any) { return { segmentId: s.segmentId, text: s.text }; })
                 : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
             return {
                 turnId: turnId,
@@ -965,7 +980,7 @@
         }
 
         var currentSegments = (Array.isArray(current.segments) && current.segments.length > 0)
-            ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+            ? current.segments.map(function (s: any) { return { segmentId: s.segmentId, text: s.text }; })
             : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
 
         var prevSegText = current.lastSegmentText || '';
@@ -994,14 +1009,14 @@
             segmentId: resolvedSegId,
             lastSegmentText: text,
             segments: currentSegments,
-            text: normalizeHostCompactCaptionText(currentSegments.map(function (s) { return s.text; }).join(' ')),
+            text: normalizeHostCompactCaptionText(currentSegments.map(function (s: any) { return s.text; }).join(' ')),
             isEnded: isEnded,
             isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
         };
     }
 
-    I.setCompactCaption = function setCompactCaption(caption) {
-        var incoming = null;
+    I.setCompactCaption = function setCompactCaption(caption: any) {
+        var incoming: any = null;
         if (caption && typeof caption === 'object') {
             var turnId = caption.turnId ? String(caption.turnId) : null;
             var text = typeof caption.text === 'string' ? caption.text : '';
@@ -1019,7 +1034,7 @@
                     incoming.settlementOnly = true;
                 }
                 if (hasSegments) {
-                    incoming.segments = caption.segments.map(function (seg) {
+                    incoming.segments = caption.segments.map(function (seg: any) {
                         return { segmentId: String(seg.segmentId || ''), text: String(seg.text || '') };
                     });
                 }
@@ -1062,8 +1077,8 @@
         return current ? accumulateHostCompactCaption(null, current) : null;
     };
 
-    I.setTurnLifecycle = function setTurnLifecycle(lifecycle) {
-        var next = null;
+    I.setTurnLifecycle = function setTurnLifecycle(lifecycle: any) {
+        var next: any = null;
         if (lifecycle && typeof lifecycle === 'object') {
             var turnId = lifecycle.turnId ? String(lifecycle.turnId).trim() : '';
             if (turnId) {
@@ -1084,7 +1099,7 @@
         return next;
     };
 
-    I.mountWindow = function mountWindow(renderHint) {
+    I.mountWindow = function mountWindow(renderHint: any) {
         var root = I.getRoot();
         if (!root) {
             if (I.chatStore) markChatStoreDirtyFromHint(renderHint);
@@ -1127,7 +1142,7 @@
         return true;
     }
 
-    I.renderWindow = function renderWindow(renderHint) {
+    I.renderWindow = function renderWindow(renderHint: any) {
         if (window.nekoChatHistory) window.nekoChatHistory.publish();
         else if (typeof I.persistWebAskHistory === 'function') I.persistWebAskHistory();
         var overlay = I.getOverlay();
@@ -1142,11 +1157,11 @@
         I.scheduleMobileContentLayout();
     }
 
-    I.dispatchHostEvent = function dispatchHostEvent(name, detail) {
+    I.dispatchHostEvent = function dispatchHostEvent(name: any, detail: any) {
         window.dispatchEvent(new CustomEvent(I.EVENT_PREFIX + name, { detail: detail }));
     }
 
-    I.handleMessageAction = function handleMessageAction(message, action) {
+    I.handleMessageAction = function handleMessageAction(message: any, action: any) {
         var detail = {
             message: message,
             action: action
@@ -1163,7 +1178,7 @@
         I.dispatchHostEvent('action', detail);
     }
 
-    function requestAutoCollapseAfterAcceptedEnter(detail) {
+    function requestAutoCollapseAfterAcceptedEnter(detail: any) {
         if (
             !detail
             || detail.submitMethod !== 'enter'
@@ -1180,7 +1195,7 @@
     }
 
     // 返回值交回 React：false（或兑现为 false 的 Promise）表示没发出去，紧凑条据此不再等她回复
-    I.handleComposerSubmit = function handleComposerSubmit(payload) {
+    I.handleComposerSubmit = function handleComposerSubmit(payload: any) {
         if (
             I.state.homeTutorialInteractionLocked
             || I.state.homeTutorialInputLocked
@@ -1304,7 +1319,7 @@
         return submitResult;
     }
 
-    I.prepareCompactHistoryDropSubmit = function prepareCompactHistoryDropSubmit(payload) {
+    I.prepareCompactHistoryDropSubmit = function prepareCompactHistoryDropSubmit(payload: any) {
         var detail = payload || {};
         var text = typeof detail.text === 'string' ? detail.text.trim() : '';
         var images = Array.isArray(detail.images) ? detail.images : [];
@@ -1329,11 +1344,11 @@
         return true;
     }
 
-    I.queuePendingAvatarInteraction = function queuePendingAvatarInteraction(detail) {
+    I.queuePendingAvatarInteraction = function queuePendingAvatarInteraction(detail: any) {
         var interactionId = String(
             detail && (detail.interactionId || detail.interaction_id) || ''
         ).trim();
-        if (interactionId && I.state.pendingAvatarInteractions.some(function (pending) {
+        if (interactionId && I.state.pendingAvatarInteractions.some(function (pending: any) {
             return String(pending && (pending.interactionId || pending.interaction_id) || '').trim() === interactionId;
         })) {
             return;
@@ -1344,13 +1359,13 @@
         }
     };
 
-    I.handleTheaterSuggestedInputSelect = function handleTheaterSuggestedInputSelect(text) {
+    I.handleTheaterSuggestedInputSelect = function handleTheaterSuggestedInputSelect(text: any) {
         if (typeof I.state.onTheaterSuggestedInputSelect === 'function') {
             I.state.onTheaterSuggestedInputSelect(String(text || ''));
         }
     };
 
-    I.handleTheaterSubmit = function handleTheaterSubmit(text) {
+    I.handleTheaterSubmit = function handleTheaterSubmit(text: any) {
         if (typeof I.state.onTheaterSubmit === 'function') {
             I.state.onTheaterSubmit(String(text || ''));
         }
@@ -1360,7 +1375,7 @@
         if (typeof I.state.onTheaterEnd === 'function') I.state.onTheaterEnd();
     };
 
-    I.handleAvatarInteraction = function handleAvatarInteraction(payload) {
+    I.handleAvatarInteraction = function handleAvatarInteraction(payload: any) {
         var detail = payload || {};
 
         if (typeof I.state.onAvatarInteraction === 'function') {
@@ -1380,7 +1395,7 @@
         I.dispatchHostEvent('avatar-interaction', detail);
     }
 
-    I.handleAvatarToolStateChange = function handleAvatarToolStateChange(payload) {
+    I.handleAvatarToolStateChange = function handleAvatarToolStateChange(payload: any) {
         var detail = payload || {};
 
         if (typeof I.state.onAvatarToolStateChange === 'function') {
@@ -1412,7 +1427,7 @@
 
     // 语音消息：聊天窗等待这个 Promise；拒绝时 Error.name 为 AudioMessageRejected，
     // message 为 'busy' 表示会话忙，其余视为一般失败（草稿保留，可用同一 requestId 重试）
-    I.handleComposerAudioMessage = function handleComposerAudioMessage(payload) {
+    I.handleComposerAudioMessage = function handleComposerAudioMessage(payload: any) {
         var handler = I.state.onComposerAudioMessage;
         if (typeof handler !== 'function') {
             var unavailable = new Error('unavailable');
@@ -1424,7 +1439,7 @@
         });
     };
 
-    I.handleAudioMessageActiveChange = function handleAudioMessageActiveChange(active, phase) {
+    I.handleAudioMessageActiveChange = function handleAudioMessageActiveChange(active: any, phase: any) {
         I.state.audioMessageActive = active === true;
         I.state.audioMessagePhase = typeof phase === 'string' ? phase : (active === true ? 'active' : 'idle');
         if (I.shellStateMachine && typeof I.shellStateMachine.syncAudioMessageLease === 'function') {
@@ -1464,7 +1479,7 @@
         return handled;
     }
 
-    I.handleComposerRemoveAttachment = function handleComposerRemoveAttachment(attachmentId) {
+    I.handleComposerRemoveAttachment = function handleComposerRemoveAttachment(attachmentId: any) {
         if (typeof I.state.onComposerRemoveAttachment === 'function') {
             try {
                 I.state.onComposerRemoveAttachment(String(attachmentId || ''));
@@ -1484,7 +1499,7 @@
      * Rollback last submitted text to the React composer input.
      * Called when backend discards response due to RESPONSE_TOO_LONG.
      */
-    I.rollbackLastDraft = function rollbackLastDraft(requestId) {
+    I.rollbackLastDraft = function rollbackLastDraft(requestId: any) {
         var rollbackText = (requestId && Object.prototype.hasOwnProperty.call(I.state.pendingRollbackDrafts, requestId))
             ? I.state.pendingRollbackDrafts[requestId]
             : '';
@@ -1497,7 +1512,7 @@
         I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
     }
 
-    I.clearPendingRollbackDraft = function clearPendingRollbackDraft(requestId) {
+    I.clearPendingRollbackDraft = function clearPendingRollbackDraft(requestId: any) {
         if (!requestId) return;
         delete I.state.pendingRollbackDrafts[requestId];
     }
@@ -1517,7 +1532,7 @@
         }
     }
 
-    var TOOLBAR_MINI_GAME_URLS = {
+    var TOOLBAR_MINI_GAME_URLS: Record<string, string> = {
         soccer: '/soccer_demo',
         badminton: '/badminton_demo',
         air_basketball: '/air_basketball',
@@ -1573,7 +1588,7 @@
         return '';
     }
 
-    function storeWatchTogetherLaunchIntent(intent) {
+    function storeWatchTogetherLaunchIntent(intent: any) {
         var token = createWatchTogetherLaunchToken();
         if (!token) return null;
         try {
@@ -1614,7 +1629,7 @@
         }
     }
 
-    function openToolbarActivityWindow(pathname, extraParams, dedupeKey, beforeOpen) {
+    function openToolbarActivityWindow(pathname: any, extraParams?: any, dedupeKey?: any, beforeOpen?: any) {
         if (I.isHomeTutorialInteractionLocked()) return;
         var now = Date.now();
         var key = dedupeKey || pathname;
@@ -1660,13 +1675,13 @@
         }
     }
 
-    I.handleMiniGameLaunch = function handleMiniGameLaunch(gameType) {
+    I.handleMiniGameLaunch = function handleMiniGameLaunch(gameType: any) {
         var pathname = TOOLBAR_MINI_GAME_URLS[gameType];
         if (!pathname) return;
         openToolbarActivityWindow(pathname, null, 'game:' + gameType);
     }
 
-    I.handleStickerOptimisticUpdate = function handleStickerOptimisticUpdate(detail) {
+    I.handleStickerOptimisticUpdate = function handleStickerOptimisticUpdate(detail: any) {
         if (!detail || !detail.messageId || !Array.isArray(detail.items) || detail.items.length === 0) return;
         if (detail.visitMode && typeof I.upsertVisitStickerBubble === 'function') {
             I.upsertVisitStickerBubble(detail);
@@ -1677,7 +1692,7 @@
         }
     };
 
-    I.handleStickerOptimisticDiscard = function handleStickerOptimisticDiscard(messageId) {
+    I.handleStickerOptimisticDiscard = function handleStickerOptimisticDiscard(messageId: any) {
         if (!messageId) return;
         if (typeof I.discardVisitStickerBubble === 'function') {
             I.discardVisitStickerBubble(String(messageId));
@@ -1688,7 +1703,7 @@
         }
     };
 
-    I.handleStickerBatchSubmit = function handleStickerBatchSubmit(detail) {
+    I.handleStickerBatchSubmit = function handleStickerBatchSubmit(detail: any) {
         if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) return false;
         if (detail.visitMode && typeof I.submitVisitStickers === 'function') {
             return I.submitVisitStickers(detail);
@@ -1702,7 +1717,7 @@
         return false;
     };
 
-    I.handleWatchTogetherLaunch = function handleWatchTogetherLaunch(request) {
+    I.handleWatchTogetherLaunch = function handleWatchTogetherLaunch(request: any) {
         var payload = request && typeof request === 'object' ? request : { mode: 'open' };
         var mode = payload.mode === 'prepare' || payload.mode === 'discover' ? payload.mode : 'open';
         var prepareUrl = mode === 'prepare' && typeof payload.url === 'string' ? payload.url.trim() : '';
@@ -1712,7 +1727,7 @@
         }
         // 自动准备/发现只通过同源短时一次性、绑定 session_id 的 launch_token 交接，
         // 绝不信任外部通过 URL query 直接传入的 prepare_url / discover=1。
-        var beforeOpen = mode === 'open' ? null : function (params, sessionId, lanlanName) {
+        var beforeOpen = mode === 'open' ? null : function (params: any, sessionId: any, lanlanName: any) {
             var stored = storeWatchTogetherLaunchIntent({
                 sessionId: sessionId,
                 lanlanName: lanlanName,
@@ -1744,8 +1759,8 @@
                 }
                 I.showToast(I.getI18nText('chat.avatarPreviewGenerating', '正在生成当前头像...'), 2000);
                 var finished = false;
-                var timerId = null;
-                var finish = function (success) {
+                var timerId: any = null;
+                var finish = function (success: any) {
                     if (finished) return;
                     finished = true;
                     window.removeEventListener('neko:avatar-preview-ipc-result', onResult);
@@ -1756,7 +1771,7 @@
                         I.showToast(I.getI18nText('chat.avatarPreviewFailed', '生成头像失败'), 3000);
                     }
                 };
-                var onResult = function (e) {
+                var onResult = function (e: any) {
                     finish(!!(e.detail && e.detail.dataUrl));
                 };
                 window.addEventListener('neko:avatar-preview-ipc-result', onResult);
@@ -1780,7 +1795,7 @@
             shape: 'rounded', radius: 40,
             background: 'rgba(255, 255, 255, 0.96)',
             includeDataUrl: true
-        }).then(function (result) {
+        }).then(function (result: any) {
             if (result && result.dataUrl) {
                 // Dispatch the same event that app-chat-adapter.js already listens to
                 window.dispatchEvent(new CustomEvent('chat-avatar-preview-updated', {
@@ -1795,7 +1810,7 @@
                 console.warn('[ReactChatWindow] Avatar capture completed without dataUrl');
                 I.showToast(I.getI18nText('chat.avatarPreviewFailed', '生成头像失败'), 3000);
             }
-        }).catch(function (error) {
+        }).catch(function (error: any) {
             console.error('[ReactChatWindow] Avatar capture failed:', error);
             I.showToast(I.getI18nText('chat.avatarPreviewFailed', '生成头像失败'), 3000);
         });
@@ -1835,7 +1850,7 @@
         }
     }
 
-    function syncSubtitleWindowFromTranslateToggle(enabled) {
+    function syncSubtitleWindowFromTranslateToggle(enabled: any) {
         var subtitleWindow = window.nekoSubtitleWindow;
         if (!subtitleWindow) return;
         try {
@@ -1851,7 +1866,7 @@
         }
     }
 
-    I.setTranslateEnabled = function setTranslateEnabled(enabled, options) {
+    I.setTranslateEnabled = function setTranslateEnabled(enabled: any, options: any) {
         var requestOptions = options || {};
         var next = !!enabled;
         var shouldPersist = requestOptions.persist !== false;
@@ -1967,7 +1982,7 @@
         I.dispatchHostEvent('translate-toggle', { enabled: next });
     }
 
-    function syncTranslateEnabledFromSubtitleState(enabled) {
+    function syncTranslateEnabledFromSubtitleState(enabled: any) {
         var next = !!enabled;
         var props = I.ensureViewProps();
         if (props.translateEnabled === next) {
@@ -1977,7 +1992,7 @@
         I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
     }
 
-    function handleSubtitleSettingsChange(event) {
+    function handleSubtitleSettingsChange(event: any) {
         var detail = event && event.detail ? event.detail : {};
         var changedKeys = Array.isArray(detail.changedKeys) ? detail.changedKeys : [];
         if (changedKeys.length && changedKeys.indexOf('subtitleEnabled') === -1) {
@@ -1992,7 +2007,7 @@
     I.bindSubtitleSettingsSync = function bindSubtitleSettingsSync() {
         var subtitleStore = window.nekoSubtitleShared;
         if (subtitleStore && typeof subtitleStore.subscribeSettings === 'function') {
-            subtitleStore.subscribeSettings(function(stateValue, detail) {
+            subtitleStore.subscribeSettings(function(stateValue: any, detail: any) {
                 var syncDetail = detail || {};
                 if (!syncDetail.state) {
                     syncDetail = Object.assign({}, syncDetail, { state: stateValue });
@@ -2030,7 +2045,7 @@
         }
     }
 
-    I.setGalgameModeTemporarilyDisabled = function setGalgameModeTemporarilyDisabled(disabled, options) {
+    I.setGalgameModeTemporarilyDisabled = function setGalgameModeTemporarilyDisabled(disabled: any, options: any) {
         var requestOptions = options || {};
         var next = !!disabled;
         var changed = I.state.galgameTemporarilyDisabled !== next;
@@ -2057,7 +2072,7 @@
         );
     }
 
-    I.setGalgameModeEnabled = function setGalgameModeEnabled(enabled, options) {
+    I.setGalgameModeEnabled = function setGalgameModeEnabled(enabled: any, options: any) {
         var requestOptions = options || {};
         var next = !!enabled;
         if (next && !requestOptions.force && (isGalgameModeTemporarilyDisabled() || I.isHomeTutorialInteractionLocked())) {
@@ -2103,14 +2118,14 @@
         }
     }
 
-    function scheduleHostTimeout(fn, delay) {
+    function scheduleHostTimeout(fn: any, delay: any) {
         if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
             return window.setTimeout(fn, delay);
         }
         return setTimeout(fn, delay);
     }
 
-    function clearHostTimeout(id) {
+    function clearHostTimeout(id: any) {
         if (id === null || id === undefined) return;
         if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
             window.clearTimeout(id);
@@ -2119,7 +2134,7 @@
         clearTimeout(id);
     }
 
-    I.handleCancelledGalgameBubbleWait = function handleCancelledGalgameBubbleWait(seqAtSchedule) {
+    I.handleCancelledGalgameBubbleWait = function handleCancelledGalgameBubbleWait(seqAtSchedule: any) {
         if (typeof seqAtSchedule !== 'number'
                 || !I.state
                 || I.state._galgameRequestSeq !== seqAtSchedule
@@ -2136,7 +2151,7 @@
         return true;
     };
 
-    I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs, turnId) {
+    I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs: any, turnId: any) {
         // Pure wait utility backed by AssistantTurnPipeline.whenDrained() (zero polling).
         // Cancels the underlying waiter immediately on timeout so _drainWaiters never leaks;
         // business callers explicitly consume `{ drained, cancelled }` rather than relying
@@ -2149,7 +2164,7 @@
         if (pipeline && typeof pipeline.whenDrained === 'function') {
             var abortController = typeof AbortController === 'function' ? new AbortController() : null;
             var drainOptions = abortController ? { signal: abortController.signal } : undefined;
-            var drainPromise = null;
+            var drainPromise: any = null;
             try {
                 drainPromise = arguments.length >= 2
                     ? (drainOptions ? pipeline.whenDrained(turnId, drainOptions) : pipeline.whenDrained(turnId))
@@ -2160,7 +2175,7 @@
             if (drainPromise && typeof drainPromise.then === 'function') {
                 return new Promise(function (resolve) {
                     var settled = false;
-                    var timeoutId = null;
+                    var timeoutId: any = null;
 
                     function cancelUnderlyingWaiter() {
                         if (abortController) {
@@ -2171,7 +2186,7 @@
                         }
                     }
 
-                    function finish(result, shouldCancelWaiter) {
+                    function finish(result: any, shouldCancelWaiter: any) {
                         if (settled) return;
                         settled = true;
                         if (timeoutId !== null) {
@@ -2191,7 +2206,7 @@
                         }, waitMs);
                     }
 
-                    drainPromise.then(function (status) {
+                    drainPromise.then(function (status: any) {
                         var cancelled = !!(status && status.cancelled === true);
                         var drained = status && typeof status.drained === 'boolean'
                             ? status.drained
@@ -2226,8 +2241,8 @@
                 return;
             }
             var settled = false;
-            var timeoutId = null;
-            function finish(result) {
+            var timeoutId: any = null;
+            function finish(result: any) {
                 if (settled) return;
                 settled = true;
                 if (timeoutId !== null) {
@@ -2255,7 +2270,7 @@
         });
     }
 
-    function isNewUserIcebreakerChatMessage(message) {
+    function isNewUserIcebreakerChatMessage(message: any) {
         if (!message) return false;
         var messageId = typeof message.id === 'string' ? message.id : '';
         if (messageId.indexOf('icebreaker-user-') === 0
@@ -2269,6 +2284,7 @@
         return icebreaker.source === 'new_user_icebreaker';
     }
 
+    function getRecentGalgameMessageHistory(...args: Array<any>): any[];
     function getRecentGalgameMessageHistory() {
         var requestOptions = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
         var icebreakerHandoffMessageId = String(requestOptions.icebreakerHandoffMessageId || '');
@@ -2338,7 +2354,7 @@
     }
 
     var GALGAME_FETCH_TIMEOUT_MS = 30000;
-    var _galgameAbortController = null;
+    var _galgameAbortController: any = null;
 
     function abortPendingGalgameFetch() {
         if (_galgameAbortController) {
@@ -2347,7 +2363,7 @@
         }
     }
 
-    function isTheaterPresentationActive(viewProps) {
+    function isTheaterPresentationActive(viewProps: any) {
         return !!(viewProps && viewProps.theaterPresentation && viewProps.theaterPresentation.active === true);
     }
 
@@ -2399,14 +2415,14 @@
             if (_galgameAbortController === controller) {
                 _galgameAbortController = null;
             }
-            try { controller.abort(); } catch (_) {}
+            try { if (controller) controller.abort(); } catch (_) {}
             if (requestSeq !== I.state._galgameRequestSeq) return;
             I.state.galgameOptions = [];
             I.state.galgameOptionsLoading = false;
             I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         }, GALGAME_FETCH_TIMEOUT_MS) : null;
 
-        var payload = {
+        var payload: Record<string, any> = {
             messages: history,
             language: pickAcceptLanguage()
         };
@@ -2448,9 +2464,9 @@
             clearTimer();
             if (requestSeq !== I.state._galgameRequestSeq) return;
             var opts = (data && Array.isArray(data.options)) ? data.options.slice(0, 3) : [];
-            opts = opts.filter(function (o) {
+            opts = opts.filter(function (o: any) {
                 return o && typeof o.label === 'string' && typeof o.text === 'string';
-            }).map(function (o) {
+            }).map(function (o: any) {
                 return { label: String(o.label).slice(0, 4), text: String(o.text) };
             });
             I.state.galgameOptions = opts;
@@ -2469,7 +2485,7 @@
         });
     }
 
-    I.rememberIcebreakerGalgameHandoff = function rememberIcebreakerGalgameHandoff(messageId) {
+    I.rememberIcebreakerGalgameHandoff = function rememberIcebreakerGalgameHandoff(messageId: any) {
         var normalizedMessageId = String(messageId || '');
         if (!normalizedMessageId) return false;
         I.state.pendingIcebreakerGalgameHandoffMessageId = normalizedMessageId;
@@ -2505,7 +2521,7 @@
     }
 
     // 和 handleComposerSubmit 一样把发送结果交回 React（false 或兑现为 false 的 Promise 表示没发出去）
-    I.handleGalgameOptionSelect = function handleGalgameOptionSelect(option) {
+    I.handleGalgameOptionSelect = function handleGalgameOptionSelect(option: any) {
         if (I.isHomeTutorialInteractionLocked() || I.getEffectiveComposerHidden()) return false;
         if (!option || typeof option.text !== 'string') return false;
         var text = option.text.trim();
@@ -2533,7 +2549,7 @@
     // 走旧路径（dummy fallback，正常不会到这里——galgame 仍然走 onGalgameOptionSelect
     // 直接 callback；这里只是 BC 兜底）。
 
-    I.handleChoiceSelect = function handleChoiceSelect(option, source) {
+    I.handleChoiceSelect = function handleChoiceSelect(option: any, source: any) {
         if (!option || typeof option.choice !== 'string') return;
         if (source === 'new_user_icebreaker') {
             var prompt = I.state.choicePrompt;
@@ -2581,7 +2597,7 @@
         }
     }
 
-    I.handleCompactChatStateChange = function handleCompactChatStateChange(nextCompactChatState) {
+    I.handleCompactChatStateChange = function handleCompactChatStateChange(nextCompactChatState: any) {
         var normalized = I.normalizeCompactChatState(nextCompactChatState);
         if (normalized === 'input' && (I.state.homeTutorialInputLocked || I.isHomeTutorialInteractionLocked())) {
             return;
@@ -2616,7 +2632,7 @@
             var handled = false;
             try {
                 handled = desktopHandoff.requestCollapseHandoff({
-                    commit: function (options) {
+                    commit: function (options: any) {
                         if (I.compactMinimizeCancelSeq !== cancelSeq) return;
                         if (I.getCurrentChatSurfaceMode() !== 'compact') return;
                         var takenOver = !(options && options.fallbackToLegacy === true);
@@ -2639,7 +2655,7 @@
         return true;
     }
 
-    function handleMiniGameInviteChoice(option) {
+    function handleMiniGameInviteChoice(option: any) {
         if (I.isHomeTutorialInteractionLocked()) return;
         var prompt = I.state.choicePrompt;
         if (!prompt || prompt.source !== 'mini_game_invite') return;
@@ -2673,7 +2689,7 @@
         // 识别为非手势触发拦截——pre-open 后 .location.href 注入 URL 不会被拦
         // （codex P2 指出原版 fetch 后 window.open 失败时 state 已 responded
         // 用户失去重试入口）。decline / later 路径不开窗口，无此处理。
-        var preOpenedWindow = null;
+        var preOpenedWindow: any = null;
         // theater 复用具名窗口（桌面壳靠窗口名识别窗控），所以 window.open 可能返回
         // 用户上一次邀约或「更多剧本」留下的旧选剧窗口。只有本次新建的空白窗口才归
         // 我们写占位和关闭——接管旧窗口会擦掉用户正在浏览的页面。
@@ -2714,7 +2730,7 @@
         // 共享 helper（其它 prompt endpoint 同款），含 token 缺失时 refresh + 重
         // 试一次的协议。
         var bodyJson = JSON.stringify(requestBody);
-        var doFetch = function (headers) {
+        var doFetch = function (headers: any) {
             return fetch('/api/mini_game/invite/respond', {
                 method: 'POST',
                 headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {}),
@@ -2725,11 +2741,11 @@
         var firstHeadersPromise = sec && typeof sec.getMutationHeaders === 'function'
             ? sec.getMutationHeaders()
             : Promise.resolve({});
-        firstHeadersPromise.then(doFetch).then(function (resp) {
+        firstHeadersPromise.then(doFetch).then(function (resp: any) {
             // 403 + csrf_validation_failed → refresh token 重试一次（与 prompt
             // endpoint 同协议）
             if (resp.status === 403 && sec && typeof sec.refreshToken === 'function') {
-                return resp.clone().json().catch(function () { return null; }).then(function (errBody) {
+                return resp.clone().json().catch(function () { return null; }).then(function (errBody: any) {
                     var code = errBody && errBody.error_code;
                     if (code === 'csrf_validation_failed') {
                         return sec.refreshToken().then(function () {
@@ -2740,9 +2756,9 @@
                 });
             }
             return resp;
-        }).then(function (resp) {
+        }).then(function (resp: any) {
             return resp.ok ? resp.json() : Promise.reject(new Error('HTTP ' + resp.status));
-        }).then(function (data) {
+        }).then(function (data: any) {
             if (!data || data.action !== 'open_game' || !data.game_url) {
                 // 非 accept outcome（cooldown / suppress / expired）→ 关掉占位 popup
                 closePreOpened();
@@ -2771,7 +2787,7 @@
                 url: data.game_url,
                 source: 'button'
             });
-        }).catch(function (err) {
+        }).catch(function (err: any) {
             console.warn('[MiniGameInvite] respond endpoint failed:', err);
             closePreOpened();
             // 网络/服务异常 → 回滚 prompt 让用户能再试。但只在当前 prompt 仍是
@@ -2786,7 +2802,7 @@
         });
     }
 
-    I.setMiniGameInvitePrompt = function setMiniGameInvitePrompt(payload) {
+    I.setMiniGameInvitePrompt = function setMiniGameInvitePrompt(payload: any) {
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
         if (!sessionId) return;
@@ -2797,12 +2813,12 @@
         if (!rawOptions.length) return;
         // map → filter，再 recheck 长度——后端数据异常导致全部 filter 掉时不
         // 渲染空按钮 prompt（CodeRabbit Minor 指出原版只检 raw 长度漏了这条）。
-        var cleanedOptions = rawOptions.map(function (o) {
+        var cleanedOptions = rawOptions.map(function (o: any) {
             return {
                 choice: String((o && o.choice) || ''),
                 label: String((o && o.label) || '')
             };
-        }).filter(function (o) { return o.choice && o.label; });
+        }).filter(function (o: any) { return o.choice && o.label; });
         if (!cleanedOptions.length) {
             console.warn('[MiniGameInvite] all options filtered out, skipping render', payload);
             return;
@@ -2827,7 +2843,7 @@
         I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
     }
 
-    var choicePromptRevealTimer = null;
+    var choicePromptRevealTimer: any = null;
 
     // icebreaker choicePrompt 的「视觉揭示」延迟：state.choicePrompt 一旦设置就立刻生效
     // （handleComposerSubmit 据此把间隙内的自由文本判为 icebreaker free-text 而非普通
@@ -2867,19 +2883,19 @@
         return prompt;
     }
 
-    I.setNewUserIcebreakerPrompt = function setNewUserIcebreakerPrompt(payload) {
+    I.setNewUserIcebreakerPrompt = function setNewUserIcebreakerPrompt(payload: any) {
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
         if (!sessionId) return;
         var rawOptions = Array.isArray(payload.options) ? payload.options : [];
         if (!rawOptions.length) return;
-        var cleanedOptions = rawOptions.map(function (o) {
+        var cleanedOptions = rawOptions.map(function (o: any) {
             return {
                 choice: String((o && o.choice) || ''),
                 label: String((o && o.label) || ''),
                 sessionId: sessionId
             };
-        }).filter(function (o) { return o.choice && o.label; });
+        }).filter(function (o: any) { return o.choice && o.label; });
         if (!cleanedOptions.length) {
             console.warn('[NewUserIcebreaker] all options filtered out, skipping render', payload);
             return;
@@ -2897,7 +2913,7 @@
         I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
     }
 
-    I.setChoicePrompt = function setChoicePrompt(payload) {
+    I.setChoicePrompt = function setChoicePrompt(payload: any) {
         if (!payload || typeof payload !== 'object') return;
         var source = String(payload.source || '');
         if (source === 'new_user_icebreaker') {
@@ -2909,11 +2925,11 @@
         }
     }
 
-    I.setIcebreakerChoicePrompt = function setIcebreakerChoicePrompt(payload) {
+    I.setIcebreakerChoicePrompt = function setIcebreakerChoicePrompt(payload: any) {
         I.setNewUserIcebreakerPrompt(payload);
     }
 
-    I.clearChoicePromptBySource = function clearChoicePromptBySource(source, reason) {
+    I.clearChoicePromptBySource = function clearChoicePromptBySource(source: any, reason: any) {
         var normalizedSource = String(source || '');
         if (!normalizedSource) return false;
         if (normalizedSource !== 'new_user_icebreaker') return false;
@@ -2939,7 +2955,7 @@
         return true;
     }
 
-    I.clearIcebreakerChoicePrompt = function clearIcebreakerChoicePrompt(sessionId) {
+    I.clearIcebreakerChoicePrompt = function clearIcebreakerChoicePrompt(sessionId: any) {
         if (!I.state.choicePrompt || I.state.choicePrompt.source !== 'new_user_icebreaker') return false;
         if (sessionId && I.state.choicePrompt.sessionId !== String(sessionId)) return false;
         I.state.choicePrompt = null;
@@ -2951,7 +2967,7 @@
         return true;
     }
 
-    function dismissChoicePromptIfMatches(sessionId) {
+    function dismissChoicePromptIfMatches(sessionId: any) {
         if (!sessionId) return;
         if (I.state.choicePrompt
                 && I.state.choicePrompt.source === 'mini_game_invite'
@@ -2961,7 +2977,7 @@
         }
     }
 
-    I.handleMiniGameInviteResolved = function handleMiniGameInviteResolved(payload) {
+    I.handleMiniGameInviteResolved = function handleMiniGameInviteResolved(payload: any) {
         if (!payload) return;
         var sessionId = String(payload.sessionId || '');
         // 任一 outcome（open_game / cooldown / suppress）都 dismiss 当前 prompt——
@@ -2991,7 +3007,7 @@
         }
     }
 
-    function launchMiniGameInternal(payload) {
+    function launchMiniGameInternal(payload: any) {
         if (!payload || !payload.url) return;
         var sessionId = String(payload.sessionId || '');
         // 同一 session 只 open 一次：按钮 endpoint 直接 open 后，backend 还会 push
@@ -3018,7 +3034,7 @@
         }
     }
 
-    var VIEW_PROP_SLICE_BY_KEY = {
+    var VIEW_PROP_SLICE_BY_KEY: Record<string, string> = {
         chatSurfaceMode: 'surface',
         compactChatState: 'surface',
         compactMinimizeCancelSeq: 'surface',
@@ -3076,16 +3092,16 @@
         onOpenPowerDetail: 'handlers'
     };
 
-    function classifyViewPropsSlices(nextProps, surfaceModeChanged) {
+    function classifyViewPropsSlices(nextProps: any, surfaceModeChanged: any) {
         var keys = nextProps && typeof nextProps === 'object' ? Object.keys(nextProps) : [];
         if (keys.length === 0) {
             return surfaceModeChanged
                 ? ['surface']
                 : ['surface', 'composer', 'extensions', 'chrome', 'handlers'];
         }
-        var slices = [];
+        var slices: any = [];
         var seen = Object.create(null);
-        function add(name) {
+        function add(name: any) {
             if (!seen[name]) {
                 seen[name] = true;
                 slices.push(name);
@@ -3104,7 +3120,7 @@
         return slices;
     }
 
-    I.setViewProps = function setViewProps(nextViewProps) {
+    I.setViewProps = function setViewProps(nextViewProps: any) {
         var nextProps = nextViewProps || {};
         var surfaceModeChanged = false;
         var restorableModeToPersist = null;
@@ -3238,7 +3254,7 @@
         return hadVisibleState;
     }
 
-    function retainIncomingMessage(message) {
+    function retainIncomingMessage(message: any) {
         if (!message) return false;
         if (message.status === 'sending' || message.status === 'streaming'
                 || message.blocks.length > 0 || message.actions?.length) return true;
@@ -3246,10 +3262,10 @@
         return false;
     }
 
-    function replaceMessages(messages, restoredMessageCount, keepClearedScreen) {
+    function replaceMessages(messages: any, restoredMessageCount?: any, keepClearedScreen?: any) {
         cancelMessageReactions();
         var historyRestore = restoredMessageCount !== null;
-        var restoredReplyKeys = historyRestore ? [] : undefined;
+        var restoredReplyKeys: string[] | undefined = historyRestore ? [] : undefined;
         // Compute fallback start past any explicit sortKey in incoming batch
         var maxIncomingSortKey = Array.isArray(messages)
             ? messages.reduce(function (max, message) {
@@ -3263,7 +3279,7 @@
             ? messages.map(function (message, index) {
                 var row = I.normalizeMessage(message, nextSortKey++);
                 if (!retainIncomingMessage(row)) return null;
-                if (historyRestore && index < restoredMessageCount && row.role === 'assistant') {
+                if (restoredReplyKeys && index < restoredMessageCount && row.role === 'assistant') {
                     restoredReplyKeys.push(row.turnId ? 'turn:' + row.turnId : 'message:' + row.id);
                 }
                 return row;
@@ -3271,7 +3287,7 @@
             : [];
         I.state.messages = I.sortMessages(normalized);
         if (I.state.pendingIcebreakerGalgameHandoffMessageId
-                && !I.state.messages.some(function (message) {
+                && !I.state.messages.some(function (message: any) {
                     return String(message.id || '') === I.state.pendingIcebreakerGalgameHandoffMessageId;
                 })) {
             I.state.pendingIcebreakerGalgameHandoffMessageId = '';
@@ -3281,9 +3297,9 @@
             I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
         }
         var galgameChanged = !!I.invalidatePendingGalgameRequest();
-        var streamingTurnIds = historyRestore ? I.state.messages.filter(function (message) {
+        var streamingTurnIds = historyRestore ? I.state.messages.filter(function (message: any) {
             return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
-        }).map(function (message) { return message.turnId; }) : undefined;
+        }).map(function (message: any) { return message.turnId; }) : undefined;
         if (I.state.compactCaption) {
             var keepCompactCaption = !!(
                 historyRestore
@@ -3312,11 +3328,11 @@
         return I.state.messages;
     }
 
-    I.setMessages = function setMessages(messages, options) {
+    I.setMessages = function setMessages(messages: any, options: any) {
         return replaceMessages(messages, null, !!(options && options.keepClearedScreen));
     };
 
-    function mergeChatHistoryReplyBlocks(savedBlocks, liveBlocks, pendingMusicCommand) {
+    function mergeChatHistoryReplyBlocks(savedBlocks: any, liveBlocks: any, pendingMusicCommand?: any) {
         savedBlocks = Array.isArray(savedBlocks) ? savedBlocks : [];
         var savedText = savedBlocks[0];
         var liveText = liveBlocks[0];
@@ -3333,32 +3349,32 @@
         return [text].concat(extras);
     }
 
-    I.restoreChatHistory = function restoreChatHistory(snapshot) {
+    I.restoreChatHistory = function restoreChatHistory(snapshot: any) {
         if (!Array.isArray(snapshot?.messages) || !Number.isFinite(snapshot.updatedAt)) return;
         var resetAt = Number.isFinite(snapshot.resetAt) ? snapshot.resetAt
             : (snapshot.messages.length ? 0 : snapshot.updatedAt);
-        function clearedByReset(message) {
+        function clearedByReset(message: any) {
             return resetAt > 0 && message.createdAt <= resetAt;
         }
         var currentBubbles = new Map();
         var trackedBubbles = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getTurnBubbles === 'function')
             ? window.AssistantTurnPipeline.getTurnBubbles()
             : (window.currentTurnGeminiBubbles || []);
-        trackedBubbles.forEach(function (bubble) {
+        trackedBubbles.forEach(function (bubble: any) {
             var id = bubble?.dataset?.reactChatMessageId;
             if (id) currentBubbles.set(id, bubble);
         });
         // Preserve the destination adapter's references to bubbles it is still streaming.
-        var liveMessages = I.state.messages.filter(function (message) {
+        var liveMessages = I.state.messages.filter(function (message: any) {
             return !clearedByReset(message) && currentBubbles.has(message.id);
         });
-        var liveById = new Map(liveMessages.map(function (message) { return [message.id, message]; }));
-        var snapshotIds = new Set(snapshot.messages.map(function (message) { return message.id; }));
-        var unmatchedLive = liveMessages.filter(function (message) { return !snapshotIds.has(message.id); });
-        var unmatchedSaved = snapshot.messages.filter(function (message) { return !liveById.has(message.id); });
+        var liveById = new Map(liveMessages.map(function (message: any) { return [message.id, message]; }));
+        var snapshotIds = new Set(snapshot.messages.map(function (message: any) { return message.id; }));
+        var unmatchedLive = liveMessages.filter(function (message: any) { return !snapshotIds.has(message.id); });
+        var unmatchedSaved = snapshot.messages.filter(function (message: any) { return !liveById.has(message.id); });
         var mergeMessages = window.mergeMessagesEnabled ?? window.appState?.mergeMessagesEnabled;
 
-        function hasMatchingReplyPrefix(saved, live) {
+        function hasMatchingReplyPrefix(saved: any, live: any) {
             if (saved.role !== 'assistant' || live.role !== 'assistant'
                     || saved.status !== 'streaming' || live.status !== 'streaming'
                     || !saved.turnId || saved.turnId !== live.turnId) return false;
@@ -3370,11 +3386,11 @@
                     && (liveText.startsWith(savedText) || savedText.startsWith(liveText))));
         }
 
-        var messages = snapshot.messages.map(function (saved) {
-            var live = liveById.get(saved.id);
+        var messages = snapshot.messages.map(function (saved: any) {
+            var live: any = liveById.get(saved.id);
             if (!live) {
-                var candidates = unmatchedLive.filter(function (message) { return hasMatchingReplyPrefix(saved, message); });
-                if (candidates.length === 1 && unmatchedSaved.filter(function (message) {
+                var candidates = unmatchedLive.filter(function (message: any) { return hasMatchingReplyPrefix(saved, message); });
+                if (candidates.length === 1 && unmatchedSaved.filter(function (message: any) {
                     return hasMatchingReplyPrefix(message, candidates[0]);
                 }).length === 1) {
                     live = candidates[0];
@@ -3392,9 +3408,9 @@
             if (saved.status === 'streaming') return Object.assign({}, saved, { status: 'sent' });
             return saved;
         });
-        var savedIds = new Set(messages.map(function (message) { return message.id; }));
+        var savedIds = new Set(messages.map(function (message: any) { return message.id; }));
         var isHandoff = Number.isFinite(snapshot.handoffStartedAt);
-        replaceMessages(messages.concat(I.state.messages.filter(function (message) {
+        replaceMessages(messages.concat(I.state.messages.filter(function (message: any) {
             if (savedIds.has(message.id) || clearedByReset(message)) return false;
             var liveReply = message.role === 'assistant' && message.status === 'streaming' && liveById.has(message.id);
             return message.createdAt > snapshot.updatedAt || (isHandoff && message.createdAt >= snapshot.handoffStartedAt)
@@ -3407,7 +3423,7 @@
     var WEB_ASK_HISTORY_MAX_CHARS = 8;
     var restoredWebAskChars = Object.create(null);
 
-    function webAskCharKey(explicitName) {
+    function webAskCharKey(explicitName: any) {
         var name = typeof explicitName === 'string' && explicitName.trim()
             ? explicitName.trim()
             : ((window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string'
@@ -3436,12 +3452,12 @@
         }
     }
 
-    I.persistWebAskHistory = function persistWebAskHistory(explicitName) {
+    I.persistWebAskHistory = function persistWebAskHistory(explicitName: any) {
         if (window.nekoChatHistory) return;
         try {
             var storage = safeWebAskStorage();
             if (!storage) return;
-            var terminal = I.state.messages.filter(function (message) {
+            var terminal = I.state.messages.filter(function (message: any) {
                 if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return false;
                 var b = message.blocks[0];
                 return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
@@ -3451,7 +3467,7 @@
             var charKey = webAskCharKey(explicitName);
             var existing = Array.isArray(store[charKey]) ? store[charKey] : [];
             var byId = new Map();
-            existing.concat(terminal).forEach(function (message) {
+            existing.concat(terminal).forEach(function (message: any) {
                 if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return;
                 byId.delete(message.id);
                 byId.set(message.id, message);
@@ -3459,7 +3475,8 @@
             store[charKey] = Array.from(byId.values()).slice(-WEB_ASK_HISTORY_MAX_CARDS);
             var keys = Object.keys(store);
             while (keys.length > WEB_ASK_HISTORY_MAX_CHARS) {
-                delete store[keys.shift()];
+                var oldestKey = keys.shift();
+                if (oldestKey !== undefined) delete store[oldestKey];
             }
             storage.setItem(WEB_ASK_HISTORY_KEY, JSON.stringify(store));
         } catch (_) {
@@ -3467,21 +3484,21 @@
         }
     };
 
-    I.restoreWebAskHistory = function restoreWebAskHistory(explicitName) {
+    I.restoreWebAskHistory = function restoreWebAskHistory(explicitName: any) {
         if (window.nekoChatHistory) return false;
         if (!safeWebAskStorage()) return false;
         var charKey = webAskCharKey(explicitName);
         if (restoredWebAskChars[charKey]) return false;
         restoredWebAskChars[charKey] = true;
         var store = readWebAskStore();
-        var saved = Array.isArray(store[charKey]) ? store[charKey].filter(function (message) {
+        var saved = Array.isArray(store[charKey]) ? store[charKey].filter(function (message: any) {
             if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return false;
             var b = message.blocks[0];
             return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
         }).slice(-WEB_ASK_HISTORY_MAX_CARDS) : [];
         if (!saved.length) return false;
-        var existingIds = new Set(I.state.messages.map(function (message) { return message && message.id; }));
-        var missing = saved.filter(function (message) { return !existingIds.has(message.id); });
+        var existingIds = new Set(I.state.messages.map(function (message: any) { return message && message.id; }));
+        var missing = saved.filter(function (message: any) { return !existingIds.has(message.id); });
         if (!missing.length) return false;
         I.restoreChatHistory({
             messages: missing.concat(I.state.messages),
@@ -3490,7 +3507,7 @@
         return true;
     };
 
-    I.setComposerHidden = function setComposerHidden(hidden) {
+    I.setComposerHidden = function setComposerHidden(hidden: any) {
         var next = !!hidden;
         var wasEffectiveHidden = I.getEffectiveComposerHidden();
         var previousAttachmentsVisible = I.getEffectiveComposerAttachmentsVisible();
@@ -3510,7 +3527,7 @@
         I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
     }
 
-    I.setGoodbyeComposerHidden = function setGoodbyeComposerHidden(hidden, reason) {
+    I.setGoodbyeComposerHidden = function setGoodbyeComposerHidden(hidden: any, reason: any) {
         var next = !!hidden;
         var wasEffectiveHidden = I.getEffectiveComposerHidden();
         var previousAttachmentsVisible = I.getEffectiveComposerAttachmentsVisible();
@@ -3553,14 +3570,14 @@
         I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
-    I.syncGoodbyeComposerHidden = function syncGoodbyeComposerHidden(reason, options) {
+    I.syncGoodbyeComposerHidden = function syncGoodbyeComposerHidden(reason: any, options: any) {
         if (options && options.localOnly && !I.hasLocalGoodbyeModeSource()) {
             return;
         }
         I.setGoodbyeComposerHidden(I.getNekoGoodbyeModeActive(), reason || 'sync');
     }
 
-    I.requestGoodbyeComposerHiddenState = function requestGoodbyeComposerHiddenState(reason) {
+    I.requestGoodbyeComposerHiddenState = function requestGoodbyeComposerHiddenState(reason: any) {
         var resolvedReason = reason || 'react-chat-window';
         try {
             if (typeof window.requestGoodbyeChatComposerHiddenState === 'function') {
@@ -3582,7 +3599,8 @@
         }
     }
 
-    I.setHomeTutorialInteractionLocked = function setHomeTutorialInteractionLocked(locked, reason) {
+    I.setHomeTutorialInteractionLocked = function setHomeTutorialInteractionLocked(locked: any, reason?: any) {
+        void reason;
         var next = !!locked;
         if (I.state.homeTutorialInteractionLocked === next) {
             return;
@@ -3602,7 +3620,8 @@
         I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
-    I.setHomeTutorialInputLocked = function setHomeTutorialInputLocked(locked, reason) {
+    I.setHomeTutorialInputLocked = function setHomeTutorialInputLocked(locked: any, reason?: any) {
+        void reason;
         var next = locked === true;
         if (I.state.homeTutorialInputLocked === next) {
             return;
@@ -3627,7 +3646,7 @@
 
     // 轮盘已换成聊天条里的工具抽屉（七个工具一直全部摆着，不能转）。这两个接口名字留给旧调用方：
     // 聊天窗收到「转几格」当「打开抽屉」，「转到第几个」（引导结束时恢复轮盘位置用）不做事；新代码直接用 setCompactToolFanOpen。
-    I.rotateCompactToolWheel = function rotateCompactToolWheel(direction, stepCount, options) {
+    I.rotateCompactToolWheel = function rotateCompactToolWheel(direction: any, stepCount: any, options: any) {
         var normalizedDirection = direction === -1 ? -1 : 1;
         var normalizedStepCount = Number.isFinite(stepCount)
             ? Math.max(1, Math.min(7, Math.floor(stepCount)))
@@ -3643,7 +3662,7 @@
         });
     }
 
-    I.setCompactToolWheelIndex = function setCompactToolWheelIndex(index, reason) {
+    I.setCompactToolWheelIndex = function setCompactToolWheelIndex(index: any, reason: any) {
         var normalizedIndex = Number.isFinite(index)
             ? Math.max(0, Math.min(6, Math.floor(index)))
             : 0;
@@ -3653,7 +3672,7 @@
         });
     }
 
-    I.setCompactHistoryOpen = function setCompactHistoryOpen(open, reason) {
+    I.setCompactHistoryOpen = function setCompactHistoryOpen(open: any, reason: any) {
         return I.setTutorialChatRequest('compactHistoryOpenRequest', {
             open: open === true,
             reason: typeof reason === 'string' ? reason : ''
@@ -3665,7 +3684,7 @@
         I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
     }
 
-    I.setComposerAttachments = function setComposerAttachments(attachments) {
+    I.setComposerAttachments = function setComposerAttachments(attachments: any) {
         var previousVisible = I.getEffectiveComposerAttachmentsVisible();
         I.state.composerAttachments = Array.isArray(attachments)
             ? attachments.map(function (attachment, index) {
@@ -3690,9 +3709,10 @@
     // the variation selector, skin tones and joiners). Plain text, letters, digits,
     // text-style symbols and emoji carrying other marks are refused.
     var REACTION_EMOJI_SEQUENCE = /^(?:[0-9#*]\u{FE0F}?\u{20E3}|\p{Regional_Indicator}\p{Regional_Indicator}|\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}|(?:(?:\p{Emoji_Presentation}\u{FE0F}?|\p{Extended_Pictographic}\u{FE0F})\p{Emoji_Modifier}?|\p{Extended_Pictographic}\p{Emoji_Modifier})(?:\u{200D}\p{Extended_Pictographic}\u{FE0F}?\p{Emoji_Modifier}?)*)$/u;
-    var reactionGraphemes = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
-        ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
-    function isSingleReactionEmoji(value) {
+    var IntlAny: any = typeof Intl !== 'undefined' ? Intl : null;
+    var reactionGraphemes = (IntlAny && typeof IntlAny.Segmenter === 'function')
+        ? new IntlAny.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+    function isSingleReactionEmoji(value: any) {
         if (typeof value !== 'string' || !value || value !== value.trim() || !REACTION_EMOJI_SEQUENCE.test(value)) return false;
         if (reactionGraphemes) return Array.from(reactionGraphemes.segment(value)).length === 1;
         return Array.from(value).length <= 8;
@@ -3702,10 +3722,10 @@
         return (window.appState && window.appState.lanlan_name)
             || (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
     }
-    function getReactionMessageText(message) {
-        return (message.blocks || []).filter(function (block) {
+    function getReactionMessageText(message: any) {
+        return (message.blocks || []).filter(function (block: any) {
             return block && block.type === 'text' && typeof block.text === 'string';
-        }).map(function (block) { return block.text; }).join('\n').trim();
+        }).map(function (block: any) { return block.text; }).join('\n').trim();
     }
     function cancelMessageReactions() {
         reactionGeneration++;
@@ -3713,13 +3733,13 @@
         reactionCandidates.clear();
     }
     function pruneMessageReactions() {
-        var ids = new Set(I.state.messages.map(function (m) { return m.id; }));
+        var ids = new Set(I.state.messages.map(function (m: any) { return m.id; }));
         reactionAttempts.forEach(function (id) { if (!ids.has(id)) reactionAttempts.delete(id); });
         reactionCandidates.forEach(function (target, id) {
-            if (!I.state.messages.some(function (m) { return m === target.message; })) reactionCandidates.delete(id);
+            if (!I.state.messages.some(function (m: any) { return m === target.message; })) reactionCandidates.delete(id);
         });
     }
-    function scheduleMessageReaction(message) {
+    function scheduleMessageReaction(message: any) {
         // Capture identity when the optimistic message is created, before a
         // later send can replace the shared submission ID during async work.
         if (!message || message.role !== 'user' || ['sending', 'sent'].indexOf(message.status) < 0 || message.reaction || reactionAttempts.has(message.id)
@@ -3731,7 +3751,7 @@
         if (text && name) reactionCandidates.set(message.id, { message: message, text: text, name: name,
             generation: reactionGeneration, requestId: previous ? previous.requestId : (window._lastSubmittedRequestId || null) });
     }
-    window.captureMessageReactionTarget = function (requestId) {
+    window.captureMessageReactionTarget = function (requestId: any) {
         // Transcripts without turn identity can arrive after reply start. Never
         // guess which user message belongs to such a reply from arrival order.
         if (!requestId) return null;
@@ -3744,12 +3764,12 @@
         reactionAttempts.add(target.message.id);
         return target;
     };
-    window.applyMessageReactionFromEmotion = function (target, result) {
+    window.applyMessageReactionFromEmotion = function (target: any, result: any) {
         if (!target || target.generation !== reactionGeneration || getReactionCharacterName() !== target.name
                 || !result || result.error || !result.reaction
                 || result.reaction.author !== target.name || !isSingleReactionEmoji(result.reaction.emoji)
                 || (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive())) return;
-        var current = I.state.messages.find(function (m) { return m.id === target.message.id; });
+        var current = I.state.messages.find(function (m: any) { return m.id === target.message.id; });
         if (current !== target.message || current.role !== 'user' || current.status !== 'sent'
                 || current.reaction || getReactionMessageText(current) !== target.text) return;
         I.updateMessage(current.id, { reaction: { emoji: result.reaction.emoji, author: target.name } });
@@ -3763,7 +3783,7 @@
 
     function getNextAppendSortKey() {
         var maxExistingSortKey = Array.isArray(I.state.messages)
-            ? I.state.messages.reduce(function (max, message) {
+            ? I.state.messages.reduce(function (max: any, message: any) {
                 var key = message && typeof message.sortKey === 'number' && Number.isFinite(message.sortKey)
                     ? message.sortKey : null;
                 return (key !== null && key > max) ? key : max;
@@ -3774,7 +3794,7 @@
         return nextSortKey;
     }
 
-    I.appendMessage = function appendMessage(message) {
+    I.appendMessage = function appendMessage(message: any) {
         var normalized = I.normalizeMessage(message, getNextAppendSortKey());
         if (!retainIncomingMessage(normalized)) return null;
 
@@ -3835,8 +3855,8 @@
         return normalized;
     }
 
-    I.updateMessage = function updateMessage(messageId, patch, options) {
-        var updatedMessage = null;
+    I.updateMessage = function updateMessage(messageId: any, patch: any, options: any) {
+        var updatedMessage: any = null;
         var targetId = String(messageId);
         var beforeIndex = -1;
         var matchCount = 0;
@@ -3858,8 +3878,8 @@
             patch = Object.assign({}, patch, { blocks: blocks });
         }
 
-        var removedOnReject = [];
-        I.state.messages = I.state.messages.map(function (message, index) {
+        var removedOnReject: any = [];
+        I.state.messages = I.state.messages.map(function (message: any, index: any) {
             if (String(message.id) !== targetId) return message;
             var nextMessage = I.normalizeMessage(Object.assign({}, message, patch || {}), index);
             updatedMessage = nextMessage;
@@ -3875,7 +3895,7 @@
             if (String(updatedMessage.id) === targetId) {
                 I.removeMessage(messageId);
             } else {
-                I.state.messages = I.state.messages.filter(function (message) {
+                I.state.messages = I.state.messages.filter(function (message: any) {
                     return removedOnReject.indexOf(message) < 0 && (!message || String(message.id) !== targetId);
                 });
                 pruneMessageReactions();
@@ -3898,10 +3918,10 @@
         return updatedMessage;
     }
 
-    I.removeMessage = function removeMessage(messageId) {
+    I.removeMessage = function removeMessage(messageId: any) {
         var targetId = String(messageId);
         var beforeLength = I.state.messages.length;
-        I.state.messages = I.state.messages.filter(function (message) {
+        I.state.messages = I.state.messages.filter(function (message: any) {
             return String(message.id) !== targetId;
         });
         pruneMessageReactions();
@@ -3916,7 +3936,7 @@
         return changed;
     }
 
-    function isYuiGuideChatMessage(message) {
+    function isYuiGuideChatMessage(message: any) {
         if (!message) return false;
         if (typeof message.id === 'string' && message.id.indexOf('yui-guide-') === 0) return true;
         var source = typeof message.source === 'string' ? message.source : '';
@@ -3925,13 +3945,13 @@
 
     I.clearGuideMessages = function clearGuideMessages() {
         var beforeLength = I.state.messages.length;
-        var removedIds = [];
-        I.state.messages.forEach(function (message) {
+        var removedIds: any = [];
+        I.state.messages.forEach(function (message: any) {
             if (isYuiGuideChatMessage(message) && message && message.id !== undefined && message.id !== null) {
                 removedIds.push(String(message.id));
             }
         });
-        I.state.messages = I.state.messages.filter(function (message) {
+        I.state.messages = I.state.messages.filter(function (message: any) {
             return !isYuiGuideChatMessage(message);
         });
         var changed = I.state.messages.length !== beforeLength;
@@ -3942,7 +3962,7 @@
                     remainingIds[String(I.state.messages[ri].id)] = true;
                 }
             }
-            var hasRemainingIdCollision = removedIds.some(function (id) { return !!remainingIds[id]; });
+            var hasRemainingIdCollision = removedIds.some(function (id: any) { return !!remainingIds[id]; });
             I.renderWindow({
                 type: 'removeMessages',
                 ids: removedIds,
@@ -3977,18 +3997,18 @@
         I.renderWindow({ type: 'replaceMessages', patchExtensions: true });
     }
 
-    function cloneChoicePrompt(prompt) {
+    function cloneChoicePrompt(prompt: any) {
         if (!prompt || typeof prompt !== 'object') return null;
         return Object.assign({}, prompt, {
             options: Array.isArray(prompt.options)
-                ? prompt.options.map(function (opt) {
+                ? prompt.options.map(function (opt: any) {
                     return opt && typeof opt === 'object' ? Object.assign({}, opt) : opt;
                 })
                 : []
         });
     }
 
-    function findLatestDialogueMessage(messages) {
+    function findLatestDialogueMessage(messages: any) {
         var list = Array.isArray(messages) ? messages : [];
         for (var i = list.length - 1; i >= 0; i -= 1) {
             var m = list[i];
@@ -4067,7 +4087,7 @@
                 : null,
             galgameOptionsLoading: !!I.state.galgameOptionsLoading,
             hadGalgameOptions: Array.isArray(I.state.galgameOptions) && I.state.galgameOptions.length > 0,
-            hadAssistantTurnInMessages: I.state.messages.some(function (msg) {
+            hadAssistantTurnInMessages: I.state.messages.some(function (msg: any) {
                 return Boolean(msg && msg.role === 'assistant');
             }),
             hadCompletedAssistantTurnInMessages: Boolean(
@@ -4079,7 +4099,7 @@
         };
     }
 
-    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot, options) {
+    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot: any, options: any) {
         if (!snapshot || typeof snapshot !== 'object') return;
         var opts = options && typeof options === 'object' ? options : {};
         var liveTurnLifecycle = (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
@@ -4091,7 +4111,7 @@
             : [];
         var seenIds = Object.create(null);
         var maxSnapshotSortKey = -1;
-        snapshotMessages.forEach(function (msg, idx) {
+        snapshotMessages.forEach(function (msg: any, idx: any) {
             if (msg.id !== undefined && msg.id !== null && msg.id !== '') {
                 seenIds[String(msg.id)] = true;
             }
@@ -4103,8 +4123,8 @@
             }
         });
         var nextPostClearSortKey = maxSnapshotSortKey + 1;
-        var postClearMessages = [];
-        liveMessages.forEach(function (msg) {
+        var postClearMessages: any = [];
+        liveMessages.forEach(function (msg: any) {
             if (!msg) return;
             var msgId = (msg.id !== undefined && msg.id !== null && msg.id !== '') ? String(msg.id) : '';
             if (msgId && seenIds[msgId]) return;
@@ -4114,7 +4134,7 @@
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
-        var hasLivePostClearMessages = postClearMessages.some(function (msg) {
+        var hasLivePostClearMessages = postClearMessages.some(function (msg: any) {
             return Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'));
         });
         var settleStreamingSnapshotMessages = opts.restoreTurnLifecycle === false
@@ -4125,7 +4145,7 @@
             // or dropped a terminal turn_end while retired, or a newer turn took over),
             // settle orphaned snapshot streaming bubbles to 'sent' so live-turn guards
             // and Markdown rendering never stay stuck in streaming state.
-            snapshotMessages.forEach(function (msg) {
+            snapshotMessages.forEach(function (msg: any) {
                 if (msg && msg.role === 'assistant' && msg.status === 'streaming') {
                     msg.status = 'sent';
                 }
@@ -4152,7 +4172,7 @@
             if (!I.state._launchedMiniGameSessionIds || typeof I.state._launchedMiniGameSessionIds !== 'object') {
                 I.state._launchedMiniGameSessionIds = Object.create(null);
             }
-            snapshot.launchedMiniGameSessionIds.forEach(function (sessionId) {
+            snapshot.launchedMiniGameSessionIds.forEach(function (sessionId: any) {
                 var normalizedId = String(sessionId || '');
                 if (normalizedId) {
                     I.state._launchedMiniGameSessionIds[normalizedId] = true;
@@ -4163,7 +4183,7 @@
         var restoredHandoffId = String(snapshot.pendingIcebreakerGalgameHandoffMessageId || '');
         if (!I.state.pendingIcebreakerGalgameHandoffMessageId
                 && restoredHandoffId
-                && I.state.messages.some(function (msg) { return String(msg.id || '') === restoredHandoffId; })) {
+                && I.state.messages.some(function (msg: any) { return String(msg.id || '') === restoredHandoffId; })) {
             I.state.pendingIcebreakerGalgameHandoffMessageId = restoredHandoffId;
         }
 
@@ -4200,7 +4220,7 @@
                     I.refetchGalgameOptionsAfterOpen();
                 } else {
                     var seqAtRollback = I.state._galgameRequestSeq;
-                    I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+                    I.waitForAssistantBubblesFlushed(2000).then(function (drainResult: any) {
                         if (drainResult && drainResult.cancelled === true) {
                             I.handleCancelledGalgameBubbleWait(seqAtRollback);
                             return;
@@ -4244,4 +4264,4 @@
         };
     }
 
-})();
+}

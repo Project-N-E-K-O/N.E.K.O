@@ -43,7 +43,7 @@ function readSource(sourcePath) {
     if (sourcePath === DRAG_SOURCE || sourcePath === JOURNEY_SOURCE) {
         return readAvatarPartSource(path.basename(sourcePath), { repoRoot: PROJECT_ROOT });
     }
-    if (sourcePath.startsWith('static/app/app-interpage/')) {
+    if (sourcePath === CHAT_GEOMETRY_SOURCE || sourcePath.startsWith('static/app/app-interpage/')) {
         return readMigratedPartSource(sourcePath, { repoRoot: PROJECT_ROOT, transpile: true });
     }
     return fs.readFileSync(sourcePath, 'utf8');
@@ -183,7 +183,7 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         getCurrentCompactSurfaceRect() { return COMPACT_RECT; },
         dispatchCompactSurfaceLayoutChange(detail) { published.push(detail); },
     };
-    vm.runInNewContext(fs.readFileSync(CHAT_GEOMETRY_SOURCE, 'utf8'), {
+    runMigratedPartInContext(CHAT_GEOMETRY_SOURCE, {
         window: {
             __appReactChatWindowParts: parts,
             reactChatWindowHost: {},
@@ -198,7 +198,7 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         String,
         Boolean,
         JSON,
-    }, { filename: CHAT_GEOMETRY_SOURCE });
+    }, { repoRoot: PROJECT_ROOT }).initGeometryAndMessages();
 
     assert.equal(parts.republishCompactSurfaceLayoutChange('visibility-visible'), true);
     assert.deepEqual(JSON.parse(JSON.stringify(published)), [{

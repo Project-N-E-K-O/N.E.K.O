@@ -16,6 +16,9 @@ import {
 } from '@neko/shared-contracts/chat-surface-protocol';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
+  CHAT_HOST_SURFACE_DOMAIN,
+} from './surface';
+import {
   CHAT_HOST_CORE_DOMAIN,
   CHAT_HOST_CORE_REQUIRED_GLOBALS,
   CHAT_SURFACE_MODES,
@@ -471,13 +474,13 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     }
   });
 
-  it('proves single-domain order independence: chat-host-core before all 12 unmigrated .js slices interoperates cleanly', () => {
+  it('proves domain order independence: chat-host-core + chat-host-surface before all 5 unmigrated .js slices interoperates cleanly', () => {
     const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
       version: number;
       parts: string[];
     };
     expect(manifest.version).toBe(1);
-    expect(manifest.parts).toHaveLength(12);
+    expect(manifest.parts).toHaveLength(5);
 
     const env = createChatHostSandbox({ deferReactGlobal: true });
     expect(env.win.NekoChatWindow).toBeUndefined();
@@ -486,8 +489,9 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     expect(registry.initDomain(CHAT_HOST_CORE_DOMAIN)).toBe(true);
     expect(env.win.NekoChatWindow).toBeUndefined();
     // Match templates/chat.html and templates/index.html load order:
-    // React IIFE mounts NekoChatWindow only after chat-host-core domain init succeeds.
+    // React IIFE mounts NekoChatWindow after chat-host-core and before chat-host-surface.
     env.installReactStub();
+    expect(registry.initDomain(CHAT_HOST_SURFACE_DOMAIN)).toBe(true);
 
     // Keep reference to the transition bridge before resize-drag-and-api.js deletes window.__appReactChatWindowParts.
     const parts = env.win.__appReactChatWindowParts as Record<string, unknown>;

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const source = fs.readFileSync(path.join(root, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'), 'utf8');
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const resizeSource = fs.readFileSync(path.join(root, 'static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8');
 
 function classes() {
@@ -64,7 +64,7 @@ function runtime({ minimized = true, avatarGate = false, recording = false } = {
   }, console, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout });
   if (avatarGate) context._isAnyNekoIdleCat1PlaygroundDropActive = () =>
     !!(cat.__nekoIdleCat1PlaygroundPendingEntry || cat.__nekoIdleCat1PlaygroundDropState?.active);
-  vm.runInContext(source, context);
+  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', context, { repoRoot: root }).initMinimizeAndIdleDock();
   // The shell animation belongs to the chat host. Delay its completion so the
   // existing observer/fallback can race the Playground takeover deterministically.
   I.setChatSurfaceMode = mode => { requests.push(mode); return mode; };
@@ -280,10 +280,10 @@ function electronRuntime({ collapsed = true } = {}) {
     clearTimeout: id => timers.delete(id), addEventListener() {},
     dispatchEvent: event => events.push(event),
   };
-  vm.runInNewContext(source, { window, document: {
+  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', { window, document: {
     hidden: false, querySelectorAll: () => [], querySelector: () => null,
   }, console, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout,
-  CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } } });
+  CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } } }, { repoRoot: root }).initMinimizeAndIdleDock();
   const r = {
     I, bridge, calls, events, frames, timers, originalBounds, workArea,
     start(rect = { left: 700, top: 500, width: 96, height: 96 }) {

@@ -4,32 +4,111 @@
 This router owns the game-specific round state for the standalone
 ``/drawing_guess_demo`` page. The generic route lifecycle remains in
 ``game_router`` under ``/api/game/drawing_guess/route/*``.
+
+This module preserves specific monkeypatch hooks for tests. The following
+symbols are actively late-bound and support monkeypatching on this facade:
+_sanitize_model_svg, _word_aliases, _sanitize_drawing_plan, _drawing_plan_to_svg,
+_hidden_answer_for_model_output, _model_output_mentions_word, 
+_extract_user_guess_word, _mentions_word_alias, _matches_exact_word_alias,
+_build_drawing_guess_memory_summary, _post_drawing_guess_memory_summary,
+_sdk_bound_drawing_guess_session_is_current, _get_active_game_route_state,
+game_route_identity_mismatch_reason, _drawing_guess_session_identity_error,
+_touch, _get_route_lock, _get_session_lock, get_drawing_guess_scene_premise,
+get_drawing_guess_event_roles, logger, time, asyncio.
+Other re-exported symbols are merely for import compatibility; patching them
+here will not affect consumption inside services.game.* internals.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
-import math
 import random
-import re
 import time
-import unicodedata
 import uuid
-from dataclasses import dataclass
-from html.parser import HTMLParser
-from typing import Any, Iterable
-from urllib.parse import quote
-from xml.etree import ElementTree as ET
-from xml.sax.saxutils import quoteattr
+from typing import Any
+from xml.etree import ElementTree as ET  # noqa: F401
+from xml.sax.saxutils import quoteattr  # noqa: F401
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from main_logic.mini_game_sdk import run_isolated_structured_output
+from main_logic.mini_game_sdk import run_isolated_structured_output  # noqa: F401
+from services.game import drawing_guess_words as _dg_words_svc
+from services.game.drawing_guess_svg import (  # noqa: F401
+    DRAWING_PLAN_HEIGHT,
+    DRAWING_PLAN_MAX_BYTES,
+    DRAWING_PLAN_MAX_ELEMENTS,
+    DRAWING_PLAN_MAX_PATH_CHARS,
+    DRAWING_PLAN_MAX_PATH_COMMANDS,
+    DRAWING_PLAN_MAX_POINTS_PER_ELEMENT,
+    DRAWING_PLAN_MAX_STROKE_WIDTH,
+    DRAWING_PLAN_MAX_TOTAL_POINTS,
+    DRAWING_PLAN_VERSION,
+    DRAWING_PLAN_WIDTH,
+    GAME_CHAT_MAX_HISTORY_ITEMS,
+    GAME_CHAT_MAX_TEXT_CHARS,
+    MEMORY_SUMMARY_MAX_CHARS,
+    MEMORY_SUMMARY_TIMEOUT_SECONDS,
+    MODEL_SVG_MAX_ATTR_LENGTH,
+    MODEL_SVG_MAX_BYTES,
+    MODEL_SVG_MAX_CAPTION_CHARS,
+    MODEL_SVG_MAX_DEPTH,
+    MODEL_SVG_MAX_ELEMENTS,
+    MODEL_SVG_MAX_PATHS,
+    VISION_GUESS_MAX_DATA_URL_CHARS,
+    _DRAWING_PLAN_COMMON_KEYS,
+    _DRAWING_PLAN_ELEMENT_TYPES,
+    _DRAWING_PLAN_GEOMETRY_KEYS,
+    _DRAWING_PLAN_PATH_ARITY,
+    _DRAWING_PLAN_PATH_TOKEN_RE,
+    _DRAWING_PLAN_SAFE_HEX_RE,
+    _DRAWING_PLAN_SAFE_PATH_RE,
+    _DRAWING_PLAN_STYLE_ALIASES,
+    _DRAWING_PLAN_TOP_LEVEL_KEYS,
+    _SVG_ALLOWED_ATTRS,
+    _SVG_ALLOWED_TAGS,
+    _SVG_COMMON_ATTRS,
+    _SVG_DRAWING_TAGS,
+    _SVG_NUMERIC_ATTRS,
+    _SVG_REPAIR_DROP_TAGS,
+    _SVG_REPAIR_LEAF_TAGS,
+    _SVG_SAFE_COLOR_WORD_RE,
+    _SVG_SAFE_HEX_RE,
+    _SVG_SAFE_NUMBER_RE,
+    _SVG_SAFE_PATH_RE,
+    _SVG_SAFE_POINTS_RE,
+    _SVG_SAFE_RGB_RE,
+    _SVG_SAFE_TRANSFORM_RE,
+    _SVG_SAFE_VIEWBOX_RE,
+)
+from services.game.drawing_guess_words import (  # noqa: F401
+    DrawingGuessWord,
+    MAX_AI_GUESS_ATTEMPTS,
+    ROUND_AI_GUESS_SECONDS,
+    ROUND_DRAW_SECONDS,
+    ROUND_GUESS_SECONDS,
+    SESSION_CLEANUP_INTERVAL_SECONDS,
+    SESSION_TTL_SECONDS,
+    SUPPORTED_LOCALES,
+    USER_DRAW_OPTION_COUNT,
+    WORDS,
+    WORD_DEDUP_POOL_SIZE,
+    WORD_DEDUP_ROLLOVER_REMAINING,
+    _AI_DRAWING_REVIEW_KEY,
+    _AI_GUESS_TRANSITION_LOCALE_KEY,
+    _AI_GUESS_TRANSITION_ROUND_KEY,
+    _LIVE_BUSY_KEY,
+    _LIVE_IDLE_PHASES,
+    _SESSION_LOCK_KEY,
+    _USER_GUESS_TRANSITION_LOCALE_KEY,
+    _USER_GUESS_TRANSITION_ROUND_KEY,
+    _WORD_BY_ID,
+    _WORD_IDS,
+    _drawing_guess_sessions,
+)
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
 
-from config.prompts.prompts_drawing_guess import (
+from config.prompts.prompts_drawing_guess import (  # noqa: F401
     DRAWING_GUESS_CHAT_EXTRA_RULES,
     DRAWING_GUESS_CONTEXT_BEGIN,
     DRAWING_GUESS_CONTEXT_END,
@@ -60,23 +139,7 @@ from utils.logger_config import get_module_logger
 router = APIRouter(prefix="/api/game/drawing_guess", tags=["drawing_guess"])
 logger = get_module_logger(__name__, "Game")
 
-SUPPORTED_LOCALES = ("en", "ja", "ko", "zh-CN", "zh-TW", "ru", "pt", "es")
-ROUND_GUESS_SECONDS = 5 * 60
-ROUND_DRAW_SECONDS = 5 * 60
-ROUND_AI_GUESS_SECONDS = 5 * 60
-MAX_AI_GUESS_ATTEMPTS = 3
-USER_DRAW_OPTION_COUNT = 3
-WORD_DEDUP_POOL_SIZE = 30
-WORD_DEDUP_ROLLOVER_REMAINING = 6
-SESSION_TTL_SECONDS = 60 * 60
-SESSION_CLEANUP_INTERVAL_SECONDS = 5 * 60
 DRAWING_PLAN_MODEL_TIMEOUT_SECONDS = 30.0
-MODEL_SVG_MAX_BYTES = 96_000
-MODEL_SVG_MAX_ELEMENTS = 320
-MODEL_SVG_MAX_DEPTH = 8
-MODEL_SVG_MAX_PATHS = 160
-MODEL_SVG_MAX_ATTR_LENGTH = 6_000
-MODEL_SVG_MAX_CAPTION_CHARS = 300
 GAME_CHAT_TIMEOUT_SECONDS = 16.0
 # Allow slower compatible endpoints to finish a short character reply. The
 # browser's input/timeout requests allow 30s, including intent classification.
@@ -86,134 +149,12 @@ AI_GUESS_FEEDBACK_HINT_CONFIDENCE = 0.6
 AI_GUESS_MODEL_BUDGET_SECONDS = float(ROUND_AI_GUESS_SECONDS)
 TEXT_GUESS_TIMEOUT_SECONDS = float(ROUND_AI_GUESS_SECONDS)
 VISION_GUESS_TIMEOUT_SECONDS = float(ROUND_AI_GUESS_SECONDS)
-GAME_CHAT_MAX_HISTORY_ITEMS = 16
-GAME_CHAT_MAX_TEXT_CHARS = 260
-MEMORY_SUMMARY_MAX_CHARS = 260
-MEMORY_SUMMARY_TIMEOUT_SECONDS = 8.0
-VISION_GUESS_MAX_DATA_URL_CHARS = 1_800_000
 VISION_GUESS_MAX_CANDIDATES = 60
-DRAWING_PLAN_VERSION = 1
-DRAWING_PLAN_WIDTH = 800
-DRAWING_PLAN_HEIGHT = 600
-DRAWING_PLAN_MAX_BYTES = 64_000
-DRAWING_PLAN_MAX_ELEMENTS = 240
-DRAWING_PLAN_MAX_POINTS_PER_ELEMENT = 256
-DRAWING_PLAN_MAX_TOTAL_POINTS = 4_096
-DRAWING_PLAN_MAX_PATH_CHARS = 6_000
-DRAWING_PLAN_MAX_PATH_COMMANDS = 512
-DRAWING_PLAN_MAX_STROKE_WIDTH = 32.0
 DRAWING_REVIEW_TIMEOUT_SECONDS = 24.0
 DRAWING_REVIEW_MAX_COMPLETION_TOKENS = 260
 DRAWING_REVIEW_MIN_CONFIDENCE = 0.55
 MAX_AI_DRAWING_REVISIONS = 1
-_SESSION_LOCK_KEY = "_request_lock"
-_AI_DRAWING_REVIEW_KEY = "_ai_drawing_review"
-_USER_GUESS_TRANSITION_LOCALE_KEY = "_user_guess_transition_locale"
-_USER_GUESS_TRANSITION_ROUND_KEY = "_user_guess_transition_round_id"
-_LIVE_IDLE_PHASES = frozenset({
-    "user_guessing",
-    "word_picking",
-    "user_drawing",
-    "summary",
-    "final_summary",
-})
-_LIVE_BUSY_KEY = "_drawing_guess_live_busy"
-_AI_GUESS_TRANSITION_LOCALE_KEY = "_ai_guess_transition_locale"
-_AI_GUESS_TRANSITION_ROUND_KEY = "_ai_guess_transition_round_id"
 
-_DRAWING_PLAN_ELEMENT_TYPES = {"line", "polyline", "polygon", "rect", "circle", "ellipse", "path"}
-_DRAWING_PLAN_TOP_LEVEL_KEYS = frozenset({"version", "width", "height", "background", "elements"})
-_DRAWING_PLAN_COMMON_KEYS = {"type", "stroke", "fill", "stroke_width", "line_cap", "line_join", "opacity"}
-_DRAWING_PLAN_STYLE_ALIASES = {
-    "stroke-width": "stroke_width", "strokeWidth": "stroke_width",
-    "stroke-linecap": "line_cap", "strokeLinecap": "line_cap", "lineCap": "line_cap",
-    "stroke-linejoin": "line_join", "strokeLinejoin": "line_join", "lineJoin": "line_join",
-}
-_DRAWING_PLAN_GEOMETRY_KEYS = {
-    "line": {"x1", "y1", "x2", "y2"},
-    "polyline": {"points"},
-    "polygon": {"points"},
-    "rect": {"x", "y", "width", "height", "rx", "ry"},
-    "circle": {"cx", "cy", "r"},
-    "ellipse": {"cx", "cy", "rx", "ry"},
-    "path": {"d"},
-}
-_DRAWING_PLAN_SAFE_HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
-_DRAWING_PLAN_SAFE_PATH_RE = re.compile(r"^[MLHVCSQTAZ0-9,.\-+\s]+$")
-_DRAWING_PLAN_PATH_TOKEN_RE = re.compile(r"[MLHVCSQTAZ]|[-+]?(?:\d+(?:\.\d+)?|\.\d+)")
-_DRAWING_PLAN_PATH_ARITY = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "T": 2, "A": 7, "Z": 0}
-
-_SVG_ALLOWED_TAGS = {"svg", "g", "path", "line", "polyline", "polygon", "rect", "circle", "ellipse"}
-_SVG_DRAWING_TAGS = _SVG_ALLOWED_TAGS - {"svg", "g"}
-_SVG_REPAIR_LEAF_TAGS = _SVG_DRAWING_TAGS
-_SVG_COMMON_ATTRS = {
-    "fill",
-    "stroke",
-    "stroke-width",
-    "stroke-linecap",
-    "stroke-linejoin",
-    "stroke-opacity",
-    "fill-opacity",
-    "opacity",
-    "transform",
-}
-_SVG_ALLOWED_ATTRS = {
-    "svg": {"viewBox", "role", "aria-hidden"},
-    "g": _SVG_COMMON_ATTRS,
-    "path": _SVG_COMMON_ATTRS | {"d"},
-    "line": _SVG_COMMON_ATTRS | {"x1", "y1", "x2", "y2"},
-    "polyline": _SVG_COMMON_ATTRS | {"points"},
-    "polygon": _SVG_COMMON_ATTRS | {"points"},
-    "rect": _SVG_COMMON_ATTRS | {"x", "y", "width", "height", "rx", "ry"},
-    "circle": _SVG_COMMON_ATTRS | {"cx", "cy", "r"},
-    "ellipse": _SVG_COMMON_ATTRS | {"cx", "cy", "rx", "ry"},
-}
-_SVG_NUMERIC_ATTRS = {
-    "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
-    "width", "height", "stroke-width", "opacity", "stroke-opacity", "fill-opacity",
-}
-_SVG_SAFE_NUMBER_RE = re.compile(r"^-?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px)?$")
-_SVG_SAFE_VIEWBOX_RE = re.compile(r"^\s*-?(?:\d+(?:\.\d+)?|\.\d+)(?:\s+|-?,)\s*-?(?:\d+(?:\.\d+)?|\.\d+)(?:\s+|-?,)\s*(?:\d+(?:\.\d+)?|\.\d+)(?:\s+|-?,)\s*(?:\d+(?:\.\d+)?|\.\d+)\s*$")
-_SVG_SAFE_PATH_RE = re.compile(r"^[MmZzLlHhVvCcSsQqTtAa0-9,.\-+\s]+$")
-_SVG_SAFE_POINTS_RE = re.compile(r"^[0-9,.\-+\s]+$")
-_SVG_SAFE_TRANSFORM_RE = re.compile(r"^[A-Za-z0-9(),.\-+\s]+$")
-_SVG_SAFE_RGB_RE = re.compile(r"^(?:rgb|rgba|hsl|hsla)\([0-9%,.\s+-]+\)$", re.IGNORECASE)
-_SVG_SAFE_COLOR_WORD_RE = re.compile(r"^[a-zA-Z]+$")
-_SVG_SAFE_HEX_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
-_SVG_REPAIR_DROP_TAGS = {
-    "clippath",
-    "defs",
-    "desc",
-    "filter",
-    "image",
-    "lineargradient",
-    "mask",
-    "metadata",
-    "pattern",
-    "radialgradient",
-    "style",
-    "symbol",
-    "title",
-    "use",
-}
-
-
-@dataclass(frozen=True)
-class DrawingGuessWord:
-    id: str
-    category: str
-    labels: dict[str, str]
-
-
-WORDS: tuple[DrawingGuessWord, ...] = tuple(
-    DrawingGuessWord(word_id, category, dict(labels))
-    for word_id, category, labels in DRAWING_GUESS_WORD_DATA
-)
-
-_WORD_BY_ID = {word.id: word for word in WORDS}
-_WORD_IDS = tuple(word.id for word in WORDS)
-
-_drawing_guess_sessions: dict[str, dict[str, Any]] = {}
 _session_cleanup_task: asyncio.Task[None] | None = None
 
 
@@ -1257,33 +1198,16 @@ def _drawing_guess_choose_word_locked(
     session: dict[str, Any],
     locale: str,
 ) -> dict[str, Any]:
-    if session.get("phase") != "word_picking":
-        return {"ok": False, "reason": "not_word_picking", "state": _public_round_state(session, locale)}
-
-    word_id = str(data.get("word_id") or "").strip()
-    option_ids = _ensure_user_word_options(session)
-    if word_id not in option_ids:
-        return {
-            "ok": False,
-            "reason": "invalid_word_choice",
-            "user_draw_options": _user_word_options_public(session, locale),
-            "state": _public_round_state(session, locale),
-        }
-
-    session["user_word_id"] = word_id
-    cycle_state = _normalize_word_cycle_state(session.get("word_cycle"))
-    _exclude_word_id_from_cycle(cycle_state, word_id)
-    session["word_cycle"] = cycle_state
-    session["phase"] = "user_drawing"
-    _sync_active_route_state(session, locale)
-    answer = _WORD_BY_ID[word_id]
-    return {
-        "ok": True,
-        "phase": session["phase"],
-        "user_draw_answer": _word_public(answer, locale),
-        "draw_seconds": ROUND_DRAW_SECONDS,
-        "state": _public_round_state(session, locale),
-    }
+    """Delegate locked word selection to the Drawing Guess domain service."""
+    return _dg_words_svc._choose_word_for_session(
+        data,
+        session,
+        locale,
+        public_round_state_fn=_public_round_state,
+        ensure_options_fn=_ensure_user_word_options,
+        options_public_fn=_user_word_options_public,
+        sync_active_route_state_fn=_sync_active_route_state,
+    )
 
 
 @router.post("/timeout")
@@ -1320,62 +1244,22 @@ def _store_user_guess_transition_result(
     locale: str,
     result: dict[str, Any],
 ) -> None:
-    session["user_guess_transition_result"] = result
-    session[_USER_GUESS_TRANSITION_LOCALE_KEY] = _normalize_locale(locale)
-    session[_USER_GUESS_TRANSITION_ROUND_KEY] = str(session.get("round_id") or "")
+    """Delegate caching of the user-guess transition payload."""
+    _dg_words_svc._store_user_guess_transition_result(session, locale, result)
 
 
 def _user_guess_transition_result(
     session: dict[str, Any],
     locale: str,
 ) -> dict[str, Any] | None:
-    cached = session.get("user_guess_transition_result")
-    round_id = str(session.get("round_id") or "")
-    cache_is_current = (
-        isinstance(cached, dict)
-        and bool(round_id)
-        and str(session.get(_USER_GUESS_TRANSITION_ROUND_KEY) or "")
-        == round_id
+    """Delegate recovery/re-localization of the user-guess transition payload."""
+    return _dg_words_svc._user_guess_transition_result(
+        session,
+        locale,
+        localized_line_fn=_localized_line,
+        public_round_state_fn=_public_round_state,
+        options_public_fn=_user_word_options_public,
     )
-    normalized_locale = _normalize_locale(locale)
-    if (
-        cache_is_current
-        and session.get(_USER_GUESS_TRANSITION_LOCALE_KEY) == normalized_locale
-    ):
-        return cached
-
-    answer_id = str(session.get("ai_word_id") or "")
-    if answer_id not in _WORD_BY_ID:
-        return None
-    user_draw_options = _user_word_options_public(session, normalized_locale)
-    if not user_draw_options:
-        return None
-
-    cached_result = cached if cache_is_current else None
-    correct = (
-        bool(cached_result.get("correct"))
-        if isinstance(cached_result, dict) and "correct" in cached_result
-        else bool(int(session.get("user_score") or 0))
-    )
-    result = dict(cached_result) if isinstance(cached_result, dict) else {
-        "ok": True,
-        "handled": True,
-        "kind": "guess" if correct else "user_guess_recovery",
-        "correct": correct,
-    }
-    result.update({
-        "phase": "word_picking",
-        "message": _localized_line(
-            normalized_locale,
-            "user_correct" if correct else "guess_timeout",
-        ),
-        "message_source": "fallback",
-        "answer": _word_public(_WORD_BY_ID[answer_id], normalized_locale),
-        "user_draw_options": user_draw_options,
-        "draw_seconds": ROUND_DRAW_SECONDS,
-        "state": _public_round_state(session, normalized_locale),
-    })
-    return result
 
 
 def _store_ai_guess_transition_result(
@@ -1383,66 +1267,22 @@ def _store_ai_guess_transition_result(
     locale: str,
     result: dict[str, Any],
 ) -> None:
-    session["ai_guess_transition_result"] = result
-    session[_AI_GUESS_TRANSITION_LOCALE_KEY] = _normalize_locale(locale)
-    session[_AI_GUESS_TRANSITION_ROUND_KEY] = str(session.get("round_id") or "")
+    """Delegate caching of the AI-guess transition payload."""
+    _dg_words_svc._store_ai_guess_transition_result(session, locale, result)
 
 
 def _ai_guess_transition_result(
     session: dict[str, Any],
     locale: str,
 ) -> dict[str, Any]:
-    cached = session.get("ai_guess_transition_result")
-    round_id = str(session.get("round_id") or "")
-    cache_is_current = (
-        isinstance(cached, dict)
-        and bool(round_id)
-        and str(session.get(_AI_GUESS_TRANSITION_ROUND_KEY) or "")
-        == round_id
+    """Delegate recovery/re-localization of the AI-guess transition payload."""
+    return _dg_words_svc._ai_guess_transition_result(
+        session,
+        locale,
+        localized_line_fn=_localized_line,
+        summary_evaluation_fallback_fn=_summary_evaluation_fallback,
+        public_round_state_fn=_public_round_state,
     )
-    normalized_locale = _normalize_locale(locale)
-    if (
-        cache_is_current
-        and session.get(_AI_GUESS_TRANSITION_LOCALE_KEY) == normalized_locale
-    ):
-        return cached
-
-    cached_result = cached if cache_is_current else None
-    correct = bool(session.get("last_ai_guess_correct"))
-    result = dict(cached_result) if isinstance(cached_result, dict) else {
-        "ok": True,
-        "kind": "ai_guess_recovery",
-    }
-    result.update({
-        "phase": "summary",
-        "message": _localized_line(
-            normalized_locale,
-            "ai_correct" if correct else "ai_wrong",
-        ),
-        "message_source": "fallback",
-        "evaluation": _summary_evaluation_fallback(
-            normalized_locale,
-            correct=correct,
-        ),
-        "evaluation_source": "fallback",
-        "state": _public_round_state(session, normalized_locale),
-    })
-
-    answer_id = str(session.get("user_word_id") or "")
-    if answer_id in _WORD_BY_ID:
-        result["answer"] = _word_public(_WORD_BY_ID[answer_id], normalized_locale)
-    else:
-        result.pop("answer", None)
-
-    if result.get("kind") == "ai_guess" or "guess" in result:
-        guess_id = str(session.get("last_ai_guess_word_id") or "")
-        if not guess_id and isinstance(result.get("guess"), dict):
-            guess_id = str(result["guess"].get("id") or "")
-        if guess_id in _WORD_BY_ID:
-            result["guess"] = _word_public(_WORD_BY_ID[guess_id], normalized_locale)
-        else:
-            result.pop("guess", None)
-    return result
 
 
 async def _handle_drawing_guess_timeout_payload(
@@ -1925,6 +1765,7 @@ def _localized_line(locale: str, key: str) -> str:
 
 
 __all__ = [
+    "random",
     "MAX_AI_GUESS_ATTEMPTS",
     "ROUND_AI_GUESS_SECONDS",
     "ROUND_DRAW_SECONDS",

@@ -20,7 +20,8 @@ from typing import Any, Awaitable, Callable, Dict, Hashable, List, Mapping, Opti
 
 import httpx
 
-SearchResults = List[Dict[str, str]]
+SearchResults = List[Dict[str, Any]]
+RESEARCH_ORIGIN = "_research_origin"
 
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _NO_RETRY_STATUS = frozenset({429})
@@ -128,6 +129,16 @@ class _CacheEntry:
     results: SearchResults
     fresh_until: float
     stale_until: float
+
+    def for_lookup(self, *, fresh: bool) -> SearchResults:
+        rows = _copy_results(self.results)
+        for row in rows:
+            if RESEARCH_ORIGIN in row:
+                if fresh and time.monotonic() < self.fresh_until:
+                    row["research_expires_at"] = self.fresh_until
+                else:
+                    row.pop(RESEARCH_ORIGIN)
+        return rows
 
 
 @dataclass
@@ -369,18 +380,20 @@ class SearchCoordinator:
                 self._cache.pop(key, None)
             return None
         self._cache.move_to_end(key)
-        return _copy_results(entry.results)
+        return entry.for_lookup(fresh=fresh)
 
-    def _store(self, key: Hashable, results: SearchResults) -> None:
+    def _store(self, key: Hashable, results: SearchResults) -> _CacheEntry:
         now = time.monotonic()
-        self._cache[key] = _CacheEntry(
+        entry = _CacheEntry(
             results=_copy_results(results),
             fresh_until=now + self.ttl_seconds,
             stale_until=now + self.ttl_seconds + self.stale_seconds,
         )
+        self._cache[key] = entry
         self._cache.move_to_end(key)
         while len(self._cache) > self.max_entries:
             self._cache.popitem(last=False)
+        return entry
 
     def stale(self, key: Hashable) -> Optional[SearchResults]:
         """Return a retained result after a caller-level timeout, if available."""
@@ -457,9 +470,8 @@ class SearchCoordinator:
                     flight=flight,
                 )
                 if results:
-                    self._store(key, results)
-                else:
-                    self._cache.pop(key, None)
+                    return self._store(key, results).for_lookup(fresh=True)
+                self._cache.pop(key, None)
                 return results
 
             task = loop.create_task(fetch_and_cache())

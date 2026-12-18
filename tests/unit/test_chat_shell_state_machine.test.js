@@ -180,6 +180,7 @@ async function createHostPage(t, options = {}) {
   }
   const vmContext = dom.getInternalVMContext();
   runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext).initChatHostSurfaceDomain();
   runJsPartsInNewContext(PARTS_DIR, vmContext);
   page.parts.waitForAssistantBubblesFlushed = () => Promise.resolve();
   page.parts.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {

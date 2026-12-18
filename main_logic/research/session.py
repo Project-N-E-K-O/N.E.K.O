@@ -99,9 +99,11 @@ class ResearchSession:
     def __init__(
         self, budget: Budget = Budget(), *,
         attempt: Callable[[], AbstractContextManager[bool]] | None = None,
+        current: Callable[[], bool] | None = None,
     ) -> None:
         self.budget = budget
         self._attempt = attempt
+        self._current = current
         self._busy = False
         self._requests = 0
         self._sources: dict[str, Source] = {}
@@ -112,11 +114,15 @@ class ResearchSession:
     def remaining(self) -> int:
         return self.budget.max_requests - self._requests
 
+    def active(self) -> bool:
+        return (self._deadline is not None and asyncio.get_running_loop().time() < self._deadline
+                and (self._current is None or self._current()))
+
     @asynccontextmanager
     async def turn(self):
         """Charge before starting a cold operation, including failed attempts."""
         now = asyncio.get_running_loop().time()
-        if self.remaining <= 0 or self._deadline is None or now >= self._deadline:
+        if self.remaining <= 0 or self._deadline is None or not self.active():
             raise TimeoutError("research budget exhausted")
         if self._busy:
             raise ResearchBusy
