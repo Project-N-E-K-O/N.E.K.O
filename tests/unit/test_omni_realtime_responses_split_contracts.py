@@ -35,8 +35,9 @@ from main_logic.proactive_delivery import (
 
 OmniRealtimeClient = omni_pkg.OmniRealtimeClient
 
-_PKG_DIR = Path("main_logic/omni_realtime_client")
-_TESTS_DIR = Path("tests")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PKG_DIR = _REPO_ROOT / "main_logic" / "omni_realtime_client"
+_TESTS_DIR = _REPO_ROOT / "tests"
 
 _RESPONSES_MIXIN_FILES = (
     "_responses_external_turns.py",
