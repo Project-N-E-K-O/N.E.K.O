@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_APP_DIR = REPO_ROOT / "static" / "app"
-ADAPTER_PATH = STATIC_APP_DIR / "app-chat-adapter.js"
+ADAPTER_PATH = resolve_migrated_part_path(STATIC_APP_DIR / "app-chat-adapter.js")
 TEMPLATES_DIR = REPO_ROOT / "templates"
 
 STREAMING_GLOBALS: tuple[str, ...] = (
@@ -569,10 +571,17 @@ def test_app_chat_js_is_split_and_physically_removed() -> None:
         )
 
 
+def _app_sources() -> list[Path]:
+    shell_src = REPO_ROOT / "frontend/app-shell/src"
+    return sorted(STATIC_APP_DIR.rglob("*.js")) + sorted(
+        path for path in shell_src.rglob("*.ts") if not path.name.endswith(".test.ts")
+    )
+
+
 def test_no_bare_streaming_global_writes_outside_adapter() -> None:
     """Disallow bare writes to the 16 streaming globals across static/app/ except app-chat-adapter.js."""
     violations: list[str] = []
-    for js_file in sorted(STATIC_APP_DIR.rglob("*.js")):
+    for js_file in _app_sources():
         if js_file.resolve() == ADAPTER_PATH.resolve():
             continue
         code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
@@ -591,13 +600,13 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
     """Ensure all migrated peripheral modules use AssistantTurnPipeline instead of bare globals."""
     violations: list[str] = []
     for filename in MIGRATED_PERIPHERAL_FILES:
-        js_file = STATIC_APP_DIR / filename
+        js_file = resolve_migrated_part_path(STATIC_APP_DIR / filename)
         assert js_file.exists(), f"Expected peripheral file missing: {filename}"
         code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
         for match in _WINDOW_REF_RE.finditer(code):
             lineno = code.count("\n", 0, match.start()) + 1
             snippet = " ".join(match.group(0).split())
-            violations.append(f"static/app/{filename}:{lineno}: {snippet}")
+            violations.append(f"{js_file.relative_to(REPO_ROOT)}:{lineno}: {snippet}")
     assert not violations, (
         "Migrated peripheral modules must not reference the 16 streaming globals directly:\n"
         + "\n".join(violations)
@@ -607,7 +616,7 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
 def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
     """Ensure static/app/ has zero setInterval loops polling queue or text-response inflight state."""
     violations: list[str] = []
-    for js_file in sorted(STATIC_APP_DIR.rglob("*.js")):
+    for js_file in _app_sources():
         source = js_file.read_text(encoding="utf-8")
         rel = js_file.relative_to(REPO_ROOT).as_posix()
         for finding in _find_forbidden_set_interval_polls(source):

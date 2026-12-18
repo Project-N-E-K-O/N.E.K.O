@@ -11,11 +11,13 @@ import pytest
 from main_routers import pages_router
 from tests.node_harness import run_node_script
 
+from tests.support.shell_template import expand_init_domains
+
 ROOT = Path(__file__).resolve().parents[2]
-CHAT_MIRROR_PATH = ROOT / "static" / "app" / "cross-window-chat-mirror.js"
+CHAT_MIRROR_PATH = ROOT / "frontend/app-shell/src/foundation/cross-window-chat-mirror.ts"
 MUSIC_UI_PATH = ROOT / "static" / "jukebox" / "music_ui.js"
 SUBTITLE_PATH = ROOT / "static" / "subtitle" / "subtitle.js"
-APP_JS_PATH = ROOT / "static" / "app" / "app.js"
+APP_JS_PATH = ROOT / "frontend/app-shell/src/foundation/app.ts"
 INDEX_TEMPLATE_PATH = ROOT / "templates" / "index.html"
 CHAT_TEMPLATE_PATH = ROOT / "templates" / "chat.html"
 NODE_TEST_PATH = ROOT / "tests" / "frontend" / "cross_window_chat_mirror.test.cjs"
@@ -64,19 +66,15 @@ def test_chat_mirror_bus_extracted_out_of_music_ui_and_registered() -> None:
     ):
         assert not re.search(rf"window\.{global_name}\s*=(?!=)", music_ui_src), global_name
 
-    # Both templates load cross-window-chat-mirror.js before music_ui.js with static_asset_version.
-    mirror_tag = '<script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>'
+    # The mirror must be active before the music UI on both surfaces.
+    mirror_tag = 'data-init-domain="cross-window-chat-mirror"'
     music_tag = '<script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>'
-    for template_path in (INDEX_TEMPLATE_PATH, CHAT_TEMPLATE_PATH):
-        tpl = template_path.read_text(encoding="utf-8")
-        assert mirror_tag in tpl, template_path
-        assert music_tag in tpl, template_path
+    for template_path, shell in ((INDEX_TEMPLATE_PATH, "pet"), (CHAT_TEMPLATE_PATH, "chat")):
+        tpl = expand_init_domains(template_path.read_text(encoding="utf-8"))
+        bundle = ROOT / f"static/dist/app-shell/neko-{shell}-shell.iife.js"
         assert tpl.index(mirror_tag) < tpl.index(music_tag), template_path
-
-    # pages_router.py includes cross-window-chat-mirror.js in both explicit and template-collected version paths.
-    resolved_mirror = CHAT_MIRROR_PATH.resolve()
-    assert resolved_mirror in {p.resolve() for p in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS}
-    assert resolved_mirror in {p.resolve() for p in pages_router._TEMPLATE_STATIC_ASSET_VERSION_PATHS}
+        assert bundle in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+        assert bundle in pages_router._TEMPLATE_STATIC_ASSET_VERSION_PATHS
 
 
 def test_home_tutorial_fallback_init_moved_from_subtitle_to_app() -> None:

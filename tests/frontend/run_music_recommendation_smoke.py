@@ -113,7 +113,8 @@ def main():
         updateMessage(id,p){const m=messages.find(x=>x.id===id);if(m)Object.assign(m,p);render();}};
     render();</script><script type="module">
     await import('/static/js/APlayer/main.js');
-    await import('/static/app/cross-window-chat-mirror.js');
+    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
+    window.__NEKO_APP_SHELL__.initDomain('cross-window-chat-mirror');
     await import('/static/jukebox/music_ui.js');
     await import('/static/app/app-recommendations.js');
     window.smokeContentRecommendations = CONTENT_SEEDS;
@@ -125,7 +126,6 @@ def main():
       getCurrentChatSurfaceMode:()=>surfaceMode,getCurrentCompactChatState:()=> 'default',getRoot:()=>document.getElementById('root'),
       normalizeCompactDomRect:r=>r&&r.width>0&&r.height>0?{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}:null
     };
-    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
     window.__NEKO_APP_SHELL__.initDomain('chat-host-surface');
     window.smokeGeometry=()=>{window.__appReactChatWindowParts.syncCompactInteractionGeometry();return window.__nekoCompactInteractionGeometry;};
     window.dispatchMusicPlayDetailed=(track,options)=>window.sendMusicMessageDetailed(track,true,options);

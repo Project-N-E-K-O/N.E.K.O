@@ -1,4 +1,6 @@
+import re
 from pathlib import Path
+
 import pytest
 
 from tests.unit.test_voice_start_failure_static import _mic_button_start_flow
@@ -8,7 +10,7 @@ from tests.unit.websocket_static._scenarios import (
 
 APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
-APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
+APP_STATE_PATH = Path(__file__).resolve().parents[3] / "frontend/app-shell/src/foundation/app-state.ts"
 
 APP_BUTTONS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-buttons.js"
 
@@ -49,7 +51,7 @@ def test_every_start_session_send_carries_a_request_id():
     # displaced during its reconnect await would otherwise stamp the newer
     # start's id onto its own stale request.
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
-    assert "window.sessionStartRequestId = function (owner) {" in state_source
+    assert re.search(r"window\.sessionStartRequestId = function \(owner(?:: [^)]+)?\) \{", state_source)
     assert "startRequestIdByOwner.get(owner)" in state_source
 
 
@@ -60,7 +62,7 @@ def test_pending_request_id_is_claimed_and_released_with_the_slot():
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
 
-    assert "_pendingSessionStartRequestId: null," in state_source
+    assert re.search(r"_pendingSessionStartRequestId: null(?: as [^,]+)?,", state_source)
     claim = state_source.split("window.claimSessionStart = function (", 1)[1].split(
         "\n    };", 1
     )[0]

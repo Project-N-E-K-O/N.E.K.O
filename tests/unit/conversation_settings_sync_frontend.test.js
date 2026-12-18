@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -2599,9 +2600,9 @@ test('app-settings keeps recovery active when an older retry POST succeeds while
 });
 
 test('1B-B1c CrossWindowBus syncs conversation settings across isolated /chat_full partition, mirrors localStorage without echo, and deduplicates same-partition dual transports', async () => {
-  const busSrc = fs.readFileSync(path.join(ROOT, 'static', 'app', 'cross-window-bus.js'), 'utf8');
+  const busSrc = foundationScript('cross-window-bus');
   const storeSrc = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-settings-store.js'), 'utf8');
-  const stateSrc = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-state.js'), 'utf8');
+  const stateSrc = foundationScript('app-state');
   const settingsSrc = fs.readFileSync(APP_SETTINGS_PATH, 'utf8');
 
   const peers = new Map();

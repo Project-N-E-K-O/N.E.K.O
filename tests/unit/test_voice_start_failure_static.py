@@ -13,7 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
 APP_BUTTONS_PATH = PROJECT_ROOT / "static" / "app" / "app-buttons.js"
-SESSION_CONTROL_STORE_PATH = PROJECT_ROOT / "static" / "app" / "session-control-store.js"
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
 COMMON_UI_PATH = PROJECT_ROOT / "static" / "common_ui.js"
 
@@ -177,12 +177,12 @@ def _run_floating_mic_toggle_scenario(script_body: str) -> dict:
 
     app_part_utils_js = json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs"))
     repo_root_js = json.dumps(str(PROJECT_ROOT))
-    store_path_js = json.dumps(str(SESSION_CONTROL_STORE_PATH))
+    foundation_helper_js = json.dumps(str(FOUNDATION_HELPER))
     node_harness = f"""
 const assert = require('assert');
 const vm = require('vm');
 const {{ readMigratedPartSource }} = require({app_part_utils_js});
-const {{ createSessionControlStore }} = require({store_path_js});
+const {{ createSessionControlStore }} = require({foundation_helper_js}).sessionControlModule();
 const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {{
   repoRoot: {repo_root_js},
   transpile: true,

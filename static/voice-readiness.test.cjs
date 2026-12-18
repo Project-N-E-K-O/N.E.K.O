@@ -1,12 +1,13 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { sessionControlModule } = require('../tests/frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const crypto = require('node:crypto').webcrypto;
 const input = require('./js/microphone-input.js');
-const { createSessionControlStore } = require('./app/session-control-store.js');
+const { createSessionControlStore } = sessionControlModule();
 const readinessSource = fs.readFileSync(path.join(__dirname, 'js/voice-identity-readiness.js'), 'utf8');
 const ownerSource = fs.readFileSync(path.join(__dirname, 'app/app-voice-readiness.js'), 'utf8');
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }

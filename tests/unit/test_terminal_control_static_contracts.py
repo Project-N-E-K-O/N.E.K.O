@@ -26,12 +26,22 @@ def _read(relative: str) -> str:
 
 
 def _frontend_sources() -> dict[str, str]:
+    from tests.static_app_parts import load_domain_sources_manifest
+
+    # Keep the manifest names for existing allowlists, scanning every new
+    # source as well, without counting generated bundle copies a second time.
+    mapped = {value: key for key, value in load_domain_sources_manifest()["files"].items()}
     sources: dict[str, str] = {}
     for path in sorted((ROOT / "static").rglob("*.js")):
         relative = path.relative_to(ROOT).as_posix()
-        if "/libs/" in relative or ".min." in relative:
+        if relative.startswith("static/dist/") or "/libs/" in relative or ".min." in relative:
             continue
         sources[relative] = path.read_text(encoding="utf-8", errors="replace")
+    for path in sorted((ROOT / "frontend/app-shell/src").rglob("*.ts")):
+        if path.name.endswith(".test.ts"):
+            continue
+        relative = path.relative_to(ROOT).as_posix()
+        sources[mapped.get(relative, relative)] = path.read_text(encoding="utf-8")
     return sources
 
 
@@ -227,11 +237,23 @@ def test_readonly_branch_allows_only_the_listed_actions() -> None:
 
 _SCRIPT_SRC_RE = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"'?#]+)""", re.IGNORECASE)
 _SOCKET_SCRIPT = "/static/app/app-websocket.js"
+_INIT_DOMAIN_RE = re.compile(r"""\bdata-init-domain\s*=\s*["']([^"']+)""", re.I)
 
 
 def _scripts_in(html: str) -> list[str]:
     """The scripts a page really loads, in order (commented-out tags left out)."""
-    return _SCRIPT_SRC_RE.findall(re.sub(r"<!--.*?-->", "", html, flags=re.S))
+    scripts = []
+    uncommented = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    for tag in re.findall(r"<script\b[^>]*>", uncommented, re.I):
+        match = _SCRIPT_SRC_RE.search(tag)
+        if match:
+            src = match.group(1)
+            domains = _INIT_DOMAIN_RE.search(tag)
+            if src == "/static/dist/app-shell/init.js" and domains:
+                scripts.extend(f"{src}#{domain.strip()}" for domain in domains.group(1).split(","))
+            else:
+                scripts.append(src)
+    return scripts
 
 
 def _page_scripts(path: Path) -> list[str]:
@@ -243,8 +265,8 @@ def _socket_pages() -> list[Path]:
 
 
 def test_page_scripts_skip_commented_out_tags() -> None:
-    assert {_SOCKET_SCRIPT, "/static/app/app-readonly-lock.js"} <= set(_page_scripts(ROOT / "templates" / "index.html"))
-    html = '<!-- <script src="/static/app/app-readonly-lock.js?v=1"></script> -->\n<script src="/static/a.js?v=2"></script>'
+    assert {_SOCKET_SCRIPT, "/static/dist/app-shell/init.js#app-readonly-lock"} <= set(_page_scripts(ROOT / "templates" / "index.html"))
+    html = '<!-- <script src="/static/dist/app-shell/init.js?v=1" data-init-domain="app-readonly-lock"></script> -->\n<script src="/static/a.js?v=2"></script>'
     assert _scripts_in(html) == ["/static/a.js"]
 
 
@@ -254,7 +276,7 @@ def test_pages_with_the_chat_socket_load_the_lock_first() -> None:
     for path in pages:
         scripts = _page_scripts(path)
         socket_at = scripts.index(_SOCKET_SCRIPT)
-        for module in ("/static/app/app-readonly-lock.js", "/static/app/app-terminal-control.js"):
+        for module in ("/static/dist/app-shell/init.js#app-readonly-lock", "/static/dist/app-shell/init.js#app-terminal-control"):
             assert module in scripts, f"{path.name} opens the chat socket without {module}"
             assert scripts.index(module) < socket_at, f"{path.name} must load {module} before app-websocket.js"
 

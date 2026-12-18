@@ -1,6 +1,8 @@
 from pathlib import Path
 
 
+from tests.support.shell_template import expand_init_domains
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -71,10 +73,10 @@ def test_system_chip_renders_its_source_label() -> None:
 
 
 def test_chat_adapter_loads_before_the_chat_page_opens_its_websocket() -> None:
-    template = (ROOT / "templates/chat.html").read_text(encoding="utf-8")
+    template = expand_init_domains((ROOT / "templates/chat.html").read_text(encoding="utf-8"))
 
     assert template.index("/static/app/app-chat-adapter.js") < template.index(
-        "/static/app/app.js"
+        'data-init-domain="app"'
     )
 
 

@@ -1038,7 +1038,7 @@ def test_game_voice_unknown_backend_mode_falls_back_instead_of_disabling_transcr
 
 @pytest.mark.unit
 def test_game_voice_transcription_contract_is_host_owned_and_capability_based():
-    app_state_js = (ROOT / "static" / "app" / "app-state.js").read_text(encoding="utf-8")
+    app_state_js = (ROOT / "frontend/app-shell/src/foundation/app-state.ts").read_text(encoding="utf-8")
     websocket_js = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
     host_bridge_js = (ROOT / "static" / "app" / "app-game-voice-control.js").read_text(encoding="utf-8")
     capture_js = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")

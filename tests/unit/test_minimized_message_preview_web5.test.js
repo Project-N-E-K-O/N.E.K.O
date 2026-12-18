@@ -16,6 +16,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -32,7 +33,6 @@ const read = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8').repl
 const CHAT_HTML = read('templates/chat.html');
 const SURFACE_SCRIPTS = [...CHAT_HTML.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)]
   .map((match) => match[1]);
-const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const OVERLAY_HTML = (() => {
   const { document } = new JSDOM(CHAT_HTML).window;
   return document.getElementById('react-chat-window-overlay').outerHTML;
@@ -570,7 +570,7 @@ async function createWeb5Harness(t, options = {}) {
   });
 
   page.parts = w.__appReactChatWindowParts = {};
-  if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
+  if (!web) w.eval(foundationScript('game-route-sync'));
   const vmContext = dom.getInternalVMContext();
   runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext, { repoRoot: ROOT }).initChatHostCoreDomain();
   runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext, { repoRoot: ROOT }).initChatHostSurfaceDomain();

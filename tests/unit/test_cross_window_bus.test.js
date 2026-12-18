@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { expandInitDomains } = require('../support/shell-template.cjs');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -11,8 +13,8 @@ const {
     domainSourcePaths,
     runMigratedPartInContext,
 } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
-const BUS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-bus.js'), 'utf8');
-const MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-chat-mirror.js'), 'utf8');
+const BUS_SRC = foundationScript('cross-window-bus');
+const MIRROR_SRC = foundationScript('cross-window-chat-mirror');
 const THEATER_TRANSPORT_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/js/theater_transport.js'), 'utf8');
 const THEATER_RUNTIME_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
 const CURTAIN_MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/theater/curtain/mirror.js'), 'utf8');
@@ -929,20 +931,20 @@ test('static guards: zero YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY in app-interpage, scri
     }
 
     // Both templates load cross-window-bus.js BEFORE cross-window-chat-mirror.js and app-shell interpage activation.
-    const busTag = '<script src="/static/app/cross-window-bus.js?v={{ static_asset_version }}"></script>';
-    const mirrorTag = '<script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>';
+    const busTag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cross-window-bus"></script>';
+    const mirrorTag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cross-window-chat-mirror"></script>';
     const interpageTag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>';
     for (const tplName of ['templates/index.html', 'templates/chat.html']) {
-        const tpl = fs.readFileSync(path.join(REPO_ROOT, tplName), 'utf8');
+        const tpl = expandInitDomains(fs.readFileSync(path.join(REPO_ROOT, tplName), 'utf8'));
         assert.ok(tpl.includes(busTag), `${tplName} must load cross-window-bus.js`);
         assert.ok(tpl.includes(interpageTag), `${tplName} must activate interpage via app-shell init.js`);
         assert.ok(tpl.indexOf(busTag) < tpl.indexOf(mirrorTag), `${tplName}: bus must load before chat-mirror`);
         assert.ok(tpl.indexOf(busTag) < tpl.indexOf(interpageTag), `${tplName}: bus must load before app-interpage`);
     }
 
-    // pages_router.py registers cross-window-bus.js in _YUI_GUIDE_ASSET_VERSION_PATHS.
+    // The app-shell bundle containing the bus is included in the page version.
     const pagesRouter = fs.readFileSync(path.join(REPO_ROOT, 'main_routers/pages_router.py'), 'utf8');
-    assert.ok(pagesRouter.includes('_PROJECT_ROOT / "static/app/cross-window-bus.js"'));
+    assert.ok(pagesRouter.includes('*_APP_SHELL_ASSET_VERSION_PATHS,'));
 });
 
 test('native pagehide draining microtasks between listeners keeps bus open for teardown publishers until unload/macrotask, and postMessage rejects empty/cross origins', async () => {
@@ -1895,13 +1897,13 @@ test('Electron IPC async ack failure retries compact-surface unavailable state a
 });
 
 test('1B-B1c chat.html loads app-settings-store.js after cross-window-bus.js and pages_router.py tracks its asset version', () => {
-    const chatHtml = fs.readFileSync(path.join(REPO_ROOT, 'templates/chat.html'), 'utf8');
+    const chatHtml = expandInitDomains(fs.readFileSync(path.join(REPO_ROOT, 'templates/chat.html'), 'utf8'));
     const pagesRouter = fs.readFileSync(path.join(REPO_ROOT, 'main_routers/pages_router.py'), 'utf8');
 
-    const busIdx = chatHtml.indexOf('/static/app/cross-window-bus.js');
+    const busIdx = chatHtml.indexOf('data-init-domain="cross-window-bus"');
     const storeIdx = chatHtml.indexOf('/static/app/app-settings-store.js?v={{ static_asset_version }}');
     const subtitleIdx = chatHtml.indexOf('/static/subtitle/subtitle-shared.js');
-    const stateIdx = chatHtml.indexOf('/static/app/app-state.js');
+    const stateIdx = chatHtml.indexOf('data-init-domain="app-state"');
     const settingsIdx = chatHtml.indexOf('/static/app/app-settings.js');
 
     assert.ok(busIdx >= 0, 'chat.html must include cross-window-bus.js');
@@ -2439,7 +2441,7 @@ test('1B-B1c #706 #6: transition selectors skip hidden legacy fallback, read che
 });
 
 test('1B-B1c subtitle-shared rejects stale queued storage events after newer CrossWindowBus updates', () => {
-    const BUS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-bus.js'), 'utf8');
+    const BUS_SRC = foundationScript('cross-window-bus');
     const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
 
     // (1) Shared partition: WinA writes opacity 50 then 60; WinB receives Bus #2 (60),

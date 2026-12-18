@@ -3,6 +3,7 @@
 // 桌面端的接口、时钟和排版尺寸是替身（jsdom 不排版）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -13,7 +14,6 @@ const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-te
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const CHAT = read('templates/chat.html');
 const SURFACE_SCRIPTS = [...CHAT.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)].map((match) => match[1]);
-const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const PAGE_STYLE = CHAT.match(/<style>([\s\S]*?)<\/style>/)[1];
 
 const BALL = 58;
@@ -205,7 +205,7 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
   page.parts = w.__appReactChatWindowParts = {};
   page.start = async (startOpts = {}) => {
     if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
-    if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
+    if (!web) w.eval(foundationScript('game-route-sync'));
     if (startOpts && startOpts.flushAfterRouteSync) {
       await flush();
     }

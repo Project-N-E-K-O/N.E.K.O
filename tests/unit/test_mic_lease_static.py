@@ -3,7 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
-STATE = ROOT / "static" / "app" / "app-state.js"
+STATE = ROOT / "frontend/app-shell/src/foundation/app-state.ts"
 WEBSOCKET = ROOT / "static" / "app" / "app-websocket.js"
 ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"
 

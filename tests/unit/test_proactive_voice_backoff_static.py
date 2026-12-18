@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_user_reset_during_pending_voice_proactive_is_preserved():
     proactive = (ROOT / "static/app/app-proactive.js").read_text(encoding="utf-8")
-    state = (ROOT / "static/app/app-state.js").read_text(encoding="utf-8")
+    state = (ROOT / "frontend/app-shell/src/foundation/app-state.ts").read_text(encoding="utf-8")
 
     assert "_voiceProactiveBackoffResetVersion: 0" in state
     assert "var voiceResetVersion = S._voiceProactiveBackoffResetVersion || 0;" in proactive

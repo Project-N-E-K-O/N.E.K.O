@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { sessionControlModule } = require('./foundation-source.cjs');
 const path = require('path');
 const vm = require('vm');
 
@@ -67,7 +68,7 @@ async function main() {
   let socketOpen = true;
   const sentWsMessages = [];
   const stopMicCaptureCalls = [];
-  const storeModule = require(path.resolve(__dirname, '../../static/app/session-control-store.js'));
+  const storeModule = sessionControlModule();
   const sessionControl = storeModule.createSessionControlStore({ document: null });
   let startVoiceCount = 0;
   function registerDefaultStartVoiceHandler() {

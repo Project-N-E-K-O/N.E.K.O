@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -6,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-audio-capture.js'), 'utf8');
 const websocketSource = fs.readFileSync(path.join(__dirname, '../../static/app/app-websocket.js'), 'utf8');
-const stateSource = fs.readFileSync(path.join(__dirname, '../../static/app/app-state.js'), 'utf8');
+const stateSource = foundationScript('app-state');
 
 async function automaticRecoveryFixture(buffering = true) {
     const env = loadCapture(true);

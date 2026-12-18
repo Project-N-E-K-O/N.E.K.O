@@ -16,7 +16,8 @@ app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 let server, win;
 const watchdog = setTimeout(() => { console.error('MIC_CAPTURE_ELECTRON_TIMEOUT'); app.exit(2); }, 40000);
 const html = `<!doctype html><html><body>
-<script src="/static/app/app-state.js"></script>
+<script src="/static/dist/app-shell/neko-drawing-guess.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-state"></script>
 <script src="/static/js/microphone-input.js"></script>
 <script>
 window.appUtils = { isMobile: () => window.captureMobile, dbToLinear: db => Math.pow(10, db / 20) };
