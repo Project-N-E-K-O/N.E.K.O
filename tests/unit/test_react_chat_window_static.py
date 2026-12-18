@@ -1767,7 +1767,29 @@ def test_completed_icebreaker_handoff_seeds_galgame_once():
     node_path = shutil.which("node")
     if not node_path:
         pytest.skip("node is required to verify the completed icebreaker handoff history")
-    utils_path = json.dumps(str(Path(__file__).resolve().parents[2] / "static" / "app-part-test-utils.cjs"))
+        
+    repo_root = Path(__file__).resolve().parents[2]
+    utils_path = json.dumps(str(repo_root / "static" / "app-part-test-utils.cjs"))
+    probe = run_node_script(
+        node_path,
+        (
+            f"const {{ resolveEsbuild }} = require({utils_path});\n"
+            "let hasEsbuild = false;\n"
+            "try { hasEsbuild = Boolean(resolveEsbuild()); } catch (_) {}\n"
+            "const hasStrip = typeof require('node:module').stripTypeScriptTypes === 'function';\n"
+            "process.exit(hasEsbuild || hasStrip ? 0 : 2);\n"
+        ),
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 2:
+        pytest.skip(
+            "TypeScript transpilation requires either esbuild or Node.js >=22.13.0 (module.stripTypeScriptTypes)"
+        )
+    assert probe.returncode == 0, probe.stderr or probe.stdout
+    
     script = f"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
