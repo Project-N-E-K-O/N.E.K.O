@@ -148,6 +148,8 @@ from .migrations import MigrationsMixin
 from .mutation_service import (  # noqa: F401
     ConfigMutationService,
     RetryMutationOutcome,
+    create_fork_safe_lock,
+    create_fork_safe_rlock,
     get_mutation_service,
     run_async_mutation,
 )

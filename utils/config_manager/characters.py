@@ -29,7 +29,7 @@ from copy import deepcopy
 from utils.file_utils import atomic_write_json
 
 from ._shared import logger
-from .mutation_service import get_mutation_service, run_async_mutation
+from .mutation_service import get_mutation_service
 from .persona_payload import (
     _append_persona_guidance_to_prompt,
     _build_effective_character_payload,
@@ -170,11 +170,12 @@ class CharactersMixin:
                 else runtime_json_path
             )
 
-        with self._characters_cache_lock:
-            cache = self._characters_cache
-            cache_path = self._characters_cache_path
-            cache_mtime = self._characters_cache_mtime
-            cache_dirty = self._characters_dirty
+        mutation_svc = get_mutation_service(self)
+        with mutation_svc.characters_cache_lock():
+            cache = getattr(self, "_characters_cache", None)
+            cache_path = getattr(self, "_characters_cache_path", None)
+            cache_mtime = getattr(self, "_characters_cache_mtime", None)
+            cache_dirty = getattr(self, "_characters_dirty", False)
             dirty_retry_due = self._characters_dirty_retry_due_locked()
         if cache is not None and cache_path == character_json_path:
             try:
@@ -191,13 +192,13 @@ class CharactersMixin:
                 return deepcopy(cache)
 
         # Slow path: exclusive lock prevents concurrent reads and repeated migration/validation warnings.
-        with self._characters_reload_lock:
+        with mutation_svc.characters_reload_lock():
             # Double-check mtime after acquiring the lock; another thread may already have loaded it.
-            with self._characters_cache_lock:
-                cache = self._characters_cache
-                cache_path = self._characters_cache_path
-                cache_mtime = self._characters_cache_mtime
-                cache_dirty = self._characters_dirty
+            with mutation_svc.characters_cache_lock():
+                cache = getattr(self, "_characters_cache", None)
+                cache_path = getattr(self, "_characters_cache_path", None)
+                cache_mtime = getattr(self, "_characters_cache_mtime", None)
+                cache_dirty = getattr(self, "_characters_dirty", False)
             if cache is not None and cache_path == character_json_path:
                 source_missing = False
                 try:
@@ -228,7 +229,7 @@ class CharactersMixin:
                         return deepcopy(cache)
                     if not require_authoritative:
                         # Another thread may have just failed the same retry.
-                        with self._characters_cache_lock:
+                        with mutation_svc.characters_cache_lock():
                             dirty_retry_due = self._characters_dirty_retry_due_locked()
                         if not dirty_retry_due:
                             return deepcopy(cache)
@@ -242,8 +243,7 @@ class CharactersMixin:
                         )
                         logger.info("已补写此前未持久化的角色保留字段迁移。")
                     except Exception as persist_err:
-                        with self._characters_cache_lock:
-                            self._note_characters_persist_failure_locked()
+                        mutation_svc.note_characters_persist_failure()
                         if require_authoritative:
                             raise
                         try:
@@ -356,12 +356,11 @@ class CharactersMixin:
                     # character_id must remain stable within this process even during temporary read-only operation;
                     # otherwise each load generates a different identity for the same legacy card. Later successful writes
                     # persist it together with other migration results.
-                    with self._characters_cache_lock:
-                        self._characters_cache = deepcopy(character_data)
-                        self._characters_cache_mtime = loaded_mtime
-                        self._characters_cache_path = character_json_path
-                        self._characters_dirty = True
-                        self._note_characters_persist_failure_locked()
+                    mutation_svc.mark_characters_cache_dirty(
+                        character_data,
+                        mtime=loaded_mtime,
+                        path=character_json_path,
+                    )
                     if require_authoritative:
                         raise
                     # Maintenance (read-only snapshot phase) forbids persistence; downgrade to debug logging.
@@ -376,12 +375,11 @@ class CharactersMixin:
             else:
                 if migrated and not migration_persistence_allowed:
                     logger.warning("角色配置读取失败，保留原文件并仅在内存中应用保留字段迁移。")
-                with self._characters_cache_lock:
-                    self._characters_cache = deepcopy(character_data)
-                    self._characters_cache_mtime = loaded_mtime
-                    self._characters_cache_path = character_json_path
-                    self._characters_dirty = False
-                    self._clear_characters_persist_backoff_locked()
+                mutation_svc.update_characters_cache_clean(
+                    character_data,
+                    mtime=loaded_mtime,
+                    path=character_json_path,
+                )
             return character_data
 
     def save_characters(
@@ -397,12 +395,20 @@ class CharactersMixin:
             signature_fn=_characters_file_signature,
         )
 
-    async def asave_characters(self, data, character_json_path=None, *, bypass_write_fence: bool = False):
+    async def asave_characters(
+        self,
+        data,
+        character_json_path=None,
+        *,
+        bypass_write_fence: bool = False,
+        seed_cache: bool = True,
+    ):
         """Async wrapper: the sync version must not run directly on the event loop (atomic_write_json blocks)."""
         return await get_mutation_service(self).asave_characters(
             data,
             character_json_path,
             bypass_write_fence=bypass_write_fence,
+            seed_cache=seed_cache,
         )
 
     def backfill_character_uids(self) -> bool:
@@ -416,47 +422,45 @@ class CharactersMixin:
         whether anything was written. Raises what ``save_characters`` raises
         (e.g. the cloudsave write fence in maintenance mode).
         """
-        character_json_path = str(self.get_runtime_config_path('characters.json'))
-        if not os.path.isfile(character_json_path):
-            return False
-        # load_characters falls back to the default profiles when the file is
-        # unreadable or not an object; saving those back would overwrite every
-        # user-created profile. Only a file that parses as an object is touched.
-        try:
-            with open(character_json_path, 'r', encoding='utf-8') as f:
-                on_disk = json.load(f)
-        except (OSError, ValueError) as read_err:
-            logger.warning("角色配置文件无法解析，跳过 character_uid 补发: %s", read_err)
-            return False
-        if not isinstance(on_disk, dict):
-            logger.warning("角色配置文件结构异常（非 dict），跳过 character_uid 补发。")
-            return False
-        # Write back exactly what was parsed: a second read (load_characters)
-        # could hit a transient lock / replacement and silently yield defaults.
-        # The raw file may still hold legacy top-level reserved fields; migrate
-        # them as load_characters does, so the write below (which also seeds
-        # the cache) never stores an unmigrated profile.
-        catgirls = on_disk.get('猫娘')
-        changed = False
-        used_character_ids: set[str] = set()
-        if isinstance(catgirls, dict):
-            for catgirl_data in catgirls.values():
-                if isinstance(catgirl_data, dict):
-                    changed |= migrate_catgirl_reserved(catgirl_data)
-                    _, theater_id_changed = ensure_catgirl_character_id(
-                        catgirl_data, used_ids=used_character_ids,
-                    )
-                    changed |= theater_id_changed
-        changed |= ensure_character_uids(catgirls)
-        if not changed:
-            return False
-        self.save_characters(on_disk, character_json_path=character_json_path)
-        logger.info("已为缺少稳定 id 的角色补发 character_uid。")
-        return True
+        def _mutate(on_disk: dict) -> tuple[bool, bool]:
+            # Write back exactly what was parsed: a second read (load_characters)
+            # could hit a transient lock / replacement and silently yield defaults.
+            # The raw file may still hold legacy top-level reserved fields; migrate
+            # them as load_characters does, so the write below (which also seeds
+            # the cache) never stores an unmigrated profile.
+            catgirls = on_disk.get('猫娘')
+            changed = False
+            used_character_ids: set[str] = set()
+            if isinstance(catgirls, dict):
+                for catgirl_data in catgirls.values():
+                    if isinstance(catgirl_data, dict):
+                        changed |= migrate_catgirl_reserved(catgirl_data)
+                        _, theater_id_changed = ensure_catgirl_character_id(
+                            catgirl_data, used_ids=used_character_ids,
+                        )
+                        changed |= theater_id_changed
+            changed |= ensure_character_uids(catgirls)
+            return changed, changed
+
+        written = bool(
+            get_mutation_service(self).mutate_characters_file(
+                _mutate,
+                missing_result=False,
+                on_read_error=lambda read_err: logger.warning(
+                    "角色配置文件无法解析，跳过 character_uid 补发: %s", read_err,
+                ),
+                on_invalid_root=lambda: logger.warning(
+                    "角色配置文件结构异常（非 dict），跳过 character_uid 补发。",
+                ),
+            )
+        )
+        if written:
+            logger.info("已为缺少稳定 id 的角色补发 character_uid。")
+        return written
 
     async def abackfill_character_uids(self) -> bool:
         """Async wrapper for ``backfill_character_uids`` (file IO off the event loop)."""
-        return await run_async_mutation(self.backfill_character_uids)
+        return await get_mutation_service(self).run_async(self.backfill_character_uids)
 
     # --- Character metadata helpers ---
 
@@ -471,7 +475,7 @@ class CharactersMixin:
             if repair_current:
                 return None
             return self.load_characters(require_authoritative=True)
-        with self._characters_reload_lock:
+        with get_mutation_service(self).characters_reload_lock():
             with open(path, 'r', encoding='utf-8') as stream:
                 registry = json.load(stream)
             profiles = registry.get('猫娘') if isinstance(registry, dict) else None
@@ -514,10 +518,14 @@ class CharactersMixin:
             registry['猫娘'] = persisted_profiles
             return registry
 
+    def repair_invalid_page_current(self) -> str:
+        """Synchronously repair an invalid current-character pointer in the runtime registry."""
+        repaired = self._load_page_character_registry('', repair_current=True)
+        return repaired['当前猫娘'] if repaired is not None else ''
+
     async def arepair_invalid_page_current(self):
         """The caller holds the character lifecycle lock across this write."""
-        repaired = await run_async_mutation(self._load_page_character_registry, '', repair_current=True)
-        return repaired['当前猫娘'] if repaired is not None else ''
+        return await get_mutation_service(self).run_async(self.repair_invalid_page_current)
 
     def get_character_data(self, *, lang: str | None = None, require_authoritative=False, page_target_name=None):
         """Get character base data and related paths.
@@ -589,11 +597,10 @@ class CharactersMixin:
                         self.save_characters(character_data)
                     except Exception as persist_err:
                         logger.warning("自动纠正当前猫娘后写回失败，将仅保留内存修正: %s", persist_err)
-                        with self._characters_cache_lock:
-                            if self._characters_cache is not None:
-                                self._characters_cache['当前猫娘'] = her_name
-                            self._characters_dirty = True
-                            self._note_characters_persist_failure_locked()
+                        get_mutation_service(self).note_characters_persist_failure(
+                            current_catgirl=her_name,
+                            mark_dirty=True,
+                        )
 
         name_mapping = {'human': master_name, 'system': "SYSTEM_MESSAGE"}
         effective_character_data = {
