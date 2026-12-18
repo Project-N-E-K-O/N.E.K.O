@@ -13,7 +13,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
 const CSS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
 
@@ -72,7 +72,6 @@ function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader
     };
     parts.dispatchHostEvent = (name, detail) => emitted.push({ type: parts.EVENT_PREFIX + name, detail });
     const window = {
-        __appReactChatWindowParts: parts,
         reactChatWindowHost: {},
         addEventListener(type, listener) {
             if (!windowListeners.has(type)) windowListeners.set(type, []);
@@ -97,10 +96,12 @@ function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader
         querySelector() { return null; },
         querySelectorAll() { return []; },
     };
-    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', {
+    const hostContext = {
         window, document, console, Promise, Date, Number, Math, Object, Array, String, Boolean, JSON,
         CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
-    }, { repoRoot: ROOT }).initMinimizeAndIdleDock();
+    };
+    chatHostContext(hostContext, parts);
+    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', hostContext, { repoRoot: ROOT }).initMinimizeAndIdleDock();
     return {
         parts,
         shell,

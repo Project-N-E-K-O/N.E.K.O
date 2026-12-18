@@ -1,6 +1,5 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
 
@@ -28,7 +27,7 @@ function fixture() {
         appState: { dom: { chatAvatarPreviewCard: popup } },
         innerWidth: 1024, innerHeight: 768, lanlan_config: { model_type: 'live2d' }
     };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../static/app/app-chat-avatar.js'), 'utf8'), {
+    vm.runInNewContext(flatDomainScript('static/app/app-chat-avatar.js'), {
         window, document, requestAnimationFrame(fn) { frames.push(fn); }, getComputedStyle: () => ({ gap: '0' })
     });
     return { api: window.appChatAvatar, ids, controls, document, frames, flush() { while (frames.length) frames.shift()(); } };

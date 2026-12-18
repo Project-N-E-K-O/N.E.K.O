@@ -181,7 +181,7 @@ function getScreenBounds(): { left: number; top: number; right: number; bottom: 
 }
 
 // 桌面端拖着圆钮经过空隙时，壳会按「空隙能点穿」把窗口切成不接鼠标，拖到一半就断了。拖的这一段借用宿主那套
-// 「整窗接鼠标」的租约（定义在 static/app/app-react-chat-window/visit-chat.js），松手就还
+// 「整窗接鼠标」的租约（定义在 frontend/app-shell/src/chat-host/visit-chat.ts），松手就还
 function acquireWindowPointerLease(): (() => void) | null {
   const acquire = (window as typeof window & { __nekoAcquireForceInteractiveLease?: () => () => void })
     .__nekoAcquireForceInteractiveLease;

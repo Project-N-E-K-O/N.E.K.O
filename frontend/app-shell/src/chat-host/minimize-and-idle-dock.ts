@@ -7,10 +7,11 @@
  * - Owns window open/close/minimize/drag state
  * - Owns chat view props + messages state
  * - Exposes a stable bridge for host code / IPC adapters
- * Load all parts in filename order; this is a classic global script (no import/export).
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext } from './context';
 
 declare const _isAnyNekoIdleCat1PlaygroundDropActive: (() => boolean) | undefined;
 
@@ -29,7 +30,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I: any = getChatHostContext(window);
     // 网页/手机：毛线球直径 51；同窗的桌面聊天页和条里那颗一样大（58，不再按屏幕缩放）。
     I.MINIMIZED_SIZE = (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) ? 58 : 51;
     var ELECTRON_CHAT_MINIMIZED_FALLBACK_WINDOW_SIZE = 83; // chat.html BALL fallback: 51px visible ball + transparent carrier
@@ -2313,6 +2314,27 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         return true;
     }
 
+    // 球还画着的时候调：同窗先让桌面端把视图同步撑回原来那条的大小（球被拖过就跟着球挪，
+    // 球在屏幕上的位置不变，视图原点变了由 view-shift 事件把页面元素挪回去），再把球钉在原地，
+    // 条从这颗球开始放线。
+    function prepareCompactExpandFromBall() {
+        I.compactUnfoldFrom = null;
+        if (isSameWindowHost()) {
+            var sameWindowApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            if (sameWindowApi && typeof sameWindowApi.prepareExpand === 'function') {
+                try { sameWindowApi.prepareExpand(); } catch (_) {}
+            }
+        }
+        if (usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__
+            && typeof I.pinMinimizedYarnGhost === 'function') {
+            var pinnedBall = I.pinMinimizedYarnGhost();
+            if (pinnedBall) {
+                compactUnfoldSeq += 1;
+                I.compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };
+            }
+        }
+    }
+
     I.setChatSurfaceMode = function setChatSurfaceMode(nextMode: any) {
         var options = arguments.length > 1 ? arguments[1] : null;
         var transitionOptions = options && typeof options === 'object' ? options : {};
@@ -2404,22 +2426,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         // 条画好第一帧后回调 handleCompactUnfoldPainted 拿掉它。桌面端小球是壳的另一个窗口，不走这里。
         I.compactUnfoldFrom = null;
         var pageMinimizedBall = usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__;
-        // 同窗：钉替身球之前先让桌面端把视图同步撑回原来那条的大小（球被拖过就跟着球挪），
-        // 球在屏幕上的位置不变（视图原点变了由 view-shift 事件把页面元素挪回去）。
-        if (previousMinimized && normalized === 'compact' && isSameWindowHost()) {
-            var sameWindowApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-            if (sameWindowApi && typeof sameWindowApi.prepareExpand === 'function') {
-                try { sameWindowApi.prepareExpand(); } catch (_) {}
-            }
-        }
-        if (previousMinimized && normalized === 'compact'
-            && pageMinimizedBall
-            && typeof I.pinMinimizedYarnGhost === 'function') {
-            var pinnedBall = I.pinMinimizedYarnGhost();
-            if (pinnedBall) {
-                compactUnfoldSeq += 1;
-                I.compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };
-            }
+        if (previousMinimized && normalized === 'compact') {
+            prepareCompactExpandFromBall();
         }
         commitSurfaceMode(normalized, {
             source: transitionOptions.source || 'set-chat-surface-mode',
@@ -3283,6 +3291,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     });
 
     var authoritativeMountPending = false;
+    // 上一次照快照画出来给人看的是哪种模式。
+    var authoritativeDrawnMode = 'compact';
     var authoritativeCloseTeardownOwed = false;
     I.authoritativeDomReady = false;
     I.isAuthoritativeCloseTeardownOwed = function isAuthoritativeCloseTeardownOwed() {
@@ -3403,6 +3413,13 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (document.body && document.body.classList) {
             document.body.classList.add('react-chat-window-open');
         }
+        // 收起还是展开由主进程定，这里照着画，但和本地切换一样要做前后的事：球落在条上毛线球按钮的位置、
+        // 展开前先把视图撑回去。
+        if (!shellMinimizedApplied && nextMinimized) {
+            I.compactMinimizeBallTargetAnchor = getCompactMinimizeBallTargetRect();
+        } else if (shellMinimizedApplied && nextMode === 'compact') {
+            prepareCompactExpandFromBall();
+        }
         if (shellMinimizedApplied !== nextMinimized || I.isMinimizeTransitioning) {
             I.applyMinimizedShellState(nextMinimized, {
                 forceReconcile: true,
@@ -3420,6 +3437,18 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (typeof I.renderWindow === 'function') I.renderWindow();
         if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
         if (typeof I.scheduleMobileContentLayout === 'function') I.scheduleMobileContentLayout();
+
+        // 桌面端的桥和别的模块靠这条通知知道收起、展开了。不发的话桥以为条还开着：视图停在条那么大，
+        // 在球上按下会被它当成拖条截走，球拖不动也点不开。
+        var previousDrawnMode = authoritativeDrawnMode;
+        authoritativeDrawnMode = nextMode;
+        if ((previousDrawnMode === 'minimized') !== nextMinimized) {
+            I.dispatchHostEvent('chat-surface-mode-change', {
+                mode: nextMode,
+                previousMode: previousDrawnMode,
+                desktopBallAlreadyTakenOver: false
+            });
+        }
 
         if (wasOverlayHidden) {
             if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeVisibleOpened === 'function') {

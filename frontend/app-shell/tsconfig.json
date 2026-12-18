@@ -22,5 +22,5 @@
       "@neko/shared-contracts/*": ["../shared-contracts/*"]
     }
   },
-  "include": ["src/**/*.ts", "../shared-contracts/**/*.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "scripts/playground-entry.ts", "../shared-contracts/**/*.ts", "vite.config.ts"]
 }

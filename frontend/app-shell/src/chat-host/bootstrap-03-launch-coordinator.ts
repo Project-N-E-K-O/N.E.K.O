@@ -33,6 +33,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext, resolveChatHostContext } from './context';
+
 import { VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
 
 export const LAUNCH_SOURCE_PRIORITY = Object.freeze({
@@ -109,17 +111,6 @@ function getDefaultDocument(targetWindow: any): any {
     if (targetWindow && targetWindow.document) return targetWindow.document;
     if (typeof document !== 'undefined') return document;
     return null;
-}
-
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
 }
 
 function isDomEventLike(value: any): boolean {
@@ -203,7 +194,7 @@ export function createChatWindowLaunchCoordinator(
     const opts: ChatWindowLaunchCoordinatorConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
     const targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    const I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    const I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
 
     let bootPhase = 'idle'; // 'idle' | 'booting' | 'ready'
     let bootPromise: Promise<any> | null = null;
@@ -1128,7 +1119,7 @@ export function initBootstrapLaunchCoordinator(
     const w = targetWindow || getDefaultWindow();
     const doc = targetDocument || getDefaultDocument(w);
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: ChatWindowLaunchCoordinatorConfig): any {
         const merged: ChatWindowLaunchCoordinatorConfig = Object.assign(

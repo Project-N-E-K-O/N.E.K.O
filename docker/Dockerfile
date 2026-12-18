@@ -27,6 +27,7 @@ WORKDIR /src
 # Copy frontend source code from local build context
 COPY frontend/shared/plugin-motifs /src/frontend/shared/plugin-motifs
 COPY frontend/shared-contracts /src/frontend/shared-contracts
+COPY frontend/shared-yui-guide /src/frontend/shared-yui-guide
 COPY frontend/plugin-manager /src/frontend/plugin-manager
 COPY frontend/react-neko-chat /src/frontend/react-neko-chat
 COPY frontend/app-shell /src/frontend/app-shell

@@ -13,7 +13,7 @@ YUI_GUIDE_DAY1_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial
 SCENE_ORCHESTRATOR_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/core/scene-orchestrator.js"
 NEW_USER_ICEBREAKER_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/icebreaker/new-user-icebreaker.js"
 APP_INTERPAGE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
-PLUGIN_YUI_GUIDE_RUNTIME_PATH = Path(__file__).resolve().parents[2] / "frontend" / "plugin-manager/src/yui-guide-runtime.ts"
+PLUGIN_YUI_GUIDE_DIR = Path(__file__).resolve().parents[2] / "frontend" / "plugin-manager/src/yui-guide"
 YUI_GUIDE_COMMON_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/yui-guide/common.js"
 STATIC_LOCALES_DIR = Path(__file__).resolve().parents[2] / "static" / "locales"
 
@@ -299,7 +299,10 @@ def test_avatar_floating_guides_hide_real_cursor_during_takeover_and_show_banner
     guide_css = YUI_GUIDE_CSS_PATH.read_text(encoding="utf-8")
     overlay_source = YUI_GUIDE_OVERLAY_PATH.read_text(encoding="utf-8")
     director_source = _read_director()
-    plugin_runtime_source = PLUGIN_YUI_GUIDE_RUNTIME_PATH.read_text(encoding="utf-8")
+    plugin_runtime_source = "\n".join(
+        (PLUGIN_YUI_GUIDE_DIR / name).read_text(encoding="utf-8")
+        for name in ("overlay.ts", "session.ts", "styles.ts")
+    )
     common_source = YUI_GUIDE_COMMON_PATH.read_text(encoding="utf-8")
     manager_source = (Path(__file__).resolve().parents[2] / "static" / "tutorial/core/universal-manager.js").read_text(
         encoding="utf-8"

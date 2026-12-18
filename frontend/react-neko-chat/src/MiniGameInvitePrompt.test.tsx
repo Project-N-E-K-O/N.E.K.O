@@ -9,7 +9,7 @@ import {
   recordMiniGameInviteResolution,
   resetMiniGameInviteResolutionsForTests,
 } from './miniGameInviteResolutions';
-import styles from './styles.css?raw';
+import styles from './styles.css?inline';
 
 const prompt: NonNullable<ChoicePrompt> = {
   source: 'mini_game_invite', sessionId: 'invite-test', gameType: 'soccer',

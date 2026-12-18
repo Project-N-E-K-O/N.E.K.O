@@ -10,8 +10,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.chat_styles import read_chat_styles
+
 ROOT = Path(__file__).resolve().parents[2]
-STYLES_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 FULL_SURFACE_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "FullChatSurface.tsx"
 AUDIO_COMPOSER_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "AudioMessageComposer.tsx"
 ICONS_PATH = ROOT / "static" / "avatar" / "avatar-ui-icons.js"
@@ -36,7 +37,7 @@ FULL_TOOL_BUTTONS = (
 
 
 def _full_block() -> str:
-    source = STYLES_PATH.read_text(encoding="utf-8")
+    source = read_chat_styles()
     assert source.count(BLOCK_START) == 1
     assert source.count(BLOCK_END) == 1
     block = source.split(BLOCK_START, 1)[1].split(BLOCK_END, 1)[0]
@@ -174,7 +175,7 @@ def test_mic_uses_the_shared_icon_entry_in_full_and_line_only_in_compact() -> No
     assert "entryMic={dispatch.isFull}" in app_source
     # The old CSS-drawn microphone is gone; the shared icon is the only one.
     assert "audio-message-mic-glyph" not in audio_source
-    styles = _strip_comments(STYLES_PATH.read_text(encoding="utf-8"))
+    styles = _strip_comments(read_chat_styles())
     assert "audio-message-mic-glyph" not in styles
     assert re.search(r"(?m)^\.audio-message-mic-icon \{\s*display: block;", styles)
     # Full form: 22px entry icon (papercut by day, line by night).

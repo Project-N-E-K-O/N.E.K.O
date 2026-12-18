@@ -89,6 +89,17 @@ app.whenReady().then(async()=>{
     ipcMain.handle('neko:host:is-maximized',()=>false);
     ipcMain.on('neko:input-region-backend', event=>{event.returnValue={backend:'acceptance',canUseSetShape:false,hasSetShapeMethod:false,patch:{verified:false}};});
     require(path.join(pc,'src/ipc-router')).setupIPCRouter({getWindows:()=>windows,log:()=>{}});
+    // These synchronous boot queries normally belong to PC main.js and the
+    // surface controller. The isolated avatar test only starts the IPC router,
+    // so supply the multi-window defaults before any renderer can block on them.
+    const { SAME_WINDOW_CHAT_CHANNELS, PET_CHANNELS, DESKTOP_RUNTIME_CHANNELS,
+            WS_PROXY_CHANNELS, TUTORIAL_OVERLAY_CHANNELS } = require(path.join(pc,'src/ipc-channels'));
+    let proxyEpoch = 0;
+    ipcMain.on(SAME_WINDOW_CHAT_CHANNELS.STATE, event => { event.returnValue = { enabled: false }; });
+    ipcMain.on(PET_CHANNELS.CAT_RESOURCE_GROUP_GET, event => { event.returnValue = { group: 'dev_neko' }; });
+    ipcMain.on(DESKTOP_RUNTIME_CHANNELS.GET_ID, event => { event.returnValue = 'avatar-acceptance'; });
+    ipcMain.on(WS_PROXY_CHANNELS.NEXT_SESSION_EPOCH, event => { event.returnValue = ++proxyEpoch; });
+    ipcMain.on(TUTORIAL_OVERLAY_CHANNELS.GET_CAPABILITIES_SYNC, event => { event.returnValue = { supported: false }; });
     const compact = await makeWindow('chat','compact-chat','persist:neko-avatar-compact-acceptance');
     const full = await makeWindow('fullChat','full-chat','persist:neko-full-chat');
     const pet = await makeWindow('pet','pet','persist:neko-avatar-pet-acceptance');
@@ -200,6 +211,10 @@ test('native avatar upload, disk persistence and hidden Electron window synchron
 }, async () => {
   const pc = process.env.NEKO_PC_ROOT || path.resolve(root, '../N.E.K.O.-PC');
   const electron = require(path.join(pc, 'node_modules/electron'));
+  for (const file of ['neko-chat-shell.iife.js', 'init.js']) {
+    assert.ok(fs.existsSync(path.join(root, 'static/dist/app-shell', file)),
+      'Build the WebSocket host with npm --prefix frontend/app-shell run build before native acceptance');
+  }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-chat-avatar-acceptance-'));
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;

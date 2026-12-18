@@ -8,8 +8,9 @@ const vm = require('node:vm');
 // __dirname is not the repo. Same fallback the other wrapped frontend tests use.
 const fileRoot = path.resolve(__dirname, '..', '..');
 const PROJECT_ROOT = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
-const stateSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static', 'app', 'app-state.js'), 'utf8');
-const websocketSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static', 'app', 'app-websocket.js'), 'utf8');
+const { foundationScript } = require(path.join(PROJECT_ROOT, 'tests/frontend/foundation-source.cjs'));
+const stateSource = foundationScript('app-state');
+const { initWebSocketInContext } = require(path.join(PROJECT_ROOT, 'tests/support/websocket-source.cjs'));
 
 const DISCARD_LOG = '[App] discard assistant chunk after session ended by server';
 
@@ -73,7 +74,7 @@ function loadWebsocket() {
         clearInterval() {},
     };
     vm.runInNewContext(stateSource, context);
-    vm.runInNewContext(websocketSource, context);
+    initWebSocketInContext(context);
     const S = window.appState;
 
     function open(socket) {

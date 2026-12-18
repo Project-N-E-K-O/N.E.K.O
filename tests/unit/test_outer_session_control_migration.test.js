@@ -1,16 +1,16 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { foundationScript, sessionControlModule } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const { readAvatarPartSource } = require(path.join(REPO_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
-const { createSessionControlStore, ACTIONS } = require(
-    path.join(REPO_ROOT, 'static', 'app', 'session-control-store.js')
-);
+const { createSessionControlStore, ACTIONS } = sessionControlModule();
 
 const OUTER_SEVEN_FILES = Object.freeze([
     'static/app/app-readonly-lock.js',
@@ -32,6 +32,8 @@ const LEGACY_SIDEBAR_BUTTON_IDS = Object.freeze([
 ]);
 
 function readRepoFile(relPath) {
+    if (relPath === 'static/app/app-readonly-lock.js') return foundationScript('app-readonly-lock');
+    if (relPath === 'static/app/app-settings.js') return flatDomainScript(relPath);
     if (relPath.startsWith('static/avatar/avatar-ui-buttons/')) {
         return readAvatarPartSource(path.basename(relPath), { repoRoot: REPO_ROOT });
     }
@@ -736,6 +738,8 @@ test('7. yui-guide director foundation tracks voiceUsed via SessionControlStore 
             clearTimeout,
         };
         vm.createContext(ctx);
+        const { runMigratedPartInContext } = require('../../static/app-part-test-utils.cjs');
+        win.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', ctx);
         vm.runInContext(foundationSource, ctx, {
             filename: 'static/tutorial/yui-guide/director/foundation.js',
         });

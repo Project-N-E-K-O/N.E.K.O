@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // PR 2 (quad-surface frontend):
 //   1. HUD 4C/3B three-tier ask layering (light / words / heavy) & sub_questions child deep links
@@ -6,6 +7,7 @@
 //   3. Yarn-ball 14px 4-color single-char badge aggregator + hover preview with tasks-only open + goodbye decoupling
 //   4. WebSocket forwarding (task_outcome_stage/commit, gemini_response routing, agent_notification merge & content filter modal) + geometry spokenStreamText + 8-locale sync
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,14 +16,13 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
-const ASK_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-nekopower-ask.js'), 'utf8');
+const ASK_SOURCE = flatDomainScript('static/app/app-nekopower-ask.js');
 const HUD_SOURCE = fs.readFileSync(path.join(ROOT, 'static/common-ui-hud.js'), 'utf8');
-const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-plugin-views.js'), 'utf8');
-const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
-const AGENT_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-agent.js'), 'utf8');
-const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-websocket.js'), 'utf8');
+const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/features/app-plugin-views.ts'), 'utf8');
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const AGENT_SOURCE = flatDomainScript('static/app/app-agent.js');
+const WS_SOURCE = readWebSocketSource();
 const DOCK_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/minimize-and-idle-dock.js', { repoRoot: ROOT });
-const PREVIEW_VIEW_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimized-message-view.js'), 'utf8');
 const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
 const INDEX_CSS = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
 
@@ -856,8 +857,10 @@ test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () 
     assert.doesNotMatch(WS_SOURCE, /window\._agentTaskRemoveTimers\.delete\(id\);\s*\}, 10000\)/);
     assert.doesNotMatch(WS_SOURCE, /var LINGER_MS = 10000;/);
 
-    assert.match(AGENT_SOURCE, /const LINGER_MS = 25000;/);
-    assert.doesNotMatch(AGENT_SOURCE, /const LINGER_MS = 10000;/);
+    // esbuild can print the numeric literal as 25e3. Check the source spelling here.
+    const agentSource = readMigratedPartSource('static/app/app-agent.js', { repoRoot: ROOT, transpile: false });
+    assert.match(agentSource, /const LINGER_MS = 25000;/);
+    assert.doesNotMatch(agentSource, /const LINGER_MS = 10000;/);
 });
 
 test('app-plugin-views.js counts waiting_user tasks in the Tasks tab badge', () => {
@@ -907,7 +910,6 @@ function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi
         parts.getSameWindowChatApi = () => sameWindowApi;
     }
     const win = {
-        __appReactChatWindowParts: parts,
         reactChatWindowHost: {},
         AgentHUD: { openPowerWindow(ref) { openedRefs.push(ref); } },
         nekoMinimizedMessagePreview: desktopApi,
@@ -962,7 +964,8 @@ function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi
         Math,
         JSON,
     });
-    vm.runInContext(PREVIEW_VIEW_SOURCE, ctx, { filename: 'minimized-message-view.js' });
+    chatHostContext(ctx, parts);
+    runMigratedPartInContext('frontend/app-shell/src/chat-host/minimized-message-view.ts', ctx).initMinimizedMessageView();
     runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', ctx, { repoRoot: ROOT }).initMinimizeAndIdleDock();
     parts.openWindow = () => { openWindowCalls.push('openWindow'); };
     parts.toggleMinimized = () => { openWindowCalls.push('toggleMinimized'); };
@@ -1336,8 +1339,8 @@ test('ball mark CSS draws the head marks of the task HUD above the ball, never t
 
 test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routing flags, capability query, and preserves content filter modal', () => {
     assert.match(WS_SOURCE, /\?caps=task_outcome,spoken_delta/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_stage'/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_commit'/);
+    assert.match(WS_SOURCE, /task_outcome_stage\(response\)/);
+    assert.match(WS_SOURCE, /task_outcome_commit\(response\)/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeStage/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeCommit/);
     assert.match(WS_SOURCE, /response\.ui_enabled === false && response\.tts_enabled === true/);
@@ -1353,8 +1356,8 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
     assert.ok(startIdx > 0 && endIdx > startIdx, 'connectWebSocket setup slice found');
     const connectSlice = WS_SOURCE.slice(startIdx, endIdx) + '\n    }';
 
-    const textUtilsSource = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8');
-    const adapterSource = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
+    const textUtilsSource = flatDomainScript('static/app/app-chat-text-utils.js');
+    const adapterSource = flatDomainScript('static/app/app-chat-adapter.js');
 
     const createdSockets = [];
     class FakeWebSocket {
@@ -1418,7 +1421,7 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
         attachStartSessionHandshake: () => {},
         _lanlanNameWaitAttempts: 0,
         _lanlanNameWaitLastLogAt: 0,
-        _musicCommandStopGeneration: 0,
+        cancelPendingMusicCommand() {},
     });
     vm.runInContext(textUtilsSource, ctx, { filename: 'app-chat-text-utils.js' });
     vm.runInContext(adapterSource, ctx, { filename: 'app-chat-adapter.js' });
@@ -1639,9 +1642,9 @@ test('all 8 static/locales JSON files have aligned keys, equal line counts, LF e
 });
 
 test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (camelCase and snake_case)', () => {
-    const ADAPTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
-    const startIdx = ADAPTER_SOURCE.indexOf('    var TASK_OUTCOME_STATUSES = {');
-    const endIdx = ADAPTER_SOURCE.indexOf('    function structuredBlocksFrom(list) {', startIdx);
+    const ADAPTER_SOURCE = flatDomainScript('static/app/app-chat-adapter.js', { preserveSource: true });
+    const startIdx = ADAPTER_SOURCE.indexOf('var TASK_OUTCOME_STATUSES');
+    const endIdx = ADAPTER_SOURCE.indexOf('function structuredBlocksFrom(', startIdx);
     assert.ok(startIdx > 0 && endIdx > startIdx, 'normalizeTaskOutcomeBlock helpers found');
     const helperSource = ADAPTER_SOURCE.slice(startIdx, endIdx);
 
@@ -1739,12 +1742,7 @@ test('HUD row and yarn-ball preview localize task.ui_notice ahead of English out
 });
 
 test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped ui_notice and merges ui_notice onto task by task_id', () => {
-    const startMarker = "                } else if (response.type === 'agent_notification') {";
-    const endMarker = "                // -------- agent_task_update --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    const endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_notification handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_notification');
 
     const statusCalls = [];
     const hudSnapshots = [];
@@ -1805,16 +1803,7 @@ test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped 
 });
 
 test('app-websocket.js agent_task_update clears stale ui_notice when a failed task resumes and then succeeds', () => {
-    const startMarker = "                } else if (response.type === 'agent_task_update') {";
-    const endMarker = "                // -------- agent_task_progress --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    let endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    if (endIdx === -1) {
-        endIdx = WS_SOURCE.indexOf("                        console.warn('[App] 处理 agent_task_update 失败:', e);", startIdx);
-        endIdx = WS_SOURCE.indexOf("                    }", endIdx) + "                    }".length;
-    }
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_task_update handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_task_update');
 
     const staleNotice = {
         parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'Usage limit stopped (3k).' }],

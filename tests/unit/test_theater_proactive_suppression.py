@@ -68,7 +68,8 @@ function createRuntime(options = {}) {
   window.window = window;
   vm.createContext(window);
   for (const path of ['static/js/theater_transport.js', 'static/app/app-theater-runtime.js']) {
-    vm.runInContext(fs.readFileSync(path, 'utf8'), window, { filename: path });
+    vm.runInContext(path === 'static/app/app-theater-runtime.js'
+      ? require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(path) : fs.readFileSync(path, 'utf8'), window, { filename: path });
   }
   const runtime = window.nekoTheaterRuntime;
   return { window, appState, requests, listeners, refreshes, runtime, broadcasts };
@@ -219,7 +220,7 @@ PROACTIVE_HARNESS = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('static/app/app-proactive.js', 'utf8');
+const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript('static/app/app-proactive.js');
 const clock = { now: 1_000_000 };
 const channels = [];
 const queue = [];

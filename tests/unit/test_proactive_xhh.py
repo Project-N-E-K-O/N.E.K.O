@@ -33,6 +33,7 @@ from utils.web_scraper.platform_helpers import (
     build_xhh_request_keys,
     build_xhh_token_id,
 )
+from tests.static_app_parts import read_path_or_parts
 
 
 SAMPLE_PAYLOAD = {
@@ -1660,7 +1661,7 @@ def test_bilibili_candidate_metadata_survives_link_extraction():
 def test_xhh_is_hidden_as_a_standalone_menu_mode():
     root = Path(__file__).resolve().parents[2]
     menu_source = (root / "static/avatar/avatar-ui-drag.js").read_text(encoding="utf-8")
-    proactive_source = (root / "static/app/app-proactive.js").read_text(encoding="utf-8")
+    proactive_source = read_path_or_parts(root / "static/app/app-proactive.js")
 
     assert "mode: 'xhh'" not in menu_source
     assert "availableModes.push('xhh')" not in proactive_source

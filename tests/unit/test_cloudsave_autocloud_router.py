@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from main_routers.shared_state import init_shared_state
+from tests.env_overrides import override_environment
 from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
 from utils.config_manager import ConfigManager
 from utils.file_utils import atomic_write_json
@@ -83,10 +84,8 @@ async def test_cloudsave_router_exposes_steam_autocloud_configuration_payload():
         async def _noop_any(*args, **kwargs):
             return None
 
-        with patch("utils.config_manager._config_manager", cm), patch.dict(
-            "os.environ",
-            {"SteamAppId": "4099310"},
-            clear=False,
+        with patch("utils.config_manager._config_manager", cm), override_environment(
+            {"SteamAppId": "4099310"}
         ):
             init_shared_state(
                 role_state={},

@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,8 +11,8 @@ function readRepo(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
 }
 
-function loadChatExport(messages) {
-  const source = readRepo('static/app/app-chat-export.js');
+function loadChatExport(messages, documentOverrides = {}) {
+  const source = flatDomainScript('static/app/app-chat-export.js');
   const host = {
     getState() { return { messages }; },
   };
@@ -34,6 +35,7 @@ function loadChatExport(messages) {
     querySelector() { return null; },
     body: { appendChild() {} },
     addEventListener() {},
+    ...documentOverrides,
   };
   const context = vm.createContext({
     window: windowObj,
@@ -52,14 +54,30 @@ function loadChatExport(messages) {
   windowObj.document = documentObj;
   vm.runInContext(
     source.replace(
-      '    window.appChatExport = {',
-      '    window.__testExport = { buildExportEntry };\n    window.appChatExport = {',
+      /^[ \t]*window\.appChatExport = \{/m,
+      '    window.__testExport = { buildExportEntry, getVersionedExportAssetUrl };\n    window.appChatExport = {',
     ),
     context,
     { filename: 'static/app/app-chat-export.js' },
   );
   return { api: windowObj.appChatExport, internal: windowObj.__testExport };
 }
+
+test('chat export preview inherits the shell slot version, including grouped fallback slots', () => {
+  const asset = '/static/js/window_controls.js';
+  const current = loadChatExport([], { currentScript: { src: '/static/dist/app-shell/init.js?v=one' } });
+  assert.equal(current.internal.getVersionedExportAssetUrl(asset), asset + '?v=one');
+  const fallback = loadChatExport([], {
+    querySelectorAll() {
+      return [
+        { src: '/static/dist/app-shell/init.js?v=unrelated', getAttribute: () => 'app-chat-export-other' },
+        { src: '/static/dist/app-shell/init.js?v=two', getAttribute: () => 'app-chat-export, app-chat-sync' },
+      ];
+    },
+  });
+  assert.equal(fallback.internal.getVersionedExportAssetUrl(asset + '?mode=chat'), asset + '?mode=chat&v=two');
+  assert.equal(loadChatExport([]).internal.getVersionedExportAssetUrl(asset), asset);
+});
 
 test('app-chat-export formats sticker blocks for Markdown, plain text, and image descriptors', () => {
   const stickerMsg = {
@@ -106,7 +124,7 @@ test('app-chat-export formats sticker blocks for Markdown, plain text, and image
 });
 
 test('app-chat-adapter upserts optimistic user sticker messages and preserves custom sticker blocks on visit lines', () => {
-  const source = readRepo('static/app/app-chat-adapter.js');
+  const source = flatDomainScript('static/app/app-chat-adapter.js');
   const messages = [];
   const host = {
     getState() { return { messages: messages.slice() }; },
@@ -209,8 +227,8 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
 });
 
 test('visit-chat captures recipient when creating optimistic sticker bubbles and uses it on submit', () => {
-  const js = readRepo('static/app/app-react-chat-window/visit-chat.js');
+  const js = readRepo('frontend/app-shell/src/chat-host/visit-chat-messages.ts');
   assert.match(js, /pendingStickerRecipients\.set\(messageId,\s*capturedRecipient\)/);
-  assert.match(js, /var capturedRecipient = pendingStickerRecipients\.get\(messageId\) \|\| visit\.recipient;/);
+  assert.match(js, /var capturedRecipient = pendingStickerRecipients\.get\(messageId\) \|\| session\.visit\.recipient;/);
   assert.match(js, /source:\s*'neko_visit:'\s*\+\s*targetRecipient/);
 });

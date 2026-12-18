@@ -1,33 +1,19 @@
-// @ts-nocheck -- reads the page's own script from disk with Node's modules, which this package's types leave out
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseChatMessage } from './message-schema';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { parseChatMessage, type MessageBlock, type PowerDetailRef as ChatDetailRef } from './message-schema';
+import type { AgentQuestion, AskBlock, AskView, NekoPowerAsk as Asks, PowerDetailRef, QuestionFrame } from '../../app-shell/src/features/nekopower-ask-types';
+import type { AskQuestion, GovernanceApprovalView, SettingChangeView } from './NekoPowerAskBlock';
 
-const source = readFileSync(resolve(process.cwd(), '../../static/app/app-nekopower-ask.js'), 'utf8');
+import { init as initAsk } from '../../app-shell/src/features/app-nekopower-ask';
 
-// The host side of the question cards (static/app/app-nekopower-ask.js): the script the main
+// The host side of the question cards (frontend/app-shell/src/features/app-nekopower-ask.ts): the script the main
 // page loads, run here as it is. It draws the question inside a card of the task HUD, keeps the
 // cards of the chat window, and sends every answer.
 
-type Asks = {
-  render: (options: Record<string, unknown>) => HTMLElement;
-  receive: (frame: Record<string, unknown>) => void;
-  sync: () => Promise<void>;
-  view: (question: unknown) => Record<string, unknown>;
-  answer: (taskId: string, questionId: string, given: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  SETTLE_MS: number;
-  RECHECK_MS: number;
-  RECHECKS: number;
-  RECHECK_SLOW_MS: number;
-  READ_MS: number;
-  waiting: () => Promise<unknown[] | null>;
-};
 type Message = { id: string; blocks: Array<Record<string, unknown>> };
 
 const LONG = `cd D:/blog && npm run build -- ${'--flag '.repeat(30)}--last`;
 const permission = { kind: 'permission', id: 'q1', category: 'run_command', options: ['always', 'session', 'once', 'deny'],
-  detail: { command: 'npm test' }, line: 'run the command npm test', line_cut: false };
+  detail: { command: 'npm test' }, line: 'run the command npm test', line_cut: false } satisfies AgentQuestion;
 const confirmation = { kind: 'confirmation', id: 'q2', question: 'Send it to the group?' };
 const twoQuestions = { kind: 'questions', id: 'q4', questions: [
   { id: 'same', question: 'Deploy where?', options: ['Vercel', 'Not now'] },
@@ -40,7 +26,7 @@ let calls: Array<{ url: string; body: Record<string, unknown> | null; headers: R
 let reply: (url: string) => { status: number; body: unknown };
 // Set to keep the page's requests from being answered until it is resolved.
 let hold: Promise<void> | null;
-const listening: Array<[string, EventListener]> = [];
+const listening: Array<[string, EventListenerOrEventListenerObject]> = [];
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const block = (index = 0) => messages[index].blocks[0];
 function press(node: Element | null) {
@@ -77,11 +63,11 @@ beforeEach(() => {
   // Each test its own copy: the script keeps which cards are open. What a copy listens for on the
   // window is taken off again after the test, or the copies of earlier tests would answer too.
   const listen = window.addEventListener.bind(window);
-  vi.spyOn(window, 'addEventListener').mockImplementation((type: string, listener: EventListener, options?: unknown) => {
+  vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, options) => {
     listening.push([type, listener]);
-    listen(type, listener, options as AddEventListenerOptions);
+    listen(type, listener, options);
   });
-  new Function(source)();
+  initAsk();
   asks = w.NekoPowerAsk as Asks;
 });
 afterEach(() => {
@@ -90,6 +76,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   document.body.innerHTML = '';
+});
+
+it('keeps the HUD question and message payload compatible with the React chat renderer', () => {
+  expectTypeOf<AskBlock>().toExtend<Extract<MessageBlock, { type: 'nekopower_ask' }>>();
+  expectTypeOf<PowerDetailRef>().toEqualTypeOf<ChatDetailRef>();
+  expectTypeOf<AskView['questions']>().toExtend<AskQuestion[]>();
+  expectTypeOf<AskView['settingChange']>().toEqualTypeOf<SettingChangeView | null>();
+  expectTypeOf<AskView['governanceApproval']>().toEqualTypeOf<GovernanceApprovalView | null>();
+  asks.receive({ task_id: 'c1', question: confirmation });
+  expect(parseChatMessage(messages[0]).blocks[0]).toMatchObject({
+    type: 'nekopower_ask', questionId: confirmation.id, state: 'pending', question: confirmation,
+  });
 });
 
 describe('the question inside a card of the task HUD', () => {
@@ -335,14 +333,14 @@ describe('the question inside a card of the task HUD', () => {
     expect(optBtn?.textContent).toBe('批准并保留上下文（推荐）');
     press(optBtn);
     await flush();
-    expect(calls.at(-1)?.body).toEqual({ question_id: 'q-val-opt', selected: { 0: ['approve_keep'] } });
+    expect(calls[calls.length - 1]?.body).toEqual({ question_id: 'q-val-opt', selected: { 0: ['approve_keep'] } });
     expect(quickChoiceBox.querySelector('.task-ask-status')?.textContent).toContain('批准并保留上下文（推荐）');
 
     // Chat card answer maps stable `approve_keep` back to localized label in `block.answer`.
     asks.receive({ type: 'nekopower_question', task_id: 'c-plan-chat', title: '升级接口', question: planQuestion, question_id: '' });
     answerFromChat({ taskId: 'c-plan-chat', questionId: 'q-plan-hud', selected: { 0: ['approve_keep'] }, text: '' });
     await flush();
-    expect(calls.at(-1)?.body).toEqual({ question_id: 'q-plan-hud', selected: { 0: ['approve_keep'] } });
+    expect(calls[calls.length - 1]?.body).toEqual({ question_id: 'q-plan-hud', selected: { 0: ['approve_keep'] } });
     expect(block()).toMatchObject({ state: 'answered', answer: '批准并保留上下文（推荐）' });
   });
 
@@ -601,7 +599,7 @@ describe('the question inside a card of the task HUD', () => {
 });
 
 describe('the cards of the chat window', () => {
-  const frame = (question: Record<string, unknown> | null, more: Record<string, unknown> = {}) =>
+  const frame = (question: AgentQuestion | null, more: Partial<QuestionFrame> = {}): QuestionFrame =>
     ({ type: 'nekopower_question', task_id: 'c1', title: 'build the site', question, question_id: '', ...more });
 
   it('shows a question as a message the chat can draw, once', () => {
@@ -1478,7 +1476,7 @@ describe('the cards of the chat window', () => {
   });
 
   it('routes cron_schedule permissions to heavy tier in HUD without exposing once approval', () => {
-    const cronAsk = {
+    const cronAsk: AgentQuestion = {
       kind: 'permission',
       id: 'q-cron-hud',
       category: 'cron_schedule',

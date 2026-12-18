@@ -14,6 +14,41 @@ class Clock:
         return self.now
 
 
+@pytest.mark.parametrize("phase, resumed", [("rest", False), ("focus", True)])
+def test_interval_is_available_on_the_first_tick(phase, resumed):
+    clock = Clock()
+    work = WorkSession(clock=clock)
+    if resumed:
+        work.start(phase, 300)
+        work.pause()
+        assert work.interval() is None
+
+    clock.now = 400.007
+    state = work.resume() if resumed else work.start(phase, 300)
+    # This floating-point subtraction rounds just above the requested duration.
+    assert state.deadline - clock.now > 300
+    first = work.interval()
+    assert first is not None and first.remaining_s == 300
+    assert first.phase == phase and first.deadline == state.deadline
+
+    clock.now += 0.016
+    later = work.interval()
+    assert later is not None and later.revision == first.revision
+    assert later.remaining_s == pytest.approx(299.984)
+    clock.now = state.deadline
+    assert work.interval() is None
+
+
+@pytest.mark.parametrize("now", [399.991, float("nan"), float("inf"), float("-inf")])
+def test_interval_rejects_clock_rollback_and_non_finite_readings(now):
+    clock = Clock()
+    clock.now = 400.007
+    work = WorkSession(clock=clock)
+    work.start("rest", 300)
+    clock.now = now
+    assert work.interval() is None
+
+
 def test_no_timer_or_reminder_required_and_rest_stays_quiet():
     clock = Clock()
     work = WorkSession(clock=clock)

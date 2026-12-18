@@ -5,17 +5,29 @@ on:
     branches: [main]
     paths:
       - 'frontend/app-shell/**'
+      - 'docs/design/ui-overhaul/playground/**'
+      - 'docs/design/ui-overhaul/tools/design-lint.cjs'
       - 'frontend/shared-contracts/**'
+      - 'frontend/shared-yui-guide/**'
       - 'frontend/react-neko-chat/**'
       - 'static/app-part-test-utils.cjs'
+      - 'static/app/**'
+      - 'templates/**/*.html'
+      - 'static/**/*.html'
+      - 'main_routers/pages_router.py'
+      - 'utils/static_assets.py'
+      - 'utils/frontend_outputs.py'
+      - 'static/common_ui.js'
+      - 'static/tutorial/yui-guide/common.js'
       - '.github/workflows/frontend-app-shell.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: frontend-app-shell-${{ github.ref }}
+  group: frontend-app-shell-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -40,13 +52,25 @@ jobs:
         working-directory: frontend/app-shell
         run: npm run typecheck
 
+      - name: Check offline playground settings
+        working-directory: frontend/app-shell
+        run: npm run check:playground
+
       - name: Run app-shell unit suite
         working-directory: frontend/app-shell
         run: npm test
 
+      - name: Test page and bundle guards
+        working-directory: frontend/app-shell
+        run: node --test scripts/check-entrypoints.test.mjs
+
       - name: Build app-shell bundles
         working-directory: frontend/app-shell
         run: npm run build
+
+      - name: Verify page activation against the built bundles
+        working-directory: frontend/app-shell
+        run: node scripts/check-entrypoints.mjs
 
       - name: Verify emitted app-shell bundles
         run: |
@@ -55,6 +79,17 @@ jobs:
             neko-chat-shell.iife.js \
             neko-avatar-buttons-base.iife.js \
             neko-minimized-preview.iife.js \
+            neko-guide-core.iife.js \
+            neko-chat-sync.iife.js \
+            neko-drawing-guess.iife.js \
+            neko-visit-persona.iife.js \
+            neko-terminal-boot.iife.js \
+            neko-prompt-shared.iife.js \
+            neko-agent-hud.iife.js \
+            neko-crop-overlay.iife.js \
+            neko-screen-inspection.js \
+            neko-settings-window.iife.js \
+            neko-storage-location.iife.js \
             init.js; do
             target="static/dist/app-shell/$file"
             if [ ! -s "$target" ]; then

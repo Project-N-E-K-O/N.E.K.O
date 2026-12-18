@@ -335,7 +335,9 @@ test('契约：反应气泡跟随循环通过 frame-pacing 排帧', () => {
 });
 
 test('契约：麦克风音量监测与口型同步循环通过 frame-pacing 排帧', () => {
-    const capture = read('static/app/app-audio-capture.js');
+    const capture = readMigratedPartSource('static/app/app-audio-capture.js', {
+        repoRoot: PROJECT_ROOT, transpile: false,
+    });
     assert.match(capture, /function scheduleMonitorInputVolume\(\)[\s\S]*?pacing\.requestPacedFrame\(monitorInputVolume\)/);
     const monitorBody = capture.slice(capture.indexOf('function monitorInputVolume()'), capture.indexOf('// ======================== AudioWorklet'));
     assert.doesNotMatch(monitorBody, /requestAnimationFrame\(monitorInputVolume\)/, 'monitorInputVolume 内不允许直接排 rAF');
@@ -347,7 +349,7 @@ test('契约：麦克风音量监测与口型同步循环通过 frame-pacing 排
     const volumeBody = capture.slice(volumeStart, volumeEnd);
     assert.doesNotMatch(volumeBody, /S\.micVolumeAnimationId = requestAnimationFrame\(updateVolumeDisplay\);\s*return;/, '弹窗不可见分支不允许按刷新率排 rAF');
     assert.match(volumeBody, /scheduleMicVolumeFrame\(MIC_VOLUME_HIDDEN_POLL_MS\);/);
-    assert.match(volumeBody, /function scheduleMicVolumeFrame\(delayMs\)[\s\S]*?_micVolumePacedCancel = pacing\.requestPacedFrame\(updateVolumeDisplay\);/);
+    assert.match(volumeBody, /function scheduleMicVolumeFrame\(delayMs\?: number\)[\s\S]*?_micVolumePacedCancel = pacing\.requestPacedFrame\(updateVolumeDisplay\);/);
     assert.match(volumeBody, /function stopMicVolumeVisualization\(\) \{\s*cancelMicVolumeFrame\(\);/);
     assert.match(capture, /const MIC_VOLUME_HIDDEN_POLL_MS = 250;/);
     const playback = read('static/app/app-audio-playback.js');

@@ -47,7 +47,8 @@ PAGE_HTML = """<!doctype html>
 </script>
 <script src="/static/avatar/avatar-ui-icons.js"></script>
 <script src="/static/neko-ui.js"></script>
-<script src="/static/app/app-nekopower-ask.js"></script>
+<script src="/static/dist/app-shell/neko-agent-hud.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-nekopower-ask"></script>
 <script src="/static/agent-hud/agent-hud-view.js"></script>
 <script src="/static/common-ui-hud.js"></script>
 </body>
@@ -212,11 +213,25 @@ def test_the_shell_changes_shape_continuously_with_one_stroke(page: Page, theme)
             strokes: base.length,
             width: base.length ? getComputedStyle(base[0]).strokeWidth : '',
             panelBorder: getComputedStyle(panel).borderTopColor,
+            frame: document.timeline.currentTime,
             ib: parseFloat(cs.getPropertyValue('--nkm-ib')),
             ir: parseFloat(cs.getPropertyValue('--nkm-ir')),
         };
     """
     for target in ("open", "close"):
+        # The HUD cancels its own animations at commit, so retain the edge track on the click.
+        page.evaluate(
+            """() => {
+                const wrap = document.querySelector('.nkm-panelwrap');
+                const edge = () => parseFloat(getComputedStyle(wrap).getPropertyValue('--nkm-ib'));
+                const before = edge();
+                document.querySelector('.nkm-star').addEventListener('click', () => {
+                    const track = wrap.getAnimations().find(a => a.effect.getKeyframes().some(k => '--nkm-ib' in k));
+                    const motion = window.__shellEdge = { before, first: edge(), edge, track };
+                    track.ready.then(() => { motion.start = track.startTime; });
+                }, { once: true });
+            }"""
+        )
         _start_sampler(page, sample)
         page.click(".nkm-star")
         page.wait_for_timeout(1700)
@@ -228,14 +243,36 @@ def test_the_shell_changes_shape_continuously_with_one_stroke(page: Page, theme)
         assert {s["strokes"] for s in samples} == {1}
         assert len({s["width"] for s in samples}) == 1
         assert all(s["panelBorder"].replace(" ", "") in ("rgba(0,0,0,0)", "transparent") for s in samples)
-        # The far edge moves over many frames, never in one jump.
-        values = [s["ib"] for s in samples]
-        travel = max(values) - min(values)
+        live = [s["ib"] for s in samples]
+        travel = max(live) - min(live)
         assert travel > 100
-        steps = [abs(b - a) for a, b in zip(values, values[1:])]
-        assert max(steps) < travel * 0.45, (target, max(steps), travel)
-        moving = [d for d in steps if d > 0.5]
-        assert len(moving) >= 5
+        # Fill gaps left by a busy timer with the actual animation at 20 ms intervals.
+        # Check the curve alone and with the live frames, so an override during playback still fails.
+        paths = page.evaluate(
+            """(live) => {
+                const { before, first, edge, track, start } = window.__shellEdge;
+                if (!Number.isFinite(start)) throw new Error('HUD shell animation never started');
+                const after = edge();
+                const timed = [];
+                try {
+                    for (let t = 0; t < 1700; t += 20) {
+                        track.currentTime = t * track.playbackRate;
+                        timed.push({ frame: start + t, ib: edge() });
+                    }
+                } finally {
+                    track.cancel();
+                    delete window.__shellEdge;
+                }
+                const path = points => [before, first, ...points.map(p => p.ib), after];
+                return [path(timed), path(timed.concat(live).sort((a, b) => a.frame - b.frame))];
+            }""",
+            samples,
+        )
+        for values in paths:
+            steps = [abs(b - a) for a, b in zip(values, values[1:])]
+            assert max(steps) < travel * 0.45, (target, max(steps), travel)
+            moving = [d for d in steps if d > 0.5]
+            assert len(moving) >= 5
     assert page.evaluate("() => document.querySelector('.nkm').dataset.state") == "closed"
 
 
@@ -247,33 +284,66 @@ def test_an_answered_question_folds_away_and_the_rows_below_move_up_smoothly(pag
     _feed(page, [ASK_A, RUN_A, RUN_B])
     page.mouse.move(5, 5)
     button = page.evaluate(
-        """() => { const b = document.querySelector('.nkh-ask .nkh-askbox .nk-btn'); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }"""
+        """() => {
+            const view = window.AgentHUD._view;
+            const nextRow = () => document.querySelector('.nkh-item[data-task-id="a1"] .nkh-row');
+            const before = nextRow().getBoundingClientRect().top;
+            const button = document.querySelector('.nkh-ask .nkh-askbox .nk-btn');
+            const rect = button.getBoundingClientRect();
+            view.setDebugHook(({ anims }) => {
+                view.setDebugHook(null);
+                const row = nextRow();
+                const tracks = anims.filter(a => a.effect.target.contains(row));
+                window.__answerFold = {
+                    before, tracks, started: performance.now(),
+                    lit: button.classList.contains('is-chosen'),
+                    first: row.getBoundingClientRect().top,
+                };
+            });
+            return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+        }"""
     )
-    _start_sampler(page, """
-        const next = document.querySelector('.nkh-item[data-task-id="a1"] .nkh-row');
-        const card = document.querySelector('.nkh-ask');
-        const r = card ? card.getBoundingClientRect() : null;
-        const clip = card ? getComputedStyle(card.closest('.nkh-item') || card).clipPath : '';
-        return { nextTop: next ? next.getBoundingClientRect().top : null, card: !!card, cardH: r ? r.height : 0,
-                 cardClip: card ? getComputedStyle(card).clipPath : '', lit: !!document.querySelector('.nkh-askbox .is-chosen') };
-    """)
     page.mouse.move(button[0], button[1], steps=4)
     page.mouse.click(button[0], button[1])
-    page.wait_for_timeout(1600)
-    samples = _stop_sampler(page)
+    page.wait_for_function(
+        """() => window.__answerFold && !window.AgentHUD._view.isMorphing()
+            && !window.AgentHUD._view.isAnswering() && !document.querySelector('.nkh-ask')""",
+        timeout=8000,
+    )
     assert len([p for p in posts if p["path"].endswith("/answer")]) == 1
-    tops = [s["nextTop"] for s in samples if s["nextTop"] is not None]
-    travel = tops[0] - tops[-1]
-    # The row under the card moves up by about the card's height...
+    # Let the browser finish the real fold first. A timer can miss several frames under load.
+    # Seek the original Web Animations on the settled row at exact 20 ms playback intervals.
+    fold = page.evaluate(
+        """() => {
+            const { before, first, tracks, started, lit } = window.__answerFold;
+            const elapsed = performance.now() - started;
+            const row = document.querySelector('.nkh-item[data-task-id="a1"] .nkh-row');
+            const after = row.getBoundingClientRect().top;
+            const end = Math.max(0, ...tracks.map(a => a.effect.getComputedTiming().endTime / a.playbackRate));
+            if (!Number.isFinite(end)) throw new Error('Invalid HUD fold duration');
+            const samples = [{ t: 0, top: before }];
+            try {
+                for (let t = 0; t < end; t += 20) {
+                    for (const a of tracks) a.currentTime = t * a.playbackRate;
+                    samples.push({ t, top: row.getBoundingClientRect().top });
+                }
+            } finally {
+                tracks.forEach(a => a.cancel());
+                delete window.__answerFold;
+            }
+            samples.push({ t: end, top: after });
+            return { before, first, after, lit, elapsed, samples };
+        }"""
+    )
+    assert fold["lit"] and abs(fold["first"] - fold["before"]) <= 0.3
+    travel = fold["before"] - fold["after"]
     assert travel > 40
-    # ...over many frames, never in one jump.
-    steps = [abs(b - a) for a, b in zip(tops, tops[1:])]
-    assert max(steps) < travel * 0.45, (max(steps), travel)
-    moving_frames = [d for d in steps if d > 0.3]
-    assert len(moving_frames) * 20 >= 150
-    # The pressed button was lit before anything folded.
-    first_move = next(i for i, d in enumerate(steps) if d > 0.3)
-    assert any(s["lit"] for s in samples[: first_move + 1])
+    samples = fold["samples"]
+    steps = [(abs(b["top"] - a["top"]), b["t"] - a["t"]) for a, b in zip(samples, samples[1:])]
+    largest = max(distance for distance, _ in steps)
+    assert largest < travel * 0.45, (largest, travel)
+    assert sum(dt for distance, dt in steps if distance > 0.3) >= 150
+    assert fold["elapsed"] >= 150
 
 
 @pytest.mark.frontend

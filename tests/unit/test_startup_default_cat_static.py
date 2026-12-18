@@ -1,10 +1,10 @@
 import json
 import shutil
-import subprocess
 import textwrap
 from pathlib import Path
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import read_path_or_parts
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -12,7 +12,7 @@ APP_AUTO_GOODBYE = PROJECT_ROOT / "static" / "app" / "app-auto-goodbye.js"
 
 
 def test_startup_default_cat_waits_for_avatar_then_uses_the_existing_goodbye_flow():
-    source = APP_AUTO_GOODBYE.read_text(encoding="utf-8")
+    source = read_path_or_parts(APP_AUTO_GOODBYE)
 
     assert "window.addEventListener('neko:startup-default-form'" in source
     assert "if (detail.form === 'cat') requestStartupDefaultCat();" in source
@@ -23,22 +23,22 @@ def test_startup_default_cat_waits_for_avatar_then_uses_the_existing_goodbye_flo
 
 
 def test_startup_default_cat_retry_is_deferred_and_user_actions_cancel_it():
-    source = APP_AUTO_GOODBYE.read_text(encoding="utf-8")
+    source = read_path_or_parts(APP_AUTO_GOODBYE)
 
     assert "if (!state.started)" in source
     assert "isTutorialGuardActive()" in source
     assert "window.isNekoHomeTutorialPending === true" in source
     assert "cancelStartupDefaultCatRequest(false);" in source
     assert "detail.startupDefaultForm !== 'cat' && state.startupDefaultCatRequested" in source
-    assert "const handleReturnCommit = (event) => {" in source
-    assert "const handleReturnComplete = (event) => {" in source
+    assert "const handleReturnCommit = (event: CatEvent) => {" in source
+    assert "const handleReturnComplete = (event: CatEvent) => {" in source
     assert "cancelStartupDefaultCatRequest(true);" in source
     assert "function consumeStartupDefaultCatRequest()" in source
     assert "consumeStartupDefaultCatRequest: consumeStartupDefaultCatRequest" in source
 
 
 def test_startup_default_cat_and_visit_entry_have_distinct_silence_reasons():
-    source = APP_AUTO_GOODBYE.read_text(encoding="utf-8")
+    source = read_path_or_parts(APP_AUTO_GOODBYE)
 
     assert "const isVisitCatEntry = detail.visitCatEntry === true;" in source
     assert "const isStartupDefaultCat = detail.startupDefaultForm === 'cat';" in source
@@ -58,9 +58,8 @@ def test_startup_default_cat_request_survives_tutorial_and_runs_after_unlock():
     # Reproduce a PC cold start directly into the tutorial: the default-cat signal arrives first, but the temporary tutorial YUI button already exists.
     script = textwrap.dedent(
         f"""
-        const fs = require('node:fs');
         const vm = require('node:vm');
-        const source = fs.readFileSync({json.dumps(str(APP_AUTO_GOODBYE))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(APP_AUTO_GOODBYE))});
         const listeners = new Map();
         const timers = [];
         const goodbyeEvents = [];

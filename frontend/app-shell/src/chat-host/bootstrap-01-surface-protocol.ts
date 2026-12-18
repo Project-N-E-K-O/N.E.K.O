@@ -11,9 +11,8 @@
  *   runs: eagerly attaches `neko:chat-surface-state-snapshot` listener ->
  *   synchronously hydrates `getLatestSnapshot()` -> falls back to
  *   `dispatchCommand({ kind: 'get-snapshot' })` when no snapshot has arrived yet.
- * - Accepts all 6 first-class `MinimizedImplementation` variants (including
- *   Win/macOS packaged default `external-ball-opacity-carrier` and
- *   `external-ball-shape-carrier`).
+ * - Accepts current desktop snapshots and the two legacy Windows/macOS
+ *   external ball carriers used by older v1 desktop releases.
  * - Enforces cross-repo same-window convention: ALWAYS `hostKind !== 'standalone'`
  *   (never hardcode `hostKind === 'pet'`).
  * - Enforces A6.2: consumes accompanying `snapshot` from command replies
@@ -27,6 +26,8 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext, resolveChatHostContext } from './context';
 
 import {
     CHAT_SURFACE_PROTOCOL_VERSION,
@@ -61,17 +62,6 @@ export interface ChatSurfaceProtocolConfig {
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
     return globalThis as any;
-}
-
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
 }
 
 export function normalizeRect(raw: any): ChatSurfaceBounds | null {
@@ -183,7 +173,7 @@ export function createChatSurfaceProtocol(
 ): ChatSurfaceProtocolApi {
     const opts: ChatSurfaceProtocolConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
-    let I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
     let fallbackMachine: any = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
 
@@ -220,7 +210,7 @@ export function createChatSurfaceProtocol(
     }
 
     function getMachine(): any {
-        const liveParts = targetWindow && targetWindow.__appReactChatWindowParts;
+        const liveParts = targetWindow && getChatHostContext(targetWindow);
         return (
             opts.shellStateMachine
             || I.shellStateMachine
@@ -1007,7 +997,7 @@ export function createChatSurfaceProtocol(
 export function initBootstrapSurfaceProtocol(targetWindow?: any): ChatSurfaceProtocolApi {
     const w = targetWindow || getDefaultWindow();
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: ChatSurfaceProtocolConfig): ChatSurfaceProtocolApi {
         const merged: ChatSurfaceProtocolConfig = Object.assign(

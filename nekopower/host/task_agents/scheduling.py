@@ -49,10 +49,7 @@ from nekopower.host.permissions import (
     DENIED_BY_SETTINGS,
     SessionActionScope,
 )
-from nekopower.host.runtimes import (
-    RUNTIME_BUILTIN,
-    RUNTIME_DSH,
-)
+from nekopower.host.runtimes import RUNTIME_BUILTIN
 from nekopower.host.tree_work import PullRequestUnderReview
 from .lifecycle import (
     ActiveSetFence,
@@ -916,6 +913,13 @@ class SchedulingMixin:
                 else:
                     spec = spec.model_copy(update={"space_brief_tokens": 0})
             await runtime.start(spec)
+            if driver is not None and not driver.opened(runtime, session.session_id):
+                # start has queued the refusal. Mark it before yielding to
+                # the event pump, or it counts as the first provider output.
+                # Only the runtime that opens the session is told its preset.
+                session.refused_runtime = driver.name
+                session.opened_in_runtime = False
+                return True  # Authorized. The caller will open the fallback.
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
                 # Its row says it is sent to another model than its task agent last ran on (its
@@ -1066,7 +1070,10 @@ class SchedulingMixin:
                     # what was said in it, is told by what is on the disk.
                     session_dir_path.mkdir(parents=True, exist_ok=True)
                     workdir_path.mkdir(parents=True, exist_ok=True)
-                    return str(session_dir_path), str(workdir_path), _task_agents_facade._begun_in(target_place, session_dir_path)
+                    owner = self._runtimes.session_owner(
+                        target_place, session_dir_path, _task_agents_facade._begun_in,
+                    )
+                    return str(session_dir_path), str(workdir_path), owner
 
                 from utils.asyncio_executor import to_thread_through_cancellation
 
@@ -1113,20 +1120,25 @@ class SchedulingMixin:
             # host's tools, which dsh is served), and one begun in dsh goes on there. Only a
             # session whose preset caps its requests stays with the built-in runtime, where
             # it is not begun in dsh already: the host cannot count requests in dsh.
-            builtin_only = template.max_requests is not None and begun_in != RUNTIME_DSH
+            previous = self._runtimes.capabilities(begun_in)
+            optional = self._runtimes.installed_driver
+            builtin_only = (
+                template.max_requests is not None and not previous.owns_transcript
+                and (optional is None or not optional.capabilities.counts_requests)
+            )
             if not choice.agent:
                 # A model the user set for the preset is used in the
                 # built-in runtime only, for now: dsh starts its processes
                 # by the task agent model. A session that was begun in dsh
                 # goes on there, with that model, as before.
-                if begun_in == RUNTIME_DSH:
+                if not previous.per_session_model:
                     choice = await self.role_models.agent()
                     config = choice.config
                     if not config or not config.get("model"):
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-                else:
+                elif optional is None or not optional.capabilities.per_session_model:
                     builtin_only = True
             from nekopower.host.role_models import is_free_key
 
@@ -1145,6 +1157,7 @@ class SchedulingMixin:
             )
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
+            driver = self._runtimes.driver_for(runtime_name)
             # COMPACT-16: before resuming a long built-in transcript on a new
             # model with a smaller context window, pre-compact once using the
             # previous larger-window model (best-effort, fail-open).
@@ -1208,10 +1221,8 @@ class SchedulingMixin:
                     elif follow_up:
                         _, browser_context = classify_device_intent(commission.dispatch_text, browser_context=None)
                         groups, browser_context = classify_device_intent(follow_up, browser_context=browser_context)
-                    if groups and runtime_name == RUNTIME_DSH:
-                        supports = getattr(runtime, "supports_device_schemas", None)
-                        if supports is None or not supports(model):
-                            groups = ()
+                    if groups and driver is not None and not driver.supports_device_schemas(runtime, model):
+                        groups = ()
                 token = self._gateway.issue(
                     commission.id,
                     candidate_plugin_ids=self._candidates.get(commission.id, ()),
@@ -1345,7 +1356,8 @@ class SchedulingMixin:
             if fallback is not None:
                 # It was to run in dsh and runs in the built-in runtime instead.
                 await self._ledger.append_event(
-                    commission.id, "runtime_fallback", {"wanted": RUNTIME_DSH, "runtime": runtime_name, "reason": fallback}
+                    commission.id, "runtime_fallback",
+                    {"wanted": begun_in or self._runtimes.optional_name, "runtime": runtime_name, "reason": fallback},
                 )
             # What the commission is: said once, in the session it is worked
             # on in, and again only where that is not there to be read, or
@@ -1374,7 +1386,7 @@ class SchedulingMixin:
             # unavailable brief can never leak space entries into the opening.
             if not await open_if_authorized(runtime, spec):
                 return False
-            if runtime_name == RUNTIME_DSH and session.session_id not in runtime.session_ids:
+            if driver is not None and not session.opened_in_runtime:
                 # dsh was made ready and still opened no session. It says
                 # why in an event, which is on its way and is where the
                 # reason is recorded (``_on_error``). dsh does not hold the
@@ -1382,15 +1394,14 @@ class SchedulingMixin:
                 # as when dsh could not be made ready (starting over, should
                 # dsh have a session of it from before): the user is not
                 # left with a failed commission to hand in again.
-                session.dsh_refused = True
-                session.opened_in_runtime = False
+                driver = None
                 runtime_name, runtime = RUNTIME_BUILTIN, self._runtimes.builtin()
                 session.runtime, session.runtime_name = runtime, runtime_name
                 await self._ledger.update(commission.id, runtime=runtime_name)
                 await self._ledger.update_session(session.session_id, runtime=runtime_name)
                 if not await open_if_authorized(runtime, spec):
                     return False
-            if runtime_name == RUNTIME_DSH and begun_in == RUNTIME_DSH and not runtime.resumed(session.session_id):
+            if driver is not None and begun_in == runtime_name and not driver.resumed(runtime, session.session_id):
                 # dsh is noted to have the session, and could not take it up
                 # (its log is gone, say): it began a new one, in which
                 # nothing was said. So the commission is opened there as in
@@ -1511,7 +1522,8 @@ class SchedulingMixin:
                 said = anew if not here else back_at_it if opened else onward
                 parts = [
                     *preset_notes(
-                        told_as, now_as, template, in_dsh=runtime_name == RUNTIME_DSH,
+                        told_as, now_as, template,
+                        in_dsh=self._runtimes.capabilities(runtime_name).native_actions is not None,
                         # Whether what was said under the other preset is in the conversation
                         # that takes this message (not removed since, nor in the other runtime).
                         above=here and not session.cleared_before, opens=opens,

@@ -33,7 +33,8 @@ from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
 from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.runtime_drivers import recorded_capabilities
 
 if TYPE_CHECKING:
     from nekopower.host.task_agents.manager import TaskAgentManager
@@ -392,7 +393,7 @@ class _Session:
     runtime_name: str | None = None
     # dsh, though it was made ready, opened no session for it and the
     # built-in runtime took it: the event in which dsh says why is on its way.
-    dsh_refused: bool = False
+    refused_runtime: str | None = None
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
@@ -1030,8 +1031,8 @@ def _begun_in(session: Any, session_dir: Any) -> str | None:
     nothing of it, and neither does one whose record was removed since,
     being old: such a session is free to be opened in the other.
     """
-    if session.runtime == RUNTIME_DSH:
-        return RUNTIME_DSH if _in_dsh(session_dir) else None
+    if recorded_capabilities(session.runtime).owns_transcript:
+        return session.runtime if _in_dsh(session_dir) else None
     if session.runtime == RUNTIME_BUILTIN:
         return RUNTIME_BUILTIN if _in_builtin(session_dir) else None
     return None

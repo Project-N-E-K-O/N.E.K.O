@@ -1,5 +1,5 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
@@ -35,7 +35,7 @@ function harness() {
         fetch(url, options) { const task = deferred(); pending.push({ url, options, ...task }); return task.promise; }
     });
     const sourcePath = path.join(__dirname, '../../static/app/app-chat-avatar-state.js');
-    vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
+    vm.runInContext(flatDomainScript(sourcePath), context, { filename: sourcePath });
     const api = window.appChatAvatarState;
     async function settle() { for (let i = 0; i < 32; ++i) await Promise.resolve(); }
     async function identify(uid = A) {

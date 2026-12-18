@@ -9,6 +9,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import type { NekoIconsApi } from '../../foundation/neko-icons-types';
+
 declare global {
     interface Window {
         APP_VERSION?: string;
@@ -17,7 +19,7 @@ declare global {
         NekoCatMindActionProviders?: any;
         NekoCatMindContract?: any;
         NekoCatMindYarnObservationAdapter?: any;
-        NekoIcons?: any;
+        NekoIcons?: NekoIconsApi;
         NekoSevenDayTutorialState?: any;
         __NEKO_IDLE_RETURN_DRAG_DEBUG?: any;
         __nekoAvatarOrbPopupMarkersInstalled?: boolean;

@@ -12,7 +12,7 @@ import {
   MISSING_SLOT_REPROBE_INTERVAL_MS,
   useAvatarToolSlotReconciliation,
 } from './avatar-tools/useAvatarToolSlotReconciliation';
-import chatStyles from './styles.css?raw';
+import chatStyles from './styles.css?inline';
 
 const LOCAL_ID = 'local-12345678-1234-4123-8123-123456789abc' as const;
 const LIMITS = {

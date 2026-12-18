@@ -271,7 +271,17 @@ test('Live2D avatar: begin says so, and a user launch is passed to the stage', a
     assert.equal(begin.userLaunch, true);
 });
 
-test('a finished background goes up while the music for the scene is still being made', async () => {
+test('a finished background goes up while the music for the scene is still being made', async (t) => {
+    // Let the transport settle before each 5 ms host timer step. The first
+    // image must paint within the same 40 ms window even on a busy runner.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const advanceMedia = async () => {
+        await new Promise(setImmediate);
+        for (let elapsed = 0; elapsed < 40; elapsed += 5) {
+            t.mock.timers.tick(5);
+            await new Promise(setImmediate);
+        }
+    };
     const IMAGE_AND_MUSIC = { ok: true, image: 'api', music: 'plugin', status: { image: { available: true }, music: { available: true } }, effective: { image: true, music: true } };
     let polls = 0;
     const h = createHost({
@@ -280,7 +290,7 @@ test('a finished background goes up while the music for the scene is still being
         mediaJob: () => { polls += 1; return { ok: true, state: 'bgm', result: { bg: { url: '/bg-ready.jpg' } } }; },
     });
     h.stage(snapshot());
-    await settle();
+    await advanceMedia();
     assert.ok(h.requests.some((r) => r.method === 'POST' && r.url === '/api/theater-numeric/stage/media'
         && r.body.want.includes('bg') && r.body.want.includes('bgm')));
     assert.ok(polls >= 1);
@@ -289,9 +299,9 @@ test('a finished background goes up while the music for the scene is still being
     const shownLayer = root.children.find((c) => c.classList.contains('show') && /bg-ready\.jpg/.test(c.style.backgroundImage || ''));
     assert.ok(shownLayer, 'a backdrop layer is up with the picture, not only the target URL');
     h.stage({ kind: 'end', reason: 't' });   // the show ends: the page stops polling
-    await settle();
+    await advanceMedia();
     const after = polls;
-    await settle();
+    await advanceMedia();
     assert.equal(polls, after, 'no polling once the show is over');
 });
 

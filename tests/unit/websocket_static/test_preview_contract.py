@@ -1,15 +1,16 @@
 from pathlib import Path
 import pytest
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
+from tests.support.websocket_source_harness import read_websocket_source
 
-APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
+
+APP_STATE_PATH = Path(__file__).resolve().parents[3] / "frontend/app-shell/src/foundation/app-state.ts"
 
 pytestmark = pytest.mark.frontend_contract
 
 
 def test_independent_asr_terminal_status_clears_partial_preview():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     status_block = source.split(
         "if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)",
@@ -38,14 +39,14 @@ def test_independent_asr_terminal_status_clears_partial_preview():
 
 
 def test_response_discarded_visible_in_react_chat():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
-    assert "function appendAssistantStatusMessage(text)" in source
+    assert "function appendAssistantStatusMessage(text: string)" in source
     assert "window.reactChatWindowHost.appendMessage({" in source
     assert "appendAssistantStatusMessage(translatedDiscardMsg);" in source
 
-    helper_block = source.split("function appendAssistantStatusMessage(text)", 1)[1].split(
-        "function upsertExternalAsrPreview(text)",
+    helper_block = source.split("function appendAssistantStatusMessage(text: string)", 1)[1].split(
+        "function upsertExternalAsrPreview(text: string)",
         1,
     )[0]
     assert "window.reactChatWindowHost.appendMessage({" in helper_block
@@ -68,13 +69,13 @@ def test_external_asr_preview_message_is_declared_app_state_field():
 
 
 def test_external_asr_preview_uses_owned_react_message_id():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
-    preview_helper = source.split("function upsertExternalAsrPreview(text)", 1)[1].split(
+    preview_helper = source.split("function upsertExternalAsrPreview(text: string)", 1)[1].split(
         "function removeExternalAsrPreview()", 1
     )[0]
     remove_helper = source.split("function removeExternalAsrPreview()", 1)[1].split(
-        "function websocketTraceEnabled()", 1
+        "window.removeExternalAsrPreview = removeExternalAsrPreview;", 1
     )[0]
     event_block = source.split("// -------- user_transcript_preview", 1)[1].split(
         "// -------- user_transcript --------", 1
@@ -93,7 +94,7 @@ def test_external_asr_preview_uses_owned_react_message_id():
 
 
 def test_external_asr_preview_clears_only_on_current_session_terminals():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     final_block = source.split("// -------- user_transcript --------", 1)[1].split(
         "// --------", 1
@@ -126,7 +127,7 @@ def test_empty_preview_message_clears_streaming_preview_bubble():
     # it lingered forever and got reused by the next turn. The backend now
     # sends user_transcript_preview with empty text as an explicit clear
     # (asr_runtime.py _send_core_asr_preview_clear); pin the handler split.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     event_block = source.split("// -------- user_transcript_preview", 1)[1].split(
         "// -------- user_transcript --------", 1

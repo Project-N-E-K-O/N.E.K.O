@@ -36,7 +36,6 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
-from nekopower.host.runtimes import RUNTIME_DSH
 from .types import (
     logger,
     _STOPPED_MEANWHILE_REASON,
@@ -1945,7 +1944,7 @@ class MessagingMixin:
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
-        if target.runtime == RUNTIME_DSH:
+        if self._runtimes.capabilities(target.runtime).owns_transcript:
             raise RuntimeError(refusals["dsh"].format(name=target.name))
         # Dialogue sessions run short bounded turns and stay closed on disk between turns:
         # allow ForkCommand against closed dialogue sessions without requiring an active commission.

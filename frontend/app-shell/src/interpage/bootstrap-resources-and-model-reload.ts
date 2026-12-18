@@ -409,6 +409,7 @@ declare global {
         avatarPortrait?: { capture?: (options: Record<string, any>) => Promise<any> };
         nekoCrossWindowBus?: CrossWindowBusLike;
         nekoTerminalControl?: {
+            isReadonly?: () => boolean;
             stampPage?: (payload: Record<string, any>) => void;
             fromOtherTerminal?: (data: Record<string, any>) => boolean;
         };

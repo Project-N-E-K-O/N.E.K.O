@@ -16,12 +16,15 @@
 
 Provides framework-free domain state machines, local character context helpers,
 bounded one-shot LLM invocation, N.E.K.O. Servers credentials/grant/preview
-clients, and public visit persona privacy/storage/generation workflows.
+clients, public visit persona privacy/storage/generation workflows, speech,
+upload and debrief. Each visit's session lifecycle, receive pipeline, dialogue,
+cat scene and teardown are in the runtime subpackage. The application still
+owns admission, account changes and the process-wide shutdown barrier.
 
 Layering invariant: modules in ``services/visit/`` must never import
 ``fastapi``, ``starlette``, ``main_routers``, ``main_logic``, ``app``,
 ``plugin``, ``nekopower``, or ``services.knowledge``. Host capabilities from
-higher or peer layers are pushed down through late-binding slots in
+higher or peer layers are supplied by typed bindings and late-binding slots in
 :mod:`services.visit.host`.
 """
 

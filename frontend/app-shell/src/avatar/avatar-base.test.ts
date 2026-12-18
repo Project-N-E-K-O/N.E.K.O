@@ -1,9 +1,6 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readBuiltShell } from '../../test/built-shell';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
@@ -17,14 +14,6 @@ import {
   AVATAR_UI_BUTTONS_BASE_REQUIRED_GLOBALS,
   registerAvatarUiButtonsBaseDomain,
 } from './floating-controls';
-
-interface BuildModule {
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
 
 interface EventTargetLike {
   addEventListener(type: string, handler: (...args: unknown[]) => void): void;
@@ -401,30 +390,16 @@ function createBaseSandbox(options?: {
 }
 
 describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B-C4b)', () => {
-  let tempOutDir = '';
   let baseBundleCode = '';
   let petBundleCode = '';
   let chatBundleCode = '';
   let initCode = '';
 
-  beforeAll(async () => {
-    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-    const buildScriptUrl = pathToFileURL(
-      path.resolve(scriptDir, '../../scripts/build.mjs'),
-    ).href;
-    const buildMod = (await import(buildScriptUrl)) as unknown as BuildModule;
-    tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-avatar-c4b-test-'));
-    await buildMod.buildAllEntries({ outDir: tempOutDir, logLevel: 'silent' });
-    baseBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-avatar-buttons-base.iife.js'), 'utf8');
-    petBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-pet-shell.iife.js'), 'utf8');
-    chatBundleCode = fs.readFileSync(path.join(tempOutDir, 'neko-chat-shell.iife.js'), 'utf8');
-    initCode = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
-  }, 60_000);
-
-  afterAll(() => {
-    if (tempOutDir && fs.existsSync(tempOutDir)) {
-      fs.rmSync(tempOutDir, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    baseBundleCode = readBuiltShell('neko-avatar-buttons-base.iife.js');
+    petBundleCode = readBuiltShell('neko-pet-shell.iife.js');
+    chatBundleCode = readBuiltShell('neko-chat-shell.iife.js');
+    initCode = readBuiltShell('init.js');
   });
 
   it('declares exact domain names and zero requiredGlobals', () => {

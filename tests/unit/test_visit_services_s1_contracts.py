@@ -97,7 +97,7 @@ def _iter_imported_modules(tree: ast.AST) -> list[str]:
 
 def test_services_visit_modules_are_framework_and_layer_pure() -> None:
     """AST guard: ``services/visit/`` must stay free of web/router/upper-layer imports."""
-    py_files = sorted(SERVICES_VISIT_DIR.glob("*.py"))
+    py_files = sorted(SERVICES_VISIT_DIR.rglob("*.py"))
     expected = {
         "__init__.py",
         "credentials.py",
@@ -107,6 +107,10 @@ def test_services_visit_modules_are_framework_and_layer_pure() -> None:
         "local_context.py",
         "persona.py",
         "runtime_common.py",
+        "sanitize.py",
+        "line_speaker.py",
+        "transcript_upload.py",
+        "debrief.py",
     }
     assert {p.name for p in py_files} >= expected
 
@@ -131,6 +135,13 @@ def test_visit_router_sunk_facades_stay_thin_and_trailing_slash_free() -> None:
         "llm.py": 85,
         "credentials.py": 420,
         "persona.py": 270,
+        "line_speaker.py": 90,
+        "transcript_upload.py": 260,
+        "debrief.py": 330,
+        "runtime_rx.py": 100,
+        "runtime_talk.py": 110,
+        "session_pool.py": 170,
+        "runtime.py": 1450,
     }
     for filename, max_lines in line_limits.items():
         path = VISIT_ROUTER_DIR / filename

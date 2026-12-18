@@ -1,11 +1,14 @@
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
 function readModule(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
@@ -21,7 +24,7 @@ function assertChatTemplateHasNoLegacyInlineController() {
 }
 
 function createSessionControlStore(options = {}) {
-  const src = fs.readFileSync(path.join(ROOT, 'static/app/session-control-store.js'), 'utf8');
+  const src = foundationScript('session-control-store');
   const win = options.window || {};
   const ctx = {
     window: win,
@@ -202,9 +205,9 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
   runMigratedPartInContext('static/app/app-react-chat-window/standalone-window-adapter.js', vmContext, { repoRoot: ROOT }).initStandaloneWindowAdapter();
   runMigratedPartInContext('static/app/app-react-chat-window/legacy-desktop-shim.js', vmContext, { repoRoot: ROOT }).initLegacyDesktopShim();
   runMigratedPartInContext('static/app/app-react-chat-window/game-lease-bridge.js', vmContext, { repoRoot: ROOT }).initGameLeaseBridge();
-  windowObj.__appReactChatWindowParts.standaloneWindowAdapter.init();
-  windowObj.__appReactChatWindowParts.legacyDesktopShim.init();
-  windowObj.__appReactChatWindowParts.gameLeaseBridge.init();
+  chatHostContext(vmContext).standaloneWindowAdapter.init();
+  chatHostContext(vmContext).legacyDesktopShim.init();
+  chatHostContext(vmContext).gameLeaseBridge.init();
 
   return {
     windowObj,
@@ -305,7 +308,7 @@ test('Live2D and PNGTuber main-page probes rely solely on #react-chat-window-roo
 });
 
 test('full appButtons.init() binds React host, compresses screenshots to 720p, and sends attachments without #chat-container', async () => {
-  const buttonsSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
+  const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
 
   function makeFakeElement(tag) {
     let innerHtmlVal = '';
@@ -833,11 +836,11 @@ test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat
     Promise,
   };
   appCtx.globalThis = appCtx;
-  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'static/app/app.js'), 'utf8'), appCtx, {
+  vm.runInNewContext(foundationScript('app'), appCtx, {
     filename: 'static/app/app.js',
     timeout: 5000,
   });
-  appCtx.init_app();
+  appCtx.window.init_app();
   assert.equal(appState.dom.statusElement, statusEl, 'app.js must continue caching S.dom.statusElement');
   assert.equal(appState.dom.statusToast, statusToastEl, 'app.js must continue caching S.dom.statusToast');
   for (const removedKey of ['micButton', 'muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton', 'chatContainer']) {
@@ -883,7 +886,7 @@ test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat
     Map,
   };
   adapterCtx.globalThis = adapterCtx;
-  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), adapterCtx, {
+  vm.runInNewContext(flatDomainScript('static/app/app-chat-adapter.js'), adapterCtx, {
     filename: 'static/app/app-chat-adapter.js',
     timeout: 5000,
   });
@@ -994,7 +997,7 @@ test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat
   uiCtx.globalThis = uiCtx;
   vm.createContext(uiCtx);
 
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-terminal-control.js'), 'utf8'), uiCtx, {
+  vm.runInContext(foundationScript('app-terminal-control'), uiCtx, {
     filename: 'static/app/app-terminal-control.js',
     timeout: 5000,
   });
@@ -1071,9 +1074,9 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
 
   const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
   for (const rel of fullFileTargets) {
-    const src = rel.startsWith('static/app/app-ui/')
-      ? readMigratedPartSource(rel, { repoRoot: ROOT })
-      : fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const src = rel === 'static/app/app-websocket.js'
+      ? readWebSocketSource()
+      : readMigratedPartSource(rel, { repoRoot: ROOT });
     for (const pattern of forbiddenPatterns) {
       const match = src.match(pattern);
       assert.equal(
