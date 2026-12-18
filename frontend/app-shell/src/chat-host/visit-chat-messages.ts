@@ -1,9 +1,86 @@
 /** Local submissions, streamed lines, transcripts and debrief messages for a visit. */
-import type { ChatHostContext } from './context';
-import type { VisitDialog, VisitPorts } from './visit-chat';
+import type {
+    AudioSubmission, AudioVerdict, ChatAction, ChatBlocksFrame, ChatMessage, ConfirmOptions, DebriefAck,
+    DebriefChoice, DebriefFrame, DebriefWrites, Recipient, SendOptions, SendVisitLine, StickerBlock,
+    StickerItem, StickerSubmission, TextSubmission, VisitBlock, VisitChatContext, VisitLineFrame,
+    VisitParticipant, VisitSide, VisitTyping, VisitTypingFrame,
+} from './visit-chat-types';
+import type { DialogButton, VisitDialog, VisitPorts } from './visit-chat';
+
+interface LocalBubble {
+    requestId: string;
+    messageId: string;
+    text: string;
+    submitSeq: number;
+    stickerBlocks: StickerBlock[] | null;
+}
+interface LineEntry {
+    key: string;
+    lineId: string;
+    visitId: string;
+    messageId: string;
+    requestId?: string;
+    speaker: VisitParticipant;
+    addressee: VisitParticipant;
+    peerName: string;
+    peerShortId: string;
+    lp?: number;
+    sideRank?: 0 | 1;
+    clauses: (string | undefined)[];
+    text: string;
+    final: boolean;
+    truncated: boolean;
+    rendered: boolean;
+    aborted?: boolean;
+    fromSnapshot?: boolean;
+    stickerBlocks?: StickerBlock[];
+    stallTimer: ReturnType<typeof setTimeout> | 0;
+}
+interface EndedVisit {
+    visitId: string;
+    side?: string | null;
+    peerName?: string;
+}
+
+interface TranscriptCopy {
+    from?: string;
+    text?: string;
+    truncated?: boolean;
+}
+interface Transcript {
+    visit_id: string;
+    source?: string;
+    side?: VisitSide;
+    role?: VisitSide;
+    lines?: (TranscriptCopy & { side: VisitSide; speaker_kind?: string; ts?: number })[];
+}
+interface DetailRow {
+    status: 'agree' | 'only_host' | 'only_guest' | 'differ';
+    side: VisitSide;
+    host?: TranscriptCopy;
+    guest?: TranscriptCopy;
+}
+interface VisitDetails {
+    requester_role?: VisitSide;
+    duration_s?: number;
+    free_minutes_deducted?: number;
+    usage?: { llm_input_tokens?: number; llm_output_tokens?: number; tts_requests?: number; tts_chars?: number };
+    uploaded?: Partial<Record<VisitSide, boolean>>;
+    lines?: DetailRow[];
+    next_cursor?: string;
+}
+interface ChoiceResult {
+    applied?: string;
+    written?: DebriefWrites;
+    unconfirmed?: DebriefWrites;
+    completed?: boolean;
+    state?: string;
+    chat_blocks?: ChatBlocksFrame;
+}
+type ChoiceSelection = 'all' | string[];
 
 interface VisitMessagePorts extends VisitPorts {
-    I: ChatHostContext;
+    I: VisitChatContext;
     ownCatName(): string;
     peerCatName(): string;
     userName(): string;
@@ -13,8 +90,8 @@ interface VisitMessagePorts extends VisitPorts {
     DETAILS_ACTION: string;
     EXPORT_ACTION: string;
     REPORT_ACTION: string;
-    sendSocketFrame(frame: unknown): boolean;
-    confirmDialog(text: string, options?: Record<string, unknown>): Promise<boolean>;
+    sendSocketFrame(frame: DebriefAck): boolean;
+    confirmDialog(text: string, options?: ConfirmOptions): Promise<boolean>;
 }
 
 export function createVisitMessages(ports: VisitMessagePorts) {
@@ -33,11 +110,11 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     // ── 亲人打字 ────────────────────────────────────────────────────
 
-    const pendingLocal: any[] = [];   // [{requestId, messageId, text, submitSeq}] 已发出、还没等到回显的本地气泡（先进先出）
-    var pendingStickerRecipients = new Map(); // messageId → 创建乐观气泡时锁定的收件人（own_cat / guest_cat）
+    const pendingLocal: LocalBubble[] = [];   // [{requestId, messageId, text, submitSeq}] 已发出、还没等到回显的本地气泡（先进先出）
+    var pendingStickerRecipients = new Map<string, Recipient>(); // messageId → 创建乐观气泡时锁定的收件人（own_cat / guest_cat）
     var submitSeq = 0;       // 每次交出去一句 +1：被拒那句之后又提交过，就不把旧文字塞回输入框
     var visitAckedTextSession = false;
-    var lateEchoBubbles = new Map();   // request_id → 收尾时标了「未送达」的本地气泡（等迟到的回显认领）   // 「文本会话已开」是串门路由的 ack 给的（没有真的普通会话）
+    var lateEchoBubbles = new Map<string, LocalBubble>();   // request_id → 收尾时标了「未送达」的本地气泡（等迟到的回显认领）   // 「文本会话已开」是串门路由的 ack 给的（没有真的普通会话）
 
     // 串门收尾：把只由串门 ack 置上的文本会话标记撤掉，下一句普通聊天照常显式发开会话请求
     function releaseVisitTextSession() {
@@ -73,16 +150,16 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         if (typeof I.rollbackLastDraft === 'function') I.rollbackLastDraft(requestId);
     }
 
-    function localBubbleMessage(messageId: string, text: string, status: string, customBlocks: any, recipientOverride?: any) {
+    function localBubbleMessage(messageId: string, text: string, status: string, customBlocks: StickerBlock[] | null, recipientOverride?: Recipient) {
         var recipient = recipientOverride || session.visit.recipient;
         var to = recipient === 'own_cat' ? ownCatName() : peerCatName();
         var author = t('visit.speaker.toArrow', '{{from}} → {{to}}', { from: userName(), to: to });
-        var blocks = (Array.isArray(customBlocks) && customBlocks.length > 0)
+        var blocks: VisitBlock[] = (Array.isArray(customBlocks) && customBlocks.length > 0)
             ? customBlocks.slice()
             : [{ type: 'text', text: text, plain_text: true }];
         return {
             id: messageId,
-            role: 'user',
+            role: 'user' as const,
             author: author,
             time: typeof window.getCurrentTimeString === 'function' ? window.getCurrentTimeString() : '',
             createdAt: now(),
@@ -93,9 +170,9 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         };
     }
 
-    function buildVisitStickerBlocks(items: any) {
+    function buildVisitStickerBlocks(items?: StickerItem[]): StickerBlock[] {
         if (!Array.isArray(items)) return [];
-        var out = [];
+        var out: StickerBlock[] = [];
         for (var i = 0; i < items.length; i += 1) {
             var item = items[i];
             if (!item || typeof item.id !== 'string' || !item.id.trim()
@@ -112,8 +189,8 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return out;
     }
 
-    function formatVisitStickerLineText(items: any) {
-        var parts = [];
+    function formatVisitStickerLineText(items: StickerItem[]) {
+        var parts: string[] = [];
         for (var i = 0; i < items.length; i += 1) {
             var item = items[i];
             if (!item) continue;
@@ -127,7 +204,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return '[' + prefix + ': ' + parts.join(' / ') + ']';
     }
 
-    I.upsertVisitStickerBubble = function upsertVisitStickerBubble(detail: any) {
+    I.upsertVisitStickerBubble = function upsertVisitStickerBubble(detail: StickerSubmission) {
         if (!detail || !detail.messageId) return false;
         var refused = blockReason();
         if (refused) {
@@ -140,7 +217,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         if (!host) return false;
         var messageId = String(detail.messageId);
         var messages = typeof host.getState === 'function' ? (host.getState().messages || []) : [];
-        var exists = messages.some(function (m: any) { return m && m.id === messageId; });
+        var exists = messages.some(function (m) { return m && m.id === messageId; });
         if (exists && typeof host.updateMessage === 'function') {
             host.updateMessage(messageId, { blocks: blocks, status: 'sending' });
             return true;
@@ -164,7 +241,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         }
     };
 
-    I.submitVisitStickers = function submitVisitStickers(detail: any) {
+    I.submitVisitStickers = function submitVisitStickers(detail: StickerSubmission) {
         var rawItems = detail && Array.isArray(detail.items) ? detail.items : [];
         var requestId = detail && detail.requestId ? String(detail.requestId) : ('req-' + now());
         var messageId = detail && detail.messageId ? String(detail.messageId) : ('visit-local-' + requestId);
@@ -199,7 +276,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
      * 返回 false 表示被拦下、文字留在输入框；交出去了（发 WS）返回 Promise<boolean>，
      * 兑现为 false 表示前端自己没发出去（这句同时标「未送达」）。
      */
-    I.submitVisitChatText = function submitVisitChatText(detail: any) {
+    I.submitVisitChatText = function submitVisitChatText(detail: TextSubmission) {
         var text = detail && typeof detail.text === 'string' ? detail.text : '';
         var requestId = detail && detail.requestId ? String(detail.requestId) : ('req-' + now());
         if (!text.trim()) return false;
@@ -238,7 +315,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
      * 把一句已过阶段检查的亲人句交出去：出本地气泡、记进等回显的列表、按当前收件人发 WS。
      * 返回 Promise<boolean>：false 表示前端自己没发出去（调用方决定怎么收尾）。
      */
-    function dispatchVisitLine(send: any, text: string, requestId: string, submitMethod?: string, expectedLanlanName?: string, extra?: any) {
+    function dispatchVisitLine(send: SendVisitLine, text: string, requestId: string, submitMethod?: string, expectedLanlanName?: string, extra?: { messageId?: string; stickerBlocks?: StickerBlock[]; recipient?: Recipient }) {
         extra = extra || {};
         var messageId = extra.messageId ? String(extra.messageId) : ('visit-local-' + requestId);
         var stickerBlocks = Array.isArray(extra.stickerBlocks) && extra.stickerBlocks.length > 0 ? extra.stickerBlocks : null;
@@ -249,7 +326,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         var host = getHost();
         if (host) {
             var existingMsgs = typeof host.getState === 'function' ? (host.getState().messages || []) : [];
-            var alreadyExists = existingMsgs.some(function (m: any) { return m && m.id === messageId; });
+            var alreadyExists = existingMsgs.some(function (m) { return m && m.id === messageId; });
             if (alreadyExists && typeof host.updateMessage === 'function') {
                 host.updateMessage(messageId, {
                     blocks: stickerBlocks || [{ type: 'text', text: text.trim(), plain_text: true }],
@@ -267,8 +344,8 @@ export function createVisitMessages(ports: VisitMessagePorts) {
             submitSeq: submitSeq,
             stickerBlocks: stickerBlocks
         });
-        var options: Record<string, any> = {
-            source: 'neko_visit:' + targetRecipient,
+        var options: SendOptions = {
+            source: 'neko_visit:' + targetRecipient as SendOptions['source'],
             visitId: session.visit.visitId || '',
             requestId: requestId,
             // 串门只收文字：待发截图留在输入区，不上传、不清掉
@@ -292,9 +369,12 @@ export function createVisitMessages(ports: VisitMessagePorts) {
     // 后端回显（认领本地气泡）算已发出；按 request_id 拒收、前端没发出去都算被拒，草稿保留可重发。
     // 本机后端的拒收与回显都很快；迟迟等不到时按已发出处理，之后的拒收照打字那样标「未送达」。
     var AUDIO_LINE_VERDICT_MS = 10000;
-    var audioLineWaiters = new Map();   // request_id → {settle, timer}
+    var audioLineWaiters = new Map<string, {
+        settle(verdict: AudioVerdict): void;
+        timer: ReturnType<typeof setTimeout> | 0;
+    }>();   // request_id → {settle, timer}
 
-    function settleAudioLine(requestId: string, outcome: string) {
+    function settleAudioLine(requestId: string, outcome: AudioVerdict) {
         var waiter = audioLineWaiters.get(requestId);
         if (!waiter) return false;
         audioLineWaiters.delete(requestId);
@@ -308,7 +388,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
      * 返回 Promise<'sent' | 'refused' | 'empty'>：'empty' 表示清洗后没有可发的字（当作没识别到语音）。
      * 被拒时不往文字输入框塞转写文本，也不留「未送达」气泡（草稿还在，重发会再出一条）。
      */
-    I.submitVisitAudioTranscript = function submitVisitAudioTranscript(detail: any) {
+    I.submitVisitAudioTranscript = function submitVisitAudioTranscript(detail: AudioSubmission): Promise<AudioVerdict> {
         var text = detail && typeof detail.text === 'string' ? detail.text.trim() : '';
         var requestId = detail && typeof detail.requestId === 'string' ? detail.requestId : '';
         if (!requestId) return Promise.resolve('refused');
@@ -331,10 +411,10 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         lateEchoBubbles.delete(requestId);
         var host = getHost();
         if (host && typeof host.removeMessage === 'function') host.removeMessage('visit-local-' + requestId);
-        return new Promise(function (resolve) {
+        return new Promise<AudioVerdict>(function (resolve) {
             var waiter = { settle: resolve, timer: 0 as ReturnType<typeof setTimeout> | 0 };
             audioLineWaiters.set(requestId, waiter);
-            dispatchVisitLine(send, text, requestId, undefined, expectedLanlanName).then(function (ok) {
+            dispatchVisitLine(send!, text, requestId, undefined, expectedLanlanName).then(function (ok) {
                 if (!ok) {
                     markNotDelivered(requestId, true);
                     return;
@@ -383,8 +463,8 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     // 后端回显的本侧亲人句认领本地气泡：按回显带的 request_id 认领（丢过一次回显也不会错位）；
     // 回显带了 id 却不在等的列表里（别的窗口发的 / 早已标掉）就不认领。只有不带 id 的旧后端才按先进先出
-    function claimLocalBubble(entry: any) {
-        var claimed = null;
+    function claimLocalBubble(entry: LineEntry) {
+        var claimed: LocalBubble | null | undefined = null;
         if (entry && entry.requestId) {
             claimed = takePending(entry.requestId);
             if (!claimed && lateEchoBubbles.has(entry.requestId)) {
@@ -404,13 +484,13 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     // (visit_id, line_id) → {clauses[], text, final, truncated, messageId, speaker, addressee, stallTimer}
     // line_id 每场重新计数：按场次分开存，漏了阶段帧时新一场的 h:1 不会撞上上一场留着的 h:1
-    var lines = new Map();
+    var lines = new Map<string, LineEntry>();
 
-    function lineKey(visitId: string, lineId: string) {
+    function lineKey(visitId: string | null, lineId: string) {
         return String(visitId || '') + '|' + String(lineId || '');
     }
 
-    function lineEntry(frame: any) {
+    function lineEntry(frame: VisitLineFrame) {
         var id = String(frame.line_id || '');
         if (!id) return null;
         var entryVisit = String(frame.visit_id || session.visit.visitId || '');
@@ -426,7 +506,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
             };
             lines.set(key, entry);
             while (lines.size > 512) {
-                var oldest = lines.keys().next().value;
+                var oldest = lines.keys().next().value!;
                 var old = lines.get(oldest);
                 if (old && old.stallTimer) clearTimeout(old.stallTimer);
                 lines.delete(oldest);
@@ -453,17 +533,17 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return entry;
     }
 
-    function lineOrder(a: any, b: any) {
-        return a.lp !== b.lp ? a.lp - b.lp : (a.sideRank || 0) - (b.sideRank || 0);
+    function lineOrder(a: LineEntry, b: LineEntry) {
+        return a.lp !== b.lp ? a.lp! - b.lp! : (a.sideRank || 0) - (b.sideRank || 0);
     }
 
     /**
      * 新上屏的一行按 (lp, side_rank) 落位：这一场已上屏、键比它大的行里最早的那条之前。
      * 没有更晚的行（绝大多数情况）就返回 undefined，照常追加到末尾。
      */
-    function lineSortKey(entry: any) {
+    function lineSortKey(entry: LineEntry) {
         if (typeof entry.lp !== 'number') return undefined;
-        var next: any = null;
+        var next = null as LineEntry | null;
         lines.forEach(function (other) {
             if (other === entry || !other.rendered || other.visitId !== entry.visitId || typeof other.lp !== 'number') return;
             if (lineOrder(other, entry) > 0 && (!next || lineOrder(other, next) < 0)) next = other;
@@ -474,36 +554,36 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         if (!anchorId) return undefined;
         var host = getHost();
         var messages = host && typeof host.getState === 'function' ? ((host.getState() || {}).messages || []) : [];
-        var nextMessage: any = null;
+        var nextMessage: ChatMessage | null = null;
         for (var i = 0; i < messages.length; i++) {
             if (messages[i] && messages[i].id === anchorId) { nextMessage = messages[i]; break; }
         }
         if (!nextMessage || typeof nextMessage.sortKey !== 'number') return undefined;
         var before = -Infinity;
-        messages.forEach(function (message: any) {
+        messages.forEach(function (message: ChatMessage) {
             var key = message && message.sortKey;
-            if (typeof key === 'number' && key < nextMessage.sortKey && key > before) before = key;
+            if (typeof key === 'number' && key < nextMessage!.sortKey! && key > before) before = key;
         });
         return before === -Infinity ? nextMessage.sortKey - 1 : (before + nextMessage.sortKey) / 2;
     }
 
     /** 已到的分片按 i 拼起来：中间缺的片留一个占位、不补洞。 */
-    function assembleClauses(clauses: any) {
-        var out = [];
+    function assembleClauses(clauses: readonly unknown[]) {
+        var out: string[] = [];
         for (var i = 0; i < clauses.length; i++) {
-            out.push(typeof clauses[i] === 'string' ? clauses[i] : GAP_PLACEHOLDER);
+            out.push(typeof clauses[i] === 'string' ? clauses[i] as string : GAP_PLACEHOLDER);
         }
         return out.join('');
     }
 
-    function peerCatNameForEntry(entry: any) {
+    function peerCatNameForEntry(entry?: LineEntry) {
         if (entry && entry.visitId && entry.visitId !== session.visit.visitId) {
             return entry.peerName || peerCatFallbackName(entry.peerShortId);
         }
         return session.visit.peerName || peerCatFallbackName(session.visit.peerShortId || (entry && entry.peerShortId) || '');
     }
 
-    function speakerAuthor(speaker: any, addressee?: any, entry?: any) {
+    function speakerAuthor(speaker: VisitParticipant, addressee?: VisitParticipant, entry?: LineEntry) {
         speaker = speaker || {};
         if (speaker.self === true) {
             if (speaker.kind === 'human') {
@@ -523,7 +603,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return name || peerCatNameForEntry(entry);
     }
 
-    function participantName(participant: any) {
+    function participantName(participant: VisitParticipant) {
         participant = participant || {};
         var explicit = String(participant.name || '').trim();
         if (explicit) return explicit;
@@ -541,7 +621,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
      * 标签整体去掉；名称在句中，或句首后直接跟逗号等有语义标点时，只拆掉括号、保留
      * 名字。其它方括号内容保留。流式首片只到 ``[na`` 时先不上屏，避免前缀闪一下。
      */
-    function withoutRepeatedSpeakerPrefix(text: string, speaker: any, addressee: any) {
+    function withoutRepeatedSpeakerPrefix(text: string, speaker: VisitParticipant, addressee: VisitParticipant) {
         var raw = String(text || '');
         var candidate = raw.replace(/^\s+/, '');
         var names = [participantName(speaker), participantName(addressee)].filter(function (name, index, all) {
@@ -568,7 +648,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return normalized;
     }
 
-    function renderLine(entry: any) {
+    function renderLine(entry: LineEntry) {
         if (!isUiWindow()) return;
         // 实时的自家猫娘台词已由后端提交到标准 gemini_response 链路，不再画第二个
         // 专用气泡。页面重载时普通助手消息不会恢复，必须用 transcript 快照补回历史台词。
@@ -584,7 +664,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         var adapter = window.appChat;
         if (!adapter || typeof adapter.renderVisitLine !== 'function') return;
         var notice = entry.truncated ? t('visit.stream.truncated', '（被打断）') : '';
-        var claimed = null;
+        var claimed: LocalBubble | null | undefined = null;
         if (!entry.rendered && entry.final && (!entry.fromSnapshot || entry.requestId)
                 && entry.speaker && entry.speaker.self === true && entry.speaker.kind === 'human') {
             // 本侧亲人句：认领发送时的本地气泡，原地换成后端清洗后的那一句。快照重放的行只按 request_id 认领
@@ -614,14 +694,14 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         entry.rendered = true;
     }
 
-    function removeRenderedLine(entry: any) {
+    function removeRenderedLine(entry: LineEntry) {
         if (!entry || !entry.rendered) return;
         var host = getHost();
         if (host && typeof host.removeMessage === 'function') host.removeMessage(entry.messageId);
         entry.rendered = false;
     }
 
-    function armStall(entry: any) {
+    function armStall(entry: LineEntry) {
         if (entry.stallTimer) clearTimeout(entry.stallTimer);
         entry.stallTimer = setTimeout(function () {
             entry.stallTimer = 0;
@@ -633,7 +713,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         }, STREAM_STALL_MS);
     }
 
-    function typingMatchesSpeaker(typingState: any, speaker: any) {
+    function typingMatchesSpeaker(typingState: VisitTyping, speaker?: VisitParticipant) {
         if (!typingState || !speaker) return false;
         if (typingState.side && typingState.kind && speaker.side && speaker.kind) {
             return typingState.side === speaker.side && typingState.kind === speaker.kind;
@@ -641,7 +721,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return speakerAuthor(speaker) === typingState.name;
     }
 
-    function onLineDelta(frame: any) {
+    function onLineDelta(frame: VisitLineFrame) {
         var entry = lineEntry(frame);
         if (!entry || entry.final) return;  // 收口之后迟到的片不再动气泡
         var i = Number(frame.i);
@@ -657,7 +737,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         armStall(entry);
     }
 
-    function onLineFinal(frame: any, fromSnapshot?: boolean) {
+    function onLineFinal(frame: VisitLineFrame, fromSnapshot?: boolean) {
         var entry = lineEntry(frame);
         if (!entry) return;
         if (fromSnapshot) {
@@ -688,7 +768,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         renderLine(entry);
     }
 
-    function onLineAbort(frame: any) {
+    function onLineAbort(frame: VisitLineFrame) {
         var entry = lineEntry(frame);
         if (!entry || entry.final) return;
         if (entry.stallTimer) { clearTimeout(entry.stallTimer); entry.stallTimer = 0; }
@@ -708,7 +788,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         renderLine(entry);
     }
 
-    function onTyping(frame: any) {
+    function onTyping(frame: VisitTypingFrame) {
         var speaker = frame.speaker || {};
         if (frame.on === true) {
             session.typing = {
@@ -731,7 +811,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return 'visit-ended-' + visitId;
     }
 
-    function appendEndedMessage(ended: any) {
+    function appendEndedMessage(ended: EndedVisit) {
         if (!isUiWindow() || !ended.visitId) return;
         var host = getHost();
         if (!host || typeof host.appendMessage !== 'function') return;
@@ -755,8 +835,8 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         });
     }
 
-    function ensureEndedMessage(ended: any) {
-        var exists = messagesSnapshot().some(function (m: any) { return m && m.id === endedMessageId(ended.visitId); });
+    function ensureEndedMessage(ended: EndedVisit) {
+        var exists = messagesSnapshot().some(function (m) { return m && m.id === endedMessageId(ended.visitId); });
         if (!exists) {
             if (ended.side) rememberSide(ended.visitId, ended.side);
             session.lastEnded = ended;
@@ -764,10 +844,10 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         }
     }
 
-    function expandEndedMessage(message: any, visitId: string) {
+    function expandEndedMessage(message: ChatMessage, visitId: string) {
         var host = getHost();
         if (!host || typeof host.updateMessage !== 'function' || !message) return;
-        var blocks = (message.blocks || []).filter(function (block: any) { return block.type !== 'buttons'; });
+        var blocks: VisitBlock[] = (message.blocks || []).filter(function (block) { return block.type !== 'buttons'; });
         blocks.push({ type: 'buttons', buttons: [
             { id: 'details', label: t('visit.details.open', '查看详情'), action: DETAILS_ACTION, payload: { visit_id: visitId } },
             { id: 'export', label: t('visit.export.button', '导出转录'), action: EXPORT_ACTION, payload: { visit_id: visitId } },
@@ -778,7 +858,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     // ── 详情视图（云端；一次一页，按 next_cursor 翻）─────────────────────
 
-    function detailsUrl(visitId: string, cursor: any) {
+    function detailsUrl(visitId: string, cursor: string) {
         var url = '/api/visit/details/' + encodeURIComponent(visitId) + '?catgirl=' + encodeURIComponent(currentCatgirl());
         if (cursor) url += '&cursor=' + encodeURIComponent(cursor);
         return url;
@@ -795,7 +875,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return role === 'host' ? t('visit.details.hostCopy', '邀请方记录') : t('visit.details.guestCopy', '来访方记录');
     }
 
-    function rowNode(row: any, requesterRole: any) {
+    function rowNode(row: DetailRow, requesterRole: VisitSide | null) {
         var box = document.createElement('div');
         box.className = 'visit-details-row is-' + String(row.status || '');
         var mark = document.createElement('span');
@@ -803,7 +883,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         var statusKey = ({ agree: 'agree', only_host: 'onlyHost', only_guest: 'onlyGuest', differ: 'differ' } as Record<string, string>)[row.status] || 'agree';
         mark.textContent = t('visit.details.status.' + statusKey, row.status || '');
         box.appendChild(mark);
-        var versions = row.status === 'differ' ? ['host', 'guest'] : [row.host ? 'host' : 'guest'];
+        var versions: VisitSide[] = row.status === 'differ' ? ['host', 'guest'] : [row.host ? 'host' : 'guest'];
         versions.forEach(function (role) {
             var copy = row[role];
             if (!copy) return;
@@ -844,9 +924,9 @@ export function createVisitMessages(ports: VisitMessagePorts) {
             body: body,
             buttons: [{ id: 'close', label: t('visit.common.close', '关闭') }]
         });
-        var requesterRole: string | null = null;
-        var loadPage = async function (cursor: any) {
-            var result = await api('GET', detailsUrl(visitId, cursor));
+        var requesterRole: VisitSide | null = null;
+        var loadPage = async function (cursor: string) {
+            var result = await api<VisitDetails>('GET', detailsUrl(visitId, cursor));
             if (dialog.closed) return;
             if (result.status !== 200 || !result.body) {
                 dialog.setLines([{ text: detailsError(result.status, bodyCode(result)), tone: 'warning' }]);
@@ -881,11 +961,11 @@ export function createVisitMessages(ports: VisitMessagePorts) {
                 heading.textContent = t('visit.details.transcript', '完整转录');
                 summary.appendChild(heading);
             }
-            (Array.isArray(data.lines) ? data.lines : []).forEach(function (row: any) {
+            (Array.isArray(data.lines) ? data.lines : []).forEach(function (row) {
                 list.appendChild(rowNode(row || {}, requesterRole));
             });
             var next = typeof data.next_cursor === 'string' && data.next_cursor ? data.next_cursor : '';
-            var buttons = [];
+            var buttons: DialogButton[] = [];
             if (next) {
                 buttons.push({
                     id: 'next', label: t('visit.details.nextPage', '下一页'), variant: 'primary',
@@ -901,7 +981,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     // ── 导出转录（按响应 source 分两种形态）──────────────────────────────
 
-    function transcriptSpeakerLabel(side: string, from: any, mySide: any) {
+    function transcriptSpeakerLabel(side: string, from: string | undefined, mySide: string | null) {
         var kind = String(from || '').indexOf('human') !== -1 ? 'human' : 'cat';
         if (mySide !== 'host' && mySide !== 'guest') {
             // 不知道本侧是哪边：不猜「我 / 对方」，按邀请方 / 来访方标
@@ -913,7 +993,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return mine ? t('visit.export.ownHuman', '我') : t('visit.export.peerHuman', '对方的家里人');
     }
 
-    function formatTs(ts: any) {
+    function formatTs(ts: unknown) {
         var value = Number(ts);
         if (!Number.isFinite(value) || value <= 0) return '';
         try {
@@ -924,14 +1004,14 @@ export function createVisitMessages(ports: VisitMessagePorts) {
     }
 
     /** 按 source 分支：spool / memory 是本地完整形态，cloud / upload 是精简形态（缺的字段不显示、不补假值）。 */
-    function buildTranscriptText(doc: any) {
+    function buildTranscriptText(doc: Transcript) {
         var out = [t('visit.export.fileTitle', '串门转录') + (doc && doc.visit_id ? ' ' + doc.visit_id : '')];
-        var lines = Array.isArray(doc && doc.lines) ? doc.lines : [];
+        var lines = Array.isArray(doc && doc.lines) ? doc.lines! : [];
         var full = doc && (doc.source === 'spool' || doc.source === 'memory');
         if (full) {
             // 本地完整形态：没有 role，本侧是 speaker_kind 所在一侧的反面无从得知——按记录里本侧亲人 / 猫娘标记判断
             var mySide = doc.side || sideOfVisit(doc.visit_id);
-            lines.forEach(function (line: any) {
+            lines.forEach(function (line) {
                 var label = transcriptSpeakerLabel(line.side, line.speaker_kind === 'human' ? 'human' : 'cat', mySide);
                 var stamp = formatTs(line.ts);
                 out.push((stamp ? '[' + stamp + '] ' : '') + label + '：' + String(line.text || '')
@@ -939,7 +1019,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
             });
         } else {
             var role = doc && (doc.role === 'host' || doc.role === 'guest') ? doc.role : null;
-            lines.forEach(function (line: any) {
+            lines.forEach(function (line) {
                 var label = transcriptSpeakerLabel(line.side, line.from, role);
                 var stamp = formatTs(line.ts);
                 out.push((stamp ? '[' + stamp + '] ' : '') + label + '：' + String(line.text || '')
@@ -955,7 +1035,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
     function rememberSide(visitId: string, side: string | null) {
         if (!VISIT_ID_RE.test(String(visitId || '')) || (side !== 'host' && side !== 'guest')) return;
         try {
-            var map = JSON.parse(localStorage.getItem(SIDES_KEY) || '{}') || {};
+            var map: Record<string, VisitSide> = JSON.parse(localStorage.getItem(SIDES_KEY) || '{}') || {};
             if (map[visitId] === side) return;
             delete map[visitId];
             map[visitId] = side;
@@ -969,7 +1049,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         if (session.visit.visitId === visitId && session.visit.side) return session.visit.side;
         if (session.lastEnded && session.lastEnded.visitId === visitId && session.lastEnded.side) return session.lastEnded.side;
         try {
-            var map = JSON.parse(localStorage.getItem(SIDES_KEY) || '{}') || {};
+            var map: Record<string, VisitSide> = JSON.parse(localStorage.getItem(SIDES_KEY) || '{}') || {};
             var side = map[visitId];
             return side === 'host' || side === 'guest' ? side : null;
         } catch (_) {
@@ -979,7 +1059,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     async function exportTranscript(visitId: string) {
         var url = '/api/visit/transcript?catgirl=' + encodeURIComponent(currentCatgirl()) + '&visit_id=' + encodeURIComponent(visitId);
-        var result = await api('GET', url);
+        var result = await api<Transcript>('GET', url);
         if (result.status === 404) {
             toast(t('visit.export.gone', '本机副本已清理，登录并联网后可从云端导出'), 6000);
             return null;
@@ -1011,7 +1091,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     // ── 举报（本机 POST /api/visit/report，后端代转）─────────────────────
 
-    async function openReport(visitId: string, sourceMessage: any) {
+    async function openReport(visitId: string, sourceMessage: ChatMessage) {
         var body = document.createElement('div');
         body.className = 'visit-report';
         var select = document.createElement('select');
@@ -1052,12 +1132,12 @@ export function createVisitMessages(ports: VisitMessagePorts) {
             return [
                 { id: 'cancel', label: t('visit.common.cancel', '取消'), disabled: busy },
                 { id: 'submit', label: t('visit.report.submit', '提交举报'), variant: 'danger', disabled: busy,
-                  onClick: function (h: any) { submit(h); } }
+                  onClick: function (h: VisitDialog) { submit(h); } }
             ];
         };
-        submit = async function (handle: any) {
+        submit = async function (handle: VisitDialog) {
             handle.setButtons(submitButtons(true));
-            var result = await api('POST', '/api/visit/report', {
+            var result = await api<{ queued?: boolean }>('POST', '/api/visit/report', {
                 visit_id: visitId,
                 reason: select.value,
                 note: String(note.value || '').slice(0, REPORT_NOTE_MAX),
@@ -1101,13 +1181,13 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return dialog;
     }
 
-    function markReportButton(message: any, label: string) {
+    function markReportButton(message: ChatMessage, label: string) {
         var host = getHost();
         if (!message || !host || typeof host.updateMessage !== 'function') return;
-        var blocks = (message.blocks || []).map(function (block: any) {
+        var blocks = (message.blocks || []).map(function (block) {
             if (block.type !== 'buttons') return block;
             return Object.assign({}, block, {
-                buttons: block.buttons.map(function (button: any) {
+                buttons: block.buttons.map(function (button) {
                     if (button.action !== REPORT_ACTION) return button;
                     return Object.assign({}, button, { label: label, disabled: true });
                 })
@@ -1118,7 +1198,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
 
     // ── 回家汇报（debrief）芯片 ──────────────────────────────────────
 
-    var debriefSeen = new Set();   // 已渲染过的块 request_id（重放去重）
+    var debriefSeen = new Set<string>();   // 已渲染过的块 request_id（重放去重）
 
     function debriefRequestIdOf(messageId: string) {
         // appendReactChatBlocks 的消息 id = 'plugin-blocks-' + request_id + '-' + 时间戳 + '-' + 序号
@@ -1132,14 +1212,14 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return state && Array.isArray(state.messages) ? state.messages : [];
     }
 
-    function findDebriefMessages(predicate: any) {
-        return messagesSnapshot().filter(function (message: any) {
+    function findDebriefMessages(predicate: (requestId: string, message: ChatMessage) => boolean | null) {
+        return messagesSnapshot().filter(function (message: ChatMessage) {
             var requestId = debriefRequestIdOf(message && message.id);
             return requestId && predicate(requestId, message);
         });
     }
 
-    function parseDebriefRequestId(requestId: string) {
+    function parseDebriefRequestId(requestId?: string) {
         var m = /^visit-debrief(-preview|-failed)?:([A-Za-z0-9_-]{22})(?::(\d+))?$/.exec(String(requestId || ''));
         if (!m) return null;
         return {
@@ -1153,15 +1233,15 @@ export function createVisitMessages(ports: VisitMessagePorts) {
      * 改一条芯片 / 预览块 / 失败块：按钮置灰（disable: 'all' | [choice...]）并（可选）追加一条状态。
      * 同一条状态不重复追加。
      */
-    function patchDebriefMessage(message: any, disable: any, statusText?: string, tone?: string) {
+    function patchDebriefMessage(message: ChatMessage, disable: ChoiceSelection, statusText?: string, tone?: string) {
         var host = getHost();
         if (!message || !host || typeof host.updateMessage !== 'function') return;
-        var blocks = (message.blocks || []).map(function (block: any) {
+        var blocks = (message.blocks || []).map(function (block) {
             if (block.type !== 'buttons') return block;
             return Object.assign({}, block, {
-                buttons: block.buttons.map(function (button: any) {
+                buttons: block.buttons.map(function (button) {
                     var choice = button.payload && button.payload.choice;
-                    var off = disable === 'all' || (Array.isArray(disable) && disable.indexOf(choice) !== -1);
+                    var off = disable === 'all' || (Array.isArray(disable) && disable.indexOf(choice!) !== -1);
                     return off ? Object.assign({}, button, { disabled: true }) : button;
                 })
             });
@@ -1176,7 +1256,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         host.updateMessage(message.id, { blocks: blocks });
     }
 
-    function abandonStatusText(written: any, unconfirmed: any) {
+    function abandonStatusText(written?: DebriefWrites, unconfirmed?: DebriefWrites) {
         unconfirmed = unconfirmed || {};
         written = written || {};
         // 不明优先：有结果不明的写入就不能说「没有写入」
@@ -1192,7 +1272,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         });
     }
 
-    function seqOfMessage(message: any) {
+    function seqOfMessage(message: ChatMessage) {
         var parsed = parseDebriefRequestId(debriefRequestIdOf(message.id));
         return parsed ? parsed.seq : null;
     }
@@ -1211,37 +1291,37 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         findDebriefMessages(function (requestId: string) {
             var parsed = parseDebriefRequestId(requestId);
             return requestId !== currentRequestId && parsed && parsed.kind === 'chips';
-        }).forEach(function (message: any) {
-            host.removeMessage(message.id);
+        }).forEach(function (message: ChatMessage) {
+            host!.removeMessage!(message.id);
         });
     }
 
     function greyFailuresUpTo(visitId: string, seq: number, inclusive: boolean, statusText?: string) {
-        sameVisitFailures(visitId).forEach(function (message: any) {
+        sameVisitFailures(visitId).forEach(function (message: ChatMessage) {
             var s = seqOfMessage(message);
             if (s === null) return;
             if (inclusive ? s <= seq : s < seq) patchDebriefMessage(message, 'all', statusText, 'info');
         });
     }
 
-    function onDebriefFrame(frame: any) {
+    function onDebriefFrame(frame: DebriefFrame) {
         var visitId = String(frame.visit_id || '');
         if (!VISIT_ID_RE.test(visitId) || !isUiWindow()) return;
         var phase = frame.phase;
         var seq = Number(frame.seq);
         var committing = t('visit.debrief.committing', '正在记…暂时没写进去会自动再试');
         if (phase === 'committing') {
-            previewMessages(visitId).forEach(function (m: any) { patchDebriefMessage(m, ['forget'], committing, 'info'); });
+            previewMessages(visitId).forEach(function (m) { patchDebriefMessage(m, ['forget'], committing, 'info'); });
             if (Number.isInteger(seq)) greyFailuresUpTo(visitId, seq, true, committing);
         } else if (phase === 'commit_failed') {
-            previewMessages(visitId).forEach(function (m: any) { patchDebriefMessage(m, 'all'); });
+            previewMessages(visitId).forEach(function (m) { patchDebriefMessage(m, 'all'); });
             if (Number.isInteger(seq)) greyFailuresUpTo(visitId, seq, false);
         } else if (phase === 'voided') {
-            previewMessages(visitId).forEach(function (m: any) {
+            previewMessages(visitId).forEach(function (m) {
                 patchDebriefMessage(m, 'all', t('visit.debrief.previewVoided', '这份记录已作废，没有写入'), 'warning');
             });
         } else if (phase === 'preview') {
-            chipMessages(visitId).forEach(function (m: any) { patchDebriefMessage(m, 'all'); });
+            chipMessages(visitId).forEach(function (m) { patchDebriefMessage(m, 'all'); });
         } else if (phase === 'chosen') {
             var target = findDebriefMessages(function (requestId: string) { return requestId === frame.request_id; });
             var choice = frame.choice;
@@ -1252,7 +1332,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
                 var parsed = parseDebriefRequestId(frame.request_id);
                 text = parsed && parsed.kind === 'failed' ? abandonStatusText(frame.written, frame.unconfirmed) : '';
             }
-            target.forEach(function (m: any) { patchDebriefMessage(m, 'all', text, choice === 'diary' ? 'success' : 'info'); });
+            target.forEach(function (m) { patchDebriefMessage(m, 'all', text, choice === 'diary' ? 'success' : 'info'); });
             if (choice === 'abandoned') greyFailuresUpTo(visitId, Number.isInteger(seq) ? seq : Infinity, true);
         }
     }
@@ -1261,7 +1341,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
      * app-websocket.js 的 chat_blocks 分支先问这里：串门芯片 / 预览块 / 失败块按 request_id 去重、
      * 渲染后回 visit_debrief_chip_ack。返回 true 表示已处理（渲染或判重跳过）。
      */
-    function handleChatBlocks(response: any) {
+    function handleChatBlocks(response: ChatBlocksFrame) {
         var requestId = response && typeof response.request_id === 'string' ? response.request_id : '';
         var parsed = parseDebriefRequestId(requestId);
         if (!parsed) return false;
@@ -1287,13 +1367,13 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         return true;
     }
 
-    async function postDebriefChoice(payload: any) {
+    async function postDebriefChoice(payload: DebriefChoice) {
         // 请求体 = 被点按钮的 payload 原样 + 发起页角色名（不挑字段重拼，免得丢 seq）
         var body = Object.assign({}, payload, { lanlan_name: currentCatgirl() });
-        return api('POST', '/api/visit/debrief/choice', body);
+        return api<ChoiceResult>('POST', '/api/visit/debrief/choice', body);
     }
 
-    async function onDebriefAction(message: any, action: any) {
+    async function onDebriefAction(message: ChatMessage, action: ChatAction) {
         var payload = action && action.payload && typeof action.payload === 'object' ? action.payload : {};
         var visitId = String(payload.visit_id || '');
         var choice = String(payload.choice || '');
@@ -1381,7 +1461,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         }
         if (status === 502 && error === 'commit_failed') {
             // 「写入失败」块由后端推来；预览块两钮置灰
-            previewMessages(visitId).forEach(function (m: any) { patchDebriefMessage(m, 'all'); });
+            previewMessages(visitId).forEach(function (m) { patchDebriefMessage(m, 'all'); });
             patchDebriefMessage(message, 'all');
             return;
         }
@@ -1410,15 +1490,15 @@ export function createVisitMessages(ports: VisitMessagePorts) {
         toast(t('visit.error.generic', '操作失败，请重试'));
     }
 
-    function restoreButtons(message: any, which: any) {
+    function restoreButtons(message: ChatMessage, which: ChoiceSelection) {
         var host = getHost();
         if (!message || !host || typeof host.updateMessage !== 'function') return;
-        var blocks = (message.blocks || []).map(function (block: any) {
+        var blocks = (message.blocks || []).map(function (block) {
             if (block.type !== 'buttons') return block;
             return Object.assign({}, block, {
-                buttons: block.buttons.map(function (button: any) {
+                buttons: block.buttons.map(function (button) {
                     var choice = button.payload && button.payload.choice;
-                    if (which === 'all' || (Array.isArray(which) && which.indexOf(choice) !== -1)) {
+                    if (which === 'all' || (Array.isArray(which) && which.indexOf(choice!) !== -1)) {
                         var copy = Object.assign({}, button);
                         delete copy.disabled;
                         return copy;
@@ -1426,7 +1506,7 @@ export function createVisitMessages(ports: VisitMessagePorts) {
                     return button;
                 })
             });
-        }).filter(function (block: any, index: number, all: any) {
+        }).filter(function (block, index, all) {
             // 去掉点下时追加的「正在整理…」
             return !(block.type === 'status' && index === all.length - 1
                 && block.text === t('visit.debrief.generating', '正在整理…'));

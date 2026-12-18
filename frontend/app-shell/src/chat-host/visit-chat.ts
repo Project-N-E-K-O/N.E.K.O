@@ -30,12 +30,68 @@ import { getChatHostContext } from './context';
 import { createVisitInvitations } from './visit-chat-invitations';
 import { createVisitMessages } from './visit-chat-messages';
 
-declare const window: Window & Record<string, any>;
+import type {
+    AudioSubmission, BoundDetail, CatIntent, CatPointer, CatPose, CatWorld, ChatAction, ChatBlocksFrame,
+    ChatHost, ChatMessage, ConfirmOptions, DebriefAck, EndedFrame, VisitChatContext, VisitError,
+    VisitFrame, VisitLineFrame, VisitMode, VisitResponse, VisitSide, VisitSnapshot, VisitStateFrame,
+    VisitStatusDetails, VisitTyping, VisitWindow, PendingInvitation, Recipient,
+} from './visit-chat-types';
+export type { VisitResponse } from './visit-chat-types';
 
-export interface VisitResponse {
-    status: number;
-    body: any;
-}
+type CatActionResult = false | { ok: true; seq: number | null };
+type CatUpdateResult = false | { ok: true };
+type StaleCursor<Key extends string> = { ok: false; stale: true } & Record<Key, number | null>;
+type CatPoseResult = CatUpdateResult | StaleCursor<'current_motion_id'>;
+type CatIntentResult = CatUpdateResult | StaleCursor<'current_intent_id'> | { ok: false; status: number };
+type CatWorldResult = CatUpdateResult | StaleCursor<'current_world_seq'>;
+
+type VisitMessages = ReturnType<typeof createVisitMessages>;
+type VisitInvitations = ReturnType<typeof createVisitInvitations>;
+type VisitChatApi = Pick<VisitInvitations,
+    'joinWithCode' | 'joinDirect' | 'presentDirectInvitation' | 'pollDirectInvitations'
+    | 'createInviteCode' | 'createDirectInvitation'> & {
+    handleFrame(frame: VisitFrame): void;
+    handleStatus(code: string, details: VisitStatusDetails): boolean | string;
+    handleChatBlocks(response: ChatBlocksFrame): boolean;
+    applyState(snapshot: VisitSnapshot, stale?: boolean): void;
+    afterBind(socket: WebSocket, catgirl: string): Promise<void>;
+    isActive(): boolean;
+    getState(): {
+        visitId: string; active: boolean; phase: string; ready: boolean;
+        side: VisitSide | ''; inviteExpiresAt: number; targetUserId: string;
+    };
+    cancelDirectInvitation(id: string): Promise<boolean>;
+    requestCatAction(id: string, kind: string): Promise<CatActionResult>;
+    requestCatPose(id: string, phase: string, pose: CatPose): Promise<CatPoseResult>;
+    requestCatWorldIntent(payload: CatIntent): Promise<CatIntentResult>;
+    requestCatWorldPointer(payload: CatPointer): Promise<CatUpdateResult>;
+    requestCatWorldState(payload: CatWorld): Promise<CatWorldResult>;
+    endCatVisitForModelReturn(id: string): Promise<boolean | 'unknown'>;
+    confirmCatVisitEnded(id: string): Promise<boolean>;
+    submitAudioTranscript: VisitChatContext['submitVisitAudioTranscript'];
+    _test: Pick<VisitMessages, 'assembleClauses' | 'buildTranscriptText' | 'relayCleanIsEmpty'
+        | 'openDetails' | 'exportTranscript' | 'onDebriefAction'>
+        & Pick<VisitInvitations, 'normalizeInviteCode' | 'joinWithCode' | 'joinDirect'
+            | 'presentDirectInvitation' | 'pollDirectInvitations' | 'onDirectInviteAction' | 'startInvite'>
+        & {
+            cancelDirectInvitation(id: string): Promise<boolean>;
+            state(): {
+                visit: ReturnType<typeof blankVisit>;
+                pending: VisitMessages['pendingLocal'];
+                lines: VisitMessages['lines'];
+            };
+            dialogs(): VisitDialog[];
+        };
+};
+
+declare const window: VisitWindow & {
+    nekoVisitChat?: VisitChatApi;
+    nekoVisitCatWorldApi?: {
+        sendIntent: VisitChatApi['requestCatWorldIntent'];
+        sendPointer: VisitChatApi['requestCatWorldPointer'];
+        sendState: VisitChatApi['requestCatWorldState'];
+    };
+};
 export type DialogLine = string | { text: string; tone?: string };
 export interface DialogButton {
     id: string;
@@ -63,12 +119,12 @@ interface DialogSpec {
 
 function blankVisit() {
     return {
-        visitId: null as string | null, side: null as string | null, phase: null as string | null,
-        visitMode: 'model',
+        visitId: null as string | null, side: null as VisitSide | null, phase: null as string | null,
+        visitMode: 'model' as VisitMode,
         peerName: '', peerShortId: '', peerHumanLabel: '',
         inviteCode: '', inviteExpiresAt: 0, targetUserId: '', crossRegion: false,
         peerHidden: false, reconnecting: false, cancelRequested: false, endingSoonAt: 0,
-        recipient: 'guest_cat', ownName: '',
+        recipient: 'guest_cat' as Recipient, ownName: '',
         // 这一场真的开始过（见过 active / wrap_up）：结束时才留查看详情 / 导出 / 举报
         everStarted: false
     };
@@ -81,34 +137,36 @@ interface VisitSession {
     readonly stateFrameSeq: number;
     releaseEnabled: boolean;
     visitStateKnown: boolean;
-    pendingDirectInvitation: any;
+    pendingDirectInvitation: PendingInvitation | null;
     previewedPeer: { visitId: string; name: string; shortCode: string; crossRegion: boolean } | null;
-    lastEnded: { visitId: string; side: string | null } | null;
+    lastEnded: { visitId: string; side?: string | null } | null;
     peerAvatarUrl: string;
-    typing: { name: string; side: string; kind: string; until: number } | null;
+    typing: VisitTyping | null;
 }
 
 export interface VisitPorts {
     session: VisitSession;
-    window: Window & Record<string, any>;
+    window: VisitWindow;
     WAITING_PHASES: Array<string | null>;
     VISIT_ID_RE: RegExp;
     endedVisitIds: string[];
     now(): number;
-    getHost(): any;
+    getHost(): ChatHost | null;
     render(): void;
     currentCatgirl(): string;
     isUiWindow(): boolean;
     toast(message: string, duration?: number): void;
     t(key: string, fallback?: string, params?: Record<string, unknown>): string;
-    api(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<VisitResponse>;
+    api<T extends object = VisitError>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<VisitResponse<T>>;
     bodyCode(result: VisitResponse): string;
     openDialog(spec: DialogSpec): VisitDialog;
 }
 
 export function initVisitChat(): void {
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = getChatHostContext(window);
+    // The shared context is populated in stages. This domain installs its
+    // composer callbacks before exposing the public API to other windows.
+    const I = getChatHostContext(window) as VisitChatContext;
 
     var RECONNECT_POLL_MS = 5000;
     var VISIT_ID_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -143,7 +201,7 @@ export function initVisitChat(): void {
     };
     // Retain terminal setup errors across ended resetting the visible visit,
     // including when WebSocket failure arrives before POST /rooms returns.
-    var startFailures = new Map();
+    var startFailures = new Map<string, { code: string; details: VisitStatusDetails }>();
 
     // ── 小工具 ──────────────────────────────────────────────────────
 
@@ -164,9 +222,9 @@ export function initVisitChat(): void {
                 return function () {
                     if (released) return;
                     released = true;
-                    state.count = Math.max(0, state.count - 1);
-                    if (state.count === 0) {
-                        try { window.__nekoForceInteractive = state.restore; } catch (_) { /* noop */ }
+                    state!.count = Math.max(0, state!.count - 1);
+                    if (state!.count === 0) {
+                        try { window.__nekoForceInteractive = state!.restore; } catch (_) { /* noop */ }
                     }
                 };
             };
@@ -229,7 +287,7 @@ export function initVisitChat(): void {
         refreshCompactGeometry();
     }
 
-    function sendSocketFrame(frame: any) {
+    function sendSocketFrame(frame: DebriefAck) {
         var S = window.appState;
         var socket = S && S.socket;
         if (!socket || socket.readyState !== 1) return false;
@@ -252,14 +310,14 @@ export function initVisitChat(): void {
 
     var fallbackCsrfToken = '';
 
-    async function fallbackMutationHeaders(forceRefresh: boolean) {
+    async function fallbackMutationHeaders(forceRefresh: boolean): Promise<Record<string, string>> {
         if (fallbackCsrfToken && forceRefresh !== true) {
             return { 'X-CSRF-Token': fallbackCsrfToken };
         }
         try {
             var response = await fetch('/api/config/page_config', { cache: 'no-store' });
             if (!response.ok) return {};
-            var data = await response.json();
+            var data: { autostart_csrf_token?: unknown } | null = await response.json();
             var token = data && data.autostart_csrf_token;
             if (typeof token !== 'string' || !token) return {};
             fallbackCsrfToken = token;
@@ -269,7 +327,7 @@ export function initVisitChat(): void {
         }
     }
 
-    async function mutationHeaders(forceRefresh: boolean) {
+    async function mutationHeaders(forceRefresh: boolean): Promise<Record<string, string>> {
         var security = window.nekoLocalMutationSecurity;
         if (security && typeof security.getMutationHeaders === 'function') {
             try {
@@ -287,17 +345,17 @@ export function initVisitChat(): void {
         return fallbackMutationHeaders(forceRefresh === true);
     }
 
-    async function isStaleCsrf(response: any) {
+    async function isStaleCsrf(response: Response) {
         if (!response || response.status !== 403) return false;
         try {
-            var body = await response.clone().json();
+            var body: { error_code?: unknown } | null = await response.clone().json();
             return !!(body && body.error_code === 'csrf_validation_failed');
         } catch (_) {
             return false;
         }
     }
 
-    async function api(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<VisitResponse> {
+    async function api<T extends object = VisitError>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<VisitResponse<T>> {
         var send = async function () {
             var headers = Object.assign({}, await mutationHeaders(false));
             var init: RequestInit = { method: method, cache: 'no-store', headers: headers, signal: signal };
@@ -307,7 +365,7 @@ export function initVisitChat(): void {
             }
             return fetch(path, init);
         };
-        var response;
+        var response: Response;
         try {
             response = await send();
             if (await isStaleCsrf(response)) {
@@ -325,12 +383,14 @@ export function initVisitChat(): void {
         } catch (_) {
             return { status: 0, body: null };
         }
-        var parsed = null;
+        // HTTP status and per-field checks remain authoritative. A failed
+        // request can return an error body or no JSON at all.
+        var parsed: VisitResponse<T>['body'] = null;
         try { parsed = await response.json(); } catch (_) { parsed = null; }
         return { status: response.status, body: parsed };
     }
 
-    function bodyCode(result: any) {
+    function bodyCode(result: VisitResponse) {
         var body = result && result.body;
         if (!body || typeof body !== 'object') return '';
         return String(body.code || body.error || body.reason || '');
@@ -340,7 +400,7 @@ export function initVisitChat(): void {
 
     const openDialogs: VisitDialog[] = [];
 
-    function makeButton(label: string, variant: any, onClick: () => void) {
+    function makeButton(label: string, variant: string | undefined, onClick: () => void) {
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'visit-dialog-btn' + (variant ? ' is-' + variant : '');
@@ -411,7 +471,7 @@ export function initVisitChat(): void {
                 var active = document.activeElement;
                 var shouldRestoreFocus = !active || active === document.body
                     || (typeof dialog.contains === 'function' && dialog.contains(active))
-                    || focusableElements().indexOf(active) !== -1;
+                    || (focusableElements() as readonly Element[]).indexOf(active) !== -1;
                 if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
                 releaseInteractive();
                 refreshCompactGeometry();
@@ -457,20 +517,20 @@ export function initVisitChat(): void {
                 if (event.target === overlay) handle.close(null);
             });
         }
-        function focusableElements() {
+        function focusableElements(): HTMLElement[] {
             if (typeof dialog.querySelectorAll === 'function') {
                 return Array.prototype.slice.call(dialog.querySelectorAll(
                     'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), '
                     + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
                 ));
             }
-            return Array.prototype.slice.call(actions.children || []).filter(function (element) {
+            return Array.prototype.slice.call(actions.children || []).filter(function (element: HTMLButtonElement) {
                 return !element.disabled && typeof element.focus === 'function';
             });
         }
         function commonModalIsAbove() {
             if (typeof document.querySelectorAll !== 'function') return false;
-            return Array.prototype.slice.call(document.querySelectorAll('.modal-overlay')).some(function (element) {
+            return Array.prototype.slice.call(document.querySelectorAll('.modal-overlay')).some(function (element: HTMLElement) {
                 return element && element.hidden !== true
                     && (!element.style || element.style.display !== 'none');
             });
@@ -483,7 +543,7 @@ export function initVisitChat(): void {
                 var focusable = focusableElements();
                 var first = focusable[0];
                 var last = focusable[focusable.length - 1];
-                var activeIndex = focusable.indexOf(document.activeElement);
+                var activeIndex = (focusable as readonly (Element | null)[]).indexOf(document.activeElement);
                 if (!first) {
                     if (typeof event.preventDefault === 'function') event.preventDefault();
                     if (typeof dialog.focus === 'function') dialog.focus();
@@ -515,7 +575,7 @@ export function initVisitChat(): void {
         return handle;
     }
 
-    function confirmDialog(text: string, options?: Record<string, any>) {
+    function confirmDialog(text: string, options?: ConfirmOptions) {
         options = options || {};
         var hasTitle = Object.prototype.hasOwnProperty.call(options, 'title');
         return openDialog({
@@ -546,7 +606,7 @@ export function initVisitChat(): void {
     };
     var reconnectTimer: ReturnType<typeof setTimeout> | 0 = 0;
     const endedVisitIds: string[] = [];      // 本页见过 ended 的场次（最多 32 个）
-    var endedVisitPeers = new Map(); // visit_id → {peerName, peerShortId}（场次结束后首次到达的迟到台词沿用原场次称呼与短码，最多 32 条）
+    var endedVisitPeers = new Map<string, { peerName: string; peerShortId: string }>(); // visit_id → {peerName, peerShortId}（场次结束后首次到达的迟到台词沿用原场次称呼与短码，最多 32 条）
     var boundCatgirl = '';       // 最近一次 bind 时这一页的角色名
 
     function markEnded(visitId: string) {
@@ -555,7 +615,7 @@ export function initVisitChat(): void {
         if (endedVisitIds.length > 32) endedVisitIds.shift();
     }
 
-    function rememberEndedPeer(visitId: string, peerName: string, peerShortId: string) {
+    function rememberEndedPeer(visitId: string, peerName?: string, peerShortId?: string) {
         if (!visitId) return;
         var name = String(peerName || '');
         var shortId = String(peerShortId || '');
@@ -563,7 +623,7 @@ export function initVisitChat(): void {
         if (!name && !shortId) return;
         endedVisitPeers.set(visitId, { peerName: name, peerShortId: shortId });
         while (endedVisitPeers.size > 32) {
-            endedVisitPeers.delete(endedVisitPeers.keys().next().value);
+            endedVisitPeers.delete(endedVisitPeers.keys().next().value!);
         }
     }
 
@@ -573,7 +633,7 @@ export function initVisitChat(): void {
 
     // 快照能否说明这一场开始过：active / wrap_up 算；ending 要看房间是否建过（激活时才建）或已有台词——
     // 取消 / 激活前失败也会先到 ending
-    function snapshotStarted(state: any) {
+    function snapshotStarted(state: VisitSnapshot) {
         if (state.phase === 'active' || state.phase === 'wrap_up') return true;
         if (state.phase !== 'ending') return false;
         return (!!state.room && typeof state.room === 'object')
@@ -581,7 +641,7 @@ export function initVisitChat(): void {
             || (state.cat_scene === 2 && state.cat_started === true);
     }
 
-    function phaseOf(action: any) {
+    function phaseOf(action: string) {
         if (action === 'started' || action === 'departed') return 'active';
         return action;
     }
@@ -590,7 +650,7 @@ export function initVisitChat(): void {
         return !!visit.visitId && visit.phase !== null && visit.phase !== 'ended';
     }
 
-    function publicVisitState() {
+    function publicVisitState(): ReturnType<VisitChatApi['getState']> {
         return {
             visitId: visit.visitId || '',
             phase: visit.cancelRequested && OWNED_PHASES.indexOf(visit.phase) !== -1 ? 'cancelling' : visit.phase || '',
@@ -600,11 +660,11 @@ export function initVisitChat(): void {
         };
     }
 
-    function dispatchVisitStatus(sourceFrame?: any) {
+    function dispatchVisitStatus(sourceFrame?: Pick<VisitStateFrame, 'visit_id' | 'action'>) {
         var detail: ReturnType<typeof publicVisitState> & { action?: string } = publicVisitState();
         var action = String(sourceFrame && sourceFrame.action || '');
         if (action === 'ended') {
-            detail.visitId = String(sourceFrame.visit_id || '');
+            detail.visitId = String(sourceFrame!.visit_id || '');
             detail.phase = 'ended';
             detail.active = false;
         }
@@ -641,7 +701,7 @@ export function initVisitChat(): void {
 
     // ── 工具条 / 输入框 ─────────────────────────────────────────────
 
-    function barAction(id: string, label: string, variant?: string, extra?: Record<string, any>) {
+    function barAction(id: string, label: string, variant?: string, extra?: { pressed?: boolean; disabled?: boolean }) {
         return Object.assign({ id: id, label: label, variant: variant || 'secondary' }, extra || {});
     }
 
@@ -798,7 +858,7 @@ export function initVisitChat(): void {
             if (!catgirl) return;
             var polledVisitId = visit.visitId;
             var seqAtSend = stateFrameSeq;
-            var result = await api('GET', '/api/visit/state?catgirl=' + encodeURIComponent(catgirl));
+            var result = await api<VisitSnapshot>('GET', '/api/visit/state?catgirl=' + encodeURIComponent(catgirl));
             var body = result.body;
             // 请求在路上时这一场已经结束、新一场开始：旧请求的快照不能拿来收新一场
             if (visit.visitId !== polledVisitId) return;
@@ -860,7 +920,7 @@ export function initVisitChat(): void {
         if (session.previewedPeer.crossRegion) visit.crossRegion = true;
     }
 
-    function onStateChange(frame: any) {
+    function onStateChange(frame: VisitStateFrame) {
         var visitId = typeof frame.visit_id === 'string' ? frame.visit_id : '';
         if (!visitId) return;
         var action = String(frame.action || '');
@@ -877,7 +937,7 @@ export function initVisitChat(): void {
             if (visit.visitId && inVisit()) {
                 var previousVisit = visit.visitId;
                 var previousSide = visit.side;
-                onEnded({ visit_id: previousVisit, side: previousSide, reason: '' });
+                onEnded({ visit_id: previousVisit!, side: previousSide, reason: '' });
                 // invite_ready 也可作为新场次的权威起点；先让显示端回收旧 iframe，
                 // 否则它会按旧 visit_id 丢掉稍后转发的新 invite_ready。
                 relayEndedToDisplay(previousVisit, previousSide);
@@ -967,10 +1027,10 @@ export function initVisitChat(): void {
         }
     }
 
-    function onEnded(frame: any) {
+    function onEnded(frame: EndedFrame) {
         session.visitStateKnown = true;
         if (!visit.everStarted && !startFailures.has(frame.visit_id)) {
-            rememberStartFailure(frame.visit_id, START_FAILURE_CODES[frame.reason] || '', { reason: frame.reason });
+            rememberStartFailure(frame.visit_id, START_FAILURE_CODES[frame.reason!] || '', { reason: frame.reason });
         }
         markEnded(frame.visit_id);
         if (frame.visit_id && visit.visitId === frame.visit_id) {
@@ -989,7 +1049,7 @@ export function initVisitChat(): void {
         // 迟到的回显还能认领这个已标「未送达」的气泡、原地改回已发出，不再另出一条
         pendingLocal.slice().forEach(function (entry) {
             lateEchoBubbles.set(entry.requestId, entry);
-            while (lateEchoBubbles.size > 50) lateEchoBubbles.delete(lateEchoBubbles.keys().next().value);
+            while (lateEchoBubbles.size > 50) lateEchoBubbles.delete(lateEchoBubbles.keys().next().value!);
             markNotDelivered(entry.requestId, false);
         });
         lines.forEach(function (entry) {
@@ -1047,11 +1107,11 @@ export function initVisitChat(): void {
         });
     }
 
-    async function requestCatAction(visitId: string, kind: string) {
+    async function requestCatAction(visitId: string, kind: string): Promise<CatActionResult> {
         visitId = String(visitId || '');
         kind = String(kind || '');
         if (!VISIT_ID_RE.test(visitId) || ['greet', 'play', 'rest', 'move'].indexOf(kind) === -1) return false;
-        var result = await api('POST', '/api/visit/route/cat-action', {
+        var result = await api<{ seq?: number }>('POST', '/api/visit/route/cat-action', {
             visit_id: visitId,
             kind: kind
         });
@@ -1061,16 +1121,16 @@ export function initVisitChat(): void {
         }
         return {
             ok: true,
-            seq: result.body && Number.isSafeInteger(result.body.seq) ? result.body.seq : null
+            seq: result.body && Number.isSafeInteger(result.body.seq) ? result.body.seq! : null
         };
     }
 
-    async function requestCatPose(visitId: string, phase: string, pose: any) {
+    async function requestCatPose(visitId: string, phase: string, pose: CatPose): Promise<CatPoseResult> {
         visitId = String(visitId || '');
         phase = String(phase || '');
         if (!VISIT_ID_RE.test(visitId) || (phase !== 'sample' && phase !== 'commit')
                 || !pose || typeof pose !== 'object') return false;
-        var integerFields = ['motion_id', 'sample_seq', 'x_q16', 'y_q16'];
+        var integerFields: (keyof CatPose)[] = ['motion_id', 'sample_seq', 'x_q16', 'y_q16'];
         if (integerFields.some(function (key) { return !Number.isSafeInteger(pose[key]); })) return false;
         if (pose.motion_id < 1 || pose.motion_id > 0xffffffff
                 || pose.sample_seq < 1 || pose.sample_seq > 0xffffffff
@@ -1092,7 +1152,7 @@ export function initVisitChat(): void {
             ? 'cat1'
             : (slotTierMatch ? 'cat' + slotTierMatch[1] : '');
         if (expectedTier && pose.tier !== expectedTier) return false;
-        var result = await api('POST', '/api/visit/route/cat-pose', {
+        var result = await api<{ cursor?: { motion_id: number } }>('POST', '/api/visit/route/cat-pose', {
             visit_id: visitId,
             phase: phase,
             motion_id: pose.motion_id,
@@ -1121,19 +1181,22 @@ export function initVisitChat(): void {
         return false;
     }
 
-    function validCatWorldQ16(value: any) {
-        return Number.isSafeInteger(value) && value >= 0 && value <= 65535;
+    // Number.isSafeInteger returns boolean in TypeScript. Comparisons here
+    // and below follow the existing integer checks, including the batch check
+    // for world frames. Keep missing values invalid instead of coercing them.
+    function validCatWorldQ16(value: unknown): value is number {
+        return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 65535;
     }
 
-    async function requestCatWorldIntent(payload: any) {
+    async function requestCatWorldIntent(payload: Partial<CatIntent>): Promise<CatIntentResult> {
         payload = payload && typeof payload === 'object' ? payload : {};
         var visitId = String(payload.visit_id || '');
         if (!VISIT_ID_RE.test(visitId)
-                || !Number.isSafeInteger(payload.intent_id) || payload.intent_id < 1
-                || payload.intent_id > 0xffffffff
-                || ['yarn_spawn', 'yarn_grab', 'yarn_release', 'question_tap'].indexOf(payload.kind) === -1
+                || !Number.isSafeInteger(payload.intent_id) || payload.intent_id! < 1
+                || payload.intent_id! > 0xffffffff
+                || ['yarn_spawn', 'yarn_grab', 'yarn_release', 'question_tap'].indexOf(payload.kind!) === -1
                 || !validCatWorldQ16(payload.x_q16) || !validCatWorldQ16(payload.y_q16)) return false;
-        var result = await api('POST', '/api/visit/route/cat-world-intent', {
+        var result = await api<{ current_intent_id?: number }>('POST', '/api/visit/route/cat-world-intent', {
             visit_id: visitId,
             intent_id: payload.intent_id,
             kind: payload.kind,
@@ -1146,19 +1209,19 @@ export function initVisitChat(): void {
                 ok: false,
                 stale: true,
                 current_intent_id: result.body && Number.isSafeInteger(result.body.current_intent_id)
-                    ? result.body.current_intent_id : null
+                    ? result.body.current_intent_id! : null
             };
         }
         // status 0 means no response came back: the request may still have landed.
         return { ok: false, status: result.status };
     }
 
-    async function requestCatWorldPointer(payload: any) {
+    async function requestCatWorldPointer(payload: Partial<CatPointer>): Promise<CatUpdateResult> {
         payload = payload && typeof payload === 'object' ? payload : {};
         var visitId = String(payload.visit_id || '');
         if (!VISIT_ID_RE.test(visitId)
-                || !Number.isSafeInteger(payload.intent_id) || payload.intent_id < 1
-                || payload.intent_id > 0xffffffff
+                || !Number.isSafeInteger(payload.intent_id) || payload.intent_id! < 1
+                || payload.intent_id! > 0xffffffff
                 || !validCatWorldQ16(payload.x_q16) || !validCatWorldQ16(payload.y_q16)) return false;
         var result = await api('POST', '/api/visit/route/cat-world-pointer', {
             visit_id: visitId,
@@ -1169,26 +1232,26 @@ export function initVisitChat(): void {
         return result.status === 200 || result.status === 202 ? { ok: true } : false;
     }
 
-    async function requestCatWorldState(payload: any) {
+    async function requestCatWorldState(payload: Partial<CatWorld>): Promise<CatWorldResult> {
         payload = payload && typeof payload === 'object' ? payload : {};
         var visitId = String(payload.visit_id || '');
         var phase = String(payload.phase || '');
-        var intFields = [
+        var intFields: (keyof CatWorld)[] = [
             'world_seq', 'yarn_x_q16', 'yarn_y_q16', 'yarn_vx_q12', 'yarn_vy_q12',
             'question_x_q16', 'question_y_q16', 'collision_seq'
         ];
         if (!VISIT_ID_RE.test(visitId) || (phase !== 'frame' && phase !== 'commit')
                 || intFields.some(function (key) { return !Number.isSafeInteger(payload[key]); })
-                || payload.world_seq < 1 || payload.world_seq > 0xffffffff
+                || payload.world_seq! < 1 || payload.world_seq! > 0xffffffff
                 || !validCatWorldQ16(payload.yarn_x_q16) || !validCatWorldQ16(payload.yarn_y_q16)
-                || payload.yarn_vx_q12 < -4096 || payload.yarn_vx_q12 > 4095
-                || payload.yarn_vy_q12 < -4096 || payload.yarn_vy_q12 > 4095
-                || ['none', 'host', 'guest'].indexOf(payload.yarn_holder) === -1
+                || payload.yarn_vx_q12! < -4096 || payload.yarn_vx_q12! > 4095
+                || payload.yarn_vy_q12! < -4096 || payload.yarn_vy_q12! > 4095
+                || ['none', 'host', 'guest'].indexOf(payload.yarn_holder!) === -1
                 || typeof payload.yarn_active !== 'boolean'
                 || typeof payload.question_active !== 'boolean'
                 || !validCatWorldQ16(payload.question_x_q16)
                 || !validCatWorldQ16(payload.question_y_q16)
-                || payload.collision_seq < 0 || payload.collision_seq > 0xffffffff) return false;
+                || payload.collision_seq! < 0 || payload.collision_seq! > 0xffffffff) return false;
         var body = {
             visit_id: visitId,
             phase: phase,
@@ -1204,14 +1267,14 @@ export function initVisitChat(): void {
             question_y_q16: payload.question_y_q16,
             collision_seq: payload.collision_seq
         };
-        var result = await api('POST', '/api/visit/route/cat-world-state', body);
+        var result = await api<{ current_world_seq?: number }>('POST', '/api/visit/route/cat-world-state', body);
         if (result.status === 200 || result.status === 202) return { ok: true };
         if (result.status === 409 && bodyCode(result) === 'VISIT_CAT_WORLD_STALE') {
             return {
                 ok: false,
                 stale: true,
                 current_world_seq: result.body && Number.isSafeInteger(result.body.current_world_seq)
-                    ? result.body.current_world_seq : null
+                    ? result.body.current_world_seq! : null
             };
         }
         return false;
@@ -1245,7 +1308,7 @@ export function initVisitChat(): void {
         if (!VISIT_ID_RE.test(visitId) || !catgirl) return false;
         var seqAtRequest = stateFrameSeq;
         var localVisitAtRequest = visit.visitId;
-        var result = await api('GET', '/api/visit/state?catgirl=' + encodeURIComponent(catgirl));
+        var result = await api<VisitSnapshot>('GET', '/api/visit/state?catgirl=' + encodeURIComponent(catgirl));
         if (result.status !== 200 || !result.body || typeof result.body !== 'object') return false;
         var activeVisitId = String(result.body.visit_id || '');
         var ended = result.body.active === false
@@ -1313,7 +1376,7 @@ export function initVisitChat(): void {
         }
     };
 
-    window.addEventListener('react-chat-window:action', function (event: Event & { detail?: any }) {
+    window.addEventListener('react-chat-window:action', function (event: Event & { detail?: { message?: ChatMessage; action?: ChatAction } }) {
         var detail = event && event.detail;
         var action = detail && detail.action;
         var message = detail && detail.message;
@@ -1336,7 +1399,7 @@ export function initVisitChat(): void {
         }
     });
 
-    window.addEventListener('neko-social-invite-response', function (event: Event & { detail?: any }) {
+    window.addEventListener('neko-social-invite-response', function (event: Event & { detail?: { accepted?: boolean; visitId?: string } }) {
         var detail = event && event.detail || {};
         if (detail.accepted === false && String(detail.visitId || '') === visit.visitId
                 && visit.side === 'host' && WAITING_PHASES.indexOf(visit.phase) !== -1) {
@@ -1345,7 +1408,7 @@ export function initVisitChat(): void {
         }
     });
 
-    window.addEventListener('neko-visit-first-frame', function (event: Event & { detail?: any }) {
+    window.addEventListener('neko-visit-first-frame', function (event: Event & { detail?: { dataURL?: unknown; visitId?: string } }) {
         var detail = event && event.detail;
         if (detail && typeof detail.dataURL === 'string' && detail.dataURL.indexOf('data:image/') === 0
                 && (!detail.visitId || detail.visitId === visit.visitId)) {
@@ -1371,7 +1434,7 @@ export function initVisitChat(): void {
      * 返回 false 表示这条提示不用再弹 toast（例如 bind 被拒这种不带 request_id 的未授权）；
      * 返回字符串表示用它替换默认文案。
      */
-    function handleStatus(code: string, details: any) {
+    function handleStatus(code: string, details: VisitStatusDetails) {
         details = details || {};
         // VISIT_E_BUSY also refuses individual inputs; only ended establishes
         // that a busy status actually terminated room setup.
@@ -1401,14 +1464,14 @@ export function initVisitChat(): void {
      * app-websocket.js 在 visit_bind 之后读一次 state 交给这里。``stale``：读的期间已经收到过
      * visit_state_change，阶段交给帧驱动，只补对端信息。
      */
-    function phaseFromState(phase: string) {
-        return ['pending', 'invite_ready', 'joining', 'awaiting_accept', 'active', 'wrap_up', 'ending'].indexOf(phase) !== -1
-            ? phase : null;
+    function phaseFromState(phase?: string) {
+        return ['pending', 'invite_ready', 'joining', 'awaiting_accept', 'active', 'wrap_up', 'ending'].indexOf(phase!) !== -1
+            ? phase! : null;
     }
 
-    function relayEndedToDisplay(visitId: string | null, side: string | null) {
+    function relayEndedToDisplay(visitId: string | null, side: VisitSide | '' | null | undefined) {
         if (!visitId) return;
-        var frame: Record<string, any> = {
+        var frame: VisitStateFrame = {
             type: 'visit_state_change', action: 'ended', visit_id: visitId, side: side || ''
         };
         // 网页单窗口需要直接归还媒体桥；Electron 聊天窗则转发给 Pet 窗。
@@ -1421,13 +1484,13 @@ export function initVisitChat(): void {
         if (typeof restore === 'function') restore(frame);
     }
 
-    function relayStateSnapshotToDisplay(state: any, visitId: string) {
+    function relayStateSnapshotToDisplay(state: VisitSnapshot, visitId: string) {
         var restore = typeof window.nekoRestoreVisitStateToDisplay === 'function'
             ? window.nekoRestoreVisitStateToDisplay : window.nekoRelayVisitStateToDisplay;
         if (!visitId || typeof restore !== 'function') return;
         var phase = phaseFromState(state.phase);
         if (!phase) return;
-        var frame: Record<string, any> = {
+        var frame: VisitStateFrame = {
             type: 'visit_state_change',
             action: phase === 'active' ? 'started' : phase,
             side: state.side || state.role || '',
@@ -1435,7 +1498,7 @@ export function initVisitChat(): void {
         };
         // GET /api/visit/state keeps the media layout on room.peer_crop.  Older
         // snapshots used peer.crop, so retain that as a compatibility fallback.
-        var peerCrop = state.room && (state.room.peer_crop === 'upper' || state.room.peer_crop === 'full')
+        var peerCrop: 'upper' | 'full' | '' = state.room && (state.room.peer_crop === 'upper' || state.room.peer_crop === 'full')
             ? state.room.peer_crop
             : (state.peer && (state.peer.crop === 'upper' || state.peer.crop === 'full') ? state.peer.crop : '');
         if (peerCrop) frame.peer_crop = peerCrop;
@@ -1449,10 +1512,10 @@ export function initVisitChat(): void {
         restore(frame);
         if (state.cat_scene === 2 && state.cat_poses
                 && typeof window.nekoRelayVisitCatPoseToDisplay === 'function') {
-            ['self', 'peer'].forEach(function (actor) {
-                var pose = state.cat_poses[actor];
+            (['self', 'peer'] as const).forEach(function (actor) {
+                var pose = state.cat_poses![actor];
                 if (!pose || typeof pose !== 'object') return;
-                window.nekoRelayVisitCatPoseToDisplay(Object.assign({}, pose, {
+                window.nekoRelayVisitCatPoseToDisplay!(Object.assign({}, pose, {
                     type: 'visit_cat_pose',
                     visit_id: visitId,
                     actor: actor,
@@ -1484,7 +1547,7 @@ export function initVisitChat(): void {
     }
 
     // 快照里的对端信息与重载前的台词并进这一场；onlyFill：只填空缺字段（帧带来的更新不覆盖）
-    function mergeSnapshotDetails(state: any, onlyFill: boolean) {
+    function mergeSnapshotDetails(state: VisitSnapshot, onlyFill: boolean) {
         if (typeof state.target_user_id === 'string' && (!onlyFill || !visit.targetUserId)) {
             visit.targetUserId = state.target_user_id;
         }
@@ -1523,7 +1586,7 @@ export function initVisitChat(): void {
             visit.visitMode = state.visit_mode;
         }
         // 重载前的台词按 visit_line 同形重放（已有的 line_id 不重复上屏）
-        (Array.isArray(state.transcript) ? state.transcript : []).forEach(function (frame: any) {
+        (Array.isArray(state.transcript) ? state.transcript : []).forEach(function (frame: VisitLineFrame) {
             if (!frame || frame.type !== 'visit_line') return;
             var existing = lines.get(lineKey(frame.visit_id || visit.visitId, frame.line_id));
             // 已收口的行不动；只拼了分片（final 断线时丢了）或本地截断的行，用快照里的可靠终稿覆盖
@@ -1532,7 +1595,7 @@ export function initVisitChat(): void {
         });
     }
 
-    function applyState(state: any, stale?: boolean) {
+    function applyState(state: VisitSnapshot, stale?: boolean) {
         if (!state || typeof state !== 'object') return;
         Promise.resolve().then(reconcileRealtimeInvitations);
         if (!stale) session.visitStateKnown = true;
@@ -1598,7 +1661,7 @@ export function initVisitChat(): void {
                 if (inVisit()) {
                     var previousVisit = visit.visitId;
                     var previousSide = visit.side;
-                    onEnded({ visit_id: previousVisit, side: previousSide, reason: '' });
+                    onEnded({ visit_id: previousVisit!, side: previousSide, reason: '' });
                     // 显示端必须先退掉旧 iframe，之后才会接受没有 pending 的新场次快照。
                     relayEndedToDisplay(previousVisit, previousSide);
                 }
@@ -1621,7 +1684,7 @@ export function initVisitChat(): void {
             // 断线期间那一场已经结束、ended 帧没收到：走与 ended 帧同一个收尾（留下查看详情 / 导出 / 举报）
             var endedVisit = visit.visitId;
             var endedSide = visit.side;
-            onEnded({ visit_id: endedVisit, side: endedSide, reason: '' });
+            onEnded({ visit_id: endedVisit!, side: endedSide, reason: '' });
             relayEndedToDisplay(endedVisit, endedSide);
         } else if (state.active !== true && typeof state.visit_id === 'string' && state.visit_id) {
             // 页面本地状态已经空了，Pet 窗仍可能留着重载前的 iframe；权威空闲快照照样负责回收。
@@ -1635,7 +1698,7 @@ export function initVisitChat(): void {
 
     // ── visit_bind 之后：读一次 state，告诉 pacer / 聊天面这一页的串门状况 ─────────
 
-    function dispatchBound(detail: any) {
+    function dispatchBound(detail: BoundDetail) {
         try {
             window.dispatchEvent(new CustomEvent('neko-visit-bound', { detail: detail }));
         } catch (_) { /* noop */ }
@@ -1648,7 +1711,7 @@ export function initVisitChat(): void {
      * 迟到的旧快照不能盖掉帧刚驱动的状态（例如 started 已到、快照还是 awaiting_accept）。
      * Pet 窗（不画界面）照样要派发：pacer 就在那一页。
      */
-    async function afterBind(socket: any, catgirl: string, retryAttempt?: number) {
+    async function afterBind(socket: WebSocket, catgirl: string, retryAttempt?: number) {
         // 新连接：bind 会重放所有没定下来的 debrief 块；页上还在的按 request_id 跳过，被消息上限裁掉的要重新上屏
         if (!retryAttempt) {
             debriefSeen.clear();
@@ -1660,7 +1723,7 @@ export function initVisitChat(): void {
         var seqAtSend = stateFrameSeq;
         var name = catgirl || currentCatgirl();
         var result = name
-            ? await api('GET', '/api/visit/state?catgirl=' + encodeURIComponent(name))
+            ? await api<VisitSnapshot>('GET', '/api/visit/state?catgirl=' + encodeURIComponent(name))
             : { status: 0, body: null };
         var S = window.appState;
         // 这期间换了连接，或连接已清空（切换角色时先置 null、再清聊天）：旧快照不能再往新聊天里写
@@ -1683,7 +1746,7 @@ export function initVisitChat(): void {
         var stale = stateFrameSeq !== seqAtSend;
         applyState(state, stale);
         dispatchVisitStatus();
-        var detail: { socket: any; visit_id?: string; active?: boolean } = { socket: socket };
+        var detail: BoundDetail = { socket: socket };
         if (typeof state.visit_id === 'string' && state.visit_id) detail.visit_id = state.visit_id;
         var startedPhases: Array<string | null> = ['active', 'wrap_up', 'ending'];
         if (!stale) {
@@ -1697,7 +1760,7 @@ export function initVisitChat(): void {
 
     // 台词带来的场次与本页不同（漏了新一场的阶段帧）：台词只在进行中的场次里有，按它换进这一场——
     // 旧一场先收尾；读 state 期间到的，在途的旧快照作废。已结束那一场迟到的台词照常上屏、不换场
-    function reconcileLineVisit(frame: any) {
+    function reconcileLineVisit(frame: VisitLineFrame) {
         var lineVisit = typeof frame.visit_id === 'string' ? frame.visit_id : '';
         if (!lineVisit || endedVisitIds.indexOf(lineVisit) !== -1) return;
         session.visitStateKnown = true;
@@ -1728,7 +1791,7 @@ export function initVisitChat(): void {
 
     // ── 帧入口 ─────────────────────────────────────────────────────
 
-    function handleFrame(frame: any) {
+    function handleFrame(frame: VisitFrame) {
         if (!frame || typeof frame.type !== 'string') return;
         switch (frame.type) {
         case 'visit_state_change':
@@ -1800,7 +1863,7 @@ export function initVisitChat(): void {
         endCatVisitForModelReturn: endCatVisitForModelReturn,
         confirmCatVisitEnded: confirmCatVisitEnded,
         // 语音消息（app-buttons.js）：串门接管输入框时把转写文本当作亲人句发出
-        submitAudioTranscript: function (detail: any) { return I.submitVisitAudioTranscript(detail); },
+        submitAudioTranscript: function (detail: AudioSubmission) { return I.submitVisitAudioTranscript(detail); },
         // 测试用：只读快照与内部入口
         _test: {
             assembleClauses: assembleClauses,
