@@ -11,7 +11,7 @@ import { init as initNekopowerAsk } from './app-nekopower-ask.js';
 import { init as initPluginViews } from './app-plugin-views';
 import { init as initProactive } from './app-proactive.js';
 import { init as initPromptShared } from './app-prompt-shared';
-import { init as initRecommendations } from './app-recommendations.js';
+import { init as initRecommendations } from './app-recommendations';
 import { init as initTheaterRuntime } from './app-theater-runtime.js';
 
 // The script slot, not the order below, decides when a browser API becomes live.

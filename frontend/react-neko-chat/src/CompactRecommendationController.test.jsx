@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import CompactMusicRecommendationPrompt from './CompactMusicRecommendationPrompt';
 import { parseChatMessage } from './message-schema';
 
-import { init as initRecommendations } from '../../app-shell/src/features/app-recommendations.js';
+import { init as initRecommendations } from '../../app-shell/src/features/app-recommendations';
 
 describe('compact countdown through the recommendation controller', () => {
   it.each(['meme', 'vision'])('keeps the original deadline when the controller appends direct %s content', async category => {

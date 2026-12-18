@@ -6,6 +6,8 @@
  *   - window.cancelQueuedMusicDispatch()
  *   - window._musicSearchEpoch
  */
+import type { OfferContext } from './recommendation-types';
+
 interface Track {
     url?: string;
     name?: string;
@@ -15,6 +17,8 @@ interface Track {
 interface DispatchOptions {
     source?: string;
     recommendationId?: string;
+    cardScopeId?: string;
+    offerContext?: OfferContext;
     getCancellationReason?: () => string;
 }
 interface DispatchResult {
@@ -22,7 +26,7 @@ interface DispatchResult {
     reason: string;
     canTryNextCandidate: boolean;
 }
-interface MusicDispatch {
+export interface MusicDispatch {
     dispatchMusicPlayDetailed(track: Track, options?: DispatchOptions): Promise<DispatchResult>;
     dispatchMusicPlay(track: Track, options?: DispatchOptions): Promise<boolean>;
     cancelQueuedMusicDispatch(): boolean;
