@@ -127,6 +127,7 @@ async def test_gateway_slot_throttles_using_its_reservation_scope(
 async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypatch):
     """Exercise both cache layers and the plugin's actual search result shape."""
     import json
+    from dataclasses import replace
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -185,13 +186,24 @@ async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypa
         simultaneous = await asyncio.gather(lookup(research_sources=True), lookup(research_sources=True))
         assert simultaneous == [online, online]
         assert await lookup() == basic
-        assert len(calls) == 2
+        # Even a direct plugin invocation cannot force a second upstream request.
+        again = await web_search.WebSearchPlugin.search(
+            plugin, "same query", max_results=6, research_sources=True
+        )
+        assert again.unwrap()["results"] == [{**article, "research_backend": "anysearch"}]
+        ordinary = await web_search.WebSearchPlugin.search(plugin, "same query", max_results=6)
+        assert ordinary.unwrap()["results"] == [article]
+        assert len(calls) == 1
         assert "Full text" not in str(exports)
         plugin._anysearch_api_key = "synthetic"
         assert await lookup(research_sources=True) == basic
-        assert len(calls) == 2  # account mode keeps the ordinary plugin cache
+        assert len(calls) == 1  # account mode keeps the ordinary plugin cache
         assert await lookup("configured", research_sources=True) == basic
         plugin._anysearch_api_key = ""
+        assert await lookup("configured", research_sources=True) == basic  # not an anonymous result
+        plugin._anysearch_zone = "intl"
+        assert await lookup(research_sources=True) == basic
+        plugin._anysearch_zone = None
         assert await lookup("redirect", research_sources=True) == basic
 
         async def regional(*args, **kwargs):
@@ -204,6 +216,13 @@ async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypa
         monkeypatch.setattr(web_search, "_search_baidu", regional)
         assert await lookup(backend="baidu", research_sources=True) == basic
         monkeypatch.setattr(web_search, "_search_anysearch", unavailable)
-        assert await lookup(research_sources=True) == basic  # automatic regional fallback
+        assert await lookup("another query", research_sources=True) == basic  # regional fallback
+        key = ("anysearch", "same query", 6)
+        cache = plugin._coordinator._cache
+        cache[key] = replace(cache[key], fresh_until=0)
+        assert await lookup(research_sources=True) == basic  # retained on upstream error
+        assert plugin._coordinator.stale(key) == [article]  # timeout fallback
+        plugin._coordinator._store(key, [article])  # previous versions recorded no attribution
+        assert await lookup(research_sources=True) == basic
         assert all("backend" not in row for _, _, data in search_gateway._cache.values() for row in data["results"])
         assert "research_backend" not in str(plugin._coordinator._cache)

@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Dict, Hashable, List, Mapping, Opti
 import httpx
 
 SearchResults = List[Dict[str, str]]
+RESEARCH_ORIGIN = "_research_origin"
 
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _NO_RETRY_STATUS = frozenset({429})
@@ -369,7 +370,12 @@ class SearchCoordinator:
                 self._cache.pop(key, None)
             return None
         self._cache.move_to_end(key)
-        return _copy_results(entry.results)
+        rows = _copy_results(entry.results)
+        if not fresh:
+            # A retained result can still be shown, but cannot prompt a new read.
+            for row in rows:
+                row.pop(RESEARCH_ORIGIN, None)
+        return rows
 
     def _store(self, key: Hashable, results: SearchResults) -> None:
         now = time.monotonic()
@@ -425,14 +431,8 @@ class SearchCoordinator:
         fetch: Callable[[], Awaitable[SearchResults]],
         *,
         max_wait_seconds: Optional[float] = None,
-        cache_results: bool = True,
     ) -> SearchResults:
-        # Fresh source lookups share the backend throttle and each other's
-        # in-flight request, never a cached export or an ordinary search.
-        backend = key[0] if isinstance(key, tuple) and key else key
-        if not cache_results:
-            key = (key, "uncached")
-        cached = self._entry(key, fresh=True) if cache_results else None
+        cached = self._entry(key, fresh=True)
         if cached is not None:
             return cached
 
@@ -453,6 +453,8 @@ class SearchCoordinator:
         waiter_token = object()
         flight = self._inflight.get(key)
         if flight is None:
+            backend = key[0] if isinstance(key, tuple) and key else key
+
             async def fetch_and_cache() -> SearchResults:
                 results = await self._guarded_fetch(
                     backend,
@@ -460,8 +462,6 @@ class SearchCoordinator:
                     wait_deadline=caller_deadline,
                     flight=flight,
                 )
-                if not cache_results:
-                    return results
                 if results:
                     self._store(key, results)
                 else:
@@ -489,7 +489,7 @@ class SearchCoordinator:
         try:
             return _copy_results(await self._await_flight(flight, caller_deadline))
         except Exception:
-            stale = self._entry(key, fresh=False) if cache_results else None
+            stale = self._entry(key, fresh=False)
             if stale is not None:
                 return stale
             raise

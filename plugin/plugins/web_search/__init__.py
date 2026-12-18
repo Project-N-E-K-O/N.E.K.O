@@ -44,6 +44,7 @@ from ._parsing import (
     sanitize_text,
 )
 from ._resilience import (
+    RESEARCH_ORIGIN,
     SearchCoordinator,
     SearchBusyError,
     SearchCooldownError,
@@ -453,7 +454,6 @@ async def _search_anysearch(
     api_key: str = "",
     retry_attempts: int = 2,
     retry_base_delay: float = 0.5,
-    research_sources: bool = False,
 ) -> List[Dict[str, str]]:
     """Query AnySearch while allowing anonymous access when no key is configured."""
     result_limit = max(1, min(int(max_results), _ANYSEARCH_MAX_RESULTS))
@@ -498,12 +498,8 @@ async def _search_anysearch(
     if not isinstance(raw_results, list):
         raise SearchResponseError("AnySearch 返回了无效结果")
 
-    # Only a fresh, anonymous result from this service is eligible for
-    # its reader. Never infer that from the requested backend or page data.
-    same_service = (
-        research_sources and not api_key and not response.history
-        and str(response.url) == _ANYSEARCH_SEARCH_URL
-    )
+    # Record the origin of the result, independent of who requested it.
+    same_service = not api_key and not response.history and str(response.url) == _ANYSEARCH_SEARCH_URL
     results: List[Dict[str, str]] = []
     for item in raw_results[:_ANYSEARCH_MAX_RESULTS]:
         if not isinstance(item, dict):
@@ -521,7 +517,7 @@ async def _search_anysearch(
         )
         row = {"title": title, "url": url, "snippet": snippet}
         if same_service:
-            row["research_backend"] = "anysearch"
+            row[RESEARCH_ORIGIN] = zone or ""
         results.append(row)
         if len(results) >= result_limit:
             break
@@ -849,7 +845,6 @@ class WebSearchPlugin(NekoPluginBase):
             budget: float,
         ) -> List[Dict[str, str]]:
             key = (backend, normalized_query, max_results)
-            fresh_sources = research_sources and backend == "anysearch" and not self._anysearch_api_key
 
             async def fetch() -> List[Dict[str, str]]:
                 client = self._get_client()
@@ -870,7 +865,6 @@ class WebSearchPlugin(NekoPluginBase):
                         max_results,
                         zone=self._anysearch_zone,
                         api_key=self._anysearch_api_key,
-                        research_sources=fresh_sources,
                         **kwargs,
                     )
                 if backend == "baidu":
@@ -918,12 +912,17 @@ class WebSearchPlugin(NekoPluginBase):
             fetch_reserve = min(5.0, effective_budget * 0.3)
             max_wait = max(0.0, effective_budget - fetch_reserve)
             async with asyncio.timeout(effective_budget):
-                return await coordinator_for(backend).run(
-                    key,
-                    fetch,
-                    max_wait_seconds=max_wait,
-                    cache_results=not fresh_sources,
-                )
+                rows = await coordinator_for(backend).run(key, fetch, max_wait_seconds=max_wait)
+            # Project only after coalescing. The coordinator gives each caller
+            # its own copy, so neither the cache nor ordinary results are marked.
+            for row in rows:
+                origin = row.pop(RESEARCH_ORIGIN, None)
+                if (
+                    research_sources and backend == "anysearch"
+                    and not self._anysearch_api_key and origin == (self._anysearch_zone or "")
+                ):
+                    row["research_backend"] = backend
+            return rows
 
         try:
             async with asyncio.timeout(total_timeout):

@@ -439,7 +439,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 124090,
+  "source_bytes": 124046,
   "source_files": [
     "__init__.py",
     "_parsing.py",
@@ -456,5 +456,5 @@
     "i18n/zh-TW.json",
     "plugin.toml"
   ],
-  "source_sha256": "4d174d2fbe029f041fa858caaab4cc773272884f67084991b3f9c5c4b1bc459e"
+  "source_sha256": "11a4c84b34caac828f97f94ddf2006be9532debdd613c7d6ad278d91cedc7121"
 }
