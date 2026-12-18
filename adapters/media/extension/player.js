@@ -50,7 +50,19 @@ function tracks() {
         t.mode === "showing" && (t.kind === "subtitles" || t.kind === "captions"));
 }
 const shown = tracks();
-if (shown.length !== 1 || video.error || video.readyState < 1) return null;
+if (shown.length !== 1 || video.error || video.ended || video.readyState < 1) return null;
+// Pin the stream and source elements, never the address. A site can
+// replace the source before the first media event reaches this listener.
+const stream = video.srcObject;
+const sources = Array.from(video.children || []).filter(node => node.localName === "source");
+function sameSource() {
+    if (video.ended || video.srcObject !== stream || writes.takeRecords().length) return false;
+    let count = 0;
+    for (const node of video.children || []) {
+        if (node.localName === "source" && node !== sources[count++]) return false;
+    }
+    return count === sources.length;
+}
 const track = shown[0];
 // Replacing a <track> file preserves TextTrack identity and mode in Chromium.
 // Bind only its owner, never the address, complete cue list or another track.
@@ -90,6 +102,7 @@ function close() {
 
 function current() {
     if (!surface() || modalOpen() || window.navigation?.currentEntry !== entry || solePlayer() !== video || intermission() ||
+        !sameSource() ||
         (file && (file.parentElement !== video || file.readyState !== fileState))) {
         close();
         return false;
@@ -269,6 +282,11 @@ function accept(connection) {
 // A source or track replacement while waiting for ready invalidates the choice.
 const expire = setTimeout(close, 12000);
 const options = { signal: lifetime.signal };
+const writes = new MutationObserver(close);
+for (const node of [video, ...sources]) {
+    writes.observe(node, { attributes: true, attributeFilter: ["src"] });
+}
+lifetime.signal.addEventListener("abort", () => writes.disconnect(), { once: true });
 if (file) {
     // A settled track can receive a same-value src write without reloading.
     // Only guard writes during an unfinished first load, before it is pinned.
@@ -285,7 +303,7 @@ if (file) {
     }, options);
     file.addEventListener("error", close, options);
 }
-for (const event of ["loadstart", "emptied", "abort", "error"]) video.addEventListener(event, close, options);
+for (const event of ["loadstart", "emptied", "abort", "error", "ended"]) video.addEventListener(event, close, options);
 window.addEventListener("pagehide", close, options);
 window.navigation?.addEventListener("currententrychange", close, options);
 document.addEventListener("beforetoggle", event => {

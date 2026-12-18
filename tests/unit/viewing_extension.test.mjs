@@ -999,3 +999,61 @@ test("resuming after a long pause does not queue an idle ahead of the first fram
     assert.equal(ws.readyState, 1);
     app.stop();
 });
+
+for (const change of ["element", "stream", "source", "track"]) {
+    test("a same-page " + change + " change during the first tab check requires reselection", async () => {
+        const app = fixture();
+        if (change === "stream") app.video.srcObject = {};
+        if (change === "source") app.video.children = [{ localName: "source" }];
+        await flush();
+        const ws = app.sockets[0];
+        ws.receive(preview);
+        app.post(consent);
+        // The page advances while the first asynchronous tab check is still pending.
+        if (change === "element") app.players[0] = Object.assign(new Element(), app.video);
+        if (change === "stream") app.video.srcObject = {};
+        if (change === "source") app.video.children[0] = { localName: "source" };
+        if (change === "track") {
+            const next = Object.assign(new EventTarget(), { mode: "showing", kind: "subtitles" });
+            Object.defineProperty(next, "activeCues", { get() { assert.fail("new track read"); } });
+            app.video.textTracks[0] = next;
+        }
+        app.change(false);
+        await flush();
+        if (ws.readyState === 1) ws.receive({ kind: "ready" });
+        app.tick(125);
+        assert.equal(app.reads, 0);
+        assert.equal(ws.sent.length, 0);
+        assert.equal(ws.readyState, 3);
+        assert.equal(app.state().status, "reselect");
+    });
+}
+
+test("a source write while waiting for ready ends the selection without reading an address", async () => {
+    const app = fixture();
+    for (const name of ["src", "currentSrc"]) {
+        Object.defineProperty(app.video, name, { get() { assert.fail("video URL read"); } });
+    }
+    const ws = await app.start();
+    const pending = app.observer();
+    assert.equal(pending?.node, app.video);
+    pending.changed();
+    assert.equal(ws.readyState, 3);
+    assert.equal(app.state().status, "reselect");
+    assert.equal(app.reads, 0);
+    assert.equal(pending.node, null);
+});
+
+test("an ended video cannot resume as the next episode with the same player and track", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    const reads = app.reads;
+    app.video.ended = true;
+    app.video.dispatchEvent(new Event("ended"));
+    app.video.ended = false;
+    app.change();
+    app.tick(125);
+    assert.equal(ws.readyState, 3);
+    assert.equal(app.state().status, "reselect");
+    assert.equal(app.reads, reads);
+});

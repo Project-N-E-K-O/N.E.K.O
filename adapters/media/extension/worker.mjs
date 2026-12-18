@@ -189,20 +189,23 @@ async function start(run, message) {
     announce("connecting");
     deadline(run, Math.min(10000, run.deadline - Date.now()), "reselect");
     try {
-        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        // Bind the player on this click without waiting for the tab query.
+        // No cue access until both the tab and the invitation are confirmed.
+        const [[target], [tab]] = await Promise.all([
+            chrome.scripting.executeScript({
+                target: { tabId: run.tabId }, world: "ISOLATED", injectImmediately: true,
+                files: ["observe.js"],
+            }),
+            chrome.tabs.query({ active: true, lastFocusedWindow: true }),
+        ]);
         if (active !== run) return;
         if (tab?.id !== run.tabId || tab.windowId !== run.windowId) return stop(run, "reselect");
-        const [target] = await chrome.scripting.executeScript({
-            target: { tabId: tab.id }, world: "ISOLATED",
-            files: ["observe.js"],
-        });
-        if (active !== run) return;
         if (target?.frameId !== 0 || !target.documentId || !target.result) return stop(run, "unsupported");
         const [selected] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
         if (active !== run) return;
         if (selected?.id !== tab.id) return stop(run);
         const port = run.port = chrome.tabs.connect(tab.id, { documentId: target.documentId, name: target.result });
-        port.onDisconnect.addListener(() => stop(run));
+        port.onDisconnect.addListener(() => stop(run, "reselect"));
         port.onMessage.addListener(frame => {
             try { forward(run, frame); }
             catch { stop(run, "offline"); }
