@@ -307,6 +307,13 @@ def normalize_account_record(
         ),
         "channels_seen": normalize_channels_seen(raw.get("channels_seen")),
     }
+    if "owner_scope" in raw:
+        scope = raw["owner_scope"]
+        # Only absent fields get legacy global compatibility. Keep explicit
+        # invalid values denied across normalization and persistence cycles.
+        record["owner_scope"] = (
+            scope if isinstance(scope, str) and scope in {"global", "dm_only"} else None
+        )
     if isinstance(legacy_import, dict):
         record["legacy_import"] = {
             "source": str(legacy_import.get("source") or ""),

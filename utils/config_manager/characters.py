@@ -527,6 +527,28 @@ class CharactersMixin:
         """The caller holds the character lifecycle lock across this write."""
         return await get_mutation_service(self).run_async(self.repair_invalid_page_current)
 
+    def get_dialogue_character_prompt(self, name: str) -> str:
+        """Project only the selected durable card's instructions and persona preset.
+
+        Never return the owner's card, memory paths, recent history or directives.
+        Do not silently substitute the current/default character when this card
+        is deleted, ambiguous or unreadable. This is the same prompt projection
+        used by get_character_data, not an external-platform persona override.
+        """
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("character_config_not_authoritative")
+        registry = self._load_page_character_registry(name)
+        profiles = registry.get("猫娘")
+        card = profiles.get(name) if isinstance(profiles, dict) else None
+        if not isinstance(card, dict):
+            raise ValueError("character_config_not_authoritative")
+        return _append_persona_guidance_to_prompt(
+            _resolve_effective_character_prompt(card), card,
+        )
+
+    async def aget_dialogue_character_prompt(self, name: str) -> str:
+        return await asyncio.to_thread(self.get_dialogue_character_prompt, name)
+
     def get_character_data(self, *, lang: str | None = None, require_authoritative=False, page_target_name=None):
         """Get character base data and related paths.
 

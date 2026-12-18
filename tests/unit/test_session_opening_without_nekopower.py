@@ -242,3 +242,26 @@ def test_nekopower_goes_by_its_panel_name(key):
     assert SESSION_INIT_NO_NEKOPOWER[key].count(toggles["agentMaster"]) >= 3, key
     assert toggles["agentMaster"] in TELLS_IT_IS_OFF[key], key
     assert toggles["agentMaster"] in SUGGESTS_SWITCHING_ON[key], key
+
+
+@pytest.mark.parametrize("locale", PROMPT_KEYS)
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_desktop_uses_shared_prefix_without_reinterpreting_rendered_card(monkeypatch, locale, enabled):
+    from unittest.mock import Mock
+    from config.prompts.character_dialogue import build_character_dialogue_prompt, PLATFORM_DIALOGUE_BOUNDARY
+    from main_logic.core import notify
+
+    shared = Mock(wraps=build_character_dialogue_prompt)
+    monkeypatch.setattr(notify, "build_character_dialogue_prompt", shared)
+    session = _Session(_flags(enabled), user_language=locale)
+    # This is already-rendered character text. Literal examples are not templates.
+    card = 'literal {MASTER_NAME} / {LANLAN_NAME} / {"key": 1}'
+    session.lanlan_prompt = card
+    parts = await session._build_initial_prompt_parts()
+    expected = (SESSION_INIT_PROMPT_AGENT[locale] if enabled else SESSION_INIT_PROMPT[locale]).format(name=NAME)
+    if not enabled:
+        expected += SESSION_INIT_NO_NEKOPOWER[locale]
+    assert parts.head == expected + card
+    assert PLATFORM_DIALOGUE_BOUNDARY not in parts.head
+    shared.assert_called_once_with(NAME, card, language=locale,
+                                   task_mode="enabled" if enabled else "disabled")

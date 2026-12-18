@@ -708,7 +708,8 @@ class TrustSnapshot:
 
         True iff the pool is loaded, ``account_id`` resolves to the persisted
         ``owner_entity_id``, that entity is not forgotten, and the account's
-        platform declares ``actor_scope == "global"``.
+        platform declares ``actor_scope == "global"``. Only an absent
+        owner_scope has legacy global meaning; explicit invalid values deny.
         """
         if not self._loaded:
             return False
@@ -723,7 +724,23 @@ class TrustSnapshot:
             return False
         platform = account_platform(normalized)
         scope = self.platform_identity_scope(platform)
-        return scope.get("actor_scope") == "global"
+        entity = (self._pool.get("entities") or {}).get(owner_id) or {}
+        record = (entity.get("accounts") or {}).get(normalized) or {}
+        return scope.get("actor_scope") == "global" and record.get("owner_scope", "global") == "global"
+
+    def is_owner_dm_account(self, account_id: Any) -> bool:
+        """Global account grants include DM access, regardless of platform scope.
+
+        The platform actor-scope guard still applies to group/global identity in
+        is_owner_account. Only absent legacy scopes default to global here too.
+        """
+        normalized = normalize_account_id(account_id)
+        owner_id = self.owner_entity_id
+        if not self._loaded or not normalized or not owner_id or self.entity_of(normalized) != owner_id:
+            return False
+        entity = (self._pool.get("entities") or {}).get(owner_id) or {}
+        record = (entity.get("accounts") or {}).get(normalized, {})
+        return record.get("owner_scope", "global") in ("global", "dm_only")
 
     def owner_summary(self) -> dict[str, Any]:
         """Read-only summary of the persisted owner entity and its bound accounts."""
@@ -740,7 +757,9 @@ class TrustSnapshot:
                     "bound_at": (rec or {}).get("bound_at"),
                     "bound_by": (rec or {}).get("bound_by"),
                     "actor_scope": scope.get("actor_scope") or "unknown",
-                    "is_owner": scope.get("actor_scope") == "global",
+                    "is_owner": self.is_owner_account(acc_id),
+                    "is_owner_dm": self.is_owner_dm_account(acc_id),
+                    "owner_scope": (rec or {}).get("owner_scope", "global"),
                 })
         return {
             "loaded": self._loaded,
@@ -946,6 +965,7 @@ class TrustSnapshot:
             "known": bool(record),
             "loaded": self._loaded,
             "is_owner": self.is_owner_account(normalized),
+            "is_owner_dm": self.is_owner_dm_account(normalized),
             "entity_id": entity_id,
             "platform": account_platform(normalized),
             "barrier_pending": self.barrier_pending(
@@ -1607,6 +1627,14 @@ def _merge_entities_locked(
     moving = list((absorbed.get("accounts") or {}).keys())
     for platform in {account_platform(account) for account in moving}:
         _account_limit_guard(survivor, platform, moving)
+    # Identity equivalence is not an owner grant. Preserve the owner's existing
+    # records, but explicitly deny newly joining accounts (missing scope is only
+    # for legacy owner data). This must work whichever entity survives the merge.
+    owner_id = draft.resolve_entity(draft.pool.get("owner_entity_id"))
+    if owner_id in {a, b}:
+        incoming = record_b if owner_id == a else record_a
+        for record in incoming["accounts"].values():
+            record["owner_scope"] = None
     for account_id, record in (absorbed.get("accounts") or {}).items():
         # Structurally guaranteed disjoint: ``account_index`` is a function and
         # the key is the immutable ``account_id``, so no path can give one
@@ -1723,6 +1751,8 @@ def _bind_locked(
     entity["accounts"][account_id] = normalize_account_record(
         account_id, {"bound_at": now, "bound_by": bound_by},
     )
+    if target == draft.resolve_entity(draft.pool.get("owner_entity_id")):
+        entity["accounts"][account_id]["owner_scope"] = None
     entity["updated_at"] = now
     draft.pool["account_index"][account_id] = target
     return True, {"entity_id": target, "changed": True, "bound_by": bound_by}
@@ -1791,6 +1821,7 @@ def _unbind_locked(
     # starts lying precisely when someone undoes a mistake, which is the moment
     # it most needs to be trusted.
     record.pop("bound_by", None)
+    record.pop("owner_scope", None)
     fresh["accounts"][account_id] = record
     draft.pool["account_index"][account_id] = candidate
     remaining_adjustment = sum(
@@ -2051,7 +2082,31 @@ _OWNER_BOUND_BY_VALUES = frozenset({"user_ui", "user_pairing_code"})
 async def abind_owner_account(
     account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
 ) -> dict[str, Any]:
-    """Bind an external account into the single persisted owner entity. HUMAN-TRIGGERED ONLY.
+    """Human owner grant; promoting existing ungranted members requires ``user_ui``."""
+    source_tag = str(bound_by or "").strip()
+    if source_tag not in _OWNER_BOUND_BY_VALUES:
+        raise TrustIdentityError("invalid bound_by for owner binding")
+    return await _abind_owner_account(account_id, bound_by=source_tag, require_unlinked=require_unlinked)
+
+
+async def abind_dm_owner_account(account_id: Any) -> dict[str, Any]:
+    """Record a verified login result, including first-owner DM-only onboarding.
+
+    Trusted callers must use the provider-verified scanner/account identity from
+    a locally initiated login, never an ID supplied by an incoming message.
+    Service authentication alone is not proof of account ownership. Bootstrap is
+    intentional: no prior manual owner is required, but co-linked accounts are
+    rejected and later identity links do not inherit owner grants.
+    """
+    return await _abind_owner_account(account_id, bound_by="service_dm_attest",
+                                     require_unlinked=True, owner_scope="dm_only")
+
+
+async def _abind_owner_account(
+    account_id: Any, *, bound_by: str, require_unlinked: bool | None = None,
+    owner_scope: str = "global",
+) -> dict[str, Any]:
+    """Bind a human-approved account or a service-attested DM login result.
 
     When ``require_unlinked`` is True (the default for ``user_pairing_code``),
     refuses to bind an account that currently shares a non-owner entity with
@@ -2062,7 +2117,9 @@ async def abind_owner_account(
     if normalized is None:
         raise TrustIdentityError("invalid account_id")
     source_tag = str(bound_by or "").strip()
-    if source_tag not in _OWNER_BOUND_BY_VALUES:
+    if source_tag not in _OWNER_BOUND_BY_VALUES and not (
+        source_tag == "service_dm_attest" and owner_scope == "dm_only" and require_unlinked is True
+    ):
         raise TrustIdentityError("invalid bound_by for owner binding")
     effective_require_unlinked = (
         source_tag == "user_pairing_code" if require_unlinked is None else bool(require_unlinked)
@@ -2141,11 +2198,46 @@ async def abind_owner_account(
             "added_accounts": sorted(post_accounts - pre_owner_accounts),
         }
 
-    persisted, value = await asyncio.to_thread(_with_pool_write, _mutator)
+    def scoped_mutator(draft):
+        owner_id = draft.resolve_entity(draft.pool.get("owner_entity_id"))
+        if owner_id and owner_id not in draft.pool["forgotten"] and draft.entity_of(normalized) == owner_id:
+            record = draft.entity(owner_id)["accounts"][normalized]
+            # Check before _mutator can change provenance. Only genuinely missing
+            # legacy scopes default to global; explicit invalid values do not.
+            if owner_scope == "dm_only" and record.get("owner_scope", "global") == "global":
+                return False, {
+                    "entity_id": owner_id, "owner_entity_id": owner_id,
+                    "changed": False, "bound_by": record.get("bound_by"),
+                    "added_accounts": [],
+                }
+            # Pairing rollback treats existing entity members as pre-authorized.
+            # Never grant a new scope to such a member: a lost bind response
+            # could otherwise leave an untracked grant after code rejection.
+            if source_tag == "user_pairing_code" and record.get("owner_scope", "global") != "global":
+                raise TrustIdentityError(
+                    "account lacks a global grant; global authorization requires explicit user_ui binding",
+                    status_code=409,
+                )
+        changed, value = _mutator(draft)
+        owner = draft.entity(value["owner_entity_id"])
+        # First-owner bootstrap can adopt a pre-linked entity too. Grant only
+        # the requested account; legacy missing-scope compatibility must not
+        # turn newly adopted co-linked accounts into additional owners.
+        for account_id in value["added_accounts"]:
+            if account_id != normalized:
+                owner["accounts"][account_id]["owner_scope"] = None
+        record = owner["accounts"][normalized]
+        changed = changed or record.get("owner_scope") != owner_scope
+        record["owner_scope"] = owner_scope
+        value["changed"] = changed
+        return changed, value
+
+    persisted, value = await asyncio.to_thread(_with_pool_write, scoped_mutator)
     result = dict(value or {})
     result["persisted"] = bool(persisted)
     result["account_id"] = normalized
     result["is_owner"] = trust_snapshot().is_owner_account(normalized)
+    result["is_owner_dm"] = trust_snapshot().is_owner_dm_account(normalized)
     return result
 
 

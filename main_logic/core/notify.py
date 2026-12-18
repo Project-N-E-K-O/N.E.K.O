@@ -65,13 +65,11 @@ from fastapi import WebSocketDisconnect
 from config import TOOL_SERVER_PORT
 from config.prompts.prompts_sys import (
     _loc,
-    SESSION_INIT_PROMPT,
-    SESSION_INIT_PROMPT_AGENT,
-    SESSION_INIT_NO_NEKOPOWER,
     AGENT_TASKS_HEADER,
     AGENT_TASKS_NOTICE,
     normalize_sys_prompt_locale,
 )
+from config.prompts.character_dialogue import build_character_dialogue_prompt
 from utils.language_utils import normalize_language_code, is_supported_language_code
 from utils.llm_client import StaticPrefixText
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
@@ -330,24 +328,12 @@ class NotifyMixin:
         """
         # prompts_sys keys: zh / zh-TW / en ... A short code would fold zh-TW into zh.
         _lang = normalize_sys_prompt_locale(self.user_language)
-        if self._is_agent_enabled():
-            # The opening names no capabilities and no plugins, on purpose: a
-            # list here breaks character, and what can be done is answered by
-            # the task tools' receipts.
-            head = (
-                _loc(SESSION_INIT_PROMPT_AGENT, _lang).format(name=self.lanlan_name)
-                + self.lanlan_prompt
-            )
-        else:
-            # With the NekoPower master switch off there is no task tool and no
-            # turn check: say so in the opening, or she promises what nothing will
-            # do. Only the master switch is looked at (owner, 2026-11-26): the task
-            # agent starts with it alone.
-            head = (
-                _loc(SESSION_INIT_PROMPT, _lang).format(name=self.lanlan_name)
-                + _loc(SESSION_INIT_NO_NEKOPOWER, _lang)
-                + self.lanlan_prompt
-            )
+        # Share only the identity prefix, not desktop state or external-channel
+        # restrictions. The desktop character card has already been rendered.
+        head = build_character_dialogue_prompt(
+            self.lanlan_name, self.lanlan_prompt, language=_lang,
+            task_mode="enabled" if self._is_agent_enabled() else "disabled",
+        )
         # Running tasks, bans and recent topics: the tasks come back empty
         # when the agent server does not answer in time, bans are listed by
         # when they were last seen, topics cover only the last few minutes.
