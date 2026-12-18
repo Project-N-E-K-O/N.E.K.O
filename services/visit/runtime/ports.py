@@ -216,9 +216,22 @@ class SessionProcess:
     track_write: Callable[[asyncio.Future], None]
     track_cleanup: Callable[[asyncio.Future], None]
     memory: Callable[[], SessionMemory]
+    new_room: Callable[..., Any]
+    new_journal: Callable[..., Any]
+    side_rank: Callable[[], dict[str, int]]
+    run_debrief: Callable[..., Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class SessionNames:
+    """Resolve display labels through the same host in hello, activation and speech."""
+
     short_code: Callable[[str], str]
     prompt_lang: Callable[[], str | None]
-    run_debrief: Callable[..., Awaitable[None]]
+    speaker_label: Callable[[str, str | None], str]
+    protected_live: Callable[..., Iterable[str]]
+    protected_display: Callable[..., Iterable[str]]
+    sanitize_display: Callable[..., str | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,8 +251,24 @@ class SessionTimeouts:
     session_close: Callable[[], float]
     shutdown: Callable[[], float]
     shutdown_room_cancel: Callable[[], float]
+    pump_idle: Callable[[], float]
+    handoff_poll: Callable[[], float]
+    voice_off_send: Callable[[], float]
+    voice_off_page: Callable[[], float]
+    renew_retry_base: Callable[[], float]
+    renew_retry_max: Callable[[], float]
+    voice_status_throttle: Callable[[], float]
+    preflight: Callable[[], float]
+    sdk: Callable[[], float]
+    ending_soon: Callable[[], float]
+    idle: Callable[[], float]
+    max_duration: Callable[[], float]
+    reconnect: Callable[[], float]
+    time_up_wrap_up: Callable[[], float]
+    inbox_handoff: Callable[[], float]
 
 
+names = HostBinding(SessionNames)
 process = HostBinding(SessionProcess)
 transport = HostBinding(SessionTransport)
 timeouts = HostBinding(SessionTimeouts)

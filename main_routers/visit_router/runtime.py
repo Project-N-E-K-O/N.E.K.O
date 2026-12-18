@@ -59,6 +59,7 @@ from config.visit_settings import (  # noqa: F401
     VISIT_VIDEO_TIER_DEFAULT,
     VISIT_VOICE_DEFAULT,
 )
+from main_logic.visit import sanitize
 from main_logic.visit.liveness import VisitLiveness
 from main_logic.visit.limits import PeerRateLimiter, TokenBucket
 from main_logic.visit.outbox import (
@@ -97,20 +98,12 @@ from main_routers.visit_router.transport_ws import (
     register_transport_session,
     unregister_transport_session,
 )
-from main_routers.visit_router.transcript_upload import UploadJournal  # noqa: F401
+from main_routers.visit_router.transcript_upload import UploadJournal
 from main_routers.visit_router import local_context, transport_ws
 from services.visit.runtime import ports as _ports
-from services.visit.runtime.finalize import _HANDOFF_POLL_S, _VOICE_OFF_PAGE_S, _VOICE_OFF_SEND_S  # noqa: F401
 from services.visit.runtime.ports import logger
 from services.visit.runtime.scene import _CAT_ACTION_KINDS, _U32_MAX  # noqa: F401
-from services.visit.runtime.session import (  # noqa: F401
-    VisitRuntime,
-    _CAT_ASSET_IDS,
-    _PUMP_IDLE_S,
-    _RENEW_RETRY_BASE_S,
-    _RENEW_RETRY_MAX_S,
-    _VOICE_STATUS_THROTTLE_S,
-)
+from services.visit.runtime.session import VisitRuntime, _CAT_ASSET_IDS  # noqa: F401
 from utils.takeover_lease import (  # noqa: F401
     LeasePhase,
     TakeoverConflictError,
@@ -137,6 +130,13 @@ from utils.visit_wire import (  # noqa: F401
     VISIT_CAT_SCENE_VERSION,
 )
 
+_PUMP_IDLE_S = 0.25
+_HANDOFF_POLL_S = 0.25
+_VOICE_OFF_SEND_S = 1.0
+_VOICE_OFF_PAGE_S = 2.5  # Bound the voice-off display write before releasing the private TTS chain.
+_RENEW_RETRY_BASE_S = 5.0
+_RENEW_RETRY_MAX_S = 60.0
+_VOICE_STATUS_THROTTLE_S = 5.0
 _INTERRUPT_MAIN_TURN_S = 3.0
 _CLOSE_WAIT_S = VISIT_LEAVE_GAP_GRACE_S * 2 + 2.0
 # Total VISIT_SHUTDOWN_BUDGET_S bounds every independently capped _SHUTDOWN_TASK_WAIT_S step by remaining total time.
@@ -1245,6 +1245,18 @@ def _memory_ports() -> _ports.SessionMemory:
     )
 
 
+def _new_room(*args, **kwargs):
+    from main_logic.visit.room import VisitRoom
+
+    return VisitRoom(*args, **kwargs)
+
+
+def _side_rank() -> dict[str, int]:
+    from main_logic.visit.memory_commit import SIDE_RANK
+
+    return SIDE_RANK
+
+
 def _short_code(uid: str) -> str:
     from main_logic.visit.subjects import derive_short_code
 
@@ -1258,46 +1270,55 @@ async def _run_debrief(rt: VisitRuntime, *, input_stamp: float) -> None:
 
 
 _ports.transport.install(_ports.SessionTransport(
-    new_session=_Transport,
+    new_session=lambda rt: _Transport(rt),
     register=lambda session: register_transport_session(session),
     unregister=lambda session: unregister_transport_session(session),
     is_attached=lambda visit_id, side: transport_ws.is_transport_attached(visit_id, side),
-    credentials_message=build_credentials_message,
+    credentials_message=lambda *args, **kw: build_credentials_message(*args, **kw),
     new_grant=lambda *args, **kw: cr.VisitGrant(*args, **kw),
-    new_liveness=VisitLiveness,
-    new_outbox=VisitOutbox,
-    new_sequencer=InboxSequencer,
-    new_limiter=PeerRateLimiter,
-    new_bucket=TokenBucket.full,
+    new_liveness=lambda side, now: VisitLiveness(side, now),
+    new_outbox=lambda *args, **kw: VisitOutbox(*args, **kw),
+    new_sequencer=lambda **kw: InboxSequencer(**kw),
+    new_limiter=lambda **kw: PeerRateLimiter(**kw),
+    new_bucket=lambda *args, **kw: TokenBucket.full(*args, **kw),
     pause_peer_absent=PAUSE_PEER_ABSENT,
     pause_peer_away=PAUSE_PEER_AWAY,
     pause_self_reconnect=PAUSE_SELF_RECONNECT,
-    take_codec=_take_livekit_codec,
-    prefer_vp8=_prefer_vp8,
+    take_codec=lambda: _take_livekit_codec(),
+    prefer_vp8=lambda: _prefer_vp8(),
 ))
 _ports.process.install(_ports.SessionProcess(
     defaults=lambda: runtime_deps(),
-    make_inbox=_make_inbox,
+    make_inbox=lambda: _make_inbox(),
     cat_scene_enabled=lambda: VISIT_CAT_SCENE_ENABLED,
-    register=_register,
-    unregister=_unregister,
-    remember_recent=_remember_recent,
+    register=lambda rt: _register(rt),
+    unregister=lambda rt: _unregister(rt),
+    remember_recent=lambda rt: _remember_recent(rt),
     is_live=lambda visit_id: is_visit_live(visit_id),
     account_epoch=lambda: account_epoch(),
     stop_generation=lambda: _stop_gen,
-    stopped_since=_stopped_since,
-    spawn_background=spawn_visit_background,
-    detach=_detach,
-    keep_detached=_keep_detached,
-    retry_record=_retry_record_account,
+    stopped_since=lambda gen: _stopped_since(gen),
+    spawn_background=lambda uid, factory: spawn_visit_background(uid, factory),
+    detach=lambda coro: _detach(coro),
+    keep_detached=lambda task: _keep_detached(task),
+    retry_record=lambda *args, **kw: _retry_record_account(*args, **kw),
     track_credentials=lambda task: _track(_credential_requests, task),
     track_room_cancel=lambda task: _track(_room_cancels, task),
     track_write=lambda write: _track(_awaited_writes, write),
     track_cleanup=lambda task: _track(_outbox_cleanups, task),
-    memory=_memory_ports,
-    short_code=_short_code,
+    memory=lambda: _memory_ports(),
+    new_room=lambda *args, **kw: _new_room(*args, **kw),
+    new_journal=lambda root, visit_id: UploadJournal(root, visit_id),
+    side_rank=lambda: _side_rank(),
+    run_debrief=lambda *args, **kw: _run_debrief(*args, **kw),
+))
+_ports.names.install(_ports.SessionNames(
+    short_code=lambda uid: _short_code(uid),
     prompt_lang=lambda: local_context.prompt_lang(),
-    run_debrief=_run_debrief,
+    speaker_label=lambda speaker, lang: local_context.speaker_label(speaker, lang),
+    protected_live=lambda *args: local_context.protected_live_display_names(*args),
+    protected_display=lambda *args: local_context.protected_display_names(*args),
+    sanitize_display=lambda *args, **kw: sanitize.sanitize_display_name(*args, **kw),
 ))
 _ports.timeouts.install(_ports.SessionTimeouts(
     activation=lambda: VISIT_ACTIVATION_ALLOWANCE_S,
@@ -1313,6 +1334,21 @@ _ports.timeouts.install(_ports.SessionTimeouts(
     session_close=lambda: _SESSION_CLOSE_S,
     shutdown=lambda: VISIT_SHUTDOWN_BUDGET_S,
     shutdown_room_cancel=lambda: _SHUTDOWN_ROOM_CANCEL_S,
+    pump_idle=lambda: _PUMP_IDLE_S,
+    handoff_poll=lambda: _HANDOFF_POLL_S,
+    voice_off_send=lambda: _VOICE_OFF_SEND_S,
+    voice_off_page=lambda: _VOICE_OFF_PAGE_S,
+    renew_retry_base=lambda: _RENEW_RETRY_BASE_S,
+    renew_retry_max=lambda: _RENEW_RETRY_MAX_S,
+    voice_status_throttle=lambda: _VOICE_STATUS_THROTTLE_S,
+    preflight=lambda: VISIT_CAPS_PREFLIGHT_TIMEOUT_S,
+    sdk=lambda: VISIT_CAPS_SDK_TIMEOUT_S,
+    ending_soon=lambda: VISIT_ENDING_SOON_S,
+    idle=lambda: VISIT_IDLE_TIMEOUT_S,
+    max_duration=lambda: VISIT_MAX_DURATION_S,
+    reconnect=lambda: VISIT_SELF_RECONNECT_S,
+    time_up_wrap_up=lambda: VISIT_TIME_UP_WRAP_UP_S,
+    inbox_handoff=lambda: VISIT_INBOX_HANDOFF_ABS_MAX_S,
 ))
 _wire_upload_hooks()
 

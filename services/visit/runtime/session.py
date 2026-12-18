@@ -51,25 +51,17 @@ from pathlib import Path
 from typing import Any, Optional
 
 from config.visit_settings import (
-    VISIT_CAPS_PREFLIGHT_TIMEOUT_S,
-    VISIT_CAPS_SDK_TIMEOUT_S,
     VISIT_CROP_DEFAULT,
-    VISIT_ENDING_SOON_S,
-    VISIT_IDLE_TIMEOUT_S,
-    VISIT_MAX_DURATION_S,
     VISIT_MEMORY_DEFAULT,
     VISIT_PEER_MOTION_PER_S,
     VISIT_PEER_WORLD_PER_S,
-    VISIT_SELF_RECONNECT_S,
     VISIT_SPOOL_DIRNAME,
-    VISIT_TIME_UP_WRAP_UP_S,
     VISIT_VIDEO_TIER_DEFAULT,
     VISIT_VOICE_DEFAULT,
 )
 from services.visit import credentials as cr
 from services.visit import inbox_handoff
 from services.visit.line_speaker import SpeechRouter, VoiceState
-from services.visit.local_context import protected_display_names, protected_live_display_names
 from services.visit.runtime_common import (
     EXPLICIT_VENDOR_LEAVES,
     KICKED_VENDOR_REASONS,
@@ -82,8 +74,6 @@ from services.visit.runtime_common import (
     PHASE_PENDING,
     side_prefix,
 )
-from services.visit.sanitize import sanitize_display_name
-from services.visit.transcript_upload import UploadJournal
 from utils.takeover_lease import (
     LeasePhase,
     TakeoverKind,
@@ -95,17 +85,11 @@ from utils.takeover_lease import (
 from utils.visit_wire import VISIT_CAT_SCENE_VERSION
 
 from .finalize import FinalizeMixin
-from .history import SIDE_RANK
-from .ports import RuntimeDeps, VisitHost, logger, process, timeouts, transport
+from .ports import RuntimeDeps, VisitHost, logger, names, process, timeouts, transport
 from .receive import PeerInfo, ReceiveMixin
-from .room import VisitRoom
 from .scene import CatSceneMixin
 from .talk import TalkMixin
 
-_PUMP_IDLE_S = 0.25
-_RENEW_RETRY_BASE_S = 5.0
-_RENEW_RETRY_MAX_S = 60.0
-_VOICE_STATUS_THROTTLE_S = 5.0
 _CAT_ASSET_IDS = frozenset({"dev_neko", "yui_neko"})
 
 
@@ -162,7 +146,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         self.sequencer = transport().new_sequencer(on_early=self._on_early_wrap_up,
                                         peer_ln_prefix=side_prefix(self.peer_side))
         self.limiter = transport().new_limiter(clock=clock)
-        self.journal = UploadJournal(self.config_dir, visit_id)
+        self.journal = process().new_journal(self.config_dir, visit_id)
         self.speech_router = SpeechRouter()
         self.transport = transport().new_session(self)
         self.room = None
@@ -206,7 +190,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         self.preflight_ok: Optional[bool] = None
         self.video_ok = False
         self.codecs: list[str] = []
-        self._preflight_deadline: Optional[float] = now + VISIT_CAPS_PREFLIGHT_TIMEOUT_S
+        self._preflight_deadline: Optional[float] = now + timeouts().preflight()
         self._sdk_deadline: Optional[float] = None
         self._join_deadline: Optional[float] = None
         self.joined = False
@@ -472,7 +456,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
                 return None
             if not task.result() or self.finalizing or gen != self._page_gen:
                 return None
-            self._sdk_deadline = self.clock() + VISIT_CAPS_SDK_TIMEOUT_S
+            self._sdk_deadline = self.clock() + timeouts().sdk()
         else:
             creds = self.grant.current
             if creds.ticket_expired(wall_now=self.wall()):
@@ -490,7 +474,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
                 return None
             now = self.clock()
             remaining = (self.liveness.page_reload_deadline() or math.inf) - now
-            self._sdk_deadline = now + max(0.0, min(VISIT_CAPS_SDK_TIMEOUT_S, remaining))
+            self._sdk_deadline = now + max(0.0, min(timeouts().sdk(), remaining))
         return self._credentials_message(refresh=False)
 
     def _codec(self) -> str:
@@ -716,7 +700,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
             return
         if not self.joined and self._join_deadline is None:
             # Capability success is not room-entry success: no joined within 25s ends relay_lost without issuing invitations.
-            self._join_deadline = self.clock() + VISIT_SELF_RECONNECT_S
+            self._join_deadline = self.clock() + timeouts().reconnect()
 
     # ── transport state ─────────────────────────────────────────────
 
@@ -809,7 +793,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
             elif self._sdk_ok and self._join_deadline is None:
                 # New connection passed gate 3 while joined was still true, without its own joined report: install entry deadline,
                 # ending relay_lost if no join arrives rather than waiting forever.
-                self._join_deadline = self.clock() + VISIT_SELF_RECONNECT_S
+                self._join_deadline = self.clock() + timeouts().reconnect()
             return
         if self.peer is not None:
             # Peer hello arrived earlier, verified, and entered reception waiting; verification owns phase/deadline, never reset them.
@@ -1078,7 +1062,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
             try:
                 # Keep the wait in this task: an arriving kick must not
                 # swallow external cancellation of a retired session.
-                async with asyncio.timeout(_PUMP_IDLE_S):
+                async with asyncio.timeout(timeouts().pump_idle()):
                     await self._kick_event.wait()
             except asyncio.TimeoutError:
                 pass  # Without kicks, flush at ordinary idle intervals.
@@ -1178,19 +1162,19 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         if self.started_at_mono is None or self.room is None:
             return
         elapsed = now - self.started_at_mono
-        if elapsed >= VISIT_MAX_DURATION_S:
+        if elapsed >= timeouts().max_duration():
             self.request_finalize("max_duration")
             return
-        if not self._ending_soon_sent and elapsed >= VISIT_MAX_DURATION_S - VISIT_ENDING_SOON_S:
+        if not self._ending_soon_sent and elapsed >= timeouts().max_duration() - timeouts().ending_soon():
             self._ending_soon_sent = True
-            ends_at = (self.started_at_wall or self.wall()) + VISIT_MAX_DURATION_S
+            ends_at = (self.started_at_wall or self.wall()) + timeouts().max_duration()
             self.spawn(self.push("ending_soon", ends_at=ends_at))
-        if not self._time_up_sent and elapsed >= VISIT_MAX_DURATION_S - VISIT_TIME_UP_WRAP_UP_S:
+        if not self._time_up_sent and elapsed >= timeouts().max_duration() - timeouts().time_up_wrap_up():
             self._time_up_sent = True
             self.apply_effects(self.room.on_time_up(now))
             return
         if (self.room.phase == "active" and self.last_text_at is not None and not self.room.peer_hidden
-                and now - self.last_text_at >= VISIT_IDLE_TIMEOUT_S):
+                and now - self.last_text_at >= timeouts().idle()):
             self.request_finalize("idle_timeout")
 
     def _check_cat_duration(self, now: float) -> None:
@@ -1198,12 +1182,12 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
         if self.started_at_mono is None:
             return
         elapsed = now - self.started_at_mono
-        if elapsed >= VISIT_MAX_DURATION_S:
+        if elapsed >= timeouts().max_duration():
             self.request_finalize("max_duration")
             return
-        if not self._ending_soon_sent and elapsed >= VISIT_MAX_DURATION_S - VISIT_ENDING_SOON_S:
+        if not self._ending_soon_sent and elapsed >= timeouts().max_duration() - timeouts().ending_soon():
             self._ending_soon_sent = True
-            ends_at = (self.started_at_wall or self.wall()) + VISIT_MAX_DURATION_S
+            ends_at = (self.started_at_wall or self.wall()) + timeouts().max_duration()
             self.spawn(self.push("ending_soon", ends_at=ends_at))
 
     async def _renew_grant(self) -> None:
@@ -1221,7 +1205,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
                            getattr(exc, "code", None) or type(exc).__name__)
             # Back off transient errors rather than retry every tick, amplifying outages with dozens of requests per visit/minute.
             self._renew_failures += 1
-            delay = min(_RENEW_RETRY_MAX_S, _RENEW_RETRY_BASE_S * 2 ** (self._renew_failures - 1))
+            delay = min(timeouts().renew_retry_max(), timeouts().renew_retry_base() * 2 ** (self._renew_failures - 1))
             self._renew_retry_at = self.clock() + delay
         finally:
             self._renew_task = None
@@ -1369,17 +1353,17 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
             return
         self.memory_enabled = bool(settings.get("visitMemoryEnabled", VISIT_MEMORY_DEFAULT))
         self.voice = VoiceState(enabled=bool(settings.get("visitVoiceEnabled", VISIT_VOICE_DEFAULT)))
-        self.lang = process().prompt_lang()
+        self.lang = names().prompt_lang()
         ctx = await self.deps.character_context()
         if self.finalizing:
             return
         self.family_names = tuple(getattr(ctx, "family_names", ()) or ())
         self.char_names = tuple(getattr(ctx, "char_names", ()) or ())
-        protected = protected_live_display_names(self.lang, self.family_names)
-        ui_display = sanitize_display_name(peer.raw_display, protected_names=protected) or ""
+        protected = names().protected_live(self.lang, self.family_names)
+        ui_display = names().sanitize_display(peer.raw_display, protected_names=protected) or ""
         peer.ui_display = ui_display
-        peer.display = ui_display or f"{self.speaker_label('peer_cat')} {process().short_code(peer.uid)}".strip()
-        memory_protected = protected_display_names(self.lang, self.family_names, self.char_names)
+        peer.display = ui_display or f"{self.speaker_label('peer_cat')} {names().short_code(peer.uid)}".strip()
+        memory_protected = names().protected_display(self.lang, self.family_names, self.char_names)
         subjects = memory.recall_subjects({
             "own_uid": creds.visit_uid, "peer_uid": peer.uid, "peer_char_tag": peer.char_tag,
         })
@@ -1419,7 +1403,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
                 reason = self.finalize_reason or "route_end"
                 process().spawn_background(self.character_uid, lambda: self._finalize_late_spool(reason))
             return
-        self.room = VisitRoom(self.side, peer_crop=peer.crop, rng=self.deps.rng,
+        self.room = process().new_room(self.side, peer_crop=peer.crop, rng=self.deps.rng,
                               reply_gap_s=self.deps.reply_gap_s,
                               human_reply_grace_s=self.deps.human_reply_grace_s)
         self.activated = True
@@ -1527,7 +1511,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
 
     async def _voice_unavailable(self) -> None:
         now = self.clock()
-        if now - self._last_voice_status >= _VOICE_STATUS_THROTTLE_S:
+        if now - self._last_voice_status >= timeouts().voice_status_throttle():
             self._last_voice_status = now
             await self.status("VISIT_VOICE_UNAVAILABLE")
 
@@ -1555,7 +1539,8 @@ class VisitRuntime(ReceiveMixin, TalkMixin, CatSceneMixin, FinalizeMixin):
             if record.get("kind") == "line":
                 rows.append({"lp": record["lp"], "side": record["side"], "from": record["speaker"],
                              "ts": record["ts"], "text": record["text"], "truncated": record["truncated"]})
-        rows.sort(key=lambda r: (r["lp"], SIDE_RANK.get(r["side"], 2)))
+        side_rank = process().side_rank()
+        rows.sort(key=lambda r: (r["lp"], side_rank.get(r["side"], 2)))
         return rows
 
     def transcript_records(self) -> list[dict]:

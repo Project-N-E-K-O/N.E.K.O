@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import typing
 from contextlib import asynccontextmanager
@@ -119,3 +120,42 @@ async def test_debrief_commit_keeps_legacy_lifecycle_and_lock_order(monkeypatch)
     assert await diary.run_commit(visit_id, "http") == (200, {"ok": True})
     assert events == ["enter", "commit", "leave"]
     assert not diary._visit_lock(visit_id).locked()
+
+
+@pytest.mark.asyncio
+async def test_debrief_looks_up_current_display_owner_and_record_builder(monkeypatch):
+    from main_routers.visit_router import accounts
+
+    host = object()
+    state = {"own_uid": "acct", "own_char_uid": "role"}
+    monkeypatch.setattr(accounts, "own_visit_uid", AsyncMock(return_value="acct"))
+    monkeypatch.setattr(debrief, "_own_char", AsyncMock(return_value="new-name"))
+    monkeypatch.setattr(debrief, "_host", Mock(return_value=host))
+    assert await diary._target(state) == ("new-name", host)
+    debrief._host.assert_called_once_with("new-name")
+
+    build = AsyncMock(side_effect=LookupError("sentinel"))
+    monkeypatch.setattr(debrief, "build_debrief_record", build)
+    lines = [{"from": "own_cat", "text": "test"}]
+    rt = SimpleNamespace(_replay_lines=lambda: lines, lang="en")
+    with pytest.raises(LookupError, match="sentinel"):
+        await diary.run_debrief(rt, input_stamp=0)
+    build.assert_awaited_once_with(lines, "en")
+
+
+@pytest.mark.asyncio
+async def test_upload_recovery_uses_current_validator_and_matcher(monkeypatch, tmp_path):
+    visit_id = vid(6)
+    doc = {"request": {}}
+    validate = Mock(return_value=True)
+    match = AsyncMock(side_effect=LookupError("sentinel"))
+    monkeypatch.setattr(transcript_upload, "sealed_upload_doc_usable", validate)
+    monkeypatch.setattr(transcript_upload, "sealed_upload_doc_matches_state", match)
+    monkeypatch.setattr(transcript_upload, "_load_json", lambda path: doc)
+    journal = upload.UploadJournal(tmp_path, visit_id)
+    await asyncio.to_thread(journal.sealed_path.parent.mkdir, parents=True, exist_ok=True)
+    await asyncio.to_thread(journal.sealed_path.touch)
+    with pytest.raises(LookupError, match="sentinel"):
+        await upload.attempt_upload(visit_id, config_dir=tmp_path)
+    validate.assert_called_once_with(doc, visit_id)
+    match.assert_awaited_once_with(tmp_path, visit_id, doc)

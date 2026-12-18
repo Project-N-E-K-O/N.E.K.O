@@ -18,16 +18,12 @@ from __future__ import annotations
 
 import asyncio  # noqa: F401
 
-from config.visit_settings import VISIT_LLM_TIMEOUT_S
+from config.visit_settings import VISIT_CEREMONY_TIMEOUT_S, VISIT_GOODBYE_LLM_TIMEOUT_S, VISIT_LLM_TIMEOUT_S
 from main_routers.visit_router import session_pool
 from services.visit.runtime import talk as _svc
 from services.visit.runtime.talk import (  # noqa: F401
     _await_stray,
-    _BUSY_RETRY_S,
     _drop_new_messages,
-    _HOME_TURN_START_S,
-    _HOME_TURN_WAIT_S,
-    _LINE_CLOSE_WAIT_S,
     _LineRun,
     _purge_untracked,
     _settle_or_abandon,
@@ -64,8 +60,6 @@ from services.visit.runtime.talk import (  # noqa: F401
     strip_emotion_tags,
     TalkMixin,
     trim_visit_history,
-    VISIT_CEREMONY_TIMEOUT_S,
-    VISIT_GOODBYE_LLM_TIMEOUT_S,
     VISIT_HUMAN_LINE_MAX_TOKENS,
     VISIT_LLM_ERROR_FINALIZE_COUNT,
     VISIT_STREAM_DELTAS,
@@ -74,6 +68,10 @@ from services.visit.runtime.talk import (  # noqa: F401
 )
 from utils.visit_wire import fit_text_to_wire
 
+_BUSY_RETRY_S = 1.0
+_LINE_CLOSE_WAIT_S = 5.0
+_HOME_TURN_WAIT_S = 30.0
+_HOME_TURN_START_S = 3.0
 _LLM_SETTLE_S = 2.0
 
 
@@ -84,10 +82,16 @@ def _mirror_meta(**kwargs) -> dict:
 
 
 _svc.ports.install(_svc.TalkPorts(
-    mirror_meta=_mirror_meta,
+    mirror_meta=lambda **kw: _mirror_meta(**kw),
     close_session=lambda session: session_pool.close_visit_session(session),
     fit_text=lambda *args, **kw: fit_text_to_wire(*args, **kw),
     stream=lambda *args, **kw: _stream_bounded(*args, **kw),
     settle_timeout=lambda: _LLM_SETTLE_S,
     llm_timeout=lambda: VISIT_LLM_TIMEOUT_S,
+    busy_retry=lambda: _BUSY_RETRY_S,
+    line_close=lambda: _LINE_CLOSE_WAIT_S,
+    home_turn_wait=lambda: _HOME_TURN_WAIT_S,
+    home_turn_start=lambda: _HOME_TURN_START_S,
+    ceremony_timeout=lambda: VISIT_CEREMONY_TIMEOUT_S,
+    goodbye_timeout=lambda: VISIT_GOODBYE_LLM_TIMEOUT_S,
 ))
