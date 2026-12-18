@@ -120,26 +120,29 @@ async def run_research(
     async def search(tool_call_id, arguments, signal=None, on_update=None):
         query = str(arguments.get("query") or "").strip()
         rows = []
-        # After reading, a follow-up search may leave only the synthesis turn.
-        # Read one new result now through the same page budget and citation cache.
-        supplement = read_body is not None and bool(bodies) and session.remaining == 1
+        first_new = None
         if query and session.active() and session.remaining:
             for doc in await lookup(query):
                 try:
                     key = session.observe({"title": doc.title, "url": doc.url, "type": doc.kind})
                 except ValueError:
                     continue
-                new = key not in found
+                is_new = key not in found
                 source = found.setdefault(key, doc)
                 row = {"id": key, "title": source.title[:160]}
-                if supplement and new:
-                    supplement = False
-                    text = await read_text(key)
-                    if text.strip():
-                        row["body"] = text
                 rows.append(row)
+                if is_new and first_new is None:
+                    first_new = row
                 if len(rows) == 6:
                     break
+        # A follow-up may leave only the synthesis turn. Prefer one new URL,
+        # then the highest-ranked unread hit. Failed reads also count as attempts.
+        if read_body is not None and bodies and session.remaining == 1:
+            pick = first_new or next((hit for hit in rows if hit["id"] not in bodies), None)
+            if pick is not None:
+                text = await read_text(pick["id"])
+                if text.strip():
+                    pick["body"] = text
         return AgentToolResult(content=[TextContent(text=json.dumps(rows, ensure_ascii=False))])
 
     async def read(tool_call_id, arguments, signal=None, on_update=None):

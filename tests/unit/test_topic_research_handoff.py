@@ -12,12 +12,13 @@ from main_logic.proactive_delivery import (
     ProactiveDeliveryManager,
     resolve_callback_delivery_ack,
 )
-from main_logic.research.session import Brief, Source
+from main_logic.research.session import Brief, ResearchSession, Source
 from main_logic.research.store import ResearchStore
 from main_logic.role_runtime import resources
 from main_logic.role_runtime.runtime import get_runtime, interrupt
 from main_logic.topic import delivery, research
 from main_logic.topic.pipeline import TopicHookPool
+from nekopower.host.local_research import run_research
 from nekopower.runtime.loop import AssistantMessage, ToolCall
 from nekopower.runtime.model import usage_from_metadata
 from nekopower.runtime.tools.web import FetchedPage
@@ -191,3 +192,36 @@ async def test_normal_app_uses_one_temporary_familiar_for_research_and_redeliver
     assert counts["active"] == 0
     store = ResearchStore(path.with_suffix(".research.sqlite3"))
     assert store.read("A", runtime.kernel.role_id, Brief("Winter", "en", ("Winter",))) == report
+
+
+@pytest.mark.parametrize("initial, follow_up, expected", [
+    (DOCS, DOCS[1:], DOCS[1]),
+    (DOCS[:2], DOCS[1:], DOCS[2]),
+    ((replace(DOCS[0], body=""), *DOCS[1:]), DOCS, DOCS[1]),
+])
+async def test_follow_up_prefers_new_page_then_first_unread_hit(initial, follow_up, expected):
+    def step(content):
+        return [assistant_done(AssistantMessage(content=content, model="fake"))]
+
+    # Initial search saw B's title but only A was read. When B and C return,
+    # read C if it is new, otherwise read B. Never spend two reads here.
+    provider = FakeProvider([
+        step([ToolCall(id="a", name="search", arguments={"query": "Winter"})]),
+        step([ToolCall(id="b", name="read", arguments={"id": "1"})]),
+        step([ToolCall(id="c", name="search", arguments={"query": "Lea"})]),
+        step(json.dumps({"summary": "Piano.", "source_ids": ["1", "2", "3"]})),
+    ])
+    lookup = AsyncMock(side_effect=[initial, follow_up])
+    read = AsyncMock(side_effect=lambda doc: doc.body)
+
+    async def execute(brief, session):
+        return await run_research(
+            brief, session, provider=provider, model="fake", system="test",
+            lookup=lookup, read_body=read, on_turn=None,
+        )
+
+    report = await ResearchSession().run(Brief("Winter", "en"), execute)
+    assert [attempt.args[0] for attempt in read.await_args_list] == [initial[0], expected]
+    assert [ref.url for ref in report.sources] == [doc.url for doc in (initial[0], expected) if doc.body]
+    final_hits = json.loads(provider.calls[3][2][-1].text)
+    assert [hit["body"] for hit in final_hits if "body" in hit] == [expected.body]
