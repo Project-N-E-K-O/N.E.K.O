@@ -9,6 +9,7 @@ const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const {
+    readMigratedPartSource,
     runMigratedPartInContext,
 } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
 
@@ -3737,7 +3738,7 @@ test('16. R12 cloud-pr-review R3 fixes: roll-forward resumes paused PNGTuber ren
             gbVm.cleanup();
         }
         // Sidebar return action must also clear _isInReturnState for MMD & VRM symmetrically alongside PNGTuber.
-        const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
+        const buttonsSrc = readMigratedPartSource('static/app/app-buttons.js', { transpile: false });
         assert.ok(
             buttonsSrc.includes("if (kind === 'pngtuber' || kind === 'mmd' || kind === 'vrm')"),
             'handleReturnSessionAction must reset _isInReturnState symmetrically for pngtuber, mmd, and vrm'

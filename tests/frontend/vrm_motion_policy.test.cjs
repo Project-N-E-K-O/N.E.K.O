@@ -1,5 +1,4 @@
 const { readWebSocketSource } = require('../support/websocket-source.cjs');
-const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -124,7 +123,7 @@ assert.equal(allVrmFiles.some(function (name) { return name.endsWith('.vrma'); }
 
 const { readMigratedPartSource } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const websocketSource = readWebSocketSource();
-const buttonsSource = flatDomainScript('static/app/app-buttons.js');
+const buttonsSource = readMigratedPartSource('static/app/app-buttons.js', { transpile: false });
 const bridgeSource = fs.readFileSync(path.join(motionRoot, 'bridge.js'), 'utf8');
 const relaySource = readMigratedPartSource('static/app/app-interpage/guide-message-relay.js', {
     repoRoot: root

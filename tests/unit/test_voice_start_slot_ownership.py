@@ -280,14 +280,14 @@ _MODE_TEST = "_pendingSessionStartMode !== 'audio'"
 
 # file -> (stand-down check, how many points in that flow must call it)
 #
-# app-buttons.js:   after ensureWebSocketOpen, after the start promise, after
+# app-buttons.ts:   after ensureWebSocketOpen, after the start promise, after
 #                   getUserMedia, after the proactive-vision acquisition, and in
 #                   the outer catch.
 # status.ts: before the claim, after ensureWebSocketOpen, after the start
 #                   promise, after showCurrentModel, after the capture awaits,
 #                   and in the catch.
 STAND_DOWN_CHECKS = {
-    "app-buttons.js": ("micStartMustStandDown", 5),
+    "app-buttons.ts": ("micStartMustStandDown", 5),
     "status.ts": ("restartMustStandDown", 6),
 }
 
@@ -359,7 +359,7 @@ def test_each_flow_decides_takeovers_in_exactly_one_place():
         "abortVoiceStartForBlockedRoute",
     )
     for path in START_FLOW_PATHS:
-        source = path.read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(path).read_text(encoding="utf-8")
         name = STAND_DOWN_CHECKS[path.name][0]
         body = _region(source, f"function {name}()", "try {", path.name)
         for signal in required:
@@ -382,7 +382,7 @@ def test_every_point_a_flow_resumes_from_an_await_stands_down():
     Mutation-verified: delete any single call and this reddens with the count.
     """
     for path in START_FLOW_PATHS:
-        source = path.read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(path).read_text(encoding="utf-8")
         name, expected = STAND_DOWN_CHECKS[path.name]
         calls = source.count(f"{name}()") - 1  # minus the definition
         assert calls >= expected, (
@@ -407,13 +407,13 @@ def test_standing_down_stops_committed_capture_before_it_unwinds():
     and this reddens naming that file.
     """
     for path in START_FLOW_PATHS:
-        source = path.read_text(encoding="utf-8")
+        source = resolve_migrated_part_path(path).read_text(encoding="utf-8")
         name = STAND_DOWN_CHECKS[path.name][0]
         body = _region(source, f"function {name}()", "try {", path.name)
 
-        if path.name == "app-buttons.js":
+        if path.name == "app-buttons.ts":
             assert "S.isSwitchingMode = false" in body, (
-                "app-buttons.js: standing down returns past both places that clear "
+                "app-buttons.ts: standing down returns past both places that clear "
                 "S.isSwitchingMode, and this flow may have set it when it began from a "
                 "live text session -- left true it suppresses CHARACTER_LEFT handling and "
                 f"keeps auto-goodbye treating the app as mid-switch.\n{body}"
@@ -450,7 +450,7 @@ def test_a_cancelled_start_does_not_unwind_over_the_goodbye_ui():
     and this reddens naming that file.
     """
     for path, signals in (
-        ("app-buttons.js", ("isNekoGoodbyeModeActive", "voiceStartEpochIsCurrent")),
+        ("app-buttons.ts", ("isNekoGoodbyeModeActive", "voiceStartEpochIsCurrent")),
         ("status.ts", ("voiceStartEpochIsCurrent",)),
     ):
         source = START_FLOWS[path].read_text(encoding="utf-8")
@@ -484,11 +484,11 @@ def test_the_mic_flow_rechecks_cancellation_after_proactive_vision():
     """
     source = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
     region = _region(
-        source, "acquireProactiveVisionStream", "hideVoicePreparingToast", "app-buttons.js"
+        source, "acquireProactiveVisionStream", "hideVoicePreparingToast", "app-buttons.ts"
     )
     for signal in ("ensureVoiceStartCurrent()", "micStartMustStandDown()"):
         assert signal in region, (
-            f"app-buttons.js: nothing asks `{signal}` between the proactive-vision await "
+            f"app-buttons.ts: nothing asks `{signal}` between the proactive-vision await "
             "and the success path, so a voice session the user already ended still gets "
             f"announced.\n{region}"
         )
@@ -507,7 +507,7 @@ def test_every_start_promise_has_a_handler_from_the_moment_it_exists():
     Mutation-verified: drop the handler from any claim site and this reddens
     with the count for that file.
     """
-    for path, claims in (("app-buttons.js", 3), ("status.ts", 1)):
+    for path, claims in (("app-buttons.ts", 3), ("status.ts", 1)):
         source = START_FLOWS[path].read_text(encoding="utf-8")
         found = source.count("= window.claimSessionStart(")
         assert found == claims, (
@@ -546,7 +546,7 @@ def test_a_displaced_start_is_abandoned_quietly_not_reported_as_a_failure():
         # just ahead of it.
         head = source[max(0, where - 900):where]
         assert "sessionStartCancelled" in head and owner in head, (
-            f"app-buttons.js: the catch at {marker} reports a takeover as a start failure "
+            f"app-buttons.ts: the catch at {marker} reports a takeover as a start failure "
             f"-- with the internal reason string in the toast.\n{head}"
         )
 
@@ -564,10 +564,10 @@ def test_the_mic_failure_cleanup_stands_down_before_ending_the_session():
     """
     source = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js").read_text(encoding="utf-8")
     guard_region = _region(
-        source, "var micStartStillOurs", "action: 'end_session'", "app-buttons.js"
+        source, "var micStartStillOurs", "action: 'end_session'", "app-buttons.ts"
     )
     assert "micStartMustStandDown()" in guard_region, (
-        "app-buttons.js: the mic start's failure cleanup reaches end_session without "
+        "app-buttons.ts: the mic start's failure cleanup reaches end_session without "
         "standing down first -- it would tear down the session of whoever took over.\n"
         f"{guard_region}"
     )

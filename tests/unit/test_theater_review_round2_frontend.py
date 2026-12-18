@@ -652,7 +652,7 @@ def test_ordinary_text_drop_and_avatar_entries_share_the_theater_guard():
     assert "theaterRuntime.blocksOrdinaryChat()" in helper
     assert "theater.chatUnavailable" in source
 
-    text = source[source.index("async function sendTextPayload(rawText, options)"):source.index("mod.sendTextPayload = sendTextPayload;")]
+    text = source[source.index("async function sendTextPayload("):source.index("mod.sendTextPayload = sendTextPayload;")]
     assert text.index("isOrdinaryChatBlockedByTheater()") < text.index("return sendTextPayloadInternal(")
 
     drop_start = source.index("mod.sendAvatarDropPayload = async function sendAvatarDropPayload(payload)")

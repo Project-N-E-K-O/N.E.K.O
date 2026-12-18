@@ -37,7 +37,7 @@ from tests.static_app_parts import resolve_migrated_part_path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
 APP_PROACTIVE_PATH = PROJECT_ROOT / "static" / "app" / "app-proactive.js"
-APP_BUTTONS_PATH = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-buttons.js")
+APP_BUTTONS_PATH = PROJECT_ROOT / "static" / "app" / "app-buttons.js"
 
 
 def _node() -> str:
@@ -575,8 +575,13 @@ captureScreenshotDataUrl().then((shot) => {
 """
 
 
+def _buttons_src() -> str:
+    _node()
+    return flat_domain_source(APP_BUTTONS_PATH)
+
+
 def _screenshot_entry_script(*, source_id: str, direct: str, prepare: str) -> str:
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     return (
         _SCREENSHOT_ENTRY_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -696,7 +701,7 @@ def _remembered_screenshot_race_script(
     frame: str = "null",
     run_outer: bool = False,
 ) -> str:
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     if run_outer:
         outer = _fn(buttons_src, "captureScreenshotToPendingList")
         run = """mod.captureScreenshotToPendingList = captureScreenshotToPendingList;
@@ -811,7 +816,7 @@ def test_manual_screenshot_reports_remembered_rejection_instead_of_cancellation(
 
 @pytest.mark.unit
 def test_hide_neko_recapture_does_not_widen_remembered_window_to_backend_desktop():
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     script = """
 const results = { calls: [] };
 class MediaStream {}
@@ -1221,7 +1226,7 @@ def test_rejected_remembered_window_stops_active_media_stream(
 
 @pytest.mark.unit
 def test_hide_neko_recapture_restores_hidden_ui_when_identity_expires_during_delay():
-    buttons_src = APP_BUTTONS_PATH.read_text(encoding="utf-8")
+    buttons_src = _buttons_src()
     script = """
 const results = { domHidden: false, satellitesHidden: false, satellitesRestored: false };
 let current = true;

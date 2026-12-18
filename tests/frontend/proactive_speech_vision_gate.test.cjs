@@ -15,7 +15,7 @@ const read = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
 const proactiveSource = flatDomainScript('static/app/app-proactive.js');
 const proactiveText = readMigratedPartSource('static/app/app-proactive.js', { transpile: false });
 const screenSource = flatDomainScript('static/app/app-screen.js');
-const buttonsSource = flatDomainScript('static/app/app-buttons.js');
+const buttonsSource = flatDomainScript('static/app/app-buttons.js', { preserveSource: true });
 const audioCaptureSource = flatDomainScript('static/app/app-audio-capture.js');
 const popupSource = read('static/avatar/avatar-ui-popup.js');
 
