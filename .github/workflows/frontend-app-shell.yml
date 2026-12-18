@@ -55,6 +55,8 @@ jobs:
             neko-chat-shell.iife.js \
             neko-avatar-buttons-base.iife.js \
             neko-minimized-preview.iife.js \
+            neko-drawing-guess.iife.js \
+            neko-visit-persona.iife.js \
             init.js; do
             target="static/dist/app-shell/$file"
             if [ ! -s "$target" ]; then

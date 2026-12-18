@@ -1,5 +1,5 @@
 /**
- * Pure-JS session control state store (`window.nekoSessionControl`).
+ * Session control state store (`window.nekoSessionControl`).
  *
  * Replaces the hidden `#sidebar` DOM buttons (`#micButton`, `#muteButton`,
  * `#screenButton`, `#stopButton`, `#resetSessionButton`, `#returnSessionButton`)
@@ -14,9 +14,7 @@
  * - Explicit action methods (`startVoice`, `resetSession`, etc.) invoke
  *   registered JS handlers directly without synthetic `.click()` calls.
  */
-(function (root) {
-    'use strict';
-
+export function initSessionControlStore() {
     var ACTIONS = Object.freeze({
         START_VOICE: 'startVoice',
         STOP_VOICE: 'stopVoice',
@@ -44,7 +42,49 @@
         returnSession: Object.freeze({ id: 'returnSessionButton', classes: Object.freeze([]) })
     });
 
-    var CONTROL_KEYS = Object.freeze(Object.keys(CONTROL_DOM_SPEC));
+    type ControlKey = keyof typeof CONTROL_DOM_SPEC;
+    type ControlState = { disabled: boolean; active?: boolean; recording?: boolean };
+    type SessionState = Record<ControlKey, ControlState>;
+    type SessionPatch = Partial<Record<ControlKey, Partial<ControlState>>>;
+    type SessionSnapshot = ReturnType<typeof snapshotState>;
+    type Meta = Record<string, unknown>;
+    type SessionSubscriber = (next: SessionSnapshot, previous: SessionSnapshot, changed: string[], meta: Meta) => void;
+    type ScreenSubscriber = (sharing: boolean, state: SessionSnapshot, meta: Meta) => void;
+    interface ActionOptions extends Record<string, unknown> {
+        reason?: string;
+        force?: boolean;
+        forceEnable?: boolean;
+        requestControlOnReadonly?: boolean;
+        prePatch?: SessionPatch;
+    }
+    type SessionHandler = (options: ActionOptions) => void;
+    type SessionGuard = (name: string, options: ActionOptions, state: SessionSnapshot) => unknown;
+    interface SessionHost {
+        document?: Document;
+        nekoTerminalControl?: {
+            canExecuteSessionAction?(name: string, options: ActionOptions): boolean;
+            isReadonly?(): boolean;
+            requestControl?(): void;
+        };
+        nekoReadonlyLock?: { isLocked(): boolean };
+        nekoSessionControl?: ReturnType<typeof createSessionControlStore>;
+        createSessionControlStore?: typeof createSessionControlStore;
+    }
+    interface StoreOptions {
+        mirrorDom?: boolean;
+        enforceTerminalControl?: boolean;
+        hydrateFromDom?: boolean;
+        document?: Document | null;
+        window?: SessionHost | null;
+    }
+    interface SessionNotification {
+        nextSnapshot: SessionSnapshot;
+        prevSnapshot: SessionSnapshot;
+        changedFields: string[];
+        metaObj: Meta;
+    }
+    const root = (typeof window !== 'undefined' ? window : globalThis) as SessionHost;
+    const CONTROL_KEYS = Object.freeze(Object.keys(CONTROL_DOM_SPEC) as ControlKey[]);
 
     function createDefaultState() {
         return {
@@ -57,7 +97,7 @@
         };
     }
 
-    function resolveDocument(docOption) {
+    function resolveDocument(docOption?: Document | null) {
         if (docOption !== undefined) {
             return docOption;
         }
@@ -70,18 +110,18 @@
         return null;
     }
 
-    function readElementById(doc, id) {
+    function readElementById(doc: Document | null, id: string) {
         if (!doc || typeof doc.getElementById !== 'function') {
             return null;
         }
         try {
-            return doc.getElementById(id) || null;
+            return (doc.getElementById(id) || null) as HTMLButtonElement | null;
         } catch (_) {
             return null;
         }
     }
 
-    function hydrateStateFromDom(state, doc) {
+    function hydrateStateFromDom(state: SessionState, doc: Document | null) {
         for (var i = 0; i < CONTROL_KEYS.length; i += 1) {
             var key = CONTROL_KEYS[i];
             var spec = CONTROL_DOM_SPEC[key];
@@ -92,14 +132,14 @@
             }
             if (el.classList && typeof el.classList.contains === 'function') {
                 for (var j = 0; j < spec.classes.length; j += 1) {
-                    var cls = spec.classes[j];
+                    var cls = spec.classes[j] as 'active' | 'recording';
                     state[key][cls] = !!el.classList.contains(cls);
                 }
             }
         }
     }
 
-    function mirrorControlToDom(doc, controlKey, slot) {
+    function mirrorControlToDom(doc: Document | null, controlKey: ControlKey, slot: ControlState) {
         var spec = CONTROL_DOM_SPEC[controlKey];
         if (!spec) return;
         var el = readElementById(doc, spec.id);
@@ -113,7 +153,7 @@
         var classList = el.classList;
         if (!classList) return;
         for (var i = 0; i < spec.classes.length; i += 1) {
-            var cls = spec.classes[i];
+            var cls = spec.classes[i] as 'active' | 'recording';
             var wantClass = !!slot[cls];
             var hasClass = typeof classList.contains === 'function'
                 ? !!classList.contains(cls)
@@ -128,7 +168,7 @@
         }
     }
 
-    function snapshotState(state, seq) {
+    function snapshotState(state: SessionState, seq: number) {
         return {
             seq: seq,
             mic: {
@@ -162,7 +202,7 @@
         };
     }
 
-    function normalizeMeta(meta) {
+    function normalizeMeta(meta?: string | Meta) {
         if (typeof meta === 'string') {
             return { reason: meta };
         }
@@ -172,7 +212,7 @@
         return { reason: '' };
     }
 
-    function createSessionControlStore(options) {
+    function createSessionControlStore(options?: StoreOptions) {
         var opts = options && typeof options === 'object' ? options : {};
         var mirrorDom = opts.mirrorDom !== false;
         var enforceTerminalControl = opts.enforceTerminalControl !== false;
@@ -181,13 +221,13 @@
         var hasCustomWindow = Object.prototype.hasOwnProperty.call(opts, 'window');
         var customWindow = hasCustomWindow ? opts.window : undefined;
 
-        var state = createDefaultState();
+        var state: SessionState = createDefaultState();
         var seq = 0;
-        var actions = Object.create(null);
-        var actionGuards = [];
-        var listeners = [];
-        var screenShareListeners = [];
-        var notificationQueue = [];
+        var actions: Record<string, { handler: SessionHandler } | undefined> = Object.create(null);
+        var actionGuards: SessionGuard[] = [];
+        var listeners: SessionSubscriber[] = [];
+        var screenShareListeners: ScreenSubscriber[] = [];
+        var notificationQueue: SessionNotification[] = [];
         var isNotifying = false;
 
         function getDoc() {
@@ -203,7 +243,7 @@
             hydrateStateFromDom(state, getDoc());
         }
 
-        function syncControlKeysToDom(keys) {
+        function syncControlKeysToDom(keys: readonly ControlKey[]) {
             var doc = getDoc();
             if (!doc) return;
             for (var i = 0; i < keys.length; i += 1) {
@@ -227,7 +267,7 @@
             isNotifying = true;
             try {
                 while (notificationQueue.length > 0) {
-                    var entry = notificationQueue.shift();
+                    var entry = notificationQueue.shift()!;
                     var snapshotListeners = listeners.slice();
                     for (var i = 0; i < snapshotListeners.length; i += 1) {
                         try {
@@ -267,7 +307,7 @@
             }
         }
 
-        function enqueueNotification(nextSnapshot, prevSnapshot, changedFields, metaObj) {
+        function enqueueNotification(nextSnapshot: SessionSnapshot, prevSnapshot: SessionSnapshot, changedFields: string[], metaObj: Meta) {
             notificationQueue.push({
                 nextSnapshot: nextSnapshot,
                 prevSnapshot: prevSnapshot,
@@ -277,7 +317,7 @@
             flushNotifications();
         }
 
-        function patch(updates, meta) {
+        function patch(updates: SessionPatch, meta?: string | Meta) {
             if (!updates || typeof updates !== 'object') {
                 return false;
             }
@@ -285,7 +325,7 @@
 
             var prevSnapshot = null;
             var changedFields = [];
-            var touchedControls = [];
+            var touchedControls: ControlKey[] = [];
 
             for (var i = 0; i < CONTROL_KEYS.length; i += 1) {
                 var controlKey = CONTROL_KEYS[i];
@@ -294,7 +334,7 @@
 
                 touchedControls.push(controlKey);
                 var slot = state[controlKey];
-                var propNames = Object.keys(slot);
+                var propNames = Object.keys(slot) as Array<keyof typeof slot>;
                 for (var j = 0; j < propNames.length; j += 1) {
                     var prop = propNames[j];
                     if (!Object.prototype.hasOwnProperty.call(controlPatch, prop)) continue;
@@ -320,39 +360,39 @@
 
             seq += 1;
             var nextSnapshot = snapshotState(state, seq);
-            enqueueNotification(nextSnapshot, prevSnapshot, changedFields, metaObj);
+            enqueueNotification(nextSnapshot, prevSnapshot!, changedFields, metaObj);
             return true;
         }
 
-        function reset(meta) {
+        function reset(meta?: string | Meta) {
             return patch(createDefaultState(), meta || 'reset');
         }
 
-        function setMicState(partial, meta) {
+        function setMicState(partial: Partial<ControlState>, meta?: string | Meta) {
             return patch({ mic: partial }, meta);
         }
 
-        function setMuteState(partial, meta) {
+        function setMuteState(partial: Partial<ControlState>, meta?: string | Meta) {
             return patch({ mute: partial }, meta);
         }
 
-        function setScreenState(partial, meta) {
+        function setScreenState(partial: Partial<ControlState>, meta?: string | Meta) {
             return patch({ screen: partial }, meta);
         }
 
-        function setStopState(partial, meta) {
+        function setStopState(partial: Partial<ControlState>, meta?: string | Meta) {
             return patch({ stop: partial }, meta);
         }
 
-        function setResetState(partial, meta) {
+        function setResetState(partial: Partial<ControlState>, meta?: string | Meta) {
             return patch({ reset: partial }, meta);
         }
 
-        function setReturnSessionState(partial, meta) {
+        function setReturnSessionState(partial: Partial<ControlState>, meta?: string | Meta) {
             return patch({ returnSession: partial }, meta);
         }
 
-        function subscribe(listener) {
+        function subscribe(listener: SessionSubscriber) {
             if (typeof listener !== 'function') {
                 return function noop() {};
             }
@@ -368,7 +408,7 @@
             };
         }
 
-        function subscribeScreenSharing(listener) {
+        function subscribeScreenSharing(listener: ScreenSubscriber) {
             if (typeof listener !== 'function') {
                 return function noop() {};
             }
@@ -384,7 +424,7 @@
             };
         }
 
-        function registerAction(actionName, handler) {
+        function registerAction(actionName: string, handler: SessionHandler) {
             if (!Object.prototype.hasOwnProperty.call(ACTION_TO_CONTROL, actionName)) {
                 throw new Error('Unknown session control action: ' + String(actionName));
             }
@@ -400,7 +440,7 @@
             };
         }
 
-        function unregisterAction(actionName, handler) {
+        function unregisterAction(actionName: string, handler?: SessionHandler) {
             if (!Object.prototype.hasOwnProperty.call(ACTION_TO_CONTROL, actionName)) {
                 return false;
             }
@@ -415,11 +455,11 @@
             return true;
         }
 
-        function hasAction(actionName) {
+        function hasAction(actionName: string) {
             return !!(actions[actionName] && typeof actions[actionName].handler === 'function');
         }
 
-        function addActionGuard(guard) {
+        function addActionGuard(guard: SessionGuard) {
             if (typeof guard !== 'function') {
                 return function noop() {};
             }
@@ -435,14 +475,14 @@
             };
         }
 
-        function removeActionGuard(guard) {
+        function removeActionGuard(guard: SessionGuard) {
             var idx = actionGuards.indexOf(guard);
             if (idx === -1) return false;
             actionGuards.splice(idx, 1);
             return true;
         }
 
-        function runActionGuards(actionName, triggerOpts) {
+        function runActionGuards(actionName: string, triggerOpts: ActionOptions) {
             if (enforceTerminalControl) {
                 var hostWin = getHostWindow();
                 if (hostWin) {
@@ -499,8 +539,8 @@
             return true;
         }
 
-        function triggerAction(actionName, triggerOptions) {
-            var controlKey = ACTION_TO_CONTROL[actionName];
+        function triggerAction(actionName: string, triggerOptions?: ActionOptions) {
+            var controlKey = ACTION_TO_CONTROL[actionName as keyof typeof ACTION_TO_CONTROL];
             if (!controlKey) {
                 return false;
             }
@@ -552,7 +592,7 @@
                 return false;
             }
 
-            var preUpdates = null;
+            var preUpdates: SessionPatch | null = null;
             if (triggerOpts.prePatch && typeof triggerOpts.prePatch === 'object') {
                 preUpdates = Object.assign({}, triggerOpts.prePatch);
             }
@@ -573,27 +613,27 @@
             return true;
         }
 
-        function startVoice(triggerOptions) {
+        function startVoice(triggerOptions?: ActionOptions) {
             return triggerAction(ACTIONS.START_VOICE, triggerOptions);
         }
 
-        function stopVoice(triggerOptions) {
+        function stopVoice(triggerOptions?: ActionOptions) {
             return triggerAction(ACTIONS.STOP_VOICE, triggerOptions);
         }
 
-        function startScreenShare(triggerOptions) {
+        function startScreenShare(triggerOptions?: ActionOptions) {
             return triggerAction(ACTIONS.START_SCREEN_SHARE, triggerOptions);
         }
 
-        function stopScreenShare(triggerOptions) {
+        function stopScreenShare(triggerOptions?: ActionOptions) {
             return triggerAction(ACTIONS.STOP_SCREEN_SHARE, triggerOptions);
         }
 
-        function resetSession(triggerOptions) {
+        function resetSession(triggerOptions?: ActionOptions) {
             return triggerAction(ACTIONS.RESET_SESSION, triggerOptions);
         }
 
-        function returnSession(triggerOptions) {
+        function returnSession(triggerOptions?: ActionOptions) {
             return triggerAction(ACTIONS.RETURN_SESSION, triggerOptions);
         }
 
@@ -644,10 +684,5 @@
         }
     }
 
-    if (typeof module === 'object' && module && module.exports) {
-        module.exports = {
-            ACTIONS: ACTIONS,
-            createSessionControlStore: createSessionControlStore
-        };
-    }
-})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
+    return { ACTIONS, createSessionControlStore };
+}

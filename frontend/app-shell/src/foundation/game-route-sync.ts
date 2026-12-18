@@ -32,9 +32,18 @@
  * Classic global script; loaded in both `templates/index.html` and
  * `templates/chat.html` (registered in `main_routers/pages_router.py`).
  */
-(function () {
-    'use strict';
+import type { FoundationWindow } from './window';
 
+declare const window: FoundationWindow;
+
+interface ReconciledRoute {
+    active: boolean;
+    reason: string;
+    reply?: unknown;
+    detail?: Record<string, unknown>;
+}
+
+export function initGameRouteSync(): void {
     var PROTOCOL_VERSION = 1;
     var INIT_WAIT_TIMEOUT_MS = 15000;
     var READY_EVENT_NAMES = [
@@ -44,12 +53,12 @@
         'voice-input-socket-open'
     ];
 
-    function normalizeGameType(value) {
+    function normalizeGameType(value: any) {
         if (typeof value !== 'string') return '';
         return value.trim().toLowerCase().replace(/[\s-]+/g, '_');
     }
 
-    function normalizeRoundKey(detail) {
+    function normalizeRoundKey(detail: any) {
         if (!detail || typeof detail !== 'object') return '';
         var raw = detail.routeInstanceId
             || detail.sdk_route_instance_id
@@ -60,13 +69,13 @@
         return String(raw || '').trim().slice(0, 128);
     }
 
-    function createGameRouteSync(config) {
+    function createGameRouteSync(config?: Record<string, any>) {
         var opts = config && typeof config === 'object' ? config : {};
         var targetWindow = opts.window || window;
         var targetDocument = opts.document || (targetWindow && targetWindow.document) || document;
         var fetchFn = typeof opts.fetch === 'function'
             ? opts.fetch
-            : function (url, init) { return targetWindow.fetch(url, init); };
+            : function (url: any, init: Record<string, any>) { return targetWindow.fetch(url, init); };
         var nowFn = typeof opts.now === 'function' ? opts.now : function () { return Date.now(); };
         var initWaitTimeoutMs = Number.isFinite(Number(opts.initWaitTimeoutMs))
             ? Math.max(0, Number(opts.initWaitTimeoutMs))
@@ -76,7 +85,7 @@
         var started = false;
         var waitingForLanlan = false;
         var readyListenersAttached = false;
-        var attachedPageConfigPromise = null;
+        var attachedPageConfigPromise: Promise<unknown> | null = null;
         var waitTimeoutId = 0;
         var bootstrapCompleted = false;
         var activeReconcileGeneration = 0;
@@ -84,12 +93,12 @@
         var localClientSeq = 0;
         var localRendererSession = String(nowFn()) + '-game-sync-' + Math.random().toString(36).slice(2, 10);
 
-        var lastReconciled = null;
-        var lastActiveRouteDetail = null;
+        var lastReconciled: Record<string, any> | null = null;
+        var lastActiveRouteDetail: Record<string, any> | null = null;
         var upstreamSendCount = 0;
-        var pendingDomBootstrapEvent = null;
+        var pendingDomBootstrapEvent: Record<string, any> | null = null;
         var pendingDomBootstrapLan = '';
-        var pendingDomBootstrapAfterDispatch = null;
+        var pendingDomBootstrapAfterDispatch: (() => unknown) | null = null;
         var pendingDomBootstrapSharedQueryGen = -1;
         var pendingDomBootstrapRouteRev = -1;
         var pendingDomEventListenerAttached = false;
@@ -255,7 +264,7 @@
             return -1;
         }
 
-        function markAppliedQueryGeneration(gen) {
+        function markAppliedQueryGeneration(gen: number) {
             try {
                 if (targetWindow && targetWindow.appState && typeof gen === 'number' && gen >= 0) {
                     var next = gen >>> 0;
@@ -267,7 +276,7 @@
             } catch (_) {}
         }
 
-        function isSharedQuerySuperseded(generationAtRequest) {
+        function isSharedQuerySuperseded(generationAtRequest: number) {
             var appliedSharedGen = readAppliedQueryGeneration();
             if (generationAtRequest >= 0) {
                 return appliedSharedGen >= generationAtRequest;
@@ -288,7 +297,7 @@
             return '';
         }
 
-        function setSharedQueryGenerationLanlanName(lan) {
+        function setSharedQueryGenerationLanlanName(lan: string) {
             try {
                 if (targetWindow && targetWindow.appState) {
                     targetWindow.appState.gameRouteQueryGenerationLanlanName = typeof lan === 'string' ? lan.trim() : '';
@@ -296,7 +305,7 @@
             } catch (_) {}
         }
 
-        function hasNewerSharedQueryStarted(generationAtRequest) {
+        function hasNewerSharedQueryStarted(generationAtRequest: number) {
             var currentSharedGen = readSharedQueryGeneration();
             if (generationAtRequest >= 0) {
                 return currentSharedGen > generationAtRequest;
@@ -304,14 +313,14 @@
             return currentSharedGen > 0;
         }
 
-        function hasNewerSharedQueryStartedForLan(generationAtRequest, targetLan) {
+        function hasNewerSharedQueryStartedForLan(generationAtRequest: number, targetLan: string) {
             var normalizedTarget = typeof targetLan === 'string' ? targetLan.trim() : '';
             if (!normalizedTarget) return false;
             if (!hasNewerSharedQueryStarted(generationAtRequest)) return false;
             return readSharedQueryGenerationLanlanName() === normalizedTarget;
         }
 
-        function repairAppStateFromSnapshot(data, lan, queryGenAtRequest) {
+        function repairAppStateFromSnapshot(data: any, lan: string, queryGenAtRequest: number) {
             try {
                 if (
                     targetWindow
@@ -324,7 +333,7 @@
             } catch (_) {}
         }
 
-        function fireLocalGameWindowStateEvent(detail) {
+        function fireLocalGameWindowStateEvent(detail: any) {
             try {
                 if (
                     targetWindow
@@ -398,11 +407,11 @@
          * never delayed by this helper.
          */
         function dispatchLocalRouteEvent(
-            detail,
-            requestLan,
-            afterDispatch,
-            sharedQueryGenAtRequest,
-            routeRevisionAtRequest
+            detail: any,
+            requestLan: string,
+            afterDispatch: any,
+            sharedQueryGenAtRequest: number,
+            routeRevisionAtRequest: number
         ) {
             if (destroyed || !detail) return;
             if (
@@ -432,7 +441,7 @@
             }
         }
 
-        function dispatchReconcileGameState(routePayload) {
+        function dispatchReconcileGameState(routePayload: any) {
             if (!isAuthoritativeUploader()) {
                 return Promise.resolve({ accepted: false, skipped: true, reason: 'follower-window' });
             }
@@ -447,7 +456,7 @@
                 at: nowFn()
             };
 
-            var command = {
+            var command: Record<string, any> = {
                 protocolVersion: PROTOCOL_VERSION,
                 kind: 'reconcile-game-state',
                 active: active
@@ -488,7 +497,7 @@
             }
         }
 
-        function handleGameWindowStateChange(event) {
+        function handleGameWindowStateChange(event: any) {
             if (destroyed) return;
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             if (!detail) return;
@@ -553,7 +562,7 @@
             }
         }
 
-        function reconcileNow(reason) {
+        function reconcileNow(reason: string): Promise<ReconciledRoute | { skipped: true; reason: string } | null> {
             if (destroyed) return Promise.resolve(null);
             if (!shouldRunBootstrapFetch()) {
                 return Promise.resolve({ skipped: true, reason: 'authoritative-snapshot-follower' });
@@ -573,13 +582,13 @@
             activeReconcileQueryGen = sharedQueryGenerationAtRequest;
             var routeRevisionAtBootstrap = readGameRouteStateRevision();
 
-            return Promise.resolve(
+            return Promise.resolve<any>(
                 fetchFn('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
             )
                 .then(function (resp) {
                     return resp && resp.ok ? resp.json() : null;
                 })
-                .then(function (data) {
+                .then<ReconciledRoute | null>(function (data) {
                     if (destroyed || generationAtRequest !== activeReconcileGeneration) {
                         return null;
                     }
@@ -620,11 +629,11 @@
         }
 
         function applyReconciledPayload(
-            data,
-            lan,
-            sharedQueryGenerationAtRequest,
-            routeRevisionAtBootstrap,
-            reason
+            data: any,
+            lan: string,
+            sharedQueryGenerationAtRequest: number,
+            routeRevisionAtBootstrap: number,
+            reason: string
         ) {
             markAppliedQueryGeneration(sharedQueryGenerationAtRequest);
             if (data && data.active) {
@@ -725,7 +734,7 @@
             reconcileNow('init');
         }
 
-        function handleExplicitReconcileRequest(event) {
+        function handleExplicitReconcileRequest(event: any) {
             if (destroyed) return;
             var reason = event && event.detail && event.detail.reason ? String(event.detail.reason) : 'request';
             reconcileNow(reason);
@@ -834,4 +843,4 @@
     window.createNekoGameRouteSync = createGameRouteSync;
     window.nekoGameRouteSync = createGameRouteSync();
     window.nekoGameRouteSync.start();
-})();
+}

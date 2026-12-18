@@ -18,10 +18,17 @@
  *   - Monotonic msgId + unique senderId + targetScope ('all'|'pet'|'chat'|'others')
  *     with guaranteed zero self-loopback.
  *
- * Classic global script (no ES module import/export).
+ * The shell registers this domain without starting any transports.
  */
-(function (global) {
-    'use strict';
+interface BusSubscription {
+    topic: string | null;
+    handler(envelope: Record<string, any>): void;
+}
+
+type JsonCheck = { ok: true; value: any } | { ok: false; reason: string };
+
+export function initCrossWindowBus(): void {
+    const global: any = typeof window !== 'undefined' ? window : globalThis;
 
     if (global.__nekoCrossWindowBusInstalled && global.nekoCrossWindowBus) {
         return;
@@ -42,7 +49,7 @@
         CHAT: 'chat',
         OTHERS: 'others'
     });
-    var TARGET_SCOPE_VALUES = Object.freeze([
+    var TARGET_SCOPE_VALUES: readonly string[] = Object.freeze([
         TARGET_SCOPE.ALL,
         TARGET_SCOPE.PET,
         TARGET_SCOPE.CHAT,
@@ -55,7 +62,7 @@
         FULL_CHAT: 'full-chat'
     });
 
-    var UNSUPPORTED_TAG_SET = Object.freeze({
+    var UNSUPPORTED_TAG_SET: Record<string, boolean> = Object.freeze({
         '[object ArrayBuffer]': true,
         '[object SharedArrayBuffer]': true,
         '[object DataView]': true,
@@ -71,7 +78,7 @@
         '[object File]': true
     });
 
-    function hasControlChar(text) {
+    function hasControlChar(text: string) {
         for (var i = 0; i < text.length; i += 1) {
             var code = text.charCodeAt(i);
             if (code <= 0x1f || code === 0x7f) {
@@ -81,7 +88,7 @@
         return false;
     }
 
-    function utf8ByteLength(str) {
+    function utf8ByteLength(str: string) {
         if (typeof str !== 'string') {
             return 0;
         }
@@ -115,7 +122,7 @@
         return bytes;
     }
 
-    function isPlainObjectProto(value) {
+    function isPlainObjectProto(value: any) {
         var proto = Object.getPrototypeOf(value);
         if (proto === null || proto === Object.prototype) {
             return true;
@@ -127,7 +134,7 @@
             && proto.constructor.name === 'Object';
     }
 
-    function cloneJsonSafePayload(value, seen, depth) {
+    function cloneJsonSafePayload(value: any, seen?: WeakSet<object>, depth?: number): JsonCheck {
         var activeSeen = seen || new WeakSet();
         var currentDepth = depth || 0;
         if (currentDepth > MAX_JSON_DEPTH) {
@@ -223,7 +230,7 @@
         return { ok: true, value: objSnapshot };
     }
 
-    function validateCrossWindowBusMessage(raw, maxBytes) {
+    function validateCrossWindowBusMessage(raw: any, maxBytes: number) {
         var ceiling = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
             ? Math.floor(Number(maxBytes))
             : MAX_BYTES;
@@ -286,7 +293,7 @@
         };
     }
 
-    function generateSenderId(win) {
+    function generateSenderId(win: any) {
         try {
             if (win && win.crypto && typeof win.crypto.randomUUID === 'function') {
                 return 'bus-' + win.crypto.randomUUID();
@@ -295,7 +302,7 @@
         return 'bus-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     }
 
-    function resolveWindowOrigin(win) {
+    function resolveWindowOrigin(win: any) {
         try {
             var origin = win && win.location && typeof win.location.origin === 'string'
                 ? win.location.origin
@@ -307,7 +314,7 @@
         return '';
     }
 
-    function resolveRendererRole(win) {
+    function resolveRendererRole(win: any) {
         try {
             var pathname = (win && win.location && typeof win.location.pathname === 'string')
                 ? win.location.pathname
@@ -326,7 +333,7 @@
         return RENDERER_ROLE.PET;
     }
 
-    function matchesTargetScope(targetScope, role) {
+    function matchesTargetScope(targetScope: string, role: string) {
         if (!targetScope || targetScope === TARGET_SCOPE.ALL || targetScope === TARGET_SCOPE.OTHERS) {
             return true;
         }
@@ -339,7 +346,7 @@
         return false;
     }
 
-    function resolveHostBus(win) {
+    function resolveHostBus(win: any) {
         try {
             var host = win && win.nekoDesktopHost;
             var bus = host && host.bus;
@@ -350,7 +357,7 @@
         return null;
     }
 
-    function createCrossWindowBus(options) {
+    function createCrossWindowBus(options: Record<string, any>) {
         var opts = options && typeof options === 'object' ? options : {};
         var win = opts.window || global;
         var maxBytes = Number.isFinite(Number(opts.maxBytes)) && Number(opts.maxBytes) > 0
@@ -363,18 +370,18 @@
             ? opts.senderId.trim()
             : generateSenderId(win);
 
-        var subscribers = new Set();
-        var peerWindows = new Set();
+        var subscribers = new Set<BusSubscription>();
+        var peerWindows = new Set<Window>();
         var localMsgSeq = 0;
         var destroyed = false;
         var transportMode = 'none';
-        var hostBus = null;
-        var hostBusUnsubscribe = null;
-        var broadcastChannel = null;
+        var hostBus: any = null;
+        var hostBusUnsubscribe: (() => void) | null = null;
+        var broadcastChannel: BroadcastChannel | null = null;
         var windowMessageBound = false;
         var pagehideBound = false;
         var unloadBound = false;
-        var pendingDestroyTimer = null;
+        var pendingDestroyTimer: ReturnType<typeof setTimeout> | null = null;
 
         function getCurrentRole() {
             if (typeof opts.role === 'string' && opts.role) {
@@ -390,7 +397,7 @@
             return resolveWindowOrigin(win);
         }
 
-        function dispatchDomEvent(envelope) {
+        function dispatchDomEvent(envelope: any) {
             try {
                 if (win && typeof win.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') {
                     win.dispatchEvent(new win.CustomEvent(BUS_DOM_EVENT, { detail: envelope }));
@@ -398,7 +405,7 @@
             } catch (_) {}
         }
 
-        function deliverEnvelope(envelope, fromHostIpc) {
+        function deliverEnvelope(envelope: any, fromHostIpc: any) {
             if (destroyed || !envelope || typeof envelope !== 'object') {
                 return;
             }
@@ -436,12 +443,12 @@
             }
         }
 
-        function handleBroadcastChannelMessage(event) {
+        function handleBroadcastChannelMessage(event: any) {
             var envelope = event && event.data;
             deliverEnvelope(envelope, false);
         }
 
-        function registerPeerWindow(peerWin) {
+        function registerPeerWindow(peerWin: Window) {
             if (destroyed || !peerWin || peerWin === win) {
                 return false;
             }
@@ -456,7 +463,7 @@
             return true;
         }
 
-        function handleWindowMessage(event) {
+        function handleWindowMessage(event: any) {
             if (destroyed || !event) {
                 return;
             }
@@ -478,7 +485,7 @@
             api.destroy();
         }
 
-        function handlePageHide(event) {
+        function handlePageHide(event: any) {
             if (event && event.persisted) {
                 return;
             }
@@ -523,7 +530,7 @@
             if (hostBus && typeof hostBus.publish === 'function' && typeof hostBus.subscribe === 'function') {
                 transportMode = 'electron-ipc';
                 try {
-                    hostBusUnsubscribe = hostBus.subscribe(function (envelope) {
+                    hostBusUnsubscribe = hostBus.subscribe(function (envelope: any) {
                         deliverEnvelope(envelope, true);
                     });
                 } catch (_) {
@@ -538,7 +545,7 @@
 
             if (typeof BroadcastChannelCtor === 'function') {
                 try {
-                    broadcastChannel = new BroadcastChannelCtor(channelName);
+                    broadcastChannel = new BroadcastChannelCtor(channelName) as BroadcastChannel;
                     if (typeof broadcastChannel.addEventListener === 'function') {
                         broadcastChannel.addEventListener('message', handleBroadcastChannelMessage);
                     } else {
@@ -566,7 +573,7 @@
             transportMode = 'none';
         }
 
-        function publish(topic, payload, publishOptions) {
+        function publish(topic: string, payload: any, publishOptions: Record<string, any>) {
             if (destroyed) {
                 return {
                     ok: false,
@@ -582,7 +589,7 @@
                 payload: payload
             }, maxBytes);
             if (!validated.ok) {
-                var failResult = {
+                var failResult: Record<string, any> = {
                     ok: false,
                     reason: validated.reason,
                     transport: transportMode
@@ -648,7 +655,7 @@
                 }
             }
 
-            var targetWindows = [];
+            var targetWindows: Window[] = [];
             if (pubOpts.targetWindow) {
                 targetWindows.push(pubOpts.targetWindow);
             } else {
@@ -689,7 +696,7 @@
                         transport: 'post-message'
                     };
                 }
-                var packet = {};
+                var packet: Record<string, any> = {};
                 packet[POST_MESSAGE_MARKER] = true;
                 packet.envelope = envelope;
                 var sentCount = 0;
@@ -721,11 +728,11 @@
             };
         }
 
-        function subscribe(topicOrHandler, maybeHandler) {
+        function subscribe(topicOrHandler: any, maybeHandler: any) {
             if (destroyed) {
                 return function noopUnsubscribe() {};
             }
-            var entry = null;
+            var entry: BusSubscription | null = null;
             if (typeof topicOrHandler === 'function') {
                 entry = { topic: null, handler: topicOrHandler };
             } else if (typeof topicOrHandler === 'string' && typeof maybeHandler === 'function') {
@@ -738,14 +745,15 @@
             if (!entry) {
                 return function noopUnsubscribe() {};
             }
-            subscribers.add(entry);
+            const subscription = entry;
+            subscribers.add(subscription);
             var active = true;
             return function unsubscribe() {
                 if (!active) {
                     return;
                 }
                 active = false;
-                subscribers.delete(entry);
+                subscribers.delete(subscription);
             };
         }
 
@@ -824,7 +832,7 @@
             getTransportMode: getTransportMode,
             getSenderId: function () { return senderId; },
             getRole: getCurrentRole,
-            validateMessage: function (raw) { return validateCrossWindowBusMessage(raw, maxBytes); },
+            validateMessage: function (raw: any) { return validateCrossWindowBusMessage(raw, maxBytes); },
             utf8ByteLength: utf8ByteLength,
             destroy: destroy
         };
@@ -835,4 +843,4 @@
     global.__nekoCrossWindowBusInstalled = true;
     global.createNekoCrossWindowBus = createCrossWindowBus;
     global.nekoCrossWindowBus = createCrossWindowBus({ window: global });
-})(typeof window !== 'undefined' ? window : globalThis);
+}

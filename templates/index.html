@@ -35,14 +35,14 @@
          timer，业务代码之后加载就抓不到早期注册的那些。默认关，靠
          localStorage.NEKO_DEBUG_HEALTH=1 + 刷新启用。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
-    <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
-         未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
-    <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
-    <!-- 会话控制单一状态源（管理语音/屏幕共享/静音/重置/返回状态与显式动作） -->
-    <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
     <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
     <script src="/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}"></script>
+    <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
+         未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-readonly-lock"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-terminal-control"></script>
+    <!-- 会话控制单一状态源（管理语音/屏幕共享/静音/重置/返回状态与显式动作） -->
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="session-control-store"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
          即保持原行为。详见 static/frame-pacing.js。 -->
@@ -363,8 +363,8 @@
     </script>
 
     <script type="module" src="/static/js/APlayer/main.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/cross-window-bus.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cross-window-bus"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cross-window-chat-mirror"></script>
     <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}"></script>
     <script src="/static/feedback-upgrade-notice.js?v={{ static_asset_version }}" defer></script>
@@ -380,7 +380,7 @@
 
     <!-- app 解构模块 -->
     <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-state"></script>
     <script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-desktop-window-sensing.js?v={{ static_asset_version }}"></script>
@@ -397,7 +397,7 @@
     <script src="/static/app/app-reply-tail.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-audio-playback.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-muted-lipsync.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-widget-interaction.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-widget-interaction"></script>
     <script src="/static/app/app-spatial-audio.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/voice-session-readiness.css?v={{ static_asset_version }}">
@@ -425,7 +425,7 @@
     <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="game-route-sync"></script>
     <!-- 串门（docs/design/visit-infrastructure.md §5 PR-13）：已播进度回报、估时口型、设置分组；chat.html 不加载 -->
     <script src="/static/visit/visit-pacer.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/text-mouth-driver.js?v={{ static_asset_version }}"></script>
@@ -439,7 +439,7 @@
     <script src="/static/vrm/motion/player.js?v={{ static_asset_version }}"></script>
     <script src="/static/vrm/motion/runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/social-embed.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-telemetry.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-telemetry"></script>
     <script src="/static/app/app-buttons.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/avatar/avatar-music-mood.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-music-listening.js?v={{ static_asset_version }}"></script>
@@ -456,7 +456,7 @@
     <script src="/static/app/app-context-prompt.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-autostart-prompt.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app"></script>
     <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
     <!-- 毛线球的线头曲线与聊天宿主核心层（TypeScript app-shell 域 chat-host-core） -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-core"></script>
@@ -471,7 +471,7 @@
     <script src="/static/visit/native-cat-bridge.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/cat-scene.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/cat-world.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/visit-persona-panel.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="visit-persona-panel"></script>
     <script src="/static/app/app-react-chat-window/resize-drag-and-api.js?v={{ react_chat_asset_version }}"></script>
     <!-- 小剧场本体与选择页共用同一份消息和请求协议。 -->
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
@@ -535,7 +535,7 @@
     <script src="/static/tutorial/icebreaker/free-text-runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/icebreaker/new-user-icebreaker.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-auto-goodbye.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-widget-mode.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-widget-mode"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             if (window.CharacterPersonalityOnboarding &&

@@ -24,6 +24,8 @@ APP_SHELL_REQUIRED_FILES = (
     "neko-chat-shell.iife.js",
     "neko-avatar-buttons-base.iife.js",
     "neko-minimized-preview.iife.js",
+    "neko-drawing-guess.iife.js",
+    "neko-visit-persona.iife.js",
     "init.js",
 )
 

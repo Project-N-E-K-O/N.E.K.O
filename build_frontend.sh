@@ -115,6 +115,8 @@ for app_shell_file in \
   neko-chat-shell.iife.js \
   neko-avatar-buttons-base.iife.js \
   neko-minimized-preview.iife.js \
+  neko-drawing-guess.iife.js \
+  neko-visit-persona.iife.js \
   init.js; do
   if [ ! -s "$AS_DIST/$app_shell_file" ]; then
     echo "[build_frontend] app-shell build output missing or empty: $AS_DIST/$app_shell_file" >&2
