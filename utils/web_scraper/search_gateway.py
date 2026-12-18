@@ -203,6 +203,7 @@ async def _invoke_plugin(
     backend: Optional[str],
     preferred_backend: Optional[str],
     run_timeout: float = _RUN_TIMEOUT_SECONDS,
+    research_sources: bool = False,
 ) -> Dict[str, Any]:
     base = _plugin_server_base()
     loop = asyncio.get_running_loop()
@@ -220,6 +221,8 @@ async def _invoke_plugin(
         "max_results": limit,
         "_ctx": {"entry_timeout": run_timeout},
     }
+    if research_sources:
+        args["research_sources"] = True
     if backend in {"anysearch", "baidu", "duckduckgo"}:
         args["backend"] = backend
     elif preferred_backend in {"anysearch", "baidu", "duckduckgo"}:
@@ -314,13 +317,14 @@ async def _invoke_plugin(
         url = str(item.get("url") or "").strip()
         if not title or not url:
             continue
-        normalized_results.append(
-            {
-                "title": title,
-                "abstract": str(item.get("snippet") or item.get("abstract") or "").strip(),
-                "url": url,
-            }
-        )
+        row = {
+            "title": title,
+            "abstract": str(item.get("snippet") or item.get("abstract") or "").strip(),
+            "url": url,
+        }
+        if research_sources and item.get("research_backend") == "anysearch":
+            row["backend"] = "anysearch"
+        normalized_results.append(row)
     return {
         "success": bool(normalized_results),
         "query": query,
@@ -337,6 +341,7 @@ async def _invoke_in_backend_slot(
     *,
     entry_backend: Optional[str] = None,
     preferred_backend: Optional[str] = None,
+    research_sources: bool = False,
 ) -> Dict[str, Any]:
     """Serialize one known backend or the neutral automatic-dispatch scope."""
     loop = asyncio.get_running_loop()
@@ -374,6 +379,7 @@ async def _invoke_in_backend_slot(
                 entry_backend,
                 preferred_backend,
                 run_timeout=remaining,
+                research_sources=research_sources,
             )
         except _PluginThrottleError:
             raise
@@ -392,6 +398,7 @@ async def search_via_plugin(
     *,
     backend: Optional[str] = None,
     preferred_backend: Optional[str] = None,
+    research_sources: bool = False,
 ) -> Dict[str, Any]:
     """Run a cached, rate-limited search through the web_search plugin."""
     normalized_query = " ".join(str(query or "").split())
@@ -414,16 +421,17 @@ async def search_via_plugin(
     # neutral scope and let the plugin coordinate the actual backend. Explicit
     # or hinted choices remain isolated by their known backend.
     reservation_backend = requested_backend or hinted_backend or "auto"
-    cache_scope = reservation_backend
+    # A previous result cannot attest to the currently selected search service.
+    cache_scope = f"research/{reservation_backend}" if research_sources else reservation_backend
     key = (cache_scope, normalized_query.casefold(), requested_limit)
-    cached = _cached(key)
+    cached = None if research_sources else _cached(key)
     if cached is not None:
         return cached
 
     loop = _prepare_runtime_loop()
     task = _inflight.get(key)
     if task is None:
-        stale = _cached(key, fresh=False)
+        stale = None if research_sources else _cached(key, fresh=False)
 
         async def execute() -> Dict[str, Any]:
             deadline = loop.time() + _RUN_TIMEOUT_SECONDS
@@ -435,6 +443,7 @@ async def search_via_plugin(
                     deadline,
                     entry_backend=requested_backend,
                     preferred_backend=hinted_backend,
+                    research_sources=research_sources,
                 )
             except _PluginThrottleError as error:
                 # Busy/cooldown responses are normal flow control from a
@@ -467,7 +476,8 @@ async def search_via_plugin(
 
             # A valid empty result is cacheable too; otherwise a stable obscure
             # window title would still trigger one upstream search every refresh.
-            _store(key, result)
+            if not research_sources:
+                _store(key, result)
             return _copy_result(result)
 
         task = loop.create_task(execute())

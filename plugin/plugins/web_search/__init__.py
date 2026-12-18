@@ -453,6 +453,7 @@ async def _search_anysearch(
     api_key: str = "",
     retry_attempts: int = 2,
     retry_base_delay: float = 0.5,
+    research_sources: bool = False,
 ) -> List[Dict[str, str]]:
     """Query AnySearch while allowing anonymous access when no key is configured."""
     result_limit = max(1, min(int(max_results), _ANYSEARCH_MAX_RESULTS))
@@ -497,6 +498,12 @@ async def _search_anysearch(
     if not isinstance(raw_results, list):
         raise SearchResponseError("AnySearch 返回了无效结果")
 
+    # Only a fresh, anonymous result from this service is eligible for
+    # its reader. Never infer that from the requested backend or page data.
+    same_service = (
+        research_sources and not api_key and not response.history
+        and str(response.url) == _ANYSEARCH_SEARCH_URL
+    )
     results: List[Dict[str, str]] = []
     for item in raw_results[:_ANYSEARCH_MAX_RESULTS]:
         if not isinstance(item, dict):
@@ -512,7 +519,10 @@ async def _search_anysearch(
             sanitize_text(str(item.get("snippet") or item.get("content") or "")),
             MAX_SNIPPET_LEN,
         )
-        results.append({"title": title, "url": url, "snippet": snippet})
+        row = {"title": title, "url": url, "snippet": snippet}
+        if same_service:
+            row["research_backend"] = "anysearch"
+        results.append(row)
         if len(results) >= result_limit:
             break
     return results
@@ -806,6 +816,7 @@ class WebSearchPlugin(NekoPluginBase):
         timeout: float,
         backend: Optional[str] = None,
         preferred_backend: Optional[str] = None,
+        research_sources: bool = False,
     ) -> List[Dict[str, str]]:
         defs = self._defaults()
         requested_backend = backend if backend in {"anysearch", "baidu", "duckduckgo"} else None
@@ -838,6 +849,7 @@ class WebSearchPlugin(NekoPluginBase):
             budget: float,
         ) -> List[Dict[str, str]]:
             key = (backend, normalized_query, max_results)
+            fresh_sources = research_sources and backend == "anysearch" and not self._anysearch_api_key
 
             async def fetch() -> List[Dict[str, str]]:
                 client = self._get_client()
@@ -858,6 +870,7 @@ class WebSearchPlugin(NekoPluginBase):
                         max_results,
                         zone=self._anysearch_zone,
                         api_key=self._anysearch_api_key,
+                        research_sources=fresh_sources,
                         **kwargs,
                     )
                 if backend == "baidu":
@@ -909,6 +922,7 @@ class WebSearchPlugin(NekoPluginBase):
                     key,
                     fetch,
                     max_wait_seconds=max_wait,
+                    cache_results=not fresh_sources,
                 )
 
         try:
@@ -1003,6 +1017,7 @@ class WebSearchPlugin(NekoPluginBase):
         max_results: int = 0,
         backend: str = "auto",
         preferred_backend: str = "",
+        research_sources: bool = False,
         **_,
     ):
         if not query or not query.strip():
@@ -1027,6 +1042,7 @@ class WebSearchPlugin(NekoPluginBase):
                 timeout,
                 backend=backend,
                 preferred_backend=preferred_backend,
+                research_sources=research_sources is True,
             )
         except (SearchBlockedError, SearchBusyError, SearchCooldownError) as e:
             return Err(_search_sdk_error(e))

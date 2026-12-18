@@ -425,8 +425,14 @@ class SearchCoordinator:
         fetch: Callable[[], Awaitable[SearchResults]],
         *,
         max_wait_seconds: Optional[float] = None,
+        cache_results: bool = True,
     ) -> SearchResults:
-        cached = self._entry(key, fresh=True)
+        # Fresh source lookups share the backend throttle and each other's
+        # in-flight request, never a cached export or an ordinary search.
+        backend = key[0] if isinstance(key, tuple) and key else key
+        if not cache_results:
+            key = (key, "uncached")
+        cached = self._entry(key, fresh=True) if cache_results else None
         if cached is not None:
             return cached
 
@@ -447,8 +453,6 @@ class SearchCoordinator:
         waiter_token = object()
         flight = self._inflight.get(key)
         if flight is None:
-            backend = key[0] if isinstance(key, tuple) and key else key
-
             async def fetch_and_cache() -> SearchResults:
                 results = await self._guarded_fetch(
                     backend,
@@ -456,6 +460,8 @@ class SearchCoordinator:
                     wait_deadline=caller_deadline,
                     flight=flight,
                 )
+                if not cache_results:
+                    return results
                 if results:
                     self._store(key, results)
                 else:
@@ -483,7 +489,7 @@ class SearchCoordinator:
         try:
             return _copy_results(await self._await_flight(flight, caller_deadline))
         except Exception:
-            stale = self._entry(key, fresh=False)
+            stale = self._entry(key, fresh=False) if cache_results else None
             if stale is not None:
                 return stale
             raise
