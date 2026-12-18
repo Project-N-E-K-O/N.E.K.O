@@ -1,9 +1,7 @@
 /** Candidate editing is local; only the persistent state module may confirm an avatar. */
 import type {
-    AvatarBinding, AvatarEdit, AvatarError, ChatAvatarEditor, ChatAvatarImage, ChatAvatarState, DecodedAvatar,
+    AvatarBinding, AvatarEdit, AvatarError, ChatAvatar, ChatAvatarEditor, ChatAvatarImage, ChatAvatarState, DecodedAvatar,
 } from './avatar-contracts';
-
-type CropRect = { x: number; y: number; size: number };
 
 type Candidate = {
     binding: AvatarEdit;
@@ -17,13 +15,8 @@ interface AvatarEditorHost {
     appChatAvatarEditor?: ChatAvatarEditor;
     appChatAvatarImage: ChatAvatarImage;
     appChatAvatarState: ChatAvatarState;
-    appChatAvatar: {
-        refreshDisplayedAvatar(): void;
-        closeUploadCropper(): void;
-        cancelModelPreviewCapture(): void;
-        openUploadCropper(source: DecodedAvatar): Promise<{ cropRect: CropRect } | null>;
-        normalizeUploadCrop(url: string, rect: CropRect, size: number): Promise<string>;
-    };
+    appChatAvatar: Pick<ChatAvatar, 'refreshDisplayedAvatar' | 'closeUploadCropper' | 'cancelModelPreviewCapture' |
+        'openUploadCropper' | 'normalizeUploadCrop'>;
     safeT?: (key: string, fallback: string) => string;
 }
 

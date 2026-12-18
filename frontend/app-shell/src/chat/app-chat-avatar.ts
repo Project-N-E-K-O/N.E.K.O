@@ -1,26 +1,178 @@
 /**
- * app-chat-avatar.js — 聊天框内的当前头像预览
+ * app-chat-avatar.ts — 聊天框内的当前头像预览
  * 依赖：avatar-portrait.js
  */
-export function init() {
+import type {
+    AvatarCrop, AvatarCropResult, AvatarPopupOptions, AvatarScope, AvatarSummary,
+    ChatAvatar, ChatAvatarEditor, ChatAvatarState, FollowerRecovery,
+} from './avatar-contracts';
+
+interface AvatarPreview extends AvatarSummary {
+    captureIdentity?: AvatarScope | null;
+    ipcIdentity?: AvatarScope | null;
+    ownsIpcIdentity?: () => boolean;
+    displayOnly?: boolean;
+}
+
+interface FollowerModel {
+    name: string;
+    revision: number;
+    pageRevision: number;
+    attempt: number;
+    type: string;
+    key: string;
+    onTypeChange?: FollowerRecovery;
+    typeOnlyAttempt?: number;
+    lookup?: Promise<void> | null;
+}
+
+interface PngtuberIdentity {
+    idle_image?: string;
+    talking_image?: string;
+    layered_metadata?: unknown;
+    metadata?: string;
+}
+
+interface ModelConfig {
+    lanlan_name?: string;
+    switch_revision?: number;
+    model_type?: string;
+    live3d_sub_type?: string;
+    model_path?: string;
+    pngtuber?: PngtuberIdentity;
+    vrm?: string;
+    mmd?: string;
+}
+
+interface CardDropUpdate {
+    name?: string;
+    dataUrl?: string;
+    characterReferenceDataUrl?: string;
+    modelKey?: string;
+    modelType?: string;
+    modelRevision?: number;
+}
+
+type CardDropOptions = Pick<CardDropUpdate, 'modelKey' | 'modelType'> & { scheduleReference?: boolean };
+type PreviewStatus = { rememberModel?: boolean; background?: boolean };
+type PortraitRect = Partial<AvatarCrop> & { width?: number; height?: number };
+type CropperSession = { finish(accepted: boolean): void };
+
+interface CaptureResult {
+    dataUrl: string;
+    modelType?: string;
+    sourceDataUrl?: string;
+    cropRectPixels?: PortraitRect;
+}
+
+interface CaptureMessage extends CaptureResult {
+    action: string;
+    requestId: string;
+    error?: string;
+}
+
+interface CropSource {
+    sourceDataUrl: string;
+    cropRectPixels?: PortraitRect | null;
+    sourceWidth: number;
+    sourceHeight: number;
+    modelType?: string;
+    cacheKey: string;
+    modelRevision: number;
+}
+
+type CropperOptions = Partial<Pick<CropSource, 'modelType' | 'cacheKey' | 'modelRevision'>> & {
+    onStatus?(message: string): void;
+    recaptureFn?(): Promise<CropSource>;
+};
+type CropDrag = { startX: number; startY: number; ox: number; oy: number } & (
+    | { type: 'resize'; osize: number; handle: string }
+    | { type: 'move' }
+);
+
+interface AvatarElements {
+    avatarPreviewButton?: HTMLElement | null;
+    avatarPreviewHeaderButton?: HTMLElement | null;
+    chatAvatarPreviewCard?: HTMLElement | null;
+    chatAvatarPreviewStatus?: HTMLElement | null;
+    chatAvatarPreviewNote?: HTMLElement | null;
+    chatAvatarPreviewImageShell?: HTMLElement | null;
+    chatAvatarPreviewImage?: HTMLImageElement | null;
+    chatAvatarPreviewPlaceholder?: HTMLElement | null;
+    chatAvatarPreviewRefreshButton?: HTMLButtonElement | null;
+    chatAvatarPreviewCloseButton?: HTMLElement | null;
+}
+
+// The Pet owns model rendering. Chat and full-chat hosts can receive the same
+// portrait over IPC or a broadcast channel without loading any local renderer.
+interface AvatarHost extends Pick<Window, 'location' | 'innerWidth' | 'innerHeight' |
+    'requestAnimationFrame' | 'cancelAnimationFrame' | 'setTimeout' |
+    'addEventListener' | 'removeEventListener' | 'dispatchEvent'> {
+    AbortSignal?: typeof AbortSignal;
+    appState: {
+        dom: AvatarElements;
+        _switchAttemptCounter?: number;
+        _currentSwitchAttemptId?: number;
+        _committedChatScopeAttempt?: number;
+        _committedChatScopeRevision?: number;
+        _pendingCatgirlSwitch?: { newCatgirl: string; switchRevision?: number };
+        isSwitchingCatgirl?: boolean;
+    };
+    appChatAvatar?: ChatAvatar;
+    appChatAvatarState?: ChatAvatarState;
+    appChatAvatarEditor: ChatAvatarEditor;
+    appInterpage?: { nekoBroadcastChannel?: BroadcastChannel };
+    safeT?(key: string, fallback: string): string;
+    t?(key: string, fallback: string): string;
+    showStatusToast?(message: string, duration: number): void;
+    lanlan_config: ModelConfig;
+    avatarPortrait?: {
+        normalizeModelType?(): string;
+        capture?(options: {
+            width: number; height: number; padding: number; shape: string;
+            radius?: number; background: string; cropMode?: string;
+            includeDataUrl: boolean; includeSourceDataUrl?: boolean;
+        }): Promise<CaptureResult>;
+    };
+    pngtuberManager?: { config?: PngtuberIdentity };
+    vrmManager?: { currentModel?: { url?: string } };
+    vrmModel?: string;
+    mmdManager?: { currentModel?: { url?: string } };
+    mmdModel?: string;
+    live2dManager?: {
+        _lastLoadedModelPath?: string;
+        onModelLoaded?(model: unknown, modelPath: string): void;
+    };
+    cubism4Model?: string;
+    __NEKO_MULTI_WINDOW__?: boolean;
+    __nekoRequestCharacterReference?(): void;
+    __nekoRequestAvatarPreview?(): void;
+    restorePendingIpcAvatar?(): void;
+    __nekoPendingTutorialChatIdentity?: { active: boolean; avatarDataUrl?: string; modelType?: string };
+}
+
+declare const window: AvatarHost;
+declare const lanlan_config: ModelConfig;
+
+export function init(): void {
     'use strict';
 
-    const mod = {};
+    const mod = {} as ChatAvatar;
     const S = window.appState;
 
     let isCapturing = false;
     let pendingAutoCapture = false;
     let activeCaptureToken = 0;
     let activeCaptureCardVisible = false;
-    let cachedPreview = null;
-    let cachedCharacterReference = null;
-    let pendingCharacterReference = null;
+    let cachedPreview: AvatarPreview | null = null;
+    let cachedCharacterReference: AvatarSummary & { modelRevision: number } | null = null;
+    let pendingCharacterReference: Promise<string> | null = null;
     let pendingCharacterReferenceCacheKey = '';
     let pendingCharacterReferenceRevision = 0;
-    let characterReferenceRetryTimer = null;
+    let characterReferenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let characterReferenceRetryAttempts = 0;
     let characterReferenceRetryCacheKey = '';
-    let autoCaptureTimer = null;
+    let autoCaptureTimer: ReturnType<typeof setTimeout> | null = null;
     let lastScheduledCacheKey = '';
     let cardDropModelRevision = Date.now();
     let pngtuberModelLoading = false;
@@ -28,10 +180,10 @@ export function init() {
     // 多窗口模式：由 IPC 从 Pet 窗口注入的头像（/chat 页面无本地模型）
     let externalAvatarDataUrl = '';
     let externalAvatarModelType = '';
-    let externalAvatarPreview = null;
-    let committedBroadcastAvatarScope = null;
-    let restoredOwnerBroadcastScope = null;
-    let followerCommittedModel = null;
+    let externalAvatarPreview: AvatarPreview | null = null;
+    let committedBroadcastAvatarScope: AvatarScope | null = null;
+    let restoredOwnerBroadcastScope: { scope: AvatarScope; pageRevision?: number; attempt?: number } | null = null;
+    let followerCommittedModel: FollowerModel | null = null;
     // 新手教程期间的临时头像覆盖：只驻留内存，不写入用户角色头像缓存。
     let tutorialAvatarOverrideDataUrl = '';
     let tutorialAvatarOverrideModelType = '';
@@ -52,7 +204,7 @@ export function init() {
     const CHARACTER_REFERENCE_RETRY_BASE_MS = 1200;
     const CHARACTER_REFERENCE_RETRY_MAX_MS = 8000;
 
-    function translateLabel(key, fallback) {
+    function translateLabel(key: string, fallback: string) {
         if (typeof window.safeT === 'function') {
             return window.safeT(key, fallback);
         }
@@ -62,8 +214,9 @@ export function init() {
         return fallback;
     }
 
-    function getErrorMessage(error) {
-        return error && error.message ? error.message : String(error || '');
+    function getErrorMessage(error: unknown) {
+        const message = (error as { message?: string } | null)?.message;
+        return message || String(error || '');
     }
 
     // ——— per-character localStorage ———
@@ -73,7 +226,7 @@ export function init() {
         return name ? STORAGE_PREFIX + name : '';
     }
 
-    function saveToStorage(preview) {
+    function saveToStorage(preview: AvatarPreview) {
         // A capture can finish after a mirrored IPC portrait arrives.
         if (isCardDropIdentityFollowerWindow()) return;
         var key = getCurrentCharacterKey();
@@ -88,13 +241,13 @@ export function init() {
         } catch (_) { /* quota exceeded — 静默失败 */ }
     }
 
-    function loadFromStorage() {
+    function loadFromStorage(): AvatarPreview | null {
         var key = getCurrentCharacterKey();
         if (!key) return null;
         try {
             var raw = localStorage.getItem(key);
             if (!raw) return null;
-            var parsed = JSON.parse(raw);
+            const parsed: AvatarSummary | null = JSON.parse(raw);
             const storedKey = parsed?.cacheKey;
             const cacheKey = parsed?.modelType === 'vrm' && typeof storedKey === 'string' && storedKey.startsWith('vrm:')
                 ? vrmCacheKey(storedKey.slice(4)) : storedKey;
@@ -131,7 +284,7 @@ export function init() {
             .catch(function () { /* 静默失败 */ });
     }
 
-    function normalizeModelLabel(modelType) {
+    function normalizeModelLabel(modelType: string) {
         const type = String(modelType || '').toLowerCase();
         if (type === 'pngtuber') return 'PNGTuber';
         if (type === 'vrm') return 'VRM';
@@ -140,7 +293,7 @@ export function init() {
     }
 
     // 当前打开弹窗的触发按钮（用于定位 + 激活态）
-    let activeTrigger = null;
+    let activeTrigger: HTMLElement | null = null;
 
     function clearTriggerActive() {
         if (activeTrigger) {
@@ -153,7 +306,7 @@ export function init() {
      * 计算并设置弹窗相对触发按钮的位置。
      * 默认在按钮下方右对齐；空间不足时翻转到上方；始终限制在视口内。
      */
-    function positionPopupNearTrigger(popup, trigger) {
+    function positionPopupNearTrigger(popup: HTMLElement, trigger?: HTMLElement | null) {
         const margin = 8;
         const viewportW = window.innerWidth;
         const viewportH = window.innerHeight;
@@ -204,9 +357,9 @@ export function init() {
 
     // 退场过渡 fallback（略大于 CSS 里 opacity/transform transition 的最长时长 0.18s）
     const HIDE_TRANSITION_FALLBACK_MS = 220;
-    let pendingHideTimer = null;
-    let pendingHideHandler = null;
-    let pendingShowRaf = null;
+    let pendingHideTimer: number | null = null;
+    let pendingHideHandler: (() => void) | null = null;
+    let pendingShowRaf: number | null = null;
 
     function cancelPendingShow() {
         if (pendingShowRaf) {
@@ -215,7 +368,7 @@ export function init() {
         }
     }
 
-    function cancelPendingHide(card) {
+    function cancelPendingHide(card: HTMLElement) {
         if (pendingHideTimer) {
             clearTimeout(pendingHideTimer);
             pendingHideTimer = null;
@@ -226,7 +379,7 @@ export function init() {
         pendingHideHandler = null;
     }
 
-    function setPreviewVisible(visible, trigger) {
+    function setPreviewVisible(visible: boolean, trigger?: HTMLElement | null) {
         const card = S.dom.chatAvatarPreviewCard;
         if (!card) return;
 
@@ -291,7 +444,7 @@ export function init() {
         }
     }
 
-    function setLoadingState(loading) {
+    function setLoadingState(loading: boolean) {
         const legacyButton = S.dom.avatarPreviewButton;
         const headerButton = S.dom.avatarPreviewHeaderButton;
         const refreshButton = S.dom.chatAvatarPreviewRefreshButton;
@@ -309,7 +462,7 @@ export function init() {
         }
     }
 
-    function setPreviewStatus(text, options = {}) {
+    function setPreviewStatus(text: string, options: PreviewStatus = {}) {
         if (options.rememberModel !== false) modelPreviewStatus = text;
         // Background model progress is remembered but never replaces an open cropper's title.
         if (options.background && cropperState) return;
@@ -323,13 +476,13 @@ export function init() {
         }
     }
 
-    function setPreviewNote(text) {
+    function setPreviewNote(text: string) {
         if (S.dom.chatAvatarPreviewNote) {
             S.dom.chatAvatarPreviewNote.textContent = text;
         }
     }
 
-    function setPreviewImage(dataUrl) {
+    function setPreviewImage(dataUrl: string) {
         // Candidate previews belong only to this popup; persisted display avatars never enter model caches.
         const candidate = window.appChatAvatarEditor?.getCandidateDataUrl();
         const custom = window.appChatAvatarState?.getDataUrl();
@@ -359,11 +512,6 @@ export function init() {
         shell.classList.add('is-empty');
     }
 
-    // 作为独立弹窗后不再要求输入区可见；保留函数以便将来需要判断上下文。
-    function isInlinePreviewAvailable() {
-        return true;
-    }
-
     function getCurrentModelType() {
         if (typeof window.avatarPortrait?.normalizeModelType === 'function') {
             return window.avatarPortrait.normalizeModelType();
@@ -371,7 +519,7 @@ export function init() {
         return modelTypeFromConfig(window.lanlan_config);
     }
 
-    function modelTypeFromConfig(config) {
+    function modelTypeFromConfig(config: ModelConfig) {
         const modelType = String(config?.model_type || '').toLowerCase();
         if (modelType === 'pngtuber') return 'pngtuber';
         if (modelType === 'live3d') {
@@ -418,7 +566,7 @@ export function init() {
         );
     }
 
-    function vrmCacheKey(value) {
+    function vrmCacheKey(value: unknown) {
         const path = String(value || '');
         // Only reconcile the five characters Python quote escapes and encodeURIComponent leaves raw.
         // Do not parse or rewrite URL syntax or use the cache key to load a model.
@@ -428,7 +576,7 @@ export function init() {
             '%' + char.charCodeAt(0).toString(16).toUpperCase()) : path);
     }
 
-    function pngtuberCacheKey(config, rendererNormalized = false) {
+    function pngtuberCacheKey(config?: PngtuberIdentity, rendererNormalized = false) {
         const imageIdentity = rendererNormalized ? normalizeModelIdentityPart : pngtuberIdentityPath;
         const idleImage = imageIdentity(config?.idle_image);
         const layered = config?.layered_metadata;
@@ -448,12 +596,12 @@ export function init() {
         return 'pngtuber:' + (Object.values(identity).some(Boolean) ? JSON.stringify(identity) : '');
     }
 
-    function pngtuberIdentityPath(value) {
+    function pngtuberIdentityPath(value: unknown) {
         const path = typeof value === 'string' ? value.trim() : '';
         return path === 'undefined' || path === 'null' ? '' : path.replace(/\\/g, '/');
     }
 
-    function normalizeModelIdentityPart(value) {
+    function normalizeModelIdentityPart(value: unknown) {
         if (value === undefined || value === null) return '';
         if (value && typeof value === 'object') {
             try {
@@ -461,7 +609,7 @@ export function init() {
                     if (!nestedValue || typeof nestedValue !== 'object' || Array.isArray(nestedValue)) {
                         return nestedValue;
                     }
-                    return Object.keys(nestedValue).sort().reduce(function (sorted, key) {
+                    return Object.keys(nestedValue).sort().reduce(function (sorted: Record<string, unknown>, key) {
                         sorted[key] = nestedValue[key];
                         return sorted;
                     }, {});
@@ -471,7 +619,7 @@ export function init() {
         return String(value || '');
     }
 
-    function appendCardDropModelIdentity(body, options = {}) {
+    function appendCardDropModelIdentity(body: CardDropUpdate, options: CardDropOptions = {}) {
         const modelType = options.modelType || getCurrentModelType();
         const modelKey = Object.prototype.hasOwnProperty.call(options, 'modelKey')
             ? String(options.modelKey || '')
@@ -489,7 +637,7 @@ export function init() {
         return /^\/chat(?:_full)?(?:\/|$)/.test(pathname);
     }
 
-    function getFollowerPreviewIdentity(modelKey) {
+    function getFollowerPreviewIdentity(modelKey: string): AvatarScope | null {
         const {lanlan_name: name, switch_revision: revision} = window.lanlan_config || {};
         return isCardDropIdentityFollowerWindow() && name ? {name, revision: revision || 0, modelKey} : null;
     }
@@ -508,7 +656,7 @@ export function init() {
         );
     }
 
-    function getExternalAvatarScope(preview) {
+    function getExternalAvatarScope(preview: Pick<AvatarPreview, 'captureIdentity' | 'ipcIdentity' | 'ownsIpcIdentity'> | null) {
         if (preview?.ownsIpcIdentity && !preview.ownsIpcIdentity()) return 'stale';
         const scope = preview?.ipcIdentity || preview?.captureIdentity;
         if (!scope) return 'unverified';
@@ -529,7 +677,7 @@ export function init() {
         return loadFromStorage() || (!currentOnly && scope === 'unverified' ? externalAvatarPreview : null);
     }
 
-    function isRasterImageDataUrl(value) {
+    function isRasterImageDataUrl(value: unknown): value is string {
         return typeof value === 'string' && /^data:image\/(?:png|jpe?g|webp);/i.test(value);
     }
 
@@ -553,7 +701,7 @@ export function init() {
         );
     }
 
-    function ensureCharacterReferenceRetryCacheKey(cacheKey) {
+    function ensureCharacterReferenceRetryCacheKey(cacheKey: string) {
         var revisionCacheKey = (cacheKey || '') + ':' + cardDropModelRevision;
         if (characterReferenceRetryCacheKey === revisionCacheKey) return;
         characterReferenceRetryCacheKey = revisionCacheKey;
@@ -564,7 +712,7 @@ export function init() {
         }
     }
 
-    function postCharacterReferenceToCardDrop(characterReferenceDataUrl, captureRevision) {
+    function postCharacterReferenceToCardDrop(characterReferenceDataUrl: string, captureRevision: number) {
         if (!characterReferenceDataUrl) return Promise.resolve(false);
         if (captureRevision !== cardDropModelRevision) return Promise.resolve(false);
         var _nekoName = getActiveLanlanName();
@@ -598,7 +746,7 @@ export function init() {
         });
     }
 
-    function queueCharacterReferenceRetry(reason) {
+    function queueCharacterReferenceRetry(reason: string) {
         var modelCacheKey = getCurrentModelCacheKey();
         if (!modelCacheKey || modelCacheKey.endsWith(':')) return;
         var cacheKey = getCharacterReferenceCacheKey();
@@ -618,7 +766,7 @@ export function init() {
         }, delay);
     }
 
-    function syncCharacterReferenceToCardDrop(reason) {
+    function syncCharacterReferenceToCardDrop(reason: string) {
         var modelCacheKey = getCurrentModelCacheKey();
         if (!modelCacheKey || modelCacheKey.endsWith(':')) return Promise.resolve(false);
         var cacheKey = getCharacterReferenceCacheKey();
@@ -647,7 +795,7 @@ export function init() {
             });
     }
 
-    function scheduleCharacterReferenceSync(reason) {
+    function scheduleCharacterReferenceSync(reason: string) {
         var modelCacheKey = getCurrentModelCacheKey();
         if (!modelCacheKey || modelCacheKey.endsWith(':')) return;
         var cacheKey = getCharacterReferenceCacheKey();
@@ -659,9 +807,9 @@ export function init() {
         }, hasUsableCachedCharacterReference() ? 0 : 240);
     }
 
-    function rememberCharacterReferenceResult(result, cacheKey, captureRevision) {
+    function rememberCharacterReferenceResult(result: CaptureResult | null, cacheKey: string, captureRevision: number) {
         var dataUrl = result && result.dataUrl ? result.dataUrl : '';
-        if (isRasterImageDataUrl(dataUrl)) {
+        if (result && isRasterImageDataUrl(dataUrl)) {
             cachedCharacterReference = {
                 cacheKey: cacheKey,
                 dataUrl: dataUrl,
@@ -674,27 +822,27 @@ export function init() {
         return '';
     }
 
-    function captureCharacterReferenceViaBroadcast() {
+    function captureCharacterReferenceViaBroadcast(): Promise<CaptureResult | null> {
         return new Promise(function (resolve) {
-            var bc = window.appInterpage && window.appInterpage.nekoBroadcastChannel;
+            const bc = window.appInterpage?.nekoBroadcastChannel;
             if (!bc) {
                 resolve(null);
                 return;
             }
             var requestId = 'char_ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
             var finished = false;
-            var timerId = null;
+            let timerId: ReturnType<typeof setTimeout> | null = null;
             function cleanup() {
-                bc.removeEventListener('message', onMessage);
+                bc?.removeEventListener('message', onMessage);
                 if (timerId) { clearTimeout(timerId); timerId = null; }
             }
-            function finish(result) {
+            function finish(result: CaptureResult | null) {
                 if (finished) return;
                 finished = true;
                 cleanup();
                 resolve(result || null);
             }
-            function onMessage(event) {
+            function onMessage(event: MessageEvent<CaptureMessage>) {
                 if (!event.data || event.data.action !== 'avatar_capture_result') return;
                 if (event.data.requestId !== requestId) return;
                 if (event.data.error) {
@@ -718,22 +866,22 @@ export function init() {
         });
     }
 
-    function captureCharacterReferenceViaIpc() {
+    function captureCharacterReferenceViaIpc(): Promise<CaptureResult | null> {
         return new Promise(function (resolve) {
             var finished = false;
-            var timerId = null;
+            let timerId: ReturnType<typeof setTimeout> | null = null;
             function cleanup() {
                 window.removeEventListener('neko:character-reference-ipc-result', onResult);
                 if (timerId) { clearTimeout(timerId); timerId = null; }
             }
-            function finish(result) {
+            function finish(result: CaptureResult | null) {
                 if (finished) return;
                 finished = true;
                 cleanup();
                 resolve(result || null);
             }
-            function onResult(event) {
-                var detail = event && event.detail;
+            function onResult(event: Event) {
+                const detail = (event as CustomEvent<CaptureResult>).detail;
                 if (detail && detail.dataUrl) {
                     finish({ dataUrl: detail.dataUrl, modelType: detail.modelType || '' });
                     return;
@@ -743,14 +891,14 @@ export function init() {
             window.addEventListener('neko:character-reference-ipc-result', onResult);
             timerId = setTimeout(function () { finish(null); }, 15000);
             try {
-                window.__nekoRequestCharacterReference();
+                window.__nekoRequestCharacterReference!();
             } catch (_) {
                 finish(null);
             }
         });
     }
 
-    function captureCharacterReferenceDataUrl(captureRevision) {
+    function captureCharacterReferenceDataUrl(captureRevision: number): Promise<string> {
         if (pngtuberModelLoading && getCurrentModelType() === 'pngtuber') {
             return Promise.resolve('');
         }
@@ -820,13 +968,13 @@ export function init() {
      * 上一次同步过来的猫娘名覆盖掉。当 dataUrl 暂不可用但 name 仍有效时，
      * 仍然走一次 name-only 同步。
      */
-    function syncAvatarToCardDrop(dataUrl, options = {}) {
+    function syncAvatarToCardDrop(dataUrl: string, options: CardDropOptions = {}) {
         // /chat and /chat_full mirror an owner page and never host model runtimes.
         // Keeping them read-only avoids late follower writes reverting Pet state.
         if (isCardDropIdentityFollowerWindow()) return;
         var _nekoName = getActiveLanlanName();
         if (!dataUrl && !_nekoName) return;
-        var body = {};
+        const body: CardDropUpdate = {};
         if (dataUrl) body.dataUrl = dataUrl;
         if (_nekoName) body.name = _nekoName;
         appendCardDropModelIdentity(body, options);
@@ -841,17 +989,17 @@ export function init() {
         }
     }
 
-    function publishPreview(preview) {
+    function publishPreview(preview: AvatarPreview) {
         if (preview.displayOnly) return;
         saveToStorage(preview);
         syncAvatarToCardDrop(preview.dataUrl);
     }
 
-    function isCaptureRoleCurrent(captureIdentity) {
+    function isCaptureRoleCurrent(captureIdentity: AvatarScope | null) {
         return !isCardDropIdentityFollowerWindow() || getExternalAvatarScope({ captureIdentity }) === 'current';
     }
 
-    function applyPreviewResult(result, cacheKey, captureRevision, captureIdentity) {
+    function applyPreviewResult(result: CaptureResult, cacheKey: string, captureRevision: number, captureIdentity: AvatarScope | null) {
         if (!isCaptureRoleCurrent(captureIdentity)) return false;
         if (
             !cacheKey ||
@@ -896,19 +1044,19 @@ export function init() {
     /**
      * 从 Pet 窗口（Electron 多窗口模式）通过 IPC 请求头像预览。
      */
-    function captureAvatarPreviewViaIpc() {
+    function captureAvatarPreviewViaIpc(): Promise<CaptureResult> {
         return new Promise(function (resolve, reject) {
             var finished = false;
-            var timerId = null;
+            let timerId: ReturnType<typeof setTimeout> | null = null;
             function cleanup() {
                 window.removeEventListener('neko:avatar-preview-ipc-result', onResult);
                 if (timerId) { clearTimeout(timerId); timerId = null; }
             }
-            function onResult(event) {
+            function onResult(event: Event) {
                 if (finished) return;
                 finished = true;
                 cleanup();
-                var detail = event && event.detail;
+                const detail = (event as CustomEvent<CaptureResult>).detail;
                 if (detail && detail.dataUrl) {
                     resolve({ dataUrl: detail.dataUrl, modelType: detail.modelType || '' });
                 } else {
@@ -923,7 +1071,7 @@ export function init() {
                 reject(new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败')));
             }, 10000);
             try {
-                window.__nekoRequestAvatarPreview();
+                window.__nekoRequestAvatarPreview!();
             } catch (err) {
                 if (!finished) {
                     finished = true;
@@ -937,27 +1085,27 @@ export function init() {
     /**
      * 通过 BroadcastChannel 请求 Pet 窗口执行带源数据的截取。
      */
-    function captureAvatarPreviewViaBroadcast(includeSourceDataUrl) {
+    function captureAvatarPreviewViaBroadcast(includeSourceDataUrl: boolean): Promise<CaptureResult> {
         return new Promise(function (resolve, reject) {
-            var bc = window.appInterpage && window.appInterpage.nekoBroadcastChannel;
+            const bc = window.appInterpage?.nekoBroadcastChannel;
             if (!bc) {
                 reject(new Error('BroadcastChannel unavailable'));
                 return;
             }
             var requestId = 'cap_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
             var finished = false;
-            var timerId = null;
-            function onMessage(event) {
+            let timerId: ReturnType<typeof setTimeout> | null = null;
+            function onMessage(event: MessageEvent<CaptureMessage>) {
                 if (!event.data || event.data.action !== 'avatar_capture_result') return;
                 if (event.data.requestId !== requestId) return;
                 if (finished) return;
                 finished = true;
-                bc.removeEventListener('message', onMessage);
+                bc?.removeEventListener('message', onMessage);
                 if (timerId) { clearTimeout(timerId); timerId = null; }
                 if (event.data.error) {
                     reject(new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败')));
                 } else {
-                    var result = {
+                    const result: CaptureResult = {
                         dataUrl: event.data.dataUrl || '',
                         modelType: event.data.modelType || ''
                     };
@@ -970,7 +1118,7 @@ export function init() {
             timerId = setTimeout(function () {
                 if (finished) return;
                 finished = true;
-                bc.removeEventListener('message', onMessage);
+                bc?.removeEventListener('message', onMessage);
                 reject(new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败')));
             }, 15000);
             bc.postMessage({
@@ -983,7 +1131,7 @@ export function init() {
         });
     }
 
-    async function captureAvatarPreview(opts) {
+    async function captureAvatarPreview(opts?: { includeSourceDataUrl?: boolean }): Promise<CaptureResult> {
         const extra = opts || {};
         if (window.avatarPortrait && typeof window.avatarPortrait.capture === 'function') {
             return window.avatarPortrait.capture({
@@ -1020,9 +1168,9 @@ export function init() {
     // Manual Avatar Cropper (inline in popup)
     // ═══════════════════════════════════════════════════════════════
 
-    var cropperState = null;
+    let cropperState: CropperSession | null = null;
 
-    function measureImageDataUrl(dataUrl) {
+    function measureImageDataUrl(dataUrl: string): Promise<{ w: number; h: number }> {
         return new Promise(function (resolve) {
             var tmp = new Image();
             tmp.onload = function () { resolve({ w: tmp.naturalWidth || 640, h: tmp.naturalHeight || 640 }); };
@@ -1031,23 +1179,31 @@ export function init() {
         });
     }
 
-    function openAvatarCropper(sourceDataUrl, defaultCropRect, sourceWidth, sourceHeight, options) {
+    function getCropperElements() {
+        const popup = S.dom.chatAvatarPreviewCard;
+        const wrap = document.getElementById('avatar-cropper-wrap');
+        const img = document.getElementById('avatar-cropper-img') as HTMLImageElement | null;
+        const svgMask = document.getElementById('avatar-cropper-mask');
+        const cropBox = document.getElementById('avatar-cropper-box');
+        const retakeBtn = document.getElementById('avatar-cropper-retake') as HTMLButtonElement | null;
+        const cancelBtn = document.getElementById('avatar-cropper-cancel');
+        const saveBtn = document.getElementById('avatar-cropper-save') as HTMLButtonElement | null;
+        if (!popup || !wrap || !img || !svgMask || !cropBox || !cancelBtn || !saveBtn) return null;
+        return { popup, wrap, img, svgMask, cropBox, retakeBtn, cancelBtn, saveBtn };
+    }
+
+    function openAvatarCropper(
+        sourceDataUrl: string, defaultCropRect: PortraitRect | null, sourceWidth: number,
+        sourceHeight: number, options: CropperOptions = {},
+    ): Promise<AvatarCropResult | null> {
         closeCropperIfOpen();
         return new Promise(function (resolve) {
-            options = options || {};
-            var popup = S.dom.chatAvatarPreviewCard;
-            var wrap = document.getElementById('avatar-cropper-wrap');
-            var img = document.getElementById('avatar-cropper-img');
-            var svgMask = document.getElementById('avatar-cropper-mask');
-            var cropBox = document.getElementById('avatar-cropper-box');
-            var retakeBtn = document.getElementById('avatar-cropper-retake');
-            var cancelBtn = document.getElementById('avatar-cropper-cancel');
-            var saveBtn = document.getElementById('avatar-cropper-save');
-
-            if (!popup || !wrap || !img || !svgMask || !cropBox || !cancelBtn || !saveBtn) {
+            const elements = getCropperElements();
+            if (!elements) {
                 resolve(null);
                 return;
             }
+            const { popup, wrap, img, svgMask, cropBox, retakeBtn, cancelBtn, saveBtn } = elements;
 
             var currentSourceDataUrl = sourceDataUrl;
             var currentDefaultCropRect = defaultCropRect;
@@ -1057,15 +1213,15 @@ export function init() {
             var currentCacheKey = options.cacheKey || getCurrentModelCacheKey();
             var currentModelRevision = options.modelRevision || cardDropModelRevision;
             var recaptureFn = typeof options.recaptureFn === 'function' ? options.recaptureFn : null;
-            var displayW, displayH, scaleRatio;
+            let displayW: number, displayH: number, scaleRatio: number;
             var crop = { x: 0, y: 0, size: 0 };
             var MIN_SIZE = 40;
             var settled = false;
-            var drag = null;
+            let drag: CropDrag | null = null;
             var recapturing = false;
-            var session = null;
+            let session: CropperSession | null = null;
 
-            function setCropperStatus(status, statusOptions) {
+            function setCropperStatus(status: string, statusOptions?: PreviewStatus) {
                 setPreviewStatus(status, statusOptions);
                 options.onStatus?.(status);
             }
@@ -1073,7 +1229,7 @@ export function init() {
             function initLayout() {
                 // 计算可用宽度：需扣除控制面板宽度、弹窗 padding/border
                 // popup max-width: calc(100vw - 24px), padding: 14px×2, border: 1px×2
-                var controlsEl = popup.querySelector('.avatar-cropper-controls');
+                var controlsEl = popup.querySelector<HTMLElement>('.avatar-cropper-controls');
                 var controlsWidth = controlsEl ? controlsEl.offsetWidth : 0;
                 var areaEl = wrap.parentElement;
                 var areaGap = areaEl ? (parseFloat(getComputedStyle(areaEl).gap) || 0) : 0;
@@ -1119,7 +1275,7 @@ export function init() {
                 renderCrop();
             }
 
-            function applySource(next) {
+            function applySource(next: CropSource) {
                 currentSourceDataUrl = next.sourceDataUrl;
                 currentDefaultCropRect = next.cropRectPixels || null;
                 currentSourceWidth = next.sourceWidth || currentSourceWidth || 640;
@@ -1155,19 +1311,20 @@ export function init() {
                     '<rect width="' + w + '" height="' + h + '" fill="rgba(0,0,0,0.5)" mask="url(#__acm)"/>';
             }
 
-            function onPointerDown(e) {
-                var h = e.target.dataset && e.target.dataset.handle;
+            function onPointerDown(e: PointerEvent) {
+                const target = e.target as HTMLElement;
+                const h = target.dataset && target.dataset.handle;
                 if (h) {
                     e.preventDefault();
                     e.stopPropagation();
                     drag = { startX: e.clientX, startY: e.clientY, ox: crop.x, oy: crop.y, osize: crop.size, type: 'resize', handle: h };
-                } else if (cropBox.contains(e.target) || e.target === cropBox) {
+                } else if (cropBox.contains(e.target as Node) || e.target === cropBox) {
                     e.preventDefault();
                     drag = { startX: e.clientX, startY: e.clientY, ox: crop.x, oy: crop.y, type: 'move' };
                 }
             }
 
-            function onPointerMove(e) {
+            function onPointerMove(e: PointerEvent) {
                 if (!drag) return;
                 var dx = e.clientX - drag.startX;
                 var dy = e.clientY - drag.startY;
@@ -1192,8 +1349,8 @@ export function init() {
 
             function onPointerUp() { drag = null; }
 
-            function onWheel(e) {
-                if (!cropBox.contains(e.target) && e.target !== cropBox) return;
+            function onWheel(e: WheelEvent) {
+                if (!cropBox.contains(e.target as Node) && e.target !== cropBox) return;
                 e.preventDefault();
                 var step = Math.round(crop.size * 0.08);
                 if (step < 4) step = 4;
@@ -1225,7 +1382,7 @@ export function init() {
                 }
             }
 
-            function finish(accepted) {
+            function finish(accepted: boolean) {
                 if (settled) return;
                 settled = true;
                 cleanup();
@@ -1282,8 +1439,8 @@ export function init() {
             var MOVE_STEP = 10;
             var SIZE_STEP_RATIO = 0.1;
 
-            function onCtrlAction(e) {
-                var btn = e.target.closest('[data-crop-action]');
+            function onCtrlAction(e: Event) {
+                const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-crop-action]');
                 if (!btn) return;
                 var action = btn.dataset.cropAction;
                 var sizeStep = Math.max(6, Math.round(crop.size * SIZE_STEP_RATIO));
@@ -1321,7 +1478,7 @@ export function init() {
                 renderCrop();
             }
 
-            var controlsEl = popup.querySelector('.avatar-cropper-controls');
+            var controlsEl = popup.querySelector<HTMLElement>('.avatar-cropper-controls');
 
             img.src = currentSourceDataUrl;
             wrap.addEventListener('pointerdown', onPointerDown);
@@ -1361,8 +1518,9 @@ export function init() {
         }
     }
 
-    function cropSourceToAvatar(sourceDataUrl, cropRect, options) {
-        options = options || {};
+    function cropSourceToAvatar(
+        sourceDataUrl: string, cropRect: AvatarCrop, options: { preserveTransparency?: boolean; size?: number } = {},
+    ): Promise<string> {
         return new Promise(function (resolve, reject) {
             var img = new Image();
             img.onload = function () {
@@ -1371,7 +1529,8 @@ export function init() {
                     const size = options.size || 320;
                     canvas.width = size;
                     canvas.height = size;
-                    var ctx = canvas.getContext('2d');
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) throw new Error('avatar_canvas_unavailable');
                     ctx.beginPath();
                     var r = size / 8;
                     var w = size, h = size;
@@ -1400,7 +1559,7 @@ export function init() {
         });
     }
 
-    async function renderAvatarPreview(options = {}) {
+    async function renderAvatarPreview(options: AvatarPopupOptions = {}) {
         const forceRefresh = options.forceRefresh === true;
         const showCard = options.showCard !== false;
         const silent = options.silent === true;
@@ -1436,7 +1595,7 @@ export function init() {
             return;
         }
 
-        if (!forceRefresh && hasUsableCachedPreview()) {
+        if (!forceRefresh && cachedPreview && hasUsableCachedPreview()) {
             if (showCard) {
                 setPreviewVisible(true, trigger);
             }
@@ -1665,7 +1824,7 @@ export function init() {
         }
     }
 
-    function scheduleAutoCapture(reason) {
+    function scheduleAutoCapture(reason: string) {
         if (pngtuberModelLoading && getCurrentModelType() === 'pngtuber') {
             pendingAutoCapture = true;
             return;
@@ -1674,7 +1833,7 @@ export function init() {
         if (!cacheKey || cacheKey.endsWith(':')) {
             return;
         }
-        if (hasUsableCachedPreview()) {
+        if (cachedPreview && hasUsableCachedPreview()) {
             if (!cachedPreview.displayOnly) scheduleCharacterReferenceSync(reason || 'cached-preview');
             return;
         }
@@ -1705,9 +1864,9 @@ export function init() {
         }, 180);
     }
 
-    function handleModelLoaded(reason) {
+    function handleModelLoaded(reason: string) {
         advanceCardDropModelRevision();
-        if (hasUsableCachedPreview()) {
+        if (cachedPreview && hasUsableCachedPreview()) {
             // 不同猫娘可能复用同一模型/cache key；即使头像无需重抓，也要把当前名称
             // 和缓存预览重新同步到 card-drop 角色快照。该函数内部也会安排参考图同步。
             if (!cachedPreview.displayOnly) syncAvatarToCardDrop(cachedPreview.dataUrl);
@@ -1759,7 +1918,7 @@ export function init() {
         });
 
         window.addEventListener('pngtuber-model-loading', function (event) {
-            const loadToken = Number(event?.detail?.loadToken) || 0;
+            const loadToken = Number((event as CustomEvent<{ loadToken?: number }>).detail?.loadToken) || 0;
             if (loadToken < pngtuberModelLoadToken) return;
             if (loadToken === pngtuberModelLoadToken && pngtuberModelLoading) return;
             pngtuberModelLoadToken = loadToken;
@@ -1767,38 +1926,38 @@ export function init() {
         });
 
         window.addEventListener('pngtuber-model-loaded', function (event) {
-            const loadToken = Number(event?.detail?.loadToken) || 0;
+            const loadToken = Number((event as CustomEvent<{ loadToken?: number }>).detail?.loadToken) || 0;
             if (loadToken !== pngtuberModelLoadToken) return;
             pngtuberModelLoading = false;
             handleModelLoaded('pngtuber-model-loaded');
         });
 
         window.addEventListener('pngtuber-model-load-finished', function (event) {
-            const loadToken = Number(event?.detail?.loadToken) || 0;
+            const loadToken = Number((event as CustomEvent<{ loadToken?: number }>).detail?.loadToken) || 0;
             if (loadToken !== pngtuberModelLoadToken) return;
             pngtuberModelLoading = false;
         });
     }
 
-    function handleOutsidePointer(event) {
+    function handleOutsidePointer(event: Event) {
         const card = S.dom.chatAvatarPreviewCard;
         if (!card || card.hidden) return;
-        if (card.contains(event.target)) return;
+        if (card.contains(event.target as Node)) return;
         // 点在任一已注册的触发按钮上 → 由触发按钮自己处理（点击切换）
         for (const trigger of triggerButtons) {
-            if (trigger && trigger.contains(event.target)) return;
+            if (trigger && trigger.contains(event.target as Node)) return;
         }
         setPreviewVisible(false);
     }
 
-    function handleEscapeKey(event) {
+    function handleEscapeKey(event: KeyboardEvent) {
         if (event.key !== 'Escape') return;
         const card = S.dom.chatAvatarPreviewCard;
         if (!card || card.hidden) return;
         event.preventDefault();
         // Keep the chat window's own Escape handling away from a key aimed at this popup only.
         const active = document.activeElement;
-        if ((event.target && card.contains(event.target)) || (active && card.contains(active))) {
+        if ((event.target && card.contains(event.target as Node)) || (active && card.contains(active))) {
             event.stopImmediatePropagation();
         }
         setPreviewVisible(false);
@@ -1806,7 +1965,7 @@ export function init() {
 
     // 捕获模式下 scroll 会被文档内任意滚动容器触发（聊天消息列表、设置面板等），
     // 用 rAF 合并到每帧最多一次布局计算，避免频繁 getBoundingClientRect 触发回流。
-    let viewportChangeRaf = null;
+    let viewportChangeRaf: number | null = null;
     function handleViewportChange() {
         if (viewportChangeRaf) return;
         viewportChangeRaf = window.requestAnimationFrame(function () {
@@ -1818,9 +1977,9 @@ export function init() {
     }
 
     // 已绑定的触发按钮集合（供外点击判断使用）
-    const triggerButtons = new Set();
+    const triggerButtons = new Set<HTMLElement>();
 
-    function bindTriggerButton(button) {
+    function bindTriggerButton(button?: HTMLElement | null) {
         if (!button || triggerButtons.has(button)) return;
         triggerButtons.add(button);
         button.addEventListener('click', function (event) {
@@ -1843,9 +2002,9 @@ export function init() {
         S.dom.chatAvatarPreviewStatus = document.getElementById('chat-avatar-preview-status');
         S.dom.chatAvatarPreviewNote = document.getElementById('chat-avatar-preview-note');
         S.dom.chatAvatarPreviewImageShell = document.getElementById('chat-avatar-preview-image-shell');
-        S.dom.chatAvatarPreviewImage = document.getElementById('chat-avatar-preview-image');
+        S.dom.chatAvatarPreviewImage = document.getElementById('chat-avatar-preview-image') as HTMLImageElement | null;
         S.dom.chatAvatarPreviewPlaceholder = document.getElementById('chat-avatar-preview-placeholder');
-        S.dom.chatAvatarPreviewRefreshButton = document.getElementById('chatAvatarPreviewRefreshButton');
+        S.dom.chatAvatarPreviewRefreshButton = document.getElementById('chatAvatarPreviewRefreshButton') as HTMLButtonElement | null;
         S.dom.chatAvatarPreviewCloseButton = document.getElementById('chatAvatarPreviewCloseButton');
         window.appChatAvatarState?.initialize();
         window.appChatAvatarEditor?.initialize();
@@ -1965,7 +2124,7 @@ export function init() {
         return mod.getModelAvatarDataUrl();
     };
 
-    function isCurrentBroadcastAvatarModel(scope) {
+    function isCurrentBroadcastAvatarModel(scope: AvatarScope | null): scope is AvatarScope {
         return !!scope && scope.name === window.lanlan_config?.lanlan_name &&
             scope.modelKey === getCurrentModelCacheKey();
     }
@@ -1980,13 +2139,13 @@ export function init() {
             restored.attempt === S._switchAttemptCounter ? scope : null;
     }
 
-    function isCommittedBroadcastAvatarScope(scope) {
+    function isCommittedBroadcastAvatarScope(scope: AvatarScope | null) {
         const current = getCommittedBroadcastAvatarScope();
         return !!current && scope?.name === current.name && scope.revision === current.revision &&
             scope.modelKey === current.modelKey;
     }
 
-    function waitForFollowerModelLookup(lookup, signal) {
+    function waitForFollowerModelLookup(lookup: Promise<void>, signal?: AbortSignal): Promise<void> {
         if (!signal) return lookup;
         if (signal.aborted) return Promise.resolve();
         // A popup's timeout stops waiting, not the lookup shared with switch recovery.
@@ -2000,7 +2159,7 @@ export function init() {
         });
     }
 
-    function waitForFollowerScope(identity, signal) {
+    function waitForFollowerScope(identity: AvatarScope, signal?: AbortSignal): Promise<void> {
         if (signal?.aborted) return Promise.resolve();
         return new Promise(resolve => {
             const deadline = setTimeout(finish, 5000);
@@ -2010,8 +2169,9 @@ export function init() {
                 signal?.removeEventListener('abort', finish);
                 resolve();
             }
-            function onScope(event) {
-                if (event.detail.name === identity.name && event.detail.revision === identity.revision) finish();
+            function onScope(event: Event) {
+                const { name, revision } = (event as CustomEvent<AvatarScope>).detail;
+                if (name === identity.name && revision === identity.revision) finish();
             }
             window.addEventListener('neko:avatar-scope-committed', onScope);
             signal?.addEventListener('abort', finish, { once: true });
@@ -2058,14 +2218,14 @@ export function init() {
             const onTypeChange = onFollowerModelTypeChanged || (carryIntent ? previous.onTypeChange : undefined);
             const typeOnlyAttempt = refreshFollowerTypeOnly ? attempt : (carryIntent ? previous.typeOnlyAttempt : undefined);
             // Legacy receipts have no ordering stamp even when the page inherited one.
-            const model = {name, revision, pageRevision, attempt, type, key: '', onTypeChange, typeOnlyAttempt};
+            const model: FollowerModel = {name, revision, pageRevision, attempt, type, key: '', onTypeChange, typeOnlyAttempt};
             followerCommittedModel = model;
             const lookupSignal = window.AbortSignal?.timeout?.(5000);
             model.lookup = fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {
                 cache: 'no-store', signal: lookupSignal
             })
                 .then(response => response.ok ? response.json() : null)
-                .then(data => {
+                .then((data: (ModelConfig & { success?: boolean }) | null) => {
                     const currentConfig = window.lanlan_config;
                     if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
                         currentConfig?.lanlan_name !== name || getCurrentModelType() !== model.type ||
@@ -2129,7 +2289,7 @@ export function init() {
             model.name === name && model.pageRevision === pageRevision && model.type === getCurrentModelType() &&
             name === window.lanlan_config?.lanlan_name && pageRevision === (window.lanlan_config.switch_revision ?? 0) &&
             (S._switchAttemptCounter || 0) === attempt;
-        if (!isCardDropIdentityFollowerWindow() || !isRestoredModel()) return;
+        if (!model || !name || !isCardDropIdentityFollowerWindow() || !isRestoredModel()) return;
         if (model.key) {
             // The key can already be ready while the newer attempt discarded Pet's portrait.
             // Retry only an existing exact scope; never turn an unstamped model into a stamped one.
@@ -2147,7 +2307,7 @@ export function init() {
         const pending = model.lookup;
         const lookup = refresh();
         // A response discarded just before the rollback can still be in its final microtask.
-        return pending ? lookup.then(() => { if (isRestoredModel() && !model.key) return refresh(); }) : lookup;
+        return pending && lookup ? lookup.then(() => { if (isRestoredModel() && !model.key) return refresh(); }) : lookup;
     };
 
     mod.resumeRestoredOwnerAvatar = function () {
@@ -2163,7 +2323,7 @@ export function init() {
 
     mod.getScopedOwnerPreview = function (scope) {
         if (isCardDropIdentityFollowerWindow() || !isCommittedBroadcastAvatarScope(scope) ||
-            !hasUsableCachedPreview() || cachedPreview.displayOnly || !isRasterImageDataUrl(cachedPreview.dataUrl) ||
+            !cachedPreview || !hasUsableCachedPreview() || cachedPreview.displayOnly || !isRasterImageDataUrl(cachedPreview.dataUrl) ||
             cachedPreview.modelType !== getCurrentModelType()) return null;
         return mod.getCachedPreview();
     };
@@ -2171,7 +2331,7 @@ export function init() {
     mod.setScopedExternalAvatar = function (dataUrl, modelType, scope) {
         if (!isCardDropIdentityFollowerWindow() || !isCommittedBroadcastAvatarScope(scope) ||
             !isRasterImageDataUrl(dataUrl) || modelType !== getCurrentModelType()) return;
-        if (getExternalAvatarScope(externalAvatarPreview) === 'current' &&
+        if (externalAvatarPreview && getExternalAvatarScope(externalAvatarPreview) === 'current' &&
             externalAvatarPreview.dataUrl === dataUrl && externalAvatarPreview.modelType === modelType) return;
         mod.setExternalAvatar(dataUrl, modelType);
     };

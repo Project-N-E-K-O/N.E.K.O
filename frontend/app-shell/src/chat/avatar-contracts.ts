@@ -87,3 +87,74 @@ export interface ChatAvatarEditor {
     restore(): Promise<void>;
     initialize(): void;
 }
+
+/** A portrait belongs to a model and a particular character switch. */
+export interface AvatarScope {
+    name: string;
+    revision: number;
+    modelKey: string;
+}
+
+export type AvatarSummary = {
+    cacheKey: string;
+    dataUrl: string;
+    modelType: string;
+    capturedAt: number;
+};
+
+export type AvatarCrop = { x: number; y: number; size: number };
+export type AvatarCropResult = {
+    cropRect: AvatarCrop;
+    sourceDataUrl: string;
+    modelType: string;
+    cacheKey: string;
+    modelRevision: number;
+};
+
+export interface AvatarPopupOptions {
+    reason?: string;
+    forceRefresh?: boolean;
+    showCard?: boolean;
+    silent?: boolean;
+    trigger?: HTMLElement | null;
+    manualCrop?: boolean;
+}
+
+export type FollowerRecovery = (revision: number) => void | Promise<void>;
+
+export interface ChatAvatar {
+    init(): void;
+    showPopup(trigger?: HTMLElement | null, options?: AvatarPopupOptions): Promise<void>;
+    hidePopup(): void;
+    registerTrigger(button: HTMLElement): void;
+    getCachedPreview(): AvatarSummary | null;
+    getCurrentAvatarDataUrl(): string;
+    getModelAvatarDataUrl(): string;
+    getCurrentAvatarModelType(): string;
+    hasCurrentModelAvatar(): boolean;
+    onCharacterScopeCommitted(
+        name: string, revision: number, refreshFollowerModel?: boolean, signal?: AbortSignal,
+        onFollowerModelTypeChanged?: FollowerRecovery, refreshFollowerTypeOnly?: boolean,
+    ): void | Promise<void>;
+    resumeRestoredFollowerAvatar(): void | Promise<void>;
+    resumeRestoredOwnerAvatar(): void;
+    getScopedOwnerPreview(scope: AvatarScope): AvatarSummary | null;
+    setScopedExternalAvatar(dataUrl: string, modelType: string, scope: AvatarScope): void;
+    setExternalAvatar(dataUrl: string, modelType: string, options?: {
+        displayOnly?: boolean;
+        isCurrentIdentity?: () => boolean;
+    }): void;
+    getExternalAvatar(): { dataUrl: string; modelType: string } | null;
+    setTutorialAvatarOverride(dataUrl?: string, modelType?: string): void;
+    clearTutorialAvatarOverride(): void;
+    refreshDisplayedAvatar(): void;
+    cancelModelPreviewCapture(): void;
+    openUploadCropper(source: DecodedAvatar): Promise<AvatarCropResult | null>;
+    closeUploadCropper(): void;
+    normalizeUploadCrop(url: string, crop: AvatarCrop, size: number): Promise<string>;
+    chooseAvatarFile: ChatAvatarEditor['chooseFile'];
+    saveCustomAvatar: ChatAvatarEditor['save'];
+    cancelCustomEdit: ChatAvatarEditor['cancel'];
+    restoreModelAvatar: ChatAvatarEditor['restore'];
+    getCustomEditState: ChatAvatarEditor['getState'];
+}
