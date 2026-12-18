@@ -1380,11 +1380,11 @@ class DelegationMixin:
         if is_fork:
             from config import nekopower_settings as settings
             from config.prompts import prompts_nekopower as rt_texts
-            from nekopower.host.runtimes import RUNTIME_DSH
+            from nekopower.runtime_drivers import recorded_capabilities
 
             if place is None:
                 raise RuntimeError("parent session not found; cannot start a forked subagent")
-            if place.runtime == RUNTIME_DSH:
+            if recorded_capabilities(place.runtime).owns_transcript:
                 raise RuntimeError("fork=true is only supported in the built-in runtime")
             now_mono = asyncio.get_running_loop().time()
             last_req = self._last_request_at.get(place.id)

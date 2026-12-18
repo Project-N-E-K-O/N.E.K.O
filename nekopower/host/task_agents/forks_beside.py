@@ -28,7 +28,8 @@ from typing import Any
 
 from nekopower.host.ledger import ENDED_STATUSES, PROJECT_KINDS, Commission, Session, new_session_id
 from nekopower.host.permissions import CHOICES, DENIED_BY_USER, OPEN_BESIDE, PermissionAsk
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.runtime_drivers import recorded_capabilities
 from .lifecycle import RefCountFence
 from .types import (
     logger,
@@ -107,7 +108,6 @@ class ForksBesideMixin:
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from utils.tokenize import count_tokens, truncate_to_tokens
 
         self._forks_said.pop(commission.id, None)
         if not commission.session_id or commission.parent_id is not None:
@@ -413,7 +413,10 @@ class ForksBesideMixin:
         if not self._waits_for(commission_id, main):
             return
         kept = await self._ledger.get_session(main)
-        if kept is None or kept.kind not in PROJECT_KINDS or kept.runtime == RUNTIME_DSH or kept.status == "cleared":
+        if (
+            kept is None or kept.kind not in PROJECT_KINDS
+            or recorded_capabilities(kept.runtime).owns_transcript or kept.status == "cleared"
+        ):
             return
         holder = self._held_by.get(main)
         stands = await self._ledger.get(holder) if holder is not None else None
@@ -1424,7 +1427,7 @@ class ForksBesideMixin:
         source = await self._ledger.get_session(source_session_id)
         if source is None:
             raise ForkRefused(f"there is no session {source_session_id!r}")
-        if source.runtime == RUNTIME_DSH:
+        if recorded_capabilities(source.runtime).owns_transcript:
             raise ForkRefused("a session that runs in dsh cannot be copied: dsh has no command for it")
         if source.status == "cleared" or source_session_id in self._clearing:
             raise ForkRefused("what was said in the session is no longer kept")

@@ -40,10 +40,10 @@ from nekopower.host.permissions import (
 )
 from nekopower.host.plugin_runs import audited_run_entry
 from nekopower.host.preferences import feedback_text
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from nekopower.host.runtimes import RUNTIME_BUILTIN
+from nekopower.runtime_drivers import plugin_permission_category
 from .types import (
     logger,
-    _PERMISSION_NOTE_PREFIX,
     WEB_SEARCH_PLUGIN_ID,
     WEB_SEARCH_ENTRY_ID,
     _WEB_SEARCH_PARALLEL,
@@ -369,9 +369,10 @@ class CallbacksMixin:
         session = self._sessions.get(commission) if commission else None
         if session is None or session.session_id != session_id or session.closing:
             return {"allow": False}
-        kind = "dsh_native" if native else "runtime"
-        if native and session.runtime_name != RUNTIME_DSH:
+        actions = self._runtimes.capabilities(session.runtime_name).native_actions if native else None
+        if native and actions is None:
             return {"allow": False}
+        kind = actions.audit_kind if actions is not None else "runtime"
         if payload.get("phase") == "release" and native:
             session.job_sources.pop(payload.get("receipt"), None)
             return {"allow": False}
@@ -414,12 +415,11 @@ class CallbacksMixin:
             return {"allow": outcome.delivered}
         tool = payload.get("tool")
         if payload.get("phase") == "native_failure":
-            from nekopower.dsh.profile import GATED_TOOLS
             from nekopower.host import call_audit
 
-            if not native or tool not in (*GATED_TOOLS, *JOB_TOOLS):
+            if actions is None or tool not in (*actions.gated_tools(), *JOB_TOOLS):
                 return {"allow": False}
-            async with call_audit.call(self._ledger, commission, "dsh_native", tool) as record:
+            async with call_audit.call(self._ledger, commission, kind, tool) as record:
                 record.status = "failed"
                 record.reason = "native_failure"
             return {"allow": False}
@@ -491,7 +491,10 @@ class CallbacksMixin:
                     return {"allow": False}
                 decision = await self._permissions.check(
                     commission, category, detail={"tool": tool, "content_to": label},
-                    scope=GrantScope("dsh-stock" if native else "builtin-runtime", f"{tool}:{scope_ref}", recipient),
+                    scope=GrantScope(
+                        actions.grant_scope if actions is not None else "builtin-runtime",
+                        f"{tool}:{scope_ref}", recipient,
+                    ),
                 )
                 if decision.grant_id:
                     grants.append(decision.grant_id)
@@ -637,7 +640,6 @@ class CallbacksMixin:
             )
             if ruled is not None:
                 return ruled
-        from nekopower.dsh.plugin_command import adds_plugin
 
         if self._space is not None and category == "run_command":
             command, cwd = payload.get("command"), payload.get("cwd")
@@ -660,11 +662,11 @@ class CallbacksMixin:
                     # Forbidden while the question was open.
                     return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
                 # One that adds a plugin as well is asked about as that too, below.
-                if not decision.allow or self._confirm_plugins is None or not adds_plugin(str(command or "")):
+                if not decision.allow or self._confirm_plugins is None or not plugin_permission_category(str(command or "")):
                     return decision.to_json()
         if category == "run_command" and self._confirm_plugins is not None:
             command = str(payload.get("command") or "")
-            if adds_plugin(command):
+            if plugin_permission_category(command):
                 # A dsh plugin runs inside dsh with all its rights and no
                 # sandbox, and its tools are not asked about later: the user
                 # is told when one is added, whatever they allowed before.
@@ -683,7 +685,11 @@ class CallbacksMixin:
         if session is not None and session.runtime_name == RUNTIME_BUILTIN:
             decision = await self._permissions.check_builtin(session_id, category, detail=detail, writes=writes, recipient=recipient)
         else:
-            stock_tool = session is not None and session.runtime_name == RUNTIME_DSH and payload.get("private_route") is True
+            stock_tool = (
+                session is not None
+                and payload.get("private_route") is True
+                and self._runtimes.capabilities(session.runtime_name).native_actions is not None
+            )
             decision = await self._permissions.check_native(session_id, category, detail=detail, stock_tool=stock_tool, recipient=recipient)
         if grants is not None and decision.grant_id:
             grants.append(decision.grant_id)
