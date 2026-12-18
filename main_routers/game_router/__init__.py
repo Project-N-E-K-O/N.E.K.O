@@ -16,18 +16,20 @@
 """
 Game Router package.
 
-Formerly the monolithic ``main_routers/game_router.py``; now split into pure
-helper domains plus a layered state-machine core (clean DAG):
-``runtime`` (endpoints + ``_run_game_chat``) -> ``postgame`` (delivery +
-finalize) -> ``session_pool`` (``_game_sessions`` lifecycle) ->
-``route_lifecycle`` (route-state transitions, heartbeat, organizer glue).
-Mutable containers are module-level singletons shared across the layers by
-reference (from-imports never copy them).
+The HTTP surfaces and WebSocket adapters live here. ``services.game.runtime``
+owns chat, external input, route transitions, context organization, archive
+and pregame policies. ``services.game.drawing_guess`` owns Drawing Guess
+rounds and inference. ``services.game.postgame`` owns delivery and finalization.
 
-Note for tests: ``monkeypatch.setattr`` must target the submodule that
-*consumes* a helper, not this package facade -- re-exports are snapshots.
-Use ``tests/unit/game_route_test_helpers.gr_patch_all`` to hit every
-submodule holding a binding.
+``session_pool`` and ``utils.game_route_state`` remain the owners of the
+mutable session and route registries. Adapters resolve callbacks at invocation
+and share containers by reference. The package keeps the old endpoint and
+helper names for compatibility.
+
+Tests should target the consuming facade or use
+``tests.unit.game_route_test_helpers.gr_patch_all`` for a shared binding.
+A service implementation can share its adapter's name but accepts additional
+dependencies, so those distinct functions must remain separate.
 
 URL convention: routes declared WITHOUT trailing slash; enforced by
 ``scripts/check_api_trailing_slash.py``.
