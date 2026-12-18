@@ -1729,7 +1729,7 @@ def test_avatar_floating_round_starts_cursor_look_at_before_first_scene(
             const events = [];
             let releaseLookAt;
             director.getAvatarFloatingRoundConfig = () => ({
-                scenes: [{ id: 'day2_intro_context', text: '', voiceKey: '' }],
+                scenes: [{ id: 'day2_tool_toggle_intro', text: '', voiceKey: '' }],
             });
             director.ensureAvatarFloatingGuideSurfaceReady = async () => {
                 events.push('surface');
@@ -1753,13 +1753,14 @@ def test_avatar_floating_round_starts_cursor_look_at_before_first_scene(
             director.stopPersistentGhostCursorLookAtPerformance = async (reason) => {
                 events.push('lookAt:stopPersistent:' + reason);
             };
-            director.closeAvatarFloatingGuidePanels = async () => {};
+            director.closeAvatarFloatingGuidePanels = async () => events.push('panels:closed');
             director.playAvatarFloatingScene = async () => {
                 events.push('scene');
                 return true;
             };
 
-            const roundPromise = director.playAvatarFloatingRound(2, { source: 'test' });
+            const roundPromise = director.playAvatarFloatingRound(2, { source: 'test' })
+                .then(() => events.push('round:complete'));
             await new Promise((resolve) => setTimeout(resolve, 0));
             const beforeRelease = events.slice();
             releaseLookAt();
@@ -1773,9 +1774,15 @@ def test_avatar_floating_round_starts_cursor_look_at_before_first_scene(
         """
     )
 
-    assert "lookAt:start" in result["beforeRelease"]
-    assert "scene" not in result["beforeRelease"]
-    assert result["events"].index("lookAt:ready") < result["events"].index("scene")
+    # Startup overlaps the scene. Cleanup must wait for the actual handle,
+    # stop it exactly once and only then let the round finish.
+    assert result["beforeRelease"] == ["surface", "lookAt:start", "scene", "panels:closed"]
+    assert result["events"] == [
+        *result["beforeRelease"],
+        "lookAt:ready",
+        "lookAt:stop:avatar_floating_day2_complete",
+        "round:complete",
+    ]
 
 
 @pytest.mark.frontend
@@ -8471,6 +8478,8 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
         script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
 
+    # Freeze wall time only. An unresolved preload must not delay the cue.
+    mock_page.clock.set_fixed_time("2026-01-01T00:00:00Z")
     result = mock_page.evaluate(
         """
         async () => {
@@ -8481,7 +8490,9 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
                 releaseSequence = resolve;
             });
             director.sceneRunId = 9;
-            director.loadReturnPetalSequence = () => {
+            director.shouldReduceTutorialMotion = () => false;
+            director.runReturnControlCueWavePerformance = async () => events.push({ type: 'wave' });
+            director.petalTransitionController.preloadReturnPetalSequence = () => {
                 events.push({ type: 'load-sequence' });
                 return sequencePromise;
             };
@@ -8490,8 +8501,12 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
                 events.push({ type: 'delay', durationMs });
                 return true;
             };
-            director.playReturnPetalTransition = async (options) => {
-                events.push({ type: 'transition', durationMs: options && options.durationMs });
+            director.petalTransitionController.playReturn = async (options) => {
+                events.push({
+                    type: 'transition',
+                    durationMs: options.durationMs,
+                    sameSequence: options.petalSequencePromise === sequencePromise,
+                });
                 if (options && typeof options.onTransitionStart === 'function') {
                     options.onTransitionStart();
                 }
@@ -8514,8 +8529,7 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
                 '你可以放心地继续做你自己的事情',
                 Date.now()
             );
-            await Promise.resolve();
-            await Promise.resolve();
+            await new Promise(resolve => setTimeout(resolve, 0));
             const beforeSequenceReady = events.slice();
             releaseSequence(null);
             await playPromise;
@@ -8527,14 +8541,19 @@ def test_avatar_floating_petal_cue_does_not_wait_for_petal_sequence_preload(
         """
     )
 
-    cue_delays = [
-        event["durationMs"]
-        for event in result["beforeSequenceReady"]
-        if event.get("type") == "delay"
+    # A 10s narration reserves the final 2.6s for the transition. All cleanup
+    # runs once at transition start, even when the sequence is still pending.
+    assert result["beforeSequenceReady"] == [
+        {"type": "load-sequence"},
+        {"type": "delay", "durationMs": 7400},
+        {"type": "wave"},
+        {"type": "transition", "durationMs": 2600, "sameSequence": True},
+        {"type": "cursor-hide"},
+        {"type": "clear-external"},
+        {"type": "clear-persistent"},
+        {"type": "clear-action"},
     ]
-    assert any(6990 <= duration_ms <= 7000 for duration_ms in cue_delays)
-    assert {"type": "transition", "durationMs": 3000} in result["beforeSequenceReady"]
-    assert {"type": "cursor-hide"} in result["beforeSequenceReady"]
+    assert result["afterSequenceReady"] == result["beforeSequenceReady"]
 
 
 @pytest.mark.frontend
