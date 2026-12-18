@@ -45,11 +45,11 @@ async def test_live_scores_and_confirmed_results_must_not_cross_phases(chat, mat
     await chat.aclose()
 
 
-@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.parametrize("early,reconnect", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("predicted", [False, True])
 @pytest.mark.parametrize("fits", [False, True])
 async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request(
-    chat, match, monkeypatch, fits, early, predicted,
+    chat, match, monkeypatch, fits, early, reconnect, predicted,
 ):
     from main_logic import intent_decision
     from main_logic.omni_offline_client import TurnContext
@@ -63,6 +63,7 @@ async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     match()
+    chat.manager.websocket = Mock()
     runtime.interrupt(chat.manager)
     turn, reader = expression.prepare_input(chat, "这局比分多少？" if predicted else "现在几比几", "text")
     intent_routing.dispatch(turn, domain="game")
@@ -81,13 +82,18 @@ async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request
         # The independent decision supplies a fact before the prompt is assembled.
         await asyncio.sleep(0)
         assert chat.component("games").pending_fact.payload == fact
+        assert chat.component("games").pending_fact.projected is not None and not task.done()
+    if reconnect:
+        chat.manager.websocket = Mock()
+        assert turn.current()  # Same session, role, round and input revision.
     request = context.request_ephemeral()
     assert request.content.endswith(recall.content)
-    projected = fits and (predicted or early)
+    projected = fits and (predicted or early) and not reconnect
     assert ("game_observation" in request.content) is projected
+    assert (chat.component("games").read_revision == turn.revision) is projected
     await task
     cards = chat.manager.render_chat_blocks
-    if projected:
+    if projected or reconnect:
         cards.assert_not_awaited()
     else:
         cards.assert_awaited_once()

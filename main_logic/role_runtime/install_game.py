@@ -82,7 +82,6 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
     if state is None:
         return None
     game = state["game_type"]
-    activation = state["_route_activation_id"]
     mode = state.get("mode")
     language = _language(owner.manager)
     games = owner.component("games")
@@ -120,8 +119,7 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
     def project(available):
         payload = ready.payload
         if (not payload or not turn.current() or time.monotonic() >= ready.expires or _live(name) is not state
-                or state.get("_route_activation_id") != activation or state.get("game_type") != game
-                or state.get("mode") != mode or _language(owner.manager) != language):
+                or games.scene(state) != ready.scene):
             return None
         if "game_observation" in payload:
             # A heartbeat replaces the dictionary even when the score is unchanged.

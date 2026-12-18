@@ -110,8 +110,8 @@ async def ask(turn: Turn, question: str) -> bool:
     inbox.interrupt()
     card = _Question(turn, question)
     inbox.pending, inbox.revision = card, turn.revision
-    # A client may see its frame before send_json finishes. Keep it identifiable
-    # for a retry, but neither list it nor accept an answer during delivery.
+    # A client may see its frame before send_json finishes. Keep the same
+    # question visible to sync; only answer() requires completed delivery.
     _open[card.task_id] = card
     try:
         async with asyncio.timeout_at(card.deadline):
@@ -148,7 +148,7 @@ def _waiting(card: _Question, managers) -> bool:
 
 
 def waiting_rows(managers) -> list[dict]:
-    return [card.frame() for card in list(_open.values()) if card.delivered and _waiting(card, managers)]
+    return [card.frame() for card in list(_open.values()) if _waiting(card, managers)]
 
 
 def answer(task_id: str, payload: dict, managers) -> bool | None:

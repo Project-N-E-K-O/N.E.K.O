@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -195,8 +195,13 @@ async def test_remote_switch_withdraws_a_pending_local_question(roles, monkeypat
 
 
 @pytest.mark.parametrize("outcome", ["sent", "failed", "expired", "interrupted"])
-async def test_only_a_completed_opening_frame_can_be_listed_or_answered(roles, monkeypatch, outcome):
+async def test_opening_card_stays_in_sync_but_only_delivery_allows_an_answer(roles, monkeypatch, outcome):
     manager = roles["A"]
+    reply = Mock(is_success=True)
+    reply.json.return_value = {"questions": []}
+    agent = AsyncMock()
+    agent.get.return_value = reply
+    monkeypatch.setattr(agent_router, "_get_http_client", lambda: agent)
     release = asyncio.Event()
 
     async def send(frame):
@@ -206,12 +211,19 @@ async def test_only_a_completed_opening_frame_can_be_listed_or_answered(roles, m
                 raise OSError("opening failed")
 
     if outcome == "expired":
-        monkeypatch.setattr(intent_confirm, "CARD_SECONDS", 0.05)
+        monkeypatch.setattr(intent_confirm, "CARD_SECONDS", 0.2)
     manager.websocket.send_json.side_effect = send
     frame, pending = await _ask(manager)
     try:
+        # The browser can see the frame and sync while send_json is still
+        # draining. An omitted row would permanently close this same card.
         snapshot = await _waiting()
+        full = await agent_router.proxy_questions()
         early = await _reply(frame, choice="yes")
+        assert snapshot == [frame] and full["questions"] == [frame]
+        assert await _waiting() == [frame]
+        assert early.status_code == 409
+        assert json.loads(early.body)["detail"]["code"] == "approval_conflict"
         if outcome == "interrupted":
             runtime.interrupt(manager)
         if outcome != "expired":
@@ -221,8 +233,6 @@ async def test_only_a_completed_opening_frame_can_be_listed_or_answered(roles, m
             assert await _waiting() == [frame]
             assert await _reply(frame, choice="yes") == {"success": True}
         confirmed = await asyncio.wait_for(pending, 1)
-        assert not snapshot and early.status_code == 409
-        assert json.loads(early.body)["detail"]["code"] == "approval_conflict"
         assert confirmed is (outcome == "sent")
         assert not await _waiting()
         stale = await _reply(frame, choice="yes")
