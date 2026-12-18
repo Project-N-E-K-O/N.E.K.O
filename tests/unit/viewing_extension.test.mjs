@@ -1057,3 +1057,34 @@ test("an ended video cannot resume as the next episode with the same player and 
     assert.equal(app.state().status, "reselect");
     assert.equal(app.reads, reads);
 });
+
+for (const when of ["before ready", "during playback", "while paused"]) {
+    test("changing the video track of the same stream stops sharing " + when, async () => {
+        const app = fixture();
+        const first = { kind: "video" };
+        let videoTrack = first;
+        const stream = app.video.srcObject = Object.assign(new EventTarget(), {
+            getVideoTracks: () => [videoTrack],
+        });
+        const ws = await app.start();
+        assert.deepEqual(ws.sent, [consent]);
+        if (when !== "before ready") {
+            ws.receive({ kind: "ready" });
+            assert.equal(ws.sent[1].cue.text, "already displayed");
+            stream.dispatchEvent(Object.assign(new Event("addtrack"), { track: { kind: "audio" } }));
+            app.tick(125);
+            assert.equal(ws.readyState, 1);
+        }
+        const reads = app.reads;
+        videoTrack = { kind: "video" };
+        if (when === "while paused") {
+            app.video.paused = true;
+            stream.dispatchEvent(Object.assign(new Event("removetrack"), { track: first }));
+        } else if (when === "before ready") ws.receive({ kind: "ready" });
+        else app.change(); // The next cue can precede the track event.
+        assert.equal(ws.readyState, 3);
+        assert.equal(app.state().status, "reselect");
+        assert.equal(app.reads, reads);
+        assert.equal(getEventListeners(stream, "removetrack").length, 0);
+    });
+}

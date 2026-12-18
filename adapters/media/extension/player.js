@@ -54,9 +54,16 @@ if (shown.length !== 1 || video.error || video.ended || video.readyState < 1) re
 // Pin the stream and source elements, never the address. A site can
 // replace the source before the first media event reaches this listener.
 const stream = video.srcObject;
+// A MediaStream can retain its identity while its video tracks change.
+// Pin references only, without depending on track order or audio changes.
+const videoTracks = stream?.getVideoTracks ? new Set(stream.getVideoTracks()) : null;
 const sources = Array.from(video.children || []).filter(node => node.localName === "source");
 function sameSource() {
     if (video.ended || video.srcObject !== stream || writes.takeRecords().length) return false;
+    if (videoTracks) {
+        const now = stream.getVideoTracks();
+        if (now.length !== videoTracks.size || now.some(t => !videoTracks.has(t))) return false;
+    }
     let count = 0;
     for (const node of video.children || []) {
         if (node.localName === "source" && node !== sources[count++]) return false;
@@ -282,6 +289,11 @@ function accept(connection) {
 // A source or track replacement while waiting for ready invalidates the choice.
 const expire = setTimeout(close, 12000);
 const options = { signal: lifetime.signal };
+if (videoTracks) {
+    const changed = event => { if (event.track?.kind === "video") close(); };
+    stream.addEventListener("addtrack", changed, options);
+    stream.addEventListener("removetrack", changed, options);
+}
 const writes = new MutationObserver(close);
 for (const node of [video, ...sources]) {
     writes.observe(node, { attributes: true, attributeFilter: ["src"] });
