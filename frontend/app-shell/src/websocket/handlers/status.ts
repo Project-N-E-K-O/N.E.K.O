@@ -942,9 +942,10 @@ export function createStatusHandlers(
                             if (typeof window.showStatusToast === 'function') {
                                 window.showStatusToast(window.t ? window.t('app.restartComplete', { name: window.lanlan_config.lanlan_name }) : ('重启完成，' + window.lanlan_config.lanlan_name + '回来了！'), 4000);
                             }
-                        } catch (error: any) {
+                        } catch (error) {
                             var isMicrophoneStartCancelled = !!(
-                                error && error.microphoneStartCancelled
+                                error && typeof error === 'object'
+                                && 'microphoneStartCancelled' in error && error.microphoneStartCancelled
                             );
                             if (!isMicrophoneStartCancelled) {
                                 console.error(window.t('console.restartError'), error);
@@ -977,7 +978,9 @@ export function createStatusHandlers(
                             if (typeof window.hideVoicePreparingToast === 'function') window.hideVoicePreparingToast();
                             if (!isMicrophoneStartCancelled
                                     && typeof window.showStatusToast === 'function') {
-                                window.showStatusToast(window.t ? window.t('app.restartFailed', { error: error.message }) : ('重启失败: ' + error.message), 5000);
+                                const reason = error && typeof error === 'object' && 'message' in error
+                                    ? error.message : String(error ?? '');
+                                window.showStatusToast(window.t ? window.t('app.restartFailed', { error: reason }) : ('重启失败: ' + reason), 5000);
                             }
 
                             patchSessionControls({

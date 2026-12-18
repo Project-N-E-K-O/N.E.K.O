@@ -472,11 +472,12 @@ export function createAssistantTurn(
                         });
                     }
                 }
-            } catch (emotionError: any) {
-                if (emotionError.message === '情感分析超时') {
+            } catch (emotionError) {
+                if (emotionError && typeof emotionError === 'object'
+                    && 'message' in emotionError && emotionError.message === '情感分析超时') {
                     console.warn(window.t('console.emotionAnalysisTimeout'));
                 } else {
-                    console.warn(window.t('console.emotionAnalysisFailed'), emotionError);
+                    console.warn(window.t('console.emotionAnalysisFailed'));
                 }
             }
         }, 100);
@@ -498,12 +499,9 @@ export function createAssistantTurn(
                 if (typeof window.translateAndShowSubtitle === 'function') {
                     await window.translateAndShowSubtitle(subtitleText);
                 }
-            } catch (transError: any) {
-                console.error(window.t('console.translationProcessFailed'), {
-                    error: transError.message,
-                    stack: transError.stack,
-                    fullText: subtitleText.substring(0, 50) + '...'
-                });
+            } catch {
+                // Neither the subtitle nor an upstream error may be copied to the console.
+                console.error(window.t('console.translationProcessFailed'));
                 if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
                     console.warn(window.t('console.translationUnavailable'));
                 }

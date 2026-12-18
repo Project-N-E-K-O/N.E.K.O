@@ -15,11 +15,28 @@ export interface WebSocketHost {
     [bridge: string]: any;
 }
 
+// Factories publish into one object in a fixed order. These are the only
+// operations exposed through appWebSocket, including the legacy chat surface.
+export interface WebSocketCommands {
+    isOpen(): boolean | null | undefined;
+    ensureWebSocketOpen(timeoutMs?: number): Promise<void>;
+    refreshCoreApiCapability(options?: Payload): unknown;
+    syncProactiveVisionConsent(enabled?: boolean): unknown;
+    setGameVoiceTranscriptionState(next: Payload): void;
+    connectWebSocket(): void;
+    ensureAssistantTurnStarted(source: string, serverTurnId: unknown, meta: Payload | undefined, requestId: unknown): unknown;
+    clearPendingAssistantTurnStart(): void;
+    sendBrowserPairing(op: string, requestId: string, pairingId?: string): boolean;
+    send(payload: unknown): void;
+    stopHeartbeat(): void;
+    cancelAutoReconnect(): void;
+}
+
 export interface WebSocketEnvironment {
     readonly window: WebSocketHost;
     readonly S: WebSocketHost['appState'];
     readonly C: WebSocketHost['appConst'];
-    readonly mod: Record<string, (...args: any[]) => unknown>;
+    readonly mod: Partial<WebSocketCommands>;
 }
 
 export interface ChatSocket extends WebSocket {

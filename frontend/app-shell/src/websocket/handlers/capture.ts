@@ -53,8 +53,10 @@ export function createCaptureHandlers(services: WebSocketServices) {
                         return;
                     }
                     sendResult({ success: true, image: boundedFrame });
-                } catch (captureError: any) {
-                    sendResult({ success: false, error: captureError && captureError.code || 'capture_failed' });
+                } catch (captureError) {
+                    const code = captureError && typeof captureError === 'object' && 'code' in captureError
+                        ? captureError.code : undefined;
+                    sendResult({ success: false, error: code || 'capture_failed' });
                 }
             })();
         },
@@ -105,8 +107,9 @@ export function createCaptureHandlers(services: WebSocketServices) {
                         return;
                     }
                     sendRegionResp({ success: true, image: regionDataUrl });
-                } catch (regionError: any) {
-                    var regionCode = regionError && (regionError.code || regionError.message);
+                } catch (regionError) {
+                    const reason = regionError && typeof regionError === 'object' ? regionError : {};
+                    const regionCode = ('code' in reason && reason.code) || ('message' in reason && reason.message);
                     sendRegionResp({ success: false, error: regionCode || 'internal_error' });
                 }
             })();

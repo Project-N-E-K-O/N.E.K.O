@@ -87,7 +87,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
                 }
             };
 
-            var settle = function (fn: (arg?: any) => void, arg?: Error) {
+            var settle = function (error?: Error) {
                 if (settled) return;
                 settled = true;
                 if (timer) { clearTimeout(timer); timer = null; }
@@ -98,22 +98,23 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
                 // 让退避一上来又是 ~2s 的 stale 节奏。
                 _lanlanNameWaitAttempts = 0;
                 _lanlanNameWaitLastLogAt = 0;
-                fn(arg);
+                if (error) reject(error);
+                else resolve();
             };
 
             // Timeout
             timer = setTimeout(function () {
-                settle(reject, new Error(window.t ? window.t('app.websocketNotConnectedError') : 'WebSocket未连接'));
+                settle(new Error(window.t ? window.t('app.websocketNotConnectedError') : 'WebSocket未连接'));
             }, timeoutMs);
 
             // Attach listener to current or future socket
             var attachOpenListener = function (ws: WebSocket) {
                 if (!ws || settled) return;
                 if (ws.readyState === WebSocket.OPEN) {
-                    settle(resolve); return;
+                    settle(); return;
                 }
                 if (ws.readyState === WebSocket.CONNECTING) {
-                    ws.addEventListener('open', function () { settle(resolve); }, { once: true });
+                    ws.addEventListener('open', function () { settle(); }, { once: true });
                     ws.addEventListener('error', function () { /* wait for new socket */ }, { once: true });
                     return;
                 }

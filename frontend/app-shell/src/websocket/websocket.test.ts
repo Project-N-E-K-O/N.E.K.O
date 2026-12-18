@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
+import { createAssistantTurn } from './assistant-turn';
 import { appShellTestBuild, readBuiltShell } from '../../test/built-shell';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
@@ -109,6 +110,39 @@ function renderer(pathname: string) {
     }
     return { host, registry, state, init, activate, listeners, order, events, fetch, intervals, timeouts, errors };
 }
+
+describe('Assistant turn diagnostics', () => {
+    it.each([null, new Error('private response body')])('redacts subtitle and emotion failures (%#)', async failure => {
+        const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const logWarning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.useFakeTimers();
+        try {
+            const fullText = 'private synthetic subtitle';
+            const host = {
+                appState: {},
+                appConst: { HEARTBEAT_INTERVAL: 20_000, VOICE_TRANSCRIPT_MERGE_WINDOW: 300 },
+                _agentTaskMap: new Map(),
+                fetch: vi.fn(),
+                location: { hostname: 'neko.test' },
+                t: (key: string) => key,
+                AssistantTurnPipeline: { getSnapshot: () => ({ fullText }) },
+                analyzeEmotion: vi.fn().mockRejectedValue(failure),
+                translateAndShowSubtitle: vi.fn().mockRejectedValue(failure),
+            };
+            const turn = createAssistantTurn({ window: host, S: host.appState, C: host.appConst, mod: {} });
+            turn.finalizeAssistantTurn('synthetic-turn');
+            await vi.advanceTimersByTimeAsync(101);
+            expect(host.translateAndShowSubtitle).toHaveBeenCalledWith(fullText);
+            expect(host.analyzeEmotion).toHaveBeenCalledWith(fullText);
+            expect(logError.mock.calls).toEqual([['console.translationProcessFailed']]);
+            expect(logWarning.mock.calls).toEqual([['console.emotionAnalysisFailed']]);
+        } finally {
+            vi.useRealTimers();
+            logError.mockRestore();
+            logWarning.mockRestore();
+        }
+    });
+});
 
 describe('WebSocket app-shell registration', () => {
     it.each(['index', 'chat'])('activates synchronously in the %s template at the old dependency boundary', page => {
