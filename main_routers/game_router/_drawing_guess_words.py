@@ -391,13 +391,17 @@ def _sync_active_route_state(session: dict[str, Any], locale: str) -> None:
         )
 
     game_clock.observe(owner, scene, _dg.ROUND_GUESS_SECONDS, is_current=is_current)
-def _matches_word(text: Any, word: DrawingGuessWord) -> bool:
+def _matches_word(text: Any, word: DrawingGuessWord, word_aliases_fn: Any = None) -> bool:
     from . import drawing_guess as _dg
-    return _svc._matches_word(text, word, word_aliases_fn=_dg._word_aliases)
+    if word_aliases_fn is None:
+        word_aliases_fn = _dg._word_aliases
+    return _svc._matches_word(text, word, word_aliases_fn=word_aliases_fn)
 
-def _matches_exact_word_alias(text: Any, word: DrawingGuessWord) -> bool:
+def _matches_exact_word_alias(text: Any, word: DrawingGuessWord, word_aliases_fn: Any = None) -> bool:
     from . import drawing_guess as _dg
-    return _svc._matches_exact_word_alias(text, word, word_aliases_fn=_dg._word_aliases)
+    if word_aliases_fn is None:
+        word_aliases_fn = _dg._word_aliases
+    return _svc._matches_exact_word_alias(text, word, word_aliases_fn=word_aliases_fn)
 
 def _mentions_word_alias(text: Any, word: DrawingGuessWord, word_aliases_fn: Any = None) -> bool:
     from . import drawing_guess as _dg

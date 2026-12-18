@@ -727,6 +727,7 @@ def _extract_user_guess_word(
     text: str,
     matches_exact_word_alias_fn: Any = None,
     mentions_word_alias_fn: Any = None,
+    word_aliases_fn: Any = None,
 ) -> DrawingGuessWord | None:
     """Extract a matching bank word from a direct or intent-framed user guess."""
     if matches_exact_word_alias_fn is None:
@@ -734,12 +735,12 @@ def _extract_user_guess_word(
     if mentions_word_alias_fn is None:
         mentions_word_alias_fn = _mentions_word_alias
     for word in WORDS:
-        if matches_exact_word_alias_fn(text, word):
+        if matches_exact_word_alias_fn(text, word, word_aliases_fn=word_aliases_fn):
             return word
     if not _has_user_guess_intent(text) and not _looks_like_compact_word_guess(text):
         return None
     for word in WORDS:
-        if mentions_word_alias_fn(text, word):
+        if mentions_word_alias_fn(text, word, word_aliases_fn=word_aliases_fn):
             return word
     return None
 

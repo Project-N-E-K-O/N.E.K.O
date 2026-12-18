@@ -850,11 +850,67 @@ def test_drawing_guess_svg_is_svg_text_leak_patch_penetration(monkeypatch):
     assert drawing_guess._is_svg_text_leak("patched_alias", word) is True
     assert drawing_guess._is_svg_text_leak("test_word", word) is False
 
+
 def test_drawing_guess_models_wrong_word_fallback():
     from main_routers.game_router._drawing_guess_models import _wrong_word
     from services.game.drawing_guess_words import DrawingGuessWord
-    
+
     # _wrong_word should fallback to random.choice if there are no exact category matches
     word = DrawingGuessWord("mock_word", "mock_category", {})
     fallback = _wrong_word(word)
     assert fallback.id != "mock_word"
+
+
+def test_drawing_guess_all_wrappers_pass_arguments():
+    from main_routers.game_router import drawing_guess
+    from services.game.drawing_guess_words import DrawingGuessWord
+
+    word = DrawingGuessWord("apple", "fruit", {})
+
+    # 1. _model_output_mentions_word
+    assert drawing_guess._model_output_mentions_word("apple is red", word) is True
+
+    # 2. _mentions_word_alias
+    assert drawing_guess._mentions_word_alias("red apple", word) is True
+
+    # 3. _matches_exact_word_alias
+    assert drawing_guess._matches_exact_word_alias("red apple", word) is True
+
+    # 4. _extract_user_guess_word
+    assert drawing_guess._extract_user_guess_word("red apple").id == "apple"
+
+    # 5. _guard_hidden_answer_model_line
+    line, revealed = drawing_guess._guard_hidden_answer_model_line(
+        "apple is here", session={}, answer=word
+    )
+    assert revealed is True
+
+    # 6. _extract_explicit_classifier_guess
+    assert drawing_guess._extract_explicit_classifier_guess("red apple", "apple").id == "apple"
+
+    # 7. _is_svg_text_leak
+    assert drawing_guess._is_svg_text_leak("red apple", word) is True
+
+    # 8. _validated_drawing_from_plan
+    plan = {
+        "version": 1,
+        "width": 800,
+        "height": 600,
+        "background": "#eef8ff",
+        "elements": [
+            {
+                "type": "circle",
+                "cx": 400,
+                "cy": 300,
+                "r": 100,
+                "fill": "#ffff00",
+                "stroke": "#000000",
+                "stroke_width": 2,
+                "opacity": 0.5,
+            }
+        ],
+    }
+    result, reason = drawing_guess._validated_drawing_from_plan(
+        plan, word=word, source="test"
+    )
+    assert reason == "ok"
