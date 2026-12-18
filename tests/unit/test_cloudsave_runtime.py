@@ -4269,10 +4269,12 @@ def test_standard_data_candidates_on_unix_platforms(tmp_path, real_root_resoluti
         cm = ConfigManager("N.E.K.O")
         assert cm._get_standard_data_directory_candidates()[0] == fake_home / "Library" / "Application Support"
 
+    # patch.dict clears the whole environment on exit. Windows then loses
+    # inherited empty variables in later subprocesses, including Git.
     with patch("utils.config_manager.Path.home", return_value=fake_home), patch(
         "utils.config_manager.sys.platform",
         "linux",
-    ), patch.dict("os.environ", {"XDG_DATA_HOME": str(fake_home / ".xdg-data")}, clear=False):
+    ), patch.object(os, "environ", {**os.environ, "XDG_DATA_HOME": str(fake_home / ".xdg-data")}):
         cm = ConfigManager("N.E.K.O")
         candidates = cm._get_standard_data_directory_candidates()
         assert candidates[0] == fake_home / ".xdg-data"
