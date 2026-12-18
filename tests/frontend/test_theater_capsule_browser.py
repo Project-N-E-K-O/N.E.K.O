@@ -84,6 +84,9 @@ def test_recovery_is_not_injected_and_generated_suggestions_submit_normally(mock
         status=200, content_type='application/json', body=json.dumps({
             'success': True, 'state': {'status': 'completed'}})))
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    # This test exercises the capsule's own suggestion buttons. With the curtain
+    # enabled the choices move to the stage as soon as its scripts finish loading.
+    mock_page.add_init_script("window.localStorage.setItem('neko.galCurtain.enabled', 'off')")
     mock_page.goto(f'{running_server}{page_path}', wait_until='domcontentloaded')
     mock_page.wait_for_function('() => window.nekoTheaterRuntime && window.reactChatWindowHost')
     mock_page.evaluate("""() => {
@@ -1184,6 +1187,8 @@ def test_desktop_pet_relays_restart_to_the_visible_compact_chat_runtime(
     context.route("**/api/theater-numeric/**", handler)
     context.add_init_script(
         """(() => {
+            if (location.protocol === 'about:') return;
+            window.__NEKO_MULTI_WINDOW__ = true;
             const originalUserAgent = window.navigator.userAgent;
             Object.defineProperty(window.navigator, 'userAgent', {
                 configurable: true,
@@ -1195,6 +1200,9 @@ def test_desktop_pet_relays_restart_to_the_visible_compact_chat_runtime(
     mock_page.goto(f"{running_server}/", wait_until="domcontentloaded")
     chat_page = context.new_page()
     try:
+        # The desktop shell forwards the pet socket to the chat renderer. Keep
+        # this browser fixture from opening a second, read-only terminal.
+        chat_page.route_web_socket("**/ws/**", lambda _socket: None)
         chat_page.goto(f"{running_server}/chat", wait_until="domcontentloaded")
         mock_page.wait_for_function("() => window.nekoTheaterRuntime")
         chat_page.wait_for_function(
@@ -1502,6 +1510,9 @@ def test_theater_capsule_keeps_chat_draft_and_speaks_dialogue_only(
 
     mock_page.route("**/api/theater-numeric/**", handler)
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    # This test exercises the capsule's own suggestion buttons. With the curtain
+    # enabled the choices move to the stage as soon as its scripts finish loading.
+    mock_page.add_init_script("window.localStorage.setItem('neko.galCurtain.enabled', 'off')")
     mock_page.goto(f"{running_server}{page_path}", wait_until="domcontentloaded")
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost && window.nekoTheaterRuntime"

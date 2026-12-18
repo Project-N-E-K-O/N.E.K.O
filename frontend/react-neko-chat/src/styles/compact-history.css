@@ -130,7 +130,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
     ),
     max(
       0px,
-      calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 612px)) - 76px)
+      calc(
+        var(--desktop-compact-surface-top, var(--compact-surface-top, 612px))
+          - var(--compact-stack-offset) - 84px
+      )
     )
   );
 }
