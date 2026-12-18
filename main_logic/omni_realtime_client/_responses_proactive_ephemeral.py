@@ -38,6 +38,7 @@ class _ResponseProactiveEphemeralMixin:
         user_turn_active: Optional[Callable[[], bool]] = None,
         session_owned: Optional[Callable[[], bool]] = None,
         vision_allowed: Optional[Callable[[], bool]] = None,
+        still_allowed: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Inject a text turn and explicitly request proactive speech.
 
@@ -222,6 +223,14 @@ class _ResponseProactiveEphemeralMixin:
             getattr(self, "_latest_image_generation", 0) if has_vision else None
         )
 
+        def _admitted() -> bool:
+            # Only optional openings carry a live decision. Recheck without
+            # claiming a second opening, including on turns with no image.
+            return (
+                (still_allowed is None or still_allowed())
+                and (not has_vision or _vision_permitted())
+            )
+
         def _mark_snapshot_consumed_if_current() -> None:
             if (
                 has_vision
@@ -281,11 +290,10 @@ class _ResponseProactiveEphemeralMixin:
                 return False
             external_visual_delivery = current_external_visual_delivery
 
-        # Consent may be revoked while SID rotation yields. The prompt was
-        # chosen with vision, so skip the turn instead of sending the frame.
-        if has_vision and not _vision_permitted():
+        # The role can become quiet while SID rotation yields.
+        if not _admitted():
             _responses_facade.logger.info(
-                "prompt_ephemeral: skipped — visual context no longer allowed"
+                "prompt_ephemeral: skipped — opening or visual context no longer allowed"
             )
             return False
 
@@ -494,11 +502,10 @@ class _ResponseProactiveEphemeralMixin:
                 },
             },)
 
-        # Consent may also be revoked while the image is staged or analyzed
-        # (external analysis can take seconds). Do not send the screen-aware
-        # turn; account for a raw frame already in provider context exactly
-        # like the activity race below.
-        if has_vision and not _vision_permitted():
+        # The opening or visual context can expire during image staging.
+        # Account for a raw frame already in provider context exactly like
+        # the activity race below.
+        if not _admitted():
             if (
                 snapshot_image_b64
                 and self._supports_native_image
@@ -508,7 +515,7 @@ class _ResponseProactiveEphemeralMixin:
             else:
                 _remove_visual_rejection_handler()
             _responses_facade.logger.info(
-                "prompt_ephemeral: skipped — visual context revoked during visual inject"
+                "prompt_ephemeral: skipped — opening or visual context expired during visual inject"
             )
             return False
 
@@ -572,10 +579,10 @@ class _ResponseProactiveEphemeralMixin:
             }
             if events_before_text:
                 inject_kwargs["events_before_text"] = events_before_text
-            if has_vision and vision_allowed is not None:
-                # The visual context and screen-aware text can wait in the
-                # response queue; re-check consent when they are dispatched.
-                inject_kwargs["admission_check"] = _vision_permitted
+            if still_allowed is not None or (has_vision and vision_allowed is not None):
+                # WebSocket checks again before response.create, Gemini
+                # after waiting for tools and before the SDK send.
+                inject_kwargs["admission_check"] = _admitted
             proactive_ticket = await self.inject_text_and_request_response(
                 text,
                 **inject_kwargs,

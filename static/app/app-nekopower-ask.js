@@ -658,7 +658,7 @@
 
     function isLocalTaskId(taskId) {
         var id = String(taskId || '');
-        return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0;
+        return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0 || id.indexOf('role-intent:') === 0;
     }
 
     function isSelfSettingsAsk(options, shown) {

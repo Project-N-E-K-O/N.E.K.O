@@ -50,6 +50,7 @@ from .system_router._shared import _validate_local_mutation_request
 from config import TOOL_SERVER_PORT, USER_PLUGIN_BASE
 from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
+from main_logic.role_runtime import intent_confirm
 from utils.desktop_capture import native_wayland_capture_available
 
 
@@ -1268,6 +1269,14 @@ def _waiting_self_settings_rows() -> list[dict]:
         return []
 
 
+def _intent_managers():
+    try:
+        return get_session_manager()
+    except RuntimeError:
+        # Shared state is not published during early startup.
+        return {}
+
+
 def _is_any_agent_enabled() -> bool:
     """Return True if any live session manager has NekoPower (agent_enabled) enabled.
 
@@ -1308,12 +1317,13 @@ async def proxy_questions(local_only: bool = False):
     A page that opens, or comes back after its connection was away, missed
     the questions put meanwhile; and a task agent's own task agent is not
     among the tasks of the HUD. Read from the agent process's
-    ``/console/questions``; the in-process cards of ``enable_nekopower`` and
+    ``/console/questions``; in-process role confirmations and the cards of ``enable_nekopower`` and
     ``self_settings`` that wait are added, or a page that comes back would
     take them down. When ``local_only`` is true, return only those in-process
     cards without querying the agent process.
     """
     local_rows = nekopower_enable.waiting_rows() + _waiting_self_settings_rows()
+    local_rows += intent_confirm.waiting_rows(_intent_managers())
     if local_only:
         return {"questions": local_rows}
 
@@ -1497,9 +1507,13 @@ async def proxy_commission_answer(commission_id: str, payload: dict = Body(...))
     or replaced by another meanwhile. 502 says the answer never got there;
     504 that it was sent and nothing is known of what came of it.
 
-    In-process cards (``enable_nekopower`` and ``self_settings``) are no
+    In-process cards (role confirmations, ``enable_nekopower`` and ``self_settings``) are no
     commissions: they are answered here, in this process.
     """
+    if intent_confirm.is_task_id(commission_id):
+        if intent_confirm.answer(commission_id, payload, _intent_managers()):
+            return {"success": True}
+        return JSONResponse({"success": False, "detail": {"code": "not_taken"}}, status_code=409)
     if nekopower_enable.is_task_id(commission_id):
         return await _answer_enable_nekopower_card(commission_id, payload)
     if _is_self_settings_task_id(commission_id):

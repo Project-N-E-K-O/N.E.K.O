@@ -15,8 +15,8 @@ from main_logic.role_runtime import composition, expression, install_game, insta
 from tests.unit.game_route_test_helpers import gr_patch_all
 from utils import game_route_state
 
-_HIDE = "这款游戏以后只陪我玩，不主动讲攻略"
-_DEFAULT = "恢复这款游戏的默认提示"
+_HIDE = "/neko hints disable"
+_DEFAULT = "/neko hints default"
 
 
 @pytest.mark.asyncio
@@ -95,7 +95,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
 
         state["_route_activation_id"] = "second"
         assert hidden.request_ephemeral() is None
-        assert await command("恢复提示")
+        assert await command("/neko hints resume")
         assert '"hints":false' in (await aim()).request_ephemeral().content
         # A delayed frame can emit very_long_aim first, then catch up on long_aim.
         late = {kind: await aim(10.1, kind) for kind in ("very_long_aim", "long_aim")}
@@ -103,7 +103,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         for context in late.values():
             assert game_fact(context)["game_reaction"]["hints"] is False
         assert "badminton.startTutorial.charge" in say("怎么挥拍？")()
-        assert await command("这局别剧透")
+        assert await command("/neko hints pause")
         assert await command(_DEFAULT)
         if write := owner.component("games").choice.pending:
             await write
@@ -117,7 +117,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         allowed = await aim()
         page = game_fact(allowed)["gameTutorial"]
         assert "topic_only" in page and "text" not in page
-        assert await command("先别提示了")
+        assert await command("/neko hints pause")
         assert '"hints":false' in allowed.request_ephemeral().content
         monkeypatch.delenv("NEKO_ROLE_RUNTIME")
         assert await aim() is None

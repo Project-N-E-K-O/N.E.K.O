@@ -795,7 +795,7 @@ class TurnMixin:
         if dispatcher is not None:
             dispatcher.set_language(language)
 
-    def _note_user_turn(self, *, text: str | None = None, now: float | None = None) -> None:
+    def _note_user_turn(self, *, text: str | None = None, now: float | None = None, role_turn=None) -> None:
         self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1
         # The reply to these words speaks under the current speech id: its
         # turn end carries this serial, also when a newer user turn came
@@ -816,6 +816,12 @@ class TurnMixin:
                 table[sid] = self._user_turn_serial
             while len(table) > 32:
                 table.pop(next(iter(table)))
+        # Only an accepted input can dispatch work. Reading the same expression
+        # again (tool continuations, previews) must not spend another request.
+        if role_turn is not None:
+            from main_logic.role_runtime.intent_routing import dispatch
+
+            dispatch(role_turn)
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
@@ -3096,9 +3102,10 @@ class TurnMixin:
             # bumps _conv_seq to invalidate open_threads cache, and buffers text for
             # emotion-tier LLMs. Empty transcripts trigger none of these.
             if record_transcript_text:
-                self._note_user_turn(text=transcript)
-                if accept_role_voice is not None:
-                    accept_role_voice(record_transcript_text)
+                # Accept first so deferred role preparation is queued before the
+                # analysis task. Rejected and stale transcripts have no role turn.
+                role_turn = accept_role_voice(record_transcript_text) if accept_role_voice is not None else None
+                self._note_user_turn(text=transcript, role_turn=role_turn)
                 # Only genuine nonempty, echo-filtered voice messages refresh true-message timestamps
                 # used for mini-game implicit dismissal, excluding echoes/noise.
                 # Use captured arrival time, not current time, so takeover-dispatch awaits

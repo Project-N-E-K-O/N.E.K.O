@@ -329,10 +329,22 @@ def build_drawing_guess_character_system_prompt(
     )
 
 
-def build_drawing_guess_input_intent_system_prompt(*, lanlan_name: str, master_name: str, lanlan_prompt: str) -> str:
+def build_drawing_guess_input_intent_system_prompt(
+    *, lanlan_name: str, master_name: str, lanlan_prompt: str, timing: bool = False,
+) -> str:
+    kinds = "guess|hint|chat"
+    timing_rule = ""
+    if timing:
+        kinds += "|game_time|review_follow"
+        timing_rule = (
+            "For a timing question comparing this round with the player's break, choose game_time. "
+            "For a follow-up on that same timing advice, choose review_follow. "
+            "These are neither clues nor guesses. Do not estimate times yourself.\n"
+        )
     return (
         "You classify one user message inside a companion drawing-guess game.\n"
-        "Return strict JSON only with this schema: {\"intent\":\"guess|hint|chat\",\"guess_text\":\"\",\"confidence\":0.0}.\n"
+        f'Return strict JSON only with this schema: {{"intent":"{kinds}","guess_text":"","confidence":0.0}}.\n'
+        f"{timing_rule}"
         "Use natural-language intent, not only keywords.\n"
         "For phase user_guessing: intent=guess if the user is proposing an answer, even while chatting. "
         "intent=hint if they ask for a hint, another clue, a nudge, say they are stuck, or ask what the drawing is without proposing an answer. "

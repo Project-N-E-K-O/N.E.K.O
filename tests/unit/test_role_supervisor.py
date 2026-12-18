@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -49,6 +49,19 @@ def say(owner, text, source="text"):
     return expression.begin(owner, text, source)
 
 
+async def decide(owner, text, action, args=None, *, source="text"):
+    """Simulate the semantic result, never an interpretation of the fixture's wording."""
+    from main_logic.role_runtime import intent_review
+
+    with patch.object(settings, "intent_enabled", return_value=True):
+        reader = say(owner, text, source)
+        if reader is not None:
+            offer = intent_review.capture(reader.turn)
+            if offer and action in offer.options:
+                await offer.apply(action, args or {}, "request")
+            return reader
+
+
 def game(current=lambda: True):
     start = time.monotonic()
     return game_issue.from_game(GameConflict(scene_id="round", timer_revision=3, deadline=start+30,
@@ -70,15 +83,18 @@ async def test_unconsumed_voice_observation_does_not_request_a_judgment(create):
     reason.assert_not_called()
 
     readers = []
-    expression.observe_voice(owner.manager, question, on_role_advice=readers.append)
-    await asyncio.sleep(0)
-    reader, = readers
+    from main_logic.role_runtime.intent_review import capture
+    with patch.object(settings, "intent_enabled", return_value=True):
+        expression.observe_voice(owner.manager, question, on_role_advice=readers.append)
+        await asyncio.sleep(0)
+        reader, = readers
+        await capture(reader.turn).apply("review_time", {"leave_in": 5, "minutes": 12}, "request")
     await collect(host)
     assert json.loads(reader())["advice"]["suggestion"] == "Wait"
     expression.observe_voice(owner.manager, "不玩了")
     await asyncio.sleep(0)
     assert reader() is None and host.last is None
-    assert say(owner, "刚才的建议呢？") is None
+    assert say(owner, "/neko advice") is None
     reason.assert_awaited_once()
 
 
@@ -93,7 +109,7 @@ async def test_transcript_follow_up_keeps_the_same_review(create, stage):
         return reply(question, facts)
 
     owner, host, reason = create(reasoner=respond)
-    first = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    first = await decide(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？", "review_time", {"leave_in": 5, "minutes": 12})
     item = host.last
     assert item is not None
     if stage == "ready":
@@ -103,7 +119,7 @@ async def test_transcript_follow_up_keeps_the_same_review(create, stage):
         await asyncio.wait_for(started.wait(), 1)
 
     readers = []
-    expression.observe_voice(owner.manager, "刚才的建议呢？", on_role_advice=readers.append)
+    expression.observe_voice(owner.manager, "/neko advice", on_role_advice=readers.append)
     follow, = readers
     assert first() is None and follow() is None
     await asyncio.sleep(0)
@@ -120,22 +136,26 @@ async def test_transcript_follow_up_keeps_the_same_review(create, stage):
 @pytest.mark.parametrize("case", ["bare", "other", "superseded"])
 async def test_unclaimed_review_expires_on_the_next_tick(create, case):
     owner, host, reason = create()
-    first = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    first = await decide(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？", "review_time", {"leave_in": 5, "minutes": 12})
     await collect(host)
     item = host.last
     assert host.read(item)["suggestion"] == "Wait"
 
     readers = []
     if case != "bare":
-        text = "刚才的建议呢？" if case == "superseded" else "不玩了"
+        text = "/neko advice" if case == "superseded" else "不玩了"
         expression.observe_voice(owner.manager, text, on_role_advice=readers.append)
     if case != "other":
         runtime.interrupt(owner.manager)
+    else:
+        from main_logic.role_runtime.intent_review import capture
+        with patch.object(settings, "intent_enabled", return_value=True):
+            await capture(readers[0].turn).apply("review_withdraw", {}, "request")
     assert first() is None
     await asyncio.sleep(0)
     assert host.last is None and host.read(item) is None
     assert all(read() is None for read in readers)
-    assert say(owner, "刚才的建议呢？") is None
+    assert say(owner, "/neko advice") is None
     reason.assert_awaited_once()
 
 
@@ -159,11 +179,11 @@ async def test_fork_one_shared_judgment_and_read_current_only(create, first):
     await collect(host)
     reason.assert_awaited_once()
     assert json.loads(reader())["advice"]["conditions"] == "Same deadline"
-    follow = say(owner, "刚才的建议呢？")
+    follow = say(owner, "/neko advice")
     assert reader() is None
     assert json.loads(follow())["advice"]["suggestion"] == "Wait"
     assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
-    assert say(owner, "不玩了") is None
+    await decide(owner, "不玩了", "review_withdraw")
     assert follow() is None and host.read(item) is None
     assert len(owner.kernel.list_sessions()) == 1
     assert supervisor.offer(owner, issue, source="brainstem") is None
@@ -175,7 +195,7 @@ async def test_follow_up_does_not_inherit_another_sessions_selected_review(creat
     owner.manager.session = object()
     issue = game()
     question = "这一局来得及吗？"
-    follow_up = "刚才的建议呢？"
+    follow_up = "/neko advice"
     supervisor.register(owner, "round", lambda turn: issue if turn.text == question else None)
     item = supervisor.offer(owner, issue, source="specialist")
     await collect(host)
@@ -207,13 +227,13 @@ async def test_slow_review_never_blocks_expression_or_survives_correction(create
     a, host, _ = create(reasoner=slow)
     b, other, _ = create("B")
     text = "我还有5分钟就得走，一局要12分钟，还来得及吗？"
-    reader = say(a, text, "voice")
+    reader = await decide(a, text, "review_time", {"leave_in": 5, "minutes": 12}, source="voice")
     assert reader and "advice" not in json.loads(reader())
     await asyncio.wait_for(entered.wait(), 1)
     old = host.last
-    assert say(a, "我还有15分钟就得走，一局要12分钟，还来得及吗？") is None
+    await decide(a, "我还有15分钟就得走，一局要12分钟，还来得及吗？", "review_time", {"leave_in": 15, "minutes": 12})
     assert host.read(old) is None and reader() is None
-    second = say(b, text)
+    second = await decide(b, text, "review_time", {"leave_in": 5, "minutes": 12})
     await collect(other)
     assert json.loads(second())["advice"]["suggestion"] == "Wait"
     assert resources.inference_budget.snapshot("A")["deliberation"]["active"] == 1
@@ -269,7 +289,7 @@ async def test_work_timer_uses_one_settlement_through_read_and_correction(create
     desk.quiet = False
     automatic = host.observe("stage_time", source="brainstem")
     assert automatic is not None and host.observe("stage_time", source="specialist") is automatic
-    first = say(owner, "这件作品的阶段目标来得及吗？")
+    first = (await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))
     assert host.last is automatic
     numeric = json.loads(first())["role_observation"]
     await collect(host)
@@ -280,12 +300,12 @@ async def test_work_timer_uses_one_settlement_through_read_and_correction(create
     assert facts["phase"] == "rest" and facts["max_credit_s_since_settlement"] == "0"
     assert "15" in numeric["answer"] and "10" in numeric["answer"]
     assert "advice" not in json.loads(first())
-    assert json.loads(say(owner, "这段时间还够吗？")())["role_observation"] == numeric
-    show = say(owner, "那具体怎么安排？")
+    assert json.loads((await decide(owner, "这段时间还够吗？", "review_stage", {"kind": "facts"}))())["role_observation"] == numeric
+    show = (await decide(owner, "那具体怎么安排？", "review_stage", {"kind": "strategy"}))
     assert show and json.loads(show())["advice"]["conditions"] == "Same deadline"
     budget.revision = "r2"
     budget.remaining_s = 1200
-    assert show() is None and say(owner, "刚才的建议呢？") is None
+    assert show() is None and say(owner, "/neko advice") is None
     assert reason.await_count == 1
 
 
@@ -307,10 +327,10 @@ async def test_delayed_appointment_advice_uses_live_seconds(create, monkeypatch,
         return json.dumps(result)
 
     owner, host, reason = create(reasoner=delayed)
-    read = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    read = await decide(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？", "review_time", {"leave_in": 5, "minutes": 12})
     await collect(host)
     initial = json.loads(read())
-    follow_up = json.loads(say(owner, "刚才的建议呢？")())
+    follow_up = json.loads(say(owner, "/neko advice")())
     for value in (initial, follow_up):
         assert value["role_observation"]["appointment_in_s"] == str(300 - delay)
         assert value["role_observation"]["estimated_overrun_s"] == str(420 + delay)
@@ -329,14 +349,14 @@ async def test_game_countdown_never_pairs_fresh_seconds_with_an_old_suggestion(c
         return json.dumps(answer)
 
     owner, host, reason = create(reasoner=suggest)
-    read = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    read = await decide(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？", "review_time", {"leave_in": 5, "minutes": 12})
     await collect(host)
     elapsed = 0.2
     assert json.loads(read())["advice"]["suggestion"] == "Take a 295-second break"
 
     elapsed = 20.0
     delayed = json.loads(read())
-    later = say(owner, "刚才的建议呢？")
+    later = say(owner, "/neko advice")
     for result in (delayed, json.loads(later())):
         assert result["role_observation"]["appointment_in_s"] == "280"
         assert result["role_observation"]["estimated_overrun_s"] == "440"
@@ -365,7 +385,7 @@ async def test_numeric_projection_keeps_advice_when_only_the_representation_chan
 async def test_explicit_appointment_user_has_no_side_effect_from_unrelated_text(create):
     owner, _, reason = create()
     for text in ["我还有5分钟就得走", "还有5分钟要走，一局要12分钟，还来得及吗？别分析",
-                 "这段时间还够吗？", "刚才的建议呢？"]:
+                 "这段时间还够吗？", "/neko advice"]:
         assert say(owner, text) is None
     reason.assert_not_called()
 
@@ -491,12 +511,12 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, me
         if expected is not None:
             # A later global replacement cannot take the original admission's receipt.
             monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget(deliberations=12))
-        read = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+        read = await decide(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？", "review_time", {"leave_in": 5, "minutes": 12})
         if mode in {"session", "host"}:
             assert host and read and "advice" not in json.loads(read())
             await collect(host)
             assert len(chosen) == 1 and set(chosen[0]) == {"question", "facts"}
-            assert json.loads(say(owner, "刚才的建议呢？")())["advice"]["suggestion"] == "Wait"
+            assert json.loads(say(owner, "/neko advice")())["advice"]["suggestion"] == "Wait"
         else:
             assert host is None and not chosen
         assert session.llm.ainvoke.await_count == int(mode == "session")
@@ -535,7 +555,7 @@ async def test_same_facts_need_an_explicit_request_after_expiry(create, monkeypa
     assert host.read(old)["suggestion"] == "Wait"
     fresh = replace(old.issue)
     if first == "decline":
-        say(owner, "我有点担心这件作品的阶段工时不够。别帮我分析")
+        await decide(owner, "我有点担心这件作品的阶段工时不够。别帮我分析", "review_stage", {"kind": "decline"})
     else:
         # Expire only this review. New observations still have a full lifetime.
         remaining = supervisor.Issue.remaining

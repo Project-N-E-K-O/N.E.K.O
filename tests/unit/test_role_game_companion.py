@@ -165,7 +165,8 @@ async def test_voice_game_observation_skips_reads_and_transcripts_never_change_h
     assert _read(owner, "先别提示了") is None
     assert owner.component("games").paused is None
     manager.send_status = AsyncMock()
-    assert await install_game.try_local_read(owner, "先别提示了")
+    assert not await install_game.try_local_read(owner, "先别提示了")
+    assert await install_game.try_local_read(owner, "/neko hints pause")
     manager.send_status.assert_awaited_once()
     assert owner.component("games").paused == "round-1"
 

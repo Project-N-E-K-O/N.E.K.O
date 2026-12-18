@@ -1,5 +1,6 @@
 {
     "workNote": {
+        "replaceExplicitly": "Your existing bookmark is unchanged. To replace it, send /neko bookmark save followed by a space and the new text in chat.",
         "stuckReserved": "Next time you type “I’m stuck” on its own here, I’ll show the next step in this bookmark once.",
         "stuckCooling": "Next time you type “I’m stuck” on its own here, I’ll show the next step once. If it’s been less than a minute since my last hint, I’ll skip it and won’t send it later.",
         "stuckCancelled": "Stuck reminder canceled.",
@@ -22,6 +23,63 @@
         "unavailable": "Bookmark unavailable. Use work mode on the local controller with the focus timer feature enabled."
     },
     "companionSession": {
+        "intentConfirm": {
+            "title": "Confirm action",
+            "length": "Set this character’s reply length to “{value}”? This setting applies across modes for the rest of this run.",
+            "brief": "Brief",
+            "natural": "Natural",
+            "expanded": "Detailed",
+            "default": "Default",
+            "bookmarkClear": "Delete the current work bookmark and its reminders? Messages already shown will remain in chat.",
+            "bookmarkDismiss": "Disable all hints and reminders for this bookmark? Its contents and the timer will be kept.",
+            "bookmarkStuck": "Cancel this bookmark’s one-time reminder for when you get stuck? Other reminders will stay on.",
+            "bookmarkCancel": "Cancel all reminders for this bookmark? The bookmark and timer will stay in place.",
+            "stageAdopt": "Save stage {stage} as the goal for the current draft ({work})?",
+            "stageCancel": "Cancel the stage {stage} goal and its time budget for the current draft ({work})? Completed work will be kept.",
+            "budgetClear": "Remove the time limit on stage {stage} of the current draft ({work})? The goal will stay in place.",
+            "budgetSet": "Allocate {minutes} minutes from now for stage {stage} of the current draft ({work})? This replaces any remaining budget.",
+            "prefClear": "Clear this character’s long-term preference for “{field}”? Related drafts may change.",
+            "prefSet": "Set this character’s long-term preference for “{field}” to “{value}”? Related drafts may change.",
+            "nextClear": "Clear the next cover’s color setting? An unfinished cover may change color.",
+            "nextSet": "Use “{value}” for the next cover? This replaces any one-time choice and may recolor an unfinished cover.",
+            "coverAndTitle": "Use “{value}” for the next cover and “{style}” for all future cover titles? This replaces the previous settings.",
+            "disableHints": "Turn off unsolicited tips for this character in all future badminton matches?",
+            "resetHints": "Clear this character’s saved badminton tip preference and use the default in future matches?",
+            "bookSave": "Save the displayed “{game}” for this character? This replaces the game’s saved tutorial bookmark across all languages.",
+            "bookForget": "Delete this character’s “{game}” bookmark across all languages? The built-in tutorial will remain."
+        },
+        "workAction": {
+            "held": "Work mode is still on. Check your timer or thought bookmark before switching to leisure.",
+            "work": "Work mode is on.",
+            "leisure": "Leisure mode is on.",
+            "focus": "Focus timer started ({duration}).",
+            "rest": "Break timer started ({duration}).",
+            "pause": "Timer paused.",
+            "resume": "Timer resumed.",
+            "stop": "Timer stopped.",
+            "unavailable": "The timer could not start. Check your focus timer settings.",
+            "length": "Reply length updated for this character.",
+            "feedback": "Temporary leisure preferences updated."
+        },
+        "studio": {
+            "next_palette": "Next cover color",
+            "notApplied": "The artwork or previous preference could not be verified. Nothing changed. Check the current work and preferences first.",
+            "palette": "Cover colors",
+            "cover_style": "Cover style",
+            "cover_title": "Cover titles",
+            "journal_style": "Story style",
+            "favorite": "Preferred activity",
+            "style": "Style",
+            "blue": "Blue",
+            "orange": "Orange",
+            "mint": "Mint green",
+            "gentle": "Gentle",
+            "playful": "Playful",
+            "clear": "Cleared",
+            "same": "Same as the displayed cover",
+            "layout": "The template places the title below the illustration.",
+            "empty": "Nothing recorded yet."
+        },
         "gameHandbook": {
             "source_badminton": "Badminton · Built-in tutorial",
             "source_soccer": "Soccer · Built-in tutorial",
@@ -52,6 +110,22 @@
             "canAddTracks": "I can add a track list to the back cover now.",
             "canAddEnding": "I can write an alternate ending for a story now.",
             "anotherEnding": "Another ending"
+        },
+        "stageAction": {
+            "adopted": "The next stage is now the goal for {work}.",
+            "cancelled": "Cancelled the stage goal for {work}.",
+            "allocated": "Allocated {time} to the current goal for {work}.",
+            "cleared": "Removed the time limit for {work} and kept its goal.",
+            "notApplied": "The change did not take effect.",
+            "noGoal": "No confirmed goal for {work}.",
+            "reached": "{work} reached stage {stage}.",
+            "target": "At the last update, {work} needed {time} to reach stage {stage}.",
+            "noBudget": "No time limit set.",
+            "balance": "Time left in the budget is {time}.",
+            "shortfall": "The budget falls short by {time}.",
+            "needPair": "Set goals for both drafts to compare them.",
+            "closest": "{work} is closer to its goal.",
+            "tie": "Both drafts need the same amount of work."
         },
         "workTimer": {
             "focusDone": "Focus time is up. Take a stretch.",

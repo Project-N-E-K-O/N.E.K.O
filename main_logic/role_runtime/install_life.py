@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from main_logic import desk_intent, hobby_preview
 from main_logic.hobby_ledger import (
-    WORK_SECONDS, CoverSample, HobbyLedger, LedgerBusy, VisitWithdrawn, Work, known_title, valid_preference,
+    WORK_SECONDS, CoverSample, HobbyLedger, LedgerBusy, PreferenceView, VisitWithdrawn, Work, known_title, valid_preference,
 )
 
 from . import expression, install_work
@@ -27,7 +27,7 @@ _HEARTBEAT = 90.0
 _BUSY_RETRIES = (1.0, 4.0, 15.0)
 _BUSY_CARD = object()
 _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
-_SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
+_SHOW = desk_intent.SHOW_INTENTS
 _CLOCK_WRITES = {*_CHOOSE, "credit", "visit"}
 
 
@@ -82,6 +82,8 @@ class _Change:
     credit_for: tuple[str, int, float] | None = None
     turn: expression.Turn | None = None
     sample: CoverSample | None = None
+    expected: PreferenceView | None = None
+    authorized: Callable[[], bool] | None = None
     recent: tuple[str, str] | None = None
     disposition: str | None = None
     edit: _StageEdit | None = None
@@ -133,7 +135,7 @@ class Studio:
         self._shown: tuple[expression.Turn, CoverSample] | None = None
         self._last = self._read_receipt = self._recent = None
         self.work = self.result = None
-        self._prefs = self._skills = None
+        self._prefs = self._skills = self._cover_draft = None
 
     @property
     def writing(self) -> bool:
@@ -291,31 +293,47 @@ class Studio:
         self._accrue(now)
         self._resume_clock()
 
-    def prepare(self, turn, *, local_card=False):
-        if self._closed or not turn.current() or not turn.can_read_advice:
+    def last_cover_state(self) -> tuple[str | None, str | None] | None:
+        if self.writing or self._prefs is None:
             return None
-        if self._last == turn.revision:
-            return None
-        typed = turn.source == "text"
-        sample = None
-        if typed and self._shown is not None:
+        return self._prefs.get("next_palette"), self._cover_draft
+
+    def preference_view(self) -> PreferenceView:
+        # On a cold start only a previously empty target can be filled.
+        return PreferenceView(dict(self._prefs or {}), self._cover_draft)
+
+    def shown_cover(self, turn: expression.Turn) -> CoverSample | None:
+        if turn.source == "text" and self._shown is not None:
             shown, cover = self._shown
             if shown.immediately_precedes(turn):
-                sample = cover
-        command, scope = desk_intent.decode(turn.text, shown_cover=sample is not None)
-        # A transcript with a reader may only recall verified finished editions.
-        if not typed and not (command == "read" and scope):
+                return cover
+        return None
+
+    def prepare(self, turn, *, local_card=False):
+        command = desk_intent.parse(turn.text)
+        if command is None:
+            # The background decision may still use the immediately preceding
+            # displayed cover. Adjacency expires on input, even without a match.
             return None
+        return self.request(turn, command, local_card=local_card)
+
+    def request(self, turn, command, *, local_card=False, scope=None, sample=None, authorized=None, expected=None):
+        """Share the writer and readback between local commands and validated decisions."""
+        if self._closed or not turn.current() or not turn.can_read_advice or self._last == turn.revision:
+            return None
+        # A transcript with a reader may only recall verified finished editions.
+        if turn.source != "text" and not (command == "read" and scope):
+            return None
+        if command == "reuse_cover" and sample is None:
+            sample = self.shown_cover(turn)
         self._last, self._read_receipt = turn.revision, None
-        # A comparison also ends the reference to a single displayed cover.
         self._shown = None
         if command == "work":
             # A repeated work command does not cause a new mode transition.
             self._ensure_work()
             return None
         if command in _SHOW:
-            # Only the typed dispatcher has checked for mixed media. Ordinary
-            # expression readers must never schedule a second, local reply.
+            # Ordinary expression readers must not schedule another local reply.
             if not local_card:
                 return None
             self._read_receipt = asyncio.get_running_loop().create_future()
@@ -327,8 +345,8 @@ class Studio:
             self._pause_clock()
         self._recent = None
         session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
-        self._submit(_Change(command, self.today(), turn=turn, sample=sample,
-                             receipt=self._read_receipt, session=session, recent=scope))
+        self._submit(_Change(command, self.today(), turn=turn, sample=sample, expected=expected,
+                             receipt=self._read_receipt, session=session, recent=scope, authorized=authorized))
 
         def read():
             if not turn.current() or self._closed:
@@ -337,7 +355,7 @@ class Studio:
             if scope:
                 if getattr(self.owner.manager, "session", None) is not session:
                     return None
-                if not typed and self._recent is None:
+                if turn.source != "text" and self._recent is None:
                     return None
                 status = "pending" if active else "unavailable"
                 facts = {"completed_works": self._recent or {"status": status}}
@@ -391,7 +409,7 @@ class Studio:
             preference = ("next_palette", None)
         elif command.startswith("next_"):
             preference = ("next_palette", command.removeprefix("next_"))
-        feedback = command == "reuse_cover" or command in desk_intent.COVER_FEEDBACK
+        feedback = command == "reuse_cover"
         if self._ledger is None:
             creating = command in _CHOOSE or command == "visit" or (
                 preference is not None and preference[1] is not None
@@ -400,7 +418,8 @@ class Studio:
                 ledger = HobbyLedger(*self.identity, create=creating, config_manager=self._config_manager)
             if not creating and not ledger.path.exists():
                 if command == "hobby_preferences" or preference is not None or feedback:
-                    return None, None, {}, None, "not_applied" if feedback else "ready", None
+                    stale = change.expected and preference and change.expected.preferences.get(preference[0])
+                    return None, None, {}, None, "not_applied" if feedback or stale else "ready", None, None
                 return None
             self._ledger = ledger
         ledger = self._ledger
@@ -413,7 +432,7 @@ class Studio:
             with _detect_busy():
                 committed = ledger.visit(
                     change.day, choice=_CHOOSE.get(command), disposition=change.disposition,
-                    authorized=(lambda: self._can_open(change)) if command == "visit" else None,
+                    authorized=(lambda: self._can_open(change)) if command == "visit" else change.authorized,
                 )
         elif command == "credit":
             if change.credit_for is not None:
@@ -426,19 +445,20 @@ class Studio:
                 if committed is None:
                     return None
         elif preference is not None:
-            ledger.prefer(*preference)
+            if not ledger.prefer(*preference, authorized=change.authorized, expected=change.expected):
+                outcome = "not_applied"
         elif feedback:
             target = change.sample
-            if target and command in desk_intent.COVER_FEEDBACK:
-                target = target.next_color(*desk_intent.COVER_FEEDBACK[command])
-            if not target or not ledger.prefer("next_palette", target.chosen, cover_target=target):
+            if not target or not ledger.prefer(
+                "next_palette", target.chosen, cover_target=target, authorized=change.authorized,
+            ):
                 outcome = "not_applied"
         # The write transaction has ended. A read failure here must never
         # replay its event or undo a confirmed selection or completion.
         try:
             changed = ledger.watch_stage_budget()
-            work, skills, prefs, _ = ledger.snapshot(include_draft=True, include_stage_result=True)
-            return work, skills, prefs, ledger.latest_stage_result(), outcome, changed
+            work, skills, prefs, cover_draft = ledger.snapshot(include_draft=True, include_stage_result=True)
+            return work, skills, prefs, ledger.latest_stage_result(), outcome, changed, cover_draft
         except Exception:
             if committed is None:
                 raise
@@ -486,6 +506,10 @@ class Studio:
             return
         enabled = await install_work.selected("hobbies")
         local = change.command in _SHOW
+        if change.authorized is not None and not change.authorized():
+            if change.command in _CHOOSE:
+                self._resume_clock(resolved=change)
+            return
         if enabled is None:
             # No write has started. Keep an earned interval bound to its
             # original selection until the queue can recheck the setting.
@@ -527,7 +551,8 @@ class Studio:
             if state is None:
                 self._write_failed(change)
             else:
-                self.work, self._skills, self._prefs, self.result, self._outcome, self._stage_changed = state
+                (self.work, self._skills, self._prefs, self.result, self._outcome,
+                 self._stage_changed, self._cover_draft) = state
                 self._confirm_clock(change, self.work)
             if not local or self._closed or not change.card_current():
                 return
@@ -579,7 +604,7 @@ class Studio:
             self._stop_clock()
         self._outcome = status
         self.work = self.result = self._skills = self._prefs = self._shown = None
-        self._ledger = self._recent = None
+        self._ledger = self._recent = self._cover_draft = None
 
     def _defer_write(self, writer):
         # A busy writer must not keep a card or a stage confirmation waiting.
@@ -611,7 +636,8 @@ class Studio:
                         refresh |= change.recent is None
                 except VisitWithdrawn:
                     # A withdrawn visit does not invalidate earlier, confirmed work.
-                    pass
+                    if change.command in _CHOOSE:
+                        self._resume_clock(resolved=change)
                 except _WriteBusy:
                     if change.command == "visit":
                         self._clear("pending", keep_clock=True)

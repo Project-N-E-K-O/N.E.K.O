@@ -1,10 +1,10 @@
-"""Bind explicit stage decisions to the active work, using the existing studio writer."""
+"""Bind a structured stage choice to a role's existing, serialized studio writer."""
 from __future__ import annotations
 
-import asyncio
 import json
 
-from . import expression, goal_pair, stage_budget_intent, stage_goal
+from . import expression, goal_pair, settings
+from .runtime import SessionScope
 
 
 def _facts(work) -> dict:
@@ -24,132 +24,124 @@ def _facts(work) -> dict:
     return facts
 
 
-def _line(facts: dict):
-    return json.dumps({"role_observation": facts}, separators=(",", ":"))
-
-
-def _allowed(work, action):
-    if action in ("read", "compare"):
-        return True
-    if work.complete:
-        return False
-    if action == "adopt":
-        return not work.goal.pending
-    if action == "cancel":
-        return work.goal.pending
-    return (
-        work.goal.pending and work.budget is not None
-        and (action == "set" or (action == "clear" and work.budget.minutes is not None))
-    )
-
-
 class _Stage:
     def __init__(self, life):
         self.life = life
         self._last = None
-        self._pending = set()
         self._pair = None
+        self.scope = None
+        self._generation = None
 
-    def _drafts(self, turn, action, named):
-        life = self.life
-        work = life.settled_draft()
-        missing = _line({"stage_comparison": "unverified"})
-        if action == "ask":
-            self._pair = None
-        if life.desk.mode != "work" or work is None:
-            return lambda: missing
-        key = (work.goal, work.budget, work.other_stage)
-        if action == "follow" and self._pair != key:
-            return lambda: missing
-        facts = goal_pair.describe(work, kind=named[0] if named else None)
-        line = _line(facts)
+    def _attached(self):
+        owner = self.life.owner
+        return self.scope and self.scope.current(owner, owner.input_revision, self._generation)
 
-        def read():
-            if not turn.current() or life.desk.mode != "work":
-                return None
-            if life.settled_draft() is not work:
-                return missing
-            if action == "ask" and facts["stage_comparison"] == "ready":
-                self._pair = key
-            return line
-
-        return read
+    def bind(self):
+        # Reusing the same transport object cannot undo session_ended().
+        if not self._attached():
+            self._pair = self._last = None
+            self._generation = self.life.owner.reload_generation
+            self.scope = SessionScope(self.life.owner)
+        return self.scope
 
     def prepare(self, turn: expression.Turn):
-        if turn.source != "text" or not turn.current():
+        """Project only an accepted result, and only while the original turn can still read it."""
+        if not settings.intent_enabled() or self.life.desk.mode != "work" or not turn.can_read_advice:
             return None
-        pair = goal_pair.classify(turn.text)
-        named = None if pair else goal_pair.named_read(turn.text)
-        if pair or named:
-            return self._drafts(turn, pair, named)
-        goal_action = stage_goal.action(turn.text)
-        intent = (goal_action, None) if goal_action else stage_budget_intent.parse(turn.text)
-        if not intent:
-            return None
-        if self._last and self._last[0] == turn.revision:
-            return self._last[1]
-        action, minutes = intent
-        life = self.life
-        desk = life.desk
-        work = life.work
-        edit = action not in ("read", "compare")
-        unavailable = _line({"project_request": "not_executed" if edit else "unverified"})
-        if desk.mode != "work" or not work or not work.goal or not _allowed(work, action):
-            return lambda: unavailable
-
-        def current():
-            return turn.current() and desk.mode == "work"
-
-        def update(ledger, active):
-            if not current() or not _allowed(active, action):
-                return False
-            if action in ("adopt", "cancel"):
-                return ledger.change_stage_goal(active.goal, cancel=action == "cancel", authorized=current)
-            return ledger.change_stage_budget(active.budget, minutes=minutes, authorized=current)
-
-        result = "pending"
-
-        async def commit():
-            nonlocal result
-            result = "not_executed"
-            if current() and await life.update_stage(work, update):
-                result = "applied"
-
-        if edit:
-            task = asyncio.get_running_loop().create_task(commit(), name="role-stage")
-            self._pending.add(task)
-            task.add_done_callback(self._pending.discard)
 
         def read():
-            if not current():
-                return None
-            if edit and not task.done():
-                return _line({"project_request": "pending"})
-            active = life.work
-            if (not active or not active.goal or active.id != work.id
-                    or active.selection != work.selection or life.writing):
-                return _line({"project_request": result}) if edit else unavailable
-            facts = _facts(active)
-            if edit:
-                facts["project_request"] = result
-            return _line(facts)
+            if (self._last and self._last[0] == turn.revision and turn.current()
+                    and settings.intent_enabled() and self._attached()):
+                facts = self._last[1]()
+                if facts:
+                    return json.dumps({"role_observation": facts}, separators=(",", ":"))
+            return None
 
-        self._last = turn.revision, read
         return read
+
+    def can_follow(self, work):
+        return self._pair == (work.goal, work.budget, work.other_stage)
+
+    def current(self, turn, work):
+        return (turn.owner is self.life.owner and turn.current() and self.life.desk.mode == "work"
+                and self.life.settled_draft() is work)
+
+    async def apply(self, turn, work, action, args):
+        """Consume once per accepted turn. The snapshot is captured before deciding."""
+        if not self.current(turn, work) or (self._last and self._last[0] == turn.revision):
+            return None
+        if action in ("stage_compare", "stage_read"):
+            if action == "stage_compare":
+                if args["scope"] == "follow" and not self.can_follow(work):
+                    return None
+                facts = goal_pair.describe(work)
+                if facts["stage_comparison"] == "ready":
+                    self._pair = (work.goal, work.budget, work.other_stage)
+                else:
+                    self._pair = None
+            elif args["kind"] == "current":
+                facts = goal_pair.describe(work, kind=work.kind)
+                facts.update(_facts(work))
+            else:
+                facts = goal_pair.describe(work, kind=args["kind"])
+
+            def read():
+                if self.life.desk.mode != "work":
+                    return None
+                if self.life.settled_draft() is not work:
+                    return {"stage_comparison": "unverified"}
+                return facts
+
+            self._last = turn.revision, read
+            return facts
+
+        scope = self.scope
+
+        def authorized():
+            return (self.scope is scope and settings.intent_enabled() and turn.current()
+                    and self.life.desk.mode == "work")
+
+        def update(ledger, active):
+            # The studio also compares the goal, selection and budget revision
+            # after posting earned time, inside the existing writer.
+            if not authorized() or active.complete:
+                return False
+            if action in ("stage_adopt", "stage_cancel"):
+                return ledger.change_stage_goal(active.goal, cancel=action == "stage_cancel", authorized=authorized)
+            if action == "stage_budget" and active.budget is not None:
+                return ledger.change_stage_budget(active.budget, minutes=args.get("minutes"), authorized=authorized)
+            return False
+
+        status = "pending"
+
+        def receipt():
+            if not authorized():
+                return None
+            active = self.life.settled_draft()
+            facts = {"project_request": status}
+            if (status == "applied" and active and active.goal and active.id == work.id
+                    and active.selection == work.selection):
+                facts.update(_facts(active))
+            return facts
+
+        self._last = turn.revision, receipt
+        applied = await self.life.update_stage(work, update)
+        status = "applied" if applied else "not_executed"
+        return receipt()
 
     def interrupt(self):
         self._last = None
 
-    async def settle(self):
-        if self._pending:
-            await asyncio.gather(*self._pending)
+    def session_ended(self, session):
+        owner = self.life.owner
+        if session is getattr(owner.manager, "session", None) or not self._attached():
+            self._pair = self._last = self.scope = None
 
-    async def aclose(self):
-        await self.settle()
+    async def settle(self):
+        await self.life.settle()
 
 
 def install(owner):
-    """Installed after life. Readers run synchronously; only accepted edits enqueue I/O."""
     life = owner.component("life")
     if life is None or owner.component("stage") is not None:
         return

@@ -9,12 +9,12 @@ import pytest
 
 from main_logic.role_runtime import resources, runtime, settings, supervisor
 from tests.unit.test_character_role_runtime import manager
-from tests.unit.test_role_supervisor import collect, game, reply, say
+from tests.unit.test_role_supervisor import collect, decide, game, reply, say
 from utils import llm_client
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 QUESTION = "我还有5分钟就得走，一局要12分钟，还来得及吗？"
-FOLLOW = "刚才的建议呢？"
+FOLLOW = "/neko advice"
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ async def test_disabled_or_incomplete_model_never_borrows_chat(monkeypatch, dedi
     owner = runtime.get_runtime(host)
     try:
         assert owner.component("reviews") is None
-        say(owner, QUESTION)
+        await decide(owner, QUESTION, "review_time", {"leave_in": 5, "minutes": 12})
         dedicated[0].assert_not_called()
         host.session.llm.ainvoke.assert_not_called()
     finally:
@@ -76,7 +76,7 @@ async def test_explicit_host_factory_remains_authoritative(dedicated, decline):
     settings.configure_reasoner_factory(lambda: None if decline else callback)
     owner = runtime.get_runtime(manager())
     try:
-        say(owner, QUESTION)
+        await decide(owner, QUESTION, "review_time", {"leave_in": 5, "minutes": 12})
         host = owner.component("reviews")
         if decline:
             assert host is None
@@ -107,7 +107,7 @@ async def test_dedicated_protocol_and_anthropic_request_url(
         monkeypatch.setenv("NEKO_DELIBERATION_PROTOCOL", protocol)
     owner = runtime.get_runtime(manager())
     try:
-        say(owner, QUESTION)
+        await decide(owner, QUESTION, "review_time", {"leave_in": 5, "minutes": 12})
         await collect(owner.component("reviews"))
         options = dedicated[0].await_args.kwargs
         assert options["provider_type"] == provider
@@ -135,7 +135,7 @@ async def test_close_failure_preserves_valid_advice(dedicated):
     client.aclose.side_effect = OSError("synthetic cleanup failure")
     owner = runtime.get_runtime(manager())
     try:
-        read = say(owner, QUESTION)
+        read = await decide(owner, QUESTION, "review_time", {"leave_in": 5, "minutes": 12})
         await collect(owner.component("reviews"))
         assert json.loads(read())["advice"]["suggestion"] == "Wait"
         client.aclose.assert_awaited_once()
@@ -178,7 +178,7 @@ async def test_judgment_survives_chat_replacement_and_accounts_once(dedicated, m
         issue = game()
         item = supervisor.offer(owner, issue, source="specialist")
         assert supervisor.offer(owner, issue, source="brainstem") is item
-        read = say(owner, "这一局来得及吗？")
+        read = say(owner, "/neko time")
         assert reviews.last is item and item.sources == {"expression", "specialist", "brainstem"}
         assert "advice" not in json.loads(read())
         await asyncio.wait_for(started.wait(), 1)
@@ -190,9 +190,10 @@ async def test_judgment_survives_chat_replacement_and_accounts_once(dedicated, m
         await collect(reviews)
         assert read() is None and say(owner, FOLLOW) is None
         assert reviews.read(item)["suggestion"] == "Wait"
-        assert json.loads(say(owner, "这一局来得及吗？")())["advice"]["suggestion"] == "Wait"
+        assert json.loads(say(owner, "/neko time")())["advice"]["suggestion"] == "Wait"
         assert json.loads(say(owner, FOLLOW)())["advice"]["suggestion"] == "Wait"
-        assert say(owner, "不玩了") is None and reviews.read(item) is None
+        await decide(owner, "不玩了", "review_withdraw")
+        assert reviews.read(item) is None
         factory.assert_awaited_once()
         options = factory.await_args.kwargs
         assert options["model"] == "separate" and options["provider_type"] == protocol
@@ -225,7 +226,7 @@ async def test_setup_rechecks_role_evidence_and_budget_before_sending(dedicated,
     reviews = owner.component("reviews")
     pool = resources.inference_budget
     try:
-        say(owner, QUESTION)
+        await decide(owner, QUESTION, "review_time", {"leave_in": 5, "minutes": 12})
         await asyncio.wait_for(started.wait(), 1)
         tasks = tuple(reviews._service._tasks)
         assert pool.diagnostics()["deliberation_setup"]["active"] == 1
@@ -235,7 +236,7 @@ async def test_setup_rechecks_role_evidence_and_budget_before_sending(dedicated,
         elif change == "reload":
             host._reload_generation = 1
         elif change == "topic":
-            say(owner, "不玩了")
+            await decide(owner, "不玩了", "review_withdraw")
         elif change == "config":
             monkeypatch.setenv("NEKO_DELIBERATION_MODEL", "another")
         else:
@@ -254,7 +255,7 @@ async def test_setup_rechecks_role_evidence_and_budget_before_sending(dedicated,
             factory.side_effect = None
             replacement = runtime.get_runtime(manager())
             try:
-                say(replacement, QUESTION)
+                await decide(replacement, QUESTION, "review_time", {"leave_in": 5, "minutes": 12})
                 await collect(replacement.component("reviews"))
                 assert json.loads(say(replacement, FOLLOW)())["advice"]["suggestion"] == "Wait"
                 client.ainvoke.assert_awaited_once()
@@ -299,18 +300,35 @@ async def test_normal_text_turn_does_not_wait_for_judgment(dedicated, monkeypatc
 
     judgment.ainvoke.side_effect = delayed
 
-    async def ask(text):
+    # Resolve at the model boundary, after ordinary input acceptance and
+    # before the request projection. The foreground never waits for a result.
+    from main_logic import intent_decision
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    decision = AsyncMock()
+    monkeypatch.setattr(intent_decision, "decide", decision)
+    host.render_chat_blocks = AsyncMock(return_value=True)
+
+    async def ask(text, action, args=None):
+        decision.return_value = dict(action=action, args=args or {}, source="request", confidence=0.99)
+
+        async def send(*params, **kwargs):
+            task = owner.component("expression").intent_task
+            if task is not None:
+                await task
+            await client.stream_text(*params, **kwargs)
+
+        session.stream_text.side_effect = send
         await core.LLMSessionManager._process_stream_data_internal(host, {"input_type": "text", "data": text})
         return "\n".join(body for _, body, _ in _view(client.requests[-1], provider))
 
     try:
-        initial = await asyncio.wait_for(ask(QUESTION), timeout=3)
+        initial = await asyncio.wait_for(ask(QUESTION, "review_time", {"leave_in": 5, "minutes": 12}), timeout=3)
         assert "estimated_overrun_s" in initial and "Wait" not in initial
         assert "听到了" in _saved(client)
         release.set()
         await collect(owner.component("reviews"))
-        assert "Wait" in await ask(FOLLOW)
-        assert "Wait" not in await ask("不玩了")
+        assert "Wait" in await ask("能把刚才的取舍告诉我吗？", "review_follow")
+        assert "Wait" not in await ask("不玩了", "review_withdraw")
         assert "Wait" not in _saved(client)
         assert len(client.requests) == 3
         judgment.ainvoke.assert_awaited_once()
@@ -340,7 +358,7 @@ async def test_model_failures_keep_local_facts_and_release_slots(dedicated, phas
     try:
         if phase == "limit":
             pool._limits["deliberation"] = 0
-        read = say(owner, QUESTION)
+        read = await decide(owner, QUESTION, "review_time", {"leave_in": 5, "minutes": 12})
         await collect(owner.component("reviews"))
         assert "advice" not in json.loads(read())
         assert pool.snapshot()["deliberation"]["active"] == 0

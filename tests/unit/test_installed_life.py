@@ -13,7 +13,7 @@ import pytest
 
 from main_logic import hobby_preview
 from main_logic.hobby_ledger import HobbyLedger
-from main_logic.role_runtime import expression, install_life, install_work, runtime
+from main_logic.role_runtime import expression, install_life, install_work, intent_life, runtime
 from tests.unit.test_installed_work import _role, _say
 
 
@@ -24,6 +24,7 @@ def desk(tmp_path, monkeypatch):
     settings = {"companionHobbies": True}
     monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value=settings))
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     monkeypatch.delenv("NEKO_HOBBIES", raising=False)
     monkeypatch.delenv("NEKO_FOCUS_TIMER", raising=False)
     now = [0.0]
@@ -43,6 +44,13 @@ def desk(tmp_path, monkeypatch):
     return open_role, settings, now, day
 
 
+async def _decide(owner, text, action, args, source="request"):
+    """Exercise the installed studio, substituting only the shared intent decision."""
+    _say(owner, text)
+    turn = expression.Turn(owner, text, "text", owner.input_revision)
+    return await intent_life.capture(turn).apply(action, args, source)
+
+
 async def _show(owner, text):
     runtime.interrupt(owner.manager)
     assert await install_life.try_local_read(owner, text)
@@ -54,7 +62,7 @@ async def test_autonomous_resume_and_show_original(desk):
     open_role, settings, now, day = desk
     a, life = open_role()
     b, idle = open_role("b")
-    _say(a, "一起工作吧")
+    _say(a, "/neko work")
     await life.settle()
     first = life.work
     assert first and first.stage == 1 and idle.work is None
@@ -157,11 +165,8 @@ async def test_feedback_is_per_original_and_next_cover_only(desk):
         read, = readers
         assert read() is None
         await asyncio.sleep(0)
-        assert studio.writing
-        assert "completed_works" not in json.loads(read() or "{}")
-        # Only the test waits for the existing local reader.
-        await studio.settle()
-        return read
+        assert not studio.writing
+        return expression.Turn(owner, text, "voice", owner.input_revision)
 
     await act("/neko work")
     await act("/neko cover")
@@ -171,13 +176,14 @@ async def test_feedback_is_per_original_and_next_cover_only(desk):
     first = studio.work
     assert first.kind == "cover" and first.complete
     compare = "你最近画完的两张歌单封面配色一样吗？"
-    assert (await act(compare))["completed_works"] == {"status": "insufficient_completed_works"}
+    palettes = {"target": "cover_palettes"}
+    assert await _decide(owner, compare, "life_read", palettes) == "同类成品还不足两件。"
     single = await transcript(compare)
-    assert json.loads(single())["completed_works"] == {"status": "insufficient_completed_works"}
+    assert await intent_life.capture(single).apply("life_read", palettes, "request") == "同类成品还不足两件。"
     await _show(owner, "/neko show cover")
-    assert single() is None
-    ack = await act("这次标题很好下次用蓝色")
-    assert ack["studio"] == "ready"
+    assert not single.current()
+    ack = await _decide(owner, "这次标题很好下次用蓝色", "life_feedback", {"palette": "blue"})
+    assert "蓝色" in ack
     assert (await act("/neko preferences"))["preferences"] == {
         "palette": "orange", "next_palette": "blue",
     }
@@ -197,31 +203,36 @@ async def test_feedback_is_per_original_and_next_cover_only(desk):
     # After restart, only the two original editions are relevant, even if the
     # standing preference for future covers is different from both of them.
     owner, studio = open_role()
-    recalled = (await act(compare))["completed_works"]
-    assert recalled == {
+    recalled = await _decide(owner, compare, "life_read", palettes)
+    assert recalled.index(first.title) < recalled.index(second.title)
+    assert "橙色" in recalled and "蓝色" in recalled
+    assert hobby_preview.read_progress(studio.identity, recent=("cover", "palette")) == {
         "status": "ready", "completed_kind": "cover", "same_palette": False,
         "previous": {"title": first.title, "palette": "orange"},
         "latest": {"title": second.title, "palette": "blue"},
     }
     pair = await transcript(compare)
-    assert json.loads(pair())["completed_works"] == recalled
-    await act("以后的歌单封面用薄荷绿吧")
-    assert pair() is None
+    assert await intent_life.capture(pair).apply("life_read", palettes, "request") == recalled
+    request = {"scope": "future", "field": "palette", "value": "mint"}
+    # A pair lookup after restarting only verifies the artwork. It cannot
+    # authorize overwriting a preference that this studio has not read.
+    refused = await _decide(owner, "以后的歌单封面用薄荷绿吧", "life_prefer", request)
+    assert "没有修改" in refused
+    assert not pair.current()
+    assert (await act("/neko preferences"))["preferences"] == {"palette": "orange"}
+    await _decide(owner, "以后的歌单封面用薄荷绿吧", "life_prefer", request)
     assert (await act("/neko preferences"))["preferences"] == {"palette": "mint"}
-    assert (await act(compare))["completed_works"] == recalled
-    titles = await act("你最近画完的两张歌单封面分别叫什么名字？")
-    assert titles["completed_works"]["previous"] == {"title": first.title}
-    assert titles["completed_works"]["latest"] == {"title": second.title}
+    assert await _decide(owner, compare, "life_read", palettes) == recalled
+    titles = await _decide(owner, "上两张封面叫啥？", "life_read", {"target": "cover_titles"})
+    assert titles.splitlines()[1:] == [first.title, second.title]
     await _show(owner, "/neko show cover")
     names = await transcript("你最近画完的两张歌单封面分别叫什么名字？")
-    assert json.loads(names())["completed_works"] == titles["completed_works"]
+    assert await intent_life.capture(names).apply("life_read", {"target": "cover_titles"}, "request") == titles
     # Comparing two titles breaks the reference to the previously shown cover.
-    await act("这次标题很好下次用蓝色")
+    assert await _decide(owner, "这次标题很好下次用蓝色", "life_feedback", {"palette": "blue"}) is None
     assert (await act("/neko preferences"))["preferences"] == {"palette": "mint"}
     other, unrelated = open_role("b")
-    read = _say(other, compare)
-    await unrelated.settle()
-    assert json.loads(read())["completed_works"] == {"status": "insufficient_completed_works"}
+    assert await _decide(other, compare, "life_read", palettes) == "同类成品还不足两件。"
     assert not HobbyLedger(*unrelated.identity, create=False).path.exists()
     await other.aclose()
     assert HobbyLedger(*studio.identity, create=False).read(first.id).content == first.content
@@ -255,7 +266,7 @@ async def test_feedback_cannot_refer_to_a_cover_from_an_earlier_conversation(des
             owner.manager._reload_generation = owner.reload_generation + 1
         else:
             runtime.interrupt(owner.manager)
-        await act("这次标题很好下次用蓝色")
+        assert await _decide(owner, "这次标题很好下次用蓝色", "life_feedback", {"palette": "blue"}) is None
         read = await act("/neko preferences")
         assert json.loads(read())["preferences"] == {"palette": "orange"}
     finally:
@@ -914,7 +925,9 @@ async def test_stalled_credit_stops_retrying_and_user_input_can_resume_it(desk, 
         _say(owner, "/neko leisure")
         read = _say(owner, "/neko prefer palette mint")
         if compare:
-            read = _say(owner, "你最近画完的两张歌单封面配色一样吗？")
+            runtime.interrupt(owner.manager)
+            turn = expression.Turn(owner, "你最近画完的两张歌单封面配色一样吗？", "text", owner.input_revision)
+            read = life.request(turn, "read", scope=("cover", "palette"))
             assert json.loads(read()) == {"completed_works": {"status": "pending"}}
         async with asyncio.timeout(2):
             while life._worker is not None or life._retry is not None:
@@ -1346,7 +1359,7 @@ async def test_local_original_requests_claim_once_and_leave_questions_alone(desk
     assert not studio.writing and not card.await_count
 
     for line, expected in (
-        ("给我看看你的兴趣册", "她的兴趣册"),
+        ("/neko show book", "她的兴趣册"),
         ("/neko show journal", "她还没写完第一篇短篇。"),
         ("/neko show cover pair", "同类成品还不足两件。"),
     ):
@@ -1429,3 +1442,135 @@ async def test_finished_card_is_not_rendered_in_a_replacement_session(desk, monk
     owner.manager.render_chat_blocks.assert_awaited_once()
     assert owner.manager.render_chat_blocks.await_args.args[0][0]["text"] == studio.work.content
     await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_life_choices_and_queries_use_one_real_role_ledger(desk, monkeypatch):
+    open_role, settings, _, _ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity, create=False)
+    try:
+        text = "今天写个故事吧"
+        _say(owner, text)
+        turn = expression.Turn(owner, text, "text", owner.input_revision)
+        monkeypatch.delenv("NEKO_INTENT_DECISIONS")
+        assert intent_life.capture(turn) is None
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+        offer = intent_life.capture(turn)
+        assert "life_choose" in offer.options and "life_feedback" not in offer.options
+        assert await offer.apply("life_choose", {"kind": "journal"}, "context") is None
+        assert not ledger.path.exists()
+        result = await offer.apply("life_choose", {"kind": "journal"}, "request")
+        assert studio.work.kind == "journal" and studio.work.title in result
+        assert not ledger.preferences()
+        assert await offer.apply("life_choose", {"kind": "cover"}, "request") is None
+        assert "1/4" in await _decide(owner, "这稿还差几笔", "life_read", {"target": "progress"})
+        assert await _decide(owner, "平时常画什么呀", "life_read", {"target": "skills"})
+        assert "暂无记录" in await _decide(owner, "我选了什么风格", "life_read", {"target": "preferences"})
+        await _decide(owner, "让我翻翻你的册子吧", "life_read", {"target": "show_book"})
+        block, = owner.manager.render_chat_blocks.await_args.args[0]
+        assert "她的兴趣册" in block["text"]
+        settings["companionHobbies"] = False
+        assert await _decide(owner, "换张封面试试", "life_choose", {"kind": "cover"}) is None
+        assert ledger.read().kind == "journal"
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source, args", [
+    ("context", {"scope": "future", "field": "palette", "value": "mint"}),
+    ("request", {"field": "palette", "value": "mint"}),
+    ("request", {"scope": "once", "field": "cover_title", "value": "playful"}),
+    ("request", {"scope": "future", "field": "journal_style", "value": "mint"}),
+    ("request", {"scope": "future", "field": "palette", "value": None}),
+    ("request", {"scope": "future", "field": "palette", "value": "clear", "confidence": 1}),
+])
+async def test_partial_or_unsolicited_changes_leave_preferences_intact(desk, source, args):
+    open_role, *_ = desk
+    owner, studio = open_role()
+    try:
+        _say(owner, "/neko prefer palette orange")
+        await studio.settle()
+        assert await _decide(owner, "不确定，也许换个颜色？", "life_prefer", args, source) is None
+        assert studio._ledger.preferences() == {"palette": "orange"}
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["new_input", "session", "setting", "switch"])
+async def test_late_preference_decision_does_not_change_another_turn(desk, monkeypatch, boundary):
+    open_role, *_ = desk
+    owner, studio = open_role()
+    owner.manager.session = object()
+    try:
+        _say(owner, "/neko prefer palette orange")
+        await studio.settle()
+        entered, resume = asyncio.Event(), asyncio.Event()
+        async def wait_for_setting(feature):
+            entered.set()
+            await resume.wait()
+            return True
+        monkeypatch.setattr(install_work, "selected", wait_for_setting)
+        task = asyncio.create_task(_decide(owner, "往后都用蓝色", "life_prefer",
+                                           {"scope": "future", "field": "palette", "value": "blue"}))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        if boundary == "new_input":
+            _say(owner, "算了，别改")
+        elif boundary == "session":
+            owner.manager.session = object()
+        elif boundary == "setting":
+            monkeypatch.delenv("NEKO_INTENT_DECISIONS")
+        else:
+            studio.desk.select("game")
+        resume.set()
+        assert await task is None
+        assert studio._ledger.preferences() == {"palette": "orange"}
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("future", [False, True])
+async def test_shown_cover_can_apply_two_explicit_scopes_without_rewriting_it(desk, future):
+    from xml.etree.ElementTree import fromstring
+
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        for command in ("/neko work", "/neko cover"):
+            _say(owner, command)
+            await studio.settle()
+        now[0] += 2700
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        original = studio.work
+        await _show(owner, "/neko show cover")
+        text = "这个题目太好笑了，字别挡住猫脸，下次换蓝色"
+        args = {"palette": "blue", "separate_text": True}
+        expected = {"next_palette": "blue"}
+        if future:
+            text += "，以后标题也用俏皮的风格"
+            args["future_title"] = expected["cover_title"] = "playful"
+        receipt = await _decide(owner, text, "life_feedback", args)
+        assert "插画下方" in receipt and "蓝色" in receipt
+        assert ("俏皮" in receipt) is future
+        assert studio._ledger.preferences() == expected
+        assert studio._ledger.read(original.id).content == original.content
+        day[0] += timedelta(days=1)
+        _say(owner, "/neko work")
+        await studio.settle()
+        now[0] += 2700
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        art = studio.work
+        assert art.complete and art.id != original.id and "#142342" in art.content
+        assert "next_palette" not in studio._ledger.preferences()
+        # Verify the real SVG layout, independently of the local receipt.
+        vector = fromstring(art.content)
+        frame = vector.find(".//{*}rect[@rx='20']")
+        title, = [node for node in vector.findall(".//{*}text") if node.text == art.title]
+        assert int(title.get("y")) - int(title.get("font-size")) > int(frame.get("y")) + int(frame.get("height"))
+    finally:
+        await owner.aclose()

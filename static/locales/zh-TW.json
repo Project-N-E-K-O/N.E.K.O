@@ -1,5 +1,6 @@
 {
     "workNote": {
+        "replaceExplicitly": "已有思路書籤，原內容未被覆寫。若確定要替換，請在文字聊天中輸入 /neko bookmark save，後面加一個空格和新內容。",
         "stuckReserved": "下次你在這裡單獨輸入「我卡住了」，我會顯示這條書籤的下一步，只提醒一次。",
         "stuckCooling": "下次你在這裡單獨輸入「我卡住了」，我只顯示一次下一步。如果距離上次提示還不到一分鐘，這次就跳過，之後也不補發。",
         "stuckCancelled": "已取消卡點提醒。",
@@ -22,6 +23,63 @@
         "unavailable": "目前無法使用思路書籤。請在本機主控的工作模式下開啟專注計時功能。"
     },
     "companionSession": {
+        "intentConfirm": {
+            "title": "確認操作",
+            "length": "要將目前角色的回覆長度設為「{value}」嗎？本次執行期間切換模式也會沿用。",
+            "brief": "簡短",
+            "natural": "自然",
+            "expanded": "詳細",
+            "default": "預設",
+            "bookmarkClear": "要刪除目前工作的思路書籤及其提醒嗎？已顯示的聊天訊息會保留。",
+            "bookmarkDismiss": "要關閉目前思路書籤的所有提示和提醒嗎？書籤內容和計時會保留。",
+            "bookmarkStuck": "要取消目前思路書籤的一次性卡關提醒嗎？其他提醒不變。",
+            "bookmarkCancel": "要取消目前思路書籤的所有提醒嗎？書籤和原計時不變。",
+            "stageAdopt": "要將目前{work}草稿的第 {stage} 階段設為目標嗎？",
+            "stageCancel": "要取消目前{work}草稿的第 {stage} 階段目標及工時預算嗎？已完成的工作會保留。",
+            "budgetClear": "要清除目前{work}草稿第 {stage} 階段的工時限制嗎？階段目標會保留。",
+            "budgetSet": "要從現在起給目前{work}草稿第 {stage} 階段分配 {minutes} 分鐘嗎？這會取代原有的剩餘預算。",
+            "prefClear": "要清除目前角色的長期偏好「{field}」嗎？相關草稿可能會隨之更新。",
+            "prefSet": "要將目前角色的長期偏好「{field}」設為「{value}」嗎？相關草稿可能會隨之更新。",
+            "nextClear": "要清除下一張封面的配色設定嗎？未完成的封面可能會重新配色。",
+            "nextSet": "要將下一張封面設為「{value}」嗎？這會取代原有的單次設定，未完成的封面也可能重新配色。",
+            "coverAndTitle": "要將下一張封面設為「{value}」，並將後續封面標題風格設為「{style}」嗎？這會取代原有設定。",
+            "disableHints": "要關閉目前角色後續所有羽球對局的主動提示嗎？",
+            "resetHints": "要清除目前角色的羽球長期提示偏好，讓後續對局恢復預設嗎？",
+            "bookSave": "要為目前角色收藏剛剛顯示的「{game}」嗎？這會取代該遊戲已有的教學收藏，所有語言共用。",
+            "bookForget": "要刪除目前角色的「{game}」收藏嗎？所有語言共用這一份，內建教學仍會保留。"
+        },
+        "workAction": {
+            "held": "仍在工作模式。請先處理目前的計時或思路書籤，再切換到休閒模式。",
+            "work": "已進入工作模式。",
+            "leisure": "已進入休閒模式。",
+            "focus": "專注計時已開始（{duration}）。",
+            "rest": "休息計時已開始（{duration}）。",
+            "pause": "計時已暫停。",
+            "resume": "已繼續計時。",
+            "stop": "計時已停止。",
+            "unavailable": "這次未能開始計時，請檢查專注計時設定。",
+            "length": "已更新目前角色的回覆長度設定。",
+            "feedback": "已調整本次休閒的暫時偏好。"
+        },
+        "studio": {
+            "next_palette": "下一張封面配色",
+            "notApplied": "無法核對作品或原偏好，這次沒有修改。請先查看目前的作品和偏好。",
+            "palette": "常用配色",
+            "cover_style": "封面風格",
+            "cover_title": "後續封面標題",
+            "journal_style": "短篇風格",
+            "favorite": "優先創作",
+            "style": "風格",
+            "blue": "藍色",
+            "orange": "橙色",
+            "mint": "薄荷綠",
+            "gentle": "溫柔",
+            "playful": "俏皮",
+            "clear": "已清除",
+            "same": "沿用剛才的配色",
+            "layout": "範本將標題排在插畫下方。",
+            "empty": "尚無記錄。"
+        },
         "gameHandbook": {
             "source_badminton": "羽球 · 內建教學",
             "source_soccer": "足球 · 內建教學",
@@ -52,6 +110,22 @@
             "canAddTracks": "我能在封面背面排曲目表了。",
             "canAddEnding": "我能為短篇再寫一種結局了。",
             "anotherEnding": "另一種結局"
+        },
+        "stageAction": {
+            "adopted": "已將{work}的下一階段設為目標。",
+            "cancelled": "已撤銷{work}的階段目標。",
+            "allocated": "已為{work}的目前目標分配{time}工時。",
+            "cleared": "已移除{work}的工時限制，保留目標。",
+            "notApplied": "這次調整未生效。",
+            "noGoal": "{work}目前沒有已確認的目標。",
+            "reached": "{work}已完成第{stage}階段。",
+            "target": "上次結算時，{work}到第{stage}階段還需{time}。",
+            "noBudget": "未設定工時限制。",
+            "balance": "剩餘工時{time}。",
+            "shortfall": "還差{time}。",
+            "needPair": "兩份草稿都設定目標後才能比較。",
+            "closest": "{work}離目標更近。",
+            "tie": "兩份草稿還需的工時相同。"
         },
         "workTimer": {
             "focusDone": "這輪專注結束啦，伸個懶腰吧。",

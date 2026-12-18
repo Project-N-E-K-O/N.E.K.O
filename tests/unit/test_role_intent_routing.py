@@ -1,0 +1,354 @@
+"""Exercise accepted inputs, shared model accounting and role-local receipts offline."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from main_logic import core, intent_decision, public_knowledge
+from main_logic.role_runtime import expression, intent_routing, resources, runtime
+from main_logic.role_runtime.intent import Offer
+from tests.unit.test_core_game_route_memory_contract import (
+    _FakeGeminiVoiceBridgeSession,
+    _make_callback_media_manager,
+    _make_offline_session_for_callback_media,
+)
+from tests.unit.test_role_expression import _owner
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+def _choice(action="work_start", *, source="request", confidence=0.95):
+    return {"action": action, "args": {}, "source": source, "confidence": confidence}
+
+
+@pytest.fixture
+async def chat(monkeypatch):
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    monkeypatch.setenv("NEKO_INTENT_LIMIT", "2")
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(public_knowledge, "tool_available", lambda: False)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    session = _make_offline_session_for_callback_media()
+    session.stream_text = AsyncMock()
+    manager = _make_callback_media_manager(session)
+    manager._start_turn_context = Mock(return_value=None)
+    manager._collect_turn_context = AsyncMock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    manager.render_chat_blocks = AsyncMock(return_value=True)
+    owner = _owner(monkeypatch, manager)
+    apply = AsyncMock(return_value="verified")
+    offers = {"work": Offer({"work_start": "Work together", "work_feedback": "Adjust pace"}, "", apply)}
+
+    def module(name, package):
+        return SimpleNamespace(capture=lambda turn: offers.get(name.removeprefix(".intent_")))
+
+    monkeypatch.setattr(intent_routing, "import_module", module)
+    monkeypatch.setattr(intent_decision, "decide", AsyncMock(return_value=_choice()))
+    try:
+        yield owner, offers, apply
+    finally:
+        await owner.aclose()
+
+
+async def _type(owner, text, **kwargs):
+    await owner.manager._process_stream_input({
+        "input_type": "text", "source": "react-chat-window", "data": text, **kwargs,
+    })
+
+
+async def _finish(owner):
+    task = owner.component("expression").intent_task
+    if task:
+        await asyncio.wait_for(task, timeout=2)
+
+
+@pytest.mark.parametrize("voice", [False, True])
+async def test_free_form_accepted_input_never_waits_for_a_decision(chat, voice):
+    owner, _, apply = chat
+    manager = owner.manager
+    started, release = asyncio.Event(), asyncio.Event()
+    text = "我得理理手头这些稿子，你和我一起坐会儿吧。"
+
+    async def decide(message, *, reserve, **kwargs):
+        assert message == text and reserve()
+        started.set()
+        await release.wait()
+        return _choice()
+
+    intent_decision.decide.side_effect = decide
+    if voice:
+        manager.session = _FakeGeminiVoiceBridgeSession()
+        await asyncio.wait_for(manager.handle_input_transcript(text), timeout=2)
+    else:
+        await asyncio.wait_for(_type(owner, text), timeout=2)
+    await asyncio.wait_for(started.wait(), timeout=2)
+    apply.assert_not_awaited()
+    assert any(item.kind == "intent" for item in owner.kernel.list_sessions())
+    release.set()
+    await _finish(owner)
+    apply.assert_awaited_once_with("work_start", {}, "request")
+    assert not any(item.kind == "intent" for item in owner.kernel.list_sessions())
+    manager.render_chat_blocks.assert_awaited_once()
+    assert manager.render_chat_blocks.await_args.kwargs["source"] == "system"
+    if voice:
+        assert manager._session_turn_count == 1 and manager.session.primed == []
+    else:
+        manager.session.stream_text.assert_awaited_once()
+
+
+async def test_explicit_stop_is_final_even_when_the_model_would_invite_a_video(chat):
+    owner, offers, apply = chat
+    work = owner.component("work")
+    work.select("leisure")
+    offers["viewing"] = Offer({"viewing_invite": "Invite"}, "", apply)
+    intent_decision.decide.return_value = _choice("viewing_invite")
+    await _type(owner, "先别打扰我")
+    await _finish(owner)
+    assert work.read()["initiative"] == "quiet"
+    await owner.manager.handle_input_transcript("可以主动找我了")
+    await _finish(owner)
+    assert work.read()["initiative"] == "steady"
+    intent_decision.decide.assert_not_awaited()
+    apply.assert_not_awaited()
+
+
+async def test_no_dispatch_on_commands_rejected_inputs_or_prompt_reads(chat, monkeypatch):
+    owner, _, apply = chat
+    expression.begin(owner, "hello", "text")
+    await _type(owner, "/neko leisure")
+    await _type(owner, "mixed", attachments=[{"type": "file"}])
+    owner.manager._should_suppress_dirty_voice_transcript = lambda *_: True
+    await owner.manager.handle_input_transcript("an echo")
+    monkeypatch.delenv("NEKO_INTENT_DECISIONS")
+    await _type(owner, "hello again")
+    await asyncio.sleep(0)
+    intent_decision.decide.assert_not_awaited()
+    apply.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", ["session", "interrupt", "reload", "disable", "language"])
+async def test_old_decision_never_applies_even_when_cancellation_is_swallowed(chat, monkeypatch, change):
+    owner, _, apply = chat
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def late(*args, reserve, **kwargs):
+        assert reserve()
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            pass
+        return _choice()
+
+    intent_decision.decide.side_effect = late
+    await _type(owner, "first")
+    await asyncio.wait_for(started.wait(), timeout=2)
+    task = owner.component("expression").intent_task
+    if change == "session":
+        owner.manager.session = object()
+    elif change == "interrupt":
+        runtime.interrupt(owner.manager)
+    elif change == "reload":
+        owner.manager._reload_generation = 1
+    elif change == "disable":
+        monkeypatch.delenv("NEKO_INTENT_DECISIONS")
+    else:
+        owner.manager.user_language = "en"
+    release.set()
+    await task
+    apply.assert_not_awaited()
+    assert resources.inference_budget.diagnostics()["active"] == 0
+
+
+async def test_only_one_dispatch_per_turn_and_one_slot_per_actual_attempt(chat):
+    owner, _, apply = chat
+
+    async def each(*args, reserve, **kwargs):
+        if reserve() and reserve():
+            return _choice()
+
+    intent_decision.decide.side_effect = each
+    turn, _ = expression.prepare_input(owner, "choose", "text")
+    intent_routing.dispatch(turn)
+    intent_routing.dispatch(turn)
+    await _finish(owner)
+    intent_routing.dispatch(turn)
+    intent_decision.decide.assert_awaited_once()
+    await _type(owner, "next input")
+    await _finish(owner)
+    apply.assert_awaited_once()
+    counts = resources.inference_budget.snapshot()
+    assert counts["intent"]["attempts"] == 2 and counts["intent"]["active"] == 0
+    assert counts["deliberation"]["attempts"] == 0
+
+
+@pytest.mark.parametrize("sent", [True, False])
+async def test_only_sent_cards_supply_a_short_action_anchor(chat, sent):
+    owner, _, _ = chat
+    owner.manager.render_chat_blocks.return_value = sent
+    await _type(owner, "one")
+    await _finish(owner)
+    await _type(owner, "two")
+    await _finish(owner)
+    context = intent_decision.decide.await_args.kwargs["context"]
+    assert ("work_start" in context) is sent
+    assert "verified" not in context and "one" not in context
+
+
+@pytest.mark.parametrize("action,source,confidence,accepted", [
+    ("work_start", "context", 1.0, False),
+    ("work_feedback", "context", 0.95, True),
+    ("work_start", "request", 0.2, False),
+    ("missing", "request", 1.0, False),
+    ("work_start", "request", 1.0, True),
+])
+async def test_malformed_peer_does_not_disable_a_valid_offer(chat, action, source, confidence, accepted):
+    owner, offers, apply = chat
+    offers["stage"] = Offer({"stage_fake": ""}, "", apply)
+    offers["game"] = Offer({"work_start": "wrong domain"}, "", AsyncMock())
+    decision = _choice(action, source=source, confidence=confidence)
+    if action == "work_feedback":
+        decision["args"] = {"initiative": "quiet"}
+    intent_decision.decide.return_value = decision
+    await _type(owner, "hello")
+    await _finish(owner)
+    assert "stage_fake" not in intent_decision.decide.await_args.kwargs["options"]
+    assert apply.await_count == int(accepted)
+    assert owner.manager.render_chat_blocks.await_count == int(accepted and source == "request")
+
+
+async def test_unrelated_branch_is_not_evicted_when_no_room_for_intent(chat):
+    from main_logic.role_runtime.partitions import Partition
+    from main_logic.role_runtime.sessions import SessionBusy
+
+    owner, _, apply = chat
+    peer = Partition("independent", priority=1, ttl=30, max_bytes=256)
+    with peer.work(owner, preemptible=True) as handle:
+        with pytest.raises(SessionBusy):
+            for _ in range(20):
+                owner.kernel.fork(owner.root, "busy", preemptible=True)
+        turn, _ = expression.prepare_input(owner, "question", "text")
+        intent_routing.dispatch(turn)
+        await _finish(owner)
+        intent_decision.decide.assert_not_awaited()
+        apply.assert_not_awaited()
+        assert owner.kernel.query(handle).status == "active"
+
+
+async def test_read_only_decision_transfers_no_original_text_to_the_kernel(chat, monkeypatch):
+    owner, offers, apply = chat
+    args = {"length": "brief"}
+    offers["work"] = Offer({"work_feedback": "Style"}, "", apply, {"work_feedback": {"length": "string"}})
+    intent_decision.decide.return_value = dict(_choice("work_feedback"), args=args)
+    publish = Mock(wraps=owner.kernel.publish)
+    monkeypatch.setattr(owner.kernel, "publish", publish)
+    await _type(owner, "private note")
+    await _finish(owner)
+    assert [call.args[1] for call in publish.call_args_list] == [{"action": "work_feedback", "source": "request"}]
+    apply.assert_awaited_once_with("work_feedback", args, "request")
+
+
+@pytest.mark.parametrize("change", ["disable", "language"])
+async def test_switch_during_timer_preference_read_prevents_the_write(chat, monkeypatch, change):
+    from main_logic.role_runtime import install_work, intent_work
+
+    owner, _, _ = chat
+    work = owner.component("work")
+    prompted, release = asyncio.Event(), asyncio.Event()
+
+    async def selected(feature):
+        assert feature == "focus"
+        prompted.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(install_work, "selected", selected)
+    monkeypatch.setattr(intent_routing, "_DOMAINS", ("work",))
+    monkeypatch.setattr(intent_routing, "import_module", lambda *_: intent_work)
+    intent_decision.decide.return_value = dict(
+        _choice("work_timer"), args={"operation": "focus", "duration_s": 900},
+    )
+    await _type(owner, "陪我专心一刻钟")
+    await asyncio.wait_for(prompted.wait(), timeout=2)
+    if change == "disable":
+        monkeypatch.delenv("NEKO_INTENT_DECISIONS")
+    else:
+        owner.manager.user_language = "en"
+    release.set()
+    await _finish(owner)
+    assert not work.timer.timer_in_use()
+    assert work.mode is None
+    owner.manager.render_chat_blocks.assert_not_awaited()
+
+
+async def test_action_guard_does_not_close_the_same_foreground_reader_or_unrelated_turn(chat):
+    owner, offers, _ = chat
+    turn, _ = expression.prepare_input(owner, "hello", "text")
+    another, _ = expression.prepare_input(owner, "another", "text")
+    started, release = asyncio.Event(), asyncio.Event()
+    readers = []
+
+    async def check_after_action():
+        await release.wait()
+        return turn.current(), another.current()
+
+    async def apply(*_):
+        readers.append(asyncio.create_task(check_after_action()))
+        started.set()
+
+    offers["work"] = Offer({"work_start": "Start"}, "", apply)
+    intent_routing.dispatch(turn)
+    await asyncio.wait_for(started.wait(), timeout=2)
+    await _finish(owner)
+    release.set()
+    assert await readers[0] == (False, True)
+    assert turn.current() and another.current()
+
+
+@pytest.mark.parametrize("choice,expected", [
+    ("yes", "brief"), ("no", "default"), ("offline", "default"), ("replaced", "natural"),
+])
+async def test_bound_length_change_releases_slot_before_confirming_the_same_target(chat, monkeypatch, choice, expected):
+    from main_logic.role_runtime import intent_confirm, intent_work
+
+    owner, _, _ = chat
+    manager = owner.manager
+    work = owner.component("work")
+    monkeypatch.setattr(intent_routing, "_DOMAINS", ("work",))
+    monkeypatch.setattr(intent_routing, "import_module", lambda *_: intent_work)
+    frame_ready = asyncio.get_running_loop().create_future()
+
+    async def send(frame):
+        if frame.get("question"):
+            frame_ready.set_result(frame)
+
+    async def decide(*args, reserve, **kwargs):
+        assert reserve()
+        return dict(_choice("work_length"), args={"length": "brief"})
+
+    intent_decision.decide.side_effect = decide
+    if choice != "offline":
+        from starlette.websockets import WebSocketState
+
+        manager.websocket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_json=send)
+    await _type(owner, "从现在起，每次回答都尽量简洁些吧。")
+    if choice != "offline":
+        frame = await asyncio.wait_for(frame_ready, timeout=2)
+        pool = resources.inference_budget.snapshot()["intent"]
+        assert pool["attempts"] == 1 and pool["active"] == 0
+        assert not any(item.kind == "intent" for item in owner.kernel.list_sessions())
+        assert work.length == "default"
+        if choice == "replaced":
+            work.control("length", "natural")
+        reply = {"question_id": frame["question_id"], "choice": "no" if choice == "no" else "yes"}
+        managers = {manager.lanlan_name: manager}
+        assert intent_confirm.answer(frame["task_id"], reply, managers)
+        assert not intent_confirm.answer(frame["task_id"], reply, managers)
+    await _finish(owner)
+    intent_decision.decide.assert_awaited_once()
+    assert work.length == expected
+    assert manager.render_chat_blocks.await_count == int(choice == "yes")

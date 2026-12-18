@@ -18,6 +18,8 @@ from main_logic.media_session import Evidence, MediaSession, Playback
 # describe the last known position, never the caption clock.
 _POSITION_TTL = 7.5
 _FOLLOW_UP_SECONDS = 15.0
+# These are optional zero-latency projections only. The semantic offer
+# captures all live readers regardless of the wording or input language.
 _POSITION = re.compile(
     r"(?:我们|我們|刚才|剛才|现在|現在|视频|影片|这个视频|這個影片|这段视频|這段影片){0,3}"
     r"(?:看到哪(?:儿|裡|里)?了?|播(?:放)?到哪(?:儿|裡|里)?了?|播(?:放)?到第几秒了?)"
@@ -95,9 +97,28 @@ class Viewing:
         self.unregister = None
         self.invitation = self.browser = None
         self._invited_at = None
+        self._selection = 0
+        self._receipt = None
         self._browser_choice = self._browser_observed = 0
 
+    def invite(self, turn):
+        """An invitation offers a selector. It cannot start sharing."""
+        from .settings import browser_extension
+
+        if (turn.owner is not self.owner or turn.source != "text" or not turn.current()
+                or self._invited_at == turn.revision or not browser_extension()):
+            return
+        self.stop_sharing()
+        self._invited_at = turn.revision
+        self.invitation = Invitation(self.owner)
+
+    @property
+    def selection(self):
+        """Opaque version for async decisions, including reselecting the same movie."""
+        return self._selection
+
     def withdraw_invitation(self):
+        self._selection += 1
         if self.invitation is not None:
             self.invitation.retired.set()
             self.invitation = None
@@ -118,6 +139,7 @@ class Viewing:
 
     def clear_local_source(self, identifier: str | None = None):
         """Retire only local playback. An ending report is not a new selection."""
+        self._selection += 1
         self._watch = identifier
         self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
         self.media.clear()
@@ -220,25 +242,55 @@ class Viewing:
         return displayed
 
     def prepare(self, turn):
-        """Only the next explicit question can recall a displayed reaction."""
+        """Preload a likely fact for an immediate reply, never classify an action."""
         if turn.owner is not self.owner or not turn.can_read_advice or not turn.current():
             return None
         text = turn.text.strip().rstrip("？?！!。").strip()
         if turn.source == "text" and self._invited_at != turn.revision:
             from main_logic import desk_intent
-            from .settings import browser_extension
 
             intent = desk_intent.parse(turn.text)
-            if intent in desk_intent.MODE_INTENTS:
+            if intent == "watch":
+                self.invite(turn)
+            elif intent in desk_intent.MODE_INTENTS:
                 self.stop_sharing()
-            if intent == "watch" and browser_extension():
-                self._invited_at = turn.revision
-                self.invitation = Invitation(self.owner)
-        if self.browser is not None and len(text) <= 64 and _QUIP.fullmatch(text):
-            return self.browser.follow_up(turn)
         if len(text) > 64:
             return None
-        if self._shown is not None and _QUIP.fullmatch(text):
+        if text == "/neko replay" or _QUIP.fullmatch(text):
+            return self.reader(turn, "viewing_replay")
+        if _POSITION.fullmatch(text):
+            return self.reader(turn, "viewing_position")
+        return None
+
+    def reader(self, turn, action, *, card=False):
+        if turn.owner is not self.owner or not turn.current():
+            return None
+        read = self._fact(turn, action)
+        if read is None:
+            return None
+
+        from main_logic.omni_offline_client._turn_context import AdviceProjection
+
+        def claim(available):
+            # Reading to build the offer never consumes a fact. Once the
+            # ordinary answer has read it, a late card must not repeat it.
+            key = turn.revision, action
+            if self._receipt and self._receipt[:2] == key and (card or self._receipt[2]):
+                return None
+            if (turn.current() and (value := read()) and len(value.encode("utf-8")) <= available
+                    and turn.current()):
+                self._receipt = (*key, card)
+                return value
+            return None
+
+        return AdviceProjection(claim)
+
+    def _fact(self, turn, action):
+        if action == "viewing_replay":
+            if self.browser is not None:
+                return self.browser.follow_up(turn)
+            if self._shown is None:
+                return None
             shown = self._shown
             if shown.revision + 1 != turn.revision:
                 return None
@@ -250,7 +302,7 @@ class Viewing:
                 return _context(last_displayed_video_quip=shown.line, scope="personal_reaction_only")
 
             return read
-        if self._position is not None and self._replay_confirmed_at is None and _POSITION.fullmatch(text):
+        if action == "viewing_position" and self._position is not None and self._replay_confirmed_at is None:
             sample = self._position
 
             def position():

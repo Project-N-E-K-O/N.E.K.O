@@ -839,10 +839,21 @@ async def _handle_drawing_guess_input_payload_locked(
             }
         return {"ok": True, "handled": False, "reason": "not_user_guessing", "state": _public_round_state(session, locale)}
 
+    from main_logic.role_runtime import intent_game, settings
+    from main_routers.shared_state import get_session_manager
+
+    command = {"/neko time": "game_time", "/neko advice": "review_follow"}.get(text.casefold())
+    clock = None
+    if command or settings.intent_enabled():
+        manager = get_session_manager().get(session.get("lanlan_name"))
+        clock = intent_game.drawing_clock(manager, session, text, voice=data.get("input_kind") == "user-voice")
+
     word = _WORD_BY_ID[str(session["ai_word_id"])]
     guessed_word = _extract_user_guess_word(text)
     input_intent: dict[str, Any] | None = None
-    if guessed_word is None and not _is_hint_request(text):
+    if command and clock:
+        input_intent = {"intent": command, "confidence": 1.0}
+    elif guessed_word is None and not _is_hint_request(text):
         lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
         input_intent = await _classify_game_input_intent(
             session=session,
@@ -850,9 +861,18 @@ async def _handle_drawing_guess_input_payload_locked(
             lanlan_name=lanlan_name,
             user_text=text,
             phase="user_guessing",
+            **({"timing": True} if clock else {}),
         )
         if input_intent and input_intent.get("intent") == "guess" and float(input_intent.get("confidence") or 0.0) >= 0.45:
             guessed_word = _extract_explicit_classifier_guess(text, input_intent.get("guess_text"))
+
+    if (clock and input_intent and input_intent.get("intent") in {"game_time", "review_follow"}
+            and float(input_intent.get("confidence") or 0.0) >= 0.8):
+        # SDK replies go back to the page. The external text caller has no page
+        # response channel and renders this same result once on its own socket.
+        line = clock(input_intent["intent"])
+        return {"ok": True, "handled": bool(line), "kind": "chat", "source": "game_time",
+                "message": line or "", "state": _public_round_state(session, locale)}
 
     if guessed_word is not None:
         _append_game_chat(session, "user", text, kind="user_guess")

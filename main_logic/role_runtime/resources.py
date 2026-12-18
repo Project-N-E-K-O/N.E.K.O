@@ -73,7 +73,10 @@ class InferenceBudget:
     """Share slots across event loops and roles. Never queue stale background work."""
 
     def __init__(self, *, clock=time.monotonic, max_concurrent=2, deliberations=None, role_limits=None):
-        limits = {"deliberation": deliberation_limit() if deliberations is None else deliberations}
+        limits = {
+            "deliberation": deliberation_limit() if deliberations is None else deliberations,
+            "intent": _limit("NEKO_INTENT_LIMIT", 120),
+        }
         local = {**limits, **(role_limits or {})}
         if (type(max_concurrent) is not int or max_concurrent < 1 or local.keys() != limits.keys()
                 or any(type(n) is not int or not 0 <= n <= 3600 for n in (*local.values(), *limits.values()))):

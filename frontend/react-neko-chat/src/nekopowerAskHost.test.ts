@@ -626,6 +626,19 @@ describe('the cards of the chat window', () => {
     expect(block().state).toBe('closed');
   });
 
+  it('closes an expired local role confirmation on reconnect even when the agent is unavailable', async () => {
+    asks.receive(frame(confirmation, { task_id: 'role-intent:q2', lanlan_name: 'Lan' }));
+    asks.receive(frame(permission));
+    reply = url => url === '/api/agent/questions?local_only=1'
+      ? { status: 200, body: { questions: [] } }
+      : { status: 502, body: {} };
+
+    await asks.sync();
+
+    expect(block(0).state).toBe('closed');
+    expect(block(1).state).toBe('pending');
+  });
+
   it('closes the card of the question that is over, and no other', () => {
     asks.receive(frame(permission));
     // Late word that an earlier question of the task is over: this one stays.

@@ -547,6 +547,9 @@ async def _route_external_transcript_to_game(
         from main_logic.role_runtime.runtime import interrupt
 
         interrupt(mgr)
+        from main_logic.role_runtime.install_game import dispatch_routed
+
+        dispatch_routed(getattr(mgr, "_role_runtime", None), state, text, "voice")
     session_id = str(state.get("session_id") or "default")
     memory_enabled = _rt._game_memory_player_interaction_enabled(state, game_type)
     _rt._append_game_session_debug_log(
@@ -647,7 +650,7 @@ async def _route_external_transcript_to_game(
         try:
             from .drawing_guess import handle_external_drawing_guess_transcript
 
-            await handle_external_drawing_guess_transcript(
+            result = await handle_external_drawing_guess_transcript(
                 lanlan_name,
                 session_id,
                 text,
@@ -656,6 +659,13 @@ async def _route_external_transcript_to_game(
                 source=source,
                 kind=kind,
             )
+            if (isinstance(result, dict) and result.get("source") == "game_time" and result.get("message")
+                    and mgr is not None and _rt.get_session_manager().get(lanlan_name) is mgr
+                    and _rt._get_active_game_route_state(lanlan_name, game_type) is state):
+                await mgr.render_chat_blocks(
+                    [{"type": "text", "plain_text": True, "text": result["message"]}],
+                    request_id=request_id, source="system", source_name="N.E.K.O.",
+                )
         except Exception as exc:
             _rt.logger.warning(
                 "drawing_guess external text handling failed: error_type=%s",

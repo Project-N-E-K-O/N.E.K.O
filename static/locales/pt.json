@@ -1,5 +1,6 @@
 {
     "workNote": {
+        "replaceExplicitly": "O marcador atual não foi alterado. Para substituí-lo, envie /neko bookmark save seguido de um espaço e do novo texto no chat.",
         "stuckReserved": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo deste marcador uma única vez.",
         "stuckCooling": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo uma vez. Se ainda não tiver passado um minuto desde a última dica, vou pular o aviso e não vou enviá-lo depois.",
         "stuckCancelled": "Cancelei o lembrete para quando você travar.",
@@ -22,6 +23,63 @@
         "unavailable": "Marcador indisponível. No dispositivo de controle local, ative o temporizador de foco no modo de trabalho."
     },
     "companionSession": {
+        "intentConfirm": {
+            "title": "Confirmar ação",
+            "length": "Definir a extensão das respostas deste personagem como “{value}”? A opção valerá mesmo ao mudar de modo durante esta sessão.",
+            "brief": "Breve",
+            "natural": "Natural",
+            "expanded": "Detalhada",
+            "default": "Padrão",
+            "bookmarkClear": "Excluir o marcador do trabalho atual e os lembretes dele? As mensagens já exibidas ficarão no chat.",
+            "bookmarkDismiss": "Desativar todas as dicas e lembretes deste marcador? O conteúdo e o temporizador serão mantidos.",
+            "bookmarkStuck": "Cancelar o lembrete único deste marcador para quando surgir uma dificuldade? Os outros lembretes serão mantidos.",
+            "bookmarkCancel": "Cancelar todos os lembretes deste marcador? O marcador e o temporizador serão mantidos.",
+            "stageAdopt": "Salvar a etapa {stage} como meta do rascunho atual de “{work}”?",
+            "stageCancel": "Cancelar a meta da etapa {stage} e o tempo reservado no rascunho “{work}”? O trabalho realizado será mantido.",
+            "budgetClear": "Remover o limite de tempo da etapa {stage} do rascunho “{work}”? A meta será mantida.",
+            "budgetSet": "Reservar {minutes} minutos a partir de agora para a etapa {stage} do rascunho “{work}”? O tempo restante será substituído.",
+            "prefClear": "Remover a preferência permanente “{field}” deste personagem? Os rascunhos relacionados podem mudar.",
+            "prefSet": "Usar “{value}” como preferência permanente de “{field}” deste personagem? Os rascunhos relacionados podem mudar.",
+            "nextClear": "Remover a escolha de cor da próxima capa? A capa em andamento pode mudar de cor.",
+            "nextSet": "Usar “{value}” na próxima capa? A escolha anterior será substituída e a capa em andamento poderá mudar de cor.",
+            "coverAndTitle": "Usar “{value}” na próxima capa e o estilo “{style}” nos títulos de todas as capas futuras? As configurações anteriores serão substituídas.",
+            "disableHints": "Desativar as dicas automáticas deste personagem em todas as próximas partidas de badminton?",
+            "resetHints": "Remover a preferência de dicas de badminton deste personagem e usar o padrão nas próximas partidas?",
+            "bookSave": "Salvar “{game}” para este personagem? Isso substituirá o marcador do tutorial desse jogo em todos os idiomas.",
+            "bookForget": "Excluir o marcador de “{game}” deste personagem em todos os idiomas? O tutorial integrado será mantido."
+        },
+        "workAction": {
+            "held": "O modo de trabalho continua ativo. Confira o temporizador ou o marcador de ideias antes de mudar para o modo de lazer.",
+            "work": "Modo de trabalho ativado.",
+            "leisure": "Modo de lazer ativado.",
+            "focus": "Temporizador de foco iniciado ({duration}).",
+            "rest": "Temporizador de pausa iniciado ({duration}).",
+            "pause": "Temporizador pausado.",
+            "resume": "Temporizador retomado.",
+            "stop": "Temporizador encerrado.",
+            "unavailable": "Não foi possível iniciar o temporizador. Verifique as configurações do temporizador de foco.",
+            "length": "O tamanho das respostas deste personagem foi atualizado.",
+            "feedback": "As preferências temporárias do modo de lazer foram atualizadas."
+        },
+        "studio": {
+            "next_palette": "Cor da próxima capa",
+            "notApplied": "Não foi possível verificar a obra ou a preferência anterior. Nada mudou. Confira a obra e as preferências atuais.",
+            "palette": "Cores habituais",
+            "cover_style": "Estilo da capa",
+            "cover_title": "Títulos das próximas capas",
+            "journal_style": "Estilo dos contos",
+            "favorite": "Atividade preferida",
+            "style": "Estilo",
+            "blue": "Azul",
+            "orange": "Laranja",
+            "mint": "Verde-menta",
+            "gentle": "Suave",
+            "playful": "Divertido",
+            "clear": "Removido",
+            "same": "Mesmas cores da capa exibida",
+            "layout": "O modelo coloca o título abaixo da ilustração.",
+            "empty": "Ainda não há registros."
+        },
         "gameHandbook": {
             "source_badminton": "Badminton · Tutorial do jogo",
             "source_soccer": "Futebol · Tutorial do jogo",
@@ -52,6 +110,22 @@
             "canAddTracks": "Agora consigo incluir a lista de músicas na contracapa.",
             "canAddEnding": "Agora consigo escrever um final alternativo para um conto.",
             "anotherEnding": "Outro final"
+        },
+        "stageAction": {
+            "adopted": "A próxima etapa passou a ser a meta de {work}.",
+            "cancelled": "A meta da etapa de {work} foi cancelada.",
+            "allocated": "Foram reservados {time} para a meta atual de {work}.",
+            "cleared": "O limite de tempo de {work} foi removido e a meta foi mantida.",
+            "notApplied": "A alteração não foi aplicada.",
+            "noGoal": "{work} não tem uma meta confirmada.",
+            "reached": "{work} atingiu a etapa {stage}.",
+            "target": "Na última atualização, faltavam {time} para {work} atingir a etapa {stage}.",
+            "noBudget": "Sem limite de tempo.",
+            "balance": "Restam {time} do tempo reservado.",
+            "shortfall": "Faltam {time} além do tempo reservado.",
+            "needPair": "Defina metas para os dois rascunhos antes de compará-los.",
+            "closest": "{work} está mais perto da meta.",
+            "tie": "Os dois rascunhos precisam do mesmo tempo."
         },
         "workTimer": {
             "focusDone": "O tempo de foco acabou. Que tal se alongar?",

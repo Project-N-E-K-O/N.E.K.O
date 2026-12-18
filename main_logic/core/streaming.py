@@ -1190,6 +1190,8 @@ class StreamingMixin:
                     record_data = memory_text or data
                     local_read = False
                     role_session = self.session
+                    role_turn = None
+                    plain_input = False
                     owner = getattr(self, "_role_runtime", None)
                     if (owner is not None and record_data.strip() and is_chat_input_source(message_source)):
                         from main_logic.role_runtime.runtime import interrupt
@@ -1197,18 +1199,23 @@ class StreamingMixin:
                         interrupt(self)
                         # A local original is a system card, not a prompt. Keep mixed
                         # submissions on the normal path so their attachments are consumed.
-                        if (
+                        plain_input = (
                             not is_sticker_msg and not had_queued_stickers
                             and message.get("input_kind") in (None, "", "text")
                             and record_data == data and data == message.get("data")
                             and not message.get("attachments")
-                            and isinstance(self.session, OmniOfflineClient)
                             and not getattr(self.session, "_pending_images", None)
                             and not getattr(self.session, "_pending_plugin_images", None)
+                        )
+                        if (
+                            plain_input and isinstance(self.session, OmniOfflineClient)
                             and (owner.component("work") is not None or owner.component("games") is not None)
                         ):
+                            from main_logic.role_runtime import settings
                             from main_logic.role_runtime.install_work import try_local_read
 
+                            if settings.intent_enabled() and (reviews := owner.component("reviews")) is not None:
+                                reviews.begin_input()
                             revision = owner.input_revision
 
                             def _same_read_turn():
@@ -1240,7 +1247,7 @@ class StreamingMixin:
                     ):
                         from main_logic.role_runtime import expression
 
-                        role_reader = expression.begin(self._role_runtime, record_data, "text")
+                        role_turn, role_reader = expression.prepare_input(self._role_runtime, record_data, "text")
                     # Update user activity timestamp (symmetric with handle_input_transcript / _record_external_user_input).
                     # The idle-reset loop uses this field for silence duration; omitting it for text
                     # would make text-only sessions always appear silent ≥ 30 min and reset incorrectly.
@@ -1372,7 +1379,7 @@ class StreamingMixin:
                     # which proactive-abort cleanup also calls (see
                     # main_routers/system_router.py), not representing user activity.
                     # Buffer text for emotion-tier.
-                    self._note_user_turn(text=record_data)
+                    self._note_user_turn(text=record_data, role_turn=role_turn if plain_input else None)
                     # Telemetry: D1 funnel, first user message in this process (lazy import avoids cycles).
                     try:
                         from utils.token_tracker import TokenTracker as _TT

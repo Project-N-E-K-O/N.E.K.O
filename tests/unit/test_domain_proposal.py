@@ -10,11 +10,11 @@ import pytest
 from main_logic.role_runtime import expression, resources, runtime, settings, supervisor
 from main_logic.role_runtime.deliberation import INSTRUCTION, MessageReasoner
 from main_logic.role_runtime.issues import Issue
-from tests.unit.test_role_supervisor import collect, create as create, reply, say
+from tests.unit.test_role_supervisor import collect, create as create, decide, reply, say
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 QUESTION = "这两张歌单哪张更适合现在的心情？"
-FOLLOW = "刚才的建议呢？"
+FOLLOW = "/neko advice"
 
 
 def _choice():
@@ -204,7 +204,7 @@ async def test_domain_proposal_becomes_the_follow_up_subject_once(create, monkey
     assert host.last is item
     assert json.loads(say(owner, QUESTION)())["advice"]["conditions"] == "Same deadline"
     assert host.last is item and follow() is None
-    assert say(owner, "别分析了。") is None
+    await decide(owner, "别分析了。", "review_withdraw")
     assert say(owner, FOLLOW) is None
     assert supervisor.propose(owner, issue) is None
     assert supervisor.offer(owner, issue, source="brainstem") is None
@@ -412,7 +412,7 @@ async def test_facts_only_subject_expires_without_a_review(create, change):
     elif change == "version":
         live = False
     elif change == "topic":
-        assert say(owner, "换个话题吧") is None
+        await decide(owner, "换个话题吧", "review_withdraw")
     elif change == "reload":
         owner.manager._reload_generation = owner.reload_generation + 1
     else:

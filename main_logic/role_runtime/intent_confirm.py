@@ -1,0 +1,156 @@
+"""A single role-local question before a confirmed intent can reach its original offer."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from contextlib import suppress
+from typing import TYPE_CHECKING
+from uuid import uuid4
+from weakref import WeakValueDictionary
+
+from . import settings
+
+if TYPE_CHECKING:
+    from .expression import Turn
+
+_PREFIX = "role-intent:"
+_TITLE_KEY = "companionSession.intentConfirm.title"
+CARD_SECONDS = 60.0
+
+
+def is_task_id(value: object) -> bool:
+    return isinstance(value, str) and value.startswith(_PREFIX)
+
+
+class _Question:
+    def __init__(self, turn: Turn, question: str):
+        manager = turn.owner.manager
+        self.turn = turn
+        self.name = manager.lanlan_name
+        self.language = getattr(manager, "user_language", None)
+        self.controller = manager.websocket
+        self.session = manager.session
+        self.task_id = _PREFIX + uuid4().hex
+        self.id = uuid4().hex
+        self.question = question
+        loop = asyncio.get_running_loop()
+        self.deadline = loop.time() + CARD_SECONDS
+        self.choice = loop.create_future()
+
+    def current(self):
+        manager = self.turn.owner.manager
+        return (
+            settings.intent_enabled() and self.turn.current()
+            and getattr(manager, "websocket", None) is self.controller
+            and getattr(manager, "session", None) is self.session and manager.lanlan_name == self.name
+            and getattr(manager, "user_language", None) == self.language
+            and self.choice.get_loop().time() < self.deadline
+        )
+
+    def frame(self, *, closed=False):
+        # Keep the question separate from the main conversation, memory and agent tasks.
+        return {
+            "type": "nekopower_question",
+            "task_id": self.task_id,
+            "question_id": self.id,
+            "title": self.name,
+            "title_key": _TITLE_KEY,
+            "route": None,
+            "lanlan_name": self.name,
+            "question": None if closed else {
+                "id": self.id, "kind": "confirmation", "question": self.question,
+            },
+        }
+
+
+# Look up only an outstanding card by its opaque id. A retired role can no
+# longer expose its components but its stale click must still end the wait.
+_open: WeakValueDictionary[str, _Question] = WeakValueDictionary()
+
+
+class _Inbox:
+    """Owned by the role. Never carry a pending choice to another turn."""
+
+    def __init__(self):
+        self.pending: _Question | None = None
+        self.revision = -1
+
+    def interrupt(self):
+        question, self.pending = self.pending, None
+        if question is not None and not question.choice.done():
+            question.choice.set_result(False)
+
+    revoke = interrupt
+
+    def session_ended(self, session):
+        if self.pending is not None and self.pending.session is session:
+            self.interrupt()
+
+
+async def ask(turn: Turn, question: str) -> bool:
+    """Wait in the existing background task. A click is not an execution receipt."""
+    owner = turn.owner
+    manager = owner.manager
+    if (not settings.intent_enabled() or not turn.current() or not isinstance(question, str)
+            or not question.strip() or len(question) > 512
+            or getattr(manager, "websocket", None) is None or getattr(manager, "session", None) is None):
+        return False
+
+    inbox = owner.component("intent_confirmation") or owner.attach("intent_confirmation", _Inbox())
+    if inbox.revision >= turn.revision:
+        return False
+    inbox.interrupt()
+    card = _Question(turn, question)
+    inbox.pending, inbox.revision = card, turn.revision
+    _open[card.task_id] = card
+    try:
+        async with asyncio.timeout_at(card.deadline):
+            await card.controller.send_json(card.frame())
+            if not card.current():
+                return False
+            approved = (await card.choice) and inbox.pending is card
+    except Exception:
+        # An unsent or expired question cannot grant permission.
+        return False
+    finally:
+        _open.pop(card.task_id, None)
+        if inbox.pending is card:
+            inbox.interrupt()
+        # A delayed close names only this question, never the next one.
+        with suppress(Exception):
+            async with asyncio.timeout(1):
+                await card.controller.send_json(card.frame(closed=True))
+    return approved and card.current()
+
+
+def _waiting(card: _Question, managers) -> bool:
+    if card.choice.done() or not isinstance(managers, Mapping):
+        return False
+    if managers.get(card.name) is not card.turn.owner.manager:
+        return False
+    if not card.current():
+        card.choice.set_result(False)
+        return False
+    return True
+
+
+def waiting_rows(managers) -> list[dict]:
+    return [card.frame() for card in list(_open.values()) if _waiting(card, managers)]
+
+
+def answer(task_id: str, payload: dict, managers) -> bool:
+    """Consume one exact question. A note beside a Yes may change the request."""
+    if not is_task_id(task_id) or not isinstance(payload, dict):
+        return False
+    card = _open.get(task_id)
+    if card is None or payload.get("question_id") != card.id or not _waiting(card, managers):
+        return False
+    choice = payload.get("choice")
+    extra = payload.keys() - {"question_id", "choice", "text", "note"}
+    plain = all(isinstance(payload.get(k, ""), str) and not payload.get(k, "").strip()
+                for k in ("text", "note"))
+    affirmative = choice == "yes" and plain and not extra
+    card.choice.set_result(affirmative)
+    # Never show a qualified or malformed Yes as accepted.
+    return affirmative or choice == "no"

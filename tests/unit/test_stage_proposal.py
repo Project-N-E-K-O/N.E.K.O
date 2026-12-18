@@ -13,13 +13,13 @@ import pytest
 from main_logic import core, turn_context
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.omni_offline_client import _genai_support
-from main_logic.role_runtime import resources, runtime, settings
+from main_logic.role_runtime import intent_review, resources, runtime, settings
 from tests.unit.test_core_game_route_memory_contract import (
     _make_callback_media_manager,
     _make_offline_session_for_callback_media,
 )
 from tests.unit.test_installed_stage import ADOPT, BUDGET, CANCEL, _settle, work_clock as work_clock
-from tests.unit.test_role_supervisor import collect, create as create, reply
+from tests.unit.test_role_supervisor import collect, create as create, decide, reply
 from tests.unit.test_turn_context_request_view import _client, _handler, _saved, _text_step, _view
 from utils.llm_client import HumanMessage, SystemMessage
 
@@ -59,7 +59,7 @@ async def test_explicit_stage_time_with_enough_budget_is_still_readable(funded_s
     interval = SimpleNamespace(phase=phase, revision=1, deadline=1500, remaining_s=1000) if phase else None
     owner.component("work").timer.interval = lambda: interval
     assert host.observe("stage_time", source="brainstem") is None
-    read = say(owner, "这件作品的阶段目标来得及吗？")
+    read = (await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))
     assert read is not None
     answer = json.loads(read())["role_observation"]["answer"]
     assert "还需15分钟" in answer and "剩20分钟" in answer and "本阶段预算够" in answer
@@ -80,12 +80,13 @@ async def test_stage_strategy_after_natural_expiry_uses_the_current_question(fun
         from main_logic.role_runtime import expression
 
         monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
         owner.manager.session = object()
         turn = expression.Turn(owner, WORRY, "text", owner.input_revision)
-        host.prepare(turn).proposal.submit()
+        await intent_review.capture(turn).apply("review_stage", {"kind": "concern"}, "request")
     else:
-        assert say(owner, "这件作品的阶段目标来得及吗？")()
-        assert say(owner, "那具体怎么安排？")
+        assert (await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))()
+        assert (await decide(owner, "那具体怎么安排？", "review_stage", {"kind": "strategy"}))
     await collect(host)
     old = host.last
     assert host.read(old)["suggestion"] == "Wait"
@@ -100,8 +101,8 @@ async def test_stage_strategy_after_natural_expiry_uses_the_current_question(fun
     if change == "budget":
         budget.remaining_s = 1200
     elif change == "topic":
-        assert json.loads(say(owner, "换个话题")())["mode"] == "work"
-    result = say(owner, "那具体怎么安排？")
+        assert json.loads((await decide(owner, "换个话题", "review_withdraw"))())["mode"] == "work"
+    result = (await decide(owner, "那具体怎么安排？", "review_stage", {"kind": "strategy"}))
     await collect(host)
     if change in ("same", "proposal"):
         assert result and json.loads(result())["advice"]["suggestion"] == "Wait"
@@ -122,7 +123,7 @@ async def test_stage_facts_outlive_the_previous_review(funded_stage, monkeypatch
     owner.component("life").work.budget.remaining_s = 600
     previous = host.observe("stage_time", source="brainstem")
     await collect(host)
-    read = say(owner, "这件作品的阶段目标来得及吗？")
+    read = (await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))
     assert read and "还需15分钟" in read()
     assert host.last is previous
     remaining = Issue.remaining
@@ -156,7 +157,7 @@ async def test_selected_stage_with_intervening_input(funded_stage, voice, same):
 
     item = host.observe("stage_time", source="brainstem")
     await collect(host)
-    initial = json.loads(say(owner, "这件作品的阶段目标来得及吗？")())
+    initial = json.loads((await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))())
     assert "差5分钟" in initial["role_observation"]["answer"]
     assert host.last is item
     readers = []
@@ -165,7 +166,12 @@ async def test_selected_stage_with_intervening_input(funded_stage, voice, same):
     else:
         expression.observe_voice(owner.manager, voice, on_role_advice=readers.append)
     # Text arrives before the transcript's call_soon preparation.
-    read = say(owner, "还差多少时间？")
+    if not same:
+        # A bare interruption or an explicitly rejected subject is not a follow-up.
+        await asyncio.sleep(0)
+        if voice is not None:
+            await decide(owner, voice, "review_withdraw")
+    read = await decide(owner, "还差多少时间？", "review_stage", {"kind": "remaining"})
     if same:
         assert read and json.loads(read()) == initial
         assert "advice" not in json.loads(read())
@@ -173,7 +179,7 @@ async def test_selected_stage_with_intervening_input(funded_stage, voice, same):
         assert_only_desk(read)
     await asyncio.sleep(0)
     assert all(old() is None for old in readers)
-    strategy = say(owner, "那具体怎么安排？")
+    strategy = (await decide(owner, "那具体怎么安排？", "review_stage", {"kind": "strategy"}))
     await collect(host)
     if same:
         assert host.last is item
@@ -191,10 +197,12 @@ async def test_voice_handoff_refreshes_changed_stage_cap(funded_stage):
     owner.component("work").timer.interval = lambda: interval
     previous = host.observe("stage_time", source="brainstem")
     readers = []
-    expression.observe_voice(owner.manager, "这件作品的阶段目标来得及吗？", on_role_advice=readers.append)
-    assert host._valid_request(SimpleNamespace(purpose="stage_time", intent_revision=previous.serial))
-    interval.remaining_s = 799
-    await asyncio.sleep(0)
+    with patch.object(settings, "intent_enabled", return_value=True):
+        expression.observe_voice(owner.manager, "这件作品的阶段目标来得及吗？", on_role_advice=readers.append)
+        assert host._valid_request(SimpleNamespace(purpose="stage_time", intent_revision=previous.serial))
+        interval.remaining_s = 799
+        await asyncio.sleep(0)
+        await intent_review.capture(readers[0].turn).apply("review_stage", {"kind": "facts"}, "request")
     await collect(host)
     line = readers[0]()
     assert line and "799秒" in line and "还差101秒" in line
@@ -214,7 +222,7 @@ async def test_focus_cap_refreshes_without_another_automatic_review(funded_stage
     assert review is not None
     await collect(host)
     ask = "这件作品的阶段目标来得及吗？"
-    read = say(owner, ask)
+    read = await decide(owner, ask, "review_stage", {"kind": "facts"})
     initial = read()
     assert "800秒" in initial and "还差100秒" in initial
 
@@ -227,7 +235,7 @@ async def test_focus_cap_refreshes_without_another_automatic_review(funded_stage
     assert read() == initial
     unposted = 0
     assert not review.issue.current() and "800秒" not in (read() or "")
-    refreshed = say(owner, ask)()
+    refreshed = (await decide(owner, ask, "review_stage", {"kind": "facts"}))()
     assert "上限13分钟" in refreshed and "还差2分钟" in refreshed
     for remaining in (779, 778):
         interval.remaining_s = remaining
@@ -239,7 +247,7 @@ async def test_focus_cap_refreshes_without_another_automatic_review(funded_stage
 @pytest.mark.parametrize("reload", [False, True])
 @pytest.mark.parametrize("source", ["read", "pending", "specialist"])
 async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload, source):
-    from main_logic.role_runtime import expression, stage_proposal
+    from main_logic.role_runtime import expression
     from tests.unit.test_role_supervisor import say
 
     entered, finish = asyncio.Event(), asyncio.Event()
@@ -253,6 +261,7 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_DELIBERATION", "1")
     monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     monkeypatch.setattr(settings, "configured_reasoner", lambda: reasoner)
     monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
@@ -267,7 +276,7 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
         else:
             runtime.interrupt(manager)
             turn = expression.Turn(owner, WORRY, "text", owner.input_revision)
-            stage_proposal.prepare(host, turn).proposal.submit()
+            await intent_review.capture(turn).apply("review_stage", {"kind": "concern"}, "request")
             original = host.last
         assert original is not None
         await asyncio.wait_for(entered.wait(), 1)
@@ -284,8 +293,8 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
         await collect(host)
         assert runtime.get_runtime(manager) is owner
         if source == "specialist":
-            say(owner, "这件作品的阶段目标来得及吗？")
-        follow = say(owner, "刚才的建议呢？")
+            (await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))
+        follow = say(owner, "/neko advice")
         if not reload:
             assert host.last is original
             assert json.loads(follow())["advice"]["suggestion"] == "Wait"
@@ -311,7 +320,7 @@ async def test_deferred_stage_proposal_expires_with_its_registration(create, mon
     owner.manager.session = object()
     install_work.install(owner)
     _work(owner)
-    policy = supervisor.Policy(prepare=stage_proposal.prepare)
+    policy = supervisor.Policy(prepare=lambda host, turn: stage_proposal.prepare(host, turn, declined=False))
 
     def resolve(turn):
         return None
@@ -434,6 +443,20 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
         manager._config_manager = SimpleNamespace(app_docs_dir=directory)
     owner = runtime.get_runtime(manager)
     host = owner.component("reviews")
+    # Keep the optional transport protocol independently exercised. Only this test
+    # domain uses a marker. The installed flow below goes through the shared offer.
+    from main_logic import intent_decision
+    from main_logic.role_runtime import stage_proposal, supervisor
+    if directory is None and host:
+        enabled = True
+
+        def signal(host, turn):
+            nonlocal enabled
+            if enabled:
+                enabled = False
+                return stage_proposal.prepare(host, turn, declined=case == "refusal")
+
+        supervisor.register(owner, "test-signal", lambda _: None, policy=supervisor.Policy(prepare=signal))
     client = _client(provider, handler=_handler())
     if case == "accepted" and provider == "openai":
         # A past image request disabled tools only for requests carrying images.
@@ -442,8 +465,17 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
     prompts = []
     memory = None
 
+    decision = AsyncMock(return_value=None)
+    monkeypatch.setattr(intent_decision, "decide", decision)
+    manager.render_chat_blocks = AsyncMock(return_value=True)
+
     async def send(text, **kwargs):
         nonlocal memory
+        # Simulate an early result at the transport boundary. No production
+        # foreground code awaits this task; the suite also tests late results.
+        task = owner.component("expression").intent_task
+        if task is not None and not awaiting_choice:
+            await asyncio.wait_for(task, 5)
         step = []
 
         async def respond():
@@ -500,9 +532,18 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
 
     session.stream_text = AsyncMock(side_effect=send)
 
-    async def say(text):
+    awaiting_choice = False
+
+    async def say(text, action=None, *, waiting=False, **args):
+        nonlocal awaiting_choice
+        awaiting_choice = waiting
+        decision.return_value = (dict(action=action, args=args, confidence=0.99, source="request")
+                                 if action else None)
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1" if action else "0")
         count = len(client.requests)
-        await core.LLMSessionManager._process_stream_data_internal(manager, {"input_type": "text", "data": text})
+        await core.LLMSessionManager._process_stream_data_internal(
+            manager, {"input_type": "text", "data": text, "source": "react-chat-window"},
+        )
         assert len(client.requests) == len(prompts) == count + 1
         assert not PRIVATE.search(_saved(client))
         if remaining is not None:
@@ -570,12 +611,12 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         instruction, data = calls[0]
         assert "300" in instruction and WORRY not in str(data)
         assert len(data["facts"]) == 5
-        assert "Wait" in await say("刚才的建议呢？")
+        assert "Wait" in await say("刚才的建议呢？", "review_follow")
         assert item.sources == {"expression", "brainstem", "specialist"}
-        assert "Wait" not in await say("这段时间还够吗？")
-        await say("别分析了。")
+        assert "Wait" not in await say("这段时间还够吗？", "review_stage", kind="remaining")
+        await say("别分析了。", "review_withdraw")
         assert item.status == "stale"
-        assert "Wait" not in await say("刚才的建议呢？")
+        assert "Wait" not in await say("刚才的建议呢？", "review_follow")
         assert host.observe("stage_time", source="specialist") is None
         assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == len(calls) == 1
     finally:
@@ -594,8 +635,47 @@ async def test_installed_work_proposal(tmp_path, monkeypatch, work_clock, provid
     desk, life = owner.component("work"), owner.component("life")
     life.today = lambda: date(2026, 12, 16)
 
-    async def ask(text):
-        prompt = await say(text)
+    from main_logic.role_runtime import intent_confirm
+    manager = owner.manager
+    cards = asyncio.Queue()
+
+    async def receive(frame):
+        if frame.get("type") == "nekopower_question":
+            cards.put_nowait(frame)
+
+    manager.websocket = SimpleNamespace(send_json=receive)
+
+    def saved():
+        return book.saved_stage_goal(), book.saved_stage_budget()
+
+    async def ask(text, action=None, *, choice=None, **args):
+        before = saved() if choice else None
+        manager.render_chat_blocks.reset_mock()
+        # A real reply completes without waiting for approval. Only this test
+        # client answers the real card, after checking the persisted ledger.
+        prompt = await asyncio.wait_for(say(text, action, waiting=bool(choice), **args), 5)
+        if choice:
+            card = await asyncio.wait_for(cards.get(), 3)
+            assert card["lanlan_name"] == manager.lanlan_name
+            assert card["question"]["kind"] == "confirmation"
+            assert card["question"]["id"] == card["question_id"]
+            assert card["question"]["question"] not in _saved(client)
+            pending = owner.component("expression").intent_task
+            assert pending and not pending.done()
+            assert saved() == before
+            manager.render_chat_blocks.assert_not_awaited()
+            payload = {"question_id": card["question_id"], "choice": choice}
+            assert intent_confirm.answer(card["task_id"], payload, {manager.lanlan_name: manager})
+            await asyncio.wait_for(pending, 5)
+            closed = cards.get_nowait()
+            assert closed["question_id"] == card["question_id"] and closed["question"] is None
+            if choice == "no":
+                assert saved() == before
+                manager.render_chat_blocks.assert_not_awaited()
+            else:
+                assert saved() != before
+                manager.render_chat_blocks.assert_awaited_once()
+        assert cards.empty()
         if desk._pending is not None:
             await desk._pending
         await _settle(owner)
@@ -605,34 +685,37 @@ async def test_installed_work_proposal(tmp_path, monkeypatch, work_clock, provid
 
     try:
         assert life.identity[0] == tmp_path / "companion"
-        for command in ("一起工作吧", "/neko journal", ADOPT, BUDGET):
-            await ask(command)
+        await ask("/neko work")
+        await ask("/neko journal")
         book = HobbyLedger(*life.identity, create=False)
+        await ask(ADOPT, "stage_adopt", choice="no")
+        await ask(ADOPT, "stage_adopt", choice="yes")
+        await ask(BUDGET, "stage_budget", choice="yes", op="set", minutes=10)
         before = book.saved_stage_budget()
         assert life.work.kind == "journal" and book.saved_stage_goal().pending
         assert (before.needed_s, before.remaining_s, before.credited_s) == (900, 600, 0)
         assert not calls
         if case == "timer_first":
             work_clock.seconds += 1
-            await ask("休息5分钟，到点提醒我")
+            await ask("/neko rest")
             assert desk.timer.interval().phase == "rest" and len(calls) == 1
             original = host._reviews["stage_time"]
             assert original.sources == {"brainstem", "specialist"}
 
-        prompt = await ask(WORRY)
-        assert len(PRIVATE.findall(prompt)) == int(case == "proposal_first")
+        prompt = await ask(WORRY, "review_stage", kind="concern")
+        assert not PRIVATE.search(prompt)
         assert "请求私下比较" not in _saved(client) and "我们慢慢来。" in _saved(client)
         if case in {"off", "disabled"}:
             assert (host is None) == (case == "disabled")
-            assert "Wait" not in await ask("刚才的建议呢？")
+            assert "Wait" not in await ask("刚才的建议呢？", "review_follow")
             assert not calls and resources.inference_budget.snapshot()["deliberation"]["attempts"] == 0
             return
 
         item = host.last
         assert item and item.status == "ready" and len(calls) == 1
-        assert "Wait" in await ask("刚才的建议呢？")
-        assert "Wait" not in await ask("这段时间还够吗？")
-        assert "Same deadline" in await ask("那具体怎么安排？")
+        assert "Wait" in await ask("刚才的建议呢？", "review_follow")
+        assert "Wait" not in await ask("这段时间还够吗？", "review_stage", kind="remaining")
+        assert "Same deadline" in await ask("那具体怎么安排？", "review_stage", kind="strategy")
         assert host.last is item
         instruction, data = calls[0]
         assert "300" in instruction and WORRY not in str(data)
@@ -641,17 +724,17 @@ async def test_installed_work_proposal(tmp_path, monkeypatch, work_clock, provid
             assert item is original and item.sources == {"expression", "specialist", "brainstem"}
             assert data["facts"]["max_credit_s_since_settlement"] == "0"
             assert (settled.needed_s, settled.remaining_s, settled.credited_s) == (899, 599, 1)
-            assert "declined_analysis" in await ask(WORRY + "别帮我分析")
+            assert "Wait" not in await ask(WORRY + "别帮我分析", "review_stage", kind="decline")
             assert book.saved_stage_budget() == settled
         else:
             assert item.sources == {"expression"} and settled == before
-            await ask("把这件作品的阶段工时预算改为20分钟")
+            await ask("把这件作品的阶段工时预算改为20分钟", "stage_budget", choice="yes", op="set", minutes=20)
             assert book.saved_stage_budget().remaining_s == 1200
         assert item.status == "stale" and host.last is None
-        assert "Wait" not in await ask("刚才的建议呢？")
-        await ask(CANCEL)
+        assert "Wait" not in await ask("刚才的建议呢？", "review_follow")
+        await ask(CANCEL, "stage_cancel", choice="yes")
         assert not book.saved_stage_goal().pending and book.saved_stage_budget() is None
-        assert "Wait" not in await ask("那具体怎么安排？")
+        assert "Wait" not in await ask("那具体怎么安排？", "review_stage", kind="strategy")
         assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == len(calls) == 1
     finally:
         await owner.aclose()

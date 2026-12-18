@@ -126,7 +126,7 @@ async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
             assert not reviews._tasks
             run.assert_awaited_once()
 
-            read = say("这一局来得及吗？")
+            read = say("/neko time")
             if case != "expired":
                 assert reviews.last is None and not reviews._tasks
                 return
@@ -139,11 +139,18 @@ async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
             await asyncio.wait_for(asyncio.gather(*tuple(reviews._tasks)), 1)
             assert json.loads(read())["advice"]["suggestion"] == "Stop early"
             sync()
-            assert json.loads(say("时间够吗？")())["advice"]["suggestion"] == "Stop early"
+            assert json.loads(say("/neko time")())["advice"]["suggestion"] == "Stop early"
             assert run.await_count == 2
             return
 
-        read = say("这一局来得及吗？")
+        from main_logic.role_runtime import intent_game
+
+        runtime.interrupt(manager)
+        turn = expression.Turn(owner, "现在还够猜完这一轮不", "text", owner.input_revision)
+        decision = intent_game.capture(turn)
+        assert "game_time" in decision.options
+        assert await decision.apply("game_time", {}, "request") == "⏳ 240 s · 🎮 ≤ 300 s"
+        read = say("/neko time")
         item = reviews.last
         assert item.sources == {"specialist", "expression"}
         assert {key: value for key, _, value in item.issue.facts}["break_at_start_s"] == "240"
@@ -158,7 +165,7 @@ async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
         if case != "late":
             run.assert_awaited_once()
             assert json.loads(read())["advice"]["suggestion"] == "Stop early"
-            read = say("刚才的建议呢？")
+            read = say("/neko advice")
             assert json.loads(read())["advice"]["conditions"] == "Same phase"
             if case == "new_break":
                 work.timer.start("rest")

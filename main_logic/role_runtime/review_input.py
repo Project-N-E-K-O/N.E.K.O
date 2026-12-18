@@ -12,21 +12,13 @@ from urllib.parse import urlsplit
 from . import settings
 from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, PreparedReasoner, message_token_bound
 
-_FOLLOW_UP = frozenset({
-    "刚才的建议呢", "剛才的建議呢", "what was your suggestion", "さっきの提案は", "아까 제안은",
-    "что ты предлагала", "cuál era tu sugerencia", "¿cuál era tu sugerencia", "qual era a sua sugestão",
-    "/neko advice", "刚才那件事你想好了吗", "剛才那件事你想好了嗎", "你权衡得怎么样了",
-    "what did you decide about that", "さっきの件は考えた", "아까 그거 생각해 봤어",
-    "что ты решила насчёт этого", "¿qué decidiste sobre eso", "o que decidiu sobre isso",
-})
-
 
 def _phrase(text) -> str:
     return text.strip().casefold().rstrip("？?。.!！") if type(text) is str and len(text) <= 512 else ""
 
 
 def follow_up(text: str) -> bool:
-    return _phrase(text) in _FOLLOW_UP
+    return _phrase(text) == "/neko advice"
 
 
 def _same_fact(original: str, projected: object) -> bool:

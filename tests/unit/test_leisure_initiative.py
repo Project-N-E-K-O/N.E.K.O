@@ -197,6 +197,8 @@ async def test_feedback_limits_new_candidates_not_queries_or_replies(clock):
         desk.observe("playful")
         assert await _opening(desk)
         _say(desk.owner, "不要更频繁")
+        accept = install_work.capture_feedback(desk.owner)
+        assert accept({"source": "request", "initiative": "steady"})
         # A new playful observation does not undo the user's request.
         clock[0] = 15
         desk.observe("playful")

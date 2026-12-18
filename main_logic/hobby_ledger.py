@@ -96,6 +96,21 @@ class WorkInfo:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class PreferenceView:
+    """Value and target shown before asking. Neither is refreshed by the answer."""
+
+    preferences: dict[str, str]
+    cover_draft: str | None
+
+    def current(self, db: sqlite3.Connection, key: str) -> bool:
+        if self.preferences.get(key) != _preferences(db).get(key):
+            return False
+        # A one-use color or a new default can repaint an unfinished cover,
+        # even when the active project is a story.
+        return key not in {"cover_style", "palette", "next_palette"} or self.cover_draft == _cover_draft(db)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class CoverSample:
     """Local preconditions for one explicit reuse. Never store the SVG or emit these fields."""
 
@@ -1010,7 +1025,8 @@ class HobbyLedger:
 
     def prefer(
         self, key: str, value: str | None, *, cover_target: str | CoverSample | None = None,
-        proposed_for: Work | None = None,
+        proposed_for: Work | None = None, authorized: Callable[[], bool] | None = None,
+        expected: PreferenceView | None = None,
     ) -> bool:
         """Check proposal or one-use colour preconditions under the same writer lock."""
         if not valid_preference(key, value):
@@ -1024,6 +1040,10 @@ class HobbyLedger:
             raise ValueError("invalid cover target")
         reuse = None
         with self._db(write=True) as db:
+            if authorized is not None and not authorized():
+                return False
+            if expected is not None and not expected.current(db, key):
+                return False
             if proposed_for is not None:
                 # A displayed suggestion about this work can fill an empty
                 # setting. It cannot replace another host's explicit correction.

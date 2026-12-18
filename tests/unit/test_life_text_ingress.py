@@ -1,5 +1,6 @@
 """Local artwork commands enter through the normal typed-input and turn-boundary code."""
 
+import asyncio
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -119,17 +120,30 @@ async def test_mixed_or_disabled_reads_remain_ordinary_text(chat, monkeypatch, c
 
 
 @pytest.mark.parametrize(
-    "sent,feedback,expected",
+    "sent,feedback,palette,expected",
     [
-        (True, "这次标题很好下次用蓝色", {"next_palette": "blue"}),
-        (True, "这次标题很好", {}),
-        (False, "这次标题很好下次用蓝色", {}),
+        (True, "这次标题很好下次用蓝色", "blue", {"next_palette": "blue"}),
+        (True, "下一幅想试试薄荷绿，沿用刚才那个风格。", "mint", {"next_palette": "mint"}),
+        (True, "这次标题很好", None, {}),
+        (False, "这次标题很好下次用蓝色", "blue", {}),
     ],
 )
-async def test_cover_feedback_requires_a_sent_card_and_a_color_request(chat, sent, feedback, expected):
+async def test_cover_feedback_requires_a_sent_card_and_a_color_request(
+    chat, monkeypatch, sent, feedback, palette, expected,
+):
     """The server sees socket completion, not a client render acknowledgement."""
     from starlette.websockets import WebSocketState
 
+    from main_logic import intent_decision
+
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    # Substitute only the model. Even an overconfident decision cannot edit
+    # a cover that was never sent to the user.
+    decide = AsyncMock(return_value=None if palette is None else {
+        "action": "life_feedback", "source": "request", "confidence": 0.96,
+        "args": {"palette": palette},
+    })
+    monkeypatch.setattr(intent_decision, "decide", decide)
     manager = chat.manager
     life = chat.component("life")
     ledger = HobbyLedger(*life.identity)
@@ -154,9 +168,22 @@ async def test_cover_feedback_requires_a_sent_card_and_a_color_request(chat, sen
         assert card["blocks"][0]["type"] == "image"
         assert ledger.preferences() == {}
 
+        decide.assert_not_awaited()
         await manager._process_stream_input(_input(data=feedback, request_id="feedback"))
+        manager.session.stream_text.assert_awaited_once()
+        assert manager.session.stream_text.await_args.args[0] == feedback
+        # Only the test waits for the independently scheduled role decision.
+        task = chat.component("expression").intent_task
+        if task is not None:
+            await asyncio.wait_for(task, timeout=2)
         await life.settle()
-        assert ledger.preferences() == expected
+        decide.assert_awaited_once()
+        assert decide.await_args.args[0] == feedback
+        assert ("life_feedback" in decide.await_args.kwargs["options"]) == sent
+        assert HobbyLedger(*life.identity, create=False).preferences() == expected
+        assert len(cards) == (2 if expected else 1)
+        if expected:
+            assert cards[1]["blocks"][0]["type"] == "text"
     finally:
         await chat.aclose()
 
@@ -281,3 +308,77 @@ async def test_accepted_read_cannot_finish_a_newer_input_or_call(chat, monkeypat
     manager._start_turn_context.assert_not_called()
     session.stream_text.assert_not_awaited()
     await chat.aclose()
+
+
+@pytest.mark.parametrize("scope,case", [
+    ("future", "yes"), ("future", "no"), ("future", "changed_value"),
+    ("future", "reconnect"), ("once", "yes"), ("once", "changed_draft"),
+])
+async def test_natural_palette_write_requires_the_same_confirmed_target(chat, monkeypatch, scope, case):
+    from starlette.websockets import WebSocketState
+
+    from main_logic import intent_decision
+    from main_logic.role_runtime import intent_confirm
+
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    manager, studio = chat.manager, chat.component("life")
+    key = "palette" if scope == "future" else "next_palette"
+    ledger = HobbyLedger(*studio.identity)
+    ledger.prefer(key, "orange")
+    questions = asyncio.Queue()
+
+    async def send(frame):
+        if frame["type"] == "nekopower_question" and frame.get("question"):
+            questions.put_nowait(frame)
+
+    manager.websocket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_json=send)
+    registry = {manager.lanlan_name: manager}
+    model = AsyncMock(return_value={
+        "action": "life_prefer", "source": "request", "confidence": 0.97,
+        "args": {"scope": scope, "field": "palette", "value": "blue"},
+    })
+    monkeypatch.setattr(intent_decision, "decide", model)
+    try:
+        # Publish what this window saw before the request. Other windows may
+        # change the same book while this card is still visible.
+        await manager._process_stream_input(_input(data="/neko preferences"))
+        await studio.settle()
+        model.assert_not_awaited()
+        prompt = "以后的封面都用蓝色吧。" if scope == "future" else "下张封面改用蓝色吧。"
+        await manager._process_stream_input(_input(data=prompt, request_id="choose"))
+        card = await asyncio.wait_for(questions.get(), timeout=3)
+        model.assert_awaited_once()
+        assert model.await_args.args == (prompt,)
+        assert card["question"]["kind"] == "confirmation"
+        assert "蓝色" in card["question"]["question"]
+        assert ledger.preferences() == {key: "orange"}
+        task = chat.component("expression").intent_task
+        assert task is not None
+        if case == "changed_value":
+            ledger.prefer(key, "mint")
+        elif case == "changed_draft":
+            draft = ledger.visit(date(2026, 12, 19), choice="cover")
+        elif case == "reconnect":
+            manager.websocket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_json=send)
+
+        def answer():
+            return intent_confirm.answer(card["task_id"], {
+                "question_id": card["question_id"], "choice": "no" if case == "no" else "yes",
+            }, registry)
+
+        assert answer() is (case != "reconnect")
+        assert not answer()
+        if case == "reconnect":
+            runtime.interrupt(manager)
+        await asyncio.gather(task, return_exceptions=True)
+        await studio.settle()
+        expected = {"yes": "blue", "changed_value": "mint"}.get(case, "orange")
+        assert HobbyLedger(*studio.identity, create=False).preferences() == {key: expected}
+        if case == "changed_draft":
+            assert ledger.read() == draft
+        assert questions.empty()
+        if case in ("changed_value", "changed_draft"):
+            status = manager.render_chat_blocks.await_args.args[0][0]["text"]
+            assert "没有修改" in status
+    finally:
+        await chat.aclose()
