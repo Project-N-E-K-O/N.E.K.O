@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/cloudsave_manager.css?v={{ static_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
@@ -24,16 +25,16 @@
                 <button type="button" class="btn sm secondary nk-btn nk-btn--ghost nk-btn--sm" id="refresh-cloudsave-btn" data-i18n="cloudsave.refresh">刷新</button>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                        <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                        <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
                     </button>
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                        <span class="neko-window-minimize-icon"></span>
+                        <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
                     </button>
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                        <span class="neko-window-maximize-icon"></span>
+                        <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
                     </button>
                     <button type="button" class="close-page-btn" id="back-to-chara-manager-btn" data-i18n-title="cloudsave.backToCharacterManager" data-i18n-aria="cloudsave.backToCharacterManager" title="返回" aria-label="返回">
-                        <img src="/static/icons/close_button.png" alt="" data-i18n-alt="common.close" draggable="false">
+                        <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
                     </button>
                 </div>
             </div>

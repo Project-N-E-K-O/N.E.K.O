@@ -312,7 +312,7 @@
                 } else {
                     adapter.setLocked(false);
                     const lockIcon = document.getElementById(`${normalizedKind}-lock-icon`);
-                    if (lockIcon) lockIcon.style.backgroundImage = 'url(/static/icons/unlocked_icon.png)';
+                    if (lockIcon) lockIcon.dataset.nkLocked = 'false';   // 锁的状态写在属性上，图形跟着换
                 }
             } else if (modelType === 'vrm' && window.vrmManager) {
                 if (window.vrmManager.core && typeof window.vrmManager.core.setLocked === 'function') {
@@ -323,7 +323,7 @@
                     window.vrmManager.isLocked = false;
                 }
                 const lockIcon = document.getElementById('vrm-lock-icon');
-                if (lockIcon) lockIcon.style.backgroundImage = 'url(/static/icons/unlocked_icon.png)';
+                if (lockIcon) lockIcon.dataset.nkLocked = 'false';   // 锁的状态写在属性上，图形跟着换
             } else if (modelType === 'mmd' && window.mmdManager) {
                 if (window.mmdManager.core && typeof window.mmdManager.core.setLocked === 'function') {
                     window.mmdManager.core.setLocked(false);
@@ -334,7 +334,7 @@
                     window.mmdManager.isLocked = false;
                 }
                 const lockIcon = document.getElementById('mmd-lock-icon');
-                if (lockIcon) lockIcon.style.backgroundImage = 'url(/static/icons/unlocked_icon.png)';
+                if (lockIcon) lockIcon.dataset.nkLocked = 'false';   // 锁的状态写在属性上，图形跟着换
             } else if (modelType === 'pngtuber' && window.pngtuberManager) {
                 if (typeof window.pngtuberManager.setLocked === 'function') {
                     window.pngtuberManager.setLocked(false, { updateFloatingButtons: !hiddenByModelManager });

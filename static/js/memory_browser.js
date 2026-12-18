@@ -161,11 +161,6 @@
     // 这里只管窗里面：左栏目录换页、重画时留住焦点、左栏底下浮起来的小张、她的小圆像、空着时的样子。
     // 「口癖压制」「已放行」两页的内容在 memory_habitual_phrases.js，经 window.nekoMemorySheet 用同一套。
     const MEMORY_SHEET_NARROW_QUERY = '(max-width: 1079px)';
-    const MEMORY_SHEET_ICONS = {
-        flag: ['M7 20.5V3.8', 'M7 4.6l10.2 3.9L7 12.4'],
-        next: ['m9 6 6 6-6 6']
-    };
-
     function memorySheetElement(tag, className, text) {
         const el = document.createElement(tag);
         if (className) el.className = className;
@@ -173,18 +168,23 @@
         return el;
     }
 
-    function memorySheetIcon(name) {
-        const ns = 'http://www.w3.org/2000/svg';
-        const svg = document.createElementNS(ns, 'svg');
+    // 这一页的图标都从图标登记表（static/avatar/avatar-ui-icons.js）拿。登记表还没加载时先放一个占位，
+    // 登记表加载完会自己填（NekoIcons.hydrate）
+    function memoryIcon(name, className) {
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            return window.NekoIcons.create(name, className ? { className: className } : undefined);
+        }
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', '0 0 24 24');
-        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('class', 'nk-icon' + (className ? ' ' + className : ''));
         svg.setAttribute('aria-hidden', 'true');
-        MEMORY_SHEET_ICONS[name].forEach(function (d) {
-            const path = document.createElementNS(ns, 'path');
-            path.setAttribute('d', d);
-            svg.appendChild(path);
-        });
+        svg.setAttribute('data-nk-icon', name);
         return svg;
+    }
+    window.nekoMemoryIcon = memoryIcon;
+
+    function memorySheetIcon(name) {
+        return memoryIcon(name, 'nk-icon--sm');
     }
 
     function memorySheetButton(variant, label, focusKey, onClick) {
@@ -821,9 +821,7 @@
         const lastSeen = formatVisitDay(peer.last_seen);
         toggle.appendChild(createVisitElement('span', 'memory-sheet-meta',
             lastSeen ? visitText('lastSeen', '最近 {{date}}', { date: lastSeen }) : ''));
-        const caret = createVisitElement('i', 'memory-sheet-caret');
-        caret.setAttribute('aria-hidden', 'true');
-        toggle.appendChild(caret);
+        toggle.appendChild(memoryIcon('chev-down', 'nk-icon--sm memory-sheet-caret'));
         toggle.addEventListener('click', function () {
             toggleVisitPeer(peer);
         });
@@ -1326,7 +1324,7 @@
         const name = rawName || (shortCode ? visitText('speakerPeerCat', '对方猫娘') : visitText('unnamed', '未命名'));
         detailsButton.appendChild(createVisitNameBlock(name, shortCode, detailsButton));
         detailsButton.appendChild(createVisitElement('span', 'memory-visit-role', visitRoleLabel(item.role)));
-        detailsButton.appendChild(memorySheetIcon('next'));
+        detailsButton.appendChild(memorySheetIcon('chev-right'));
         detailsButton.addEventListener('click', function () {
             openVisitDetails(visitId);
         });
@@ -4968,7 +4966,13 @@
             : `Source: ${sourceLabel}`;
     }
 
+    // 本机自建、导入（Molili 导入和通用导入同一个图，提示文案已区分来源）走图标登记表；Steam 是别人的牌子，原样画
+    const MEMORY_ROLE_SOURCE_ICON_NAMES = { self: 'drive', imported: 'import', molili: 'import' };
+
     function createMemoryRoleSourceIcon(origin) {
+        if (MEMORY_ROLE_SOURCE_ICON_NAMES[origin]) {
+            return memoryIcon(MEMORY_ROLE_SOURCE_ICON_NAMES[origin], `memory-role-source-icon is-${origin}`);
+        }
         const svgNamespace = 'http://www.w3.org/2000/svg';
         const svg = document.createElementNS(svgNamespace, 'svg');
         svg.classList.add('memory-role-source-icon');
@@ -4977,22 +4981,6 @@
         svg.setAttribute('aria-hidden', 'true');
 
         const elements = {
-            self: [
-                ['path', { d: 'M5 5h14l2 6v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7l2-6Z' }],
-                ['path', { d: 'M3 11h18' }],
-                ['circle', { cx: '17', cy: '15.5', r: '1' }]
-            ],
-            imported: [
-                ['path', { d: 'M12 3v12' }],
-                ['path', { d: 'm7 10 5 5 5-5' }],
-                ['path', { d: 'M5 18v2h14v-2' }]
-            ],
-            // Molili 导入与通用导入共用同一下载箭头图形（提示文案已区分来源）
-            molili: [
-                ['path', { d: 'M12 3v12' }],
-                ['path', { d: 'm7 10 5 5 5-5' }],
-                ['path', { d: 'M5 18v2h14v-2' }]
-            ],
             // Steam glyph from Simple Icons (CC0-1.0):
             // https://github.com/simple-icons/simple-icons/blob/develop/icons/steam.svg
             steam: [
@@ -5153,10 +5141,6 @@
     let externalImportFormat = null;
     // 按钮左边那一行现在写的是不是过程和结果；不是的时候写的是提示（还没选文件、点了以后会先给你看）
     let externalImportStatusKind = '';
-    const EXTERNAL_IMPORT_FILE_ICON = [
-        'M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5v-15ZM5 19.5A1.5 1.5 0 0 0 6.5 21H19',
-        'M12 7.5c.3 1.6 1.2 2.5 2.8 2.8-1.6.3-2.5 1.2-2.8 2.8-.3-1.6-1.2-2.5-2.8-2.8 1.6-.3 2.5-1.2 2.8-2.8Z'
-    ];
 
     function setExternalImportStatus(message, kind) {
         const status = document.getElementById('external-memory-import-status');
@@ -5193,15 +5177,7 @@
         list.textContent = '';
         files.forEach(function (file) {
             const row = document.createElement('li');
-            const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            icon.setAttribute('class', 'nk-icon');
-            icon.setAttribute('viewBox', '0 0 24 24');
-            icon.setAttribute('aria-hidden', 'true');
-            EXTERNAL_IMPORT_FILE_ICON.forEach(function (d) {
-                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                path.setAttribute('d', d);
-                icon.appendChild(path);
-            });
+            const icon = memoryIcon('file');
             const name = document.createElement('span');
             name.className = 'memory-import-file-name';
             name.textContent = file.name;
@@ -5703,13 +5679,8 @@
     // 左边是她的备忘录（一张便签），右边是聊天，底下那一条只在有没保存的改动时出现。
     // 改的都是页面里的这一份 chatData，点了「保存」才写盘。
     const RECENT_NARROW_QUERY = '(max-width: 1079px)';
-    const RECENT_SVG_NS = 'http://www.w3.org/2000/svg';
-    const RECENT_ICONS = {
-        pencil: ['M4.5 19.5l.9-4.2L16.2 4.5a1.6 1.6 0 0 1 2.3 0l1 1a1.6 1.6 0 0 1 0 2.3L8.7 18.6l-4.2.9z', 'M14.5 6.2l3.3 3.3'],
-        trash: ['M5 7.2h14M9.4 7.2V5.5A1.5 1.5 0 0 1 10.9 4h2.2a1.5 1.5 0 0 1 1.5 1.5v1.7', 'M6.7 7.2l.8 11a1.9 1.9 0 0 0 1.9 1.8h5.2a1.9 1.9 0 0 0 1.9-1.8l.8-11M10.3 11v5.2M13.7 11v5.2'],
-        refresh: ['M19.2 12a7.2 7.2 0 1 1-2.1-5.1L19.2 9', 'M19.2 4.6V9h-4.4'],
-        theater: ['M4.5 6.2c3 1 6.3 1 9.3 0v5.3a4.65 4.65 0 0 1-9.3 0V6.2Z', 'M7.3 9.3v.1M11 9.3v.1M7.4 12.3c1 .9 2.5.9 3.5 0', 'M16.3 9.3c1.1 0 2.2-.2 3.2-.5v5.3a4.65 4.65 0 0 1-8.3 2.9'],
-    };
+    // 近期对话里用的几个图标在登记表里的名字（调用处沿用原来的叫法）
+    const RECENT_ICON_NAMES = { pencil: 'edit', trash: 'trash', refresh: 'refresh', theater: 'theater' };
     // loading、ready、error、limited（存储位置没就绪）、none（还没选是哪一位）
     let recentState = 'loading';
     // 正在重新读文件：读完整份换掉，这一会儿不让改，免得刚改的字被换没
@@ -5751,16 +5722,7 @@
     }
 
     function recentIcon(name) {
-        const svg = document.createElementNS(RECENT_SVG_NS, 'svg');
-        svg.setAttribute('viewBox', '0 0 24 24');
-        svg.setAttribute('class', 'nk-icon nk-icon--sm');
-        svg.setAttribute('aria-hidden', 'true');
-        RECENT_ICONS[name].forEach(function (d) {
-            const path = document.createElementNS(RECENT_SVG_NS, 'path');
-            path.setAttribute('d', d);
-            svg.appendChild(path);
-        });
-        return svg;
+        return memoryIcon(RECENT_ICON_NAMES[name] || name, 'nk-icon--sm');
     }
 
     // 输入框下面的「改好了」「取消」
@@ -6152,7 +6114,7 @@
                 },
             }, [
                 recentNode('span', { className: 'memo-older-label', textContent: olderLabel }),
-                recentNode('i', { className: 'recent-caret', 'aria-hidden': 'true' }),
+                memoryIcon('chev-down', 'recent-caret'),
             ]),
             open && !editingOlder ? renderMemoPen(msg, index, 'older', editLabel + ' · ' + olderLabel) : null,
         ]));
@@ -6184,7 +6146,7 @@
                 className: 'recent-note-strip-text nk-voice',
                 textContent: (memos.length && recentMemoParts(memos[0].text).body.trim()) || empty,
             }),
-            recentNode('i', { className: 'recent-caret', 'aria-hidden': 'true' }),
+            memoryIcon('chev-down', 'recent-caret'),
         ]);
         const before = host.querySelector('.recent-note-sheet');
         const top = before ? before.scrollTop : 0;

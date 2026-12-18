@@ -93,6 +93,7 @@ FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
             "static/plugin-ui-sdk/display.js",
             "static/css/neko-ui.css",
             "static/neko-ui.js",
+            "static/avatar/avatar-ui-icons.js",
         ),
         extra_source_globs=(
             "static/assets/tutorial/highlight/*.png",

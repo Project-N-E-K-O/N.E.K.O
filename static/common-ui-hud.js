@@ -971,7 +971,8 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                 actionId: 'management-panel',
                 labelKey: 'settings.toggles.pluginManagementPanel',
                 labelFallback: '管理面板',
-                icon: '⚙',
+                icon: 'gear',
+                iconText: '⚙',
                 url: getPluginDashboardRedirectUrl,
                 windowName: 'neko_plugin_dashboard',
                 forceReloadOnReuse: true
@@ -995,9 +996,17 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                 color: 'var(--neko-popup-text, #333)',
                 transition: 'background 0.15s ease'
             });
-            const configIcon = document.createElement('span');
-            configIcon.textContent = actionConfig.icon;
-            configIcon.style.fontSize = '13px';
+            // 行首齿轮、行尾外链记号走图标登记表（gear、external）；登记表没加载时退回字符
+            const hudIcons = window.NekoIcons && typeof window.NekoIcons.create === 'function' ? window.NekoIcons : null;
+            let configIcon;
+            if (hudIcons) {
+                configIcon = hudIcons.create(actionConfig.icon, { className: 'nk-icon--xs' });
+                configIcon.style.display = 'block';
+            } else {
+                configIcon = document.createElement('span');
+                configIcon.textContent = actionConfig.iconText;
+                configIcon.style.fontSize = '13px';
+            }
             const configLabel = document.createElement('span');
             configLabel.setAttribute('data-i18n', actionConfig.labelKey);
             configLabel.style.userSelect = 'none';
@@ -1010,11 +1019,17 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
             };
             configLabel._updateLabelText = updateConfigI18n;
             updateConfigI18n();
-            const configArrow = document.createElement('span');
-            configArrow.textContent = '↗';
+            let configArrow;
+            if (hudIcons) {
+                configArrow = hudIcons.create('external', { className: 'nk-icon--xs' });
+                configArrow.style.display = 'block';
+            } else {
+                configArrow = document.createElement('span');
+                configArrow.textContent = '↗';
+                configArrow.style.fontSize = '11px';
+            }
             configArrow.style.marginLeft = 'auto';
             configArrow.style.opacity = '0.5';
-            configArrow.style.fontSize = '11px';
             configBtn.appendChild(configIcon);
             configBtn.appendChild(configLabel);
             configBtn.appendChild(configArrow);

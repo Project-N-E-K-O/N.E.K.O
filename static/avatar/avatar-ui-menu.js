@@ -50,9 +50,13 @@
         return node;
     }
 
-    function icon(name, className) {
+    // entry：按入口图标画（晴窗剪纸、星辉细线）。用在 22px 以上的入口上：快捷面板的磁贴、设置导航、设置里的卡片
+    function icon(name, className, entry) {
         if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
-            return window.NekoIcons.create(name, className ? { className } : undefined);
+            const options = {};
+            if (className) options.className = className;
+            if (entry) options.entry = true;
+            return window.NekoIcons.create(name, options);
         }
         return el('span', className || '');
     }
@@ -662,6 +666,7 @@
         if (hintKey) link.setAttribute('data-i18n-title', hintKey);
         // 外面那一格整格都是「点一下开关这个话题」：链接自己的点击不能传出去
         link.addEventListener('pointerdown', (event) => event.stopPropagation());
+        link.appendChild(icon('external', 'nk-topic__glyph nk-icon--xs'));
         onActivate(link, onClick);
         return link;
     }
@@ -794,7 +799,7 @@
         // 「记忆」「AI 服务」沿用旧菜单项的 id，新手教程按 id 找入口
         if (anchorId) tile.id = `${prefix}-menu-${anchorId}`;
         tile.setAttribute('data-neko-avatar-popup-action', 'settings-menu');
-        tile.appendChild(icon(iconName));
+        tile.appendChild(icon(iconName, '', true));
         tile.appendChild(textNode('span', '', key, fallback));
         onActivate(tile, onClick);
         return tile;
@@ -964,6 +969,16 @@
                     // 它的文字由多语言模块管，样式里把字藏起来只留箭头；说明放进悬停提示
                     enter.title = tr('theater.marketEnter', enter.textContent || '');
                     enter.setAttribute('data-i18n-title', 'theater.marketEnter');
+                    // 箭头是登记表的 chev-right。多语言模块刷新时会整个改写带 data-i18n 那个元素的文字，
+                    // 所以把字挪进里面一个 span（键跟着挪过去），图标放在它旁边，刷新时不会被冲掉
+                    if (enter.hasAttribute('data-i18n')) {
+                        const words = el('span', 'nk-topic__words', enter.textContent);
+                        words.setAttribute('data-i18n', enter.getAttribute('data-i18n'));
+                        enter.removeAttribute('data-i18n');
+                        enter.textContent = '';
+                        enter.appendChild(words);
+                    }
+                    enter.appendChild(icon('chev-right', 'nk-topic__glyph nk-icon--xs'));
                 }
                 if (config.mode === 'personal') {
                     chip.appendChild(topicLink(
@@ -1888,7 +1903,7 @@
         general: { icon: 'user', titleKey: 'avatarMenu.settings.character.card', title: '角色卡', hintKey: 'avatarMenu.settings.character.cardHint', hint: '名字、性格、背景故事' },
         manage: { icon: 'cat', hintKey: 'avatarMenu.settings.character.modelHint', hint: '换模型，调位置和大小' },
         'voice-clone': { icon: 'mic', hintKey: 'avatarMenu.settings.character.voiceHint', hint: '给她换一副嗓音' },
-        'emote-maker': { icon: 'chat', hintKey: 'avatarMenu.settings.character.emoteHint', hint: '做她的专属表情包' }
+        'emote-maker': { icon: 'sticker', hintKey: 'avatarMenu.settings.character.emoteHint', hint: '做她的专属表情包' }
     };
 
     // 没有管理器时的入口卡：[上面那张表里的键, 壳那边的页面名, 卡名的文案键, 卡名]
@@ -1902,7 +1917,7 @@
     function buildCard(iconName, titleKey, title, hintKey, hint, onClick) {
         const card = el('button', 'nk-card nk-set__card');
         card.type = 'button';
-        card.appendChild(icon(iconName));
+        card.appendChild(icon(iconName, '', true));
         card.appendChild(textNode('span', 'nk-set__card-title', titleKey, title));
         card.appendChild(textNode('span', 'nk-set__card-hint', hintKey, hint));
         card.appendChild(icon('external'));
@@ -2593,6 +2608,8 @@
                 if (built[candidate.id]) built[candidate.id].hidden = candidate.id !== section.id;
                 navButtons[candidate.id].toggleAttribute('aria-current', false);
                 navButtons[candidate.id].classList.remove('nk-starcorner');
+                const glyph = navButtons[candidate.id].querySelector(':scope > .nk-icon');
+                if (glyph) glyph.classList.toggle('nk-icon--mono', candidate.id === section.id);   // 点亮的那一项：入口图标收成一个颜色（亮起认的是 aria-current，样式库认不出）
             });
             navButtons[section.id].setAttribute('aria-current', 'page');
             // 当前所在的那一项带星角（样式库的通用件）
@@ -2628,7 +2645,7 @@
             const button = el('button', 'nk-set__navbtn');
             button.type = 'button';
             button.setAttribute('data-nk-nav', section.id);
-            button.appendChild(icon(section.icon));
+            button.appendChild(icon(section.icon, '', true));
             button.appendChild(textNode('span', '', section.titleKey, section.title));
             onActivate(button, () => show(section.id));
             nav.appendChild(button);

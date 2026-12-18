@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" id="jukebox-window-css" href="/static/css/jukebox_window.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
 
@@ -243,27 +244,10 @@
             var settingsBtn = container.querySelector('.jukebox-settings');
             if (settingsBtn) {
                 settingsBtn.classList.add('nk-btn', 'nk-btn--ghost', 'nk-btn--sm');
-                var settingsIcon = settingsBtn.querySelector('.jukebox-settings-icon');
-                if (settingsIcon) {
-                    settingsIcon.innerHTML =
-                        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-                        '<path d="M4 6h16M4 12h10M4 18h14"/><circle cx="17" cy="12" r="2.2"/></svg>';
-                }
+                // 图标由 shell.js 用登记表 sliders 画好了，这里不再另盖一份
             }
 
-            var minBtn = container.querySelector('.jukebox-minimize');
-            if (minBtn) {
-                minBtn.innerHTML =
-                    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
-                    '<path d="M6 12h12"/></svg>';
-            }
-
-            var closeBtn = container.querySelector('.jukebox-close');
-            if (closeBtn) {
-                closeBtn.innerHTML =
-                    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
-                    '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>';
-            }
+            // 最小化、关闭两颗窗口钮的图标由 shell.js 用登记表 win-min / x 画好了，这里不再另盖一份
 
             function syncNoticePreview() {
                 var previewEl = container.querySelector('.jukebox-notice-preview');
@@ -302,6 +286,9 @@
                 preview.className = 'jukebox-notice-preview';
                 summary.appendChild(dot);
                 summary.appendChild(preview);
+                if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+                    summary.appendChild(window.NekoIcons.create('chev-down', { className: 'jukebox-notice-caret nk-icon--xs' }));
+                }
                 notice.parentNode.insertBefore(details, notice);
                 details.appendChild(summary);
                 details.appendChild(notice);
@@ -354,10 +341,10 @@
                 var tooltipText = (window.Jukebox && typeof window.Jukebox.getSongSortLockTooltip === 'function')
                     ? window.Jukebox.getSongSortLockTooltip()
                     : labelText;
-                var iconSvg = unlocked
-                    ? '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>'
-                    : '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6v12M8 6l-3 3M8 6l3 3M16 18V6M16 18l-3-3M16 18l3-3"/></svg>';
-                btn.innerHTML = iconSvg;
+                // 锁 / 开锁：和首页内嵌同一套登记表图标（core.js 的 setButtonIcon 原地换）
+                if (window.Jukebox && typeof window.Jukebox.setButtonIcon === 'function') {
+                    window.Jukebox.setButtonIcon(btn, unlocked ? 'unlock' : 'lock', 'nk-icon--xs');
+                }
                 btn.setAttribute('aria-label', labelText);
                 btn.removeAttribute('title');
                 btn.dataset.tooltip = tooltipText;

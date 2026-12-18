@@ -345,8 +345,9 @@
             '#' + CARD_ID + ' button { border: 0; border-radius: 999px; padding: 7px 14px; cursor: pointer;',
             '  font: inherit; font-size: 13px; background: rgba(98, 160, 217, 0.14); color: #14385d; }',
             '#' + CARD_ID + ' button.neko-tq-take { background: #3d8bd9; color: #fff; }',
-            '#' + CARD_ID + ' button.neko-tq-hide { position: absolute; top: 8px; right: 10px; padding: 2px 8px;',
-            '  background: transparent; font-size: 16px; line-height: 1; }'
+            '#' + CARD_ID + ' button.neko-tq-hide { position: absolute; top: 6px; right: 8px; width: 24px; height: 24px;',
+            '  padding: 0; display: grid; place-items: center; background: transparent; font-size: 16px; line-height: 1; }',
+            '#' + CARD_ID + ' button.neko-tq-hide svg { display: block; width: 16px; height: 16px; pointer-events: none; }'
         ].join('\n');
         (document.head || document.documentElement).appendChild(style);
     }
@@ -463,7 +464,16 @@
         var card = ensureCard();
         card.setAttribute('data-mode', mode);
         var hide = card.querySelector('.neko-tq-hide');
-        hide.textContent = '×';
+        // 收起的叉走图标登记表（x）；登记表没加载时退回字符
+        var icons = window.NekoIcons;
+        if (icons && typeof icons.create === 'function') {
+            if (!hide.querySelector('svg')) {
+                hide.textContent = '';
+                hide.appendChild(icons.create('x'));
+            }
+        } else {
+            hide.textContent = '×';
+        }
         hide.setAttribute('aria-label', tr('hideCard', '收起'));
         card.querySelector('.neko-tq-text').textContent = text;
         var cancel = card.querySelector('.neko-tq-cancel');

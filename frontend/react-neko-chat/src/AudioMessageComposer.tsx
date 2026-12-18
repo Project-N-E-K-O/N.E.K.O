@@ -150,7 +150,11 @@ export function useAudioMessageComposer({ target, disabled, send }: Props) {
   };
 }
 
-export default function AudioMessageComposer({ composer }: { composer: ReturnType<typeof useAudioMessageComposer> }) {
+// entryMic：话筒按入口图标画（full 形态 22px）；compact 形态 20px 是小图标，不传，只出细线
+export default function AudioMessageComposer({ composer, entryMic = false }: {
+  composer: ReturnType<typeof useAudioMessageComposer>;
+  entryMic?: boolean;
+}) {
   const {
     phase, preview, beganAt, durationSeconds, error, audio, disabled, active,
     start, stop, submit, cancel,
@@ -201,9 +205,8 @@ export default function AudioMessageComposer({ composer }: { composer: ReturnTyp
     {phase === 'idle' ? <button type="button" className="composer-tool-btn audio-message-mic"
       aria-label={recordLabel} title={recordLabel}
       disabled={disabled} onClick={() => { void start(); }}>
-      <span className="audio-message-mic-glyph" aria-hidden="true" />
-      {/* 线描话筒（和样式库同一套）。默认藏着，换成晴窗 / 星辉样子的形态里显出来、把上面 CSS 画的那颗藏掉 */}
-      <NekoIcon name="mic" className="audio-message-mic-icon" />
+      {/* 登记表的话筒。full 形态 22px 按入口图标画；compact 形态 20px 是小图标，只出细线 */}
+      <NekoIcon name="mic" entry={entryMic} className="audio-message-mic-icon" />
     </button> : <div className="audio-message-strip" data-recording={phase === 'recording' || undefined}>
       {phase === 'recording' ? (
         <>
@@ -223,16 +226,18 @@ export default function AudioMessageComposer({ composer }: { composer: ReturnTyp
           onEnded={() => setPlaying(false)} onError={() => setPlaying(false)} />
         <button type="button" className="audio-message-play" aria-label={playbackLabel}
           data-playing={playing} disabled={phase === 'sending'} onClick={togglePlayback}>
-          <span className="audio-message-play-icon" aria-hidden="true" />
+          <NekoIcon name={playing ? 'media-pause' : 'media-play'} className="audio-message-play-icon" />
           {duration}
         </button>
       </> : null}
       {phase === 'sending' ? <span className="audio-message-state" role="status">{i18n('chat.audioMessageSending', 'Sending…')}</span> : null}
       {phase !== 'sending' ? <button type="button" className="audio-message-cancel" onClick={cancel}
-        aria-label={cancelLabel} title={cancelLabel} /> : null}
+        aria-label={cancelLabel} title={cancelLabel}>
+        <NekoIcon name="x" className="audio-message-cancel-icon" />
+      </button> : null}
       {phase === 'recording' ? <button type="button" className="audio-message-stop"
         aria-label={stopLabel} title={stopLabel} onClick={() => { void stop(true); }}>
-        <span className="audio-message-stop-icon" aria-hidden="true" />
+        <NekoIcon name="media-stop" className="audio-message-stop-icon" />
         <span className="audio-message-stop-label">{stopLabel}</span>
       </button> : null}
       {phase === 'preview' ? <button type="button" className="audio-message-send" disabled={disabled}

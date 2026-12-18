@@ -3,7 +3,7 @@
     <figcaption v-if="label" class="authoring-small authoring-muted">{{ label }}</figcaption>
     <div class="authoring-guide-command__row">
       <code>{{ command }}</code>
-      <el-button size="small" :icon="copied ? Check : CopyDocument" @click="copy">
+      <el-button size="small" :icon="copied ? CheckIcon : CopyIcon" @click="copy">
         {{ copied ? guide.labels.copied : guide.labels.copy }}
       </el-button>
     </div>
@@ -15,8 +15,11 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { Check, CopyDocument } from '@element-plus/icons-vue'
+import { iconCheck, iconCopy } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { publishGuide } from '@/components/authoring/publishGuide'
+const CheckIcon = nekoElIcon(iconCheck)
+const CopyIcon = nekoElIcon(iconCopy)
 
 /** One command to run in a terminal, with a copy button. */
 const props = defineProps<{ command: string; label?: string; note?: string }>()

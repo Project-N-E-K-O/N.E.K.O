@@ -33,6 +33,7 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import { resolveAvatarToolDisplayName } from './avatar-tools/avatarToolNames';
 import type { LocalAvatarToolLimits } from './avatar-tools/localTools';
 import type { AvatarToolImageDraft } from './avatar-tools/avatarToolEditorModel';
@@ -290,24 +291,11 @@ const AvatarToolCurvedConnectionPreview = memo(function AvatarToolCurvedConnecti
 });
 
 function InteractionIcon({ kind }: { kind: AvatarToolInteractionDraft['kind'] }) {
-  return kind === 'mouse-click' ? (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5.2 3.8 18.6 12l-6.1 1.2-3.4 5.2L5.2 3.8Z" />
-    </svg>
-  ) : (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="7.4" />
-      <path d="M12 7.8v4.7l3.1 2" />
-    </svg>
-  );
+  return <NekoIcon name={kind === 'mouse-click' ? 'cursor' : 'clock'} className="avatar-tool-interaction-kind-icon" />;
 }
 
 function EdgeLineStyleIcon({ style }: { style: AvatarToolEdgeLineStyle }) {
-  return (
-    <svg viewBox="0 0 24 16" aria-hidden="true">
-      <path d={style === 'orthogonal' ? 'M2 13h7V3h13' : 'M2 13C8 13 8 3 14 3h8'} />
-    </svg>
-  );
+  return <NekoIcon name={style === 'orthogonal' ? 'route-elbow' : 'route-curve'} className="avatar-tool-edge-style-icon" />;
 }
 
 const AvatarToolInteractionNode = memo(function AvatarToolInteractionNode({
@@ -371,7 +359,7 @@ function AvatarToolInitialImagePreview({ image }: { image: AvatarToolImageDraft 
   const source = objectUrl || image?.imageUrl;
   return source
     ? <img src={source} alt="" />
-    : <span aria-hidden="true">＋</span>;
+    : <NekoIcon name="image" className="avatar-tool-initial-image-placeholder" />;
 }
 
 const AvatarToolInitialImageNode = memo(function AvatarToolInitialImageNode({
@@ -564,21 +552,12 @@ function saveEdgeLineStylePreference(style: AvatarToolEdgeLineStyle): void {
 }
 
 function OverviewMapIcon() {
-  return (
-    <svg className="avatar-tool-overview-map-icon" viewBox="0 0 20 20" aria-hidden="true">
-      <rect x="2.5" y="3" width="15" height="14" rx="2.5" />
-      <path d="m5.5 12 3-3 2.2 2.1 3.8-4" />
-      <circle cx="5.5" cy="7" r="1" />
-    </svg>
-  );
+  return <NekoIcon name="minimap" className="avatar-tool-overview-map-icon" />;
 }
 
+// 登记表 dock-corner 画的是左上角那一格，另外三个角靠样式翻转（框心就是格心，翻过去不跑位）
 function OverviewPositionIcon({ position }: { position: AvatarToolOverviewPosition }) {
-  return (
-    <span className={`avatar-tool-overview-position-icon is-${position}`} aria-hidden="true">
-      <span />
-    </span>
-  );
+  return <NekoIcon name="dock-corner" className={`avatar-tool-overview-position-icon is-${position}`} />;
 }
 
 export function AvatarToolInteractionCanvas({
@@ -1207,7 +1186,7 @@ export function AvatarToolInteractionCanvas({
                   title={i18n('chat.avatarToolOverviewHide', 'Hide overview')}
                   onClick={() => setOverview(false)}
                 >
-                  <span aria-hidden="true" className="avatar-tool-overview-collapse-icon" />
+                  <NekoIcon name="minus" className="avatar-tool-overview-collapse-icon" />
                 </button>
               </div>
               {overviewPositionMenuOpen ? (

@@ -1505,6 +1505,8 @@ def test_character_card_manager_master_profile_arrow_uses_bubble_style():
         'class="master-profile-header nk-btn nk-btn--secondary"',
         'aria-haspopup="dialog" aria-controls="master-profile-content"',
         'class="sidebar-entry-icon sidebar-profile-icon"',
+        # 圆底里的小人是登记表的 user 图标（以前是 ::before 蒙版）
+        'data-nk-icon="user"',
         'class="master-profile-content" id="master-profile-content"',
         'role="dialog" aria-modal="true"',
     ):
@@ -1513,7 +1515,7 @@ def test_character_card_manager_master_profile_arrow_uses_bubble_style():
     for expected in (
         ".master-profile-header.nk-btn",
         ".sidebar-entry-icon",
-        ".sidebar-profile-icon::before",
+        ".sidebar-entry-icon svg",
         ".master-profile-content.open",
     ):
         assert expected in css_source

@@ -957,6 +957,20 @@
             } else {
                 node = el('button', Object.assign({}, BUTTON, style || {}), label);
                 node.type = 'button';
+                // 旧样式里的行尾记号也走图标登记表；登记表没加载时退回字符（目前只有 external 一种）
+                if (iconName) {
+                    var icons = window.NekoIcons;
+                    if (icons && typeof icons.create === 'function') {
+                        var mark = icons.create(iconName, { className: 'nk-icon--xs' });
+                        mark.style.display = 'block';
+                        node.style.display = 'inline-flex';
+                        node.style.alignItems = 'center';
+                        node.style.gap = '4px';
+                        node.appendChild(mark);
+                    } else if (iconName === 'external') {
+                        node.textContent = (label == null ? '' : label) + ' \u2197';
+                    }
+                }
             }
             node.title = label;
             node._navOnly = Boolean(navOnly);
@@ -1373,9 +1387,9 @@
             send.dataset.askSend = 'true';
             say.appendChild(send);
             if (detailRef) {
-                var wordsDetailBtn = button(nk ? word('openDetailShort') : word('openDetailShort') + ' ↗', PLAIN, function () {
+                var wordsDetailBtn = button(word('openDetailShort'), PLAIN, function () {
                     openDetailFromAsk(options, shown);
-                }, true, 'secondary', nk ? 'external' : undefined);
+                }, true, 'secondary', 'external');
                 wordsDetailBtn.dataset.askAction = 'open-detail';
                 say.appendChild(wordsDetailBtn);
             }
@@ -1430,9 +1444,9 @@
             }
 
             if (detailRef) {
-                var heavyDetailBtn = button(nk ? word('openDetailShort') : word('openDetailShort') + ' ↗', PLAIN, function () {
+                var heavyDetailBtn = button(word('openDetailShort'), PLAIN, function () {
                     openDetailFromAsk(options, shown);
-                }, true, 'secondary', nk ? 'external' : undefined);
+                }, true, 'secondary', 'external');
                 heavyDetailBtn.dataset.askAction = 'open-detail';
                 heavyRow.appendChild(heavyDetailBtn);
             }

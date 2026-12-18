@@ -678,23 +678,13 @@ async function requestQR(config, platformKey) {
             collapseBtn.type = 'button';
             collapseBtn.id = 'qr-collapse-action';
             collapseBtn.className = 'qr-collapse-btn nk-btn nk-btn--ghost nk-btn--sm';
-            const svgNS = 'http://www.w3.org/2000/svg';
-            const chevronSvg = document.createElementNS(svgNS, 'svg');
-            chevronSvg.setAttribute('width', '12');
-            chevronSvg.setAttribute('height', '12');
-            chevronSvg.setAttribute('fill', 'none');
-            chevronSvg.setAttribute('stroke', 'currentColor');
-            chevronSvg.setAttribute('viewBox', '0 0 24 24');
-            const chevronPath = document.createElementNS(svgNS, 'path');
-            chevronPath.setAttribute('stroke-linecap', 'round');
-            chevronPath.setAttribute('stroke-linejoin', 'round');
-            chevronPath.setAttribute('stroke-width', '2');
-            chevronPath.setAttribute('d', 'M19 9l-7 7-7-7');
-            chevronSvg.appendChild(chevronPath);
+            // 「收起」：登记表 chev-down，样式表里转 180° 朝上（以前画的是朝下，方向反了）
             const collapseLabel = document.createElement('span');
             collapseLabel.setAttribute('data-i18n', 'common.collapse');
             collapseLabel.textContent = safeT('common.collapse', '收起');
-            collapseBtn.appendChild(chevronSvg);
+            if (window.NekoIcons) {
+                collapseBtn.appendChild(window.NekoIcons.create('chev-down', { className: 'nk-icon--sm qr-collapse-chev' }));
+            }
             collapseBtn.appendChild(collapseLabel);
 
             const scanTitle = document.createElement('div');
@@ -1452,7 +1442,8 @@ async function refreshStatusList({ reveal = false } = {}) {
                 delBtn.className = 'del-btn nk-btn nk-btn--danger nk-btn--sm';
                 delBtn.title = safeT('cookiesLogin.removeCredentials', '清除凭证');
                 delBtn.setAttribute('aria-label', safeT('cookiesLogin.removeCredentials', '清除凭证'));
-                delBtn.innerHTML = `<svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>`;
+                // 删除：登记表 trash
+                if (window.NekoIcons) delBtn.appendChild(window.NekoIcons.create('trash'));
                 delBtn.addEventListener('click', () => deleteCookie(key));
                 actionsWrapper.appendChild(delBtn);
             }

@@ -136,6 +136,7 @@ def _make_healthy_repo(
     _write_timed(root / "static/plugin-ui-sdk/display.js", "window.display = 1;\n", source_ns)
     _write_timed(root / "static/css/neko-ui.css", ":root { --nk-bg: #fff; }\n", source_ns)
     _write_timed(root / "static/neko-ui.js", "window.NekoUI = {};\n", source_ns)
+    _write_timed(root / "static/avatar/avatar-ui-icons.js", "window.NekoIcons = {};\n", source_ns)
     _write_timed(root / "static/assets/ui/icon.svg", "<svg></svg>\n", source_ns)
     _write_timed(root / "static/assets/tutorial/highlight/paw.png", b"\x89PNG", source_ns)
     _write_timed(root / "static/assets/tutorial/ghost-cursor/cursor.png", b"\x89PNG", source_ns)
@@ -390,6 +391,7 @@ def test_plugin_manager_entrypoint_rejects_parent_path_traversal(tmp_path: Path)
         ("plugin-manager", "static/plugin-ui-sdk/display.js"),
         ("plugin-manager", "static/css/neko-ui.css"),
         ("plugin-manager", "static/neko-ui.js"),
+        ("plugin-manager", "static/avatar/avatar-ui-icons.js"),
         ("plugin-manager", "static/assets/ui/icon.svg"),
         ("plugin-manager", "static/assets/tutorial/highlight/paw.png"),
         ("plugin-manager", "static/assets/tutorial/ghost-cursor/cursor.png"),

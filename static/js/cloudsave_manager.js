@@ -1495,11 +1495,10 @@
         expandButton.type = 'button';
         expandButton.className = 'cloudsave-item-expand';
 
-        const expandIcon = document.createElement('img');
-        expandIcon.className = 'cloudsave-item-expand-icon';
-        expandIcon.src = '/static/icons/dropdown_arrow.png';
-        expandIcon.alt = '';
-        expandButton.appendChild(expandIcon);
+        // 展开箭头：登记表 chev-down（static/avatar/avatar-ui-icons.js），展开时 CSS 转 180°
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            expandButton.appendChild(window.NekoIcons.create('chev-down', { className: 'cloudsave-item-expand-icon' }));
+        }
 
         const titleGroup = document.createElement('div');
         titleGroup.className = 'cloudsave-item-copy';

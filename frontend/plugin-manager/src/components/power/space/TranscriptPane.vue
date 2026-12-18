@@ -42,7 +42,7 @@
             </template>
             <p v-if="hitEntry.text" class="text">{{ hitEntry.text }}</p>
             <details v-for="(call, index) in hitEntry.calls" :key="index" class="call">
-              <summary>{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
+              <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
               <pre>{{ call.arguments }}</pre>
             </details>
           </template>
@@ -61,7 +61,7 @@
       <article v-for="entry in entries" :key="entry.at" class="entry" :class="`entry--${entry.role}`" :data-entry="entry.at" :data-role="entry.role">
         <!-- What the host told it by itself is part of the record, and folded: it is not what anyone said. -->
         <details v-if="entry.role === 'notice'" class="call">
-          <summary>{{ who(entry) }}<template v-if="entry.tool"> · {{ entry.tool }}</template></summary>
+          <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ who(entry) }}<template v-if="entry.tool"> · {{ entry.tool }}</template></summary>
           <pre>{{ entry.text }}</pre>
         </details>
         <template v-else>
@@ -73,7 +73,7 @@
         </template>
         <p v-if="entry.pictures" class="muted">{{ t('power.transcript.pictures', { count: entry.pictures }) }}</p>
         <details v-for="(call, index) in entry.calls" :key="index" class="call">
-          <summary>{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
+          <summary><NekoIcon :icon="iconChevDown" class="call__chev" />{{ t('power.transcript.calls', { tool: call.name }) }}</summary>
           <pre>{{ call.arguments }}</pre>
         </details>
         <el-button
@@ -87,6 +87,8 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTranscript, searchTranscript } from '@/api/console'
@@ -382,19 +384,17 @@ time.muted {
   display: none;
 }
 
-.call summary::before {
-  content: "";
+.call__chev {
   width: 12px;
   height: 12px;
   flex: none;
-  background: var(--nk-ink-3);
-  mask: var(--nk-caret-mask) center / contain no-repeat;
+  color: var(--nk-ink-3);
   transform: rotate(-90deg);
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.call[open] summary::before {
-  transform: rotate(0deg);
+.call[open] > summary > .call__chev {
+  transform: none;
 }
 
 .call summary:hover {
@@ -429,7 +429,7 @@ time.muted {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .call summary::before {
+  .call__chev {
     transition: none;
   }
 }

@@ -1685,8 +1685,11 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   pointer-events: auto;
 }
 
-.message-image-save svg {
+.message-image-save .message-image-save-icon {
+  display: block;
   flex-shrink: 0;
+  width: 16px;
+  height: 16px;
 }
 
 .message-image-save:hover:not([aria-disabled="true"]) {
@@ -2181,6 +2184,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   position: absolute;
   top: 4px;
   right: 4px;
+  display: inline-grid;
+  place-items: center;
   width: 18px;
   height: 18px;
   padding: 0;
@@ -2195,25 +2200,11 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   transition: background 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
 }
 
-.composer-attachment-remove::before,
-.composer-attachment-remove::after {
-  content: "";
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  top: 50%;
-  height: 1.5px;
-  border-radius: 999px;
-  background: currentColor;
-  transform-origin: center;
-}
-
-.composer-attachment-remove::before {
-  transform: translateY(-50%) rotate(45deg);
-}
-
-.composer-attachment-remove::after {
-  transform: translateY(-50%) rotate(-45deg);
+.composer-attachment-remove-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
 }
 
 .composer-attachment-remove:hover:not(:disabled) {
@@ -2347,43 +2338,12 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   color: var(--audio-ink);
 }
 
-.audio-message-mic-glyph {
-  position: relative;
-  width: 16px;
-  height: 18px;
-  background:
-    linear-gradient(currentColor, currentColor) center bottom / 7px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) center bottom / 1.5px 5px no-repeat;
-}
-
-.audio-message-mic-glyph::before,
-.audio-message-mic-glyph::after {
-  position: absolute;
-  left: 50%;
-  box-sizing: border-box;
-  transform: translateX(-50%);
-  border: 1.5px solid currentColor;
-  content: "";
-}
-
-.audio-message-mic-glyph::before {
-  top: 0;
-  width: 7px;
-  height: 11px;
-  border-radius: 5px;
-}
-
-.audio-message-mic-glyph::after {
-  top: 6px;
-  width: 13px;
-  height: 8px;
-  border-top: 0;
-  border-radius: 0 0 8px 8px;
-}
-
-/* 线描话筒（NekoIcon）默认不显示；换成晴窗 / 星辉样子的形态里自己打开它、藏掉上面 CSS 画的那颗 */
+/* 话筒（登记表 mic）。full 形态 22px，compact 形态 20px（各自在下面给尺寸） */
 .audio-message-mic-icon {
-  display: none;
+  display: block;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
 }
 
 .audio-message-strip {
@@ -2515,24 +2475,16 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   color: var(--audio-muted);
 }
 
-.audio-message-cancel::before,
-.audio-message-cancel::after {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 13px;
-  height: 1.5px;
-  border-radius: 1px;
-  background: currentColor;
-  content: "";
+.audio-message-strip .audio-message-cancel {
+  display: inline-grid;
+  place-items: center;
 }
 
-.audio-message-cancel::before {
-  transform: translate(-50%, -50%) rotate(45deg);
-}
-
-.audio-message-cancel::after {
-  transform: translate(-50%, -50%) rotate(-45deg);
+.audio-message-cancel-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
 }
 
 .audio-message-strip :is(.audio-message-stop, .audio-message-send) {
@@ -2551,11 +2503,10 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .audio-message-stop-icon {
-  width: 8px;
-  height: 8px;
+  display: block;
+  width: 14px;
+  height: 14px;
   flex: none;
-  border-radius: 2px;
-  background: currentColor;
 }
 
 .audio-message-stop-label {
@@ -2569,20 +2520,12 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   }
 }
 
+/* 播放 / 暂停（登记表 media-play / media-pause，同一个盒子，切换不跳）。三角已经在图里做过视觉居中 */
 .audio-message-play-icon {
-  width: 0;
-  height: 0;
+  display: block;
+  width: 14px;
+  height: 14px;
   flex: none;
-  border-block: 4px solid transparent;
-  border-inline-start: 6px solid currentColor;
-}
-
-[data-playing="true"] > .audio-message-play-icon {
-  box-sizing: border-box;
-  width: 7px;
-  height: 9px;
-  border: 0;
-  border-inline: 2px solid currentColor;
 }
 
 .message-audio-block {
@@ -2632,9 +2575,6 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   background: var(--audio-surface);
 }
 
-.message-audio-play-disc:not([data-playing="true"]) .audio-message-play-icon {
-  margin-inline-start: 1px;
-}
 
 .message-audio-play .audio-message-track {
   width: 42px;
@@ -2655,8 +2595,12 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   margin-inline-start: auto;
   padding: 0;
   color: var(--audio-muted);
-  font-size: 18px;
-  line-height: 1;
+}
+
+.message-audio-more-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .message-audio-menu {
@@ -2870,25 +2814,10 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.composer-tool-clear-btn::before,
-.composer-tool-clear-btn::after {
-  content: "";
-  position: absolute;
-  left: 3px;
-  right: 3px;
-  top: 50%;
-  height: 1.5px;
-  border-radius: 999px;
-  background: currentColor;
-  transform-origin: center;
-}
-
-.composer-tool-clear-btn::before {
-  transform: translateY(-50%) rotate(45deg);
-}
-
-.composer-tool-clear-btn::after {
-  transform: translateY(-50%) rotate(-45deg);
+.composer-tool-clear-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
 }
 
 .composer-tool-clear-btn:hover {
@@ -3364,21 +3293,6 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   color: var(--nk-ink-2);
   box-shadow: var(--nk-shadow-1);
 }
-:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn::before {
-  left: 50%;
-  right: auto;
-  top: 50%;
-  width: 9px;
-  height: 9px;
-  border-radius: 0;
-  transform: translate(-50%, -50%);
-  background: currentColor;
-  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
-  mask: var(--nk-x-mask) center / contain no-repeat;
-}
-:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn::after {
-  content: none;
-}
 :root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn:hover {
   background: var(--nk-surface-solid);
   color: var(--nk-danger);
@@ -3500,21 +3414,6 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   opacity: 1;
   transform: none;
 }
-:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove::before {
-  left: 50%;
-  right: auto;
-  top: 50%;
-  width: 10px;
-  height: 10px;
-  border-radius: 0;
-  transform: translate(-50%, -50%);
-  background: currentColor;
-  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
-  mask: var(--nk-x-mask) center / contain no-repeat;
-}
-:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove::after {
-  content: none;
-}
 :root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove:hover:not(:disabled) {
   background: var(--nk-surface-solid);
   color: var(--nk-danger);
@@ -3606,19 +3505,9 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   color: var(--nk-primary-ink);
 }
 /* 话筒换成和工具钮同一套线描（CSS 画的那颗藏掉） */
-:root footer.composer-panel.chat-surface-mode-full .audio-message-mic-glyph {
-  display: none;
-}
 :root footer.composer-panel.chat-surface-mode-full .audio-message-mic-icon {
-  display: block;
   width: 22px;
   height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  pointer-events: none;
 }
 :root footer.composer-panel.chat-surface-mode-full .audio-message-strip {
   min-height: 48px;
@@ -3635,18 +3524,6 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   height: 32px;
   margin-inline-start: 0;
   border-radius: var(--nk-r-pill);
-}
-:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-cancel::before {
-  width: 14px;
-  height: 14px;
-  border-radius: 0;
-  background: currentColor;
-  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
-  mask: var(--nk-x-mask) center / contain no-repeat;
-  transform: translate(-50%, -50%);
-}
-:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-cancel::after {
-  content: none;
 }
 :root footer.composer-panel.chat-surface-mode-full .audio-message-clock {
   font: 500 var(--nk-fs-sm)/1 var(--nk-font-num);
@@ -3731,8 +3608,9 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .composer-icon-popover .full-avatar-tool-settings-icon {
-  width: 32px;
-  height: 32px;
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 .composer-icon-popover[data-avatar-tool-button-count="4"] .composer-icon-button:nth-child(1),
@@ -5502,20 +5380,10 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   outline-offset: 1px;
 }
 
-/* 话筒用线描图标那一颗，CSS 画的那颗藏掉 */
-.compact-chat-surface-frame .audio-message-mic-glyph {
-  display: none;
-}
-
+/* compact 的话筒 20px，算小图标：不按入口画（AudioMessageComposer 只在 full 形态给 entry），两个主题都是细线 */
 .compact-chat-surface-frame .audio-message-mic-icon {
-  display: block;
   width: 20px;
   height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* ---------- 录语音消息：铺满文字那一行 ---------- */
@@ -6393,7 +6261,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   box-sizing: border-box;
   min-width: 0;
   margin: 0;
-  padding: 6px 2px 5px;
+  padding: 5.5px 2px;
   border: 0;
   border-radius: var(--nk-r-row);
   background: transparent;
@@ -6543,7 +6411,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   min-width: 0;
   min-height: 58px;
   margin: 0;
-  padding: 7px 4px 6px;
+  padding: 6.5px 4px;
   border: 0;
   border-radius: var(--nk-r-row);
   background: transparent;
@@ -6665,9 +6533,13 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   height: 21px;
 }
 
+/* 插件钮开着（「保持」）：和别的圆钮一样，只把主色压深成文字色，粉色照旧 */
+.compact-tool-orb.is-active .compact-plugin-motif { --motif-primary: currentColor; }
+
 .compact-plugin-motif {
   --motif-day-mix: clamp(0, calc(var(--nk-refract-opacity, 0) / 0.78), 1);
-  --motif-primary: color-mix(in srgb, var(--nk-lit-a) 84%, var(--nk-primary-ink-base) 16%);
+  /* 晴窗的主色和入口图标的「纸」同一个蓝（样式库 --nk-icon-paper）；没有这个变量的配色退回原来的混色 */
+  --motif-primary: var(--nk-icon-paper, color-mix(in srgb, var(--nk-lit-a) 84%, var(--nk-primary-ink-base) 16%));
   --motif-secondary: color-mix(in srgb, var(--nk-pink) 76%, var(--nk-lit-b) 24%);
   --motif-blush: var(--nk-pink);
   --motif-line: color-mix(in srgb, var(--nk-ink) 76%, var(--nk-line-strong) 24%);
@@ -7068,9 +6940,10 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 .compact-plugin-pop-btn-icon {
+  display: block;
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
 }
 
 .compact-plugin-quick,
@@ -9227,8 +9100,8 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 
 .compact-export-preview-back-icon {
   display: block;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   pointer-events: none;
 }
 
@@ -9771,17 +9644,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   outline-offset: 2px;
 }
 
-.avatar-tool-manager-icon-button img {
-  display: none;
-}
-
-.avatar-tool-manager-icon-button::before {
-  content: "";
-  width: 14px;
-  height: 14px;
-  background: currentColor;
-  -webkit-mask: url('/static/icons/close_button.png') center / contain no-repeat;
-  mask: url('/static/icons/close_button.png') center / contain no-repeat;
+.avatar-tool-manager-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-manager-body {
@@ -9881,9 +9747,12 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   border-radius: var(--nk-r-pill);
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink-base);
-  font-size: var(--nk-fs-2xl);
-  font-weight: var(--nk-fw-thin);
-  line-height: 1;
+}
+
+.avatar-tool-manager-create-plus > .nk-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 /* ---------- 编辑器工作台容器（内嵌弹窗 / 独立页共用） ---------- */
@@ -9926,9 +9795,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   text-indent: 0;
 }
 
-.avatar-tool-workspace-back span {
-  font-size: var(--nk-fs-md);
-  line-height: 1;
+.avatar-tool-workspace-back-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-workspace-back:focus-visible,
@@ -10082,13 +9952,11 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 }
 
 .avatar-tool-privacy-caret {
+  display: block;
   flex: none;
-  width: 12px;
-  height: 12px;
-  background: currentColor;
+  width: 16px;
+  height: 16px;
   opacity: 0.72;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-  mask: var(--nk-caret-mask) center / contain no-repeat;
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
@@ -10224,27 +10092,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   line-height: 1;
 }
 
-.avatar-tool-interaction-add button svg,
-.avatar-tool-interaction-node-icon svg {
-  width: 14px;
-  height: 14px;
-  overflow: visible;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-}
-
-.avatar-tool-interaction-add button svg path:first-child,
-.avatar-tool-interaction-node-icon svg path:first-child {
-  fill: currentColor;
-  stroke: currentColor;
-}
-
-.avatar-tool-interaction-add button svg circle,
-.avatar-tool-interaction-node-icon svg circle {
-  fill: none;
+.avatar-tool-interaction-kind-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-preset-picker {
@@ -10273,14 +10124,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   line-height: 1;
 }
 
-.avatar-tool-preset-trigger svg {
+.avatar-tool-preset-icon {
+  display: block;
   width: 16px;
   height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.6;
 }
 
 .avatar-tool-preset-trigger[aria-expanded="true"] {
@@ -10406,7 +10253,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   background: var(--nk-surface-sunken);
 }
 
-.avatar-tool-preset-guide-images > span:not(.avatar-tool-preset-guide-repeat) {
+.avatar-tool-preset-guide-images > span {
   display: inline-flex;
   align-items: center;
   gap: var(--nk-s-2);
@@ -10420,9 +10267,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 
 .avatar-tool-preset-guide-arrow,
 .avatar-tool-preset-guide-repeat {
+  display: block;
+  width: 16px;
+  height: 16px;
   color: var(--nk-primary-ink);
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
 }
 
 .avatar-tool-preset-guide-flow {
@@ -10482,15 +10330,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   cursor: pointer;
 }
 
-.avatar-tool-edge-style svg {
+.avatar-tool-edge-style-icon {
+  display: block;
   width: 20px;
-  height: 14px;
-  overflow: visible;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
+  height: 20px;
 }
 
 /* ---------- 画布节点 ---------- */
@@ -10752,6 +10595,12 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   font-size: var(--nk-fs-xl);
 }
 
+.avatar-tool-initial-image-placeholder {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
 .avatar-tool-initial-image-preview img {
   display: block;
   width: 100%;
@@ -10889,13 +10738,9 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 }
 
 .avatar-tool-overview-map-icon {
+  display: block;
   width: 16px;
   height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.5;
 }
 
 .avatar-tool-overview-position-trigger,
@@ -10949,10 +10794,9 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 }
 
 .avatar-tool-overview-collapse-icon {
-  width: 10px;
-  height: 2px;
-  border-radius: var(--nk-r-pill);
-  background: currentColor;
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-overview-open {
@@ -11042,28 +10886,16 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 }
 
 .avatar-tool-overview-position-icon {
-  position: relative;
   display: block;
-  width: 16px;
-  height: 12px;
-  box-sizing: border-box;
-  border: 1px solid currentColor;
-  border-radius: 3px;
+  width: 20px;
+  height: 20px;
   opacity: 0.78;
 }
 
-.avatar-tool-overview-position-icon > span {
-  position: absolute;
-  width: 5px;
-  height: 4px;
-  border-radius: 1px;
-  background: currentColor;
-}
-
-.avatar-tool-overview-position-icon.is-top-left > span { left: 2px; top: 2px; }
-.avatar-tool-overview-position-icon.is-top-right > span { right: 2px; top: 2px; }
-.avatar-tool-overview-position-icon.is-bottom-left > span { left: 2px; bottom: 2px; }
-.avatar-tool-overview-position-icon.is-bottom-right > span { right: 2px; bottom: 2px; }
+/* 登记表 dock-corner 画的是左上角，另外三个角翻过去 */
+.avatar-tool-overview-position-icon.is-top-right { transform: scaleX(-1); }
+.avatar-tool-overview-position-icon.is-bottom-left { transform: scaleY(-1); }
+.avatar-tool-overview-position-icon.is-bottom-right { transform: scale(-1, -1); }
 
 .avatar-tool-workspace-empty {
   position: absolute;
@@ -11429,31 +11261,25 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .avatar-tool-editable-name > input {
   width: auto;
   min-width: 6ch;
-  max-width: calc(100% - 20px);
+  max-width: calc(100% - 22px);
   flex: 0 1 auto;
   field-sizing: content;
 }
 
-/* 保留原 img 节点以兼容单测断言，视觉用单色线性 SVG 蒙版自动跟随日夜配色 */
+/* 名字后面那支笔：登记表 edit，平时淡、悬停或在改时跟主色 */
 .avatar-tool-editable-name-icon {
-  display: none;
-}
-
-.avatar-tool-editable-name::after {
-  content: "";
-  width: 14px;
-  height: 14px;
+  display: block;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
-  background: var(--nk-ink-3);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20h9'/%3E%3Cpath d='M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20h9'/%3E%3Cpath d='M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  color: var(--nk-ink-3);
   pointer-events: none;
-  transition: background-color var(--nk-t-base) var(--nk-ease);
+  transition: color var(--nk-t-base) var(--nk-ease);
 }
 
-.avatar-tool-editable-name:hover::after,
-.avatar-tool-editable-name:focus-within::after {
-  background: var(--nk-primary-ink);
+.avatar-tool-editable-name:hover .avatar-tool-editable-name-icon,
+.avatar-tool-editable-name:focus-within .avatar-tool-editable-name-icon {
+  color: var(--nk-primary-ink);
 }
 
 .avatar-tool-interaction-name-input::placeholder,
@@ -11521,6 +11347,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 .avatar-tool-select-wrap::after {
+  /* 原生下拉框的箭头只能画在伪元素上：蒙版是样式库的 --nk-caret-mask，和登记表 chev-down 同形 */
   content: "";
   position: absolute;
   top: 50%;
@@ -11596,14 +11423,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   object-fit: contain;
 }
 
-.avatar-tool-interaction-image-preview svg {
+.avatar-tool-interaction-image-placeholder {
+  display: block;
   width: 22px;
   height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.5;
 }
 
 .avatar-tool-interaction-field select:hover:not(:disabled),
@@ -11707,14 +11530,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   color: var(--nk-primary-ink);
 }
 
-.avatar-tool-interaction-inspector-empty > span svg {
+.avatar-tool-interaction-inspector-empty-icon {
+  display: block;
   width: 24px;
   height: 24px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.7;
 }
 
 .avatar-tool-interaction-inspector-empty strong {
@@ -12020,6 +11839,12 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   font-size: var(--nk-fs-xl);
 }
 
+.avatar-tool-image-card-placeholder {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
 .avatar-tool-image-card-preview img {
   position: absolute;
   inset: 0;
@@ -12219,9 +12044,12 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   border-radius: var(--nk-r-pill);
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink);
-  font-size: var(--nk-fs-2xl);
-  font-weight: var(--nk-fw-thin);
-  line-height: 1;
+}
+
+.avatar-tool-image-add-card > span > .nk-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 .avatar-tool-image-add-card strong {
@@ -12470,22 +12298,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.avatar-tool-manager-remove::before,
-.avatar-tool-manager-remove::after {
-  content: "";
-  position: absolute;
-  width: 9px;
-  height: 1.5px;
-  border-radius: var(--nk-r-pill);
-  background: currentColor;
-}
-
-.avatar-tool-manager-remove::before {
-  transform: rotate(45deg);
-}
-
-.avatar-tool-manager-remove::after {
-  transform: rotate(-45deg);
+.avatar-tool-manager-remove-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-manager-remove:hover {
@@ -13510,7 +13326,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .nekopower-ask-setting-diff-before code, .nekopower-ask-setting-diff-after code { font: 12px/1.45 Consolas, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 .nekopower-ask-setting-diff-before code { opacity: .8; }
 .nekopower-ask-setting-diff-after code { font-weight: 600; }
-.nekopower-ask-setting-diff-arrow { opacity: .6; }
+.nekopower-ask-setting-diff-arrow { display: block; flex: none; align-self: center; width: 14px; height: 14px; opacity: .6; }
 [data-theme="dark"] .nekopower-ask-setting-badge { background: rgba(226, 164, 67, .22); color: #f0be67; }
 [data-theme="dark"] .nekopower-ask-setting-badge.is-persona { background: rgba(239, 138, 138, .2); color: #f4a4a4; }
 [data-theme="dark"] .nekopower-ask-setting-badge.is-low { background: rgba(141, 180, 255, .2); color: #a8c6ff; }
@@ -13533,7 +13349,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .proactive-recommendation-category { flex: none; }
 .proactive-recommendation-meta small { font: inherit; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .proactive-recommendation-icon { display: grid; place-items: center; width: 34px; height: 34px; margin-top: 1px; flex: none; border-radius: 11px; background: var(--recommendation-tint); color: var(--recommendation-accent); }
-.proactive-recommendation-icon svg { width: 20px; height: 20px; }
+/* 卡片上是 24px 的入口图标，气泡里是 18px 的细线 */
+.proactive-recommendation-icon .proactive-recommendation-glyph { display: block; width: 24px; height: 24px; }
 .proactive-recommendation-heading strong { font-size: 14px; font-weight: 600; line-height: 1.65; }
 .proactive-recommendation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 1px; }
 .proactive-recommendation .proactive-recommendation-action {
@@ -13542,7 +13359,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   border: 1px solid transparent; border-radius: 10px; font: inherit; font-size: 12px; line-height: 1.5; font-weight: 500;
   box-shadow: none; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease;
 }
-.proactive-recommendation-action svg { width: 15px; height: 15px; flex: none; }
+.proactive-recommendation-action svg { display: block; width: 16px; height: 16px; flex: none; }
 .proactive-recommendation .proactive-recommendation-accept { color: #39718d; background: var(--recommendation-tint); border-color: rgba(103, 163, 189, .18); }
 .proactive-recommendation .proactive-recommendation-skip { color: #637687; background: transparent; }
 .proactive-recommendation .proactive-recommendation-action:hover:not(:disabled) { transform: none; filter: none; background: #e0eff5; }
@@ -13556,7 +13373,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .proactive-recommendation-bubble { gap: 11px; }
 .proactive-recommendation-bubble .proactive-recommendation-heading { gap: 9px; }
 .proactive-recommendation-bubble .proactive-recommendation-icon { width: 26px; height: 26px; border-radius: 8px; }
-.proactive-recommendation-bubble .proactive-recommendation-icon svg { width: 17px; height: 17px; }
+.proactive-recommendation-bubble .proactive-recommendation-icon .proactive-recommendation-glyph { width: 18px; height: 18px; }
 .proactive-recommendation-bubble .proactive-recommendation-heading strong { font-size: 13px; line-height: 1.65; }
 .compact-proactive-recommendation-prompt:has(> .proactive-recommendation-bubble) { padding: 14px; border-color: rgba(108, 151, 174, .18); box-shadow: 0 4px 14px rgba(34, 64, 82, .07); }
 [data-theme="dark"] .proactive-recommendation { --recommendation-text: var(--nts-rec-text, #e2e9ee); --recommendation-muted: #9aaab6; --recommendation-accent: #94c5da; --recommendation-tint: var(--nts-accent-bg, #304653); --recommendation-line: #41545f; }
@@ -13593,7 +13410,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
    button and every button in the row keeps the same height. */
 .mini-game-invite-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; margin-top: 12px; }
 .mini-game-invite-action { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px; min-width: 0; width: 100%; padding: 6px; border: 1px solid #bfcde2; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; font: inherit; font-size: 12px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; transition: opacity 120ms ease-out, box-shadow 120ms ease-out, background-color 120ms ease-out; }
-.mini-game-invite-choice-icon { display: block; flex: none; width: 14px; height: 14px; color: currentColor; }
+.mini-game-invite-choice-icon { display: block; flex: none; width: 16px; height: 16px; color: currentColor; }
 /* A label too long to sit beside its icon drops under it as a whole, so long
    words (ru/pt/es) are not split mid-word in a narrow button. */
 .mini-game-invite-action { flex-wrap: wrap; row-gap: 2px; }
@@ -13646,13 +13463,9 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   color: #43cafa;
   box-shadow: 0 0 7px rgba(67, 202, 250, .12);
 }
-.neko-recommendation-icon .recommendation-neko-artwork {
-  width: 24px;
-  height: 24px;
-  filter: drop-shadow(0 0 1.5px rgba(67, 202, 250, .35));
-}
-.music-recommendation-icon .recommendation-neko-artwork,
-.proactive-recommendation-bubble .neko-recommendation-icon .recommendation-neko-artwork { width: 20px; height: 20px; }
+/* 推荐卡头的图标（登记表 NekoIcon）：音乐推荐气泡 20px 细线，邀请卡 28px 入口图标 */
+.neko-recommendation-icon .recommendation-neko-artwork { display: block; }
+.music-recommendation-icon .recommendation-neko-artwork { width: 20px; height: 20px; }
 .mini-game-invite-icon .recommendation-neko-artwork { width: 28px; height: 28px; }
 
 /* Quiet edge tools: keep history geometry intact and share the cyan toolbar ink. */
@@ -13680,7 +13493,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   flex: 0 0 auto;
   width: 32px;
   height: 32px;
-  padding: 6px;
+  /* 不留内边距：20px 的图标放进 32px 的钮，靠 place-items 居中（原来 6px 内边距加 1px 边只剩 18px，图标被挤到右下 1px） */
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 50%;
   background: transparent;
@@ -13692,27 +13506,30 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   transition: background 160ms ease, border-color 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
 }
 
+/* 橡皮（登记表 eraser）和清完的勾（check）叠在同一格里，按 data-cleared 换着显 */
 .chat-clear-screen-art {
+  display: grid;
   width: 20px;
   height: 20px;
-  overflow: visible;
   pointer-events: none;
 }
 
-.chat-clear-screen-brush {
-  transform-origin: 12px 12px;
-  transition: transform 180ms ease, opacity 140ms ease;
+.chat-clear-screen-art > .nk-icon {
+  grid-area: 1 / 1;
+  display: block;
+  width: 20px;
+  height: 20px;
 }
 
-.chat-clear-screen-sparkles {
-  opacity: .65;
-  transition: opacity 180ms ease;
+.chat-clear-screen-brush {
+  transform-origin: 50% 50%;
+  transition: transform 180ms ease, opacity 140ms ease;
 }
 
 .chat-clear-screen-check {
   opacity: 0;
-  stroke-dasharray: 18;
-  stroke-dashoffset: 18;
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
   transition: opacity 140ms ease, stroke-dashoffset 240ms ease;
 }
 
@@ -13725,10 +13542,6 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 .chat-clear-screen-button:hover:not(:disabled) .chat-clear-screen-brush {
   transform: rotate(-10deg) translateY(-1px);
-}
-
-.chat-clear-screen-button:hover:not(:disabled) .chat-clear-screen-sparkles {
-  opacity: 1;
 }
 
 .chat-clear-screen-button:focus-visible {
@@ -13750,8 +13563,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   background: rgba(79, 204, 235, .1);
 }
 
-.chat-clear-screen-button[data-cleared="true"] .chat-clear-screen-brush,
-.chat-clear-screen-button[data-cleared="true"] .chat-clear-screen-sparkles {
+.chat-clear-screen-button[data-cleared="true"] .chat-clear-screen-brush {
   opacity: 0;
 }
 
@@ -13807,7 +13619,6 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 @media (prefers-reduced-motion: reduce) {
   .chat-clear-screen-button,
   .chat-clear-screen-brush,
-  .chat-clear-screen-sparkles,
   .chat-clear-screen-check {
     transition: none;
   }
@@ -13869,6 +13680,19 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 [data-theme="dark"] .message-code-copy-button.is-copied {
   border-color: #6fcf8d;
   color: #6fcf8d;
+}
+
+/* 按钮文字后面跟一个「在外部打开」小图标（登记表 external）：图标和字一起居中 */
+:root:root .has-trailing-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-trailing-icon {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 /* ======================== NekoPower Ask Deep Link ======================== */
@@ -15999,15 +15823,6 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   box-shadow: none;
 }
 
-:root:root .neko-recommendation-icon .recommendation-neko-artwork {
-  filter: none;
-  stroke: var(--nk-on-lit);
-}
-
-:root:root .neko-recommendation-icon .recommendation-neko-cutout {
-  fill: var(--nk-on-lit);
-}
-
 /* 小游戏 / 一起看 / 小剧场邀请卡 */
 :root:root .mini-game-invite {
   border: var(--nk-stroke) solid var(--nk-line-strong);
@@ -16185,8 +16000,9 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 :root:root .music-recommendation-btn-icon {
-  width: 15px;
-  height: 15px;
+  display: block;
+  width: 16px;
+  height: 16px;
   flex: none;
 }
 

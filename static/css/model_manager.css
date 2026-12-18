@@ -17,24 +17,9 @@
   --mm-divider: color-mix(in srgb, var(--nk-line) 46%, transparent);
   --mm-ctl-border: color-mix(in srgb, var(--nk-line-strong) 58%, var(--nk-line));
 
-  /* 1.5px 线性矢量图标蒙版（仅用于 mask，颜色统一取 --nk-*） */
-  --mm-ico-back: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 18l-6-6 6-6'/%3E%3C/svg%3E");
-  --mm-ico-model: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z'/%3E%3Cpath d='M12 12l8-4.5M12 12v9M12 12L4 7.5'/%3E%3C/svg%3E");
-  --mm-ico-import: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11'/%3E%3Cpath d='M7.5 8.5L12 4l4.5 4.5'/%3E%3Cpath d='M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'/%3E%3C/svg%3E");
-  --mm-ico-delete: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16'/%3E%3Cpath d='M10 4h4'/%3E%3Cpath d='M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13'/%3E%3Cpath d='M10 11v6M14 11v6'/%3E%3C/svg%3E");
-  --mm-ico-motion: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='5.5' r='2'/%3E%3Cpath d='M7 10.5l5-1.5 5 1.5'/%3E%3Cpath d='M12 9v5.5l-3.5 5.5M12 14.5l3.5 5.5'/%3E%3C/svg%3E");
-  --mm-ico-expr: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3Cpath d='M9 10h.01M15 10h.01'/%3E%3Cpath d='M8.5 14.5a4 4 0 0 0 7 0'/%3E%3C/svg%3E");
-  --mm-ico-pin: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 17v5'/%3E%3Cpath d='M9 4h6l1 6 3 2v2H5v-2l3-2 1-6z'/%3E%3C/svg%3E");
-  --mm-ico-play: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolygon points='7 5 19 12 7 19 7 5'/%3E%3C/svg%3E");
-  --mm-ico-pause: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5v14M15 5v14'/%3E%3C/svg%3E");
-  --mm-ico-download: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11'/%3E%3Cpath d='M7.5 11.5L12 16l4.5-4.5'/%3E%3Cpath d='M4 19h16'/%3E%3C/svg%3E");
-  --mm-ico-spinner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M21 12a9 9 0 1 1-6.2-8.55'/%3E%3C/svg%3E");
-  --mm-ico-emotion: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z'/%3E%3Cpath d='M18.5 16.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z'/%3E%3C/svg%3E");
-  --mm-ico-sliders: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3Ccircle cx='9' cy='7' r='2' fill='%23000'/%3E%3Ccircle cx='15' cy='12' r='2' fill='%23000'/%3E%3Ccircle cx='11' cy='17' r='2' fill='%23000'/%3E%3C/svg%3E");
-  --mm-ico-touch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 11V5.5a1.5 1.5 0 0 1 3 0V11'/%3E%3Cpath d='M12 10.5V7a1.5 1.5 0 0 1 3 0v4.5'/%3E%3Cpath d='M15 11.5V9a1.5 1.5 0 0 1 3 0v5.5a6 6 0 0 1-6 6h-1.2a5.5 5.5 0 0 1-4.8-2.8L4.2 14a1.5 1.5 0 0 1 2.4-1.8L9 14.5'/%3E%3C/svg%3E");
-  --mm-ico-talk: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12v-1a8 8 0 0 1 16 0v1'/%3E%3Cpath d='M8 15h.01M12 15h.01M16 15h.01'/%3E%3Crect x='5' y='11' width='14' height='8' rx='3'/%3E%3C/svg%3E");
-  --mm-ico-state: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='5' width='16' height='14' rx='3'/%3E%3Cpath d='M4 11h16M10 11v8'/%3E%3C/svg%3E");
-  --mm-ico-chevron-neutral: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='rgb(138,138,148)' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
+  /* 原生下拉框（select）右边的小箭头：只能画在背景图里，和登记表 chev-down 同形（线宽 1.5、圆头圆角）。
+     背景图拿不到 currentColor，颜色只好写在图里（日夜同一个中性灰） */
+  --mm-ico-chevron-neutral: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='rgb(138,138,148)' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9L12 15L6 9'/%3E%3C/svg%3E");
 }
 
 /* ---------- 1. 整窗画布布局 ---------- */
@@ -93,10 +78,6 @@ body.model-manager-page .mm-page-header {
 .mm-status-pill .nk-status-dot--error {
   --nk-status-dot-color: var(--nk-danger);
   background: var(--nk-danger);
-}
-
-.mm-status-pill .reminder-icon {
-  display: none;
 }
 
 #status-text {
@@ -162,19 +143,8 @@ body.model-manager-page .mm-page-header:has(
   color: var(--nk-ink);
 }
 
-.mm-back-btn::before {
-  content: "";
-  flex: none;
-  width: 15px;
-  height: 15px;
-  background: currentColor;
-  -webkit-mask: var(--mm-ico-back) center / contain no-repeat;
-          mask: var(--mm-ico-back) center / contain no-repeat;
-}
-
-.mm-back-btn .back-icon,
-.mm-back-btn .paw-icon {
-  display: none;
+.mm-back-btn .back-icon {
+  display: block;
 }
 
 /* ---------- 3. 左侧紧凑浮动工具卡（自适应内容高度，零拉满死白空洞） ---------- */
@@ -434,21 +404,17 @@ body.model-manager-page .mm-page-header:has(
   box-shadow: none;
 }
 
-.mm-select-trigger img {
-  display: none !important;
-}
-
-.mm-select-trigger::before {
-  content: "";
-  flex: none;
-  width: 14px;
-  height: 14px;
-  background: var(--nk-primary-ink-base);
+/* 行首图标：登记表的 svg（模板里写占位，没有时 DropdownManager 补一颗） */
+.mm-select-trigger .mm-lead-icon,
+.mm-nav-row .mm-lead-icon,
+#touch-anim-btn .mm-lead-icon {
+  display: block;
+  color: var(--nk-primary-ink-base);
   opacity: 0.88;
-  -webkit-mask: var(--mm-ico-model) center / contain no-repeat;
-          mask: var(--mm-ico-model) center / contain no-repeat;
+  transition: opacity var(--nk-t-fast) ease;
 }
 
+/* 下拉框右边的小箭头：共享样式库的 --nk-caret-mask（和登记表 chev-down 同形） */
 .mm-select-trigger::after {
   content: "";
   position: absolute;
@@ -467,30 +433,6 @@ body.model-manager-page .mm-page-header:has(
 .mm-select-wrapper.is-open > .mm-select-trigger::after {
   transform: rotate(180deg);
   background: var(--nk-primary-ink-base);
-}
-
-/* 按功能区分前置图标 */
-#motion-select-btn::before,
-#vrm-animation-select-btn::before,
-#mmd-animation-select-btn::before {
-  -webkit-mask-image: var(--mm-ico-motion);
-          mask-image: var(--mm-ico-motion);
-}
-
-#expression-select-btn::before,
-#vrm-expression-select-btn::before {
-  -webkit-mask-image: var(--mm-ico-expr);
-          mask-image: var(--mm-ico-expr);
-}
-
-#persistent-expression-select-btn::before {
-  -webkit-mask-image: var(--mm-ico-pin);
-          mask-image: var(--mm-ico-pin);
-}
-
-#pngtuber-state-preview-select-btn::before {
-  -webkit-mask-image: var(--mm-ico-state);
-          mask-image: var(--mm-ico-state);
 }
 
 /* PNGTuber 未下载提示文字 */
@@ -524,7 +466,15 @@ body.model-manager-page .mm-page-header:has(
 :root:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) #upload-btn,
 :root:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) #model-workshop-btn {
   padding: 0 7px;
-  gap: 4px;
+  gap: 3px;
+}
+
+/* 西文这一排两颗钮挤在一行里（俄语「Мастерская моделей」最长）：图标从 16px 收到 14px、间距收 1px，
+   刚好把换成 16px 图标多占的 6px 还回去，字不被截断 */
+:root:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) #upload-btn > .nk-icon,
+:root:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) #model-workshop-btn > .nk-icon {
+  width: 14px;
+  height: 14px;
 }
 
 .mm-import-group,
@@ -552,10 +502,6 @@ body.model-manager-page .mm-page-header:has(
   letter-spacing: calc(var(--nk-ls, 1) * .04em);
   text-indent: 0;
   overflow: hidden;
-}
-
-.mm-action-btn img {
-  display: none !important;
 }
 
 /* #upload-btn 与 #model-workshop-btn 共享完全一致的几何、样式、伪元素图标与文字截断 */
@@ -590,16 +536,8 @@ body.model-manager-page .mm-page-header:has(
   cursor: pointer;
 }
 
-#upload-btn::before,
-#model-workshop-btn::before,
-#upload-mmd-animation-btn::before {
-  content: "";
-  flex: none;
-  width: 13px;
-  height: 13px;
-  background: currentColor;
-  -webkit-mask: var(--mm-ico-import) center / contain no-repeat;
-          mask: var(--mm-ico-import) center / contain no-repeat;
+.mm-action-btn > .nk-icon {
+  display: block;
 }
 
 #upload-btn span,
@@ -622,21 +560,14 @@ body.model-manager-page .mm-page-header:has(
   justify-content: center;
 }
 
-#pngtuber-talk-preview-btn::before {
-  content: "";
-  flex: none;
-  width: 15px;
-  height: 15px;
-  background: currentColor;
-  -webkit-mask: var(--mm-ico-talk) center / contain no-repeat;
-          mask: var(--mm-ico-talk) center / contain no-repeat;
-}
-
 #pngtuber-talk-preview-btn span {
   flex: 0 1 auto;
 }
 
 .mm-upload-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   min-height: 0;
   color: var(--nk-ink-2);
   font: 400 var(--nk-fs-xs)/1.45 var(--nk-font);
@@ -645,6 +576,14 @@ body.model-manager-page .mm-page-header:has(
 
 .mm-upload-status:empty {
   display: none;
+}
+
+.mm-upload-status__icon {
+  display: block;
+}
+
+.mm-upload-status > span {
+  min-width: 0;
 }
 
 .mm-upload-status[data-tone="info"] {
@@ -673,20 +612,6 @@ body.model-manager-page .mm-page-header:has(
   --nk-btn-r: 12px;
 }
 
-.mm-header-danger-btn img {
-  display: none !important;
-}
-
-.mm-header-danger-btn::before {
-  content: "";
-  flex: none;
-  width: 13px;
-  height: 13px;
-  background: currentColor;
-  -webkit-mask: var(--mm-ico-delete) center / contain no-repeat;
-          mask: var(--mm-ico-delete) center / contain no-repeat;
-}
-
 :root .mm-icon-action.nk-btn {
   flex: 0 0 32px;
   width: 32px;
@@ -700,47 +625,14 @@ body.model-manager-page .mm-page-header:has(
   --nk-btn-r: 16px;
 }
 
-.mm-icon-action img {
-  display: none !important;
+/* 图标钮里只有一颗登记表 svg：nk-btn 本身是 inline-flex 居中，svg 按块放，不靠行高 */
+.mm-header-danger-btn > .nk-icon,
+.mm-icon-action > .nk-icon {
+  display: block;
 }
 
-.mm-icon-action::before {
-  content: "";
-  flex: none;
-  width: 14px;
-  height: 14px;
-  background: currentColor;
-  -webkit-mask-position: center;
-          mask-position: center;
-  -webkit-mask-size: contain;
-          mask-size: contain;
-  -webkit-mask-repeat: no-repeat;
-          mask-repeat: no-repeat;
-}
-
-.mm-play-btn::before {
-  -webkit-mask-image: var(--mm-ico-play);
-          mask-image: var(--mm-ico-play);
-}
-
-.mm-play-btn.is-playing::before {
-  -webkit-mask-image: var(--mm-ico-pause);
-          mask-image: var(--mm-ico-pause);
-}
-
-.mm-delete-btn::before {
-  -webkit-mask-image: var(--mm-ico-delete);
-          mask-image: var(--mm-ico-delete);
-}
-
-#pngtuber-resource-action::before {
-  -webkit-mask-image: var(--mm-ico-download);
-          mask-image: var(--mm-ico-download);
-}
-
-#pngtuber-resource-action[data-mode="busy"]::before {
-  -webkit-mask-image: var(--mm-ico-spinner);
-          mask-image: var(--mm-ico-spinner);
+/* 下载中：图标换成 spinner（pngtuber-downloads.js），整颗匀速转 */
+#pngtuber-resource-action[data-mode="busy"] .mm-resource-icon {
   animation: mm-spin 0.9s linear infinite;
 }
 
@@ -789,18 +681,15 @@ body.model-manager-page .mm-page-header:has(
 }
 
 .mm-disclosure__icon {
+  display: block;
   flex: none;
-  width: 13px;
-  height: 13px;
-  background: var(--nk-ink-3);
-  -webkit-mask: var(--mm-ico-pin) center / contain no-repeat;
-          mask: var(--mm-ico-pin) center / contain no-repeat;
-  transition: background-color var(--nk-t-base) ease;
+  color: var(--nk-ink-3);
+  transition: color var(--nk-t-base) ease;
 }
 
 .mm-disclosure__summary:hover .mm-disclosure__icon,
 .mm-disclosure[open] > .mm-disclosure__summary .mm-disclosure__icon {
-  background: var(--nk-primary-ink-base);
+  color: var(--nk-primary-ink-base);
 }
 
 .mm-disclosure__title {
@@ -826,18 +715,15 @@ body.model-manager-page .mm-page-header:has(
 }
 
 .mm-disclosure__caret {
+  display: block;
   flex: none;
-  width: 10px;
-  height: 10px;
-  background: var(--nk-ink-3);
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
-  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+  color: var(--nk-ink-3);
+  transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease;
 }
 
 .mm-disclosure[open] > .mm-disclosure__summary .mm-disclosure__caret {
   transform: rotate(180deg);
-  background: var(--nk-primary-ink-base);
+  color: var(--nk-primary-ink-base);
 }
 
 .mm-disclosure__body {
@@ -881,7 +767,7 @@ body.model-manager-page .mm-page-header:has(
   width: 100%;
   height: 32px;
   min-height: 32px;
-  padding: 0 18px 0 8px;
+  padding: 0 16px 0 8px;
   margin: 0;
   border: 0;
   border-radius: var(--nk-r-row);
@@ -899,7 +785,7 @@ body.model-manager-page .mm-page-header:has(
 :root:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) .mm-nav-row,
 :root:is(:lang(en), :lang(ru), :lang(es), :lang(pt)) #touch-anim-btn {
   gap: 5px;
-  padding: 0 16px 0 7px;
+  padding: 0 14px 0 7px;
 }
 
 .mm-nav-row:hover,
@@ -914,65 +800,35 @@ body.model-manager-page .mm-page-header:has(
   transform: scale(0.985);
 }
 
-.mm-nav-row img,
-#touch-anim-btn img {
-  display: none !important;
-}
-
 .mm-nav-row .round-stroke-text,
 #touch-anim-btn .round-stroke-text {
   text-align: left;
 }
 
-.mm-nav-row::before,
-#touch-anim-btn::before {
-  content: "";
-  flex: none;
-  width: 14px;
-  height: 14px;
-  background: var(--nk-primary-ink-base);
-  opacity: 0.88;
-  -webkit-mask: var(--mm-ico-emotion) center / contain no-repeat;
-          mask: var(--mm-ico-emotion) center / contain no-repeat;
-  transition: opacity var(--nk-t-fast) ease;
-}
-
-.mm-nav-row:hover::before,
-#touch-anim-btn:hover::before {
+.mm-nav-row:hover .mm-lead-icon,
+#touch-anim-btn:hover .mm-lead-icon {
   opacity: 1;
 }
 
-#parameter-editor-btn::before {
-  -webkit-mask-image: var(--mm-ico-sliders);
-          mask-image: var(--mm-ico-sliders);
-}
-
-#touch-anim-btn::before {
-  -webkit-mask-image: var(--mm-ico-touch);
-          mask-image: var(--mm-ico-touch);
-}
-
-.mm-nav-row::after,
-#touch-anim-btn::after {
-  content: "";
+/* 行尾的「进入」箭头：登记表 chev-right（不再拿下箭头转 90°）。
+   放在行右边留出来的那段内边距里（和以前一样不占字的宽度：16px 的格子里折角墨迹只有中间 4px 宽，
+   跟着字排会把字挤掉 10px，西语、俄语的长文案会被截断），上下用 margin auto 居中 */
+.mm-nav-row__go {
+  display: block;
   position: absolute;
-  right: 6px;
-  top: 50%;
-  width: 9px;
-  height: 9px;
-  margin-top: -4.5px;
-  background: var(--nk-ink-3);
-  transform: rotate(-90deg);
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
-  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  margin-block: auto;
+  color: var(--nk-ink-3);
+  transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease;
   pointer-events: none;
 }
 
-.mm-nav-row:hover::after,
-#touch-anim-btn:hover::after {
-  transform: translateX(2px) rotate(-90deg);
-  background: var(--nk-primary-ink-base);
+.mm-nav-row:hover .mm-nav-row__go,
+#touch-anim-btn:hover .mm-nav-row__go {
+  transform: translateX(2px);
+  color: var(--nk-primary-ink-base);
 }
 
 /* ---------- 11. 常驻表情提示与列表 ---------- */
@@ -1233,8 +1089,8 @@ body.model-manager-page .mm-page-header:has(
   background-color: var(--nk-surface-solid);
   background-image: var(--mm-ico-chevron-neutral);
   background-repeat: no-repeat;
-  background-position: right 11px center;
-  background-size: 12px 12px;
+  background-position: right 9px center;
+  background-size: 16px 16px;
   color: var(--nk-ink);
   font: 400 var(--nk-fs-sm)/1 var(--nk-font);
   appearance: none;
@@ -1640,6 +1496,10 @@ body.model-manager-page .mm-modal-overlay .mm-modal-card .modal-close {
   line-height: 1;
   cursor: pointer;
   transition: background-color var(--nk-t-base), color var(--nk-t-base);
+}
+
+body.model-manager-page .mm-modal-overlay .mm-modal-card .modal-close > .nk-icon {
+  display: block;
 }
 
 body.model-manager-page .mm-modal-overlay .mm-modal-card .modal-close:hover {
@@ -2105,7 +1965,7 @@ body.nk.model-manager-page #neko-page-tutorial-skip-btn:hover {
   .model-type-dropdown,
   .mm-disclosure[open] > .mm-disclosure__body,
   .idle-animation-multiselect .idle-animation-options,
-  #pngtuber-resource-action[data-mode="busy"]::before {
+  #pngtuber-resource-action[data-mode="busy"] .mm-resource-icon {
     animation: none !important;
   }
 
@@ -2128,19 +1988,7 @@ body.nk.model-manager-page #neko-page-tutorial-skip-btn:hover {
     border: 1px solid ButtonText;
   }
 
-  .mm-select-trigger::before,
-  .mm-select-trigger::after,
-  .mm-nav-row::before,
-  .mm-nav-row::after,
-  #touch-anim-btn::before,
-  #touch-anim-btn::after,
-  .mm-disclosure__icon,
-  .mm-disclosure__caret,
-  .mm-header-danger-btn::before,
-  .mm-icon-action::before,
-  .mm-back-btn::before,
-  #upload-btn::before,
-  #model-workshop-btn::before {
+  .mm-select-trigger::after {
     background: ButtonText;
   }
 }

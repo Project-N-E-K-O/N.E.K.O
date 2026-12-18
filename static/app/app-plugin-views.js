@@ -160,7 +160,8 @@
                 if (selected) selected.focus();
             });
             if (hudSlots) close.className = 'nk-winbtn';
-            if (hudSlots) close.appendChild(window.NekoUI && window.NekoUI.icon ? window.NekoUI.icon('x') : document.createTextNode('×'));
+            // 关闭：登记表的 x（悬浮窗里 16px，见 agent-plugin-views.css）；没有登记表时退回字符 ×
+            if (window.NekoIcons) close.appendChild(window.NekoIcons.create('x', hudSlots ? undefined : { className: 'nk-icon--sm' }));
             else close.textContent = '×';
             navigation.append(tabs, close);
             if (hudSlots) hudSlots.tabs.appendChild(navigation);

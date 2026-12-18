@@ -345,7 +345,12 @@
         closeButton.type = 'button';
         closeButton.setAttribute('aria-label', translate('common.close', '关闭'));
         closeButton.setAttribute('title', translate('common.close', '关闭'));
-        closeButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+        // 叉走图标登记表（x）。这个脚本比登记表先加载，建钮时登记表可能还没到：那时先抄一份同形的路径
+        var icons = window.NekoIcons;
+        var xPath = icons && typeof icons.path === 'function' && icons.path('x')
+            ? icons.path('x')
+            : '<path d="M6 6L18 18M18 6L6 18"/>'; // 和登记表 x 同形
+        closeButton.innerHTML = '<svg class="nk-icon" viewBox="0 0 24 24" data-nk-icon="x" aria-hidden="true" focusable="false">' + xPath + '</svg>';
         closeButton.addEventListener('click', onClick || requestHostWindowClose);
         return closeButton;
     }

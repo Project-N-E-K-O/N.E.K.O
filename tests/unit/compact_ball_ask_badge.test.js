@@ -81,6 +81,15 @@ function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader
         dispatchEvent() { return true; },
         setTimeout() { return 1; },
         clearTimeout() {},
+        // 图标登记表（static/avatar/avatar-ui-icons.js）的最小替身：只记名字和额外的 class
+        NekoIcons: {
+            create(name, options) {
+                const svg = new FakeElement('svg');
+                svg.setAttribute('data-nk-icon', name);
+                svg.setAttribute('class', 'nk-icon' + (options && options.className ? ' ' + options.className : ''));
+                return svg;
+            },
+        },
     };
     const document = {
         createElement: (tagName) => new FakeElement(tagName),
@@ -121,7 +130,10 @@ test('a question waiting marks the ball, and the mark goes once it is answered o
     assert.equal(badges[0].getAttribute('aria-hidden'), 'true');
     // The task HUD's head mark for "waits for you": a lit circle with a question mark.
     assert.equal(badges[0].getAttribute('data-kind'), 'ask');
-    assert.match(String(badges[0].innerHTML), /<svg viewBox="0 0 16 16"/);
+    // 问号走图标登记表不带圈的 question（圈是记号自己的），线加粗
+    const askIcon = badges[0].children.at(-1);
+    assert.equal(askIcon.getAttribute('data-nk-icon'), 'question');
+    assert.match(String(askIcon.getAttribute('class')), /\bnk-icon--bold\b/);
     // What waits is listed at the top of the preview bubble; a hover text would sit on top of it.
     assert.equal(h.header.hasAttribute('data-neko-tooltip'), false);
 

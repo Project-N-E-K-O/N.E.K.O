@@ -959,30 +959,30 @@
     }
 
     // ======================== Toolbar ========================
-    var ICONS = {
-        select: '<path d="M5 3l13 6.4-5.4 1.6L9.6 18z"/>',
-        rect: '<rect x="4" y="6" width="16" height="12" rx="1.5"/>',
-        ellipse: '<ellipse cx="12" cy="12" rx="8" ry="6"/>',
-        arrow: '<path d="M5 19L18 6"/><path d="M11.5 6H18v6.5"/>',
-        pen: '<path d="M4 20l1.2-4L16 5.2l2.8 2.8L8 18.8z"/><path d="M14 7.2l2.8 2.8"/>',
-        highlighter: '<path d="M3 20h6"/><path d="M10.5 15.5l-3 3 1.5 1.5 3-1 7.5-7.5-2.5-2.5z"/><path d="M14.5 6.5l3 3"/>',
-        text: '<path d="M6 19l6-14 6 14"/><path d="M8.8 13.5h6.4"/>',
-        mosaic: '<rect x="5" y="5" width="4" height="4"/><rect x="13" y="5" width="4" height="4"/><rect x="9" y="9" width="4" height="4"/><rect x="5" y="13" width="4" height="4"/><rect x="13" y="13" width="4" height="4"/>',
-        watermark: '<path d="M4 18l4-12 4 12"/><path d="M14 18l4-12 4 12"/>',
-        undo: '<path d="M9 8L4 13l5 5"/><path d="M4 13h9.5a5.5 5.5 0 0 1 0 11H11"/>',
-        redo: '<path d="M15 8l5 5-5 5"/><path d="M20 13h-9.5a5.5 5.5 0 0 0 0 11H13"/>',
-        save: '<path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/>',
-        confirm: '<path d="M5 13l4.5 4.5L19 7"/>',
-        cancel: '<path d="M6 6l12 12M18 6L6 18"/>'
+    // 工具条图标走图标登记表（static/avatar/avatar-ui-icons.js）。左边是工具条自己的叫法，右边是登记表里的名字
+    var ICON_NAMES = {
+        select: 'cursor',
+        rect: 'shape-rect',
+        ellipse: 'shape-ellipse',
+        arrow: 'draw-arrow',
+        pen: 'pen',
+        highlighter: 'highlighter',
+        text: 'text',
+        mosaic: 'mosaic',
+        watermark: 'watermark',
+        undo: 'undo',
+        redo: 'redo',
+        save: 'download',
+        confirm: 'check',
+        cancel: 'x'
     };
 
     function svgIcon(name) {
-        var filled = (name === 'select' || name === 'mosaic');
-        var fill = filled ? 'currentColor' : 'none';
-        var stroke = filled ? 'none' : 'currentColor';
-        return '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="' +
-            fill + '" stroke="' + stroke + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-            (ICONS[name] || '') + '</svg>';
+        var icon = ICON_NAMES[name] || name;
+        var icons = window.NekoIcons;
+        var inner = icons && typeof icons.path === 'function' ? icons.path(icon) : '';
+        return '<svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-nk-icon="' +
+            icon + '">' + inner + '</svg>';
     }
 
     function divider() {

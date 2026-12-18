@@ -207,7 +207,7 @@ describe('avatar tool editor interaction flow', () => {
     const interactionName = screen.getByLabelText('Interaction name');
     expect(interactionName.closest('label')).toHaveAttribute('title', 'Click the name to rename');
     expect(interactionName.closest('label')?.querySelector('.avatar-tool-editable-name-icon'))
-      .toHaveAttribute('src', '/static/icons/edit.png');
+      .toHaveAttribute('data-nk-icon', 'edit');
     fireEvent.change(interactionName, { target: { value: 'Wave hello' } });
     expect(screen.getByText('Wave hello')).toBeVisible();
     fireEvent.change(screen.getByLabelText('Interaction name'), { target: { value: '' } });

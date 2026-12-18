@@ -261,14 +261,12 @@ body.memory-browser-page #memory-panel-profile {
     background: var(--nk-danger);
 }
 
+/* 展开箭头：登记表 chev-down（svg），展开时转半圈 */
 .profile-caret {
     display: block;
     flex: none;
     width: 16px;
     height: 16px;
-    background: currentColor;
-    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-    mask: var(--nk-caret-mask) center / contain no-repeat;
     transition: rotate var(--nk-t-base) var(--nk-ease);
 }
 
@@ -297,15 +295,7 @@ body.memory-browser-page #memory-panel-profile {
     opacity: .7;
 }
 
-.profile-link:not(.profile-back)::after {
-    content: '›';
-    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
-}
-
-.profile-back::before {
-    content: '‹';
-    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
-}
+/* 字旁边的小箭头是脚本放进去的登记表 chev-right / chev-left（16px），和字一起按 inline-flex 居中 */
 
 .profile-note {
     margin: 0;
@@ -1015,11 +1005,6 @@ body.memory-browser-page #memory-panel-profile {
 
 .profile-versions-toggle:active {
     opacity: .7;
-}
-
-.profile-versions-toggle > .profile-caret {
-    width: 14px;
-    height: 14px;
 }
 
 .profile-versions-list {

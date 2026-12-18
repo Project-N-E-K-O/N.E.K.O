@@ -4,6 +4,9 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PIN_ICON_MARKUP = (
+    '<svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>'
+)
 
 
 def read_text(relative_path: str) -> str:
@@ -85,12 +88,13 @@ def test_only_requested_top_level_templates_define_pin_controls():
         source = read_text(path)
         assert 'data-neko-window-control="pin"' in source, path
         assert 'data-neko-window-control="pin" hidden' in source, path
-        assert 'class="neko-window-pin-icon" aria-hidden="true"' in source, path
+        # 图钉是图标登记表的 pin（窗口钮里一律 16px），带着共享样式表认的 neko-window-pin-icon 类
+        assert PIN_ICON_MARKUP in source, path
         assert_pin_precedes_minimize(source, path)
 
     character_manager = read_text("templates/character_card_manager.html")
     assert 'data-neko-window-control="pin" hidden' in character_manager
-    assert 'class="neko-window-pin-icon" aria-hidden="true"' in character_manager
+    assert PIN_ICON_MARKUP in character_manager
     assert_pin_precedes_minimize(
         character_manager,
         "templates/character_card_manager.html",

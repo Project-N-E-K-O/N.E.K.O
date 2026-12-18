@@ -1214,7 +1214,6 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             live2dManager._floatingButtonsContainer = null;
             live2dManager._returnButtonContainer = null;
             live2dManager._lockIconElement = null;
-            live2dManager._lockIconImages = null;
         }
 
         document.querySelectorAll('#live2d-floating-buttons, #live2d-lock-icon, #live2d-return-button-container')

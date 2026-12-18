@@ -656,6 +656,12 @@ function renderHiddenCatgirls() {
                 : (window.t ? window.t('character.showHidden') : '显示已隐藏');
         }
         toggleBtn.classList.toggle('active', !!window._showHiddenCatgirls);
+        // 「显示已隐藏」是睁眼，点开以后字变成「隐藏已隐藏」，图标跟着换成划掉的眼睛
+        const eyeIcon = toggleBtn.querySelector('.toggle-hidden-icon');
+        const eyeName = window._showHiddenCatgirls ? 'eye-off' : 'eye';
+        if (eyeIcon && window.NekoIcons && eyeIcon.getAttribute('data-nk-icon') !== eyeName) {
+            window.NekoIcons.set(eyeIcon, eyeName);
+        }
     }
 
     if (hiddenKeys.length === 0) {

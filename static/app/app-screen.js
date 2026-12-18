@@ -1708,14 +1708,8 @@
             if (screenRef) {
                 var ref = screenRef;
                 var button = ref.button;
-                var imgOff = ref.imgOff;
-                var imgOn = ref.imgOn;
                 if (button) {
                     button.dataset.active = isActive ? 'true' : 'false';
-                    if (imgOff && imgOn) {
-                        imgOff.style.opacity = isActive ? '0' : '0.75';
-                        imgOn.style.opacity = isActive ? '1' : '0';
-                    }
                     if (typeof manager.updateSeparatePopupTriggerIcon === 'function') {
                         manager.updateSeparatePopupTriggerIcon('screen');
                     }

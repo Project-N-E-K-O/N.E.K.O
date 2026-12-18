@@ -859,17 +859,8 @@ function showCurrentApiKey(message, rawKey = '', hasKey = false) {
     const currentApiKeyDiv = document.getElementById('current-api-key');
     if (!currentApiKeyDiv) return;
 
-    // 清空现有内容
+    // 清空现有内容（这一块整个被样式表藏着，只当状态存放处用，不再放图标）
     currentApiKeyDiv.textContent = '';
-
-    // 创建图标
-    const img = document.createElement('img');
-    img.src = '/static/icons/exclamation.png';
-    img.alt = '';
-    img.style.width = '48px';
-    img.style.height = '48px';
-    img.style.verticalAlign = 'middle';
-    currentApiKeyDiv.appendChild(img);
 
     // 创建文本节点
     const textNode = document.createTextNode(message);
@@ -1191,7 +1182,9 @@ function initProviderSelectDropdown(select) {
     trigger.setAttribute('aria-haspopup', 'listbox');
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-label', getProviderDropdownPlaceholder(select));
-    trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><span class="api-provider-dropdown-arrow" aria-hidden="true"></span>';
+    // 下拉箭头是图标登记表的 chev-down：先写占位，登记表在就当场填上（不在时它加载完会自己填）
+    trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><svg class="nk-icon api-provider-dropdown-arrow" data-nk-icon="chev-down" aria-hidden="true"></svg>';
+    if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') window.NekoIcons.hydrate(trigger);
 
     const menu = document.createElement('div');
     menu.className = 'api-provider-dropdown-menu';

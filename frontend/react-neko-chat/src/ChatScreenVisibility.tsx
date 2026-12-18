@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChatCaptionSlice, ChatTurnLifecycleSlice } from './chat-store';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import { hasVisibleMessageContent, type ChatMessage } from './message-schema';
 
 const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set();
@@ -163,16 +164,10 @@ export function ClearChatScreenButton({ disabled = false }: { disabled?: boolean
           feedbackTimer.current = setTimeout(() => setCleared(false), 1000);
         }}
       >
-        <svg className="chat-clear-screen-art" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <g className="chat-clear-screen-brush" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-            <path d="m14.5 4.5 5 5-9 9-5-5z" fill="currentColor" fillOpacity=".1" />
-            <path d="m5.5 13.5-2 2a1.4 1.4 0 0 0 0 2l3 3h5l4-4M9 17l3 3M14.5 4.5l1-1a1.4 1.4 0 0 1 2 0l4 4a1.4 1.4 0 0 1 0 2l-2 2" />
-          </g>
-          <g className="chat-clear-screen-sparkles" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round">
-            <path d="M5 3v4M3 5h4M20 17v4M18 19h4" />
-          </g>
-          <path className="chat-clear-screen-check" d="m6.5 12 3.5 3.5 7.5-8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <span className="chat-clear-screen-art" aria-hidden="true">
+          <NekoIcon name="eraser" className="chat-clear-screen-brush" />
+          <NekoIcon name="check" className="chat-clear-screen-check" />
+        </span>
       </button>
       <span className="chat-clear-screen-announcement" role="status">{cleared ? done : ''}</span>
     </>

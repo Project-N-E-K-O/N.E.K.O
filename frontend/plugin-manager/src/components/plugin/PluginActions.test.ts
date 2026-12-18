@@ -29,12 +29,6 @@ const routerMocks = vi.hoisted(() => ({
 vi.mock('vue-router', () => ({
   useRouter: () => routerMocks,
 }))
-vi.mock('@element-plus/icons-vue', () => ({
-  Monitor: {},
-  Refresh: {},
-  VideoPause: {},
-  VideoPlay: {},
-}))
 vi.mock('@/utils/openExternal', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/openExternal')>()),
   openExternalUrl: vi.fn(),

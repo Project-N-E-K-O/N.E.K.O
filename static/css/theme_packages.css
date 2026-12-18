@@ -66,6 +66,12 @@ button:focus-visible, select:focus-visible, .theme-file:focus-within,
   --neko-window-control-active-background: rgb(255 255 255 / 0.3);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 4px 16px rgb(15 23 42 / 0.12);
 }
+/* 图标：登记表（static/avatar/avatar-ui-icons.js）画的 <svg class="nk-icon">。
+   这一页没加载样式库 neko-ui.css，照抄它 .nk-icon 那几条基础规则（改样式库那边要一起改） */
+.nk-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.nk-icon--sm { width: 16px; height: 16px; }
+.nk-icon .wf { fill: currentColor; stroke: none; }
+.nk-icon [fill="currentColor"] { stroke: none; }
 .theme-brand { display: flex; min-width: 0; align-items: center; gap: 9px; }
 .theme-brand img { flex: 0 0 auto; object-fit: contain; filter: drop-shadow(0 1px 1px #123c5670); }
 .theme-heading h1 {
@@ -117,16 +123,13 @@ button:focus-visible, select:focus-visible, .theme-file:focus-within,
 .theme-active .theme-detail { margin: 0; }
 .theme-active strong { display: block; font-weight: 650; overflow-wrap: anywhere; }
 .theme-select { position: relative; margin: 0 18px 4px; }
-.theme-select::after {
+/* 下拉箭头：登记表 chev-down，对着下拉框的竖直中线放 */
+.theme-select-caret {
   position: absolute;
-  content: "";
-  inline-size: 8px;
-  block-size: 8px;
-  border: solid var(--muted);
-  border-width: 0 1.5px 1.5px 0;
-  inset-inline-end: 13px;
-  top: 14px;
-  transform: rotate(45deg);
+  inset-inline-end: 11px;
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--muted);
   pointer-events: none;
 }
 .theme-select select {

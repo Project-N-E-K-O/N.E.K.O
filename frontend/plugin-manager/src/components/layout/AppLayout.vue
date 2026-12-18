@@ -25,10 +25,7 @@
             :disabled="pinPending"
             @click="togglePin"
           >
-            <svg class="titlebar-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-              <path d="M8 3h8l-1 6 3 4H6l3-4-1-6Z"/>
-              <path d="M12 13v8"/>
-            </svg>
+            <NekoIcon :icon="iconPin" class="titlebar-win-icon titlebar-pin-icon" />
           </button>
           <button
             class="titlebar-control nk-winbtn"
@@ -37,7 +34,7 @@
             :aria-label="t('common.minimize')"
             @click="minimizeWindow"
           >
-            <span class="titlebar-minimize-icon" aria-hidden="true"></span>
+            <NekoIcon :icon="iconWinMin" class="titlebar-win-icon" />
           </button>
           <button
             class="titlebar-control nk-winbtn"
@@ -46,7 +43,7 @@
             :aria-label="maximizeLabel"
             @click="toggleMaximize"
           >
-            <span class="titlebar-maximize-icon" :class="{ 'is-restored': isMaximized }" aria-hidden="true"></span>
+            <NekoIcon :icon="isMaximized ? iconWinRestore : iconWinMax" class="titlebar-win-icon" />
           </button>
           <button
             class="titlebar-control titlebar-control--close nk-winbtn nk-winbtn--close"
@@ -55,9 +52,7 @@
             :aria-label="t('common.close')"
             @click="closeWindow"
           >
-            <svg class="titlebar-close-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false">
-              <path d="M1.5 1.5L10.5 10.5M10.5 1.5L1.5 10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
+            <NekoIcon :icon="iconX" class="titlebar-win-icon" />
           </button>
         </div>
       </div>
@@ -108,6 +103,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component, type ShallowRef, type WatchStopHandle } from 'vue'
 import MotionTransition from '@/motion/MotionTransition.vue'
+import { iconPin, iconWinMax, iconWinMin, iconWinRestore, iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import Sidebar from './Sidebar.vue'
 import Header from './Header.vue'
 import TitlebarPower from './TitlebarPower.vue'
@@ -373,14 +370,13 @@ onBeforeUnmount(() => {
 .titlebar-control--pin.is-pinned { background: var(--nk-primary-soft); color: var(--nk-primary-ink-base); }
 .titlebar-control--pin.is-pinned:hover { background: var(--nk-tonal-hover-bg); color: var(--nk-primary-ink-base); }
 
-@keyframes neko-plugin-pin-lock { 0% { transform: rotate(-40deg); } 100% { transform: rotate(0deg) translateY(-1px); } }
-.titlebar-pin-icon { display: block; width: 16px; height: 16px; transform: rotate(-40deg); transform-origin: 50% 68%; transition: transform var(--nk-t-base) var(--nk-ease); }
-.titlebar-control--pin.is-pinned .titlebar-pin-icon { transform: rotate(0deg) translateY(-1px); animation: neko-plugin-pin-lock var(--nk-t-base) var(--nk-ease); }
-.titlebar-minimize-icon { width: 13px; height: 1.5px; border-radius: var(--nk-r-pill); background: currentColor; }
-.titlebar-maximize-icon { position: relative; width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 2.5px; }
-.titlebar-maximize-icon.is-restored { width: 10px; height: 10px; transform: translate(1.5px, 1.5px); }
-.titlebar-maximize-icon.is-restored::before { content: ""; position: absolute; left: -4.5px; top: -4.5px; width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 2.5px; }
-.titlebar-close-icon { width: 12px; height: 12px; }
+/* The window buttons' icons are the registry's, all 16px in the 30px buttons (whole pixels on every side). */
+.titlebar-win-icon { display: block; width: 16px; height: 16px; }
+/* The pin is drawn upright and centered; it leans while the window is not pinned and stands up when it is.
+   It turns about its own middle, so it stays in the middle of the button either way. */
+@keyframes neko-plugin-pin-lock { 0% { transform: rotate(-40deg); } 100% { transform: rotate(0deg); } }
+.titlebar-pin-icon { transform: rotate(-40deg); transform-origin: 50% 50%; transition: transform var(--nk-t-base) var(--nk-ease); }
+.titlebar-control--pin.is-pinned .titlebar-pin-icon { transform: rotate(0deg); animation: neko-plugin-pin-lock var(--nk-t-base) var(--nk-ease); }
 
 .app-shell { display: contents; }
 .app-sidebar { grid-column: 1; grid-row: 2; position: relative; z-index: 10; width: var(--sidebar-width); min-height: 0; transition: width var(--nk-t-base) var(--nk-ease); --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky); }

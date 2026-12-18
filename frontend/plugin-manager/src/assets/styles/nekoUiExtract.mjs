@@ -37,6 +37,16 @@ export const NEKO_UI_CORE_SECTIONS = [
     end: '/* ---------- 3. 面板 ---------- */',
   },
   {
+    // 图标（.nk-icon）和入口图标（.nk-icon--entry 的剪纸 / 细线两层）。src/components/common/NekoIcon.vue 画的
+    // svg 靠它们上样式。后面的「图标动效」（悬停、聚焦、按下时图标动一下）不在首屏：见 NEKO_UI_ICON_MOTION_SECTION。
+    id: 'icons',
+    start: '.nk-icon { width: 20px;',
+    end: '/* ---------- 图标动效 ----------',
+    keepRules: /\.nk-(?:icon|i-)/,
+    // 尺寸档 nk-icon--sm / lg / xl 插件管理页不用（NekoIcon 有 size），省下首屏样式
+    dropRules: /\.nk-sticker|\.nk-icon--(?:sm|lg|xl)\b/,
+  },
+  {
     id: 'starcorner',
     start: '/* ---------- 3.5 星角 ---------- */',
     end: '@keyframes nk-starcorner-in',
@@ -85,6 +95,18 @@ export const NEKO_UI_BLACKGOLD_SECTION = {
   end: '/* ---------- 2. 基础 ---------- */',
 }
 
+// 图标动效：图标只在人碰到它所在的控件时动一下，所以这一节不进首屏样式，等第一次指针移动或按键时再加载
+// （virtual:neko-ui-icon-motion.css，src/main.ts）。后面紧跟着贴纸（.nk-sticker）的样式，插件管理页的贴纸自己画，只留图标的规则。
+export const NEKO_UI_ICON_MOTION_SECTION = {
+  id: 'icon-motion',
+  start: '/* ---------- 图标动效 ----------',
+  end: '/* 页面底：不透明窗口自己画星空',
+  keepRules: /\.nk-(?:icon|i-)/,
+  dropRules: /\.nk-sticker/,
+}
+
+export const REQUIRED_ICON_MOTION_TOKENS = ['--nk-i-hot', '@keyframes nk-i-']
+
 export const NEKO_UI_PAW_KEYFRAMES_SECTION = {
   id: 'paw-keyframes',
   start: '@keyframes nk-paw-stamp {',
@@ -117,6 +139,9 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '.nk-selectable',
   ':where(.nk-btn,',
   '.nk-winbtn',
+  '.nk-icon {',
+  '.nk-icon--entry {',
+  '.nk-i-cut .hs',
   '@property --nk-wash',
   '@keyframes nk-wash',
   '@keyframes nk-flare',
@@ -205,6 +230,36 @@ function sliceSection(source, spec, label = 'neko-ui-core') {
   return source.slice(startIndex, endIndex)
 }
 
+// 按顶层语句（规则、@media 块）过滤：只留整段文字里命中 keep、又不命中 drop 的。注释丢掉。
+function keepTopLevelRules(css, keep, drop) {
+  const kept = []
+  let i = 0
+  while (i < css.length) {
+    if (/\s/.test(css[i])) { i += 1; continue }
+    if (css.startsWith('/*', i)) {
+      const close = css.indexOf('*/', i + 2)
+      i = close < 0 ? css.length : close + 2
+      continue
+    }
+    const open = css.indexOf('{', i)
+    if (open < 0) break
+    let depth = 0
+    let j = open
+    for (; j < css.length; j += 1) {
+      if (css[j] === '{') depth += 1
+      else if (css[j] === '}') {
+        depth -= 1
+        if (depth === 0) break
+      }
+    }
+    const statement = css.slice(i, j + 1)
+    const plain = statement.replace(/\/\*[\s\S]*?\*\//g, '')
+    if (keep.test(plain) && !(drop && drop.test(plain))) kept.push(plain.trim())
+    i = j + 1
+  }
+  return `${kept.join('\n')}\n`
+}
+
 function pruneMainWindowOnly(css) {
   let result = css
   for (const re of PRUNED_MAIN_WINDOW_TOKEN_RES) {
@@ -215,7 +270,10 @@ function pruneMainWindowOnly(css) {
 
 export function extractNekoUiCore(sourceCss, options = {}) {
   const assetPrefix = (options.assetPrefix ?? '@neko-ui-assets').replace(/\/+$/, '')
-  const parts = NEKO_UI_CORE_SECTIONS.map((spec) => sliceSection(sourceCss, spec))
+  const parts = NEKO_UI_CORE_SECTIONS.map((spec) => {
+    const slice = sliceSection(sourceCss, spec)
+    return spec.keepRules ? keepTopLevelRules(slice, spec.keepRules, spec.dropRules) : slice
+  })
   const combined = pruneMainWindowOnly(parts.join('\n\n')).replace(PAW_MASK_DECL_RE, '')
 
   const rewritten = combined
@@ -257,6 +315,17 @@ export function extractNekoUiBlackgold(sourceCss) {
       throw new Error(
         `[neko-ui-blackgold] Extracted CSS is missing required contract symbol: ${token}`,
       )
+    }
+  }
+  return result
+}
+
+export function extractNekoUiIconMotion(sourceCss) {
+  const spec = NEKO_UI_ICON_MOTION_SECTION
+  const result = keepTopLevelRules(sliceSection(sourceCss, spec, 'neko-ui-icon-motion'), spec.keepRules, spec.dropRules)
+  for (const token of REQUIRED_ICON_MOTION_TOKENS) {
+    if (!result.includes(token)) {
+      throw new Error(`[neko-ui-icon-motion] Extracted CSS is missing required contract symbol: ${token}`)
     }
   }
   return result
