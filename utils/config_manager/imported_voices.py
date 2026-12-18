@@ -1,7 +1,5 @@
 """Scoped local references for remote voices, without vendor routing knowledge."""
 
-import asyncio
-import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,7 +9,11 @@ from uuid import uuid4
 from config import DEFAULT_CONFIG_DATA
 from utils.voice_config import is_imported_voice_ref
 
-VOICE_STORAGE_LOCK = threading.RLock()
+from .mutation_service import (
+    VOICE_STORAGE_LOCK,
+    run_async_mutation,
+)
+
 REMOTE_VOICE_BUCKET_PREFIX = "__REMOTE_VOICES__"
 
 
@@ -144,7 +146,7 @@ class ImportedVoiceStorageMixin:
         return local_ref, deepcopy(metadata), True
 
     async def aimport_remote_voice(self, scope_id, provider, remote_voice_id, voice_data):
-        return await asyncio.to_thread(
+        return await run_async_mutation(
             self.import_remote_voice, scope_id, provider, remote_voice_id, voice_data,
         )
 
@@ -188,7 +190,7 @@ class ImportedVoiceStorageMixin:
         self, local_ref, scope_id, voice_data, *, expected_operation_id=None, expected_record_revision=None,
         return_receipt=False,
     ):
-        return await asyncio.to_thread(
+        return await run_async_mutation(
             self.update_imported_voice, local_ref, scope_id, voice_data,
             expected_operation_id=expected_operation_id,
             expected_record_revision=expected_record_revision,
@@ -238,7 +240,7 @@ class ImportedVoiceStorageMixin:
     async def atransition_imported_voice_overwrite(
         self, local_ref, scope_id, *, action, expected_operation_id, expected_record_revision,
     ):
-        return await asyncio.to_thread(
+        return await run_async_mutation(
             self.transition_imported_voice_overwrite, local_ref, scope_id, action=action,
             expected_operation_id=expected_operation_id, expected_record_revision=expected_record_revision,
         )
@@ -258,4 +260,4 @@ class ImportedVoiceStorageMixin:
         return True
 
     async def adelete_imported_voice(self, local_ref):
-        return await asyncio.to_thread(self.delete_imported_voice, local_ref)
+        return await run_async_mutation(self.delete_imported_voice, local_ref)
