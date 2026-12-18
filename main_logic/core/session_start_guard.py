@@ -520,7 +520,7 @@ class SessionStartGuardCoordinator:
 
                 _instr_counter("voice_setup_failed", reason=type(e).__name__[:32])
             except Exception:
-                pass
+                pass  # Telemetry is best-effort; ignore errors.
         error_str = str(e) or (
             "Session startup timed out" if isinstance(e, TimeoutError) else ""
         )
@@ -732,7 +732,7 @@ class SessionStartGuardCoordinator:
                             else:
                                 await aio.sleep(0.05)
                 except TimeoutError:
-                    pass
+                    pass  # Dedup polling wait timed out; proceed to verify state.
             if not inflight_is_current():
                 await fail_deduped_request()
                 return True
@@ -798,7 +798,7 @@ class SessionStartGuardCoordinator:
                             else:
                                 await aio.sleep(0.05)
                 except TimeoutError:
-                    pass
+                    pass  # Cross-mode restart wait timeout reached; break polling.
             _waited = max(0.0, loop.time() - _wait_start)
             try:
                 _param_ws_connected = (

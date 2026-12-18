@@ -545,7 +545,7 @@ class SessionRenewalCoordinator:
                 try:
                     await asyncio.wait_for(t, timeout=2.0)
                 except (asyncio.CancelledError, asyncio.TimeoutError):
-                    pass
+                    pass  # Expected when tasks are cancelled or take too long to wrap up.
                 except Exception as e:
                     logger.debug(f"_wait_one: ignored unexpected exception: {e}")
 
@@ -646,7 +646,7 @@ class SessionRenewalCoordinator:
                     async with asyncio.timeout_at(step_deadline):
                         await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
                 except TimeoutError:
-                    pass
+                    pass  # Timeout is expected; we proceed after waiting for completion or timeout.
             finally:
                 for task in helper_tasks:
                     if not task.done():
@@ -658,7 +658,7 @@ class SessionRenewalCoordinator:
                 async with asyncio.timeout_at(step_deadline):
                     await asyncio.sleep(max(0.0, step_deadline - loop.time()))
             except TimeoutError:
-                pass
+                pass  # Step deadline reached, proceed to next phase.
 
     async def renew_session_now(self, *, wait_seconds: float = 60.0) -> bool:
         """Swap in a freshly prepared session once active turns and memory writes settle."""
@@ -837,7 +837,7 @@ class SessionRenewalCoordinator:
                         async with asyncio.timeout_at(backoff_deadline):
                             await asyncio.sleep(max(0.0, backoff_deadline - loop.time()))
                     except TimeoutError:
-                        pass
+                        pass  # Backoff deadline reached, continue polling flush state.
         swap_task = self._host.get_final_swap_task()
         swapping = swap_task is not None and not swap_task.done()
         return (
@@ -990,7 +990,7 @@ class SessionRenewalCoordinator:
                 try:
                     future.exception()
                 except Exception:
-                    pass
+                    pass  # Suppress exceptions from late settlement since we already timed out.
 
             completion.add_done_callback(_consume_late_completion)
             result = callback()
