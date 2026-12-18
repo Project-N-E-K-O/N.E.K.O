@@ -1806,7 +1806,7 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
                 },
             };
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=("tutorial/yui-guide/common.js", "tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
 
     result = mock_page.evaluate(
@@ -1822,7 +1822,10 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
             director.stopPersistentGhostCursorLookAtPerformance = async () => {};
             director.stopIntroVoiceCursorLookAtPerformance = async () => {};
             director.closeAvatarFloatingGuidePanels = async () => {};
-            director.playAvatarFloatingScene = async () => true;
+            director.playAvatarFloatingScene = async (scene) => {
+                window.__tutorialInputLocks.push({ scene: scene.id });
+                return true;
+            };
 
             await director.playAvatarFloatingRound(1, { source: 'test' });
             return window.__tutorialInputLocks;
@@ -1830,14 +1833,11 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
         """
     )
 
-    assert result[0] == {
-        "locked": True,
-        "reason": "avatar-floating-guide-day1",
-    }
-    assert result[-1] == {
-        "locked": False,
-        "reason": "avatar-floating-guide-day1-complete",
-    }
+    assert result == [
+        {"locked": True, "reason": "avatar-floating-guide-day1"},
+        {"scene": "day1_intro"},
+        {"locked": False, "reason": "avatar-floating-guide-day1-complete"},
+    ]
 
 
 @pytest.mark.frontend
@@ -4531,9 +4531,8 @@ def test_day2_wrap_intro_cursor_start_prefers_previous_screen_button_anchor(
         """
         () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            director.avatarFloatingSceneCursorAnchorPoints = {
-                day2_screen_entry_invite: { x: 720, y: 520 },
-            };
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('day2_screen_entry', { x: 610, y: 430 });
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('day2_screen_entry_invite', { x: 720, y: 520 });
             const chatTarget = document.getElementById('react-chat-window-shell');
             return director.resolveAvatarFloatingCursorStartPoint(
                 { id: 'day2_wrap_intro' },
@@ -8832,9 +8831,7 @@ def test_managed_scene_cursor_start_uses_previous_scene_anchor_when_position_los
             director.speakGuideLine = async () => null;
             director.waitForSceneDelay = async () => true;
             director.currentSceneId = 'previous_scene';
-            director.avatarFloatingSceneCursorAnchorPoints = {
-                previous_scene: { x: 680, y: 460 },
-            };
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('previous_scene', { x: 680, y: 460 });
             await director.playAvatarFloatingScene({
                 id: 'next_scene',
                 target: '#target',
@@ -12059,68 +12056,51 @@ def test_day2_legacy_externalized_click_uses_cursor_move_helper_like_local_click
 def test_externalized_chat_drag_without_duration_uses_default_click_drag_motion(
     mock_page: Page,
 ):
-    _bootstrap_page(
+    mock_page.clock.install()
+    _bootstrap_pc_cursor(
         mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__externalChatOverlayUpdates = [];
-            window.nekoTutorialOverlay = {
-                getWindowMetricsSync: () => ({
-                    bounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    contentBounds: { x: 100, y: 50, width: 1200, height: 800 },
-                    zoomFactor: 1,
-                }),
-                update: (payload) => {
-                    window.__externalChatOverlayUpdates.push(payload);
-                    return Promise.resolve({ ok: true });
-                },
-                begin: () => Promise.resolve({ ok: true }),
-                clear: () => Promise.resolve({ ok: true }),
-                relayToPet: () => {},
-            };
-            window.localStorage.setItem('yuiGuidePcOverlayRunId', 'test-run');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        class="compact-input-tool-item-galgame"
-                        style="position:fixed; left:600px; top:400px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
+        chat=True,
+        body="""
+            <div id="react-chat-window-root">
+                <button class="compact-input-tool-item-galgame"
+                    style="position:fixed; left:600px; top:400px; width:42px; height:42px;"></button>
+            </div>
         """,
-        script_names=("app/app-interpage",),
     )
+    mock_page.clock.pause_at((mock_page.evaluate("Date.now()") + 1000) / 1000)
+    _deliver_pc_relay(mock_page, {
+        "action": "yui_guide_drag_chat_cursor",
+        "kind": "galgame",
+        "deltaY": 48,
+        "effect": "click",
+        "effectDurationMs": 900,
+    })
 
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_drag_chat_cursor',
-                    kind: 'galgame',
-                    deltaY: 48,
-                    effect: 'click',
-                    effectDurationMs: 900,
-                    timestamp: Date.now(),
-                    tutorialRunId: 'test-run',
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 80));
-            return window.__externalChatOverlayUpdates
-                .map((update) => update && update.payload && update.payload.cursor)
-                .filter(Boolean);
-        }
-        """
-    )
-
-    assert len(result) >= 2
-    assert result[0]["effect"] == "click"
-    assert result[0]["durationMs"] == 0
-    assert result[-1]["effect"] == "click"
-    assert result[-1]["durationMs"] == 260
-    assert result[-1]["y"] - result[0]["y"] == 48
-    assert result[-1]["effectDurationMs"] == 900
+    # A drag moves once from the button center in screen coordinates. The
+    # click effect outlives the motion, whose completion has its own receipt.
+    [move] = mock_page.evaluate("window.__pc.updates.map(m => m.payload.cursor).filter(Boolean)")
+    assert move == {
+        "visible": True,
+        "x": 100 + 600 + 21,
+        "y": 50 + 400 + 21 + 48,
+        "durationMs": 240,
+        "effect": "click",
+        "effectDurationMs": 900,
+    }
+    anchors = "window.__pc.toPet.filter(m => m.action === 'yui_guide_chat_cursor_anchor')"
+    [started] = mock_page.evaluate(anchors)
+    assert started["settled"] is False
+    assert started["kind"] == "galgame" and started["effect"] == "click"
+    assert (started["x"], started["y"]) == (move["x"], move["y"])
+    mock_page.clock.run_for(239)
+    assert mock_page.evaluate(anchors) == [started]
+    mock_page.clock.run_for(1)
+    [first, settled] = mock_page.evaluate(anchors)
+    assert first == started
+    assert settled["settled"] is True
+    assert settled["timestamp"] - started["timestamp"] == 240
+    for key in ("x", "y", "kind", "effect", "effectDurationMs", "tutorialRunId"):
+        assert settled[key] == started[key]
 
 
 @pytest.mark.frontend
@@ -13155,8 +13135,11 @@ def test_day1_takeover_operation_uses_round_operation_registry(
     )
 
     assert result["keepGoing"] is True
-    assert result["sceneRunId"] == 43
+    # Entering a scene increments the run id. Dispatch within that scene must preserve it.
+    assert result["sceneRunId"] == 42
     assert result["events"] == [
+        "dispatch:day1-managed-scene:takeover_capture_cursor",
+        "snapshot",
         "keyboard:#live2d-btn-agent",
         "voice:takeover_capture_cursor",
         "run:42",
@@ -13336,7 +13319,12 @@ def test_day1_intro_basic_voice_waits_for_history_cursor_move_before_voice_butto
                     resolve(true);
                 };
             });
-            director.avatarFloatingSceneCursorAnchorPoints.day1_history_handle = { x: 540, y: 380 };
+            director.rememberAvatarFloatingSceneCursorAnchorPoint('day1_history_handle', { x: 540, y: 380 });
+            const showAt = director.cursor.showAt.bind(director.cursor);
+            director.cursor.showAt = (x, y) => {
+                events.push(['history:anchor', x, y]);
+                return showAt(x, y);
+            };
             director.moveCursorToElement = async (element) => {
                 events.push('move-to:' + element.id);
                 return true;
@@ -13363,6 +13351,7 @@ def test_day1_intro_basic_voice_waits_for_history_cursor_move_before_voice_butto
     assert result["beforeRelease"] == []
     assert result["afterRelease"] == [
         "history:move:done",
+        ["history:anchor", 540, 380],
         "move-to:live2d-btn-mic",
     ]
 
@@ -13473,7 +13462,15 @@ def test_day1_takeover_capture_from_screen_entry_invite_does_not_clear_cursor(mo
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
             director.sceneRunId = 42;
-            director.getAgentSwitchSnapshot = async () => ({ agent: false });
+            const dispatch = director.operationRegistry.run.bind(director.operationRegistry);
+            director.operationRegistry.run = (scene, ...args) => {
+                events.push('dispatch:' + scene.operation);
+                return dispatch(scene, ...args);
+            };
+            director.getAgentSwitchSnapshot = async () => {
+                events.push('snapshot');
+                return { agentMaster: false, keyboardControl: false, userPlugin: false };
+            };
             director.clearExternalizedChatGuideTarget = () => events.push('clear-external-chat');
             director.runTakeoverKeyboardControlSequence = async (step, performance, runId) => {
                 events.push('keyboard:' + String(step && step.anchor || ''));
