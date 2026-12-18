@@ -27,15 +27,10 @@ date (local-clock) and ``<uuid8>`` is the first 8 hex chars of a uuid4.
 A new shard is created when today's most recent shard already has
 ``ARCHIVE_FILE_MAX_ENTRIES`` entries (RFC §3.5.4).
 
-Migration helper (`migrate_flat_archive_to_shards`) is reused for the
-one-shot migration of legacy ``reflections_archive.json`` (RFC §3.5.5).
-Persona has no legacy flat file but the helper is generic so any future
-consumer can call it.
-
-All public helpers are async-first; callers provide sync paths via
-``asyncio.to_thread`` if they need a sync twin (we don't expose one
-because the only callers — the periodic archive sweep loop and the
-one-shot startup migration — are async).
+The one-shot migration imports older flat archives for facts and
+reflections. Steam cloud restore and a remote long-term snapshot can
+still install a flat fact archive after startup. Keep it readable with
+any newer shards until a complete migration succeeds.
 """
 from __future__ import annotations
 
@@ -44,6 +39,7 @@ import json
 import os
 import re
 import uuid
+from collections import Counter
 from datetime import datetime
 from typing import Any, Callable, Iterable
 
@@ -53,6 +49,7 @@ from utils.file_utils import (
     atomic_write_json_async,
     read_json_async,
     read_json_tolerating_replace,
+    read_bytes_tolerating_replace,
 )
 from utils.logger_config import get_module_logger
 
@@ -589,11 +586,70 @@ def _write_shards_for_date(
     return written
 
 
+def _migration_object(pairs: list[tuple[str, object]]) -> dict:
+    # A normal JSON reader silently discards all but the last repeated key.
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate archive key")
+    return row
+
+
+def _migration_pending_rows(
+    rows: list[dict],
+    archive_dir: str,
+    identity_fn: Callable[[dict], object] | None,
+) -> list[dict]:
+    """Plan a retry without mutating the source or any existing shard.
+
+    An interrupted migration can leave any prefix on disk. Count exact
+    copies rather than ids: legacy rows can repeat, lack an id, share an
+    id across subjects, or differ only in a retirement marker.
+    """
+    def copy_key(row: dict) -> bytes:
+        if not isinstance(row, dict):
+            raise ValueError("invalid archive entry")
+        return json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False,
+                          separators=(",", ":")).encode("utf-8")
+
+    if not rows:
+        return []
+    keys = [copy_key(row) for row in rows]
+    identities = {}
+    if identity_fn is not None:
+        # Shards take precedence over the flat file. Regrouping different
+        # versions by date/uuid could let an older fact shadow a tombstone.
+        for row, key in zip(rows, keys):
+            identity = identity_fn(row)
+            if identity is not None and identities.setdefault(identity, key) != key:
+                raise ValueError("conflicting legacy facts")
+
+    remaining = Counter(keys)
+    for filename, _, _ in _list_shard_files(archive_dir):
+        path = os.path.join(archive_dir, filename)
+        existing = json.loads(read_bytes_tolerating_replace(path).decode("utf-8"), object_pairs_hook=_migration_object)
+        if not isinstance(existing, list):
+            raise ValueError("invalid archive shard")
+        for row in existing:
+            key = copy_key(row)
+            if identity_fn is not None and identities.get(identity_fn(row), key) != key:
+                raise ValueError("conflicting archived fact")
+            if remaining.get(key):
+                remaining[key] -= 1
+
+    pending = []
+    for row, key in zip(rows, keys):
+        if remaining[key]:
+            pending.append(row)
+            remaining[key] -= 1
+    return pending
+
+
 def migrate_flat_archive_to_shards_sync(
     flat_path: str,
     archive_dir: str,
     *,
     date_fields: tuple[str, ...] = ("archived_at",),
+    identity_fn: Callable[[dict], object] | None = None,
 ) -> tuple[bool, int, int]:
     """Migrate a legacy flat archive file into the sharded directory.
 
@@ -608,10 +664,10 @@ def migrate_flat_archive_to_shards_sync(
     Failure semantics:
       If shard writes succeed for some but not all groups (e.g. disk
       full mid-way), this raises so the caller can leave the flat file
-      intact as fallback (RFC §3.5.5: "migration failed → keep the flat
-      file as fallback"). Successful writes accumulate; partial state is
-      recoverable on next boot since the flat file remains and the
-      sentinel is only written after success.
+      intact as fallback (RFC §3.5.5). Retry counts only exact copies
+      already on disk. Unreadable or conflicting entries defer migration
+      without discarding the source. entries_count includes all source
+      entries; shards_written counts only new shards from this call.
     """
     sentinel_path = os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)
     if os.path.exists(sentinel_path):
@@ -619,24 +675,18 @@ def migrate_flat_archive_to_shards_sync(
     if not os.path.exists(flat_path):
         return False, 0, 0
 
-    with open(flat_path, encoding="utf-8") as f:
-        try:
-            data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning(
-                f"[ArchiveShard] 旧 flat 归档 {flat_path} 解析失败，跳过迁移 (保留原文件): {e}"
-            )
-            return False, 0, 0
-
-    if not isinstance(data, list):
-        logger.warning(
-            f"[ArchiveShard] 旧 flat 归档 {flat_path} 不是 list，跳过迁移 (保留原文件)"
-        )
+    try:
+        data = json.loads(read_bytes_tolerating_replace(flat_path).decode("utf-8"), object_pairs_hook=_migration_object)
+        if not isinstance(data, list):
+            raise ValueError("invalid legacy archive")
+        pending = _migration_pending_rows(data, archive_dir, identity_fn)
+    except (OSError, ValueError, RecursionError) as exc:
+        logger.warning("[ArchiveShard] Deferring legacy archive migration (%s)", type(exc).__name__)
         return False, 0, 0
 
     os.makedirs(archive_dir, exist_ok=True)
-    buckets = _entries_grouped_by_archived_date(data, date_fields=date_fields)
-    total_entries = sum(len(v) for v in buckets.values())
+    buckets = _entries_grouped_by_archived_date(pending, date_fields=date_fields)
+    total_entries = len(data)
     total_shards = 0
     for date_str, group in sorted(buckets.items()):
         total_shards += _write_shards_for_date(archive_dir, date_str, group)
@@ -673,6 +723,7 @@ async def amigrate_flat_archive_to_shards(
     archive_dir: str,
     *,
     date_fields: tuple[str, ...] = ("archived_at",),
+    identity_fn: Callable[[dict], object] | None = None,
 ) -> tuple[bool, int, int]:
     """Async twin — see `migrate_flat_archive_to_shards_sync` docstring.
 
@@ -684,6 +735,7 @@ async def amigrate_flat_archive_to_shards(
         flat_path,
         archive_dir,
         date_fields=date_fields,
+        identity_fn=identity_fn,
     )
 
 
@@ -980,10 +1032,13 @@ def migrate_fact_archive_to_shards_sync(
     legacy_path: str | None = None,
 ) -> tuple[bool, int, int]:
     """Migrate a character's legacy flat ``facts_archive.json`` into ``fact_archive/`` shards."""
+    from memory.facts._shared import _fact_scoped_identity
+
     flat = legacy_path or fact_archive_legacy_path(character_dir)
     archive_dir = fact_archive_dir(character_dir)
     return migrate_flat_archive_to_shards_sync(
         flat, archive_dir, date_fields=FACT_ARCHIVE_DATE_FIELDS,
+        identity_fn=_fact_scoped_identity,
     )
 
 
