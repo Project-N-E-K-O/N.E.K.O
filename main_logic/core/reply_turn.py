@@ -22,7 +22,6 @@ import asyncio
 from datetime import datetime
 from uuid import uuid4
 
-from config import SESSION_ARCHIVE_TRIGGER_TOKENS, SESSION_TURN_THRESHOLD
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.session_state import (
     set_manager_assistant_turn_speech_id,
@@ -612,6 +611,8 @@ class ReplyTurnCoordinator(SessionCollaborator):
         archiving/prewarming and fall into the "context grows → keeps truncating
         and recovering" loop.
         """
+        from . import turn as bridge
+
         host = self._host
         host._turn_wrap_up_owed = False
         # ── Hot-switch logic ─────────────────────────────────────────────────────────
@@ -622,7 +623,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
                 #    Removed elapsed>=40s time-only triggers: prolonged idle must not force
                 #    cache archives; actual turns/tokens drive them.
                 if hasattr(host, 'is_preparing_new_session') and not host.is_preparing_new_session:
-                    _turn_threshold_met = host._session_turn_count >= SESSION_TURN_THRESHOLD
+                    _turn_threshold_met = host._session_turn_count >= bridge.SESSION_TURN_THRESHOLD
                     # Total history-token threshold on cold post-turn paths;
                     # synchronous count_tokens suffices (ten messages total <50ms).
                     # Multimodal m.content is list[dict] with image_url base64;
@@ -648,7 +649,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
                             _ct(_budget_text(m))
                             for m in host.session._conversation_history[1:]
                         )
-                        _ctx_threshold_met = _ctx_total >= SESSION_ARCHIVE_TRIGGER_TOKENS
+                        _ctx_threshold_met = _ctx_total >= bridge.SESSION_ARCHIVE_TRIGGER_TOKENS
                     else:
                         _ctx_threshold_met = False
                     if _turn_threshold_met or _ctx_threshold_met:
@@ -658,10 +659,10 @@ class ReplyTurnCoordinator(SessionCollaborator):
                             "context_threshold=%s). Marking for new session preparation.",
                             host.lanlan_name,
                             host._session_turn_count,
-                            SESSION_TURN_THRESHOLD,
+                            bridge.SESSION_TURN_THRESHOLD,
                             _turn_threshold_met,
                             _ctx_total if isinstance(host.session, OmniOfflineClient) else 0,
-                            SESSION_ARCHIVE_TRIGGER_TOKENS,
+                            bridge.SESSION_ARCHIVE_TRIGGER_TOKENS,
                             _ctx_threshold_met,
                         )
                         host.is_preparing_new_session = True
