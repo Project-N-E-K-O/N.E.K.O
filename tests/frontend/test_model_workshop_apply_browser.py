@@ -264,14 +264,12 @@ def legacy_import_and_preview(page, url, package, kind):
 
 
 @pytest.mark.parametrize('kind', ['live2d', 'vrm', 'mmd', 'pmd'])
-def test_full_manager_renders_imported_model_and_reopens_saved_binding(full_manager_app, tmp_path, kind):
-    from playwright.sync_api import sync_playwright
+def test_full_manager_renders_imported_model_and_reopens_saved_binding(playwright, full_manager_app, tmp_path, kind):
     url, cfg, applied = full_manager_app
     package = real_package(tmp_path, kind)
-    with sync_playwright() as pw:
+    with playwright.chromium.launch(channel='chromium') as browser:
         # Full Chromium uses the platform renderer, as desktop Chromium does.
         # Forced SwiftShader on macOS stalls this large-model/two-window workload.
-        browser = pw.chromium.launch(channel='chromium')
         page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900})
         logs = []
         def log(message):
@@ -324,15 +322,10 @@ def test_full_manager_renders_imported_model_and_reopens_saved_binding(full_mana
 
         finally:
             (tmp_path / 'browser-log.txt').write_text('\n'.join(logs), encoding='utf-8')
-            # A failed diagnostic capture must still release the browser.
-            try:
-                page.screenshot(path=str(tmp_path / 'last-page.png'), timeout=10000)
-            finally:
-                browser.close()
+            page.screenshot(path=str(tmp_path / 'last-page.png'), timeout=10000)
 
 
-def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_save_keeps_previewed_workshop_entry(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -362,10 +355,8 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
     avatar['live2d']['model_path'] = entry
     cfg.save_characters(roles)
     selected = {'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -433,12 +424,9 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
                 page.locator('#model-select').select_option(value, force=True)
             assert page.locator('#save-position-btn').is_disabled()
             assert page.locator('#persistent-expression-select').is_disabled()
-        finally:
-            browser.close()
 
 
-def test_manager_positions_belong_to_the_rendered_workshop_entry(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_positions_belong_to_the_rendered_workshop_entry(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils, preferences
 
     url, cfg, _ = full_manager_app
@@ -461,10 +449,8 @@ def test_manager_positions_belong_to_the_rendered_workshop_entry(full_manager_ap
         for path, x, scale in [(catalog_path, 400, 0.2), (preview_path, 600, 0.3)]
     ]))
     selected = {'kind': 'live2d', 'url': preview_path}
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/static/mao_pro/mao_pro.model3.json'})
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -489,12 +475,9 @@ def test_manager_positions_belong_to_the_rendered_workshop_entry(full_manager_ap
             page.reload()
             page.wait_for_function(MODEL_READY, arg=selected)
             assert page.evaluate(transform) == pytest.approx([650, 375, 0.4])
-        finally:
-            browser.close()
 
 
-def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_standalone_editor_preserves_shared_expression_when_saving_motion(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, _, _ = full_manager_app
@@ -544,10 +527,8 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
     monkeypatch.setattr(live2d_router, 'get_subscribed_workshop_items', AsyncMock(return_value={
         'success': True, 'items': [{'installedFolder': str(item), 'publishedFileId': '200'}],
     }))
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page()
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page() as page:
             # This test edits the mapping, so don't let first-run tips cover the save button.
             page.add_init_script("localStorage.setItem('neko_tutorial_emotion_manager', 'true')")
             page.goto(url + '/live2d_emotion_manager')
@@ -607,12 +588,9 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
                     assert [r.get('FadeInTime') for r in wave[:2]] == [0.2, 0.8]
                 else:
                     assert wave == first_save
-        finally:
-            browser.close()
 
 
-def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_home_restores_workshop_model_with_its_own_expressions(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -654,10 +632,8 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     avatar['live2d']['idle_animation'] = shared_motion
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 800, 'height': 600})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 800, 'height': 600}) as page:
             texture_url = url + '/workshop/200/' + quote((Path(entry).parent / texture).as_posix())
             with page.expect_response(lambda r: r.url == texture_url and r.ok):
                 page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
@@ -721,13 +697,10 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
             page.evaluate('window.live2dManager.setupPersistentExpressions()')
             resident = json.loads(((item / entry).parent / 'expressions/exp_01.exp3.json').read_text())['Parameters']
             assert resident in page.evaluate('Object.values(window.live2dManager.persistentExpressionParamsByName)')
-        finally:
-            browser.close()
 
 
 @pytest.mark.parametrize('scenario', ['home-touch', 'manager-touch', 'native'])
-def test_workshop_expression_bindings_on_first_load(full_manager_app, tmp_path, monkeypatch, scenario):
-    from playwright.sync_api import sync_playwright
+def test_workshop_expression_bindings_on_first_load(playwright, full_manager_app, tmp_path, monkeypatch, scenario):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -764,10 +737,8 @@ def test_workshop_expression_bindings_on_first_load(full_manager_app, tmp_path, 
     reserved['touch_set'] = {'Nested': {'default': {'motions': [], 'expressions': ['开心']}}}
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page()
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page() as page:
             route = '/model_manager' if scenario == 'manager-touch' else '/workshop-host'
             page.goto(url + route + '?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
@@ -801,12 +772,9 @@ def test_workshop_expression_bindings_on_first_load(full_manager_app, tmp_path, 
                     const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
                     return sdk.currentExpression === sdk.expressions[sdk.getExpressionIndex('joy_开心')];
                 }""")
-        finally:
-            browser.close()
 
 
-def test_manager_uploads_motion_to_previewed_workshop_entry(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_uploads_motion_to_previewed_workshop_entry(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -826,10 +794,8 @@ def test_manager_uploads_motion_to_previewed_workshop_entry(full_manager_app, tm
     upload = tmp_path / 'previewed.motion3.json'
     upload.write_text('{"Version":3,"Meta":{"Duration":0.1},"Curves":[]}')
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page()
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page() as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/static/mao_pro/mao_pro.model3.json'}, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -855,12 +821,9 @@ def test_manager_uploads_motion_to_previewed_workshop_entry(full_manager_app, tm
                 'document.querySelector(\'#motion-select option[value="motions/previewed.motion3.json"]\')',
                 timeout=15000,
             )
-        finally:
-            browser.close()
 
 
-def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_touch_lists_shared_expression_once(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -891,10 +854,8 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
     reserved['touch_set'] = {'Nested': {'default': {'motions': [], 'expressions': []}}}
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page()
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page() as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
             page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
@@ -954,12 +915,9 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
                 const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
                 return sdk.currentExpression && !sdk.currentExpression._destroyed;
             }""")
-        finally:
-            browser.close()
 
 
-def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelling(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelling(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -984,10 +942,8 @@ def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelli
     reserved['avatar']['live2d']['model_path'] = entry
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -1026,12 +982,9 @@ def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelli
                 "document.querySelector('#status-text')?.textContent === window.t('live2d.persistentExpressionExists')"
             )
             assert json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻'] == [raw_name]
-        finally:
-            browser.close()
 
 
-def test_manager_mode_switch_keeps_saved_workshop_entry(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_mode_switch_keeps_saved_workshop_entry(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -1052,10 +1005,8 @@ def test_manager_mode_switch_keeps_saved_workshop_entry(full_manager_app, tmp_pa
     avatar['live2d']['model_path'] = saved_entry
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + saved_entry}, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -1077,12 +1028,9 @@ def test_manager_mode_switch_keeps_saved_workshop_entry(full_manager_app, tmp_pa
             assert write.value.ok and write.value.json()['success'], write.value.text()
             saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
             assert saved['live2d']['model_path'] == saved_entry
-        finally:
-            browser.close()
 
 
-def test_manager_mode_switch_restores_nested_entry_missing_from_catalog(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_mode_switch_restores_nested_entry_missing_from_catalog(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -1102,10 +1050,8 @@ def test_manager_mode_switch_restores_nested_entry_missing_from_catalog(full_man
     avatar['live2d']['model_path'] = saved_entry
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + saved_entry}, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -1134,12 +1080,9 @@ def test_manager_mode_switch_restores_nested_entry_missing_from_catalog(full_man
             saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
             assert saved['live2d']['model_path'] == saved_entry
             assert saved['asset_source_id'] == item.name
-        finally:
-            browser.close()
 
 
-def test_manager_mode_switch_keeps_literal_percent_entry(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_mode_switch_keeps_literal_percent_entry(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -1158,10 +1101,8 @@ def test_manager_mode_switch_keeps_literal_percent_entry(full_manager_app, tmp_p
     cfg.save_characters(roles)
     encoded = '/workshop/200/' + quote(saved_entry)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': encoded}, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -1190,12 +1131,9 @@ def test_manager_mode_switch_keeps_literal_percent_entry(full_manager_app, tmp_p
             saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
             assert saved['live2d']['model_path'] == saved_entry
             assert saved['asset_source_id'] == item.name
-        finally:
-            browser.close()
 
 
-def test_manager_mode_switch_keeps_catalog_percent_entry(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_mode_switch_keeps_catalog_percent_entry(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -1217,10 +1155,8 @@ def test_manager_mode_switch_keeps_catalog_percent_entry(full_manager_app, tmp_p
     cfg.save_characters(roles)
     encoded = '/workshop/200/' + quote(saved_entry)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': encoded}, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -1245,12 +1181,9 @@ def test_manager_mode_switch_keeps_catalog_percent_entry(full_manager_app, tmp_p
             saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
             assert saved['live2d']['model_path'] == saved_entry
             assert saved['asset_source_id'] == item.name
-        finally:
-            browser.close()
 
 
-def test_manager_mode_switch_keeps_omitted_entry_when_other_item_shares_folder(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_mode_switch_keeps_omitted_entry_when_other_item_shares_folder(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -1270,10 +1203,8 @@ def test_manager_mode_switch_keeps_omitted_entry_when_other_item_shares_folder(f
     avatar['live2d']['model_path'] = saved_entry
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + saved_entry}, timeout=60000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -1299,12 +1230,9 @@ def test_manager_mode_switch_keeps_omitted_entry_when_other_item_shares_folder(f
             saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
             assert saved['live2d']['model_path'] == saved_entry
             assert saved['asset_source_id'] == item.name
-        finally:
-            browser.close()
 
 
-def test_manager_pngtuber_restores_relative_local_live2d(full_manager_app, tmp_path):
-    from playwright.sync_api import sync_playwright
+def test_manager_pngtuber_restores_relative_local_live2d(playwright, full_manager_app, tmp_path):
 
     url, cfg, _ = full_manager_app
     custom = cfg.live2d_dir / 'Custom'
@@ -1324,10 +1252,8 @@ def test_manager_pngtuber_restores_relative_local_live2d(full_manager_app, tmp_p
     avatar['live2d']['model_path'] = 'Custom/Custom.model3.json'
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(
                 "() => document.getElementById('sidebar')?.classList.contains('mode-pngtuber')",
@@ -1353,12 +1279,9 @@ def test_manager_pngtuber_restores_relative_local_live2d(full_manager_app, tmp_p
             assert write.value.ok and write.value.json()['success'], write.value.text()
             saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
             assert saved['live2d']['model_path'] == 'Custom/Custom.model3.json'
-        finally:
-            browser.close()
 
 
-def test_manager_catalog_percent_entry_is_not_duplicated(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_catalog_percent_entry_is_not_duplicated(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -1380,22 +1303,17 @@ def test_manager_catalog_percent_entry_is_not_duplicated(full_manager_app, tmp_p
     cfg.save_characters(roles)
     encoded = '/workshop/200/' + quote(saved_entry)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': encoded}, timeout=60000)
             matching = page.evaluate('''(encoded) => [...document.getElementById('model-select').options]
                 .filter(option => option.dataset.modelPath === encoded)
                 .map(option => option.dataset.itemId || '')''', encoded)
             assert matching == ['200']
-        finally:
-            browser.close()
 
 
-def test_manager_plays_selected_same_name_shared_expression(full_manager_app, tmp_path, monkeypatch):
-    from playwright.sync_api import sync_playwright
+def test_manager_plays_selected_same_name_shared_expression(playwright, full_manager_app, tmp_path, monkeypatch):
     from utils import frontend_utils
 
     url, cfg, _ = full_manager_app
@@ -1428,10 +1346,8 @@ def test_manager_plays_selected_same_name_shared_expression(full_manager_app, tm
     reserved['avatar']['live2d']['model_path'] = entry
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page()
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page() as page:
             page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
             page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
@@ -1452,20 +1368,15 @@ def test_manager_plays_selected_same_name_shared_expression(full_manager_app, tm
                 const index = sdk.definitions.findIndex(item => (item.File || item.file) === 'expressions/happy%20face.exp3.json');
                 return index >= 0 && sdk.currentExpression === sdk.expressions[index];
             }""", timeout=10000)
-        finally:
-            browser.close()
 
 
 @pytest.mark.parametrize('full_manager_app', ['audio'], indirect=True)
 @pytest.mark.parametrize('kind', ['live2d', 'vrm'])
-def test_imported_preview_obeys_existing_audio_mode_lock(full_manager_app, tmp_path, kind):
-    from playwright.sync_api import sync_playwright
+def test_imported_preview_obeys_existing_audio_mode_lock(playwright, full_manager_app, tmp_path, kind):
 
     url, cfg, applied = full_manager_app
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900})
-        try:
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900}) as page:
             page.goto(url + '/model_manager?lanlan_name=' + NAME)
             page.wait_for_function("document.querySelector('#model-workshop-panel')?.dataset.mounted === 'true'", timeout=90000)
             skip = page.locator('#neko-page-tutorial-skip-btn')
@@ -1481,13 +1392,10 @@ def test_imported_preview_obeys_existing_audio_mode_lock(full_manager_app, tmp_p
             assert cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']['asset_source'] == 'builtin'
             assert applied == []
             page.screenshot(path=str(tmp_path / ('audio-locked-' + kind + '.png')), timeout=10000)
-        finally:
-            browser.close()
 
 
-def test_steam_nested_vrm_apply_reopen_save_and_home_render(full_manager_app, tmp_path, monkeypatch):
+def test_steam_nested_vrm_apply_reopen_save_and_home_render(playwright, full_manager_app, tmp_path, monkeypatch):
     """A deeply nested Steam VRM with special characters loads in manager, saves, maps emotions, and renders at home."""
-    from playwright.sync_api import sync_playwright
     from services.model_workshop import steam
 
     source = ROOT / 'static/vrm/sister1.0.vrm'
@@ -1533,10 +1441,8 @@ def test_steam_nested_vrm_apply_reopen_save_and_home_render(full_manager_app, tm
     )
     cfg.save_characters(roles)
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900}) as page:
             page_errors = []
             not_found = []
             page.on('pageerror', lambda err: page_errors.append(str(err)))
@@ -1579,8 +1485,6 @@ def test_steam_nested_vrm_apply_reopen_save_and_home_render(full_manager_app, tm
             page.wait_for_function(MODEL_READY, arg={'kind': 'vrm', 'url': encoded_url}, timeout=60000)
             assert not page_errors, page_errors
             assert not not_found, not_found
-        finally:
-            browser.close()
 
 
 @pytest.mark.parametrize(
@@ -1591,10 +1495,9 @@ def test_steam_nested_vrm_apply_reopen_save_and_home_render(full_manager_app, tm
     ],
 )
 def test_steam_mmd_special_names_apply_reopen_save_and_home_render(
-    full_manager_app, tmp_path, monkeypatch, entry, initial_saved_encoded, expected_saved_encoded
+    playwright, full_manager_app, tmp_path, monkeypatch, entry, initial_saved_encoded, expected_saved_encoded
 ):
     """Steam MMD models with literal %xx or legacy encoded saves load, reselect, save, map emotions, and render at home."""
-    from playwright.sync_api import sync_playwright
     from services.model_workshop import steam
 
     source_dir = ROOT / 'static/mmd/Miku'
@@ -1653,10 +1556,8 @@ def test_steam_mmd_special_names_apply_reopen_save_and_home_render(
             && manager.renderer?.info?.render?.calls > 0;
     }'''
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
-        try:
-            page = browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900})
+    with playwright.chromium.launch(channel='chromium') as browser:
+        with browser.new_page(locale='zh-CN', viewport={'width': 1280, 'height': 900}) as page:
             page_errors = []
             not_found = []
             page.on('pageerror', lambda err: page_errors.append(str(err)))
@@ -1701,5 +1602,3 @@ def test_steam_mmd_special_names_apply_reopen_save_and_home_render(
             page.wait_for_function(mmd_ready, arg=encoded_url, timeout=60000)
             assert not page_errors, page_errors
             assert not not_found, not_found
-        finally:
-            browser.close()
