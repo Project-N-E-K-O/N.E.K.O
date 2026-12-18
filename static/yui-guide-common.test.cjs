@@ -1723,7 +1723,10 @@ test('director routes resistance interrupts through ResistanceController boundar
     const source = readDirectorSource(path.join(repoRoot, 'static'));
     const resistanceSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/visual/resistance-controllers.js'), 'utf8');
     const cssSource = fs.readFileSync(path.join(repoRoot, 'static', 'css/yui-guide.css'), 'utf8');
-    const pluginRuntimeSource = fs.readFileSync(path.join(repoRoot, 'frontend', 'plugin-manager/src/yui-guide-runtime.ts'), 'utf8');
+    const pluginRuntimeSource = ['yui-guide-runtime.ts', 'yui-guide/audio.ts', 'yui-guide/session.ts', 'yui-guide/styles.ts']
+        .map(name => fs.readFileSync(path.join(repoRoot, 'frontend/plugin-manager/src', name), 'utf8'))
+        .join('\n');
+    const sharedProtocol = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/protocol.ts'), 'utf8');
     const sharedGesture = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/gesture.ts'), 'utf8');
     const sharedNarration = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/narration.ts'), 'utf8');
     const resetSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/avatar/floating-guide-reset.js'), 'utf8');
@@ -1801,13 +1804,9 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(sharedGesture, /shakeReady = isInterruptShakeReady\(motion\.reversals\)/);
     assert.doesNotMatch(resistanceControllerBlock, /isPrimaryButtonDrag/);
     assert.doesNotMatch(resistanceControllerBlock, /director\.interruptQualifyingMoveStreak \+= 1;/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100/);
-    assert.match(pluginRuntimeSource, /reversals\.slice\(1\)\.reduce\(/);
-    assert.match(pluginRuntimeSource, /'interrupt_resist_light_1',[\s\S]*'interrupt_resist_light_2',[\s\S]*'interrupt_resist_light_3'/);
+    assert.doesNotMatch(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_/);
+    assert.match(pluginRuntimeSource, /return trackInterruptShakeMotion\(this\.interruptShakeMotion, point\) !== null/);
+    assert.match(pluginRuntimeSource, /RESISTANCE_VOICE_KEYS[\s\S]*?from '\.\.\/\.\.\/\.\.\/shared-yui-guide\/narration'/);
     assert.match(pluginRuntimeSource, /if \(this\.interruptCount >= 4\)/);
     assert.match(pluginRuntimeSource, /const audioLocale = \['zh', 'en', 'ja', 'ko', 'ru'\]\.includes\(locale\) \? locale : 'en'/);
     assert.match(source, /const fileName = hasLocaleFile \? files\[locale\] : \(files\.en \|\| ''\);/);
@@ -1843,8 +1842,10 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(directorSource, /new CustomEvent\(DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
     assert.match(directorSource, /handlePluginDashboardInterruptRequest[\s\S]*?this\.notifyPluginDashboardSystemCursorTemporaryReveal\(2000,\s*'interrupt_resist_light'\);[\s\S]*?await this\.playLightResistance\(x,\s*y,\s*\{[\s\S]*?suppressCursorReveal: true,[\s\S]*?forceSystemCursorReveal: true/);
     assert.match(directorSource, /handlePluginDashboardInterruptRequest[\s\S]*?await this\.playLightResistance\(x,\s*y,\s*\{[\s\S]*?suppressCursorReveal: true,[\s\S]*?forceSystemCursorReveal: true/);
-    assert.match(pluginRuntimeSource, /const SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:plugin-dashboard:system-cursor-temporary-reveal'/);
-    assert.match(pluginRuntimeSource, /const DESKTOP_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:desktop-system-cursor-temporary-reveal'/);
+    assert.match(sharedProtocol, /PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: 'neko:yui-guide:plugin-dashboard:system-cursor-temporary-reveal'/);
+    assert.match(pluginRuntimeSource, /PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
+    assert.match(sharedProtocol, /DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: 'neko:yui-guide:desktop-system-cursor-temporary-reveal'/);
+    assert.match(pluginRuntimeSource, /DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: DESKTOP_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
     assert.match(pluginRuntimeSource, /revealSystemCursorTemporarily\(durationMs = 2000\) \{/);
     assert.match(pluginRuntimeSource, /html\.yui-guide-plugin-dashboard-running\.yui-taking-over\.yui-resistance-cursor-reveal/);
     assert.match(pluginRuntimeSource, /handleSystemCursorTemporaryRevealData\(data: unknown\) \{/);

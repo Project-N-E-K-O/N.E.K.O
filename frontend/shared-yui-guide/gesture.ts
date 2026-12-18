@@ -68,7 +68,6 @@ function isInterruptShakeReady(reversals: Array<{ at: number; distance: number }
   return sustainedSpeed >= DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED
 }
 
-
 export function getInterruptShakePoint(
   event: Pick<MouseEvent, 'screenX' | 'screenY' | 'clientX' | 'clientY'>,
   now: number,

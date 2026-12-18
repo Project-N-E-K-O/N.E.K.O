@@ -283,7 +283,7 @@ def test_home_page_opens_plugin_dashboard_through_backend_redirect_for_handoff()
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
     handoff_source = Path("static/tutorial/yui-guide/page-handoff.js").read_text(encoding="utf-8")
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = Path("frontend/shared-yui-guide/opener.ts").read_text(encoding="utf-8")
 
     assert "def _user_plugin_ctx()" not in pages_router_source
     assert "window.NEKO_USER_PLUGIN_BASE = {{ user_plugin_base | tojson }};" not in page_source
@@ -570,7 +570,14 @@ def test_yui_takeover_overlay_keeps_window_hittable_during_plugin_preview_cleanu
 def test_plugin_dashboard_skip_contract_uses_skip_request_without_bypass_event():
     tutorial_source = Path("static/tutorial/core/universal-manager.js").read_text(encoding="utf-8")
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = "\n".join(
+        Path(name).read_text(encoding="utf-8")
+        for name in (
+            "frontend/shared-yui-guide/protocol.ts",
+            "frontend/plugin-manager/src/yui-guide/host.ts",
+            "frontend/plugin-manager/src/yui-guide/session.ts",
+        )
+    )
 
     assert "neko:yui-guide:plugin-dashboard-skip-bypass" not in tutorial_source
     assert "neko:yui-guide:plugin-dashboard-skip-bypass" not in director_source
@@ -580,7 +587,8 @@ def test_plugin_dashboard_skip_contract_uses_skip_request_without_bypass_event()
         "const skipButtonScreenRect = await this.getSkipButtonScreenRect();",
         "skipButtonScreenRect: skipButtonScreenRect,",
         "if (data.type === PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT) {",
-        "const SKIP_REQUEST_EVENT = 'neko:yui-guide:plugin-dashboard:skip-request'",
+        "PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT: 'neko:yui-guide:plugin-dashboard:skip-request'",
+        "PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT: SKIP_REQUEST_EVENT",
         "skipButtonScreenRect?: ScreenRect | null",
         "this.homeSkipButtonScreenRect = payload.skipButtonScreenRect",
     ):
@@ -653,7 +661,10 @@ def test_home_yui_return_petal_transition_decouples_petal_opacity_from_model_fad
 def test_yui_guide_cat_paw_click_state_is_visible_before_actions():
     overlay_source = Path("static/tutorial/yui-guide/overlay.js").read_text(encoding="utf-8")
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = "\n".join(
+        (Path("frontend/plugin-manager/src/yui-guide") / name).read_text(encoding="utf-8")
+        for name in ("overlay.ts", "session.ts", "styles.ts")
+    )
 
     for source in (overlay_source, director_source, plugin_runtime_source):
         assert "DEFAULT_CURSOR_CLICK_VISIBLE_MS = 420" in source
@@ -2240,7 +2251,7 @@ def test_theme_system_preference_does_not_become_saved_user_choice():
 
 def test_home_yui_guide_uses_platform_capability_matrix_for_cross_window_skip():
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide/session.ts").read_text(encoding="utf-8")
 
     assert "window.homeTutorialPlatformCapabilities" in director_source
     assert "createHomeTutorialPlatformCapabilities" in director_source
