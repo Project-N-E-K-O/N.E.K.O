@@ -250,7 +250,10 @@ async def execute_numeric_v2_turn(
                         current.session, ledger_events=current.ledger_events)):
                 # 无效控件在读取人设或调用模型前拒绝，不能降级成空的普通聊天回合。
                 raise NumericV2RuntimeError("numeric_invitation_acceptance_not_available")
-            actor = NumericV2Actor(config_manager)
+            actor = NumericV2Actor(
+                config_manager,
+                catgirl_name=str(current.session.catgirl_binding.get("catgirl_name") or ""),
+            )
             generation_binding = ensure_current_binding(current.session)
             generation_profile = actor._character_profile()
             commit_options = dict(runtime=runtime, current=current, ensure_current_binding=ensure_current_binding,

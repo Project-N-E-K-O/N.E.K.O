@@ -34,6 +34,11 @@ from services.theater.numeric_v2_budget import (
 )
 from services.theater.numeric_v2_cast import NumericV2CastProjection
 from services.theater.numeric_v2_identity import (
+    numeric_v2_cast_binding,
+    numeric_v2_cast_choices,
+    numeric_v2_cast_enabled,
+    numeric_v2_cast_options_path,
+    numeric_v2_cast_selection,
     numeric_v2_catgirl_binding,
     numeric_v2_character_ids,
 )
@@ -89,6 +94,7 @@ from utils.cloudsave_runtime import (
     cloudsave_writable_transaction,
 )
 from utils.character_memory import character_config_mutation_lock
+from utils.file_utils import atomic_write_json
 from utils.takeover_lease import (
     LeasePhase,
     TakeoverConflictError,
@@ -595,10 +601,26 @@ async def _runtime_for_story(config_manager: Any, story_id: str) -> NumericV2Run
     return NumericV2Runtime(engine, root, write_transaction=_numeric_write_transaction(config_manager, root))
 
 
-def _current_catgirl_binding(config_manager: Any) -> dict[str, str]:
-    """Sessions bind only to the server's current neko; clients cannot forge personas."""  # noqa: DOCSTRING_CJK
+def _current_catgirl_binding(
+    config_manager: Any,
+    character_id: str | None = None,
+) -> dict[str, str]:
+    """Sessions bind only to the server's current neko; clients cannot forge personas.
 
-    return numeric_v2_catgirl_binding(config_manager)
+    ``character_id`` names the character a request or Session is bound to. ``None`` means the
+    current character. Any other character is accepted only while the casting switch is on and
+    that character is installed; the binding is then built server-side from the installed card.
+    """  # noqa: DOCSTRING_CJK
+
+    current_binding = numeric_v2_catgirl_binding(config_manager)
+    if character_id is None or character_id == current_binding["character_id"]:
+        return current_binding
+    if not numeric_v2_cast_enabled(config_manager):
+        raise ValueError("catgirl_changed_requires_new_session")
+    try:
+        return numeric_v2_cast_binding(config_manager, character_id)
+    except ValueError as exc:
+        raise ValueError("catgirl_changed_requires_new_session") from exc
 
 
 def _surface_player_name(binding: Mapping[str, str], *, known: bool) -> str:
@@ -620,15 +642,26 @@ def _participants(binding: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def _ensure_current_catgirl(session: Any, config_manager: Any) -> dict[str, str]:
-    """Validate ownership only through immutable character IDs, allowing renames/card updates."""  # noqa: DOCSTRING_CJK
+def _cast_binding_error(exc: ValueError):
+    """Answer 409 for a character that cannot be bound; every other ValueError keeps its handling."""
 
-    current_binding = _current_catgirl_binding(config_manager)
-    if str(session.catgirl_binding.get("character_id") or "") != str(
-        current_binding.get("character_id") or ""
-    ):
-        raise ValueError("catgirl_changed_requires_new_session")
-    return current_binding
+    if str(exc) != "catgirl_changed_requires_new_session":
+        raise exc
+    return _domain_value_error(exc, 409)
+
+
+def _ensure_current_catgirl(session: Any, config_manager: Any) -> dict[str, str]:
+    """Validate ownership only through immutable character IDs, allowing renames/card updates.
+
+    A Session cast to another installed character stays reachable only while the casting switch
+    is on and that character remains installed; otherwise it requires a new Session, exactly like
+    a Session whose character was switched.
+    """  # noqa: DOCSTRING_CJK
+
+    return _current_catgirl_binding(
+        config_manager,
+        str(session.catgirl_binding.get("character_id") or ""),
+    )
 
 
 async def _json_object(request: Request) -> dict[str, Any]:
@@ -844,12 +877,69 @@ def _list_story_summaries(
     return stories
 
 
+@router.get("/cast/options")
+async def get_numeric_cast_options():
+    """Expose the casting switch and the installed characters a user may cast."""
+
+    try:
+        config_manager = get_config_manager()
+        return {
+            "ok": True,
+            "enabled": numeric_v2_cast_enabled(config_manager),
+            "character_id": await asyncio.to_thread(numeric_v2_cast_selection, config_manager),
+            "characters": await asyncio.to_thread(numeric_v2_cast_choices, config_manager),
+        }
+    except MaintenanceModeError:
+        raise
+    except Exception:
+        return _error("numeric_cast_options_unavailable", 500)
+
+
+@router.post("/cast/options")
+async def update_numeric_cast_options(request: Request):
+    """Switch casting on or off and remember the chosen character; the file is replaced atomically so it is never left half-written."""
+
+    payload = await _json_object(request)
+    validation_error = _validate_local_mutation_request(
+        request, payload=payload, error_defaults={"ok": False, "reason": "csrf_validation_failed"},
+    )
+    if validation_error is not None:
+        return validation_error
+    if not isinstance(payload.get("enabled"), bool):
+        return _error("numeric_cast_options_invalid", 400)
+    character_id = payload.get("character_id", "")
+    if not isinstance(character_id, str):
+        return _error("numeric_cast_options_invalid", 400)
+    config_manager = get_config_manager()
+    enabled = payload["enabled"]
+    character_id = character_id.strip() if enabled else ""
+    try:
+        # A remembered character must be one that can actually be cast, so a stale id never becomes a binding.
+        if character_id and character_id not in {
+            choice["character_id"] for choice in await asyncio.to_thread(numeric_v2_cast_choices, config_manager)
+        }:
+            return _error("numeric_cast_options_invalid", 400)
+        numeric_root = _numeric_root(config_manager)
+        await _assert_numeric_writable(config_manager, "cast_options")
+        await run_storage_mutation(
+            _numeric_write_transaction(config_manager, numeric_root),
+            atomic_write_json,
+            numeric_v2_cast_options_path(config_manager),
+            {"cast_enabled": enabled, "cast_character_id": character_id},
+        )
+    except MaintenanceModeError:
+        raise
+    except OSError:
+        return _error("numeric_cast_options_save_failed", 500)
+    return {"ok": True, "enabled": enabled, "character_id": character_id}
+
+
 @router.get("/stories")
-async def list_numeric_stories():
+async def list_numeric_stories(character_id: str = ""):
     try:
         config_manager = get_config_manager()
         registry = await _registry(config_manager)
-        binding = _current_catgirl_binding(config_manager)
+        binding = _current_catgirl_binding(config_manager, character_id or None)
         stories = await asyncio.to_thread(_list_story_summaries, registry, binding)
         return {
             "ok": True,
@@ -859,12 +949,16 @@ async def list_numeric_stories():
         }
     except MaintenanceModeError:
         raise
+    except ValueError as exc:
+        if str(exc) != "catgirl_changed_requires_new_session":
+            return _error("numeric_story_list_failed", 500)
+        return _domain_value_error(exc, 409)
     except Exception:
         return _error("numeric_story_list_failed", 500)
 
 
 @router.get("/memory/stories")
-async def list_numeric_memory_stories():
+async def list_numeric_memory_stories(character_id: str = ""):
     """List deleted packages' public summaries and unfinished forget operations."""
     from config import MEMORY_SERVER_PORT
     from utils.internal_http_client import get_internal_http_client
@@ -875,7 +969,7 @@ async def list_numeric_memory_stories():
     # holding the global character lock across that request would stall ordinary
     # character switching and saving for the whole timeout.
     async with character_config_mutation_lock:
-        binding = _current_catgirl_binding(config_manager)
+        binding = _current_catgirl_binding(config_manager, character_id or None)
         store = _archive_store(config_manager)
         pending_ids = await asyncio.to_thread(store.pending_forget_story_ids, binding["character_id"])
     available = True
@@ -1078,9 +1172,7 @@ async def _start_numeric_session(request: Request):
         runtime = await _runtime_for_story(config_manager, story_id)
         # Snapshot character/recovery slots under the standard lock order; restore existing progress without wasting opening generation.
         async with character_config_mutation_lock, runtime.story_session_guard():
-            binding = _current_catgirl_binding(config_manager)
-            if binding["character_id"] != expected_character_id:
-                raise ValueError("catgirl_changed_requires_new_session")
+            binding = _current_catgirl_binding(config_manager, expected_character_id)
             existing, compatible = await _restore_selected_session(runtime, binding)
             if existing is not None:
                 _ensure_current_catgirl(existing.session, config_manager)
@@ -1117,7 +1209,9 @@ async def _start_numeric_session(request: Request):
             )
             if current_engine.compiled.package_hash != runtime.engine.compiled.package_hash:
                 raise NumericV2PackageError("numeric_story_changed_during_start")
-            if _current_catgirl_binding(config_manager) != binding:
+            # Re-resolve the bound character: a switched current character, a cast character
+            # removed or edited, or the casting switch turned off all require a new Session.
+            if _current_catgirl_binding(config_manager, binding["character_id"]) != binding:
                 raise ValueError("catgirl_changed_requires_new_session")
             existing, compatible = await _restore_selected_session(runtime, binding)
             if existing is not None:
@@ -1209,13 +1303,13 @@ async def _start_numeric_session(request: Request):
 
 
 @router.get("/session/active")
-async def get_active_numeric_session(story_id: str):
+async def get_active_numeric_session(story_id: str, character_id: str = ""):
     config_manager = get_config_manager()
     try:
         runtime = await _runtime_for_story(config_manager, str(story_id or "").strip())
         # Recovery, identity revalidation, and receipt repair share character-then-story locks, preventing orphan receipts after deletion.
         async with character_config_mutation_lock, runtime.story_session_guard():
-            binding = _current_catgirl_binding(config_manager)
+            binding = _current_catgirl_binding(config_manager, character_id or None)
             stored, compatible = await _restore_selected_session(runtime, binding)
             if stored is None:
                 return _error("numeric_session_not_found", 404)
@@ -2006,7 +2100,11 @@ async def speak_numeric_block(request: Request):
                     state_revision=revision,
                     # TTS uses the current name resolved from character_id; renamed characters have no voice config under old names.
                     lanlan_name=str(current_binding.get("catgirl_name") or ""),
-                    resolve_current_catgirl=lambda: _current_catgirl_binding(config_manager)["catgirl_name"],
+                    # Follow the character this Session is bound to; a cast Session speaks in its own voice.
+                    resolve_current_catgirl=lambda: _current_catgirl_binding(
+                        config_manager,
+                        str(stored.session.catgirl_binding.get("character_id") or ""),
+                    )["catgirl_name"],
                     get_session_manager=get_session_manager,
                     metadata_kind="theater_numeric_v2_dialogue_block",
                     request_id=playback_request_id,
@@ -2269,7 +2367,15 @@ async def skip_numeric_session_archive(request: Request):
 
             async def current_receipt() -> tuple[dict[str, Any] | None, JSONResponse | None, dict[str, str]]:
                 receipt = await _validated_receipt(store, payload)
-                binding = _current_catgirl_binding(config_manager)
+                # The receipt belongs to the character its Session was bound to, which may be a cast one.
+                try:
+                    binding = _current_catgirl_binding(
+                        config_manager,
+                        str(receipt.get("character_id") or "") or None,
+                    )
+                except ValueError:
+                    # A character that is no longer current or castable keeps the mismatch answer below.
+                    binding = _current_catgirl_binding(config_manager)
                 if receipt.get("character_id") != binding["character_id"]:
                     return None, _error("numeric_end_receipt_character_mismatch", 409), binding
                 if receipt.get("status") == "written":
@@ -2457,14 +2563,14 @@ async def _retract_forgotten_attempts(
 
 
 @router.get("/memory/archives")
-async def list_numeric_memory_archives(story_id: str):
-    """List the current neko's cold-archive summaries for a script."""  # noqa: DOCSTRING_CJK
+async def list_numeric_memory_archives(story_id: str, character_id: str = ""):
+    """List the bound neko's cold-archive summaries for a script."""  # noqa: DOCSTRING_CJK
 
     config_manager = get_config_manager()
     normalized_story_id = str(story_id or "").strip()
     try:
         await _runtime_for_story(config_manager, normalized_story_id)
-        binding = _current_catgirl_binding(config_manager)
+        binding = _current_catgirl_binding(config_manager, character_id or None)
         archives = await asyncio.to_thread(
             _archive_store(config_manager).list_public_archives,
             story_id=normalized_story_id,
@@ -2484,11 +2590,13 @@ async def list_numeric_memory_archives(story_id: str):
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
         return _error(str(exc), 500)
+    except ValueError as exc:
+        return _cast_binding_error(exc)
 
 
 @router.get("/memory/archive")
-async def get_numeric_memory_archive(story_id: str, session_id: str):
-    """Read one complete public enactment the current neko may access."""  # noqa: DOCSTRING_CJK
+async def get_numeric_memory_archive(story_id: str, session_id: str, character_id: str = ""):
+    """Read one complete public enactment the bound neko may access."""  # noqa: DOCSTRING_CJK  # noqa: DOCSTRING_CJK
 
     normalized_story_id = str(story_id or "").strip()
     normalized_session_id = str(session_id or "").strip()
@@ -2499,7 +2607,7 @@ async def get_numeric_memory_archive(story_id: str, session_id: str):
         runtime = await _runtime_for_story(config_manager, normalized_story_id)
         # Serialize reads with character rename/deletion and script deletion, preventing files moving/disappearing immediately after identity checks.
         async with character_config_mutation_lock, runtime.story_session_guard():
-            binding = _current_catgirl_binding(config_manager)
+            binding = _current_catgirl_binding(config_manager, character_id or None)
             archive = await asyncio.to_thread(
                 _archive_store(config_manager).load_public_archive,
                 story_id=normalized_story_id,
@@ -2512,6 +2620,8 @@ async def get_numeric_memory_archive(story_id: str, session_id: str):
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
         return _error(str(exc), 404)
+    except ValueError as exc:
+        return _cast_binding_error(exc)
 
 
 @router.post("/memory/archive/pin")
@@ -2534,7 +2644,7 @@ async def pin_numeric_memory_archive(request: Request):
         # Pinning rewrites character-owned cold archives; match archival/forgetting/character-deletion lock order.
         async with character_config_mutation_lock, runtime.story_session_guard():
             await _assert_numeric_writable(config_manager, "public_archives")
-            binding = _current_catgirl_binding(config_manager)
+            binding = _current_catgirl_binding(config_manager, str(payload.get("character_id") or "") or None)
             archive_store = _archive_store(config_manager)
             result = await archive_store.mutate(
                 archive_store.set_public_archive_pinned,
@@ -2586,8 +2696,11 @@ async def forget_numeric_story_memory(request: Request):
                 _numeric_root(config_manager),
                 story_id,
             ):
-                binding = _current_catgirl_binding(config_manager)
-                if binding["character_id"] != expected_character_id:
+                try:
+                    binding = _current_catgirl_binding(config_manager, expected_character_id)
+                except ValueError as exc:
+                    if str(exc) != "catgirl_changed_requires_new_session":
+                        raise
                     return _error("catgirl_changed_requires_refresh", 409)
                 await _assert_numeric_writable(config_manager, "memory")
                 archive_store = _archive_store(config_manager)

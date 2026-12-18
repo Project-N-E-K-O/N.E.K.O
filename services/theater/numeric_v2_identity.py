@@ -5,12 +5,15 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
 from utils.config_manager import delete_reserved, get_reserved, normalize_character_id
 from utils.cloudsave_runtime import MaintenanceModeError
+from utils.file_utils import read_json
 
 from .llm_context import _load_player_address
+from .paths import theater_root
 
 
 def numeric_v2_character_ids(config_manager: Any) -> dict[str, str]:
@@ -88,6 +91,60 @@ def numeric_v2_catgirl_binding(
     }
 
 
+def numeric_v2_cast_options_path(config_manager: Any) -> Path:
+    """Locate the casting switch next to the other Numeric v2 storage."""
+
+    return theater_root(config_manager) / "numeric_v2" / "cast_options.json"
+
+
+def numeric_v2_cast_enabled(config_manager: Any) -> bool:
+    """Report whether casting is switched on; off, unreadable and malformed states all mean off."""
+
+    try:
+        payload = read_json(numeric_v2_cast_options_path(config_manager))
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(payload, dict) and payload.get("cast_enabled") is True
+
+
+def numeric_v2_cast_choices(config_manager: Any) -> list[dict[str, str]]:
+    """List installed characters other than the current one; names only, never card content."""
+
+    current = numeric_v2_catgirl_binding(config_manager)
+    choices = [
+        {"character_id": character_id, "name": name}
+        for name, character_id in numeric_v2_character_ids(config_manager).items()
+        if character_id != current["character_id"]
+    ]
+    return sorted(choices, key=lambda choice: choice["name"])
+
+
+def numeric_v2_cast_selection(config_manager: Any) -> str:
+    """Return the remembered cast character, or an empty id when unset, switched off or no longer installed."""
+
+    if not numeric_v2_cast_enabled(config_manager):
+        return ""
+    try:
+        payload = read_json(numeric_v2_cast_options_path(config_manager))
+    except Exception:  # noqa: BLE001
+        return ""
+    character_id = payload.get("cast_character_id") if isinstance(payload, dict) else ""
+    if not isinstance(character_id, str) or not character_id:
+        return ""
+    installed = {choice["character_id"] for choice in numeric_v2_cast_choices(config_manager)}
+    return character_id if character_id in installed else ""
+
+
+def numeric_v2_cast_binding(config_manager: Any, character_id: str) -> dict[str, str]:
+    """Bind a Session to one installed character, located by its immutable id."""
+
+    target = str(character_id or "").strip()
+    for name, installed_id in numeric_v2_character_ids(config_manager).items():
+        if installed_id == target:
+            return numeric_v2_catgirl_binding(config_manager, catgirl_name=name)
+    raise ValueError("theater_cast_character_unavailable")
+
+
 def numeric_v2_authoring_names(config_manager: Any) -> dict[str, str]:
     """Provide the author with one name snapshot; knowing the nickname does not disclose it within the story."""
 
@@ -101,4 +158,13 @@ def numeric_v2_authoring_names(config_manager: Any) -> dict[str, str]:
     return {"player_name": _load_player_address(config_manager, characters=characters) or "你", "catgirl_name": selected}
 
 
-__all__ = ["numeric_v2_catgirl_binding", "numeric_v2_character_ids", "numeric_v2_authoring_names"]
+__all__ = [
+    "numeric_v2_catgirl_binding",
+    "numeric_v2_character_ids",
+    "numeric_v2_authoring_names",
+    "numeric_v2_cast_binding",
+    "numeric_v2_cast_choices",
+    "numeric_v2_cast_enabled",
+    "numeric_v2_cast_options_path",
+    "numeric_v2_cast_selection",
+]

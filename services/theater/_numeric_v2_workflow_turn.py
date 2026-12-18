@@ -174,7 +174,10 @@ async def _execute_numeric_v2_turn_impl(
         "committed_ending_review_skips": 0,
     })
     evaluator = _wf.NumericV2MetricEvaluator(config_manager)
-    actor = _wf.NumericV2Actor(config_manager)
+    actor = _wf.NumericV2Actor(
+        config_manager,
+        catgirl_name=str(current.session.catgirl_binding.get("catgirl_name") or ""),
+    )
     discovered_completion_facts: dict[str, CompletionFactBatch] = {}
     source_completion_reviews: dict[str, tuple[CompletionFactBatch, tuple[int, ...]]] = {}
     actor_draft_provenance: dict[str, dict[str, Any]] = {}

@@ -147,3 +147,84 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
     result = run_node_stdin(node, script, cwd=str(ROOT), capture_output=True, check=False, timeout=10)
     assert result.returncode == 0, f"Node regression failed:\n{result.stdout}\n{result.stderr}"
     assert result.stdout == "ok", "async scenario did not complete"
+
+
+# The same harness with request options captured, used by the cast scenario below.
+_OPTIONS_HARNESS = SCRIPT.split("async function run() {")[0].replace(
+    "fetch: url => new Promise(resolve => requests.push({ url, resolve })),",
+    "fetch: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })),",
+)
+
+_CAST_LOADING = r"""
+  docListeners.DOMContentLoaded();
+  // 开关读取先返回：记忆中的登台角色随列表、进度、档案和开始请求一起发送（#4548）。
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  assert.equal(toggle.checked, true);
+  assert.equal(select.hidden, false);
+  assert.match(select.textContent, /跟随当前角色/);
+  assert.match(select.textContent, /新猫娘/);
+  assert.equal(select.value, 'cast_b');
+  // 列表请求与开关读取并行，先发出的那份不带角色参数；返回后发现绑定已变，按登台角色重读。
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+"""
+
+_CAST_START_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  element('#theater-start-btn').listeners.click();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await tick(); await tick();
+  const start = requests.find(request => request.url.includes('/session/start'));
+  assert.ok(start);
+  assert.equal(JSON.parse(start.options.body).character_id, 'cast_b');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+_CAST_OFF_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  // 关闭开关：保存 {enabled: false, character_id: ''}，页面回到当前角色，请求不再带登台角色参数。
+  toggle.checked = false;
+  toggle.listeners.change();
+  for (let i = 0; i < 5 && !requests.some(r => r.url.endsWith('/cast/options') && r.options.method === 'POST'); i += 1) await tick();
+  const saves = requests.filter(r => r.url.endsWith('/cast/options') && r.options.method === 'POST');
+  assert.equal(saves.length, 1);
+  assert.deepEqual(JSON.parse(saves[0].options.body), { enabled: false, character_id: '' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '' });
+  assert.equal(select.hidden, true);
+  assert.equal(toggle.checked, false);
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def _run_node(script: str) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    result = run_node_stdin(node, script, cwd=str(ROOT), capture_output=True, check=False, timeout=10)
+    assert result.returncode == 0, f"Node regression failed:\n{result.stdout}\n{result.stderr}"
+    assert result.stdout == "ok", "async scenario did not complete"
+
+
+def test_selector_casts_requests_to_the_remembered_character():
+    _run_node(_OPTIONS_HARNESS + _CAST_START_SCENARIO)
+
+
+def test_selector_returns_to_the_current_character_when_casting_is_switched_off():
+    _run_node(_OPTIONS_HARNESS + _CAST_OFF_SCENARIO)

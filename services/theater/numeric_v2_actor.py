@@ -252,8 +252,11 @@ async def _model_config(config_manager: Any) -> dict[str, Any]:
 class NumericV2Actor:
     """Orchestrate Actor narrative, recommendations, and transition intent without Session write authority."""  # noqa: DOCSTRING_CJK
 
-    def __init__(self, config_manager: Any):
+    def __init__(self, config_manager: Any, catgirl_name: str | None = None):
         self.config_manager = config_manager
+        # A cast Session performs as another installed character. The name always comes from a
+        # server-resolved Session binding, so it is optional and never taken from client input.
+        self.catgirl_name = str(catgirl_name or "").strip() or None
         # Count actual provider requests by this Actor instance; narrative resampling and lightweight recommendation calls count separately.
         self.provider_call_count = 0
         # Distinguish recommendation triggers from real provider cost to identify optimization opportunities in stress testing.
@@ -267,19 +270,17 @@ class NumericV2Actor:
         self.base_fact_candidate_parse_counts: dict[str, int] = {}
 
     def _character_profile(self) -> str:
-        """Read current server-side neko persona summaries only; accept no client character names."""  # noqa: DOCSTRING_CJK
+        """Read the bound character's server-side persona summaries only; accept no client character names."""  # noqa: DOCSTRING_CJK
 
         try:
-            characters = self.config_manager.load_characters()
-        except Exception:
-            characters = {}
-        current_name = str(characters.get("当前猫娘") or "").strip() if isinstance(characters, Mapping) else ""
-        return _load_character_profile(
-            self.config_manager,
-            current_name,
-        )
+            name = self._current_catgirl_name()
+        except NumericV2ActorUnavailableError:
+            return ""
+        return _load_character_profile(self.config_manager, name)
 
     def _current_catgirl_name(self) -> str:
+        if self.catgirl_name:
+            return self.catgirl_name
         try:
             return numeric_v2_authoring_names(self.config_manager)["catgirl_name"]
         except Exception as exc:

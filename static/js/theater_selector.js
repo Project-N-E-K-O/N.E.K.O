@@ -18,6 +18,7 @@
         memoryArchive: '/api/theater-numeric/memory/archive',
         pinMemoryArchive: '/api/theater-numeric/memory/archive/pin',
         forgetMemory: '/api/theater-numeric/memory/forget',
+        castOptions: '/api/theater-numeric/cast/options',
     };
     // 选择页只消费共享传输协议；跨窗口目标和业务状态仍由本页独立管理。
     var transport = window.nekoTheaterTransport;
@@ -26,7 +27,7 @@
     var createId = transport.createId;
     var requestJson = transport.requestJson;
     // pendingEnd 跨窗口保存结束回执，确保返回选剧页后才询问是否写入记忆。
-    var state = { stories: [], storyId: '', characterId: '', session: null, sessionLoading: false, archives: [], busy: false, channel: null, pendingEnd: null, memoryPromptActive: false };
+    var state = { stories: [], storyId: '', characterId: '', session: null, sessionLoading: false, archives: [], busy: false, channel: null, pendingEnd: null, memoryPromptActive: false, castEnabled: false, castCharacters: [], castCharacterId: '' };
     // 同一剧本在切换猫娘后仍保持相同 story_id，单独世代号用于拦截旧角色的迟到响应。
     var characterEpoch = 0;
     var modalResolve = null;
@@ -70,6 +71,10 @@
             if (typeof value === 'string' && value && value !== key) return value;
         }
         return fallback;
+    }
+    // 选角开关打开并选定角色后（#4548），列表、进度和档案请求都带上所选角色，响应里的 character_id 随之成为页面绑定的角色；未选定或关闭时不带该参数，沿用当前角色。
+    function castQuery(separator) {
+        return state.castCharacterId ? separator + 'character_id=' + encodeURIComponent(state.castCharacterId) : '';
     }
     function setStatus(key, fallback) {
         var node = $('theater-selector-status');
@@ -166,7 +171,7 @@
     }
     function setBusy(busy) {
         state.busy = busy;
-        ['theater-market-btn', 'theater-import-btn', 'theater-empty-import-btn', 'theater-start-btn', 'theater-continue-btn', 'theater-end-btn', 'theater-delete-btn', 'theater-forget-memory-btn'].forEach(function (id) {
+        ['theater-market-btn', 'theater-import-btn', 'theater-empty-import-btn', 'theater-start-btn', 'theater-continue-btn', 'theater-end-btn', 'theater-delete-btn', 'theater-forget-memory-btn', 'theater-cast-toggle', 'theater-cast-select'].forEach(function (id) {
             var node = $(id);
             if (node) node.disabled = busy;
         });
@@ -192,6 +197,68 @@
             && String(state.session.session_id || '') === sessionId;
     }
     // 玩家主动退出的记录允许继续或重新开始；剧情自然结局只能重新开始。
+    // 选角开关与登台角色下拉：开关状态只来自服务端，下拉只列可登台的已安装角色。
+    function renderCast() {
+        var toggle = $('theater-cast-toggle');
+        var select = $('theater-cast-select');
+        if (!toggle || !select) return;
+        toggle.checked = Boolean(state.castEnabled);
+        select.hidden = !state.castEnabled;
+        if (!state.castEnabled) return;
+        select.textContent = '';
+        var follow = document.createElement('option');
+        follow.value = '';
+        follow.textContent = t('theater.castFollowCurrent', '跟随当前角色');
+        select.appendChild(follow);
+        state.castCharacters.forEach(function (character) {
+            var option = document.createElement('option');
+            option.value = String(character.character_id || '');
+            option.textContent = String(character.name || character.character_id || '');
+            select.appendChild(option);
+        });
+        select.value = state.castCharacterId;
+    }
+    // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
+    async function loadCastOptions() {
+        var result;
+        try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
+        if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
+        // 服务端已把不再可登台的记忆角色归为未选定，这里直接采用。
+        var rememberedId = String(result.character_id || '');
+        var bindingChanged = state.castEnabled !== result.enabled || rememberedId !== state.castCharacterId;
+        state.castEnabled = result.enabled;
+        state.castCharacters = result.characters;
+        state.castCharacterId = rememberedId;
+        renderCast();
+        return bindingChanged;
+    }
+    // 先按用户操作更新界面，保存失败再回退；绑定角色变化后重新读取剧本、进度和档案。
+    async function saveCastOptions(enabled, characterId) {
+        if (state.busy) return;
+        var previousEnabled = state.castEnabled;
+        var previousCharacterId = state.castCharacterId;
+        state.castEnabled = enabled === true;
+        state.castCharacterId = state.castEnabled ? String(characterId || '') : '';
+        renderCast();
+        setBusy(true); setFeedback('');
+        try {
+            var result = await requestJson(api.castOptions, { method: 'POST', body: {
+                enabled: state.castEnabled,
+                character_id: state.castCharacterId
+            } });
+            if (!result || !result.ok || result.enabled !== state.castEnabled
+                || String(result.character_id || '') !== state.castCharacterId) {
+                throw new Error((result && result.reason) || 'cast_options_failed');
+            }
+        } catch (_) {
+            state.castEnabled = previousEnabled;
+            state.castCharacterId = previousCharacterId;
+            renderCast();
+            setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
+            return;
+        } finally { setBusy(false); }
+        if (state.castCharacterId !== previousCharacterId) await reloadStoriesForCharacter();
+    }
     function renderActions() {
         var kind = sessionKind();
         var memoryOnly = !!(selectedStory() || {}).memory_only;
@@ -274,6 +341,7 @@
             : kind === 'ended'
                 ? t('theater.ended', '已结束')
                 : t('theater.notStarted', '尚未开始');
+        renderCast();
     }
     var lastAnimatedStoryId = '';
     function renderStories(flashStoryId) {
@@ -475,6 +543,7 @@
                 api.memoryArchive
                 + '?story_id=' + encodeURIComponent(viewStoryId)
                 + '&session_id=' + encodeURIComponent(viewSessionId)
+                + castQuery('&')
             );
             if (state.storyId !== viewStoryId || viewCharacterEpoch !== characterEpoch) return;
             if (!result.ok || !result.archive) throw new Error('archive_load_failed');
@@ -503,7 +572,7 @@
         var archiveRequestEpoch = ++memoryArchivesRequestEpoch;
         var result;
         try {
-            result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId));
+            result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId) + castQuery('&'));
         } catch (error) {
             if (
                 archiveRequestEpoch !== memoryArchivesRequestEpoch
@@ -572,7 +641,7 @@
         var run = (async function () {
             var active;
             try {
-                active = await requestJson(api.active + '?story_id=' + encodeURIComponent(expectedStoryId));
+                active = await requestJson(api.active + '?story_id=' + encodeURIComponent(expectedStoryId) + castQuery('&'));
             } catch (_) {
                 return;
             }
@@ -731,7 +800,7 @@
                 }
                 var result;
                 try {
-                    result = await requestJson(api.active + '?story_id=' + encodeURIComponent(storyId));
+                    result = await requestJson(api.active + '?story_id=' + encodeURIComponent(storyId) + castQuery('&'));
                 } catch (_) {
                     activeSettled = true;
                     // 只允许当前选择发布断网状态；旧请求失败不能覆盖玩家后来切换的剧本。
@@ -1070,7 +1139,7 @@
         // 开场模型生成期间保持明确的进行中状态，避免页面继续显示“就绪”而像是无响应。
         setStatus('theater.loading', '正在准备舞台...');
         try {
-            var active = await requestJson(api.active + '?story_id=' + encodeURIComponent(startStoryId));
+            var active = await requestJson(api.active + '?story_id=' + encodeURIComponent(startStoryId) + castQuery('&'));
             if (startCharacterEpoch !== characterEpoch || startStoryId !== state.storyId || startSelectionEpoch !== storySelectionEpoch) return;
             if (!active.ok && active.reason !== 'numeric_session_not_found') throw new Error(active.reason || 'active_session_failed');
             if (active.session && active.session.status === 'active') {
@@ -1290,6 +1359,7 @@
             var result = await requestJson(api.pinMemoryArchive, { method: 'POST', body: {
                 story_id: state.storyId,
                 session_id: archive.session_id,
+                character_id: state.characterId,
                 pinned: !archive.pinned
             }});
             if (pinCharacterEpoch !== characterEpoch) return;
@@ -1410,7 +1480,7 @@
     var memoryListEpoch = 0;
     async function loadMemoryStories(expectedCharacterEpoch, expectedListEpoch, preferredStoryId, expectedSelectionEpoch, expectedManualSelectionEpoch) {
         var result;
-        try { result = await requestJson(api.memoryStories); } catch (_) { result = {ok: false}; }
+        try { result = await requestJson(api.memoryStories + castQuery('?')); } catch (_) { result = {ok: false}; }
         if (characterEpoch !== expectedCharacterEpoch || memoryListEpoch !== expectedListEpoch) return;
         if (!result.ok || result.character_id !== state.characterId) {
             setFeedback(t('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。'), true);
@@ -1435,9 +1505,12 @@
             ? characterEpoch
             : expectedCharacterEpoch;
         setStatus('theater.loading', '正在准备舞台...');
-        var result = await requestJson(api.stories);
+        var listCastCharacterId = state.castCharacterId;
+        var result = await requestJson(api.stories + castQuery('?'));
         if (!result.ok || !Array.isArray(result.stories)) throw new Error('stories_failed');
         if (storiesCharacterEpoch !== characterEpoch) return false;
+        // 读取期间登台角色变化（例如开关读取晚于列表返回），这份列表属于旧绑定，按新绑定重读。
+        if (state.castCharacterId !== listCastCharacterId) return loadStories(preferredStoryId, expectedCharacterEpoch);
         state.stories = result.stories;
         state.characterId = String(result.character_id || '');
         var queryStoryId = new URLSearchParams(window.location.search).get('story_id') || '';
@@ -1481,27 +1554,38 @@
             else selectPendingEnd(message);
         } else if (message.action === 'catgirl_switched') {
             // 清除旧角色详情和确认框，并让所有已经发出的同 story_id 请求失效后重新读取当前角色。
-            characterEpoch += 1;
-            state.characterId = '';
-            state.pendingEnd = null;
-            state.session = null;
-            state.sessionLoading = false;
-            memoryArchivesRequestEpoch += 1;
-            state.archives = [];
-            modalQueue.splice(0).forEach(function (request) { request.resolve(false); });
-            hideModal();
-            setFeedback('');
-            detailTransitionEpoch = 0;
-            pendingLocaleDetailRender = false;
-            setDetailLeaving($('theater-detail-content'), false);
-            renderDetail();
-            var selectedStoryId = state.storyId;
-            var switchCharacterEpoch = characterEpoch;
-            loadStories(selectedStoryId, switchCharacterEpoch).catch(function () {
-                if (switchCharacterEpoch !== characterEpoch) return;
-                setStatus('theater.failed', '出错了');
-                setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
-            });
+            // 登台角色是否仍可登台取决于当前角色，一并刷新；若记忆角色因此失效，再按新绑定重读一次。
+            loadCastOptions().then(function (bindingChanged) {
+                if (bindingChanged) return reloadStoriesForCharacter();
+            }).catch(function () {});
+            reloadStoriesForCharacter();
+        }
+    }
+    // 页面绑定的角色变化后（切换猫娘或改选登台角色），让所有已经发出的同 story_id 请求失效，再按新角色重新读取列表、进度与档案。
+    async function reloadStoriesForCharacter() {
+        characterEpoch += 1;
+        state.characterId = '';
+        state.pendingEnd = null;
+        state.session = null;
+        state.sessionLoading = false;
+        memoryArchivesRequestEpoch += 1;
+        state.archives = [];
+        modalQueue.splice(0).forEach(function (request) { request.resolve(false); });
+        hideModal();
+        setFeedback('');
+        detailTransitionEpoch = 0;
+        pendingLocaleDetailRender = false;
+        setDetailLeaving($('theater-detail-content'), false);
+        renderDetail();
+        var selectedStoryId = state.storyId;
+        var switchCharacterEpoch = characterEpoch;
+        try {
+            await loadStories(selectedStoryId, switchCharacterEpoch);
+        } catch (_) {
+            // 只允许当前这次重读发布失败状态；角色再次切换后旧请求的失败不覆盖新状态。
+            if (switchCharacterEpoch !== characterEpoch) return;
+            setStatus('theater.failed', '出错了');
+            setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
         }
     }
     function bindModalKeyboard() {
@@ -1612,6 +1696,16 @@
         $('theater-end-btn').addEventListener('click', endSession);
         $('theater-delete-btn').addEventListener('click', deleteStory);
         $('theater-forget-memory-btn').addEventListener('click', forgetStoryMemory);
+        $('theater-cast-toggle').addEventListener('change', function () {
+            saveCastOptions(this.checked, state.castCharacterId);
+        });
+        $('theater-cast-select').addEventListener('change', function () {
+            saveCastOptions(true, this.value);
+        });
+        // 开关读取与剧本列表并行；若读取带来记忆中的登台角色，按该角色重读一次列表、进度和档案。
+        loadCastOptions().then(function (bindingChanged) {
+            if (bindingChanged && state.stories.length) return reloadStoriesForCharacter();
+        }).catch(function () {});
         loadStories().catch(function () { setStatus('theater.failed', '出错了'); setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true); });
         postMessage({ action: 'theater:selector-ready' });
     });

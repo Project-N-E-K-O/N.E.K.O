@@ -1169,7 +1169,10 @@ async def _execute_reinvitation(*, config_manager, runtime, current, turn, ensur
     performance = {"performance": contract["offer"], "suggested_inputs": [contract["accept_input"]]}
     dynamic = (_wf.numeric_v2_options.MODEL_REVIEWS_ENABLED and not contract.get("silent")
                and (modules.get("evaluator") or modules.get("review")))
-    actor = _wf.NumericV2Actor(config_manager) if dynamic else None
+    actor = (_wf.NumericV2Actor(
+        config_manager,
+        catgirl_name=str(current.session.catgirl_binding.get("catgirl_name") or ""),
+    ) if dynamic else None)
     generation_profile = actor._character_profile() if actor is not None else ""
     generation_binding = ensure_current_binding(current.session) if dynamic else None
     if dynamic:

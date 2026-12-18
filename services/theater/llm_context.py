@@ -79,6 +79,17 @@ def truncate_prompt_value(value: Any, *, max_tokens: int, max_items: int = 8) ->
     return value
 
 
+def _cast_persona_readable(config_manager: Any | None, name: str) -> bool:
+    """Tell whether an installed character other than the current one may lend its persona."""
+
+    try:
+        from .numeric_v2_identity import numeric_v2_cast_enabled, numeric_v2_character_ids
+
+        return bool(numeric_v2_cast_enabled(config_manager)) and name in numeric_v2_character_ids(config_manager)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _load_character_profile(
     config_manager: Any | None,
     lanlan_name: str,
@@ -99,8 +110,11 @@ def _load_character_profile(
         return ""
     catgirls = characters.get("猫娘") if isinstance(characters, dict) else None
     current_name = str(characters.get("当前猫娘") or "").strip() if isinstance(characters, dict) else ""
-    # Request parameters must not read other nekos' personas; Numeric v2 remains bound to the current user's character.
-    if not isinstance(catgirls, dict) or name != current_name or name not in catgirls:
+    if not isinstance(catgirls, dict) or name not in catgirls:
+        return ""
+    # Request parameters must not read other nekos' personas. A name other than the current
+    # character is readable only for an installed character while the casting switch is on.
+    if name != current_name and not _cast_persona_readable(config_manager, name):
         return ""
     if not name or name in {".", ".."} or "/" in name or "\\" in name or "\x00" in name:
         return ""

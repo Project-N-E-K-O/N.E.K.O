@@ -1,0 +1,284 @@
+"""Verify casting a Numeric v2 Session to another installed character (#4548)."""  # noqa: DOCSTRING_CJK
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from services.theater import numeric_v2_identity
+from services.theater.llm_context import _load_character_profile
+from services.theater.numeric_v2_actor import NumericV2Actor
+from tests.unit.test_theater_numeric_v2_router import _client, _ConfigManager, numeric_theater_router
+
+_CURRENT_ID = "character_" + "1" * 32
+_CAST_ID = "character_" + "2" * 32
+_STORY_ID = "numeric_v2_contract"
+_BASE = "/api/theater-numeric"
+
+
+def _cast_card(name: str, character_id: str, personality: str) -> dict:
+    return {"昵称": name, "性格": personality, "_reserved": {"character_id": character_id}}
+
+
+class _CastConfigManager(_ConfigManager):
+    """Two installed characters; the second one is not the current character."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.installed = ["测试猫娘", "新猫娘"]
+
+    def load_characters(self, *, require_authoritative=False) -> dict:
+        cards = {
+            "测试猫娘": _cast_card("测试猫娘", _CURRENT_ID, "安静而认真。"),
+            "新猫娘": _cast_card("新猫娘", _CAST_ID, "活泼而坦率。"),
+        }
+        return {
+            "当前猫娘": "测试猫娘",
+            "猫娘": {name: cards[name] for name in self.installed},
+            "主人": {"昵称": "哥哥"},
+        }
+
+
+def _cast_client(tmp_path, monkeypatch):
+    manager = _CastConfigManager(tmp_path)
+    return manager, _client(tmp_path, monkeypatch, config_manager=manager)
+
+
+def _enable_casting(client, enabled: bool, character_id: str = ""):
+    response = client.post(f"{_BASE}/cast/options", json={"enabled": enabled, "character_id": character_id})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True, "enabled": enabled, "character_id": character_id if enabled else ""}
+
+
+def _start_cast_session(client, session_id: str = "cast_session", character_id: str = _CAST_ID):
+    return client.post(
+        f"{_BASE}/session/start",
+        json={"story_id": _STORY_ID, "session_id": session_id, "character_id": character_id},
+    )
+
+
+def _submit_turn(client, client_turn_id: str):
+    return client.post(
+        f"{_BASE}/session/input",
+        json={
+            "story_id": _STORY_ID,
+            "session_id": "cast_session",
+            "client_turn_id": client_turn_id,
+            "base_revision": 0,
+            "message": "我在听。",
+        },
+    )
+
+
+def test_cast_options_report_the_switch_off_and_the_castable_characters(tmp_path, monkeypatch):
+    _, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        listed = client.get(f"{_BASE}/cast/options")
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {
+        "ok": True,
+        "enabled": False,
+        "character_id": "",
+        "characters": [{"character_id": _CAST_ID, "name": "新猫娘"}],
+    }
+
+
+def test_cast_options_reject_a_payload_without_a_boolean(tmp_path, monkeypatch):
+    _, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        rejected = client.post(f"{_BASE}/cast/options", json={"enabled": "yes"})
+        assert rejected.status_code == 400
+        assert rejected.json() == {"ok": False, "reason": "numeric_cast_options_invalid"}
+        # No switch was written.
+        assert not (tmp_path / "theater" / "numeric_v2" / "cast_options.json").exists()
+
+
+def test_cast_options_remember_only_a_character_that_can_be_cast(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        # An uninstalled id is refused and nothing is written.
+        rejected = client.post(f"{_BASE}/cast/options", json={"enabled": True, "character_id": "ghost"})
+        assert rejected.status_code == 400
+        assert rejected.json() == {"ok": False, "reason": "numeric_cast_options_invalid"}
+        assert not (tmp_path / "theater" / "numeric_v2" / "cast_options.json").exists()
+
+        # A castable id is remembered and reported back on the next read.
+        _enable_casting(client, True, _CAST_ID)
+        assert client.get(f"{_BASE}/cast/options").json() == {
+            "ok": True,
+            "enabled": True,
+            "character_id": _CAST_ID,
+            "characters": [{"character_id": _CAST_ID, "name": "新猫娘"}],
+        }
+
+        # Switching off forgets the character, so a stale choice never binds a later session.
+        _enable_casting(client, False, _CAST_ID)
+        assert numeric_v2_identity.numeric_v2_cast_selection(manager) == ""
+        assert json.loads(numeric_v2_identity.numeric_v2_cast_options_path(manager).read_text(encoding="utf-8")) == {
+            "cast_enabled": False,
+            "cast_character_id": "",
+        }
+
+
+def test_remembered_character_that_was_removed_is_reported_as_unset(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+    options_path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+    options_path.write_text(
+        json.dumps({"cast_enabled": True, "cast_character_id": "deleted_character"}), encoding="utf-8"
+    )
+    assert numeric_v2_identity.numeric_v2_cast_selection(manager) == ""
+
+
+def test_another_character_is_refused_while_casting_is_off(tmp_path, monkeypatch):
+    _, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        blocked = _start_cast_session(client)
+        # Default behaviour is unchanged: only the current character may open a Session.
+        assert blocked.status_code == 409
+        assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
+        stale_list = client.get(f"{_BASE}/stories", params={"character_id": _CAST_ID})
+        assert stale_list.status_code == 409
+        assert stale_list.json()["reason"] == "catgirl_changed_requires_new_session"
+
+
+def test_cast_session_is_bound_to_the_selected_character(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True)
+        assert client.get(f"{_BASE}/cast/options").json()["enabled"] is True
+
+        started = _start_cast_session(client)
+        assert started.status_code == 200, started.text
+        assert started.json()["participants"]["catgirl_name"] == "新猫娘"
+        stored = json.loads(
+            (tmp_path / "theater" / "numeric_v2" / "sessions" / "cast_session.json").read_text(encoding="utf-8")
+        )
+        assert stored["session"]["catgirl_binding"]["character_id"] == _CAST_ID
+
+        # Every later step follows the Session's own character.
+        active = client.get(
+            f"{_BASE}/session/active", params={"story_id": _STORY_ID, "character_id": _CAST_ID},
+        )
+        assert active.status_code == 200, active.text
+        assert active.json()["resumed"] is True
+        assert active.json()["participants"]["catgirl_name"] == "新猫娘"
+        restored = client.get(f"{_BASE}/session/cast_session", params={"story_id": _STORY_ID})
+        assert restored.status_code == 200, restored.text
+        submitted = _submit_turn(client, "cast_turn_1")
+        assert submitted.status_code == 200, submitted.text
+
+        # Story and archive lists resolve the requested character while the default stays current.
+        cast_list = client.get(f"{_BASE}/stories", params={"character_id": _CAST_ID})
+        assert cast_list.status_code == 200, cast_list.text
+        assert cast_list.json()["character_id"] == _CAST_ID
+        current_list = client.get(f"{_BASE}/stories")
+        assert current_list.json()["character_id"] == _CURRENT_ID
+        archives = client.get(
+            f"{_BASE}/memory/archives", params={"story_id": _STORY_ID, "character_id": _CAST_ID},
+        )
+        assert archives.status_code == 200, archives.text
+
+        # The Actor bound to the cast character reads that character's persona.
+        actor = NumericV2Actor(manager, catgirl_name=stored["session"]["catgirl_binding"]["catgirl_name"])
+        assert "活泼而坦率" in actor._character_profile()
+
+
+def test_turning_casting_off_requires_a_new_cast_session(tmp_path, monkeypatch):
+    _, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+
+        _enable_casting(client, False)
+        blocked = client.get(
+            f"{_BASE}/session/active", params={"story_id": _STORY_ID, "character_id": _CAST_ID},
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
+        submitted = _submit_turn(client, "cast_turn_off")
+        assert submitted.status_code == 409
+        assert submitted.json()["reason"] == "catgirl_changed_requires_new_session"
+        restarted = _start_cast_session(client, "cast_session_after_off")
+        assert restarted.status_code == 409
+        # The current character still starts as before.
+        plain = _start_cast_session(client, "plain_session", _CURRENT_ID)
+        assert plain.status_code == 200, plain.text
+
+
+def test_uninstalled_character_is_refused_even_with_casting_on(tmp_path, monkeypatch):
+    _, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True)
+        blocked = _start_cast_session(client, "ghost", "character_" + "9" * 32)
+        assert blocked.status_code == 409
+        assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
+
+
+def test_removing_the_cast_character_ends_access_to_its_session(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+
+        manager.installed = ["测试猫娘"]
+        blocked = client.get(
+            f"{_BASE}/session/active", params={"story_id": _STORY_ID, "character_id": _CAST_ID},
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
+        # The character is no longer offered for casting.
+        assert client.get(f"{_BASE}/cast/options").json()["characters"] == []
+
+
+def test_other_persona_is_readable_only_for_a_cast_character(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        # Switch off: another character's persona stays unreadable.
+        assert _load_character_profile(manager, "新猫娘") == ""
+        assert NumericV2Actor(manager, catgirl_name="新猫娘")._character_profile() == ""
+        assert "安静而认真" in NumericV2Actor(manager)._character_profile()
+
+        _enable_casting(client, True)
+        options_path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+        assert options_path == tmp_path / "theater" / "numeric_v2" / "cast_options.json"
+        assert json.loads(options_path.read_text(encoding="utf-8")) == {"cast_enabled": True, "cast_character_id": ""}
+        assert "活泼而坦率" in _load_character_profile(manager, "新猫娘")
+        assert "活泼而坦率" in NumericV2Actor(manager, catgirl_name="新猫娘")._character_profile()
+        # The current character keeps its own persona either way.
+        assert "安静而认真" in NumericV2Actor(manager)._character_profile()
+        # Still no way to read a character that is not installed.
+        assert _load_character_profile(manager, "不存在的猫娘") == ""
+
+
+def test_cast_switch_reads_a_corrupt_options_file_as_off(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    options_path = tmp_path / "theater" / "numeric_v2" / "cast_options.json"
+    options_path.parent.mkdir(parents=True, exist_ok=True)
+    options_path.write_text("{not json", encoding="utf-8")
+    assert numeric_v2_identity.numeric_v2_cast_enabled(manager) is False
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_cast_switch_round_trips_through_the_options_file(tmp_path, monkeypatch, enabled):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, enabled)
+    assert numeric_v2_identity.numeric_v2_cast_enabled(manager) is enabled
+
+
+def test_cast_binding_is_located_by_character_id_not_by_name(tmp_path, monkeypatch):
+    manager, _ = _cast_client(tmp_path, monkeypatch)
+    binding = numeric_v2_identity.numeric_v2_cast_binding(manager, _CAST_ID)
+    assert binding["character_id"] == _CAST_ID
+    assert binding["catgirl_name"] == "新猫娘"
+    with pytest.raises(ValueError, match="theater_cast_character_unavailable"):
+        numeric_v2_identity.numeric_v2_cast_binding(manager, _CAST_ID.upper())
+    assert numeric_v2_identity.numeric_v2_cast_choices(manager) == [
+        {"character_id": _CAST_ID, "name": "新猫娘"},
+    ]
+    assert numeric_theater_router._current_catgirl_binding(manager, None)["character_id"] == _CURRENT_ID
+    assert numeric_theater_router._current_catgirl_binding(manager, _CURRENT_ID)["character_id"] == _CURRENT_ID

@@ -397,7 +397,10 @@ async def generate_validated_opening(
     _wf.trace_event("opening.context", session_id=session_id, story_id=engine.story_id,
                 package_hash=engine.compiled.package_hash, package_revision=engine.story["meta"]["revision"],
                 actor_budget_profile=actor_budget_profile)
-    actor = _wf.NumericV2Actor(config_manager)
+    actor = _wf.NumericV2Actor(
+        config_manager,
+        catgirl_name=str(catgirl_binding.get("catgirl_name") or ""),
+    )
     opening_options = await _wf.aload_theater_module_options()
     opening = await actor.generate_opening(
         engine=engine,

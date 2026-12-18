@@ -578,6 +578,45 @@ min-height:0}
   gap: 10px;
 }
 
+/* 选角开关：默认只显示开关本身，打开后才在同行露出登台角色下拉 */
+.theater-cast-field {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0 0 6px;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.theater-cast-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.theater-cast-toggle input {
+  margin: 0;
+  accent-color: var(--nk-primary);
+  cursor: pointer;
+}
+
+.theater-cast-field select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  background: var(--nk-surface-2);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+}
+
 .theater-session-hint {
   flex: 1 0 100%;
   margin: 0 0 4px;

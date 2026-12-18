@@ -308,7 +308,7 @@ def test_theater_character_switch_invalidates_restore_and_selector_requests():
     assert "state.session = null;" in selector[selector_switch:]
     assert "loadStories(selectedStoryId, switchCharacterEpoch)" in selector[selector_switch:]
     stories_start = selector.index("async function loadStories(")
-    stories_response = selector.index("var result = await requestJson(api.stories);", stories_start)
+    stories_response = selector.index("var result = await requestJson(api.stories + castQuery('?'));", stories_start)
     stories_guard = selector.index("storiesCharacterEpoch !== characterEpoch", stories_response)
     stories_publish = selector.index("state.stories = result.stories;", stories_guard)
     character_publish = selector.index("state.characterId = String(result.character_id || '');", stories_publish)
