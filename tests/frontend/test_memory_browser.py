@@ -2068,9 +2068,17 @@ def test_visit_report_stays_quiet_until_its_row_is_reached_and_keeps_what_was_wr
     expect(form.locator("input[type='checkbox']")).to_be_checked()
     expect(form.locator("textarea")).to_have_attribute("maxlength", "500")
 
-    form.locator(".nk-select").click()
+    # A scroll outside the menu dismisses it. Finish the form entrance and
+    # deliver the scroll event before the click opens the reason list.
+    _settle_animations(form)
+    trigger = form.locator(".nk-select")
+    trigger.evaluate("""async button => {
+        button.scrollIntoView({ block: 'center', behavior: 'instant' });
+        await new Promise(resolve => requestAnimationFrame(resolve));
+    }""")
+    trigger.click()
     options = mock_page.locator(".nk-select__menu:not([inert]) .nk-select__option")
-    assert [option.inner_text() for option in options.all()] == ["骚扰", "色情或性骚扰", "侵犯隐私", "垃圾信息或广告", "其他"]
+    expect(options).to_have_text(["骚扰", "色情或性骚扰", "侵犯隐私", "垃圾信息或广告", "其他"], use_inner_text=True)
     options.nth(3).click()
     form.locator("textarea").fill("一直在贴群二维码")
     form.locator(".nk-check").click()
