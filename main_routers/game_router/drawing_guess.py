@@ -4,6 +4,19 @@
 This router owns the game-specific round state for the standalone
 ``/drawing_guess_demo`` page. The generic route lifecycle remains in
 ``game_router`` under ``/api/game/drawing_guess/route/*``.
+
+This module preserves specific monkeypatch hooks for tests. The following
+symbols are actively late-bound and support monkeypatching on this facade:
+_sanitize_model_svg, _word_aliases, _sanitize_drawing_plan, _drawing_plan_to_svg,
+_hidden_answer_for_model_output, _model_output_mentions_word, 
+_extract_user_guess_word, _mentions_word_alias, _matches_exact_word_alias,
+_build_drawing_guess_memory_summary, _post_drawing_guess_memory_summary,
+_sdk_bound_drawing_guess_session_is_current, _get_active_game_route_state,
+game_route_identity_mismatch_reason, _drawing_guess_session_identity_error,
+_touch, _get_route_lock, _get_session_lock, get_drawing_guess_scene_premise,
+get_drawing_guess_event_roles, logger, time, asyncio.
+Other re-exported symbols are merely for import compatibility; patching them
+here will not affect consumption inside services.game.* internals.
 """
 
 from __future__ import annotations

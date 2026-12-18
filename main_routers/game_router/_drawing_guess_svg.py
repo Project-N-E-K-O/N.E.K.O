@@ -83,7 +83,6 @@ from services.game.drawing_guess_svg import (  # noqa: F401
     _is_repairable_svg_reference_reason,
     _is_safe_svg_attr_value,
     _is_safe_svg_color,
-    _is_svg_text_leak,
     _iter_balanced_json_object_candidates,
     _local_xml_name,
     _normalize_drawing_plan_color,
@@ -125,6 +124,16 @@ def _validated_drawing_from_plan(
         source=source,
         sanitizer=sanitizer,
         sanitize_model_svg_fn=_dg._sanitize_model_svg,
+        sanitize_drawing_plan_fn=_dg._sanitize_drawing_plan,
+        drawing_plan_to_svg_fn=_dg._drawing_plan_to_svg,
+    )
+
+def _is_svg_text_leak(value: Any, word: DrawingGuessWord) -> bool:
+    from . import drawing_guess as _dg
+    return _svc._is_svg_text_leak(
+        value,
+        word,
+        word_aliases_fn=_dg._word_aliases,
     )
 
 

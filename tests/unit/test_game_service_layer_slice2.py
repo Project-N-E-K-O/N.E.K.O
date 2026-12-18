@@ -26,15 +26,17 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICES_GAME_DIR = REPO_ROOT / "services" / "game"
-FORBIDDEN_SERVICE_ROOTS = frozenset({
-    "fastapi",
-    "starlette",
-    "main_routers",
-    "main_logic",
-    "app",
-    "plugin",
-    "nekopower",
-})
+FORBIDDEN_SERVICE_ROOTS = frozenset(
+    {
+        "fastapi",
+        "starlette",
+        "main_routers",
+        "main_logic",
+        "app",
+        "plugin",
+        "nekopower",
+    }
+)
 GAME_SPECIFIC_TERM_RE = re.compile(r"足球|比分|射门|乌龙|抢断|进球|防守")
 
 
@@ -103,7 +105,9 @@ def test_slice2_facades_preserve_shared_identity_exports_and_type_hints() -> Non
         "validated_drawing_guess_from_plan",
         "build_drawing_guess_memory_summary",
     ):
-        assert hasattr(svc_game, export_name), f"services.game missing export {export_name}"
+        assert hasattr(svc_game, export_name), (
+            f"services.game missing export {export_name}"
+        )
 
     for mod in (
         gr_postgame,
@@ -115,9 +119,14 @@ def test_slice2_facades_preserve_shared_identity_exports_and_type_hints() -> Non
         svc_dg_svg,
     ):
         for name, obj in vars(mod).items():
-            if inspect.isfunction(obj) and getattr(obj, "__module__", "") == mod.__name__:
+            if (
+                inspect.isfunction(obj)
+                and getattr(obj, "__module__", "") == mod.__name__
+            ):
                 hints = typing.get_type_hints(obj)
-                assert isinstance(hints, dict), f"{mod.__name__}.{name} failed get_type_hints"
+                assert isinstance(hints, dict), (
+                    f"{mod.__name__}.{name} failed get_type_hints"
+                )
 
 
 @pytest.mark.asyncio
@@ -139,7 +148,9 @@ async def test_postgame_facade_late_binding_sentinels(monkeypatch) -> None:
 
     monkeypatch.setattr(gr_postgame, "_archive_prompt_language", _sentinel_locale)
     ctx_text = gr_postgame._build_game_postgame_context_text(archive)
-    nudge_text = gr_postgame._build_game_postgame_realtime_nudge_instruction(archive, {"max_chars": 40})
+    nudge_text = gr_postgame._build_game_postgame_realtime_nudge_instruction(
+        archive, {"max_chars": 40}
+    )
     event = gr_postgame._build_game_postgame_event("demo", archive, {"max_chars": 40})
     assert seen_locales == ["zh-TW", "zh-TW", "zh-TW"]
     assert ctx_text and nudge_text and event["kind"] == "postgame"
@@ -183,11 +194,19 @@ async def test_postgame_facade_late_binding_sentinels(monkeypatch) -> None:
 
     async def _sentinel_inner(state: dict, *, reason: str) -> dict:
         inner_calls.append(reason)
-        return {"exit_reason": reason, "game_session_closed": False, "debug_log_ended": True}
+        return {
+            "exit_reason": reason,
+            "game_session_closed": False,
+            "debug_log_ended": True,
+        }
 
-    monkeypatch.setattr(gr_postgame, "_finalize_game_route_state_inner", _sentinel_inner)
+    monkeypatch.setattr(
+        gr_postgame, "_finalize_game_route_state_inner", _sentinel_inner
+    )
     fin_state: dict = {"game_type": "demo", "session_id": "s-fin", "lanlan_name": "Lan"}
-    fin_res = await gr_postgame._finalize_game_route_state(fin_state, reason="unit_done")
+    fin_res = await gr_postgame._finalize_game_route_state(
+        fin_state, reason="unit_done"
+    )
     assert inner_calls == ["unit_done"]
     assert fin_res["exit_reason"] == "unit_done"
 
@@ -215,8 +234,12 @@ async def test_drawing_guess_facade_late_binding_sentinels(monkeypatch) -> None:
     assert gr_dg._bounded_vision_image_data_url("12345678901") is None
     assert gr_dg._bounded_vision_image_data_url("1234567890") == "1234567890"
 
-    monkeypatch.setattr(gr_dg, "get_drawing_guess_scene_premise", lambda ev: f"premise:{ev}")
-    monkeypatch.setattr(gr_dg, "get_drawing_guess_event_roles", lambda ev: {"event": ev})
+    monkeypatch.setattr(
+        gr_dg, "get_drawing_guess_scene_premise", lambda ev: f"premise:{ev}"
+    )
+    monkeypatch.setattr(
+        gr_dg, "get_drawing_guess_event_roles", lambda ev: {"event": ev}
+    )
     assert gr_dg._drawing_guess_scene_premise("hint") == "premise:hint"
     assert gr_dg._drawing_guess_event_roles("hint") == {"event": "hint"}
 
@@ -250,7 +273,9 @@ async def test_drawing_guess_facade_late_binding_sentinels(monkeypatch) -> None:
 
 def test_postgame_service_options_signals_context_and_voice_lease() -> None:
     """Exercise ``services.game.postgame`` pure domain helpers directly."""
-    opts_skip = svc_postgame.normalize_postgame_options({"enabled": True}, reason="heartbeat_timeout")
+    opts_skip = svc_postgame.normalize_postgame_options(
+        {"enabled": True}, reason="heartbeat_timeout"
+    )
     assert opts_skip["enabled"] is False
     opts_forced = svc_postgame.normalize_postgame_options(
         {
@@ -268,8 +293,16 @@ def test_postgame_service_options_signals_context_and_voice_lease() -> None:
     assert opts_forced["max_chars"] == 20
     assert opts_forced["min_idle_secs"] == 30.0
     assert opts_forced["trigger_voice"] is False
-    assert svc_postgame.normalize_postgame_options({"mode": "off"}, reason="normal")["enabled"] is False
-    assert svc_postgame.normalize_postgame_options(False, reason="normal")["enabled"] is False
+    assert (
+        svc_postgame.normalize_postgame_options({"mode": "off"}, reason="normal")[
+            "enabled"
+        ]
+        is False
+    )
+    assert (
+        svc_postgame.normalize_postgame_options(False, reason="normal")["enabled"]
+        is False
+    )
 
     archive = {
         "game_type": "puzzle",
@@ -283,12 +316,32 @@ def test_postgame_service_options_signals_context_and_voice_lease() -> None:
         "game_context_organizer": {"last_organized_id": "d1", "degraded": False},
         "full_dialogues": [
             {"id": "d1", "type": "user", "text": "old line"},
-            {"id": "d2", "type": "user", "text": "nice round", "control": {"mood": "happy"}},
-            {"id": "d3", "type": "assistant", "line": "good game!", "control": {"difficulty": "normal"}},
+            {
+                "id": "d2",
+                "type": "user",
+                "text": "nice round",
+                "control": {"mood": "happy"},
+            },
+            {
+                "id": "d3",
+                "type": "assistant",
+                "line": "good game!",
+                "control": {"difficulty": "normal"},
+            },
         ],
         "last_full_dialogues": [
-            {"id": "d2", "type": "user", "text": "nice round", "control": {"mood": "happy"}},
-            {"id": "d3", "type": "assistant", "line": "good game!", "control": {"difficulty": "normal"}},
+            {
+                "id": "d2",
+                "type": "user",
+                "text": "nice round",
+                "control": {"mood": "happy"},
+            },
+            {
+                "id": "d3",
+                "type": "assistant",
+                "line": "good game!",
+                "control": {"difficulty": "normal"},
+            },
         ],
     }
     signals = svc_postgame._postgame_last_signals(archive)
@@ -309,25 +362,41 @@ def test_postgame_service_options_signals_context_and_voice_lease() -> None:
 
     ctx = svc_postgame.build_game_postgame_context_text(archive)
     assert "puzzle" in ctx and "good game!" in ctx
-    nudge = svc_postgame.build_game_postgame_realtime_nudge_instruction(archive, {"max_chars": 50})
+    nudge = svc_postgame.build_game_postgame_realtime_nudge_instruction(
+        archive, {"max_chars": 50}
+    )
     assert "50" in nudge and "puzzle finished" in nudge
     event = svc_postgame.build_game_postgame_event("puzzle", archive, {"max_chars": 50})
     assert event["kind"] == "postgame" and event["finalMood"] == "happy"
 
-    assert svc_postgame._postgame_context_request_id(archive) == "puzzle:s-pg:1700000120"
+    assert (
+        svc_postgame._postgame_context_request_id(archive) == "puzzle:s-pg:1700000120"
+    )
     assert svc_postgame._postgame_context_request_id({"game_type": "puzzle"}) is None
 
-    snapshot = svc_postgame.build_postgame_context_snapshot({
-        "preGameContext": {"mood": "cheerful"},
-        "mode": "DUEL",
-        "game_context_summary": "close match",
-    })
+    snapshot = svc_postgame.build_postgame_context_snapshot(
+        {
+            "preGameContext": {"mood": "cheerful"},
+            "mode": "DUEL",
+            "game_context_summary": "close match",
+        }
+    )
     assert snapshot["pre_game_context"] == {"mood": "cheerful"}
     assert snapshot["mode"] == "duel"
 
     assert svc_postgame.game_voice_lease_release_needed(SimpleNamespace()) is True
-    assert svc_postgame.game_voice_lease_release_needed(SimpleNamespace(_voice_lease_owner="game")) is True
-    assert svc_postgame.game_voice_lease_release_needed(SimpleNamespace(_voice_lease_owner="core")) is False
+    assert (
+        svc_postgame.game_voice_lease_release_needed(
+            SimpleNamespace(_voice_lease_owner="game")
+        )
+        is True
+    )
+    assert (
+        svc_postgame.game_voice_lease_release_needed(
+            SimpleNamespace(_voice_lease_owner="core")
+        )
+        is False
+    )
     suspended_mgr = SimpleNamespace(
         _voice_lease_owner="core",
         _asr_runtime=SimpleNamespace(
@@ -354,7 +423,14 @@ async def test_postgame_service_delivery_cancellation_and_finalize_or_merge() ->
             closed_sessions.append("closed")
 
     async def _cancelling_chat(
-        game_type, session_id, event, *, allow_postgame, postgame_snapshot, postgame_meta_out, prompt_locale
+        game_type,
+        session_id,
+        event,
+        *,
+        allow_postgame,
+        postgame_snapshot,
+        postgame_meta_out,
+        prompt_locale,
     ):
         _ = (game_type, event, allow_postgame, postgame_snapshot, prompt_locale)
         cache_sid = f"{session_id}::postgame::1"
@@ -377,7 +453,12 @@ async def test_postgame_service_delivery_cancellation_and_finalize_or_merge() ->
         async def finish_proactive_delivery(self, line, *, expected_speech_id=None):
             return True
 
-    archive = {"game_type": "demo", "session_id": "s1", "lanlan_name": "Lan", "ended_at": "1"}
+    archive = {
+        "game_type": "demo",
+        "session_id": "s1",
+        "lanlan_name": "Lan",
+        "ended_at": "1",
+    }
     task = asyncio.create_task(
         svc_postgame._deliver_postgame_text_bubble(
             "demo",
@@ -386,8 +467,12 @@ async def test_postgame_service_delivery_cancellation_and_finalize_or_merge() ->
             archive,
             {"max_chars": 40},
             run_game_chat_fn=_cancelling_chat,
-            fire_proactive_phase2_fn=lambda _sm: asyncio.sleep(0, result=fired_events.append("phase2")),
-            fire_proactive_done_fn=lambda _sm: asyncio.sleep(0, result=fired_events.append("done")),
+            fire_proactive_phase2_fn=lambda _sm: asyncio.sleep(
+                0, result=fired_events.append("phase2")
+            ),
+            fire_proactive_done_fn=lambda _sm: asyncio.sleep(
+                0, result=fired_events.append("done")
+            ),
             game_session_key_fn=lambda lan, gt, sid: f"{lan}:{gt}:{sid}",
             game_sessions=game_sessions,
             game_session_create_locks=create_locks,
@@ -548,7 +633,9 @@ async def test_drawing_guess_svg_service_sanitize_plan_and_memory_summary() -> N
         '<circle cx="120" cy="90" r="40" fill="#e53935"/></svg>',
         apple,
     )
-    assert stripped_svg is not None and stripped_reason == "ok_repaired_external_reference"
+    assert (
+        stripped_svg is not None and stripped_reason == "ok_repaired_external_reference"
+    )
 
     bad_event, bad_event_reason = svc_dg_svg.sanitize_drawing_guess_svg(
         '<svg viewBox="0 0 240 180"><circle cx="120" cy="90" r="40" onclick="alert(1)"/></svg>',
@@ -568,8 +655,19 @@ async def test_drawing_guess_svg_service_sanitize_plan_and_memory_summary() -> N
         "height": 600,
         "background": "#fffdfa",
         "elements": [
-            {"type": "circle", "cx": 400, "cy": 300, "r": 120, "strokeWidth": 6, "fill": "#e53935"},
-            {"type": "path", "d": "M 400 180 C 410 140 440 130 460 150", "stroke": "#2e7d32"},
+            {
+                "type": "circle",
+                "cx": 400,
+                "cy": 300,
+                "r": 120,
+                "strokeWidth": 6,
+                "fill": "#e53935",
+            },
+            {
+                "type": "path",
+                "d": "M 400 180 C 410 140 440 130 460 150",
+                "stroke": "#2e7d32",
+            },
         ],
     }
     drawing, plan_reason = svc_dg_svg.validated_drawing_guess_from_plan(
@@ -577,16 +675,32 @@ async def test_drawing_guess_svg_service_sanitize_plan_and_memory_summary() -> N
     )
     assert plan_reason == "ok" and drawing is not None
     assert drawing["plan"]["elements"][0]["stroke_width"] == 6
-    assert drawing["svg"].startswith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"')
+    assert drawing["svg"].startswith(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"'
+    )
 
-    invalid_plan, invalid_reason = svc_dg_svg.sanitize_drawing_guess_plan({
-        "version": 1,
-        "width": 800,
-        "height": 600,
-        "background": "#ffffff",
-        "elements": [{"type": "line", "x1": 10, "y1": 10, "x2": 100, "y2": 100, "fill": "#ff0000"}],
-    })
-    assert invalid_plan is None and invalid_reason == "drawing_plan_open_shape_fill_disallowed:0"
+    invalid_plan, invalid_reason = svc_dg_svg.sanitize_drawing_guess_plan(
+        {
+            "version": 1,
+            "width": 800,
+            "height": 600,
+            "background": "#ffffff",
+            "elements": [
+                {
+                    "type": "line",
+                    "x1": 10,
+                    "y1": 10,
+                    "x2": 100,
+                    "y2": 100,
+                    "fill": "#ff0000",
+                }
+            ],
+        }
+    )
+    assert (
+        invalid_plan is None
+        and invalid_reason == "drawing_plan_open_shape_fill_disallowed:0"
+    )
 
     # Memory summary localization and sanitization
     summary_session = {
@@ -641,35 +755,97 @@ async def test_drawing_guess_svg_service_sanitize_plan_and_memory_summary() -> N
     assert res == {"status": "written", "source": "memory_server_cache", "count": 1}
     assert posted_urls == ["http://127.0.0.1:48915/cache/Lan"]
 
+
 def test_drawing_guess_svg_sanitize_model_svg_patch_penetration(monkeypatch):
     from main_routers.game_router import drawing_guess
-    
+
     # 替换嵌套 helper _sanitize_model_svg
     def dummy_sanitize(*args, **kwargs):
         return None, "patched_reason"
-        
+
     monkeypatch.setattr(drawing_guess, "_sanitize_model_svg", dummy_sanitize)
-    
-    plan = {"version": 1, "width": 800, "height": 600, "background": "#eef8ff", "elements": [{"type": "circle", "cx": 400, "cy": 300, "r": 100, "fill": "#ffff00", "stroke": "#000000", "stroke_width": 2, "opacity": 0.5}]}
+
+    plan = {
+        "version": 1,
+        "width": 800,
+        "height": 600,
+        "background": "#eef8ff",
+        "elements": [
+            {
+                "type": "circle",
+                "cx": 400,
+                "cy": 300,
+                "r": 100,
+                "fill": "#ffff00",
+                "stroke": "#000000",
+                "stroke_width": 2,
+                "opacity": 0.5,
+            }
+        ],
+    }
     from services.game.drawing_guess_words import DrawingGuessWord
+
     word = DrawingGuessWord("test_word", "test_category", {})
-    
+
     # 经 drawing_guess 调用父函数 _validated_drawing_from_plan
-    result, reason = drawing_guess._validated_drawing_from_plan(plan, word=word, source="test")
+    result, reason = drawing_guess._validated_drawing_from_plan(
+        plan, word=word, source="test"
+    )
     assert reason == "drawing_plan_svg_patched_reason"
+
 
 def test_drawing_guess_words_word_aliases_patch_penetration(monkeypatch):
     from main_routers.game_router import drawing_guess
-    
+
     # 替换嵌套 helper _word_aliases
     def dummy_aliases(*args, **kwargs):
         return {"patched_alias"}
-        
+
     monkeypatch.setattr(drawing_guess, "_word_aliases", dummy_aliases)
-    
+
     from services.game.drawing_guess_words import DrawingGuessWord
+
     word = DrawingGuessWord("test_word", "test_category", {})
-    
+
     # 经 drawing_guess 调用父函数 _matches_word
     assert drawing_guess._matches_word("patched_alias", word) is True
     assert drawing_guess._matches_word("test_word", word) is False
+
+
+def test_drawing_guess_words_guard_hidden_answer_patch_penetration(monkeypatch):
+    from main_routers.game_router import drawing_guess
+
+    def dummy_aliases(*args, **kwargs):
+        return {"patched_alias"}
+
+    monkeypatch.setattr(drawing_guess, "_word_aliases", dummy_aliases)
+
+    from services.game.drawing_guess_words import DrawingGuessWord
+
+    word = DrawingGuessWord("test_word", "test_category", {})
+
+    line, revealed = drawing_guess._guard_hidden_answer_model_line(
+        "this is patched_alias leak", session={}, answer=word
+    )
+    assert revealed is True
+
+    line2, revealed2 = drawing_guess._guard_hidden_answer_model_line(
+        "this is normal leak test_word", session={}, answer=word
+    )
+    assert revealed2 is False
+
+
+def test_drawing_guess_svg_is_svg_text_leak_patch_penetration(monkeypatch):
+    from main_routers.game_router import drawing_guess
+
+    def dummy_aliases(*args, **kwargs):
+        return {"patched_alias"}
+
+    monkeypatch.setattr(drawing_guess, "_word_aliases", dummy_aliases)
+
+    from services.game.drawing_guess_words import DrawingGuessWord
+
+    word = DrawingGuessWord("test_word", "test_category", {})
+
+    assert drawing_guess._is_svg_text_leak("patched_alias", word) is True
+    assert drawing_guess._is_svg_text_leak("test_word", word) is False

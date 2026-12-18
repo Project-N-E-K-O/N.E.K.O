@@ -16,10 +16,14 @@
 """Thin router facade for postgame delivery and the game-route finalize flow.
 
 Canonical domain logic and delivery/finalize orchestration live in
-``services/game/postgame.py``. This module wires router-layer hooks (``runtime``,
-``archive``, ``route_lifecycle``, ``session_pool``, ``shared_state``, and
-``main_logic`` session/event types) and preserves every module-level
-monkeypatch surface used by tests.
+``services/game/postgame.py``. 
+
+This module preserves specific monkeypatch hooks for tests. The following 
+symbols are actively late-bound and support monkeypatching on this facade:
+_route_heartbeat_expired, _finalize_game_route, get_game_route_store,
+logger, _normalize_postgame_options, _postgame_event_is_known.
+Other re-exported symbols are merely for import compatibility; patching them 
+here will not affect consumption inside services.game.* internals.
 """
 
 from contextlib import asynccontextmanager

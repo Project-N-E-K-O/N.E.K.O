@@ -679,15 +679,22 @@ def _guard_hidden_answer_model_line(
     session: dict[str, Any],
     allow_answer_reveal: bool = False,
     answer: DrawingGuessWord | None = None,
+    hidden_answer_for_model_output_fn: Any = None,
+    model_output_mentions_word_fn: Any = None,
+    word_aliases_fn: Any = None,
 ) -> tuple[str, bool]:
     """Return ``("", True)`` when a non-public model line leaks a hidden answer."""
     safe_line = str(line or "").strip()
-    hidden_answer = answer or _hidden_answer_for_model_output(session)
+    if hidden_answer_for_model_output_fn is None:
+        hidden_answer_for_model_output_fn = _hidden_answer_for_model_output
+    if model_output_mentions_word_fn is None:
+        model_output_mentions_word_fn = _model_output_mentions_word
+    hidden_answer = answer or hidden_answer_for_model_output_fn(session)
     if (
         not safe_line
         or allow_answer_reveal
         or hidden_answer is None
-        or not _model_output_mentions_word(safe_line, hidden_answer)
+        or not model_output_mentions_word_fn(safe_line, hidden_answer, word_aliases_fn=word_aliases_fn)
     ):
         return safe_line, False
     return "", True
@@ -738,13 +745,20 @@ def _extract_user_guess_word(
 
 
 def _extract_explicit_classifier_guess(
-    user_text: str, guess_text: Any
+    user_text: str, guess_text: Any,
+    word_aliases_fn: Any = None,
+    extract_user_guess_word_fn: Any = None,
+    mentions_word_alias_fn: Any = None,
 ) -> DrawingGuessWord | None:
     """Validate a classifier-extracted guess word against the player's actual utterance."""
-    candidate = _extract_user_guess_word(str(guess_text or ""))
+    if extract_user_guess_word_fn is None:
+        extract_user_guess_word_fn = _extract_user_guess_word
+    if mentions_word_alias_fn is None:
+        mentions_word_alias_fn = _mentions_word_alias
+    candidate = extract_user_guess_word_fn(str(guess_text or ""), word_aliases_fn=word_aliases_fn)
     if candidate is None:
         return None
-    return candidate if _mentions_word_alias(user_text, candidate) else None
+    return candidate if mentions_word_alias_fn(user_text, candidate, word_aliases_fn=word_aliases_fn) else None
 
 
 def _is_hint_request_legacy(text: str) -> bool:

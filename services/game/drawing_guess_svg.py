@@ -868,13 +868,16 @@ def _repair_svg_xml_tree(svg_text: str) -> ET.Element | None:
     return parser.root
 
 
-def _is_svg_text_leak(value: Any, word: DrawingGuessWord) -> bool:
+def _is_svg_text_leak(value: Any, word: DrawingGuessWord, word_aliases_fn: Any = None) -> bool:
     """Return whether an SVG string or attribute value leaks the hidden answer word."""
     raw = str(value or "").strip().lower()
     if not raw:
         return False
     compact = _normalize_guess_text(raw)
-    for term in _word_aliases(word):
+    if word_aliases_fn is None:
+        from services.game.drawing_guess_words import _word_aliases
+        word_aliases_fn = _word_aliases
+    for term in word_aliases_fn(word):
         needle = str(term or "").strip().lower()
         if not needle:
             continue
@@ -1626,14 +1629,20 @@ def _validated_drawing_from_plan(
     source: str,
     sanitizer: dict[str, Any] | None = None,
     sanitize_model_svg_fn: Any = None,
+    sanitize_drawing_plan_fn: Any = None,
+    drawing_plan_to_svg_fn: Any = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Sanitize a drawing plan, render it to SVG, and sanitize the resulting SVG."""
-    plan, reason = _sanitize_drawing_plan(raw_plan)
+    if sanitize_drawing_plan_fn is None:
+        sanitize_drawing_plan_fn = _sanitize_drawing_plan
+    if drawing_plan_to_svg_fn is None:
+        drawing_plan_to_svg_fn = _drawing_plan_to_svg
+    plan, reason = sanitize_drawing_plan_fn(raw_plan)
     if plan is None:
         return None, reason
     if sanitize_model_svg_fn is None:
         sanitize_model_svg_fn = _sanitize_model_svg
-    svg, svg_reason = sanitize_model_svg_fn(_drawing_plan_to_svg(plan), word)
+    svg, svg_reason = sanitize_model_svg_fn(drawing_plan_to_svg_fn(plan), word)
     if svg is None:
         return None, f"drawing_plan_svg_{svg_reason}"
     sanitizer_payload = {"ok": True, **dict(sanitizer or {})}
