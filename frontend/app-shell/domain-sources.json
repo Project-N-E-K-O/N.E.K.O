@@ -337,7 +337,7 @@
     "static/app/app-autostart-prompt.js": "frontend/app-shell/src/features/app-autostart-prompt.ts",
     "static/app/app-autostart-provider.js": "frontend/app-shell/src/features/app-autostart-provider.ts",
     "static/app/app-cat-mind-debug.js": "frontend/app-shell/src/features/app-cat-mind-debug.ts",
-    "static/app/app-cat-mind.js": "frontend/app-shell/src/features/app-cat-mind.js",
+    "static/app/app-cat-mind.js": "frontend/app-shell/src/features/app-cat-mind.ts",
     "static/app/app-context-prompt.js": "frontend/app-shell/src/features/app-context-prompt.ts",
     "static/app/app-music-dispatch.js": "frontend/app-shell/src/features/app-music-dispatch.ts",
     "static/app/app-nekopower-ask.js": "frontend/app-shell/src/features/app-nekopower-ask.js",

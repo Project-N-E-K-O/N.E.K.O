@@ -7,7 +7,323 @@
  * module never alters existing triggers or writes DOM. The separate
  * app-cat-mind-debug module owns opt-in visual debugging.
  */
-export function init() {
+type CatTier = 'cat1' | 'cat2' | 'cat3';
+type Tier = CatTier | 'none';
+type Entry = 'manual' | 'auto';
+type MindFields = { satiety: number; energy: number; interaction_need: number };
+type Emotions = { happy: number; angry: number; sad: number };
+type Mood = keyof Emotions;
+type Appearance = { name: Mood; sadVariant: '' | 'cry' | 'sad_2' | 'sad' };
+type Rect = { left: number; top: number; width: number; height: number };
+type Cooldown = { startedAt: number; requestId: string; fullCooldownMs: number };
+type CooldownOptions = { prune?: boolean };
+type Intent = { level: number; updatedAt: number; reason: string };
+type InteractionDose = { awake: number; resting: number; awakeCost?: number; restingCost?: number };
+type TierNeeds = {
+    rest: number; satiety: number; energy: number; interaction: number;
+    comfort: number; halfLifeMinutes: number;
+};
+type IdlePolicy = { tickChance: number; cooldownMs: number };
+type JsonValue = string | boolean | number | null | JsonValue[] | { [key: string]: JsonValue };
+
+// Renderer reports and runner acknowledgments arrive independently. A report
+// may contain only the fields for its event; sanitize before storing it.
+interface Report extends Partial<Rect> {
+    type?: string;
+    timestamp?: number;
+    tier?: string;
+    source?: string;
+    reason?: string;
+    entry?: string;
+    active?: boolean;
+    mode?: string;
+    visible?: boolean;
+    heartbeat?: boolean;
+    minimized?: boolean;
+    available?: boolean;
+    lifecycleSequence?: number;
+    screenRect?: Partial<Rect>;
+    resizeActive?: boolean;
+    dragging?: boolean;
+    dragCancelled?: boolean;
+    rapidDrag?: boolean;
+    sourceType?: string;
+    sessionId?: string;
+    activityId?: string;
+    requestId?: string;
+    runId?: string;
+    actionId?: string;
+    action?: string;
+    status?: string;
+    result?: string;
+    completed?: boolean;
+    cancelled?: boolean;
+    interruptedYarn?: boolean;
+    userInitiated?: boolean;
+    startedFarFromCat?: boolean;
+    endedNearCat?: boolean;
+    playable?: boolean;
+    startDistanceToCatPx?: number;
+    endDistanceToCatPx?: number;
+    directApproachDistancePx?: number;
+    movementThresholdPx?: number;
+    pathDistancePx?: number;
+    movedDistancePx?: number;
+    distancePx?: number;
+    displacementPx?: number;
+    elapsedMs?: number;
+    durationMs?: number;
+    plannedDurationMs?: number;
+    playbackProgress?: number;
+    startupDefaultForm?: string;
+    autoGoodbye?: boolean;
+    lastInteractionAt?: number;
+    returnCommitted?: boolean;
+    returnSource?: string;
+    discardReturnSummary?: boolean;
+    preserveVisualTierCountdown?: boolean;
+    detail?: Report;
+    [key: string]: unknown;
+}
+interface Observation {
+    type: string;
+    source: string;
+    tier: Tier;
+    timestamp: number;
+    detail: Report;
+}
+interface InteractionGesture {
+    activityId: string;
+    startedAt: number;
+    tier: Tier;
+    movementConfirmed: boolean;
+    interruptedYarn: boolean;
+    rapidApplied: boolean;
+    entryEnergyExcess?: number;
+}
+interface ActionIdentity { actionId: string; requestId: string; runId?: string }
+interface ActionRequest extends ActionIdentity {
+    tier: Tier;
+    source: string;
+    timestamp: number;
+    acceptedAt?: number;
+    detail: { triggerTypes: string[]; score: number | null };
+}
+interface ActiveAction extends ActionIdentity {
+    tier: Tier;
+    source: string;
+    startedAt: number;
+    runId: string;
+}
+type ActionTrace = Partial<ActionRequest & ActiveAction> & { state?: string; reason?: string };
+interface ProtocolFailure extends ActionIdentity {
+    type: 'result_before_started' | 'accepted_not_started_timeout' | 'request_unacknowledged_timeout';
+    timestamp: number;
+    result?: string;
+}
+interface Scheduler {
+    queued: boolean;
+    pendingTriggers: string[];
+    deferredTriggers: string[];
+    providerRecheckNeeded: boolean;
+    lastEvaluatedAt: number;
+    pendingActionRequest: ActionRequest | null;
+    activeAction: ActiveAction | null;
+    actionCooldowns: Record<string, Cooldown>;
+    postActionSettle: ActionIdentity | null;
+    lastIgnoredActionResult: (ActionIdentity & { result: string; reason: string; timestamp: number }) | null;
+    lastProtocolFailure: ProtocolFailure | null;
+}
+interface Candidate {
+    actionId: string;
+    score: number | null;
+    baseScore: number | null;
+    threshold: number | null;
+    needSurplus: number | null;
+    needContribution: number | null;
+    cadenceAdjustment: number | null;
+    cadenceCurveProgress: number | null;
+    cadenceCurveFactor: number | null;
+    intentLevel: number | null;
+    intentContribution: number | null;
+    intentCurveFactor: number | null;
+    intentReason: string;
+    eligibilityScore: number | null;
+    cooldownApplied: boolean;
+    cooldownSortRank: number;
+    cooldownRemainingMs: number;
+    cooldownRecoveryFactor: number;
+    cooldownCurveFactor: number;
+    allowed: boolean;
+    reason: string;
+    providerDetail: Record<string, unknown>;
+}
+type DebugCandidate = {
+    [K in keyof Candidate]?: Candidate[K] extends number ? number | null : Candidate[K];
+};
+interface Decision {
+    trigger: string;
+    triggerTypes?: string[];
+    outcome: string;
+    reason: string;
+    timestamp: number;
+    gates?: RuntimeGates;
+    candidates: DebugCandidate[];
+    request?: ActionTrace | null;
+    execution?: ActionTrace | null;
+}
+interface RuntimeGates {
+    returnPending?: boolean;
+    dragPending?: boolean;
+    dragging?: boolean;
+    transitionActive?: boolean;
+    activeIndependentAction?: boolean;
+    returnBallVisible?: boolean;
+    validCatRuntime?: boolean;
+    chatSurfaceDragging?: boolean;
+    yarnDragActive?: boolean;
+    yarnSettling?: boolean;
+    edgePeekActive?: boolean;
+    cat1PositionPresentationBusy?: boolean;
+}
+interface ActionProviders {
+    watchRest?(onChange: () => void): () => void;
+    isResting?(tier: Tier): boolean;
+    getRuntimeGateSnapshot?(): RuntimeGates | null;
+    dryRun?(action: string, options: { source: string }): {
+        allowed?: boolean; reason?: string; detail?: unknown;
+    } | null;
+}
+type ActiveChapter = { interactionSeen: boolean; activityKinds: string[] };
+interface EpisodeAccumulator {
+    activeChapter: ActiveChapter;
+    lastRest: { hadActivityBeforeRest: boolean; highlight: string | null } | null;
+}
+type Episode = { kind: 'activity' | 'rest_after_activity' | 'rested'; highlight?: string };
+type ReturnSummary = { duration_seconds: number; entry: Entry; final_tier: Tier; episode?: Episode };
+interface Clock {
+    timer: number;
+    generation: number;
+    lastTickAt: number;
+    needsAt: number;
+    restCheckedAt: number;
+    resting: boolean;
+    stopRestWatch: (() => void) | null;
+    lastUserInteractionAt: number;
+    lastActionStartedAt: number;
+    lastConfirmedActionStartedAt: number;
+    dragInterruptionRecoveryActive: boolean;
+}
+interface RuntimeState {
+    active: boolean;
+    tier: Tier;
+    entry: Entry | null;
+    enteredAt: number;
+    updatedAt: number;
+    sequence: number;
+    fields: MindFields;
+    emotions: {
+        read(timestamp: number): Emotions;
+        appearance(values: Emotions): Appearance;
+        apply(timestamp: number, delta: Emotions): 'angry' | 'sad' | 'calm' | '';
+        idleMoodUntil(): number;
+    };
+    hiss: {
+        record(at: number, bodyInput: boolean, provocation: boolean): boolean;
+        clearInputs(): void;
+        started(): void;
+    };
+    recentEvents: Array<Readonly<Observation & { seq: number; category: string }>>;
+    recentCatInteractionTimes: number[];
+    seenEventKeys: string[];
+    settledPlayKeys: Set<string>;
+    actionIntentEvidence: Record<string, Intent>;
+    accountedPhysicalActivityIds: string[];
+    accountedInteractionActivityIds: string[];
+    interactionGesture: InteractionGesture | null;
+    lastChatMinimizedRect: Rect | null;
+    lastChatMinimizedState: boolean | null;
+    lastChatIdleDocked: boolean;
+    lastCompactSurfaceSignature: string;
+    lastHoverScheduledAt: number;
+    returnSummaryDraft: ReturnSummary | null;
+    returnEpisodeAccumulator: EpisodeAccumulator;
+    lastDecision: Decision | null;
+    scheduler: Scheduler;
+    clock: Clock;
+    lastResetReason: string;
+}
+interface MindSnapshot {
+    active: boolean;
+    entry: Entry | null;
+    tier: Tier;
+    enteredAt: number;
+    updatedAt: number;
+    durationSeconds: number;
+    fields: MindFields | null;
+    emotions: Emotions;
+    appearance: Appearance;
+    recentEventCount: number;
+    recentCatInteractionTimes: number[];
+    pendingActionRequest: ActionRequest | null;
+    activeAction: ActiveAction | null;
+    actionCooldowns: Record<string, Cooldown | null>;
+    clock: Pick<Clock, 'lastTickAt' | 'lastUserInteractionAt' | 'lastActionStartedAt'
+        | 'lastConfirmedActionStartedAt' | 'dragInterruptionRecoveryActive'>;
+    lastResetReason: string;
+    returnSummaryDraft: ReturnSummary | null;
+}
+type SchedulerSnapshot = Partial<Omit<Scheduler, 'actionCooldowns'> & Pick<MindSnapshot, 'actionCooldowns'>>;
+interface DebugSnapshot {
+    state: MindSnapshot;
+    clock: Partial<Clock>;
+    scheduler: SchedulerSnapshot;
+    lastDecision: Decision | null;
+}
+interface DebugDetail extends Partial<ActionIdentity> {
+    observation?: Observation;
+    decision?: Decision | null;
+    source?: string;
+    velocityChange?: number;
+}
+interface MindApi {
+    getState(snapshotAt?: number): MindSnapshot;
+    getRecentEvents(): RuntimeState['recentEvents'];
+    settleBodyActivity(report: Report & { startedAt: number; kind: string }): void;
+    getAppearanceState(): Appearance;
+    recordCatImpact(velocityChange: number): void;
+    recordYarnInteraction(interrupted: boolean, timestamp?: number): void;
+    recordCatBodyPoke(): boolean;
+    confirmCatHissPlayback(): void;
+    getReturnSummaryDraft(): ReturnSummary | null;
+    consumeReturnSummaryDraft(): ReturnSummary | null;
+    getDebugSnapshot(): DebugSnapshot;
+    getDebugTimeline(): readonly object[];
+    exportDebugTimeline(): string;
+    clearDebugTimeline(): boolean;
+    recordDecision(decision: Decision): Decision | null;
+    acknowledgeActionRequest(detail: Report): boolean;
+    observe(payload: Report): Observation | null;
+    reset(reason?: string): MindSnapshot;
+}
+
+declare const window: Pick<Window, 'location' | 'localStorage' | 'setTimeout' | 'clearTimeout'
+    | 'setInterval' | 'clearInterval' | 'dispatchEvent'> & {
+    addEventListener(name: string, listener: (event: CustomEvent<Report>) => void): void;
+    __NEKO_CAT_MIND_DEBUG__?: unknown;
+    NekoCatMindActionProviders?: ActionProviders;
+    nekoAutoGoodbye?: { getState?(): { lastInteractionAt?: number } };
+    NekoCatMindContract: {
+        EVENT_NAMES: Readonly<Record<string, string>>;
+        TIERS: Readonly<Record<string, CatTier>>;
+        ACTION_IDS: Readonly<Record<string, string>>;
+        OBSERVATION_TYPES: Readonly<Record<string, string>>;
+        isDebugEnabled(): boolean;
+    };
+    nekoCatMind: Readonly<MindApi>;
+};
+
+export function init(): void {
     'use strict';
 
     // Action result is consumed as observation feedback from existing avatar
@@ -59,13 +375,13 @@ export function init() {
     // Return memory is intentionally smaller than recentEvents. It only keeps
     // the last trustworthy activity/rest chapter and never participates in
     // scoring, cooldowns, providers, or desktop bridges.
-    var RETURN_EPISODE_ACTIVITY_ORDER = Object.freeze([
+    var RETURN_EPISODE_ACTIVITY_ORDER: readonly string[] = Object.freeze([
         ACTION_IDS.CAT1_SOCIAL_PING,
         ACTION_IDS.CAT1_EAT_SNACK,
         ACTION_IDS.CAT1_SMALL_MOVE,
         ACTION_IDS.CAT1_PLAY_YARN,
     ]);
-    var RETURN_EPISODE_HIGHLIGHTS = Object.freeze({
+    var RETURN_EPISODE_HIGHLIGHTS: Readonly<Record<string, string>> = Object.freeze({
         cat1_social_ping: 'social_ping',
         cat1_eat_snack: 'ate_snack',
         cat1_small_move: 'small_move',
@@ -123,7 +439,7 @@ export function init() {
         ACTION_INTERRUPTED_BY_TIER_CHANGE: 'action_interrupted_by_tier_change',
     });
 
-    var MIND_FIELDS = Object.freeze(['satiety', 'energy', 'interaction_need']);
+    var MIND_FIELDS: readonly string[] = Object.freeze(['satiety', 'energy', 'interaction_need']);
     var RECENT_EVENT_LIMIT = 40;
     var RECENT_CAT_INTERACTION_LIMIT = 3;
     var SEEN_EVENT_LIMIT = 80;
@@ -167,7 +483,7 @@ export function init() {
         tickChance: 0.20,
         cooldownMs: 5 * 60 * 1000,
     });
-    var IDLE_RANDOM_POLICY_BY_TIER = Object.freeze({
+    var IDLE_RANDOM_POLICY_BY_TIER: Readonly<Record<CatTier, IdlePolicy> & { none?: never }> = Object.freeze({
         cat1: CAT1_IDLE_RANDOM_POLICY,
         cat2: Object.freeze({ tickChance: 0.20, cooldownMs: 60 * 1000 }),
         cat3: Object.freeze({ tickChance: 0.20, cooldownMs: 5 * 60 * 1000 }),
@@ -178,7 +494,7 @@ export function init() {
     var ACTION_REQUEST_LEASE_MS = 5 * 1000;
     var ACTION_ACCEPTED_START_LEASE_MS = 12 * 1000;
     // Needs are points on a 0–100 scale. Intent and curve progress remain 0–1.
-    var TIER_NEEDS = Object.freeze({
+    var TIER_NEEDS: Readonly<Record<CatTier, TierNeeds> & { none?: never }> = Object.freeze({
         cat1: Object.freeze({ rest: 0.05, satiety: 0.55, energy: 0.5122, interaction: 2.5156, comfort: 52, halfLifeMinutes: 4 }),
         cat2: Object.freeze({ rest: 0.05, satiety: 0.45, energy: 0.9185, interaction: 0.767, comfort: 44, halfLifeMinutes: 5 }),
         cat3: Object.freeze({ rest: 0.05, satiety: 0.30, energy: 0.5445, interaction: 0.31, comfort: 32, halfLifeMinutes: 6 }),
@@ -222,7 +538,7 @@ export function init() {
     });
     var ACCOUNTED_PHYSICAL_ACTIVITY_LIMIT = 48;
     var ACCOUNTED_INTERACTION_ACTIVITY_LIMIT = 48;
-    var ACTION_SCORE_CONFIG = Object.freeze({
+    var ACTION_SCORE_CONFIG: Readonly<Partial<Record<string, { threshold: number; cooldownMs: number }>>> = Object.freeze({
         cat1_social_ping: Object.freeze({ threshold: 36, cooldownMs: 8 * 60 * 1000 }),
         cat1_eat_snack: Object.freeze({ threshold: 40, cooldownMs: 8 * 60 * 1000 }),
         cat1_small_move: Object.freeze({ threshold: 51, cooldownMs: 8 * 60 * 1000 }),
@@ -230,7 +546,7 @@ export function init() {
         cat2_nap_feedback: Object.freeze({ threshold: 54, cooldownMs: 10 * 60 * 1000 }),
         cat3_sleep_feedback: Object.freeze({ threshold: 50, cooldownMs: 12 * 60 * 1000 }),
     });
-    var ACTION_TIE_BREAK = Object.freeze([
+    var ACTION_TIE_BREAK: readonly string[] = Object.freeze([
         ACTION_IDS.CAT1_SOCIAL_PING,
         ACTION_IDS.CAT2_NAP_FEEDBACK,
         ACTION_IDS.CAT3_SLEEP_FEEDBACK,
@@ -241,7 +557,7 @@ export function init() {
     var autonomousClockGeneration = 0;
     var actionRequestLeaseTimer = 0;
     var actionRequestLeaseGeneration = 0;
-    var debugTimeline = [];
+    var debugTimeline: Array<ReturnType<typeof createDebugTimelineEntry>> = [];
     var debugTimelineSequence = 0;
     var latestDesktopChatMinimizedSourceAt = 0;
     var latestDesktopChatLifecycleSequence = 0;
@@ -249,11 +565,11 @@ export function init() {
 
     var runtimeState = createInitialRuntimeState();
 
-    function hasOwn(object, key) {
+    function hasOwn(object: unknown, key: PropertyKey) {
         return Object.prototype.hasOwnProperty.call(object, key);
     }
 
-    function coerceBoolean(value, fallback) {
+    function coerceBoolean<T extends boolean | null>(value: unknown, fallback: T): boolean | T {
         if (value === true || value === false) {
             return value;
         }
@@ -310,7 +626,7 @@ export function init() {
         return Date.now();
     }
 
-    function clamp01(value) {
+    function clamp01(value: unknown) {
         var number = Number(value);
         if (!Number.isFinite(number)) {
             return 0;
@@ -318,7 +634,7 @@ export function init() {
         return Math.max(0, Math.min(1, number));
     }
 
-    function clonePlain(value) {
+    function clonePlain<T>(value: T): T | null {
         if (value === null || value === undefined) {
             return value;
         }
@@ -329,12 +645,12 @@ export function init() {
         }
     }
 
-    function createInitialMindFields(entry) {
+    function createInitialMindFields(entry?: Entry): MindFields {
         if (entry === 'auto') return { satiety: 68, energy: 76.26583, interaction_need: 32 };
         return { satiety: 78, energy: 79.33333, interaction_need: 22 };
     }
 
-    function createReturnEpisodeAccumulator() {
+    function createReturnEpisodeAccumulator(): EpisodeAccumulator {
         return {
             activeChapter: {
                 interactionSeen: false,
@@ -344,7 +660,7 @@ export function init() {
         };
     }
 
-    function createInitialRuntimeState() {
+    function createInitialRuntimeState(): RuntimeState {
         return {
             active: false,
             entry: null,
@@ -402,20 +718,20 @@ export function init() {
         };
     }
 
-    function normalizeTier(value) {
+    function normalizeTier(value: unknown): Tier {
         if (value === TIERS.CAT1 || value === TIERS.CAT2 || value === TIERS.CAT3) {
             return value;
         }
         return 'none';
     }
 
-    function isKnownObservationType(type) {
+    function isKnownObservationType(type: string) {
         return Object.keys(OBSERVATION_TYPES).some(function (key) {
-            return OBSERVATION_TYPES[key] === type;
+            return OBSERVATION_TYPES[key as keyof typeof OBSERVATION_TYPES] === type;
         });
     }
 
-    function normalizeRect(rect) {
+    function normalizeRect(rect: Partial<Rect> | undefined | null) {
         if (!rect || typeof rect !== 'object') {
             return null;
         }
@@ -436,7 +752,7 @@ export function init() {
         };
     }
 
-    function rectCenterMoveDistance(previousRect, nextRect) {
+    function rectCenterMoveDistance(previousRect: Partial<Rect> | null, nextRect: Partial<Rect> | null) {
         var previous = normalizeRect(previousRect);
         var next = normalizeRect(nextRect);
         if (!previous || !next) {
@@ -449,7 +765,7 @@ export function init() {
         return Math.hypot(nextX - previousX, nextY - previousY);
     }
 
-    function areRectsEqual(previousRect, nextRect) {
+    function areRectsEqual(previousRect: Partial<Rect> | null, nextRect: Partial<Rect> | null) {
         var previous = normalizeRect(previousRect);
         var next = normalizeRect(nextRect);
         return !!previous && !!next &&
@@ -477,7 +793,7 @@ export function init() {
         clock.stopRestWatch = null;
     }
 
-    function emitAutonomousTimeObservations(generation) {
+    function emitAutonomousTimeObservations(generation: number) {
         if (!runtimeState.active) return;
         var clock = runtimeState.clock;
         if (generation && clock.generation !== generation) return;
@@ -515,7 +831,7 @@ export function init() {
         });
     }
 
-    function startAutonomousClock(timestamp, lastInteractionAt) {
+    function startAutonomousClock(timestamp: number, lastInteractionAt: number) {
         var clock = runtimeState.clock;
         clearAutonomousClock();
         var startedAt = Number.isFinite(Number(timestamp)) ? Number(timestamp) : nowMs();
@@ -543,14 +859,14 @@ export function init() {
         }, AUTONOMOUS_TICK_INTERVAL_MS);
     }
 
-    function clearInteractionFeedback(timestamp) {
+    function clearInteractionFeedback(timestamp: number) {
         runtimeState.hiss.clearInputs();
         dispatchRuntimeEvent(EVENT_NAMES.INTERACTION_RESET, {
             timestamp: timestamp, idleMoodUntil: runtimeState.emotions.idleMoodUntil()
         });
     }
 
-    function resetRuntime(reason) {
+    function resetRuntime(reason?: string) {
         clearAutonomousClock();
         clearActionRequestLeaseTimer();
         runtimeState = createInitialRuntimeState();
@@ -560,7 +876,7 @@ export function init() {
         return getState();
     }
 
-    function dispatchRuntimeEvent(name, detail) {
+    function dispatchRuntimeEvent(name: string, detail: unknown) {
         if (!name || typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
             return false;
         }
@@ -594,8 +910,8 @@ export function init() {
         };
     }
 
-    function getActiveActionCooldownSnapshot(timestamp) {
-        var result = {};
+    function getActiveActionCooldownSnapshot(timestamp: number): MindSnapshot['actionCooldowns'] {
+        var result: MindSnapshot['actionCooldowns'] = {};
         Object.keys(runtimeState.scheduler.actionCooldowns).forEach(function (actionId) {
             var cooldown = getActionCooldown(actionId, timestamp, { prune: false });
             if (cooldown.active) {
@@ -605,24 +921,24 @@ export function init() {
         return result;
     }
 
-    function getSchedulerSnapshot(timestamp) {
-        var snapshot = clonePlain(runtimeState.scheduler) || {};
+    function getSchedulerSnapshot(timestamp: number): SchedulerSnapshot {
+        var snapshot: SchedulerSnapshot = clonePlain(runtimeState.scheduler) || {};
         snapshot.actionCooldowns = getActiveActionCooldownSnapshot(timestamp);
         return snapshot;
     }
 
-    function normalizeDebugTimelineDetail(detail) {
+    function normalizeDebugTimelineDetail(detail: unknown) {
         var source = detail && typeof detail === 'object' ? detail : {};
-        var normalized = {};
+        var normalized: Record<string, JsonValue> = {};
         DEBUG_TIMELINE_DETAIL_FIELDS.forEach(function (field) {
             if (!hasOwn(source, field)) return;
-            var value = sanitizeValue(source[field], 0);
+            var value = sanitizeValue((source as Record<string, unknown>)[field], 0);
             if (value !== undefined) normalized[field] = value;
         });
         return normalized;
     }
 
-    function normalizeDebugTimelineObservation(observation) {
+    function normalizeDebugTimelineObservation(observation?: Observation) {
         if (!observation || typeof observation !== 'object') return null;
         return {
             type: typeof observation.type === 'string' ? observation.type : '',
@@ -633,7 +949,7 @@ export function init() {
         };
     }
 
-    function normalizeDebugTimelineAction(action) {
+    function normalizeDebugTimelineAction(action?: ActionTrace | null) {
         if (!action || typeof action !== 'object') return null;
         return {
             requestId: typeof action.requestId === 'string' ? action.requestId : '',
@@ -647,8 +963,8 @@ export function init() {
         };
     }
 
-    function normalizeDebugTimelineScheduler(snapshot) {
-        var scheduler = snapshot && snapshot.scheduler && typeof snapshot.scheduler === 'object'
+    function normalizeDebugTimelineScheduler(snapshot: DebugSnapshot) {
+        var scheduler: SchedulerSnapshot = snapshot && snapshot.scheduler && typeof snapshot.scheduler === 'object'
             ? snapshot.scheduler
             : {};
         return {
@@ -667,13 +983,13 @@ export function init() {
         };
     }
 
-    function normalizeDebugTimelineNumber(value) {
+    function normalizeDebugTimelineNumber(value: unknown) {
         if (value === null || value === undefined || value === '') return null;
         var number = Number(value);
         return Number.isFinite(number) ? number : null;
     }
 
-    function normalizeDebugTimelineDecision(decision) {
+    function normalizeDebugTimelineDecision(decision: Decision | null) {
         if (!decision || typeof decision !== 'object') return null;
         var candidates = Array.isArray(decision.candidates) ? decision.candidates : [];
         return {
@@ -685,7 +1001,7 @@ export function init() {
             request: normalizeDebugTimelineAction(decision.request),
             execution: normalizeActionExecutionForDebug(decision.execution),
             candidates: candidates.slice(0, 12).map(function (candidate) {
-                var item = candidate && typeof candidate === 'object' ? candidate : {};
+                var item: DebugCandidate = candidate && typeof candidate === 'object' ? candidate : {};
                 var providerDetail = item.providerDetail && typeof item.providerDetail === 'object'
                     ? item.providerDetail
                     : {};
@@ -708,9 +1024,9 @@ export function init() {
         };
     }
 
-    function createDebugTimelineEntry(reason, timestamp, detail, snapshot) {
-        var state = snapshot && snapshot.state && typeof snapshot.state === 'object' ? snapshot.state : {};
-        var clock = snapshot && snapshot.clock && typeof snapshot.clock === 'object' ? snapshot.clock : {};
+    function createDebugTimelineEntry(reason: string, timestamp: number, detail: DebugDetail, snapshot: DebugSnapshot) {
+        var state: Partial<MindSnapshot> = snapshot && snapshot.state && typeof snapshot.state === 'object' ? snapshot.state : {};
+        var clock: Partial<Clock> = snapshot && snapshot.clock && typeof snapshot.clock === 'object' ? snapshot.clock : {};
         var observation = detail && detail.observation;
         return Object.freeze({
             sequence: ++debugTimelineSequence,
@@ -739,7 +1055,7 @@ export function init() {
         });
     }
 
-    function appendDebugTimeline(reason, timestamp, detail, snapshot) {
+    function appendDebugTimeline(reason: string, timestamp: number, detail: DebugDetail, snapshot: DebugSnapshot) {
         var entry = createDebugTimelineEntry(reason, timestamp, detail, snapshot);
         debugTimeline.push(entry);
         if (debugTimeline.length > DEBUG_TIMELINE_LIMIT) {
@@ -775,7 +1091,7 @@ export function init() {
         }, null, 2);
     }
 
-    function emitStateChange(reason, detail) {
+    function emitStateChange(reason: string, detail?: DebugDetail | null) {
         // State-change carries a complete debug snapshot and is only consumed by
         // the opt-in inspector. Keep Cat Mind's runtime independent from it.
         if (!isDebugEnabled()) return false;
@@ -792,7 +1108,7 @@ export function init() {
         });
     }
 
-    function normalizeDebugDecision(decision) {
+    function normalizeDebugDecision(decision: Decision | null): Decision | null {
         if (!decision || typeof decision !== 'object') {
             return null;
         }
@@ -806,7 +1122,7 @@ export function init() {
             reason: typeof decision.reason === 'string' ? decision.reason : '',
             timestamp: Number.isFinite(Number(decision.timestamp)) ? Number(decision.timestamp) : nowMs(),
             candidates: candidates.slice(0, 12).map(function (candidate) {
-                var item = candidate && typeof candidate === 'object' ? candidate : {};
+                var item: DebugCandidate = candidate && typeof candidate === 'object' ? candidate : {};
                 var score = item.score === null || item.score === undefined ? null : Number(item.score);
                 var baseScore = item.baseScore === null || item.baseScore === undefined ? null : Number(item.baseScore);
                 var threshold = item.threshold === null || item.threshold === undefined ? null : Number(item.threshold);
@@ -879,7 +1195,7 @@ export function init() {
         };
     }
 
-    function normalizeActionRequestForDebug(request) {
+    function normalizeActionRequestForDebug(request: ActionTrace | null | undefined) {
         if (!request || typeof request !== 'object') return null;
         return {
             requestId: typeof request.requestId === 'string' ? request.requestId : '',
@@ -891,7 +1207,7 @@ export function init() {
         };
     }
 
-    function normalizeActionExecutionForDebug(execution) {
+    function normalizeActionExecutionForDebug(execution: ActionTrace | null | undefined) {
         if (!execution || typeof execution !== 'object') return null;
         return {
             state: typeof execution.state === 'string' ? execution.state : '',
@@ -903,18 +1219,18 @@ export function init() {
         };
     }
 
-    function recordDecision(decision) {
+    function recordDecision(decision: Decision | null) {
         runtimeState.lastDecision = normalizeDebugDecision(decision);
         emitStateChange('decision', { decision: runtimeState.lastDecision });
         return clonePlain(runtimeState.lastDecision);
     }
 
-    function updateDecisionExecution(execution) {
+    function updateDecisionExecution(execution: ActionTrace | null | undefined) {
         if (!runtimeState.lastDecision) return;
         runtimeState.lastDecision.execution = normalizeActionExecutionForDebug(execution);
     }
 
-    function createActionRequest(actionId, candidate, triggerTypes, timestamp) {
+    function createActionRequest(actionId: string, candidate: Candidate, triggerTypes: string[], timestamp: number): ActionRequest {
         var requestId = [
             'cat-mind',
             actionId,
@@ -943,7 +1259,7 @@ export function init() {
         actionRequestLeaseTimer = 0;
     }
 
-    function getActionRequestLeaseDeadline(pending) {
+    function getActionRequestLeaseDeadline(pending: ActionRequest | null) {
         if (!pending || typeof pending !== 'object') return null;
         var acceptedAt = Number(pending.acceptedAt);
         var requestedAt = Number(pending.timestamp);
@@ -953,7 +1269,7 @@ export function init() {
         return anchor + (accepted ? ACTION_ACCEPTED_START_LEASE_MS : ACTION_REQUEST_LEASE_MS);
     }
 
-    function armActionRequestLeaseTimer(pending) {
+    function armActionRequestLeaseTimer(pending: ActionRequest | null) {
         clearActionRequestLeaseTimer();
         if (!runtimeState.active || !pending ||
             typeof window.setTimeout !== 'function' ||
@@ -975,17 +1291,17 @@ export function init() {
                 return;
             }
             var timestamp = nowMs();
-            if (timestamp < deadline) return;
+            if (timestamp < deadline!) return;
             if (expireStaleActionRequest(timestamp)) {
                 // Only retained input/provider triggers are reconsidered here.
                 // An expired request must not become a self-retrying 5s loop.
                 queueDeferredDecisionIfNeeded();
             }
-        }, Math.max(0, deadline - nowMs()));
+        }, Math.max(0, deadline! - nowMs()));
         return true;
     }
 
-    function acknowledgeActionRequest(detail) {
+    function acknowledgeActionRequest(detail: Report) {
         var response = detail && typeof detail === 'object' ? detail : {};
         var pending = runtimeState.scheduler.pendingActionRequest;
         if (!pending ||
@@ -1073,7 +1389,7 @@ export function init() {
         return false;
     }
 
-    function settleActionLifecycleFromResult(detail) {
+    function settleActionLifecycleFromResult(detail: Report) {
         var result = detail && typeof detail === 'object' ? detail : {};
         var actionId = typeof result.actionId === 'string' ? result.actionId : '';
         var requestId = result.detail && typeof result.detail.requestId === 'string'
@@ -1147,11 +1463,11 @@ export function init() {
         return { settled: false, applyResult: false };
     }
 
-    function getActionScoreConfig(actionId) {
+    function getActionScoreConfig(actionId: string) {
         return ACTION_SCORE_CONFIG[actionId] || null;
     }
 
-    function getActionCooldownDurationMs(actionId) {
+    function getActionCooldownDurationMs(actionId: string) {
         var scoreConfig = getActionScoreConfig(actionId);
         if (scoreConfig) return Number(scoreConfig.cooldownMs) || 0;
         if (actionId === ACTION_IDS.CAT1_IDLE_RANDOM) return IDLE_RANDOM_POLICY_BY_TIER.cat1.cooldownMs;
@@ -1160,17 +1476,17 @@ export function init() {
         return 0;
     }
 
-    function getActionTieBreakIndex(actionId) {
+    function getActionTieBreakIndex(actionId: string) {
         var index = ACTION_TIE_BREAK.indexOf(actionId);
         return index === -1 ? ACTION_TIE_BREAK.length : index;
     }
 
-    function smoothstep01(value) {
+    function smoothstep01(value: unknown) {
         var normalized = Math.max(0, Math.min(1, Number(value) || 0));
         return normalized * normalized * (3 - 2 * normalized);
     }
 
-    function getDecayedActionIntentLevel(record, timestamp) {
+    function getDecayedActionIntentLevel(record: Intent | undefined, timestamp: number) {
         if (!record || typeof record !== 'object') return 0;
         var level = clamp01(record.level);
         var updatedAt = Number(record.updatedAt);
@@ -1181,7 +1497,7 @@ export function init() {
         return level * Math.pow(0.5, decayMs / ACTION_INTENT_POLICY.halfLifeMs);
     }
 
-    function addActionIntentEvidence(actionId, strength, timestamp, reason) {
+    function addActionIntentEvidence(actionId: string, strength: number, timestamp: number, reason: string) {
         if (!getActionScoreConfig(actionId)) return 0;
         var evidenceAt = Number.isFinite(Number(timestamp)) ? Number(timestamp) : nowMs();
         var current = getDecayedActionIntentLevel(runtimeState.actionIntentEvidence[actionId], evidenceAt);
@@ -1196,7 +1512,7 @@ export function init() {
         return next;
     }
 
-    function clearActionIntentEvidence(actionId) {
+    function clearActionIntentEvidence(actionId: string) {
         if (!runtimeState.actionIntentEvidence || typeof runtimeState.actionIntentEvidence !== 'object') {
             runtimeState.actionIntentEvidence = {};
             return;
@@ -1204,7 +1520,7 @@ export function init() {
         delete runtimeState.actionIntentEvidence[actionId];
     }
 
-    function getActionIntentContribution(actionId, timestamp) {
+    function getActionIntentContribution(actionId: string, timestamp: number) {
         var record = runtimeState.actionIntentEvidence && runtimeState.actionIntentEvidence[actionId];
         var level = getDecayedActionIntentLevel(record, timestamp);
         if (level < 0.0001) level = 0;
@@ -1218,8 +1534,8 @@ export function init() {
         };
     }
 
-    function getActionIntentSnapshot(timestamp) {
-        var snapshot = {};
+    function getActionIntentSnapshot(timestamp: number) {
+        var snapshot: Record<string, Intent & { contribution: number }> = {};
         [
             ACTION_IDS.CAT1_SOCIAL_PING,
             ACTION_IDS.CAT1_EAT_SNACK,
@@ -1240,7 +1556,7 @@ export function init() {
         return snapshot;
     }
 
-    function getYarnOfferIntentStrength(observation) {
+    function getYarnOfferIntentStrength(observation: Observation) {
         var detail = observation && observation.detail && typeof observation.detail === 'object'
             ? observation.detail
             : {};
@@ -1267,7 +1583,7 @@ export function init() {
         return 0;
     }
 
-    function applyActionIntentObservation(observation) {
+    function applyActionIntentObservation(observation: Observation) {
         if (!observation || !observation.type) return;
         if (observation.type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_DONE) {
             // The existing 25% journey-local runner can genuinely fulfil the
@@ -1301,7 +1617,7 @@ export function init() {
         }
     }
 
-    function getNeedContribution(needSurplus) {
+    function getNeedContribution(needSurplus: number) {
         var negativeRange = ACTION_SCORE_POLICY.negativeNeedCurveRange;
         if (needSurplus < 0) {
             if (needSurplus <= -negativeRange) return needSurplus;
@@ -1322,7 +1638,7 @@ export function init() {
             (1 - Math.exp(-tailSurplus / ACTION_SCORE_POLICY.positiveNeedCurveTailScale));
     }
 
-    function getActionCooldown(actionId, timestamp, options) {
+    function getActionCooldown(actionId: string, timestamp: number, options?: CooldownOptions) {
         var shouldPrune = !(options && options.prune === false);
         var cooldown = runtimeState.scheduler.actionCooldowns[actionId];
         var configuredCooldownMs = getActionCooldownDurationMs(actionId);
@@ -1352,13 +1668,13 @@ export function init() {
         };
     }
 
-    function pruneExpiredActionCooldowns(timestamp) {
+    function pruneExpiredActionCooldowns(timestamp: number) {
         Object.keys(runtimeState.scheduler.actionCooldowns).forEach(function (actionId) {
             getActionCooldown(actionId, timestamp);
         });
     }
 
-    function isActionTierAllowed(actionId, tier) {
+    function isActionTierAllowed(actionId: string, tier: Tier) {
         if (tier === TIERS.CAT1) {
             return actionId === ACTION_IDS.CAT1_SOCIAL_PING ||
                 actionId === ACTION_IDS.CAT1_EAT_SNACK ||
@@ -1371,7 +1687,7 @@ export function init() {
         return false;
     }
 
-    function getHardGateReason(gates) {
+    function getHardGateReason(gates: RuntimeGates | null) {
         if (!gates || typeof gates !== 'object') return 'runtime_gate_unavailable';
         if (gates.returnPending) return 'return_pending';
         if (gates.dragPending) return 'drag_pending';
@@ -1388,7 +1704,7 @@ export function init() {
         return '';
     }
 
-    function getCadenceScore(timestamp) {
+    function getCadenceScore(timestamp: number) {
         var scoreAt = Number(timestamp) || nowMs();
         var anchor = Number(runtimeState.clock.lastActionStartedAt) || runtimeState.enteredAt || scoreAt;
         var elapsedMs = Math.max(0, scoreAt - anchor);
@@ -1413,7 +1729,7 @@ export function init() {
         };
     }
 
-    function directionalActionScore(actionId, timestamp, cooldownOptions) {
+    function directionalActionScore(actionId: string, timestamp: number, cooldownOptions?: CooldownOptions) {
         var fields = runtimeState.fields;
         var config = getActionScoreConfig(actionId);
         var hunger = 100 - fields.satiety;
@@ -1498,24 +1814,24 @@ export function init() {
         };
     }
 
-    function idleRandomActionIdForTier(tier) {
+    function idleRandomActionIdForTier(tier: Tier) {
         if (tier === TIERS.CAT1) return ACTION_IDS.CAT1_IDLE_RANDOM;
         if (tier === TIERS.CAT2) return ACTION_IDS.CAT2_IDLE_RANDOM;
         if (tier === TIERS.CAT3) return ACTION_IDS.CAT3_IDLE_RANDOM;
         return '';
     }
 
-    function isIdleRandomTick(triggerTypes) {
+    function isIdleRandomTick(triggerTypes: string[]) {
         return !!idleRandomActionIdForTier(runtimeState.tier) &&
             Array.isArray(triggerTypes) &&
             triggerTypes.indexOf(OBSERVATION_TYPES.CAT_ELAPSED) !== -1 &&
             !triggerTypes.some(isUserInteractionObservationType);
     }
 
-    function evaluateIdleRandomCandidate(providers, triggerTypes, timestamp) {
+    function evaluateIdleRandomCandidate(providers: ActionProviders | undefined, triggerTypes: string[], timestamp: number): Candidate {
         var actionId = idleRandomActionIdForTier(runtimeState.tier);
         var policy = IDLE_RANDOM_POLICY_BY_TIER[runtimeState.tier];
-        var candidate = {
+        var candidate: Candidate = {
             actionId: actionId,
             score: null,
             baseScore: null,
@@ -1575,7 +1891,7 @@ export function init() {
         return candidate;
     }
 
-    function getActionScoreSnapshot(timestamp, cooldownOptions) {
+    function getActionScoreSnapshot(timestamp: number, cooldownOptions?: CooldownOptions) {
         var snapshotAt = Number.isFinite(Number(timestamp)) ? Number(timestamp) : nowMs();
         return [
             ACTION_IDS.CAT1_SOCIAL_PING,
@@ -1611,7 +1927,7 @@ export function init() {
         });
     }
 
-    function hasFreshActionIntent(timestamp) {
+    function hasFreshActionIntent(timestamp: number) {
         if (!runtimeState.actionIntentEvidence || typeof runtimeState.actionIntentEvidence !== 'object') {
             return false;
         }
@@ -1620,12 +1936,12 @@ export function init() {
         });
     }
 
-    function appendUniqueTrigger(target, type) {
+    function appendUniqueTrigger(target: string[], type: string) {
         if (!Array.isArray(target) || typeof type !== 'string' || !type) return;
         if (target.indexOf(type) === -1) target.push(type);
     }
 
-    function deferUserDecisionTriggers(triggerTypes) {
+    function deferUserDecisionTriggers(triggerTypes: string[]) {
         var scheduler = runtimeState.scheduler;
         (Array.isArray(triggerTypes) ? triggerTypes : []).forEach(function (type) {
             if (isUserInteractionObservationType(type)) {
@@ -1652,7 +1968,7 @@ export function init() {
         return true;
     }
 
-    function expireStaleActionRequest(timestamp) {
+    function expireStaleActionRequest(timestamp: number) {
         var scheduler = runtimeState.scheduler;
         var pending = scheduler.pendingActionRequest;
         if (!pending) return false;
@@ -1760,7 +2076,7 @@ export function init() {
             ? providers.getRuntimeGateSnapshot()
             : null;
         var hardGateReason = getHardGateReason(gates);
-        var base = {
+        var base: Omit<Decision, 'candidates' | 'request'> & { candidates: Candidate[]; request?: ActionRequest } = {
             trigger: 'queued',
             outcome: hardGateReason ? ACTION_IDS.QUIET : ACTION_IDS.STAY_IDLE,
             reason: hardGateReason || 'no_eligible_candidate',
@@ -1791,7 +2107,7 @@ export function init() {
             return;
         }
 
-        var selectedCandidate = null;
+        var selectedCandidate: Candidate | null = null;
         var idleRandomCandidate = evaluateIdleRandomCandidate(providers, triggerTypes, scheduler.lastEvaluatedAt);
         base.candidates.push(idleRandomCandidate);
         if (idleRandomCandidate.allowed) {
@@ -1809,7 +2125,7 @@ export function init() {
             ACTION_IDS.CAT3_SLEEP_FEEDBACK,
         ];
         actionIds.forEach(function (actionId) {
-            var candidate = {
+            var candidate: Candidate = {
                 actionId: actionId,
                 score: null,
                 baseScore: null,
@@ -1877,7 +2193,7 @@ export function init() {
             }
             base.candidates.push(candidate);
         });
-        var allowed = base.candidates.filter(function (candidate) {
+        var allowed = base.candidates.filter(function (candidate): candidate is Candidate & { eligibilityScore: number } {
             return candidate.allowed &&
                 candidate.actionId !== ACTION_IDS.CAT1_IDLE_RANDOM &&
                 candidate.actionId !== ACTION_IDS.CAT2_IDLE_RANDOM &&
@@ -1917,7 +2233,7 @@ export function init() {
         }
     }
 
-    function scheduleDecision(observation) {
+    function scheduleDecision(observation: Observation) {
         if (!runtimeState.active) return;
         var scheduler = runtimeState.scheduler;
         var type = observation && typeof observation.type === 'string' ? observation.type : 'unknown';
@@ -1927,7 +2243,7 @@ export function init() {
         window.setTimeout(evaluateQueuedDecision, 0);
     }
 
-    function shouldScheduleDecisionForObservation(observation) {
+    function shouldScheduleDecisionForObservation(observation: Observation) {
         var type = observation && typeof observation.type === 'string' ? observation.type : '';
         // Global activity only updates the shared clock. It must
         // not create an unrelated ordinary CAT1 action opportunity.
@@ -1971,20 +2287,20 @@ export function init() {
         return true;
     }
 
-    function shouldSkipDetailValue(value) {
+    function shouldSkipDetailValue(value: unknown) {
         return !!(
             value &&
             typeof value === 'object' &&
             (
-                value.nodeType ||
+                (value as Partial<Node>).nodeType ||
                 value === window ||
-                typeof value.addEventListener === 'function' ||
-                typeof value.dispatchEvent === 'function'
+                typeof (value as Partial<EventTarget>).addEventListener === 'function' ||
+                typeof (value as Partial<EventTarget>).dispatchEvent === 'function'
             )
         );
     }
 
-    function sanitizeValue(value, depth) {
+    function sanitizeValue(value: unknown, depth: number): JsonValue | undefined {
         if (value === null || value === undefined) {
             return value;
         }
@@ -2005,12 +2321,12 @@ export function init() {
             });
         }
         if (typeof value === 'object') {
-            var result = {};
+            var result: Record<string, JsonValue> = {};
             Object.keys(value).slice(0, 24).forEach(function (key) {
                 if (key === 'button' || key === 'container' || key === 'originalEvent' || key === 'target') {
                     return;
                 }
-                var sanitized = sanitizeValue(value[key], depth + 1);
+                var sanitized = sanitizeValue((value as Record<string, unknown>)[key], depth + 1);
                 if (sanitized !== undefined) {
                     result[key] = sanitized;
                 }
@@ -2020,7 +2336,7 @@ export function init() {
         return undefined;
     }
 
-    function sanitizeDetail(detail) {
+    function sanitizeDetail(detail: unknown): Report {
         if (!detail || typeof detail !== 'object') {
             return {};
         }
@@ -2028,7 +2344,7 @@ export function init() {
         return sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized) ? sanitized : {};
     }
 
-    function normalizeObservationPayload(payload) {
+    function normalizeObservationPayload(payload: Report): Observation | null {
         if (!payload || typeof payload !== 'object') {
             return null;
         }
@@ -2053,14 +2369,14 @@ export function init() {
         };
     }
 
-    function isPlayTerminal(type) {
+    function isPlayTerminal(type: string) {
         return type === OBSERVATION_TYPES.PLAY_DONE ||
             type === OBSERVATION_TYPES.PLAY_CANCELLED ||
             type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_DONE ||
             type === OBSERVATION_TYPES.CAT1_LOCAL_PLAY_CANCELLED;
     }
 
-    function observationKey(observation) {
+    function observationKey(observation: Observation) {
         if (!observation) {
             return '';
         }
@@ -2086,7 +2402,7 @@ export function init() {
         ].join('|');
     }
 
-    function rememberObservationKey(observation) {
+    function rememberObservationKey(observation: Observation) {
         var key = observationKey(observation);
         var detail = observation.detail;
         if (isPlayTerminal(observation.type) && (detail.activityId || detail.runId || detail.requestId)) {
@@ -2108,7 +2424,7 @@ export function init() {
         return false;
     }
 
-    function categorizeObservation(type) {
+    function categorizeObservation(type: string) {
         if (type === OBSERVATION_TYPES.DRAG_START ||
             type === OBSERVATION_TYPES.DRAG_END ||
             type === OBSERVATION_TYPES.DRAG_CANCELLED ||
@@ -2164,13 +2480,13 @@ export function init() {
         return 'time';
     }
 
-    function isClockObservationType(type) {
+    function isClockObservationType(type: string) {
         return type === OBSERVATION_TYPES.CAT_ELAPSED ||
             type === OBSERVATION_TYPES.INACTIVE_ELAPSED ||
             type === OBSERVATION_TYPES.SINCE_LAST_ACTION;
     }
 
-    function isUserInteractionObservationType(type) {
+    function isUserInteractionObservationType(type: string) {
         return type === OBSERVATION_TYPES.DRAG_START ||
             type === OBSERVATION_TYPES.DRAG_END ||
             type === OBSERVATION_TYPES.DRAG_CANCELLED ||
@@ -2181,12 +2497,12 @@ export function init() {
             type === OBSERVATION_TYPES.THOUGHT_BUBBLE_POP;
     }
 
-    function recordsUserActivity(type) {
+    function recordsUserActivity(type: string) {
         return type === OBSERVATION_TYPES.GLOBAL_USER_ACTIVITY ||
             isUserInteractionObservationType(type);
     }
 
-    function recordCatInteraction(timestamp) {
+    function recordCatInteraction(timestamp: number) {
         if (timestamp < runtimeState.enteredAt) return;
         var times = runtimeState.recentCatInteractionTimes;
         times.push(timestamp);
@@ -2202,14 +2518,14 @@ export function init() {
         return runtimeState.returnEpisodeAccumulator;
     }
 
-    function resetReturnEpisodeActiveChapter(accumulator) {
+    function resetReturnEpisodeActiveChapter(accumulator: EpisodeAccumulator) {
         accumulator.activeChapter = {
             interactionSeen: false,
             activityKinds: [],
         };
     }
 
-    function getReturnEpisodeActivityKinds(activeChapter) {
+    function getReturnEpisodeActivityKinds(activeChapter: ActiveChapter) {
         var kinds = activeChapter && Array.isArray(activeChapter.activityKinds)
             ? activeChapter.activityKinds
             : [];
@@ -2218,7 +2534,7 @@ export function init() {
         });
     }
 
-    function getReturnEpisodeHighlight(activityKinds) {
+    function getReturnEpisodeHighlight(activityKinds: string[]) {
         if (!Array.isArray(activityKinds) || activityKinds.length !== 1) {
             return '';
         }
@@ -2229,7 +2545,7 @@ export function init() {
         getReturnEpisodeAccumulator().activeChapter.interactionSeen = true;
     }
 
-    function recordReturnEpisodeActionDone(actionId) {
+    function recordReturnEpisodeActionDone(actionId: string) {
         var accumulator = getReturnEpisodeAccumulator();
         var activeChapter = accumulator.activeChapter;
         if (RETURN_EPISODE_ACTIVITY_ORDER.indexOf(actionId) !== -1) {
@@ -2261,13 +2577,13 @@ export function init() {
         }
     }
 
-    function buildReturnEpisode() {
+    function buildReturnEpisode(): Episode | null {
         var accumulator = getReturnEpisodeAccumulator();
         var activeChapter = accumulator.activeChapter || {};
         var activityKinds = getReturnEpisodeActivityKinds(activeChapter);
         var highlight = getReturnEpisodeHighlight(activityKinds);
         if (activityKinds.length) {
-            var activityEpisode = { kind: 'activity' };
+            var activityEpisode: Episode = { kind: 'activity' };
             if (highlight) activityEpisode.highlight = highlight;
             return activityEpisode;
         }
@@ -2279,8 +2595,8 @@ export function init() {
             return null;
         }
         if (lastRest.hadActivityBeforeRest === true) {
-            var restAfterActivity = { kind: 'rest_after_activity' };
-            var restHighlight = RETURN_EPISODE_HIGHLIGHTS[lastRest.highlight] || '';
+            var restAfterActivity: Episode = { kind: 'rest_after_activity' };
+            var restHighlight = RETURN_EPISODE_HIGHLIGHTS[lastRest.highlight!] || '';
             if (restHighlight) restAfterActivity.highlight = restHighlight;
             return restAfterActivity;
         }
@@ -2298,23 +2614,23 @@ export function init() {
 
     // One clock per cat session. The emotion model has no access to action
     // scheduling, physical costs, DOM owners or animation lifetimes.
-    function createEmotionModel() {
+    function createEmotionModel(): RuntimeState['emotions'] {
         var base = { happy: 10, angry: 0, sad: 0 };
         var anchorAt = 0;
         var originalSteps = 0;
         var durationMs = 0;
 
         // The extra point takes an exact tie below the inclusive threshold.
-        function stepsToHappy(values) {
+        function stepsToHappy(values: Emotions) {
             var peak = Math.max(values.angry, values.sad);
             return Math.max(0, Math.floor(peak - Math.max(20, values.happy)) + 1);
         }
 
-        function decayDuration(steps) {
+        function decayDuration(steps: number) {
             return originalSteps ? steps * durationMs / originalSteps : 0;
         }
 
-        function read(timestamp) {
+        function read(timestamp: number) {
             var elapsed = Math.max(0, timestamp - anchorAt);
             var steps = stepsToHappy(base);
             var end = decayDuration(steps);
@@ -2328,8 +2644,8 @@ export function init() {
             };
         }
 
-        function appearance(values) {
-            var name = 'happy';
+        function appearance(values: Emotions): Appearance {
+            var name: Mood = 'happy';
             if (stepsToHappy(values)) name = values.angry >= values.sad ? 'angry' : 'sad';
             return {
                 name: name,
@@ -2337,7 +2653,7 @@ export function init() {
             };
         }
 
-        function apply(timestamp, delta) {
+        function apply(timestamp: number, delta: Emotions): 'angry' | 'sad' | 'calm' | '' {
             var at = Math.max(anchorAt, timestamp);
             var current = read(at);
             var wasNegative = stepsToHappy(current) > 0;
@@ -2387,7 +2703,7 @@ export function init() {
         return model.appearance(model.read(nowMs()));
     }
 
-    function applyEmotionFeedback(timestamp, delta) {
+    function applyEmotionFeedback(timestamp: number, delta: Emotions) {
         var cause = runtimeState.emotions.apply(timestamp, delta);
         dispatchRuntimeEvent(EVENT_NAMES.EMOTION_FEEDBACK, {
             cause: cause, tier: runtimeState.tier, idleMoodUntil: runtimeState.emotions.idleMoodUntil()
@@ -2395,7 +2711,7 @@ export function init() {
     }
 
     // Renderer-only facts have no scheduler trigger, intent or action result.
-    function recordCatImpact(velocityChange) {
+    function recordCatImpact(velocityChange: number) {
         if (!runtimeState.active) return;
         var q = clamp01((velocityChange - 1700) / 700);
         if (!q) return;
@@ -2405,13 +2721,13 @@ export function init() {
 
     // A bounded history of real body gestures, separate from needs, emotions
     // and autonomous scheduling. Only the renderer can confirm actual playback.
-    function createCat1HissTrigger() {
+    function createCat1HissTrigger(): RuntimeState['hiss'] {
         var inputLimit = 6;
         var windowMs = 5000;
         var cooldownMs = 90000;
-        var inputs = [];
+        var inputs: number[] = [];
         var cooldownUntil = 0;
-        function record(at, bodyInput, provocation) {
+        function record(at: number, bodyInput: boolean, provocation: boolean) {
             if (!runtimeState.active || runtimeState.tier !== TIERS.CAT1 ||
                 at < runtimeState.enteredAt || at < cooldownUntil) return false;
             if (bodyInput) {
@@ -2437,28 +2753,28 @@ export function init() {
         dispatchRuntimeEvent('neko:cat-mind:hiss', { tier: TIERS.CAT1 });
     }
 
-    function recordYarnInteraction(interrupted, timestamp) {
+    function recordYarnInteraction(interrupted: boolean, timestamp?: number) {
         if (!runtimeState.active) return;
         if (!Number.isFinite(timestamp)) timestamp = nowMs();
-        if (timestamp < runtimeState.enteredAt) return;
-        var hiss = interrupted && runtimeState.hiss.record(timestamp, false, true);
-        applyEmotionFeedback(timestamp, interrupted ? EMOTION_FEEDBACK.tiredOrInterrupted : EMOTION_FEEDBACK.offer);
+        if (timestamp! < runtimeState.enteredAt) return;
+        var hiss = interrupted && runtimeState.hiss.record(timestamp!, false, true);
+        applyEmotionFeedback(timestamp!, interrupted ? EMOTION_FEEDBACK.tiredOrInterrupted : EMOTION_FEEDBACK.offer);
         if (hiss) requestCat1Hiss();
     }
 
-    function adjustMind(delta) {
-        Object.keys(delta).forEach(function (field) {
+    function adjustMind(delta: Partial<MindFields>) {
+        (Object.keys(delta) as Array<keyof MindFields>).forEach(function (field) {
             if (MIND_FIELDS.indexOf(field) === -1 || !Number.isFinite(delta[field])) return;
-            runtimeState.fields[field] = Math.max(0, Math.min(100, runtimeState.fields[field] + delta[field]));
+            runtimeState.fields[field] = Math.max(0, Math.min(100, runtimeState.fields[field] + delta[field]!));
         });
     }
 
-    function remainingNeed(points) {
+    function remainingNeed(points: number) {
         var level = points / 100;
         return (1 - level) * (1 + 0.8 * level);
     }
 
-    function mergeInteractionNeed(evidence, tier = runtimeState.tier) {
+    function mergeInteractionNeed(evidence: InteractionDose, tier = runtimeState.tier) {
         // Physical work is billed separately, once per real path or playback.
         var awake = tier === TIERS.CAT1;
         var dose = awake ? evidence.awake : evidence.resting;
@@ -2483,7 +2799,7 @@ export function init() {
         });
     }
 
-    function isStaleInteractionGesture(observation) {
+    function isStaleInteractionGesture(observation: Observation) {
         var type = observation.type;
         if (type !== OBSERVATION_TYPES.DRAG_START && type !== OBSERVATION_TYPES.RAPID_DRAG &&
             type !== OBSERVATION_TYPES.DRAG_END && type !== OBSERVATION_TYPES.DRAG_CANCELLED) return false;
@@ -2497,7 +2813,7 @@ export function init() {
         return !!current.activityId;
     }
 
-    function beginInteractionGesture(observation) {
+    function beginInteractionGesture(observation: Observation) {
         var observationAt = Number(observation && observation.timestamp) || nowMs();
         var current = runtimeState.interactionGesture;
         var activityId = getInteractionActivityId(observation.detail);
@@ -2520,13 +2836,13 @@ export function init() {
 
     // Pointer-down is pending. Active, rapid and measured terminal facts
     // can all confirm the same movement, but only the first earns the dose.
-    function confirmInteractionMovement(gesture) {
+    function confirmInteractionMovement(gesture: InteractionGesture | null) {
         if (!gesture || gesture.movementConfirmed) return;
         gesture.movementConfirmed = true;
         mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragStart, gesture.tier);
     }
 
-    function applyRapidGestureFeedback(observation) {
+    function applyRapidGestureFeedback(observation: Observation) {
         var gesture = beginInteractionGesture(observation);
         if (!gesture || gesture.rapidApplied) return;
         confirmInteractionMovement(gesture);
@@ -2534,15 +2850,15 @@ export function init() {
         mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.rapidImmediate, gesture.tier);
     }
 
-    function getInteractionActivityId(detail) {
+    function getInteractionActivityId(detail: Report) {
         return detail && typeof detail.activityId === 'string' ? detail.activityId : '';
     }
 
-    function hasAccountedInteractionActivity(activityId) {
+    function hasAccountedInteractionActivity(activityId: string) {
         return !!activityId && runtimeState.accountedInteractionActivityIds.indexOf(activityId) !== -1;
     }
 
-    function rememberAccountedInteractionActivity(activityId) {
+    function rememberAccountedInteractionActivity(activityId: string) {
         if (!activityId || hasAccountedInteractionActivity(activityId)) return;
         runtimeState.accountedInteractionActivityIds.push(activityId);
         if (runtimeState.accountedInteractionActivityIds.length > ACCOUNTED_INTERACTION_ACTIVITY_LIMIT) {
@@ -2553,7 +2869,7 @@ export function init() {
         }
     }
 
-    function settleInteractionGesture(cancelled, observation) {
+    function settleInteractionGesture(cancelled: boolean, observation: Observation) {
         var detail = observation && observation.detail;
         var activityId = getInteractionActivityId(detail);
         var gesture = runtimeState.interactionGesture;
@@ -2565,7 +2881,7 @@ export function init() {
         // A stable terminal id is sufficient evidence for end-only platforms.
         // An unidentified orphan terminal is not safe to count as interaction.
         if (!gesture && !activityId) return false;
-        rememberAccountedInteractionActivity(activityId || gesture.activityId);
+        rememberAccountedInteractionActivity(activityId || gesture!.activityId);
         // Demotion and release listeners can run in either order.
         var tier = gesture ? gesture.tier : observation.tier;
         var moved = applyPhysicalActivity(detail, tier, gesture?.entryEnergyExcess);
@@ -2590,11 +2906,11 @@ export function init() {
         return true;
     }
 
-    function hasAccountedPhysicalActivity(activityId) {
+    function hasAccountedPhysicalActivity(activityId: string) {
         return !!activityId && runtimeState.accountedPhysicalActivityIds.indexOf(activityId) !== -1;
     }
 
-    function rememberAccountedPhysicalActivity(activityId) {
+    function rememberAccountedPhysicalActivity(activityId: string) {
         if (!activityId || hasAccountedPhysicalActivity(activityId)) return;
         runtimeState.accountedPhysicalActivityIds.push(activityId);
         if (runtimeState.accountedPhysicalActivityIds.length > ACCOUNTED_PHYSICAL_ACTIVITY_LIMIT) {
@@ -2605,7 +2921,7 @@ export function init() {
         }
     }
 
-    function applyPhysicalActivity(detail, tier = runtimeState.tier, entryEnergyExcess = 0) {
+    function applyPhysicalActivity(detail: Report, tier = runtimeState.tier, entryEnergyExcess = 0) {
         var activityId = getInteractionActivityId(detail);
         if (!activityId || hasAccountedPhysicalActivity(activityId)) return false;
         // A measured zero takes precedence over any displacement or plan.
@@ -2624,7 +2940,7 @@ export function init() {
         return true;
     }
 
-    function applyPlaybackCost(detail, completed, stretch) {
+    function applyPlaybackCost(detail: Report, completed: boolean, stretch: boolean) {
         var id = detail.activityId || detail.runId || detail.requestId;
         if (id && hasAccountedPhysicalActivity(id)) return;
         var progress = completed ? 1 : clamp01(detail.playbackProgress);
@@ -2637,7 +2953,7 @@ export function init() {
 
     // Independent stretch and desktop walks have no selector result. Settle
     // their physical work without waking the selector or creating an episode.
-    function settleBodyActivity(detail) {
+    function settleBodyActivity(detail: Report & { startedAt: number; kind: string }) {
         if (!runtimeState.active || !detail || !detail.activityId ||
             detail.startedAt < runtimeState.enteredAt) return;
         if (detail.kind === 'stretch') {
@@ -2654,7 +2970,7 @@ export function init() {
 
     // CAT1 resting recovery offsets the usual drain only below 12 energy.
     // Integrate the same rate across delayed ticks and split rest intervals.
-    function cat1RestDelta(energy, minutes, rate) {
+    function cat1RestDelta(energy: number, minutes: number, rate: TierNeeds) {
         var threshold = 12;
         var steadyMinutes = Math.min(minutes, Math.max(0, energy - threshold) / rate.energy);
         var spent = steadyMinutes * rate.energy;
@@ -2663,7 +2979,7 @@ export function init() {
         return -spent + (energy - spent - balance) * Math.expm1(-slope * (minutes - steadyMinutes));
     }
 
-    function cat1EnergyDeltaAt(timestamp) {
+    function cat1EnergyDeltaAt(timestamp: number) {
         var clock = runtimeState.clock;
         var minutes = Math.max(0, timestamp - clock.restCheckedAt) / 60000;
         var rate = TIER_NEEDS[TIERS.CAT1];
@@ -2673,7 +2989,7 @@ export function init() {
     }
 
     // Rest boundaries never generate observations or move the autonomous tick.
-    function syncRest(timestamp, flush) {
+    function syncRest(timestamp: number, flush: boolean) {
         if (!runtimeState.active) return;
         var clock = runtimeState.clock;
         var resting = isResting();
@@ -2689,7 +3005,7 @@ export function init() {
         clock.resting = resting;
     }
 
-    function advanceNeeds(elapsedMs) {
+    function advanceNeeds(elapsedMs: number) {
         var rate = TIER_NEEDS[runtimeState.tier];
         if (!rate || elapsedMs <= 0) return;
         var minutes = elapsedMs / 60000;
@@ -2706,7 +3022,7 @@ export function init() {
         });
     }
 
-    function applyElapsedMindTime(observation) {
+    function applyElapsedMindTime(observation: Observation) {
         if (observation.source !== 'cat-mind-clock') return;
         var elapsedMs = Number(observation.detail.elapsedMs);
         if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return;
@@ -2717,7 +3033,7 @@ export function init() {
         syncRest(observation.timestamp, true);
     }
 
-    function reduceObservation(observation) {
+    function reduceObservation(observation: Observation) {
         var type = observation.type;
         if (type === OBSERVATION_TYPES.CAT_ELAPSED) {
             applyElapsedMindTime(observation);
@@ -2772,7 +3088,7 @@ export function init() {
             applyEmotionFeedback(observation.timestamp, EMOTION_FEEDBACK.reassure);
         } else if (type === OBSERVATION_TYPES.CHAT_YARN_DRAG_COMPLETED) {
             var detail = observation.detail;
-            if (detail.interruptedYarn === true && detail.userInitiated && detail.pathDistancePx > 0) {
+            if (detail.interruptedYarn === true && detail.userInitiated && detail.pathDistancePx! > 0) {
                 recordYarnInteraction(true, observation.timestamp);
             } else if (detail.playable === true && getYarnOfferIntentStrength(observation)) {
                 recordYarnInteraction(false, observation.timestamp);
@@ -2841,7 +3157,7 @@ export function init() {
         }
     }
 
-    function addRecentEvent(observation) {
+    function addRecentEvent(observation: Observation) {
         if (isClockObservationType(observation.type) ||
             observation.type === OBSERVATION_TYPES.GLOBAL_USER_ACTIVITY) return;
         runtimeState.sequence += 1;
@@ -2859,7 +3175,7 @@ export function init() {
         }
     }
 
-    function observe(payload) {
+    function observe(payload: Report) {
         var observation = normalizeObservationPayload(payload);
         if (!observation) {
             return null;
@@ -2903,8 +3219,8 @@ export function init() {
         return clonePlain(observation);
     }
 
-    function buildReturnSummaryDraft() {
-        var summary = {
+    function buildReturnSummaryDraft(): ReturnSummary {
+        var summary: ReturnSummary = {
             duration_seconds: currentDurationSeconds(),
             entry: runtimeState.entry || 'manual',
             final_tier: runtimeState.tier,
@@ -2914,7 +3230,7 @@ export function init() {
         return summary;
     }
 
-    function beginCatMind(detail) {
+    function beginCatMind(detail: Report) {
         var eventDetail = detail && typeof detail === 'object' ? detail : {};
         var timestamp = Number(eventDetail.timestamp);
         if (!Number.isFinite(timestamp)) {
@@ -2966,14 +3282,14 @@ export function init() {
         });
     }
 
-    function isCatGreetingReturnSource(source) {
+    function isCatGreetingReturnSource(source: string) {
         return source === 'live2d-return-click' ||
             source === 'vrm-return-click' ||
             source === 'mmd-return-click' ||
             source === 'pngtuber-return-click';
     }
 
-    function finishCatMindReturn(source) {
+    function finishCatMindReturn(source: string) {
         if (!runtimeState.active) {
             return;
         }
@@ -3005,7 +3321,7 @@ export function init() {
         });
     }
 
-    function syncCatAppearanceLifecycle(detail) {
+    function syncCatAppearanceLifecycle(detail: Report) {
         var eventDetail = detail && typeof detail === 'object' ? detail : {};
         if (eventDetail.active === true) {
             beginCatMind(eventDetail);
@@ -3033,7 +3349,7 @@ export function init() {
         return getState();
     }
 
-    function observeTierChange(detail) {
+    function observeTierChange(detail: Report) {
         if (!detail || typeof detail !== 'object' || detail.type !== 'visual-tier') {
             return;
         }
@@ -3061,7 +3377,7 @@ export function init() {
         }
     }
 
-    function observeGlobalUserActivity(detail) {
+    function observeGlobalUserActivity(detail: Report) {
         if (!detail || typeof detail !== 'object' || detail.type !== 'user-interaction') {
             return;
         }
@@ -3076,7 +3392,7 @@ export function init() {
         });
     }
 
-    function observeReturnBallManualMove(detail) {
+    function observeReturnBallManualMove(detail: Report) {
         if (!detail || typeof detail !== 'object') {
             return;
         }
@@ -3112,7 +3428,7 @@ export function init() {
         });
     }
 
-    function observeThoughtBubblePop(detail) {
+    function observeThoughtBubblePop(detail: Report) {
         observe({
             type: OBSERVATION_TYPES.THOUGHT_BUBBLE_POP,
             source: detail && detail.source ? detail.source : 'thought-bubble',
@@ -3122,7 +3438,7 @@ export function init() {
         });
     }
 
-    function acceptDesktopChatLifecycleUpdate(detail) {
+    function acceptDesktopChatLifecycleUpdate(detail: Report) {
         var sourceUpdatedAt = Number(detail.timestamp);
         if (!Number.isFinite(sourceUpdatedAt) || sourceUpdatedAt <= 0) {
             sourceUpdatedAt = nowMs();
@@ -3166,7 +3482,7 @@ export function init() {
         runtimeState.lastChatIdleDocked = false;
     }
 
-    function observeDesktopChatMinimized(detail) {
+    function observeDesktopChatMinimized(detail: Report) {
         if (!detail || typeof detail !== 'object') {
             return;
         }
@@ -3244,7 +3560,7 @@ export function init() {
         });
     }
 
-    function observeCompactSurface(detail) {
+    function observeCompactSurface(detail: Report) {
         if (!detail || typeof detail !== 'object') {
             // web 宿主关闭聊天框时清锚点会派发 detail=null；原地重开要能被重新观测。
             runtimeState.lastCompactSurfaceSignature = '';
@@ -3301,7 +3617,7 @@ export function init() {
         });
     }
 
-    function observeIdleReturnBallState(detail) {
+    function observeIdleReturnBallState(detail: Report) {
         if (!detail || typeof detail !== 'object') {
             return;
         }
@@ -3314,7 +3630,7 @@ export function init() {
         });
     }
 
-    function observeChatSurfaceMode(detail) {
+    function observeChatSurfaceMode(detail: Report) {
         if (!detail || typeof detail !== 'object') {
             return;
         }
@@ -3334,7 +3650,7 @@ export function init() {
         });
     }
 
-    function observeExternalObservation(detail) {
+    function observeExternalObservation(detail: Report) {
         if (!detail || typeof detail !== 'object') {
             return;
         }
@@ -3347,7 +3663,7 @@ export function init() {
         });
     }
 
-    function actionInterruptionObservationType(reason) {
+    function actionInterruptionObservationType(reason?: string) {
         var normalizedReason = typeof reason === 'string' ? reason : '';
         if (normalizedReason.indexOf('drag') !== -1) {
             return OBSERVATION_TYPES.ACTION_INTERRUPTED_BY_DRAG;
@@ -3362,7 +3678,7 @@ export function init() {
         return '';
     }
 
-    function actionResultObservationType(actionId, result) {
+    function actionResultObservationType(actionId: string, result: string) {
         if (actionId === ACTION_IDS.CAT1_SOCIAL_PING) {
             return result === 'done'
                 ? OBSERVATION_TYPES.SOCIAL_PING_DONE
@@ -3403,7 +3719,7 @@ export function init() {
         return '';
     }
 
-    function observeActionResult(detail) {
+    function observeActionResult(detail: Report) {
         if (!detail || typeof detail !== 'object') {
             return;
         }
@@ -3520,7 +3836,7 @@ export function init() {
         });
     }
 
-    function getState(snapshotAt) {
+    function getState(snapshotAt?: number): MindSnapshot {
         var timestamp = Number.isFinite(Number(snapshotAt)) ? Number(snapshotAt) : nowMs();
         var emotions = runtimeState.emotions.read(timestamp);
         return {

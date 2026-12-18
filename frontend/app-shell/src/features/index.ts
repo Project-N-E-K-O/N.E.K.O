@@ -4,7 +4,7 @@ import { init as initAutoGoodbye } from './app-auto-goodbye';
 import { init as initAutostartPrompt } from './app-autostart-prompt';
 import { init as initAutostartProvider } from './app-autostart-provider';
 import { init as initCatMindDebug } from './app-cat-mind-debug';
-import { init as initCatMind } from './app-cat-mind.js';
+import { init as initCatMind } from './app-cat-mind';
 import { init as initContextPrompt } from './app-context-prompt';
 import { init as initMusicDispatch } from './app-music-dispatch';
 import { init as initNekopowerAsk } from './app-nekopower-ask.js';

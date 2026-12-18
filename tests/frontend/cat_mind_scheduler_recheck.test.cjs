@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { stripTypeScriptTypes } = require('node:module');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
 const catMindSource = flatDomainScript('static/app/app-cat-mind.js');
@@ -71,7 +72,7 @@ function createRuntime(allowedActionId, options = {}) {
     console,
   };
   vm.createContext(context);
-  vm.runInContext(catMindSource, context);
+  vm.runInContext(options.source ?? catMindSource, context);
   win.NekoCatMindActionProviders = {
     getRuntimeGateSnapshot() {
       return { ...gates };
@@ -175,6 +176,32 @@ function reportResult(runtime, request, runId, result, reason, detail = {}) {
   }));
   runtime.flush();
 }
+
+test('Node type erasure preserves the cat mind request and acknowledgment cycle', {
+  skip: typeof stripTypeScriptTypes !== 'function',
+}, () => {
+  let stripped = false;
+  const source = flatDomainScript('static/app/app-cat-mind.js', {
+    appShellPackageJson: 'missing-shell-package.json',
+    reactChatPackageJson: 'missing-chat-package.json',
+    nodePath: '',
+    stripTypeScriptTypes(text, options) {
+      assert.equal(options.mode, 'strip');
+      stripped = true;
+      return stripTypeScriptTypes(text, options);
+    },
+  });
+  assert.ok(stripped);
+  const runtime = createRuntime('cat1_social_ping', { source });
+  runtime.enter();
+  runtime.advanceNeed();
+  assert.equal(runtime.requests.length, 1);
+  const request = runtime.requests[0];
+  startRequest(runtime, request, 'native-run');
+  assert.equal(runtime.win.nekoCatMind.getState().activeAction.runId, 'native-run');
+  reportResult(runtime, request, 'native-run', 'done', 'social-finished');
+  assert.equal(runtime.win.nekoCatMind.getState().activeAction, null);
+});
 
 test('active user observations coalesce into one evaluation after terminal settle', () => {
   const runtime = createRuntime('cat1_social_ping');
