@@ -1,8 +1,9 @@
 """Sync controls stay independent of the capsule chat history display."""
 
 import json
-from pathlib import Path
+import os
 import re
+from pathlib import Path
 
 import pytest
 
@@ -1018,9 +1019,12 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
     """Keep both PC chat targets and stale-host filtering without replacing bubbles."""
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    pc = ROOT.parent / "N.E.K.O.-PC"
+    pc_override = os.environ.get("NEKO_PC_ROOT")
+    pc = Path(pc_override).resolve() if pc_override else ROOT.parent / "N.E.K.O.-PC"
     harness = pc / "test/preload-bridge-lifecycle.test.js"
     if not harness.is_file():
+        if pc_override:
+            pytest.fail(f"NEKO_PC_ROOT is missing {harness.relative_to(pc)}")
         pytest.skip("optional NEKOPC checkout is unavailable")
     source = harness.read_text(encoding="utf-8")
     helpers = "\n".join(
