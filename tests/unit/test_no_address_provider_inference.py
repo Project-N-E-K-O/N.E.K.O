@@ -59,6 +59,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("main_logic/omni_realtime_client/_shared.py", "lanlan.app"): _FREE_REALTIME,
     ("main_logic/omni_realtime_client/_shared.py", "lanlan.tech"): _FREE_REALTIME,
     ("main_logic/omni_realtime_client/_transport.py", "lanlan.app"): _FREE_REALTIME,
+    ("main_logic/role_runtime/review_input.py", "api.anthropic.com"):
+        "explicit Anthropic Messages provider; preserve official SDK base URL normalization and custom gateway paths",
     **{("main_routers/config_router/connectivity.py", lit): "same-provider region: MiMo Token Plan URL override check"
        for lit in ("token-plan-ams.xiaomimimo.com", "token-plan-cn.xiaomimimo.com", "token-plan-sgp.xiaomimimo.com")},
     ("plugin/server/infrastructure/host_model_slots.py", "api.anthropic.com"):

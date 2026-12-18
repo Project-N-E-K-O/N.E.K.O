@@ -19,7 +19,7 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 
 请在启动主服务的进程环境中设置 `NEKO_ROLE_RUNTIME=1` 和 `NEKO_DELIBERATION=1`，然后从以下方式中选择一种。修改配置后重启服务。独立模型会收到这一题的约束、问题和相关事实，可能产生额外费用。请只在本机配置密钥。
 
-- **独立于主聊的实例**。设置专用模型名、服务地址和密钥，清除 `NEKO_DELIBERATION_SESSION_MODEL`。设置 `NEKO_DELIBERATION_PROVIDER=anthropic` 后，默认使用 Anthropic 协议，由客户端处理服务地址末尾的 `/v1`。使用 Anthropic Messages 网关且需要保留地址末尾的 `/v1` 时，显式设置 `NEKO_DELIBERATION_PROTOCOL=custom`。
+- **独立于主聊的实例**。设置专用模型名、服务地址和密钥，清除 `NEKO_DELIBERATION_SESSION_MODEL`。设置 `NEKO_DELIBERATION_PROVIDER=anthropic` 后使用 Messages API。未指定协议时，客户端会处理 Anthropic 官方地址末尾的 `/v1`，并原样保留第三方网关的基础地址。显式设置 `NEKO_DELIBERATION_PROTOCOL=anthropic` 时，客户端也会处理第三方网关地址末尾的 `/v1`。
 - **使用 ChatGPT 订阅作为独立模型**。先登录订阅账户，设置专用模型名和 `NEKO_DELIBERATION_PROVIDER=chatgpt`。切换时清除 `NEKO_DELIBERATION_SESSION_MODEL`、旧服务地址 `NEKO_DELIBERATION_BASE_URL` 和旧密钥 `NEKO_DELIBERATION_API_KEY`。订阅适配器使用本机已登录的账户，残留的其他服务地址会让客户端创建失败。它无法保证硬性输出上限，要求 `NEKO_DELIBERATION_HARD_LIMIT=1` 时禁用该适配器。
 - **复用当前文字实例**。清除 `NEKO_DELIBERATION_MODEL`，把 `NEKO_DELIBERATION_SESSION_MODEL` 设成该实例的准确模型名。文字会话变更时，尚未完成的这次调用不能把建议带到新会话。
 

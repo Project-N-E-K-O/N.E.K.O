@@ -7,8 +7,7 @@ import json
 import os
 from contextlib import asynccontextmanager, suppress
 from decimal import Decimal, InvalidOperation
-
-from config.providers import API_PROTOCOL_ANTHROPIC
+from urllib.parse import urlsplit
 
 from . import settings
 from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, PreparedReasoner, message_token_bound
@@ -132,9 +131,15 @@ def _dedicated_config():
     elif not url or not key:
         return None
     protocol = os.environ.get("NEKO_DELIBERATION_PROTOCOL", "").strip() or None
+    config = dict(model=model, base_url=url, api_key=key, provider_type=provider, api_protocol=protocol)
     if provider == "anthropic" and protocol is None:
-        protocol = API_PROTOCOL_ANTHROPIC
-    return dict(model=model, base_url=url, api_key=key, provider_type=provider, api_protocol=protocol)
+        # Existing Messages configurations only normalized the official base URL.
+        try:
+            if urlsplit(url).hostname == "api.anthropic.com":
+                config["normalize_sdk_base_url"] = True
+        except ValueError:
+            return None
+    return config
 
 
 def _dedicated_reasoner(owner):
