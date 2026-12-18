@@ -303,7 +303,12 @@ async def _prepare_core_voice_turn(
                     session_ref=session_ref,
                 )
             return False
-        await self.handle_new_message()
+        record = self._core_multimodal_turns.get(external_turn_id)
+        if (record is not None and getattr(self, "_role_runtime", None) is not None
+                and callable(getattr(session_ref, "resident_turn_context_ids", None))):
+            await self.handle_new_message(asr_turn=record)
+        else:
+            await self.handle_new_message()
         if operation_is_current():
             preparation_succeeded = True
             _asr_facade.logger.info(
@@ -508,6 +513,8 @@ async def _dispatch_core_asr_transcript(
                 role_reader = reader
 
             transcript_kwargs["on_role_advice"] = on_role_advice
+            if turn_record is not None and turn_record.speech_rotation is not None:
+                transcript_kwargs["role_speech_rotation"] = turn_record.speech_rotation
 
         accepted = await self.handle_input_transcript(
             event.text,

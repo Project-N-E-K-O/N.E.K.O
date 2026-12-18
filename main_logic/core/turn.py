@@ -72,6 +72,7 @@ from ._shared import (
 from main_logic.dialogue_output import DialogueOutput, WebSocketDialogueOutput
 from .callback_render import ws_supports_capability
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
+from .multimodal_turn import _CoreMultimodalTurnRecord
 
 # Late-binding read point for symbols that tests rebind on the facade via
 # ``monkeypatch.setattr("main_logic.core.<attr>", ...)``. Do NOT from-import
@@ -408,7 +409,9 @@ class TurnMixin:
         reset_manager_tts_done(self)
         self._tts_replay_done = False
 
-    async def handle_new_message(self, *, still_owned: Callable[[], bool] | None = None) -> bool:
+    async def handle_new_message(
+        self, *, still_owned: Callable[[], bool] | None = None, asr_turn: _CoreMultimodalTurnRecord | None = None,
+    ) -> bool:
         """Handle new model output: clear the TTS queue and notify the frontend
 
         ``still_owned`` is passed by a proactive round releasing a turn it
@@ -456,7 +459,12 @@ class TurnMixin:
             # and the rotation below cannot interleave with it.
             if still_owned is not None and not still_owned():
                 return False
+            previous_sid = getattr(self, "current_speech_id", None) if asr_turn is not None else None
             new_sid = rotate_manager_speech_id(self, str(uuid4()))
+            if asr_turn is not None:
+                # Capture under the same lock. Sampling either side of the await
+                # in the ASR dispatcher could include another speaker's turn.
+                asr_turn.speech_rotation = (previous_sid, new_sid)
             # Synchronously set _preempted under self.lock, making new sid+preempt atomically visible
             # to prepare_proactive_delivery rechecking is_proactive_preempted under the same lock;
             # otherwise proactive work can overwrite user sid between unlock and fire().
@@ -2933,6 +2941,7 @@ class TurnMixin:
         chat_request_id: str | None = None,
         chat_input_source: str | None = None,
         on_role_advice: Callable[[Callable[[], str | None]], None] | None = None,
+        role_speech_rotation: tuple[str | None, str] | None = None,
     ):
         """Sync transcript text into queues/cache and push it to the frontend.
 
@@ -2950,7 +2959,9 @@ class TurnMixin:
         if is_voice_source and getattr(self, "_role_runtime", None) is not None:
             from main_logic.role_runtime.expression import capture_voice_input
 
-            accept_role_voice = capture_voice_input(self, on_role_advice=on_role_advice)
+            accept_role_voice = capture_voice_input(
+                self, on_role_advice=on_role_advice, speech_rotation=role_speech_rotation,
+            )
 
         transcript_text = transcript.strip()
         admission = assess_transcript(

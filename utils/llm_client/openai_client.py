@@ -823,9 +823,12 @@ class ChatOpenAI:
         ):
             finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = bool(getattr(msg, "tool_calls", None) or getattr(msg, "function_call", None))
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": finish_reason,
             },
@@ -848,9 +851,12 @@ class ChatOpenAI:
         ):
             finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = bool(getattr(msg, "tool_calls", None) or getattr(msg, "function_call", None))
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": finish_reason,
             },

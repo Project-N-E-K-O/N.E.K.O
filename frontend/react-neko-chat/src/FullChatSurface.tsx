@@ -1,3 +1,4 @@
+import { openBrowserPairing } from './BrowserPairing';
 import { ClearChatScreenButton } from './ChatScreenVisibility';
 /**
  * Full-window chat surface. Its history, composer and responsive layout remain
@@ -505,6 +506,10 @@ export default function FullChatSurface({
     if (submittingRef.current) return;
     const text = visibleDraft.trim();
     if (!text && (catLocalTextOnly || composerAttachments.length === 0)) return;
+    if (!catLocalTextOnly && !composerAttachments.length && openBrowserPairing(text)) {
+      setDraft('');
+      return;
+    }
     submittingRef.current = true;
     try {
       onComposerSubmit?.({ text, submitMethod });
