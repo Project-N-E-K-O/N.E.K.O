@@ -403,7 +403,8 @@ def pair(sock):
 def client(monkeypatch):
     response = SimpleNamespace(
         content=json.dumps({"setup": 0, "earlier": "绝不加班", "now": "凌晨两点",
-                            "relation": "reversal", "line": _REPLY}),
+                            "relation": "reversal", "line": _REPLY,
+                            "facts": ["加班"], "claims": ["加班"], "changes": []}),
         response_metadata={"finish_reason": "stop"}, usage={"prompt_tokens": 23, "completion_tokens": 8},
     )
     llm = SimpleNamespace(ainvoke=AsyncMock(return_value=response), aclose=AsyncMock())

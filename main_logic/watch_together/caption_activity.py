@@ -14,8 +14,9 @@ import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
-from functools import partial
 from dataclasses import dataclass, field, replace
+from functools import partial
+from typing import Literal
 
 from main_logic.media_session import Cue, Evidence, MediaSession, Playback, PlayedRows
 from main_logic.role_runtime import resources
@@ -49,7 +50,10 @@ def _citable(text: str) -> bool:
     return next(chars, None) is not None and next(chars, None) is not None
 
 
-def _possible(lines: tuple[Cue, ...], *, continuation: bool = False) -> bool:
+def _candidate(
+    lines: tuple[Cue, ...], *, continuation: bool = False,
+) -> Literal["highlight", "context"] | None:
+    """Text clues can promote an exchange. The reader decides whether it pays off."""
     previous, now = lines[-2].text, lines[-1].text
     if lines[-1].end_s is not None:
         # Native captions can just retire the top row. If *all* we have
@@ -61,16 +65,16 @@ def _possible(lines: tuple[Cue, ...], *, continuation: bool = False) -> bool:
             before.end_s == after.start_s and before.text.splitlines()[-len(rows):] == rows
             for before, after in zip(lines, lines[1:])
         ):
-            return False
+            return None
     # A verdict needs two actual characters in each citation. Don't spend
     # a question's only opportunity on punctuation or a one-letter filler.
     if not _citable(now) or not any(_citable(c.text) for c in lines[:-1]):
-        return False
+        return None
     if lines[-1].end_s is not None:
         # A trailing reveal is not the answer. Re-evaluate only when a
         # complete cue actually appears; never ask for the next track item.
-        if suspended_answer(now) and sentence_end(previous) == "question":
-            return False
+        if now.rstrip().endswith(("…", "...")) and sentence_end(previous) == "question":
+            return None
         if (len(lines) >= 3 and suspended_answer(previous)
                 and sentence_end(lines[-3].text) == "question"):
             adjacent = continuation and all(
@@ -80,24 +84,32 @@ def _possible(lines: tuple[Cue, ...], *, continuation: bool = False) -> bool:
             if any("\n" in cue.text for cue in lines[-3:]):
                 # A repeated name is not an alternative way to establish
                 # alignment after a row swap, partial reveal or scene break.
-                return adjacent and bool(paired_reveal(lines[-3].text, previous, now))
+                return "highlight" if adjacent and paired_reveal(lines[-3].text, previous, now) else None
             if (adjacent and sentence_end(now) == "statement" and not now.endswith("...")
                     and not re.search(r"[:：]", now)):
-                return True
+                return "highlight"
     if _PIVOT.search(now) or sentence_end(previous) == "question":
-        return True
+        return "highlight"
     if _NUMBER.search(previous) and _NUMBER.search(now):
-        return True
+        return "highlight"
     terms = _terms(now)
-    if not terms or not any(terms.intersection(_terms(c.text)) for c in lines[:-1]):
-        return False
-    # A question echoing only an older topic can spend the final slot
-    # before the answer appears. Keep all cues for that answer, including
-    # corrections. An adjacent exchange or explicit self-quote can stand alone.
-    return (
-        sentence_end(now) != "question" or bool(terms.intersection(_terms(previous)))
-        or callback_index(tuple(c.text for c in lines)) is not None
-    )
+    if terms and any(terms.intersection(_terms(c.text)) for c in lines[:-1]):
+        if (sentence_end(now) != "question" or terms.intersection(_terms(previous))
+                or callback_index(tuple(c.text for c in lines)) is not None):
+            return "highlight"
+
+    # Give a complete exchange a chance even when the answer shares no
+    # vocabulary with its setup. Keep a final question for the next answer.
+    # Tracks without punctuation also get a turn after a gap, a sustained
+    # cue or three rows. Never inspect an upcoming cue.
+    ending = sentence_end(now)
+    if ending == "question" or now.rstrip().endswith(("…", "...")):
+        return None
+    previous_end = lines[-2].end_s
+    if (ending == "statement" or len(lines) >= 3 or lines[-1].start_s - lines[-2].start_s >= 1
+            or previous_end is not None and lines[-1].start_s > previous_end):
+        return "context"
+    return None
 
 
 @dataclass(slots=True)
@@ -129,17 +141,25 @@ class ReadingBudget:
     _window: deque[float] = field(default_factory=deque, init=False, repr=False)
     _burst: deque[float] = field(default_factory=deque, init=False, repr=False)
     _due: float | None = field(default=None, init=False, repr=False)
+    _context_due: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         if type(self.limit) is not int or self.limit < 0:
             raise ValueError("invalid caption budget")
 
-    def _admit(self, *, spend: bool) -> bool:
+    def _admit(self, *, spend: bool, context: bool = False) -> bool:
         now = time.monotonic()
         for window in (self._window, self._burst):
             while window and window[0] <= now - 3600:
                 window.popleft()
         if len(self._window) >= self.limit:
+            return False
+
+        # One setup + a quick correction can use the burst. A long run of
+        # overlapping cues should not spend the entire burst in a few seconds.
+        if len(self._window) >= 2 and now - self._window[-2] < 2:
+            return False
+        if context and self._context_due is not None and now < self._context_due:
             return False
 
         # Leave one sixth of the hourly budget for bursts. A steady stream of
@@ -158,14 +178,18 @@ class ReadingBudget:
                 self._due = max(now, previous + 3600 / steady)
             else:
                 self._burst.append(now)
+            if context:
+                # Share the same hourly allowance. Give the slower lane up
+                # to one third, paced by real time across pauses and rebinds.
+                self._context_due = now + 3600 / max(1, self.limit // 3)
             self._window.append(now)
         return True
 
-    def available(self) -> bool:
-        return self._admit(spend=False)
+    def available(self, *, context: bool = False) -> bool:
+        return self._admit(spend=False, context=context)
 
-    def spend(self) -> bool:
-        if not self._admit(spend=True):
+    def spend(self, *, context: bool = False) -> bool:
+        if not self._admit(spend=True, context=context):
             return False
         self.attempts += 1
         return True
@@ -232,6 +256,8 @@ class _Reading:
     texts: tuple[str, ...]
     cues: tuple[Cue, ...]
     until_s: float
+    context: bool
+
 
 def input_generation(manager):
     owner = manager._role_runtime
@@ -412,7 +438,8 @@ class CaptionActivity:
             and previous.text == result.text and result.end_s is not None
         )
         repeat = identical and silent == (previous, activity_stamp(self._manager))
-        if repeat or not _possible(lines, continuation=continuation):
+        kind = None if repeat else _candidate(lines, continuation=continuation)
+        if kind is None or (kind == "context" and not self._budget.available(context=True)):
             # A live native cue may grow from a fragment into a payoff.
             # Only a purely local miss can be reconsidered. No deferred
             # work on busy, blocked, already dispatched or expired turns.
@@ -431,7 +458,7 @@ class CaptionActivity:
             return None
         self._last = (result.key, result.start_s)
         return self._start(_Reading(
-            tuple(c.text for c in lines), lines, until_s,
+            tuple(c.text for c in lines), lines, until_s, context=kind == "context",
         ))
 
     def _start(self, reading: _Reading) -> asyncio.Task:
@@ -559,7 +586,8 @@ class CaptionActivity:
             if not fits():
                 self._budget.short_window += 1
                 return False
-            sent = stack.enter_context(pool.attempt(role, "caption_review", spend=self._budget.spend))
+            spend = partial(self._budget.spend, context=reading.context)
+            sent = stack.enter_context(pool.attempt(role, "caption_review", spend=spend))
             if sent:
                 stack.callback(self._budget.account, job)
             else:

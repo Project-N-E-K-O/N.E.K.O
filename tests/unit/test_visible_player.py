@@ -418,3 +418,74 @@ async def test_unmodified_fragments_leave_burst_for_the_next_reveal(player, monk
     # Folding a repeated line doesn't let its original ID return out of order.
     p.send(19, dict(p.b, key="72", start=19, end=19.5))
     assert p.host.closed
+
+
+@pytest.mark.parametrize("setup,ending", [
+    ("我不饿。", "再来两碗。"),
+    ("我一口甜的都不碰。", "老板，来块提拉米苏。"),
+    ("Keine Tiere im Haus.", "Hier wohnt jetzt ein Hund."),
+])
+async def test_complete_exchange_reaches_review_without_textual_overlap(player, setup, ending):
+    p = player
+    p.a["text"], p.b["text"] = setup, ending
+    await pair(p)
+    assert p.calls == [(setup, ending)]
+    assert p.budget.attempts == 1
+    assert not p.host.read()  # Still visible. A model verdict cannot preempt the reveal.
+    p.send(1)
+    assert p.host.read()
+
+
+async def test_dense_unpunctuated_cues_get_bounded_review_and_leave_room_for_a_question(player, monkeypatch):
+    p = player
+    p.budget.limit = 360
+
+    async def abstain(**kw):
+        assert kw["before_request"]()
+        p.calls.append(kw["lines"])
+        kw["job"]["caption_outcome"] = "abstained"
+
+    monkeypatch.setattr(caption_reader, "review", abstain)
+    for i in range(40):
+        text = chr(0x4e80 + i * 2) + chr(0x4e81 + i * 2)
+        p.send(i / 4, dict(key=str(i), text=text, start=i / 4, end=(i + 1) / 4),
+               "resume" if not i else "frame")
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert not p.host.closed
+    assert p.budget.attempts == len(p.calls) == 1
+    p.send(10, dict(key="40", start=10, end=10.5, text="在哪儿？"))
+    await asyncio.sleep(0)
+    p.send(10.5, dict(key="41", start=10.5, end=11, text="门外。"))
+    await asyncio.sleep(0)
+    assert len(p.calls) == p.budget.attempts == 2
+    assert p.calls[-1][-1] == "门外。"
+    assert not p.host.prepared
+
+
+
+async def test_context_and_highlights_share_spend_across_a_burst_and_window(monkeypatch):
+    from main_logic.watch_together import caption_activity
+
+    now = 0.0
+    monkeypatch.setattr(caption_activity, "time", SimpleNamespace(monotonic=lambda: now))
+    budget = ReadingBudget(360)
+    # Preflight is a read, including when the player later closes before dispatch.
+    assert budget.available(context=True) and budget.available(context=True)
+    assert budget.attempts == 0
+    assert budget.spend(context=True) and budget.spend()
+    assert not budget.spend()
+    now = 2
+    assert budget.available() and not budget.available(context=True)
+    now = 29.99
+    assert not budget.spend(context=True)
+    now = 30
+    assert budget.spend(context=True)
+    assert budget.attempts == 3
+
+    small = ReadingBudget(1)
+    assert small.spend(context=True)
+    assert not small.available() and not small.available(context=True)
+    now += 3600
+    assert small.spend()
+    assert not small.spend(context=True)
