@@ -4,7 +4,7 @@ import json
 import re
 
 from config import platform_settings as limits
-from utils.llm_client import create_chat_llm, ChatOpenAI
+from utils.llm_client import create_chat_llm_async, ChatOpenAI
 from utils.llm_client.generation import GenerationStream
 from utils.llm_client.thinking import strip_thinking_segments
 from utils.llm_client.tool_support import classify_tools_refusal
@@ -19,9 +19,10 @@ _RECALL = {"type": "function", "function": {
 async def generate_reply(config, messages, *, recall, check):
     context_window = dialogue_context_window(config)
     client_config = {key: value for key, value in config.items() if key != "context_window"}
-    client = create_chat_llm(**client_config, streaming=True, max_retries=0,
-                             max_completion_tokens=dialogue_output_tokens(context_window),
-                             timeout=limits.DIALOGUE_TIMEOUT_SECONDS)
+    client = await create_chat_llm_async(
+        **client_config, streaming=True, max_retries=0,
+        max_completion_tokens=dialogue_output_tokens(context_window),
+        timeout=limits.DIALOGUE_TIMEOUT_SECONDS)
     try:
         # At most one recall round and one final text request. No plugins/tasks.
         for turn in range(2):

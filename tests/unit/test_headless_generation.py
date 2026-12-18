@@ -1,5 +1,6 @@
 """Bounded provider stream, recall allowlist, and resource ownership."""
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -40,8 +41,8 @@ def call(name="recall_memory", arguments='{"query":"remember"}'):
 
 async def test_recall_only_then_final_text_and_client_cleanup(monkeypatch):
     client = Client([[chunk(calls=[call()])], [chunk("answer")]])
-    factory = lambda **kwargs: client
-    monkeypatch.setattr(generation, "create_chat_llm", factory)
+    factory = AsyncMock(return_value=client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", factory)
     recall = AsyncMock(return_value="memory result")
     assert await generation.generate_reply({}, [{"role": "user", "content": "question"}], recall=recall, check=AsyncMock()) == "answer"
     recall.assert_awaited_once_with("remember")
@@ -68,7 +69,7 @@ async def test_recall_replay_uses_one_nonempty_call_id(monkeypatch, id_kind):
     first_chunk = chunk(calls=[first])
     first_chunk.reasoning_content = "reasoning replay"
     client = Client([[first_chunk, chunk(calls=[last])], [chunk("answer")]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock(return_value="memory result")
 
     assert await generation.generate_reply(
@@ -90,7 +91,7 @@ async def test_recall_replay_uses_one_nonempty_call_id(monkeypatch, id_kind):
 @pytest.mark.parametrize("tool", [call("execute_task"), call(arguments='{"query":"q", "command":"no"}'), call(arguments='not-json')])
 async def test_unexpected_tool_or_arguments_never_execute(monkeypatch, tool):
     client = Client([[chunk(calls=[tool])]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock()
     with pytest.raises(ValueError):
         await generation.generate_reply({}, [], recall=recall, check=AsyncMock())
@@ -100,7 +101,7 @@ async def test_unexpected_tool_or_arguments_never_execute(monkeypatch, tool):
 
 async def test_output_limit_closes_stream_and_client(monkeypatch):
     client = Client([[chunk("a" * (generation.limits.DIALOGUE_MAX_CONTEXT_CHARS + 1))]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     with pytest.raises(ValueError, match="too_large"):
         await generation.generate_reply({}, [], recall=AsyncMock(), check=AsyncMock())
     assert client.closed_streams == 1
@@ -146,7 +147,7 @@ async def test_buffered_reasoning_is_stripped_from_reply_and_tool_turn(monkeypat
     else:
         responses = [response]
     client = Client(responses)
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock(return_value="memory")
     result = await generation.generate_reply({}, [], recall=recall, check=AsyncMock())
     assert result == expected
@@ -169,7 +170,7 @@ async def test_content_filter_aborts_before_return_or_tool_execution(monkeypatch
     responses = [[chunk(calls=[call()], finish_reason="tool_calls")]] if filtered_turn else []
     responses.append(filtered)
     client = Client(responses)
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock(return_value="memory")
     messages = []
     with pytest.raises(ValueError, match="^dialogue_content_filtered$"):
@@ -198,7 +199,7 @@ async def test_content_filter_aborts_before_return_or_tool_execution(monkeypatch
 async def test_dialogue_only_caches_successful_sanitized_reply(monkeypatch, text, status, error):
     from services.owner_dialogue import OwnerDialogue, OwnerRequest
     client = Client([[chunk(text), chunk(finish_reason=status)]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     memory = SimpleNamespace(
         is_owner=AsyncMock(return_value=True), context=AsyncMock(return_value=""),
         recall=AsyncMock(), cache=AsyncMock(return_value={"status": "cached"}),
@@ -227,7 +228,7 @@ async def test_unclosed_reasoning_removed_from_reply_and_recall_turn(monkeypatch
     parts = [chunk(prefix + "<" + tag[:3]), chunk(tag[3:] + ">private reasoning")]
     client = Client([parts + [chunk(calls=[call()], finish_reason="tool_calls")],
                      parts + [chunk(finish_reason="length")]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     assert await generation.generate_reply({}, [], recall=AsyncMock(return_value="memory"),
                                            check=AsyncMock()) == prefix
     assert client.requests[1][0][-2]["content"] == prefix
@@ -238,7 +239,7 @@ async def test_tools_refusal_retries_once_without_tools(monkeypatch, refused_tur
     responses = [[chunk(calls=[call()])]] if refused_turn else []
     responses += [[RuntimeError("model does not support tools")], [chunk("answer")]]
     client = Client(responses)
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall, check = AsyncMock(return_value="memory"), AsyncMock()
     assert await generation.generate_reply({}, [], recall=recall, check=check) == "answer"
     assert client.requests[-1][0] == client.requests[-2][0]
@@ -259,7 +260,7 @@ async def test_tools_refusal_retries_once_without_tools(monkeypatch, refused_tur
 ])
 async def test_tools_refusal_retry_boundary(monkeypatch, prefix, error):
     client = Client([prefix + [error]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock()
     with pytest.raises(type(error)) as raised:
         await generation.generate_reply({}, [], recall=recall, check=AsyncMock())
@@ -275,7 +276,7 @@ async def test_tools_refusal_retry_boundary(monkeypatch, prefix, error):
 ])
 async def test_plain_text_fallback_never_retries_or_executes_recall(monkeypatch, response):
     client = Client([[RuntimeError("model does not support tools")], response])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock()
     with pytest.raises((RuntimeError, ValueError)):
         await generation.generate_reply({}, [], recall=recall, check=AsyncMock())
@@ -286,7 +287,7 @@ async def test_plain_text_fallback_never_retries_or_executes_recall(monkeypatch,
 
 async def test_revalidate_authorization_before_plain_text_retry(monkeypatch):
     client = Client([[RuntimeError("model does not support tools")], [chunk("never")]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     async def check():
         if client.requests:
             raise PermissionError("revoked")
@@ -303,11 +304,11 @@ async def test_every_model_round_is_budgeted_including_large_recall(monkeypatch,
         MEMORY_CONTEXT_PREFIX, dialogue_input_margin, dialogue_output_tokens, request_tokens,
     )
     client = Client([[chunk(calls=[call()])], [chunk("answer")]])
-    def factory(**config):
+    async def factory(**config):
         assert "context_window" not in config
         assert config["max_completion_tokens"] == dialogue_output_tokens(window)
         return client
-    monkeypatch.setattr(generation, "create_chat_llm", factory)
+    monkeypatch.setattr(generation, "create_chat_llm_async", factory)
     messages = [
         {"role": "system", "content": "persona" + PLATFORM_DIALOGUE_BOUNDARY},
         {"role": "system", "content": MEMORY_CONTEXT_PREFIX + "记忆 " * 10000},
@@ -332,7 +333,7 @@ async def test_every_model_round_is_budgeted_including_large_recall(monkeypatch,
 
 async def test_oversized_current_input_never_reaches_provider(monkeypatch):
     client = Client([])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock()
     with pytest.raises(ValueError, match="dialogue_input_budget_exceeded"):
         await generation.generate_reply({"context_window": 4096},
@@ -346,7 +347,7 @@ async def test_recall_round_cannot_bypass_budget_with_reasoning_metadata(monkeyp
     first = chunk(calls=[call()])
     first.reasoning_content = "reason " * 4000
     client = Client([[first], [chunk("must not request")]])
-    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
     recall = AsyncMock(return_value="memory")
     with pytest.raises(ValueError, match="dialogue_input_budget_exceeded"):
         await generation.generate_reply({"context_window": 4096},
@@ -361,10 +362,10 @@ async def test_small_window_scales_output_and_can_stream(monkeypatch):
     from services.owner_dialogue.budget import request_tokens
     client = Client([[chunk("answer")]])
     factory_args = {}
-    def factory(**kwargs):
+    async def factory(**kwargs):
         factory_args.update(kwargs)
         return client
-    monkeypatch.setattr(generation, "create_chat_llm", factory)
+    monkeypatch.setattr(generation, "create_chat_llm_async", factory)
     assert await generation.generate_reply({"context_window": 2048}, [
         {"role": "system", "content": "persona" + PLATFORM_DIALOGUE_BOUNDARY},
         {"role": "user", "content": "hello"},
@@ -372,3 +373,67 @@ async def test_small_window_scales_output_and_can_stream(monkeypatch):
     assert 0 < factory_args["max_completion_tokens"] < 2048
     sent, overrides = client.requests[0]
     assert request_tokens(sent, overrides) + factory_args["max_completion_tokens"] < 2048
+
+
+async def test_dialogue_client_construction_uses_worker_and_shared_pool(monkeypatch):
+    from utils import llm_client
+    from utils.llm_client.http_pool import get_active_shared_http_pool_loop
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    client = Client([[chunk("answer")]])
+
+    def factory(**config):
+        assert threading.get_ident() != loop_thread
+        assert get_active_shared_http_pool_loop() is loop
+        assert config == {"model": "local", "streaming": True, "max_retries": 0,
+                          "max_completion_tokens": 2048, "timeout": generation.limits.DIALOGUE_TIMEOUT_SECONDS}
+        return client
+
+    # Exercise the real async bridge, replacing only expensive SDK construction.
+    monkeypatch.setattr(llm_client, "create_chat_llm", factory)
+    monkeypatch.setattr(generation, "create_chat_llm", factory, raising=False)
+    assert await generation.generate_reply(
+        {"model": "local", "context_window": 8192}, [{"role": "user", "content": "hello"}],
+        recall=AsyncMock(), check=AsyncMock()) == "answer"
+    assert get_active_shared_http_pool_loop() is None
+    client.aclose.assert_awaited_once()
+
+
+async def test_dialogue_cancel_during_construction_closes_late_client(monkeypatch):
+    from utils import llm_client
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    started, closed = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    client = Client([])
+    client.aclose.side_effect = closed.set
+
+    def factory(**config):
+        assert threading.get_ident() != loop_thread
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5), "test did not release client constructor"
+        return client
+
+    monkeypatch.setattr(llm_client, "create_chat_llm", factory)
+    monkeypatch.setattr(generation, "create_chat_llm", factory, raising=False)
+    recall, check = AsyncMock(), AsyncMock()
+    task = asyncio.create_task(generation.generate_reply(
+        {}, [{"role": "user", "content": "hello"}], recall=recall, check=check))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        # Cancellation completes while the worker is still blocked constructing.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1)
+        assert not release.is_set()
+        client.aclose.assert_not_awaited()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    await asyncio.wait_for(closed.wait(), timeout=2)
+    client.aclose.assert_awaited_once()
+    assert not client.requests
+    recall.assert_not_awaited()
+    check.assert_not_awaited()
