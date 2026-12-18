@@ -43,6 +43,7 @@ from .client_bootstrap import ClientBootstrapCoordinator
 from .reply_turn import ReplyTurnCoordinator
 from .tool_dispatch import ToolDispatchCoordinator
 from .tts_pipeline import TtsPipelineCoordinator
+from .asr_pipeline import AsrPipelineCoordinator
 from .context_append import ContextAppendMixin
 from .focus import FocusMixin
 from .tts_runtime import TtsRuntimeMixin
@@ -102,6 +103,7 @@ class LLMSessionManager(
         self.session = None
         self._init_session_lifecycle_state()
         self._init_tts_lifecycle_state()
+        self._voice_pipeline = AsrPipelineCoordinator(self)
         self._init_asr_runtime_state()
         self.last_time = None
         self.is_active = False

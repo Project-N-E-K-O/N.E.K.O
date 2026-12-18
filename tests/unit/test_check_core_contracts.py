@@ -1052,6 +1052,28 @@ def test_run_flags_asr_layering_violations_in_bridge_owner_submodules(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("receiver", ["host", "self._host"])
+def test_asr_pipeline_cannot_bypass_route_and_runtime_ownership(contract_checker, tmp_path, receiver):
+    _write_minimal_core_layout(tmp_path)
+    helper = tmp_path / "main_logic" / "core" / "asr_pipeline.py"
+    helper.write_text(
+        "def bad(self):\n"
+        "    host = self._host\n"
+        f"    {receiver}._asr_route_mode = 'native'\n"
+        f"    rt = {receiver}._asr_runtime\n"
+        f"    return rt.lifecycle, {receiver}._asr_runtime.required\n",
+        encoding="utf-8",
+    )
+    messages = [
+        violation.message for violation in contract_checker.run(tmp_path)
+        if violation.path == helper and violation.code == "ASR_LAYERING"
+    ]
+    assert "Core route changes must go through _set_microphone_route()" in messages
+    assert "Core must not read IndependentAsrRuntime.required" in messages
+    assert any("IndependentAsrRuntime.lifecycle" in message for message in messages)
+
+
+@pytest.mark.unit
 def test_run_flags_asr_layering_violations_in_runtime_helper_modules(
     contract_checker,
     tmp_path,

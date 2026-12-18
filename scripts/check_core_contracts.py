@@ -158,6 +158,7 @@ from pathlib import Path
 
 FACADE_MODULE_ALIAS = "_core_facade"
 ASR_BRIDGE_OWNER_SUBMODULES = (
+    "asr_pipeline",
     "asr_activation",
     "asr_audio_ingress",
     "asr_multimodal",
@@ -747,6 +748,18 @@ def _module_scope_nodes(tree: ast.Module):
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
+def _asr_bridge_receiver(node: ast.expr) -> bool:
+    """Manager in a bridge function or the host held by its coordinator."""
+    return (
+        isinstance(node, ast.Name) and node.id in {"self", "host"}
+    ) or (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+        and node.attr == "_host"
+    )
+
+
 def _asr_runtime_alias_reads(fn: ast.AST, forbidden: set[str]) -> list[tuple[int, int, str]]:
     """(line, col, attr) reads of forbidden runtime fields through a local alias.
 
@@ -765,8 +778,7 @@ def _asr_runtime_alias_reads(fn: ast.AST, forbidden: set[str]) -> list[tuple[int
             continue
         name, value = binding
         if (isinstance(value, ast.Attribute)
-                and isinstance(value.value, ast.Name)
-                and value.value.id == "self"
+                and _asr_bridge_receiver(value.value)
                 and value.attr == "_asr_runtime"):
             aliases.add(name)
     if not aliases:
@@ -3656,8 +3668,7 @@ def run(root: Path) -> list[Violation]:
                     isinstance(node, ast.Attribute)
                     and node.attr in forbidden_runtime_reads
                     and isinstance(node.value, ast.Attribute)
-                    and isinstance(node.value.value, ast.Name)
-                    and node.value.value.id == "self"
+                    and _asr_bridge_receiver(node.value.value)
                     and node.value.attr == "_asr_runtime"
                 ):
                     violations.append(Violation(
@@ -3700,8 +3711,7 @@ def run(root: Path) -> list[Violation]:
                         targets = [child.target]
                     if any(
                         isinstance(target, ast.Attribute)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id == "self"
+                        and _asr_bridge_receiver(target.value)
                         and target.attr == "_asr_route_mode"
                         for target in targets
                     ):

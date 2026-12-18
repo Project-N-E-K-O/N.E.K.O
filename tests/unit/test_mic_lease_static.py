@@ -111,12 +111,13 @@ def test_recovery_ready_reads_runtime_session_and_is_fenced() -> None:
     source = ASR_RUNTIME.read_text(encoding="utf-8")
     assert "def _independent_asr_transport_is_ready" in source
     assert 'getattr(runtime, "_asr_session", None)' in source
-    assert "still_current=lambda: self._voice_input_ready_is_current" in source
-    assert "[voice-recovery] ready_emitting" in source
-    assert "[voice-recovery] ready_suppressed" in source
     assert "def _voice_input_recovery_failure_is_current" in source
-    assert '"lease_generation": recovery_lease_generation' in source
-    assert "[voice-recovery] failure_emitting" in source
+    pipeline = ASR_RUNTIME.with_name("asr_pipeline.py").read_text(encoding="utf-8")
+    assert "still_current=lambda: host._voice_input_ready_is_current" in pipeline
+    assert "[voice-recovery] ready_emitting" in pipeline
+    assert "[voice-recovery] ready_suppressed" in pipeline
+    assert '"lease_generation": recovery_lease_generation' in pipeline
+    assert "[voice-recovery] failure_emitting" in pipeline
 
 
 def test_worklet_uses_binary_pcm_frame_instead_of_json_sample_array() -> None:

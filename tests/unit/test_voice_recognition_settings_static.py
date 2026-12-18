@@ -9,7 +9,7 @@ APP_SETTINGS = ROOT / "static" / "app" / "app-settings.js"
 APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
 AVATAR_MENU = ROOT / "static" / "avatar" / "avatar-ui-menu.js"
 SETTINGS_STORE = ROOT / "static" / "app" / "app-settings-store.js"
-ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"
+ASR_PIPELINE = ROOT / "main_logic" / "core" / "asr_pipeline.py"
 LOCALE_DIR = ROOT / "static" / "locales"
 LOCALES = ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW")
 
@@ -66,7 +66,7 @@ def test_reset_defaults_match_new_profile_voice_defaults() -> None:
 
 
 def test_backend_defaults_missing_independent_asr_preference_off() -> None:
-    runtime = ASR_RUNTIME.read_text(encoding="utf-8")
+    runtime = ASR_PIPELINE.read_text(encoding="utf-8")
 
     assert 'settings.get("independentAsrEnabled", False)' in runtime
 
@@ -278,7 +278,7 @@ def test_async_asr_status_copy_uses_the_caller_provider_key() -> None:
 def test_local_asr_preference_is_a_shared_conversation_setting() -> None:
     state = APP_STATE.read_text(encoding="utf-8")
     settings = APP_SETTINGS.read_text(encoding="utf-8")
-    runtime = ASR_RUNTIME.read_text(encoding="utf-8")
+    runtime = ASR_PIPELINE.read_text(encoding="utf-8")
     reset_defaults = settings.split(
         "function _defaultConversationSettingsForReset()",
         maxsplit=1,
