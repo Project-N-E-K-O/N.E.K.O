@@ -320,6 +320,64 @@ test('v1 authoritative snapshot mode closes B3 via getLatestSnapshot / get-snaps
   assert.equal(pageB.w.reactChatWindowHost.getShellState().minimizedImplementation, 'external-ball-opacity-carrier');
 });
 
+test('folding and unfolding decided by a snapshot still tells the desktop bridge, once per change and in the right order', async (t) => {
+  const page = await createChatPage(t, {
+    sameWindowFlag: { enabled: true },
+    desktopHost: {
+      chatSurface: {
+        capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+        getLatestSnapshot: () => makeSnapshot({ seq: 1 }),
+        dispatchCommand: async () => ({ accepted: true }),
+      },
+    },
+  });
+  const { w, shell } = page;
+  await page.clock.advance(1000);
+  const log = [];
+  const look = () => (shell.classList.contains('is-minimized') ? 'ball' : 'bar');
+  w.__nekoSameWindowChat.prepareExpand = () => log.push(`prepareExpand while ${look()}`);
+  w.addEventListener('react-chat-window:chat-surface-mode-change', (event) => {
+    log.push(`${event.detail.previousMode} -> ${event.detail.mode} while ${look()}`);
+  });
+  let seq = 1;
+  const push = async (overrides) => {
+    seq += 1;
+    w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: makeSnapshot({ seq, ...overrides }) }));
+    await page.clock.advance(1000);
+    return log.splice(0);
+  };
+  const ball = {
+    effectiveSurfaceMode: 'minimized', basePresentation: 'minimized', compactPresentation: 'minimized-self-ball',
+  };
+
+  assert.deepEqual(await push({}), [], 'a snapshot that changes nothing says nothing');
+  assert.deepEqual(await push(ball), ['compact -> minimized while ball'], 'the bridge measures the ball as soon as it hears');
+  assert.deepEqual(await push(ball), []);
+  // 视图要在球还画着的时候撑回去，球在屏幕上才不跳。
+  assert.deepEqual(await push({}), ['prepareExpand while ball', 'minimized -> compact while bar']);
+
+  // 藏着的时候模式变了：先不说（桥收到会以为聊天打开了），再亮出来时补上。
+  assert.deepEqual(await push({ ...ball, visible: false, suppressions: ['hide-all'] }), []);
+  assert.deepEqual(await push(ball), ['compact -> minimized while ball']);
+
+  // 模式这时已经是条了，球还画着：照样在原地钉一颗替身，条从它的位置放线。
+  const rect = { left: 300, top: 40, right: 358, bottom: 98, width: 58, height: 58, x: 300, y: 40, toJSON() {} };
+  w.Element.prototype.getBoundingClientRect = () => rect;
+  seq += 1;
+  w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: makeSnapshot({ seq }) }));
+  const pinned = w.document.querySelector('.react-chat-minimized-ghost');
+  assert.ok(pinned, 'the ball stays where it was until the bar has drawn itself');
+  assert.equal(pinned.style.left, '300px');
+  const { x, y } = page.props.compactUnfoldFrom;
+  assert.deepEqual([x, y], [329, 69]);
+  await page.clock.advance(1000);
+  log.length = 0;
+
+  // 条和完整界面之间换不算收起、展开；从完整界面收起时说的是从完整界面来的。
+  assert.deepEqual(await push({ surfaceMode: 'full', effectiveSurfaceMode: 'full' }), []);
+  assert.deepEqual(await push(ball), ['full -> minimized while ball']);
+});
+
 test('all 6 MinimizedImplementation values (including packaged Win/macOS external ball carriers) are accepted as first-class values', async (t) => {
   const desktopHost = {
     chatSurface: {

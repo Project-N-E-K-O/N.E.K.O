@@ -2380,8 +2380,14 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     assert "scale(" not in compact_restore
 
     # 换回条之前先把小球钉在原地，告诉条从哪颗球放线；条画好第一帧回调宿主拿掉它
-    assert set_mode_block.index("pinMinimizedYarnGhost()") < set_mode_block.index("renderWindow();")
-    assert "compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };" in set_mode_block
+    # 桌面端照快照展开也走同一个函数（reconcileAuthoritativeSnapshotToDom），在去掉小球形态之前调。
+    assert set_mode_block.index("prepareCompactExpandFromBall();") < set_mode_block.index("renderWindow();")
+    prepare_expand = script.split("function prepareCompactExpandFromBall()", 1)[1].split("setChatSurfaceMode", 1)[0]
+    assert prepare_expand.index("prepareExpand()") < prepare_expand.index("pinMinimizedYarnGhost()")
+    assert "compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };" in prepare_expand
+    reconcile = script.split("function reconcileAuthoritativeSnapshotToDom(change)", 1)[1]
+    visible_branch = reconcile.split("authoritativeCloseTeardownOwed = false;", 2)[2]
+    assert visible_branch.index("prepareCompactExpandFromBall();") < visible_branch.index("applyMinimizedShellState(nextMinimized")
     painted = script.split("handleCompactUnfoldPainted = function handleCompactUnfoldPainted()", 1)[1].split("};", 1)[0]
     assert "releaseMinimizedYarnGhost()" in painted
     assert "finishCompactUnfoldTakeover()" in painted
