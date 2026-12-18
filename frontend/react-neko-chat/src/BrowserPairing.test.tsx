@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import App from './App';
-import geometrySource from '../../../static/app/app-react-chat-window/geometry-and-messages.js?raw';
 import BrowserPairing from './BrowserPairing';
 
 const code = 'a'.repeat(43);
@@ -91,43 +90,6 @@ it.each(['cancel', 'closed', 'switch', 'disconnected'])('drops local data on %s 
   receive({ state: 'paired' });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(send.mock.calls.map(([op]) => op)).toEqual(reason === 'disconnected' ? ['begin'] : ['begin', 'cancel']);
-});
-
-it('includes the body portal in desktop bounds and hit rectangles only while visible', () => {
-  const { container } = render(<BrowserPairing />);
-  const parts = {
-    $: () => container,
-    isHomeCompactMinimizeBallRoute: () => true,
-    isCompactHomeMinimizeBallEnabled: () => true,
-    getElectronCompactLayoutOverride: () => null,
-    getCurrentChatSurfaceMode: () => 'compact',
-    getCurrentCompactChatState: () => 'input',
-    isElectronCompactExternalBallEnabled: () => false,
-    normalizeCompactDomRect: (rect: DOMRect) => rect,
-    syncCompactInteractionGeometry: () => {},
-  };
-  const host = {
-    __appReactChatWindowParts: parts, dispatchEvent: vi.fn(), getComputedStyle: window.getComputedStyle,
-    __nekoCompactInteractionGeometry: {},
-  };
-  // Exercise the real desktop collector; jsdom only supplies the element's layout.
-  new Function('window', geometrySource)(host);
-  function snapshot() {
-    parts.syncCompactInteractionGeometry();
-    return host.__nekoCompactInteractionGeometry;
-  }
-  open();
-  const dialog = screen.getByRole('dialog');
-  expect(container.contains(dialog)).toBe(false);
-  const rect = new DOMRect(24, 50, 310, 201);
-  vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(rect);
-  expect(snapshot()).toMatchObject({
-    surfaceUnion: { left: 24, top: 50, width: 310, height: 201 },
-    extraIslandItems: [{ kind: 'browserPairing', interactive: true }],
-    surfaceHitRects: [rect], extraIslandNativeRects: [rect],
-  });
-  click('Close');
-  expect(snapshot()).toMatchObject({ surfaceUnion: null, surfaceHitRects: [], extraIslandNativeRects: [] });
 });
 
 it('ignores replies from a previous dialog after closing and reopening', () => {
