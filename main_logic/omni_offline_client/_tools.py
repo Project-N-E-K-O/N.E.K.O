@@ -560,6 +560,7 @@ class _ToolingMixin(_TurnContextMixin):
         overrides: dict,
         response_generation: Optional[int] = None,
         *,
+        before_request=None,
         before_retry=None,
         before_cache_retry=None,
         make_cache_retry_guard=None,
@@ -589,7 +590,7 @@ class _ToolingMixin(_TurnContextMixin):
         """
         generation_is_active = _generation_check(self, response_generation)
 
-        if not generation_is_active():
+        if not generation_is_active() or (before_request is not None and not before_request()):
             return
         active_cache_retry = (
             make_cache_retry_guard() if make_cache_retry_guard is not None else before_cache_retry
@@ -598,13 +599,19 @@ class _ToolingMixin(_TurnContextMixin):
         permissions = self._resident_permissions_for_request(messages)
         received_any = False
         cache_retry_vetoed = False
+        withdrawn = False
         cache_retry = {}
-        if active_cache_retry is not None or permissions:
+        if active_cache_retry is not None or permissions or before_request is not None:
             async def guarded_cache_retry():
-                nonlocal cache_retry_vetoed
+                nonlocal cache_retry_vetoed, withdrawn
                 # Recheck the captured permissions *after* any asynchronous
                 # screen validation. Both must still cover this exact payload.
                 screen_valid = active_cache_retry is None or await active_cache_retry()
+                # A withdrawn opener has no replacement payload. Stop instead
+                # of rebuilding and resending its original instruction.
+                if before_request is not None and not before_request():
+                    withdrawn = True
+                    return False
                 if screen_valid and all(valid() for valid in permissions):
                     return True
                 cache_retry_vetoed = True
@@ -619,6 +626,8 @@ class _ToolingMixin(_TurnContextMixin):
                 yield chunk
             return
         except Exception as exc:
+            if withdrawn:
+                return
             if cache_retry_vetoed and not received_any:
                 # Released captures are receipts now; pass ``make_cache_retry_guard``
                 # so the rebuilt request still guards any remaining live screen
@@ -639,6 +648,7 @@ class _ToolingMixin(_TurnContextMixin):
                     build_messages,
                     retry_overrides,
                     response_generation,
+                    before_request=before_request,
                     before_retry=before_retry,
                     make_cache_retry_guard=make_cache_retry_guard,
                     rounds_spent=rounds_spent,
@@ -676,6 +686,7 @@ class _ToolingMixin(_TurnContextMixin):
             build_messages,
             overrides,
             response_generation,
+            before_request=before_request,
             before_cache_retry=before_cache_retry,
             make_cache_retry_guard=make_cache_retry_guard,
         ):
@@ -1630,11 +1641,9 @@ class _ToolingMixin(_TurnContextMixin):
         call. The caller already checked its request before this call; the
         fallback is a fresh request that may be the first to reach a provider.
         """
-        # Speech-only callbacks can be withdrawn during preload or retry.
-        # Consume the guard here, never forward it to either provider.
+        # Each route checks this ephemeral guard before dispatch. Never
+        # forward it as a model parameter.
         before_request = overrides.pop("_before_request", None)
-        if before_request is not None and not before_request():
-            return
         before_fallback_request = overrides.pop("_before_fallback_request", None)
         tool_leak_filter = overrides.pop("_tool_leak_filter", None)
         tool_leak_provider = overrides.pop("_tool_leak_provider", None)
@@ -1653,6 +1662,8 @@ class _ToolingMixin(_TurnContextMixin):
         # all came back nameless (no recorded round) included.
         genai_rounds_used = {}
         if self._use_genai_sdk and not self._genai_tools_unsupported:
+            if before_request is not None and not before_request():
+                return
             # Track whether Gemini yielded text upstream this turn. After text appears,
             # falling back to OpenAI compatibility would show users concatenated partial Gemini
             # output + regenerated OpenAI output in one turn.
@@ -1721,10 +1732,9 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_leak_filter.reset()
             if callable(before_fallback_request):
                 before_fallback_request()
-            if before_request is not None and not before_request():
-                return
         async for chunk in self._astream_openai_with_tools(
             messages,
+            _before_request=before_request,
             _tool_leak_filter=tool_leak_filter,
             _tool_leak_provider=tool_leak_provider,
             _tool_image_slots=tool_image_slots,
@@ -1836,7 +1846,7 @@ class _ToolingMixin(_TurnContextMixin):
             log_tool_leak_filtered(event, provider=provider)
         return visible
 
-    async def _astream_openai_with_tools(self, messages, **overrides):
+    async def _astream_openai_with_tools(self, messages, *, _before_request=None, **overrides):
         """OpenAI Chat Completions tool loop. Streams text chunks; on
         ``finish_reason == "tool_calls"`` runs the tools, appends the
         results to ``messages``, and re-invokes — up to
@@ -1920,6 +1930,7 @@ class _ToolingMixin(_TurnContextMixin):
                 lambda: request_view(messages),
                 overrides,
                 response_generation=response_generation,
+                before_request=_before_request,
                 before_retry=lambda: self._revalidate_screen_capture_slots(
                     tool_image_slots, tool_bus_frames
                 ),
@@ -2174,6 +2185,7 @@ class _ToolingMixin(_TurnContextMixin):
             lambda: request_view(messages),
             final_overrides,
             response_generation=response_generation,
+            before_request=_before_request,
             make_cache_retry_guard=lambda: self._screen_cache_retry_guard(
                 tool_image_slots, tool_bus_frames
             ),

@@ -360,6 +360,35 @@ async def test_switching_to_a_snapshot_does_not_reuse_or_replace_the_online_repo
     host.derive.assert_not_awaited()
 
 
+def _wire_research_opener(application, host, monkeypatch, session):
+    from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
+    from main_logic.topic.delivery import build_topic_hook_callback
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+
+    manager = _make_mgr(session=session)
+    manager.lanlan_name = "A"
+    manager.lanlan_basic_config = host.manager.lanlan_basic_config
+    manager.agent_flags = host.manager.agent_flags
+    application[0]["A"] = manager
+    manager.topic_hook_delivery_allowed = lambda: True
+    manager.send_topic_hint = AsyncMock(return_value=True)
+    manager.send_cancel_topic_hint = AsyncMock()
+    receipt = asyncio.get_running_loop().create_future()
+
+    async def send(*, lanlan_name, material, lang):
+        callback = build_topic_hook_callback(material, lang=lang)
+        callback[DELIVERY_ACK_FUTURE_KEY] = receipt
+        return await manager._deliver_agent_callbacks_text([callback])
+
+    monkeypatch.setattr(host.pool, "_topic_trigger", send)
+    monkeypatch.setattr(host.pool, "_delivery_available_now", lambda *args, **kwargs: True)
+    _search_and_read(host.llm)
+    host.llm.add(say('{"summary": "Online edition.", "source_ids": ["1"]}'), finish())
+    report = dict(_candidate(), hook_id="winter", status="pending")
+    host.pool._materials["A"] = [report]
+    return manager, report, receipt
+
+
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 @pytest.mark.parametrize("phase", ["hint", "preload", "retry", "unchanged"])
 async def test_research_release_before_each_text_attempt(
@@ -369,24 +398,15 @@ async def test_research_release_before_each_text_attempt(
     from openai import APIConnectionError
 
     from main_logic.omni_offline_client import _genai_support, _lifecycle
-    from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
-    from main_logic.topic.delivery import build_topic_hook_callback
     from tests.fake_clock import patch_module_asyncio
     from tests.unit.test_offline_ephemeral_tool_rounds import _seeded, _text_step
     from tests.unit.test_offline_turn_cancellation_e2e import _client
-    from tests.unit.test_proactive_sm_integration import _make_mgr
 
     monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
     host = transport
     session = _seeded(_client(provider))
     session.script = [_text_step(provider, "Winter!")]
-    manager = _make_mgr(session=session)
-    manager.lanlan_name = "A"
-    manager.lanlan_basic_config = host.manager.lanlan_basic_config
-    manager.agent_flags = host.manager.agent_flags
-    application[0]["A"] = manager
-    manager.topic_hook_delivery_allowed = lambda: True
-    receipt = asyncio.get_running_loop().create_future()
+    manager, report, receipt = _wire_research_opener(application, host, monkeypatch, session)
 
     async def hint(**kwargs):
         await asyncio.sleep(0)
@@ -415,19 +435,7 @@ async def test_research_release_before_each_text_attempt(
         session.script = [[fail_first_attempt], _text_step("openai", "Winter!")]
         patch_module_asyncio(monkeypatch, _lifecycle, sleep=backoff)
 
-    async def send(*, lanlan_name, material, lang):
-        callback = build_topic_hook_callback(material, lang=lang)
-        callback[DELIVERY_ACK_FUTURE_KEY] = receipt
-        return await manager._deliver_agent_callbacks_text([callback])
-
-    manager.send_topic_hint = AsyncMock(side_effect=hint)
-    manager.send_cancel_topic_hint = AsyncMock()
-    monkeypatch.setattr(host.pool, "_topic_trigger", send)
-    monkeypatch.setattr(host.pool, "_delivery_available_now", lambda *args, **kwargs: True)
-    _search_and_read(host.llm)
-    host.llm.add(say('{"summary": "Online edition.", "source_ids": ["1"]}'), finish())
-    report = dict(_candidate(), hook_id="winter", status="pending")
-    host.pool._materials["A"] = [report]
+    manager.send_topic_hint.side_effect = hint
     await host.pool._run_trigger_when_available("A", report, "en")
 
     manager.send_topic_hint.assert_awaited_once()
@@ -441,6 +449,49 @@ async def test_research_release_before_each_text_attempt(
         manager.send_cancel_topic_hint.assert_not_awaited()
         assert report["status"] == "used"
     assert receipt.result() is (phase == "unchanged")
+
+
+@pytest.mark.parametrize("withdrawn", [True, False])
+async def test_research_cache_rejection_resends_only_a_still_live_opener(
+    application, transport, monkeypatch, withdrawn,
+):
+    from tests.unit.test_offline_ephemeral_tool_rounds import _seeded
+    from tests.unit.test_offline_turn_cancellation_e2e import _client
+    from tests.unit.test_prompt_cache_wave0_contract import _FakeAPIError
+    from utils.llm_client import create_chat_llm
+    from utils.llm_client.cache_control import _has_openai_cache_control
+
+    host = transport
+    session = _seeded(_client())
+    manager, report, receipt = _wire_research_opener(application, host, monkeypatch, session)
+    calls = []
+
+    async def stream():
+        choice = SimpleNamespace(delta=SimpleNamespace(content="Winter!"), finish_reason="stop")
+        yield SimpleNamespace(choices=[choice], usage=None)
+
+    async def create(**params):
+        calls.append(_has_openai_cache_control(params["messages"]))
+        if len(calls) == 1:
+            if withdrawn:
+                manager.agent_flags["user_plugin_enabled"] = False
+            raise _FakeAPIError("unknown field cache_control", status_code=400)
+        return stream()
+
+    monkeypatch.setattr("memory.anti_repeat.get_anti_repeat_corpus", lambda: Mock(apreload=AsyncMock()))
+    session.llm = create_chat_llm(
+        "qwen3.8-flash", "https://model.invalid/v1", "fake", api_protocol="qwen", explicit_cache=True,
+    )
+    try:
+        session.llm._aclient.chat.completions.create = create
+        await host.pool._run_trigger_when_available("A", report, "en")
+        assert calls == ([True] if withdrawn else [True, False])
+        assert receipt.result() is not withdrawn
+        assert manager.send_cancel_topic_hint.await_count == int(withdrawn)
+        assert bool(host.pool._used_topics["A"]) is not withdrawn
+        assert not manager.pending_agent_callbacks
+    finally:
+        session.llm.close()
 
 
 @pytest.mark.parametrize("flag", ["agent_enabled", "user_plugin_enabled"])
