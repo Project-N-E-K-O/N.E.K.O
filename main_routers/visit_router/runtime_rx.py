@@ -20,8 +20,6 @@ import asyncio  # noqa: F401
 
 from main_logic.visit.identity import JtiWindow, PeerBlocked, TicketRejected, verify_identity_ticket
 from main_logic.visit.limits import RateChannel, channel_for
-from main_logic.visit.subjects import derive_short_code
-from main_routers.visit_router import local_context
 from services.visit.runtime import receive as _svc
 from services.visit.runtime.receive import (  # noqa: F401
     _DISPLAY_BACKLOG_MAX,
@@ -61,11 +59,9 @@ def _verify(ticket, **kwargs):
 
 
 _svc.ports.install(_svc.ReceivePorts(
-    channel_for=channel_for,
+    channel_for=lambda *args: channel_for(*args),
     text_channel=RateChannel.TEXT,
-    verify=_verify,
+    verify=lambda *args, **kw: _verify(*args, **kw),
     peer_blocked=PeerBlocked,
     ticket_rejected=TicketRejected,
-    derive_short_code=derive_short_code,
-    prompt_lang=lambda: local_context.prompt_lang(),
 ))

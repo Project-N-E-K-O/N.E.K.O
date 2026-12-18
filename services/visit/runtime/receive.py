@@ -43,8 +43,8 @@ from typing import Any, Callable, Optional
 from config.visit_settings import VISIT_GOODBYE_MAX_CHARS
 from services.visit.host import HostBinding
 from services.visit.runtime.room import IncomingLineDone, IncomingLineStart, LineRef, RoomEffects
-from services.visit.local_context import protected_live_display_names
-from services.visit.sanitize import clamp_peer_line, defang_markdown_media, sanitize_display_name
+from services.visit.runtime.ports import names
+from services.visit.sanitize import clamp_peer_line, defang_markdown_media
 from services.visit.runtime_common import (
     PHASE_ACTIVE,
     PHASE_AWAITING,
@@ -84,8 +84,6 @@ class ReceivePorts:
     verify: Callable[..., Any]
     peer_blocked: type[Exception]
     ticket_rejected: type[Exception]
-    derive_short_code: Callable[[str], str]
-    prompt_lang: Callable[[], Optional[str]]
 
 
 ports = HostBinding(ReceivePorts)
@@ -362,8 +360,8 @@ class ReceiveMixin:
             return
         if self.finalizing or self.peer is not None:
             return
-        short_id = ports().derive_short_code(claims.sub)
-        lang = self.lang or ports().prompt_lang()
+        short_id = names().short_code(claims.sub)
+        lang = self.lang or names().prompt_lang()
         display = ui_display or f"{self.speaker_label('peer_cat', lang)} {short_id}".strip()
         self.peer = PeerInfo(
             uid=claims.sub, vid=claims.vid, char_tag=claims.char_tag, raw_display=claims.display_name,
@@ -417,14 +415,14 @@ class ReceiveMixin:
         self.request_finalize("declined")
 
     async def _clean_peer_name(self, raw: Optional[str]) -> str:
-        lang = self.lang or ports().prompt_lang()
+        lang = self.lang or names().prompt_lang()
         try:
             ctx = await self.deps.character_context()
             family = tuple(getattr(ctx, "family_names", ()) or ())
         except Exception:  # noqa: BLE001 - If local names are unreadable, rely only on generic rules.
             family = ()
-        return sanitize_display_name(
-            raw, protected_names=protected_live_display_names(lang, family),
+        return names().sanitize_display(
+            raw, protected_names=names().protected_live(lang, family),
         ) or ""
 
     async def _rx_ready(self, m: dict, from_vid: str, now: float) -> None:

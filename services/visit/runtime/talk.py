@@ -42,8 +42,6 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from config.visit_settings import (
-    VISIT_CEREMONY_TIMEOUT_S,
-    VISIT_GOODBYE_LLM_TIMEOUT_S,
     VISIT_HUMAN_LINE_MAX_TOKENS,
     VISIT_LLM_ERROR_FINALIZE_COUNT,
     VISIT_STREAM_DELTAS,
@@ -70,7 +68,7 @@ from services.visit.runtime_common import (
     fixed_line_kind,
     side_prefix,
 )
-from services.visit.local_context import speaker_label
+from services.visit.runtime.ports import names
 from services.visit.runtime.history import (
     append_visit_message,
     estimate_turn_usage,
@@ -84,10 +82,6 @@ from utils.visit_wire import SILENCING_TRUNC_REASONS, estimate_speech_ms
 logger = get_module_logger(__name__, "Main")
 
 LINE_ABORT_REASONS = frozenset({"human_interrupt", "wrap_up", "tts_error", "llm_error"})
-_BUSY_RETRY_S = 1.0
-_LINE_CLOSE_WAIT_S = 5.0
-_HOME_TURN_WAIT_S = 30.0
-_HOME_TURN_START_S = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +94,12 @@ class TalkPorts:
     stream: Callable[..., Awaitable[None]]
     settle_timeout: Callable[[], float]
     llm_timeout: Callable[[], float]
+    busy_retry: Callable[[], float]
+    line_close: Callable[[], float]
+    home_turn_wait: Callable[[], float]
+    home_turn_start: Callable[[], float]
+    ceremony_timeout: Callable[[], float]
+    goodbye_timeout: Callable[[], float]
 
 
 ports = HostBinding(TalkPorts)
@@ -173,7 +173,7 @@ class TalkMixin:
         return self.lang
 
     def speaker_label(self, speaker: str, lang: Optional[str] = None) -> str:
-        return speaker_label(speaker, lang or self.lang)
+        return names().speaker_label(speaker, lang or self.lang)
 
     def _mirror_meta(self, kind: str) -> dict:
         return ports().mirror_meta(source="neko_visit", kind=kind, session_id=self.visit_id,
@@ -327,7 +327,7 @@ class TalkMixin:
                 if why == "minute_cap":
                     await asyncio.sleep(max(0.05, self.room.next_allowed_start(now) - now))
                 elif why == "busy":
-                    await asyncio.sleep(_BUSY_RETRY_S)
+                    await asyncio.sleep(ports().busy_retry())
                 else:
                     if plan is not None:
                         self.room.drop_reply(plan)
@@ -401,7 +401,7 @@ class TalkMixin:
         if not VISIT_STREAM_DELTAS:
             typing["on"] = True
         self._send_lossy(typing)
-        timeout = VISIT_GOODBYE_LLM_TIMEOUT_S if goodbye else ports().llm_timeout()
+        timeout = ports().goodbye_timeout() if goodbye else ports().llm_timeout()
         line.llm_task = asyncio.ensure_future(self._generate(line, timeout))
         line.task = self.spawn(self._run_line(line))
         await asyncio.wait([line.task])
@@ -644,7 +644,7 @@ class TalkMixin:
         if line.speaker is not None and not line.speaker.done:
             line.speaker.interrupt(reason)
         if line.task is not None:
-            await asyncio.wait([line.task], timeout=_LINE_CLOSE_WAIT_S)
+            await asyncio.wait([line.task], timeout=ports().line_close())
 
     # -- Accounting and history --
 
@@ -955,7 +955,7 @@ class TalkMixin:
         if natural:
             # Omit visit history: this line addresses family and must never have an opportunity to repeat the peer's original words.
             text = await self.one_shot_turn(get_visit_back_home_notice(self.side, self.lang),
-                                            timeout=VISIT_CEREMONY_TIMEOUT_S, without_history=True)
+                                            timeout=ports().ceremony_timeout(), without_history=True)
         if not text:
             text = get_visit_fixed_line("ended" if natural else fixed_line_kind(reason), self.lang)
         if self.host.last_user_input() > input_stamp:
@@ -1078,7 +1078,7 @@ class TalkMixin:
         The family's input may not have started a reply yet: wait briefly
         for it to start, then for it to end.
         """
-        await self.host.wait_turn_idle(_HOME_TURN_WAIT_S, start_window=_HOME_TURN_START_S)
+        await self.host.wait_turn_idle(ports().home_turn_wait(), start_window=ports().home_turn_start())
 
     def _close_session_in_background(self) -> asyncio.Future:
         """Start closing the isolated session once (later callers wait for the same close)."""

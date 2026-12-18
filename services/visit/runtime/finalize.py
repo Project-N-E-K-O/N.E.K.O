@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Optional
 
-from config.visit_settings import VISIT_INBOX_HANDOFF_ABS_MAX_S
 from services.visit import inbox_handoff, transcript_upload
 from services.visit.runtime_common import (
     ABORT_REASONS,
@@ -33,10 +32,6 @@ from services.visit.transcript_upload import USAGE_KEYS
 from utils.visit_route_state import finalize_visit_route_state, get_visit_route_state
 
 from .ports import logger, process, timeouts, transport
-
-_HANDOFF_POLL_S = 0.25
-_VOICE_OFF_SEND_S = 1.0
-_VOICE_OFF_PAGE_S = 2.5  # Bound the voice-off display write before releasing the private TTS chain.
 
 
 class FinalizeMixin:
@@ -122,9 +117,9 @@ class FinalizeMixin:
                 "visit_id": self.visit_id, "ts": self.wall(),
             }), name="voice-off-page")
             media_off = self.spawn(self.send_media(), name="voice-off") if self.transport_alive() else None
-            await asyncio.wait([page_off], timeout=_VOICE_OFF_PAGE_S)
+            await asyncio.wait([page_off], timeout=timeouts().voice_off_page())
             if media_off is not None:
-                await asyncio.wait([media_off], timeout=_VOICE_OFF_SEND_S)
+                await asyncio.wait([media_off], timeout=timeouts().voice_off_send())
             confirmed = page_off.done() and not page_off.cancelled() and page_off.exception() is None and page_off.result()
             if not confirmed:
                 logger.warning("visit %s: voice-off frame not confirmed on the page before takeover release",
@@ -531,7 +526,7 @@ class FinalizeMixin:
                 return True
             if loop.time() >= deadline:
                 return False
-            await asyncio.sleep(_HANDOFF_POLL_S)
+            await asyncio.sleep(timeouts().handoff_poll())
 
     def seal_pending(self) -> bool:
         """The upload seal is still being written (a background chain may outlive the exit flow)."""
@@ -639,10 +634,10 @@ class FinalizeMixin:
         try:
             if handoff is not None and self.hold_token is not None:
                 stamps = getattr(self, "_handoff_stamps", {})
-                cap = (self.finalize_at or self.clock()) + VISIT_INBOX_HANDOFF_ABS_MAX_S
+                cap = (self.finalize_at or self.clock()) + timeouts().inbox_handoff()
                 while not handoff.due(self.clock()) and self.clock() < cap:
                     handoff.interrupted_since(self.host.last_user_input(), stamps)
-                    await asyncio.sleep(_HANDOFF_POLL_S)
+                    await asyncio.sleep(timeouts().handoff_poll())
         finally:
             # Shutdown cancellation still releases held callbacks/deregisters speech IDs, never retaining them forever.
             self._finish_handback(handoff)

@@ -137,3 +137,72 @@ async def test_simultaneous_kick_and_cancellation_do_not_flush_a_retired_session
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(("slot", "symbol", "args"), [
+    ("register", "_register", (object(),)),
+    ("unregister", "_unregister", (object(),)),
+    ("spawn_background", "spawn_visit_background", ("fixture", object())),
+    ("stopped_since", "_stopped_since", (9,)),
+    ("detach", "_detach", (object(),)),
+    ("keep_detached", "_keep_detached", (object(),)),
+    ("retry_record", "_retry_record_account", (object(), "acct", "uid", "visit")),
+])
+def test_process_callbacks_follow_replacements_after_install(monkeypatch, slot, symbol, args):
+    original = getattr(runtime, symbol)
+    callback = getattr(ports.process(), slot)
+    replacement = Mock(return_value=object())
+    monkeypatch.setattr(runtime, symbol, replacement)
+    # Avoid executing a real registry mutation or detaching a real task on failure.
+    assert callback is not original
+    assert callback(*args) is replacement.return_value
+    replacement.assert_called_once_with(*args)
+
+
+@pytest.mark.asyncio
+async def test_voice_off_waits_use_facade_deadlines(monkeypatch):
+    wait = AsyncMock(side_effect=[None, LookupError("stop before handback")])
+    monkeypatch.setattr(finalize, "asyncio", SimpleNamespace(wait=wait))
+    monkeypatch.setattr(runtime, "_VOICE_OFF_PAGE_S", 0.125)
+    monkeypatch.setattr(runtime, "_VOICE_OFF_SEND_S", 0.25)
+    rt = SimpleNamespace(
+        ready_exchanged=True, _audio_gate=True, cat_scene_active=False, close_current_line=AsyncMock(),
+        host=SimpleNamespace(send_frame=Mock()), side="host", visit_id="visit", wall=lambda: 0,
+        spawn=Mock(), send_media=Mock(), transport_alive=lambda: True,
+    )
+    with pytest.raises(LookupError, match="stop before handback"):
+        await finalize.FinalizeMixin._exit_steps(rt, "route_end")
+    assert [call.kwargs["timeout"] for call in wait.await_args_list] == [0.125, 0.25]
+
+
+@pytest.mark.asyncio
+async def test_activation_resolves_current_room_and_name_adapters(tmp_path, monkeypatch):
+    from main_routers.visit_router import local_context, transport_ws
+    from tests.unit.visit_runtime_harness import bring_up, teardown
+    from utils import visit_route_state
+
+    room_factory = Mock(wraps=old_room.VisitRoom)
+    live = Mock(wraps=local_context.protected_live_display_names)
+    protected = Mock(wraps=local_context.protected_display_names)
+    speaker = Mock(wraps=local_context.speaker_label)
+    monkeypatch.setattr(old_room, "VisitRoom", room_factory)
+    monkeypatch.setattr(local_context, "protected_live_display_names", live)
+    monkeypatch.setattr(local_context, "protected_display_names", protected)
+    monkeypatch.setattr(local_context, "speaker_label", speaker)
+    runtime._reset_for_tests()
+    transport_ws._reset_for_tests()
+    visit_route_state._reset_for_tests()
+    runtime.register_visit_route_kind()
+    try:
+        host, guest, wire, clock, _ = await bring_up(tmp_path, monkeypatch)
+        try:
+            assert room_factory.call_count == 2
+            assert live.call_count >= 4  # hello and activation on both sides
+            assert protected.call_count == 2
+            assert speaker.call_count >= 2
+        finally:
+            await teardown(host, guest, wire=wire, clock=clock)
+    finally:
+        runtime._reset_for_tests()
+        transport_ws._reset_for_tests()
+        visit_route_state._reset_for_tests()
