@@ -1,10 +1,66 @@
 /* Static profile consent and retained conflicts; OAuth remains in the backend. */
-(function () {
+interface ProfileField { key: string; value: string }
+interface Profile {
+    name: string;
+    nickname: string;
+    systemPrompt: string;
+    fields: ProfileField[];
+    persona?: { promptGuidance: string; fields: ProfileField[] };
+}
+interface ProfileRevision {
+    local_hash: string;
+    head_revision: number;
+    conflict: boolean;
+    renameRequired: boolean;
+    apply_pending: boolean;
+}
+interface ProfileCandidate extends ProfileRevision {
+    local: Profile;
+    head: Profile | null;
+    dirty: boolean;
+}
+interface CharacterStatus {
+    displayName: string;
+    characterSyncId: string;
+    syncEnabled?: boolean;
+    syncSetupError?: string;
+    syncSetupDiagnostic?: string;
+    binding?: {
+        bindingId?: string | null;
+        generation: number;
+        writerRecoveryRequired?: boolean;
+        profile?: ProfileRevision;
+    };
+}
+interface Status { characters: CharacterStatus[]; writerRecoveryRequired?: boolean }
+interface CloudRevision { profile: Profile | null; revision: number; profileHash: string }
+
+declare const window: Window & {
+    t?: (key: string, values?: Record<string, string>) => string;
+    loadCharacterCards?: () => unknown;
+    showMessage(message: string, kind: 'success' | 'warning' | 'import-error'): void;
+    nekoChatSync?: { describeError(error: unknown): string };
+    nekoCharacterProfileSync?: {
+        afterCardSave(name: string, enabled?: boolean): Promise<void>;
+        afterSave(name: string): Promise<void>;
+        getSyncChoice(name: string): Promise<boolean>;
+        review(uid: string, state: ProfileCandidate): Promise<boolean>;
+        poll(): Promise<void>;
+        cloudImport(): Promise<void>;
+    };
+};
+
+export function init(): void {
     'use strict';
-    var dialog = null, promptDialog = null, timer = null, polling = false, reviewed = new Set(), failedUntil = new Map();
-    var promptQueue = Promise.resolve();
-    function text(key, values) { return window.t ? window.t('chatSync.' + key, values || {}) : key; }
-    async function api(path, body) {
+    let dialog: HTMLDialogElement | null = null;
+    let promptDialog: HTMLDialogElement | null = null;
+    let timer: number | null = null;
+    let polling = false;
+    const reviewed = new Set<string>();
+    const failedUntil = new Map<string, number>();
+    let promptQueue: Promise<boolean | void> = Promise.resolve();
+    function text(key: string, values?: Record<string, string>) { return window.t ? window.t('chatSync.' + key, values || {}) : key; }
+    async function api<T = unknown>(path: string, body?: object): Promise<T> {
         // The browser can choose an observed hash/revision, never an owner or token.
         var response = await fetch('/api/chat-sync' + path, {method: body === undefined ? 'GET' : 'POST', cache: 'no-store',
             headers: body === undefined ? {} : {'Content-Type': 'application/json'},
@@ -15,7 +71,7 @@
         if (!response.ok) throw new Error(value && typeof value.detail === 'string' ? value.detail : 'profile_unavailable');
         return value;
     }
-    function preview(parent, profile) {
+    function preview(parent: HTMLElement, profile: Profile) {
         // Show the actual persona in readable sections, never protocol IDs,
         // hashes or JSON envelopes. Text nodes keep user-authored text inert.
         var lines = [text('profileName') + ': ' + profile.name,
@@ -30,7 +86,7 @@
         node.className = 'chat-sync-profile-preview';
         parent.appendChild(node);
     }
-    function createPanel(titleKey, id) {
+    function createPanel(titleKey: string, id: string) {
         var panel = document.createElement('dialog'); panel.id = id;
         // Pet and Chat use these selectors to route desktop input to the panel only.
         panel.className = 'neko-dialog';
@@ -46,13 +102,13 @@
         header.appendChild(icon); header.appendChild(title); header.appendChild(close); panel.appendChild(header);
         return panel;
     }
-    function promptProfile(message, confirmation) {
+    function promptProfile(message: string, confirmation?: boolean) {
         // Every save and notice keeps its own consent result while another prompt is open.
         var pending = promptQueue.then(function () { return showProfilePrompt(message, confirmation); });
         promptQueue = pending.catch(function () {});
         return pending;
     }
-    function showProfilePrompt(message, confirmation) {
+    function showProfilePrompt(message: string, confirmation?: boolean) {
         // Native top-layer dialogs also keep rename confirmation above its profile preview.
         var panel = createPanel('title', 'character-profile-sync-prompt'), accepted = false;
         var body = document.createElement('p'); body.className = 'chat-sync-status'; body.textContent = message;
@@ -66,7 +122,7 @@
             confirm.textContent = window.t ? window.t('common.confirm') : 'confirm';
             confirm.addEventListener('click', function () { accepted = true; panel.close(); }); actions.appendChild(confirm);
         }
-        return new Promise(function (resolve) {
+        return new Promise<boolean>(function (resolve) {
             panel.addEventListener('close', function () {
                 panel.remove(); if (promptDialog === panel) promptDialog = null; resolve(accepted);
             });
@@ -75,7 +131,7 @@
             catch (error) { panel.remove(); if (promptDialog === panel) promptDialog = null; throw error; }
         });
     }
-    function openDialog(titleKey) {
+    function openDialog(titleKey: string) {
         // One profile dialog owns its listeners and is removed on normal close.
         var owned = createPanel(titleKey, 'character-profile-sync-dialog');
         owned.addEventListener('close', function () { owned.remove(); if (dialog === owned) dialog = null; });
@@ -84,13 +140,13 @@
         catch (error) { owned.remove(); if (dialog === owned) dialog = null; throw error; }
         return owned;
     }
-    async function review(uid, state) {
+    async function review(uid: string, state: ProfileCandidate) {
         // Raw versions are text nodes. Neither candidate is overwritten by opening
         // or dismissing this dialog, including a pending remote profile rename.
         if (dialog || promptDialog || !state.head) return false;
         var panel = openDialog(state.renameRequired ? 'profileRenamePending' : 'profileConflict'), resolving = false;
         var versions = document.createElement('div'); versions.className = 'chat-sync-versions'; panel.appendChild(versions);
-        [['profileLocal', state.local], ['profileRemote', state.head]].forEach(function (candidate) {
+        ([['profileLocal', state.local], ['profileRemote', state.head]] as const).forEach(function (candidate) {
             var section = document.createElement('section'); section.className = 'chat-sync-version';
             var label = document.createElement('h3');
             label.textContent = text(candidate[0]);
@@ -108,7 +164,7 @@
                 resolving = true;
                 try {
                     if (choice === 'remote' && state.renameRequired && !await promptProfile(text('profileRenameConfirm', {
-                        oldName: state.local.name, newName: state.head.name
+                        oldName: state.local.name, newName: state.head!.name
                     }), true)) return;
                     if (dialog !== panel) return;
                     button.disabled = true;
@@ -140,7 +196,7 @@
         close.className = 'chat-sync-button chat-sync-secondary';
         close.addEventListener('click', function () { panel.close(); }); actions.appendChild(close);
         try {
-            var roles = await api('/cloud/characters');
+            var roles = await api<Status>('/cloud/characters');
             state.textContent = roles.characters.length ? '' : text('cloudEmpty');
             roles.characters.forEach(function (role) {
                 var choose = document.createElement('button'); choose.type = 'button'; choose.textContent = role.displayName;
@@ -148,7 +204,7 @@
                 choose.addEventListener('click', async function () {
                     choose.disabled = true;
                     try {
-                        var head = await api('/cloud/characters/' + role.characterSyncId + '/profile');
+                        var head = await api<CloudRevision>('/cloud/characters/' + role.characterSyncId + '/profile');
                         // A closed dialog cannot issue a late import request.
                         if (dialog !== panel) return;
                         var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
@@ -160,14 +216,14 @@
                         create.addEventListener('click', async function () {
                             create.disabled = true;
                             try {
-                                var result = await api('/cloud/characters/' + role.characterSyncId + '/import', {
+                                var result = await api<{ existing: boolean; displayName: string }>('/cloud/characters/' + role.characterSyncId + '/import', {
                                     revision: head.revision, profileHash: head.profileHash});
                                 state.textContent = text(result.existing ? 'cloudExisting' : 'cloudCreated', {name: result.displayName});
                                 // Refresh the existing local card list without
                                 // selecting a role or invoking a conversation.
                                 if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
                             } catch (error) {
-                                state.textContent = text(error.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
+                                state.textContent = text((error as { message?: unknown } | null)?.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
                                 create.disabled = false;
                             }
                         });
@@ -179,20 +235,20 @@
             });
         } catch (_) { state.textContent = text('profileSaveFailed'); }
     }
-    async function getSyncChoice(name) {
-        const status = await api('/status');
+    async function getSyncChoice(name: string) {
+        const status = await api<Status>('/status');
         const role = status.characters.find(item => item.displayName === name);
         if (!role) throw new Error('chat_sync_character_not_found');
         // The backend includes a durable pending resume in the effective saved choice.
         return role.syncEnabled === true;
     }
 
-    async function afterCardSave(name, enabled) {
+    async function afterCardSave(name: string, enabled?: boolean) {
         // A status read still in flight supplies no consent snapshot. Keep the
         // previous setting without reporting an optional sync failure.
         if (typeof enabled !== 'boolean') return;
         try {
-            const status = await api('/status');
+            const status = await api<Status>('/status');
             const role = status.characters.find(item => item.displayName === name);
             if (!role) throw new Error('chat_sync_character_not_found');
             // The labeled card switch is the sole affirmative action for saved settings and trusted history.
@@ -209,18 +265,18 @@
         }
     }
 
-    async function afterSave(name) {
+    async function afterSave(name: string) {
         // Local saving already succeeded. A refusal still records divergence,
         // protecting this exact saved version from automatic remote replacement.
         try {
-            var state = await api('/status');
+            var state = await api<Status>('/status');
             var role = state.characters.find(function (item) { return item.displayName === name; });
             var binding = role && role.binding;
             // The first binding attempt creates a record before it succeeds. Pausing advances the generation.
-            if (!binding || (!binding.bindingId && binding.generation <= 1)) {
+            if (!role || !binding || (!binding.bindingId && binding.generation <= 1)) {
                 return;
             }
-            var candidate = await api('/characters/' + role.characterSyncId + '/profile/local', {});
+            var candidate = await api<ProfileCandidate>('/characters/' + role.characterSyncId + '/profile/local', {});
             if (candidate.conflict || (candidate.renameRequired && candidate.apply_pending)) {
                 await review(role.characterSyncId, candidate); return;
             }
@@ -229,7 +285,7 @@
                 localHash: candidate.local_hash, revision: candidate.head_revision});
         } catch (error) {
             // Optional sync failures cannot turn a completed local save into failure.
-            var notice = text((error && error.message) === 'character_profile_unsupported_value' ? 'profileUnsupported' : 'profileSaveFailed');
+            var notice = text((error as { message?: unknown } | null)?.message === 'character_profile_unsupported_value' ? 'profileUnsupported' : 'profileSaveFailed');
             try { await promptProfile(notice, false); }
             catch (_) {
                 if (typeof window.showMessage === 'function') {
@@ -244,7 +300,7 @@
         if (polling || dialog || promptDialog || document.visibilityState === 'hidden') return;
         polling = true;
         try {
-            var state = await api('/status');
+            var state = await api<Status>('/status');
             for (var role of state.characters) {
                 if (role.syncSetupError) {
                     var setupKey = role.characterSyncId + ':setup:' + role.syncSetupError;
@@ -270,7 +326,7 @@
                 if ((profile.conflict || (profile.renameRequired && profile.apply_pending)) && !reviewed.has(key)
                     && (failedUntil.get(key) || 0) <= Date.now()) {
                     try {
-                        if (await review(role.characterSyncId, await api('/characters/' + role.characterSyncId + '/profile/local', {}))) reviewed.add(key);
+                        if (await review(role.characterSyncId, await api<ProfileCandidate>('/characters/' + role.characterSyncId + '/profile/local', {}))) reviewed.add(key);
                         failedUntil.delete(key);
                     } catch (_) {
                         // Let later roles through without hiding a conflict after a transient read failure.
@@ -290,4 +346,4 @@
     document.addEventListener('DOMContentLoaded', start);
     window.addEventListener('pageshow', start);
     window.addEventListener('pagehide', function () { if (timer !== null) window.clearInterval(timer); timer = null; });
-})();
+}

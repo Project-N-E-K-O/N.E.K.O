@@ -18,7 +18,7 @@
  * 键名和桌面壳 pet-preference-actions.js 的 PET_PREF_KEYS 一致，多出来的是内置设置页有、壳的设置窗没有的几项。
  * 每一项写的时候做的事，照的是页面里原来那一行（旧开关项的点击处理、设置窗口各行的 set）的做法。
  */
-(function () {
+export function init() {
     'use strict';
 
     if (typeof window === 'undefined' || window.NekoSettingsStore) return;
@@ -2558,4 +2558,4 @@
         },
         pageProvider
     };
-})();
+}

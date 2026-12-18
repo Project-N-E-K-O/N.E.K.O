@@ -6,7 +6,7 @@
  * NekoSettingsStore.use() 认的来源：界面还是那一套，只是值从壳那里来、写回壳那里去。
  *
  * 来源自己不认识任何桌面的键，按这个顺序找：
- *   1. window.NekoSettingsDesktopKeys.keys[key]：app-settings-desktop-keys.js 里的表（read / write / set / available）。表可能不存在
+ *   1. window.NekoSettingsDesktopKeys.keys[key]：app-settings-desktop-keys.ts 里的表（read / write / set / available）。表可能不存在
  *   2. snapshot.petPrefs[key]：她页面里的键（壳往她页面里执行脚本读到的那一批；写的时候发 applyPatch('petPreference', { key, value })）
  *   3. 都没有：has 为假、isAvailable 为假、get 是 undefined
  * 她的页面够不着时（petPrefs.available 不是 true，比如服务器模式下），第 2 步那一批一律 isAvailable 为假。
@@ -16,12 +16,16 @@
  *   await provider.start();               // 拿第一份快照、开始听壳推来的更新
  *   NekoSettingsStore.use(provider);
  */
-(function () {
+import type { DesktopSettingsBridge, SettingsHost, SettingsSnapshot, ShellProvider, SnapshotListener, Values } from './desktop-contracts';
+
+declare const window: SettingsHost;
+
+export function init(): void {
     'use strict';
 
     if (typeof window === 'undefined' || window.NekoSettingsShellProvider) return;
 
-    const hasOwn = (object, key) => !!object && typeof object === 'object' && Object.prototype.hasOwnProperty.call(object, key);
+    const hasOwn = (object: unknown, key: string) => !!object && typeof object === 'object' && Object.prototype.hasOwnProperty.call(object, key);
 
     // 快照的 petPrefs 里壳自己用的字段，不当成设置键（设备列表 microphoneDevices / speakerDevices 照常能读）
     const PET_META_KEYS = new Set([
@@ -32,50 +36,50 @@
     // 上面那批里放出来给界面只读的：壳记的「她现在是哪种形象」，设置窗口按它选「全屏跟踪」还是「局部跟踪」
     //（独立设置窗没有形象的前缀）。值不认识时当没有
     const AVATAR_KINDS = ['live2d', 'vrm', 'mmd'];
-    const READ_ONLY_META = {
-        avatarKind: (prefs) => (AVATAR_KINDS.indexOf(prefs.avatarKind) !== -1 ? prefs.avatarKind : undefined)
+    const READ_ONLY_META: Record<string, (prefs: Values) => unknown> = {
+        avatarKind: (prefs) => (AVATAR_KINDS.indexOf(prefs.avatarKind as string) !== -1 ? prefs.avatarKind : undefined)
     };
 
     // 动作、写的答复统一成 { ok, ... }：true / false、{ ok }、或者它们的 Promise
-    function toAnswer(result) {
+    function toAnswer(result: unknown) {
         if (result === true || result === false) return { ok: result };
-        if (result && typeof result === 'object') return Object.assign({}, result, { ok: result.ok === true });
+        if (result && typeof result === 'object') return Object.assign({}, result, { ok: (result as { ok?: unknown }).ok === true });
         return { ok: false };
     }
 
-    function create(bridge, options) {
+    function create(bridge: DesktopSettingsBridge, options?: { onSnapshot?: SnapshotListener }): ShellProvider {
         if (!bridge || typeof bridge.getSnapshot !== 'function' || typeof bridge.applyPatch !== 'function') {
             throw new Error('NekoSettingsShellProvider needs window.nekoDesktopSettings');
         }
         const opts = options || {};
-        let snapshot = {};
-        let unsubscribe = null;
-        let unsubscribeNotice = null;
-        const snapshotListeners = new Set();
+        let snapshot: SettingsSnapshot = {};
+        let unsubscribe: (() => void) | void | null = null;
+        let unsubscribeNotice: (() => void) | void | null = null;
+        const snapshotListeners = new Set<SnapshotListener>();
 
         const table = () => {
             const value = window.NekoSettingsDesktopKeys;
             return value && typeof value === 'object' ? value : null;
         };
-        const tableKey = (key) => {
-            const keys = table() && table().keys;
+        const tableKey = (key: string) => {
+            const keys = table()?.keys;
             if (!keys || typeof keys !== 'object' || !hasOwn(keys, key)) return null;
             const def = keys[key];
             return def && typeof def === 'object' && typeof def.read === 'function' ? def : null;
         };
-        const tableAction = (name) => {
-            const actions = table() && table().actions;
+        const tableAction = (name: string) => {
+            const actions = table()?.actions;
             if (!actions || typeof actions !== 'object' || !hasOwn(actions, name)) return null;
             const def = actions[name];
             return def && typeof def === 'object' && typeof def.run === 'function' ? def : null;
         };
         const petPrefs = () => (snapshot && snapshot.petPrefs && typeof snapshot.petPrefs === 'object' ? snapshot.petPrefs : null);
-        const petHas = (key) => {
+        const petHas = (key: string) => {
             const prefs = petPrefs();
             if (!prefs || typeof key !== 'string' || PET_META_KEYS.has(key)) return false;
             return hasOwn(prefs, key) || (Array.isArray(prefs.storeKeys) && prefs.storeKeys.indexOf(key) !== -1);
         };
-        const metaValue = (key) => {
+        const metaValue = (key: string) => {
             const prefs = petPrefs();
             if (!prefs || !hasOwn(READ_ONLY_META, key)) return undefined;
             return READ_ONLY_META[key](prefs);
@@ -85,9 +89,9 @@
             return !!prefs && prefs.available === true;
         };
 
-        function adopt(next) {
+        function adopt(next: unknown) {
             if (!next || typeof next !== 'object') return false;
-            snapshot = next;
+            snapshot = next as SettingsSnapshot;
             snapshotListeners.forEach((listener) => { try { listener(snapshot); } catch (_) {} });
             return true;
         }
@@ -97,7 +101,7 @@
         }
 
         // 壳推来的新快照：换缓存，告诉界面全部重画
-        function onPushed(next) {
+        function onPushed(next: unknown) {
             if (!adopt(next)) return;
             const store = window.NekoSettingsStore;
             if (store && typeof store.notifyExternalChange === 'function' && store.provider === provider.name) {
@@ -107,7 +111,7 @@
 
         // 壳推来的一次性消息（保存端口后探测自定义地址不通、重启失败）：原样转给读写层，由界面决定怎么提示。
         // 读写层没有 notifyNotice 时不转
-        function onNotice(notice) {
+        function onNotice(notice: unknown) {
             if (!notice || typeof notice !== 'object') return;
             const store = window.NekoSettingsStore;
             if (store && typeof store.notifyNotice === 'function' && store.provider === provider.name) {
@@ -116,17 +120,17 @@
         }
 
         // 写完以后先拉一份新快照再答复：界面收到答复会马上重读这一项，缓存得已经是新的，否则会先跳回旧值
-        function settle(ok) {
+        function settle(ok: boolean) {
             if (!ok) return Promise.resolve(false);
             return refresh().then(() => true, () => true);
         }
 
         function keys() {
-            const out = [];
-            const seen = new Set();
-            const add = (key) => { if (typeof key === 'string' && !seen.has(key)) { seen.add(key); out.push(key); } };
+            const out: string[] = [];
+            const seen = new Set<string>();
+            const add = (key: unknown) => { if (typeof key === 'string' && !seen.has(key)) { seen.add(key); out.push(key); } };
             try {
-                const tableKeys = table() && table().keys;
+                const tableKeys = table()?.keys;
                 if (tableKeys && typeof tableKeys === 'object') Object.keys(tableKeys).forEach((key) => { if (tableKey(key)) add(key); });
             } catch (_) {}
             const prefs = petPrefs();
@@ -138,7 +142,7 @@
             return out;
         }
 
-        const provider = {
+        const provider: ShellProvider = {
             name: 'shell',
             keys,
             has: (key) => !!tableKey(key) || petHas(key) || metaValue(key) !== undefined,
@@ -150,7 +154,7 @@
                 }
                 if (metaValue(key) !== undefined) return true;
                 if (!petHas(key) || !petReachable()) return false;
-                const unavailable = petPrefs().unavailableKeys;
+                const unavailable = petPrefs()?.unavailableKeys;
                 return !(Array.isArray(unavailable) && unavailable.indexOf(key) !== -1);
             },
             // 值都要等壳答复才算数：界面先按新值画，答复回来再对齐
@@ -160,7 +164,7 @@
                 if (def) {
                     try { return def.read(snapshot); } catch (_) { return undefined; }
                 }
-                if (petHas(key)) return petPrefs()[key];
+                if (petHas(key)) return petPrefs()?.[key];
                 return metaValue(key);
             },
             // 拖动途中的预览：壳没有这条路，什么都不做（松手时 set 才真的写）
@@ -190,7 +194,7 @@
             },
             // 整份：先问壳要一份最新的，再把认识的键都读一遍
             read: () => refresh().then(() => {
-                const out = { provider: 'shell', available: true };
+                const out: Values = { provider: 'shell', available: true };
                 keys().forEach((key) => { out[key] = provider.get(key); });
                 return out;
             }),
@@ -241,4 +245,4 @@
     }
 
     window.NekoSettingsShellProvider = { create, PET_META_KEYS };
-})();
+}
