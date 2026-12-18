@@ -132,7 +132,24 @@ EXPECTED_COMPAT_IMPORTS = frozenset({
     "read_waits",
 })
 
-_PATCH_CALL_NAMES = frozenset({"setattr", "delattr", "patch", "object"})
+_PATCH_CALL_NAMES = frozenset({"setattr", "delattr", "patch", "object", "multiple"})
+_PATCH_MULTIPLE_CONTROL_KWARGS = frozenset(
+    {"target", "spec", "create", "spec_set", "autospec", "new_callable", "values"}
+)
+
+
+def _dotted_attr_chain(expr: ast.AST) -> str | None:
+    """Return dotted name for ``a.b.c`` attribute chains rooted at an ``ast.Name``."""
+    parts: list[str] = []
+    cur: ast.AST = expr
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        parts.reverse()
+        return ".".join(parts)
+    return None
 
 
 def _parse_file(path: Path) -> ast.Module:
@@ -294,11 +311,16 @@ def _harvest_facade_patch_targets(
                 if call.func.attr in _PATCH_CALL_NAMES:
                     return True
                 if isinstance(call.func.value, ast.Name) and call.func.value.id in patch_aliases:
-                    return call.func.attr == "object"
+                    return call.func.attr in ("object", "multiple")
                 return False
             if isinstance(call.func, ast.Name):
                 return call.func.id in _PATCH_CALL_NAMES or call.func.id in patch_aliases
             return False
+
+        def _is_patch_multiple_call(call: ast.Call) -> bool:
+            if isinstance(call.func, ast.Attribute):
+                return call.func.attr == "multiple"
+            return isinstance(call.func, ast.Name) and call.func.id == "multiple"
 
         rel = path.relative_to(tests_root).as_posix()
         for node, params in _calls_with_params(tree):
@@ -334,7 +356,23 @@ def _harvest_facade_patch_targets(
             for kw in node.keywords:
                 if kw.arg == "target":
                     obj_target = kw.value
-            if obj_target is not None and _is_facade_expr(obj_target, params):
+            if _is_patch_multiple_call(node) and obj_target is not None:
+                is_str_facade = (
+                    isinstance(obj_target, ast.Constant)
+                    and isinstance(obj_target.value, str)
+                    and obj_target.value == FACADE_MODULE_PATH
+                )
+                if is_str_facade or _is_facade_expr(obj_target, params):
+                    for kw in node.keywords:
+                        if kw.arg is None:
+                            continue
+                        if kw.arg == "values" and isinstance(kw.value, ast.Dict):
+                            for key in kw.value.keys:
+                                if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value:
+                                    _note(key.value)
+                        elif kw.arg not in _PATCH_MULTIPLE_CONTROL_KWARGS:
+                            _note(kw.arg)
+            elif obj_target is not None and _is_facade_expr(obj_target, params):
                 attr_node: ast.AST | None = node.args[1] if len(node.args) >= 2 else None
                 for kw in node.keywords:
                     if kw.arg in ("name", "attribute"):
@@ -423,27 +461,21 @@ def _check_patch_routing_in_tree(
         if expr is None:
             return
         for sub in ast.walk(expr):
-            if (
-                isinstance(sub, ast.Attribute)
-                and isinstance(sub.value, ast.Name)
-                and sub.value.id in facade_aliases
-                and sub.attr in patched_symbols
-            ):
-                violations.append(
-                    f"{filename}:{sub.lineno}: def-time facade read {sub.value.id}.{sub.attr} "
-                    f"in {context} freezes the value at import time"
-                )
-            elif (
-                isinstance(sub, ast.Attribute)
-                and isinstance(sub.value, ast.Name)
-                and sub.value.id in owner_aliases
-                and sub.attr in patched_symbols
-            ):
-                violations.append(
-                    f"{filename}:{sub.lineno}: def-time owner read {sub.value.id}.{sub.attr} "
-                    f"in {context} bypasses the facade"
-                )
-            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id in patched_symbols:
+            if isinstance(sub, ast.Attribute) and sub.attr in patched_symbols:
+                chain = _dotted_attr_chain(sub.value)
+                if chain in facade_aliases:
+                    violations.append(
+                        f"{filename}:{sub.lineno}: def-time facade read {chain}.{sub.attr} "
+                        f"in {context} freezes the value at import time"
+                    )
+                    continue
+                if chain in owner_aliases:
+                    violations.append(
+                        f"{filename}:{sub.lineno}: def-time owner read {chain}.{sub.attr} "
+                        f"in {context} bypasses the facade"
+                    )
+                    continue
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id in patched_symbols:
                 violations.append(
                     f"{filename}:{sub.lineno}: bare read of patched symbol {sub.id!r} in {context}"
                 )
@@ -552,17 +584,16 @@ def _check_patch_routing_in_tree(
                     )
             return
 
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id in local_owner_aliases
-            and node.attr in patched_symbols
-        ):
-            violations.append(
-                f"{filename}:{node.lineno}: read of patched symbol {node.attr!r} through owner module "
-                f"{node.value.id!r} bypasses the facade"
-            )
-            return
+        if isinstance(node, ast.Attribute) and node.attr in patched_symbols:
+            chain = _dotted_attr_chain(node.value)
+            if chain in local_owner_aliases:
+                root_name = chain.split(".", 1)[0]
+                if not any(root_name in s for s in scopes):
+                    violations.append(
+                        f"{filename}:{node.lineno}: read of patched symbol {node.attr!r} through owner module "
+                        f"{chain!r} bypasses the facade"
+                    )
+                    return
 
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in patched_symbols:
             if not any(node.id in s for s in scopes):
@@ -1170,6 +1201,14 @@ async def test_single_writer_executor_runs_off_event_loop_thread(tmp_path: Path)
     assert ledger._conn is None
 
     try:
+        connect_threads: list[threading.Thread] = []
+        orig_connect = ledger._connect
+
+        def _spy_connect():
+            connect_threads.append(threading.current_thread())
+            return orig_connect()
+
+        ledger._connect = _spy_connect  # type: ignore[method-assign]
         seen_threads: list[threading.Thread] = []
 
         def probe(_conn: Any) -> int:
@@ -1181,12 +1220,48 @@ async def test_single_writer_executor_runs_off_event_loop_thread(tmp_path: Path)
 
         assert ledger._executor is not None
         assert ledger._executor._max_workers == 1
+        assert len(connect_threads) == 1
         assert len(seen_threads) == 2
+        assert connect_threads[0] is seen_threads[0]
         assert seen_threads[0] is seen_threads[1]
-        assert seen_threads[0] is not loop_thread
-        assert seen_threads[0].name.startswith("nekopower-ledger")
+        assert connect_threads[0] is not loop_thread
+        assert connect_threads[0].name.startswith("nekopower-ledger")
     finally:
         await ledger.close()
 
     with pytest.raises(RuntimeError, match="the ledger is closed"):
         await ledger.open()
+
+
+def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains(tmp_path: Path) -> None:
+    """Self-test: AST harvester collects ``patch.multiple`` targets and guard catches dotted owner reads."""
+    sample_test = tmp_path / "test_sample_multiple.py"
+    sample_test.write_text(
+        "from unittest.mock import patch\n"
+        "import nekopower.host.ledger as ledger_mod\n"
+        "def test_demo():\n"
+        "    with patch.multiple('nekopower.host.ledger', sqlite3=1, values={'body_hash': 2}, create=False):\n"
+        "        pass\n"
+        "    with patch.multiple(ledger_mod, new_commission_id=lambda: 'c1'):\n"
+        "        pass\n",
+        encoding="utf-8",
+    )
+    harvested, scanned = _harvest_facade_patch_targets(tmp_path)
+    assert scanned == 1
+    assert {"sqlite3", "body_hash", "new_commission_id"}.issubset(harvested)
+
+    bad_submodule = ast.parse(
+        "import nekopower.host.ledger.schema\n"
+        "def f():\n"
+        "    return nekopower.host.ledger.schema.sqlite3\n"
+        "def g(x=nekopower.host.ledger.schema.sqlite3):\n"
+        "    return x\n",
+        filename="bad_dotted.py",
+    )
+    violations = _check_patch_routing_in_tree(
+        bad_submodule,
+        filename="bad_dotted.py",
+        patched_symbols=frozenset({"sqlite3"}),
+    )
+    assert any("through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
+    assert any("def-time owner read nekopower.host.ledger.schema.sqlite3" in v for v in violations), violations

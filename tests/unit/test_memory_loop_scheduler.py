@@ -1059,9 +1059,6 @@ async def test_evicted_run_loop_tick_cleanup_does_not_clobber_replacement_stats(
                 await release_old_tick.wait()
                 raise
 
-    async def _stop_after_one_tick(_delay: float) -> None:
-        raise StopAsyncIteration
-
     scheduler.register(
         PollingLoopSpec(
             name="run_loop_replace",
@@ -1270,16 +1267,38 @@ async def test_r5_review_idempotent_track_task_and_unstarted_evicted_task_isolat
     finally:
         paused_loop.close()
 
-    # 3. Stale closed-loop task in _tasks must be pruned before run_loop() checks slot ownership,
-    #    and re-tracking a retiring task must not evict the active replacement.
+    # 3. Stale undrained closed-loop task still occupying _tasks must be pruned before
+    #    run_loop() checks slot ownership, and re-tracking a retiring task must not evict
+    #    the active replacement.
     closed_loop = asyncio.new_event_loop()
+
+    class _UndrainedClosedLoopTaskStub:
+        def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+            self._loop = loop
+            self._callbacks: list[object] = []
+
+        def done(self) -> bool:
+            return False
+
+        def cancelled(self) -> bool:
+            return False
+
+        def get_loop(self) -> asyncio.AbstractEventLoop:
+            return self._loop
+
+        def add_done_callback(self, cb: object) -> None:
+            self._callbacks.append(cb)
+
+        def cancel(self) -> bool:
+            return False
+
+    stale_task = _UndrainedClosedLoopTaskStub(closed_loop)
     try:
-        stale_task = closed_loop.create_task(asyncio.sleep(10.0))
-        scheduler.track_task("stale_prune_run", stale_task)
+        scheduler.track_task("stale_prune_run", stale_task)  # type: ignore[arg-type]
     finally:
-        stale_task.cancel()
-        closed_loop.run_until_complete(asyncio.gather(stale_task, return_exceptions=True))
         closed_loop.close()
+
+    assert scheduler._tasks.get("stale_prune_run") is stale_task
 
     ran_after_stale = False
 
@@ -1292,6 +1311,7 @@ async def test_r5_review_idempotent_track_task_and_unstarted_evicted_task_isolat
     with pytest.raises(asyncio.CancelledError):
         await scheduler.run_loop("stale_prune_run")
     assert ran_after_stale is True
+    assert scheduler._tasks.get("stale_prune_run") is None
 
     # Re-tracking a retiring task must NOT cancel or replace the active slot owner.
     t_old_entered = asyncio.Event()
@@ -1315,3 +1335,201 @@ async def test_r5_review_idempotent_track_task_and_unstarted_evicted_task_isolat
     assert not t_active.cancelling()
     t_old_release.set()
     await scheduler.stop_loop("no_revive_retiring", timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_slice2_scheduler_owned_cancel_sync_evict_retiring_retention_and_exit_logs(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Cover Slice 2 hardening: timeout-same-tick shutdown cancel, sync unstarted eviction,
+    retiring retention across stop timeouts, and early-exit observability logs."""
+    import app.memory_server.loop_scheduler as loop_scheduler_mod
+
+    scheduler = BackgroundLoopScheduler()
+
+    # 1. Local & cross-loop shutdown cancel must NOT be swallowed when an inner asyncio.timeout
+    #    leaves task.cancelling() == 1 before uncancel().
+    inner_cancel_observed = asyncio.Event()
+    release_inner_cancel = asyncio.Event()
+    local_cancelled_cleanly = False
+    converted_to_timeout_error = False
+
+    async def _inner_timeout_tick() -> None:
+        nonlocal local_cancelled_cleanly, converted_to_timeout_error
+        try:
+            async with asyncio.timeout(0.02):
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    # Inner asyncio.timeout has cancelled this task (cancelling() == 1) and
+                    # __aexit__ has not called uncancel() yet.
+                    inner_cancel_observed.set()
+                    await release_inner_cancel.wait()
+                    raise
+        except TimeoutError:
+            converted_to_timeout_error = True
+        except asyncio.CancelledError:
+            local_cancelled_cleanly = True
+            raise
+
+    scheduler.register(
+        PollingLoopSpec(name="timeout_overlap", tick=_inner_timeout_tick, interval=10.0, sleep_first=False)
+    )
+    overlap_task = scheduler.start_loop("timeout_overlap")
+    assert overlap_task is not None
+    await asyncio.wait_for(inner_cancel_observed.wait(), timeout=2.0)
+    assert overlap_task.cancelling() == 1
+    stop_overlap = asyncio.create_task(scheduler.stop_loop("timeout_overlap", timeout=2.0))
+    await asyncio.sleep(0)
+    release_inner_cancel.set()
+    assert await stop_overlap is True
+    assert overlap_task.cancelled() is True
+    assert local_cancelled_cleanly is True
+    assert converted_to_timeout_error is False
+
+    # Cross-loop delivery also ignores external cancelling() > 0 while still deduping via
+    # scheduler_cancelled_tasks.
+    foreign_loop = asyncio.new_event_loop()
+    try:
+        async def _foreign_inner_timeout() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cur = asyncio.current_task()
+                assert cur is not None
+                # Yield once while cancelling() == 1 so _deliver_cross_loop_cancel runs before uncancel().
+                await asyncio.sleep(0)
+                if cur.uncancel() == 0:
+                    return
+                raise
+
+        foreign_task = foreign_loop.create_task(_foreign_inner_timeout())
+        foreign_loop.run_until_complete(asyncio.sleep(0))
+        # Pre-cancel once (simulating an inner timeout firing before cross-loop delivery runs).
+        foreign_task.cancel()
+        assert foreign_task.cancelling() == 1
+        scheduler.track_task("foreign_timeout_overlap", foreign_task)
+        assert await scheduler.stop_loop("foreign_timeout_overlap", timeout=0.1) is True
+        with pytest.raises(asyncio.CancelledError):
+            foreign_loop.run_until_complete(foreign_task)
+    finally:
+        foreign_loop.close()
+
+    # 2. Synchronous caller (no running loop) replacing an unstarted task on a non-running loop
+    #    cancels it directly before its first coroutine step executes.
+    sync_scheduler = BackgroundLoopScheduler()
+    idle_loop = asyncio.new_event_loop()
+    step1_entered = False
+    try:
+        async def _unstarted_sync_coro() -> None:
+            nonlocal step1_entered
+            step1_entered = True
+            await asyncio.sleep(10.0)
+
+        old_sync_task = idle_loop.create_task(_unstarted_sync_coro())
+        new_sync_task = idle_loop.create_task(asyncio.sleep(0))
+        # Invoke track_task on a worker thread where asyncio.get_running_loop() raises RuntimeError.
+        def _sync_replace() -> None:
+            sync_scheduler.track_task("sync_evict", old_sync_task)
+            sync_scheduler.track_task("sync_evict", new_sync_task)
+
+        await asyncio.to_thread(_sync_replace)
+        assert old_sync_task.cancelling() == 1
+        with pytest.raises(asyncio.CancelledError):
+            idle_loop.run_until_complete(old_sync_task)
+        assert step1_entered is False
+        idle_loop.run_until_complete(new_sync_task)
+    finally:
+        idle_loop.close()
+
+    # 3. Retiring task exceeding stop_loop/stop_all timeout stays strongly referenced in
+    #    _retiring_tasks (read-only snapshot) and is drained on a subsequent stop call.
+    for stop_via_all in (False, True):
+        slot = f"retiring_retain_{'all' if stop_via_all else 'one'}"
+        cleanup_entered = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def _slow_cleanup_body(
+            entered: asyncio.Event = cleanup_entered,
+            release: asyncio.Event = release_cleanup,
+        ) -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                entered.set()
+                await release.wait()
+                raise
+
+        t_retiring = asyncio.create_task(_slow_cleanup_body())
+        scheduler.track_task(slot, t_retiring)
+        await asyncio.sleep(0)
+        t_replacement = asyncio.create_task(asyncio.sleep(0))
+        scheduler.track_task(slot, t_replacement)
+        await t_replacement
+        await asyncio.wait_for(cleanup_entered.wait(), timeout=2.0)
+
+        if stop_via_all:
+            assert await scheduler.stop_all(timeout=0.01) >= 1
+        else:
+            assert await scheduler.stop_loop(slot, timeout=0.01) is True
+        # Retiring task timed out but MUST remain retained in _retiring_tasks until done.
+        assert t_retiring in scheduler._retiring_tasks.get(slot, set())
+
+        release_cleanup.set()
+        if stop_via_all:
+            assert await scheduler.stop_all(timeout=2.0) >= 1
+        else:
+            assert await scheduler.stop_loop(slot, timeout=2.0) is True
+        assert t_retiring.done()
+        assert slot not in scheduler._retiring_tasks
+
+    # 4. run_loop() emits observable logs when exiting due to occupied slot, retiring status,
+    #    or superseded generation.
+    debug_msgs: list[str] = []
+    warn_msgs: list[str] = []
+    orig_logger = loop_scheduler_mod.logger
+
+    class _SpyLogger:
+        def debug(self, msg: str, *args: object) -> None:
+            debug_msgs.append(msg % args if args else msg)
+            orig_logger.debug(msg, *args)
+
+        def warning(self, msg: str, *args: object) -> None:
+            warn_msgs.append(msg % args if args else msg)
+            orig_logger.warning(msg, *args)
+
+        def __getattr__(self, item: str) -> object:
+            return getattr(orig_logger, item)
+
+    monkeypatch.setattr(loop_scheduler_mod, "logger", _SpyLogger())
+
+    scheduler.register(
+        PollingLoopSpec(name="log_exit_slot", tick=lambda: asyncio.sleep(0), interval=10.0, sleep_first=False)
+    )
+    owner_task = asyncio.create_task(asyncio.Event().wait())
+    scheduler.track_task("log_exit_slot", owner_task)
+    # Concurrent untracked run_loop hits slot-occupied WARNING and exits immediately.
+    await scheduler.run_loop("log_exit_slot")
+    assert any("slot is already owned by another active task" in m for m in warn_msgs), warn_msgs
+    await scheduler.stop_loop("log_exit_slot", timeout=2.0)
+
+    # Superseded standalone generation emits DEBUG log when exiting after tick.
+    gen_entered = asyncio.Event()
+    gen_release = asyncio.Event()
+
+    async def _gen_tick() -> None:
+        gen_entered.set()
+        await gen_release.wait()
+
+    scheduler.register(
+        PollingLoopSpec(name="log_stale_gen", tick=_gen_tick, interval=10.0, sleep_first=False)
+    )
+    stale_runner = asyncio.create_task(scheduler.run_loop("log_stale_gen"))
+    await asyncio.wait_for(gen_entered.wait(), timeout=2.0)
+    # Tracking a new task bumps the slot generation while stale_runner is mid-tick.
+    new_owner = asyncio.create_task(asyncio.Event().wait())
+    scheduler.track_task("log_stale_gen", new_owner)
+    gen_release.set()
+    await asyncio.wait_for(stale_runner, timeout=2.0)
+    assert any("exiting after tick" in m and "superseded" in m for m in debug_msgs), debug_msgs
+    await scheduler.stop_loop("log_stale_gen", timeout=2.0)
