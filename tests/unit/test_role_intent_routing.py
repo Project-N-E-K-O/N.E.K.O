@@ -1,6 +1,7 @@
 """Exercise accepted inputs, shared model accounting and role-local receipts offline."""
 
 import asyncio
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -138,10 +139,9 @@ async def test_old_decision_never_applies_even_when_cancellation_is_swallowed(ch
     async def late(*args, reserve, **kwargs):
         assert reserve()
         started.set()
-        try:
+        # Emulate a provider returning a result even after the caller cancels.
+        with suppress(asyncio.CancelledError):
             await release.wait()
-        except asyncio.CancelledError:
-            pass
         return _choice()
 
     intent_decision.decide.side_effect = late
@@ -170,6 +170,7 @@ async def test_only_one_dispatch_per_turn_and_one_slot_per_actual_attempt(chat):
     async def each(*args, reserve, **kwargs):
         if reserve() and reserve():
             return _choice()
+        return None
 
     intent_decision.decide.side_effect = each
     turn, _ = expression.prepare_input(owner, "choose", "text")
@@ -352,3 +353,97 @@ async def test_bound_length_change_releases_slot_before_confirming_the_same_targ
     intent_decision.decide.assert_awaited_once()
     assert work.length == expected
     assert manager.render_chat_blocks.await_count == int(choice == "yes")
+
+
+def _browser_comment(owner, monkeypatch, *, age=0):
+    from importlib import import_module
+    from time import monotonic
+
+    from main_routers import browser_viewing
+
+    # Use the installed domains and their real offer and receipt handling.
+    monkeypatch.setattr(intent_routing, "import_module", import_module)
+    manager = owner.manager
+    manager._config_manager = SimpleNamespace()
+    invite = SimpleNamespace(owner=owner, session=manager.session)
+    page = browser_viewing.Viewing(None, None, invite, browser_viewing.ReadingBudget(limit=1))
+    page.view.accept_browser(page)
+    page.view.browser_started()
+    # Stand in for the paired browser connection, keeping the real page branch.
+    monkeypatch.setattr(page, "current", lambda: page.session is manager.session and page.branch.current())
+    page.displayed = (1, monotonic() - age)
+    page._remember(SimpleNamespace(line="原来还有备用仓！"))
+    page._end_display()
+    assert page.branch.read()["last_displayed_video_quip"] == "原来还有备用仓！"
+    return page.view
+
+
+async def test_browser_replay_after_text_speech_rotation(chat, monkeypatch):
+    owner, _, _ = chat
+    manager = owner.manager
+    _browser_comment(owner, monkeypatch)
+    previous = manager.current_speech_id
+    intent_decision.decide.return_value = _choice("viewing_replay")
+    await _type(owner, "刚才那句俏皮话我漏听了，能给我补一下嘛？")
+    await _finish(owner)
+    assert manager.current_speech_id != previous
+    intent_decision.decide.assert_awaited_once()
+    decision = intent_decision.decide.await_args
+    assert "viewing_replay" in decision.kwargs["options"]
+    assert "原来还有备用仓" not in str(decision)
+    manager.render_chat_blocks.assert_awaited_once()
+    card, = manager.render_chat_blocks.await_args.args[0]
+    assert card["text"] == "“原来还有备用仓！”"
+
+
+@pytest.mark.parametrize("change", ["intervening", "declined", "expired", "session", "later_speech"])
+async def test_browser_replay_skips_unselected_or_stale_comment(chat, monkeypatch, change):
+    owner, _, _ = chat
+    manager = owner.manager
+    view = _browser_comment(owner, monkeypatch, age=12 if change == "expired" else 0)
+    if change == "intervening":
+        manager.current_speech_id = "other-before-input"
+    release = asyncio.Event()
+
+    async def decide(*args, **kwargs):
+        await release.wait()
+        if change == "declined":
+            return None
+        if change == "expired":
+            # Expire only the comment while the ten-second decision is live.
+            now = owner.kernel._clock()
+            monkeypatch.setattr(owner.kernel, "_clock", lambda: now + 4)
+        elif change == "session":
+            manager.session = object()
+        elif change == "later_speech":
+            manager.current_speech_id = "other-during-decision"
+        return _choice("viewing_replay")
+
+    intent_decision.decide.side_effect = decide
+    await _type(owner, "刚才那句俏皮话我漏听了，能给我补一下嘛？")
+    release.set()
+    await _finish(owner)
+    intent_decision.decide.assert_awaited_once()
+    options = intent_decision.decide.await_args.kwargs["options"]
+    assert ("viewing_replay" in options) is (change != "intervening")
+    manager.render_chat_blocks.assert_not_awaited()
+    assert view._receipt is None
+
+
+async def test_browser_replay_local_question_is_not_repeated_by_card(chat, monkeypatch):
+    owner, _, _ = chat
+    _browser_comment(owner, monkeypatch)
+    release = asyncio.Event()
+
+    async def decide(*args, **kwargs):
+        await release.wait()
+        return _choice("viewing_replay")
+
+    intent_decision.decide.side_effect = decide
+    await _type(owner, "你刚才说什么？")
+    context = owner.manager.session.stream_text.await_args.kwargs["turn_context"]
+    assert "原来还有备用仓！" in context.read_advice()
+    release.set()
+    await _finish(owner)
+    assert "viewing_replay" in intent_decision.decide.await_args.kwargs["options"]
+    owner.manager.render_chat_blocks.assert_not_awaited()

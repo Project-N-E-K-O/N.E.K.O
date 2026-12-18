@@ -87,6 +87,7 @@ async def round_chat(monkeypatch):
         assert await routes.route_external_stream_message("A", {
             "input_type": "text", "data": text, "source": "react-chat-window", "request_id": request,
         }) is routes.RouteClaim.CLAIMED
+        return None
 
     try:
         yield SimpleNamespace(send=send, manager=manager, owner=owner, classify=classify, ordinary=ordinary,
@@ -102,12 +103,13 @@ async def test_time_question_and_followup_on_the_accepted_game_route(round_chat,
     result = await r.send(text, 1, voice)
     assert not r.ordinary.await_count
     assert r.session["phase"] == "user_guessing"
+    message = "Stop early\nSame phase\nUpper bound"
     if voice:
-        assert result["kind"] == "chat" and result["message"] == "Stop early"
+        assert result["kind"] == "chat" and result["message"] == message
         r.manager.render_chat_blocks.assert_not_awaited()
     else:
         r.manager.render_chat_blocks.assert_awaited_once()
-        assert r.manager.render_chat_blocks.await_args.args[0][0]["text"] == "Stop early"
+        assert r.manager.render_chat_blocks.await_args.args[0][0]["text"] == message
     if text.startswith("/"):
         r.classify.assert_not_awaited()
     else:
@@ -118,15 +120,54 @@ async def test_time_question_and_followup_on_the_accepted_game_route(round_chat,
     followup = "/neko advice" if text.startswith("/") else "你刚刚建议怎么安排？"
     result = await r.send(followup, 2, voice)
     if voice:
-        assert result["message"] == "Stop early"
+        assert result["message"] == message
         r.manager.render_chat_blocks.assert_not_awaited()
     else:
         assert r.manager.render_chat_blocks.await_count == 2
-        assert r.manager.render_chat_blocks.await_args.args[0][0]["text"] == "Stop early"
+        assert r.manager.render_chat_blocks.await_args.args[0][0]["text"] == message
     assert r.classify.await_count == (0 if text.startswith("/") else 2)
     r.ordinary.assert_not_awaited()
     r.generic.assert_not_awaited()
     r.reasoner.assert_awaited_once()
+
+
+@pytest.mark.parametrize("voice", [False, True])
+@pytest.mark.parametrize("replace_round", [False, True])
+async def test_expired_judgment_keeps_only_the_live_round_clocks(round_chat, monkeypatch, voice, replace_round):
+    from main_logic.role_runtime import issues
+
+    r = round_chat
+    reviews = r.owner.component("reviews")
+    old = reviews._reviews["game_time"]
+    # The judgment expires long before either live clock does.
+    with monkeypatch.context() as expired:
+        expired.setattr(issues, "monotonic", lambda: old.issue._start + old.issue.ttl + 1)
+        reviews._expire(old)
+    assert "game_time" not in reviews._reviews
+
+    async def ask(command, request):
+        before = r.manager.render_chat_blocks.await_count
+        reply = await r.send(command, request, voice)
+        if voice:
+            assert r.manager.render_chat_blocks.await_count == before
+            return reply["message"]
+        if r.manager.render_chat_blocks.await_count == before:
+            return ""
+        return r.manager.render_chat_blocks.await_args.args[0][0]["text"]
+
+    first = await ask("/neko time", 1)
+    assert first.startswith("⏳ ") and "🎮 ≤" in first and "Stop early" not in first
+    await asyncio.sleep(0)
+    if replace_round:
+        r.session["round_id"] = "other"
+    again = await ask("/neko advice", 2)
+    assert ("🎮 ≤" in again) is not replace_round
+    assert "Stop early" not in again
+    if not replace_round:
+        r.classify.assert_not_awaited()
+        r.ordinary.assert_not_awaited()
+    r.reasoner.assert_awaited_once()
+    assert not reviews._tasks and reviews.last is None
 
 
 @pytest.mark.parametrize("word,expected", [("cat", "guess"), ("给个提示", "hint"), ("我不猜了", "give_up")])

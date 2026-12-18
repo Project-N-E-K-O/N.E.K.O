@@ -455,6 +455,7 @@ def _proposal_chat(monkeypatch, provider, case, *, directory=None, remaining=Non
             if enabled:
                 enabled = False
                 return stage_proposal.prepare(host, turn, declined=case == "refusal")
+            return None
 
         supervisor.register(owner, "test-signal", lambda _: None, policy=supervisor.Policy(prepare=signal))
     client = _client(provider, handler=_handler())

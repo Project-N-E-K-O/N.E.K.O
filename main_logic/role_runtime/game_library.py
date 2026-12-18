@@ -97,6 +97,7 @@ class Handbook:
                 and shown[3].current(owner, owner.input_revision, owner.reload_generation)
                 and (shown[4]() if shown[4] else None) is getattr(owner.manager, "websocket", None)):
             return shown
+        return None
 
     async def show(self, owner, state, op, language, current, *, on_dispatch_attempted=None,
                    target=None) -> bool:

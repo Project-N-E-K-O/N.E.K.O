@@ -44,6 +44,47 @@ async def test_live_scores_and_confirmed_results_must_not_cross_phases(chat, mat
     await chat.aclose()
 
 
+@pytest.mark.parametrize("fits", [False, True])
+async def test_game_score_receipt_only_yields_to_a_fact_that_fits_in_the_request(chat, match, monkeypatch, fits):
+    from main_logic import intent_decision
+    from main_logic.omni_offline_client import TurnContext
+    from main_logic.role_runtime import intent_routing, resources
+
+    async def decide(text, *, options, current, reserve, **kwargs):
+        assert current() and "game_score" in options and reserve()
+        return {"action": "game_score", "args": {}, "source": "request", "confidence": 1.0}
+
+    monkeypatch.setattr(intent_decision, "decide", decide)
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    match()
+    runtime.interrupt(chat.manager)
+    turn, reader = expression.prepare_input(chat, "这局比分多少？", "text")
+    intent_routing.dispatch(turn, domain="game")
+    task = chat.component("expression").intent_task
+    recall = SimpleNamespace(content="原召回")
+    base = TurnContext(ephemeral=recall, advice_locale="zh-CN")
+    fact = {"game_observation": {"game": "badminton", "score": {"player": 87654, "ai": 76543}}}
+    room = len(json.dumps(fact, separators=(",", ":")).encode()) - (0 if fits else 1)
+    overhead = 1536 - base.advice_room()
+    padding = 6144 - overhead - len(recall.content.encode()) - room
+    context = expression.with_advice(
+        TurnContext(resident=SimpleNamespace(content="k" * padding), ephemeral=recall), reader,
+    )
+    assert context.advice_room() == room
+    request = context.request_ephemeral()
+    assert request.content.endswith(recall.content)
+    assert ("game_observation" in request.content) is fits
+    await task
+    cards = chat.manager.render_chat_blocks
+    if fits:
+        cards.assert_not_awaited()
+    else:
+        cards.assert_awaited_once()
+        assert cards.await_args.args[0][0]["text"] == "87654 : 76543"
+    await chat.aclose()
+
+
 async def test_takeover_changed_before_background_capture(chat, match, monkeypatch):
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     match()

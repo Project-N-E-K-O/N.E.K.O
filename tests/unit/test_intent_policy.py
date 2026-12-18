@@ -30,7 +30,7 @@ def scene(monkeypatch):
     studio = SimpleNamespace(desk=desk, _closed=False, shown_cover=lambda turn: None,
                              preference_view=lambda: PreferenceView({}, None),
                              last_cover_state=lambda: (None, None), settled_draft=lambda: draft)
-    stage = SimpleNamespace(life=studio, bind=lambda: object(), can_follow=lambda work: False)
+    stage = SimpleNamespace(life=studio, bind=object, can_follow=lambda work: False)
     view = SimpleNamespace(selection=1, reader=lambda *args, **kw: lambda: "seen")
     reviews = SimpleNamespace(input_epoch=object(), resolvers={"appointment": object(), "stage_time": object()},
                               selected=lambda turn: SimpleNamespace(purpose="appointment"), last=object(),

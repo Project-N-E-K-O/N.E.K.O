@@ -1,8 +1,9 @@
 {
     "workNote": {
         "replaceExplicitly": "El marcador existente no se ha modificado. Para sustituirlo, envía /neko bookmark save seguido de un espacio y el nuevo texto en el chat.",
-        "stuckReserved": "La próxima vez que escribas aquí solo «Me atasqué», te mostraré una sola vez el siguiente paso de este marcador.",
-        "stuckCooling": "La próxima vez que escribas aquí solo «Me atasqué», te mostraré el siguiente paso una sola vez. Si no ha pasado un minuto desde la última pista, omitiré el aviso y no lo enviaré después.",
+        "stuckUnavailable": "No se programó el aviso. Activa la detección de intención con un límite de solicitudes mayor que cero o usa /neko bookmark hint para ver la pista.",
+        "stuckReserved": "Se programó un aviso. Si hay un modelo y cuota disponibles, se mostrará el siguiente paso cuando el modelo detecte que te has atascado.",
+        "stuckCooling": "Se programó un aviso. Si el modelo detecta un atasco antes de que pase un minuto desde la última pista, solo verás un aviso de espera. No se repetirá.",
         "stuckCancelled": "He cancelado el recordatorio para cuando te atasques.",
         "needNext": "Guarda un solo paso en el marcador con el formato «Siguiente paso: escribir pruebas».",
         "reserved": "Si tienes tiempo al terminar esta sesión de concentración, incluiré el marcador en el aviso.",
@@ -77,7 +78,7 @@
             "playful": "Divertido",
             "clear": "Borrado",
             "same": "Mismos colores que la portada mostrada",
-            "layout": "La plantilla coloca el título debajo de la ilustración.",
+            "layout": "No se guardó ninguna preferencia de diseño. La plantilla siempre coloca el título debajo de la ilustración.",
             "empty": "Aún no hay registros."
         },
         "gameHandbook": {
@@ -86,11 +87,11 @@
             "interrupted": "No se pudo mostrar el resultado del comando. Vuelve a consultarlo en la partida actual.",
             "hintNotSaved": "No se pudo guardar tu preferencia de pistas para futuras partidas. Inténtalo de nuevo.",
             "hintChoice": "Preferencia de pistas recibida. Esta partida y las futuras tienen ajustes independientes.",
-            "saveHelp": "Para conservarlo para la próxima partida, di «Guarda este consejo del juego».",
-            "saved": "Guardado. En la siguiente partida di «Muéstrame tus notas del juego» para leer el texto o «Una pista de tus notas del juego» para ver solo el tema.",
+            "saveHelp": "Para guardar el consejo, envía «/neko handbook save» en tu próximo mensaje.",
+            "saved": "Guardado. En la próxima partida, envía «/neko handbook read» para ver el consejo completo o «/neko handbook hint» para ver solo el tema.",
             "hint": "Cargar potencia",
             "missing": "No hay ningún consejo guardado que coincida con este juego.",
-            "needPage": "Di «Abre el manual del juego» y lee el consejo antes de guardarlo.",
+            "needPage": "Primero envía «/neko handbook open» y sigue las instrucciones de la tarjeta para guardar el consejo.",
             "forgotten": "Ya no hay un consejo guardado para este juego.",
             "unavailable": "El manual del juego no está disponible ahora mismo."
         },

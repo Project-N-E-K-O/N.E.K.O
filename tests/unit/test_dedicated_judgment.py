@@ -327,7 +327,11 @@ async def test_normal_text_turn_does_not_wait_for_judgment(dedicated, monkeypatc
         assert "听到了" in _saved(client)
         release.set()
         await collect(owner.component("reviews"))
+        host.render_chat_blocks.reset_mock()
         assert "Wait" in await ask("能把刚才的取舍告诉我吗？", "review_follow")
+        host.render_chat_blocks.assert_awaited_once()
+        card, = host.render_chat_blocks.await_args.args[0]
+        assert card["plain_text"] and card["text"] == "Wait\nSame deadline\nEstimate"
         assert "Wait" not in await ask("不玩了", "review_withdraw")
         assert "Wait" not in _saved(client)
         assert len(client.requests) == 3

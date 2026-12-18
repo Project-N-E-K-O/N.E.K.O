@@ -95,7 +95,7 @@ def capture_feedback(owner) -> Callable[[dict], bool] | None:
         ):
             return False
         if not desk._feedback.apply(
-            decision, target.started, desk.clock(),
+            decision, target.started, desk.clock(), extend_only=target.local_quiet,
             manual_level=desk.quiet or desk._pace is not None, manual_length=desk.length != "default",
         ):
             return False
@@ -121,6 +121,7 @@ class WorkDesk:
         self._last_opening = None
         self._expires = 0.0
         self._wake = self._notify = self._pending = None
+        self._pending_session = None
         self._closed = False
         self._last_command = None
         self._immediate_revision = None
@@ -240,7 +241,25 @@ class WorkDesk:
     def _cancel_pending(self):
         if self._pending is not None:
             self._pending.cancel()
-            self._pending = None
+            self._pending = self._pending_session = None
+
+    def _start_command(self, phase):
+        """Only an explicit replacement or lost ownership cancels a command."""
+        self._cancel_pending()
+        generation = self.owner.reload_generation
+        self._pending_session = getattr(self.owner.manager, "session", None)
+
+        def current():
+            return (self._pending is request and self.owner.reload_generation == generation
+                    and getattr(self.owner.manager, "session", None) is self._pending_session)
+
+        def release(task):
+            if self._pending is task:
+                self._pending_session = None
+
+        request = self._pending = asyncio.create_task(self.start_timer(phase, None, current))
+        request.add_done_callback(release)
+        return request
 
     def can_leave_work(self) -> bool:
         """A semantic mode switch must not discard a timer or a thought bookmark."""
@@ -302,6 +321,8 @@ class WorkDesk:
             state = self.timer.start(phase, duration_s, remind=True)
         except (ValueError, OverflowError):
             return None
+        if self._pending is not asyncio.current_task():
+            self._cancel_pending()  # A newer accepted timer supersedes an outstanding command.
         self._feedback = Feedback()
         self.mode, self.invited = "work", False
         self._change()
@@ -347,13 +368,7 @@ class WorkDesk:
             elif intent in desk_intent.LENGTH_INTENTS:
                 self.control("length", desk_intent.LENGTH_INTENTS[intent])
             elif intent in ("focus", "rest"):
-                self._cancel_pending()
-                revision = self.revision
-
-                def current():
-                    return self._pending is request and self.revision == revision and turn.current()
-
-                request = self._pending = asyncio.create_task(self.start_timer(intent, None, current))
+                request = self._start_command(intent)
             elif intent == "stop_timer":
                 self._cancel_pending()
                 if self.mode == "work":
@@ -396,6 +411,8 @@ class WorkDesk:
         return read
 
     def session_ended(self, session):
+        if session is self._pending_session:
+            self._cancel_pending()
         if self._work_input and (
             session is getattr(self.owner.manager, "session", None) or not self._work_input.current(self)
         ):

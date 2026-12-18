@@ -1,8 +1,9 @@
 {
     "workNote": {
         "replaceExplicitly": "已有思路书签，原内容未覆盖。若确定替换，请在文字聊天里输入 /neko bookmark save，后面加一个空格和新内容。",
-        "stuckReserved": "下次你在这里单独输入“我卡住了”，我会显示这条书签的下一步，只提醒一次。",
-        "stuckCooling": "下次你在这里单独输入“我卡住了”，我只显示一次下一步。要是离上次提示还不到一分钟，这次就跳过，之后也不补发。",
+        "stuckUnavailable": "未预约卡点提示。请开启意图判断并将请求上限设为 1 以上，或用 /neko bookmark hint 直接查看提示。",
+        "stuckReserved": "已预约一次卡点提示。有可用模型和额度时，识别到你卡住了才会显示书签里的下一步。",
+        "stuckCooling": "已预约一次卡点提示。若模型在上次提示后一分钟内识别到你卡住了，这次只提示冷却，不会补发。",
         "stuckCancelled": "已取消卡点提醒。",
         "needNext": "请先按“下一步：写测试”的格式保存书签。",
         "reserved": "这轮专注到点时，如果你有空，我会顺带提醒你看书签。",
@@ -77,7 +78,7 @@
             "playful": "俏皮",
             "clear": "已清除",
             "same": "沿用刚才的配色",
-            "layout": "模板把标题排在插画下方。",
+            "layout": "未保存版式偏好。模板固定把标题排在插画下方。",
             "empty": "暂无记录。"
         },
         "gameHandbook": {
@@ -86,11 +87,11 @@
             "interrupted": "未能显示这次游戏指令的结果，请在当前对局重新查看。",
             "hintNotSaved": "没能保存长期提示偏好，请再试一次。",
             "hintChoice": "已收到主动提示偏好。本局和长期设置分别生效。",
-            "saveHelp": "想留到下局，可以说「收藏这条游戏教程」。",
-            "saved": "已收藏。下局说「看看你的游戏笔记」可读原文，说「只提示笔记的主题」只看提示。",
+            "saveHelp": "想留到下局，下一条消息请发送「/neko handbook save」。",
+            "saved": "已收藏。下局发送「/neko handbook read」查看原文，或发送「/neko handbook hint」只看主题。",
             "hint": "蓄力",
             "missing": "这款游戏没有可核对的收藏。",
-            "needPage": "请先说「打开游戏手册」，看到教程后再收藏。",
+            "needPage": "请先发送「/neko handbook open」打开教程，再按卡片提示收藏。",
             "forgotten": "这款游戏的教程收藏已清空。",
             "unavailable": "暂时无法使用游戏手册。"
         },

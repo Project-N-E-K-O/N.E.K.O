@@ -68,7 +68,10 @@ class Feedback:
             self.length.value if self.length and self.length.current(now) else None,
         )
 
-    def apply(self, decision: dict, start: float, now: float, *, manual_level=False, manual_length=False) -> bool:
+    def apply(
+        self, decision: dict, start: float, now: float, *,
+        manual_level=False, manual_length=False, extend_only=False,
+    ) -> bool:
         if not valid_decision(decision):
             return False
         source = decision["source"]
@@ -82,11 +85,9 @@ class Feedback:
             if current and current.current(now):
                 if source == "context" and (current.source == "request" or current.value == "quiet"):
                     return current
-                # A ceiling cannot raise quiet or renew its expiry. A second
-                # request can extend a local stop, never silently shorten it.
-                if current.value == "quiet" and (value == "steady" or (
-                    value == "quiet" and end <= current.end and current.source == "request"
-                )):
+                # A late reading of the same stop may only extend it. A new
+                # explicit request, even at the same clock tick, owns its duration.
+                if current.value == "quiet" and (value == "steady" or (extend_only and end <= current.end)):
                     return current
             if value == "resume":
                 return None

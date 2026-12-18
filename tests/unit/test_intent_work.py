@@ -93,11 +93,13 @@ async def test_no_new_start_receipt_for_an_existing_timer(workspace):
     )
     assert "00:25:00" in started
     first = desk.timer.interval()
-    install_work.selected.return_value = False
     refused = await _offer(owner, "重新计十秒").apply(
         "work_timer", {"operation": "focus", "duration_s": 10}, "request",
     )
     assert refused is None  # A repeated semantic start must not replace a running interval.
+    assert first == desk.timer.interval()
+    install_work.selected.assert_awaited_once_with("focus")
+    install_work.selected.return_value = False
     reader = _say(owner, "/neko focus")
     await desk._pending
     assert json.loads(reader())["timer_request"] == "not_started"
@@ -238,3 +240,98 @@ async def test_expired_bookmark_no_longer_blocks_a_scene_change(workspace, run_e
     receipt = await _offer(owner, "忙完了").apply("work_leisure", {}, "request")
     assert desk.mode == "leisure" and "已进入休闲" in receipt
     assert not note.body and desk.timer.bookmark is None and desk.can_leave_work()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", [
+    "expiry", "query", "leisure", "stop", "replace", "swap", "end", "reload", "peer", "new_start",
+])
+async def test_pending_command_only_yields_to_replacement_or_lost_ownership(workspace, event):
+    owner, desk, now = workspace
+    manager = owner.manager
+    manager.session = original = object()
+    entered, release = asyncio.Event(), asyncio.Event()
+    if event == "expiry":
+        _say(owner, "/neko focus")
+        await desk._pending
+
+    async def selected(_):
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        return True
+
+    install_work.selected.side_effect = selected
+    _say(owner, "/neko rest")
+    first = desk._pending
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        if event == "expiry":
+            now[0] = desk.timer.interval().deadline
+            desk._elapsed()
+        elif event == "query":
+            _say(owner, "/neko timer")
+        elif event == "leisure":
+            result = await _offer(owner, "放松一下").apply("work_leisure", {}, "request")
+            assert desk.mode == "leisure" and "已进入休闲" in result
+        elif event == "stop":
+            _say(owner, "/neko timer stop")
+        elif event == "replace":
+            _say(owner, "/neko focus")
+            await desk._pending
+        elif event == "new_start":
+            await _offer(owner, "换成一轮专注").apply(
+                "work_timer", {"operation": "focus", "duration_s": 45}, "request",
+            )
+        elif event == "swap":
+            manager.session = object()
+        elif event == "end":
+            manager.session = None
+            runtime.session_ended(manager, original)
+            manager.session = original
+        elif event == "reload":
+            manager._reload_generation = owner.reload_generation + 1
+        elif event == "peer":
+            runtime.session_ended(manager, object())
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+    interval = desk.timer.interval()
+    if event in ("query", "expiry", "peer"):
+        assert interval and interval.phase == "rest" and interval.remaining_s == 300
+    elif event in ("replace", "new_start"):
+        assert interval and interval.phase == "focus"
+        assert interval.remaining_s == (1500 if event == "replace" else 45)
+    else:
+        assert interval is None
+
+
+@pytest.mark.asyncio
+async def test_new_explicit_quiet_request_can_shorten_a_prior_one(workspace):
+    owner, desk, now = workspace
+    _say(owner, "/neko leisure")
+    for duration in (1800, 60):
+        offer = _offer(owner, "临时调整")
+        assert await offer.apply("work_feedback", {"initiative": "quiet", "duration_s": duration}, "request")
+        now[0] += 10
+    for level, source in (("quiet", "context"), ("steady", "request")):
+        assert not await _offer(owner, "下一轮").apply(
+            "work_feedback", {"initiative": level, "duration_s": 1}, source,
+        )
+    now[0] += 49
+    assert desk.read()["initiative"] == "quiet"
+    now[0] += 1
+    assert desk.read()["initiative"] == "steady"
+
+
+@pytest.mark.asyncio
+async def test_same_turn_reading_cannot_shorten_a_direct_stop(workspace):
+    owner, desk, now = workspace
+    _say(owner, "/neko leisure")
+    _say(owner, "先别打扰我")
+    apply = install_work.capture_feedback(owner)
+    assert not apply({"source": "request", "initiative": "quiet", "duration_s": 1})
+    now[0] += 89
+    assert desk.read()["initiative"] == "quiet"
+    now[0] += 1
+    assert desk.read()["initiative"] == "steady"

@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from main_logic.activity.system_signals import is_remote_backend_deployment
+
 from . import settings
 
 if TYPE_CHECKING:
@@ -21,6 +23,11 @@ CARD_SECONDS = 60.0
 
 def is_task_id(value: object) -> bool:
     return isinstance(value, str) and value.startswith(_PREFIX)
+
+
+def _available() -> bool:
+    # The existing answer route does not accept role cards on a remote backend.
+    return settings.intent_enabled() and not is_remote_backend_deployment()
 
 
 class _Question:
@@ -38,14 +45,13 @@ class _Question:
         self.deadline = loop.time() + CARD_SECONDS
         self.choice = loop.create_future()
 
-    def current(self):
+    def same_target(self):
         manager = self.turn.owner.manager
         return (
-            settings.intent_enabled() and self.turn.current()
+            _available() and self.turn.current()
             and getattr(manager, "websocket", None) is self.controller
             and getattr(manager, "session", None) is self.session and manager.lanlan_name == self.name
             and getattr(manager, "user_language", None) == self.language
-            and self.choice.get_loop().time() < self.deadline
         )
 
     def frame(self, *, closed=False):
@@ -92,7 +98,7 @@ async def ask(turn: Turn, question: str) -> bool:
     """Wait in the existing background task. A click is not an execution receipt."""
     owner = turn.owner
     manager = owner.manager
-    if (not settings.intent_enabled() or not turn.current() or not isinstance(question, str)
+    if (not _available() or not turn.current() or not isinstance(question, str)
             or not question.strip() or len(question) > 512
             or getattr(manager, "websocket", None) is None or getattr(manager, "session", None) is None):
         return False
@@ -107,9 +113,14 @@ async def ask(turn: Turn, question: str) -> bool:
     try:
         async with asyncio.timeout_at(card.deadline):
             await card.controller.send_json(card.frame())
-            if not card.current():
-                return False
-            approved = (await card.choice) and inbox.pending is card
+        if not card.same_target():
+            return False
+        # The click is timed at acceptance, not when this task resumes or
+        # the closing frame drains. A late answer cannot resolve the choice.
+        remaining = card.deadline - asyncio.get_running_loop().time()
+        if not card.choice.done() and remaining > 0:
+            await asyncio.wait((card.choice,), timeout=remaining)
+        approved = card.choice.done() and card.choice.result() and inbox.pending is card
     except Exception:
         # An unsent or expired question cannot grant permission.
         return False
@@ -121,7 +132,7 @@ async def ask(turn: Turn, question: str) -> bool:
         with suppress(Exception):
             async with asyncio.timeout(1):
                 await card.controller.send_json(card.frame(closed=True))
-    return approved and card.current()
+    return approved and card.same_target()
 
 
 def _waiting(card: _Question, managers) -> bool:
@@ -129,7 +140,7 @@ def _waiting(card: _Question, managers) -> bool:
         return False
     if managers.get(card.name) is not card.turn.owner.manager:
         return False
-    if not card.current():
+    if not card.same_target() or card.choice.get_loop().time() >= card.deadline:
         card.choice.set_result(False)
         return False
     return True

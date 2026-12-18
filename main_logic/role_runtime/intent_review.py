@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from . import game_issue, settings, stage_time, supervisor, time_question
 from .intent import Offer
+from .review_input import advice_text
 
 _REVIEW_DESCRIPTIONS = {
     "facts": "time",
@@ -25,11 +26,7 @@ def _receipt(reader):
     line = reader() if reader else None
     if not line:
         return None
-    data = json.loads(line)
-    advice = data.get("advice")
-    if advice:
-        return advice["suggestion"]
-    return None
+    return advice_text(json.loads(line).get("advice"))
 
 
 def capture(turn) -> Offer | None:

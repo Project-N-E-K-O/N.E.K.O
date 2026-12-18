@@ -114,7 +114,7 @@ def capture(turn: expression.Turn) -> Offer | None:
         if args:
             return None
         mode = "work" if action == "work_start" else "leisure"
-        if mode == "leisure" and not desk.can_leave_work():
+        if mode == "leisure" and desk.mode == "work" and not desk.can_leave_work():
             return await asyncio.to_thread(_receipt, lang, "held")
         desk.select(mode)
         return await asyncio.to_thread(_receipt, lang, mode)

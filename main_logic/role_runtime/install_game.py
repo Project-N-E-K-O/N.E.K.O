@@ -106,7 +106,9 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
             return None
         games.pending_fact = ready
 
-    def read():
+    from main_logic.omni_offline_client._turn_context import AdviceProjection
+
+    def read(available):
         ready.requested = True
         payload = ready.payload
         if (not payload or not turn.current() or time.monotonic() >= ready.expires or _live(name) is not state
@@ -128,13 +130,16 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
                 rev = owner.kernel.publish(branch, payload, ttl=_GAME.ttl, expected_revision=0)
                 observed = owner.kernel.read(owner.root, branch, revision=rev, max_bytes=_GAME.max_bytes)
                 if observed and turn.current():
-                    owner.component("games").read_revision = turn.revision
-                    return json.dumps(observed, ensure_ascii=False, separators=(",", ":"))
+                    line = json.dumps(observed, ensure_ascii=False, separators=(",", ":"))
+                    # Keep the local receipt when recall leaves too little room.
+                    if len(line.encode("utf-8")) <= available:
+                        games.read_revision = turn.revision
+                        return line
         except SessionError:
             return None
         return None
 
-    return read
+    return AdviceProjection(read)
 
 
 class _Games:

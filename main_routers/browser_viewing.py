@@ -166,14 +166,18 @@ class Viewing:
         speech = getattr(self.manager, "current_speech_id", None)
         if self._shown_at != turn.revision - 1 or not self.current():
             return None
-        if self._speech != speech and not (
-            turn.source == "voice" and turn.speech_rotation == (self._speech, speech)
-        ):
+        if turn.source == "text":
+            if self._speech != turn.input_speech_id:
+                return None
+        elif self._speech != speech and turn.speech_rotation != (self._speech, speech):
             return None
 
+        # The foreground text reader can span its own rotation. Readers
+        # prepared afterwards (including semantic replay) stay on that speech.
+        rotated = turn.source == "voice" or speech != self._speech
+
         def read():
-            # Text prepares before its own rotation, independent ASR after.
-            if turn.source == "voice" and speech != getattr(self.manager, "current_speech_id", None):
+            if rotated and speech != getattr(self.manager, "current_speech_id", None):
                 return None
             if turn.current() and self._shown_at == turn.revision - 1 and self.current():
                 if fact := self.branch.read():

@@ -149,6 +149,50 @@ async def test_timeout_releases_question_and_late_click_cannot_apply(roles, monk
     assert not await _waiting()
 
 
+@pytest.mark.parametrize("change", [None, "input", "session", "remote"])
+async def test_timely_click_survives_slow_close_only_for_the_original_target(roles, monkeypatch, change):
+    manager = roles["A"]
+    frame, pending = await _ask(manager)
+    card = intent_confirm._open[frame["task_id"]]
+
+    async def close(message):
+        assert message["question"] is None
+        await asyncio.sleep(0)
+        # Simulate the deadline passing during the closing write, not before the click.
+        card.deadline = asyncio.get_running_loop().time() - 1
+        if change == "input":
+            runtime.interrupt(manager)
+        elif change == "session":
+            manager.session = object()
+        elif change == "remote":
+            monkeypatch.setenv("NEKO_ACTIVITY_TRACKER_REMOTE", "1")
+
+    manager.websocket.send_json.side_effect = close
+    assert await _reply(frame, choice="yes") == {"success": True}
+    assert await pending is (change is None)
+    assert (await _reply(frame, choice="yes")).status_code == 409
+
+
+@pytest.mark.parametrize("flag", ["NEKO_ACTIVITY_TRACKER_REMOTE", "ACTIVITY_TRACKER_REMOTE"])
+async def test_remote_backend_never_opens_an_unanswerable_role_card(roles, monkeypatch, flag):
+    monkeypatch.delenv("NEKO_ACTIVITY_TRACKER_REMOTE", raising=False)
+    monkeypatch.setenv(flag, "1")
+    manager = roles["A"]
+    turn, _ = expression.prepare_input(manager._role_runtime, "synthetic", "text")
+    monkeypatch.setattr(intent_confirm, "CARD_SECONDS", 0.05)
+    assert not await intent_confirm.ask(turn, "Change this preference?")
+    manager.websocket.send_json.assert_not_awaited()
+    assert not await _waiting()
+
+
+async def test_remote_switch_withdraws_a_pending_local_question(roles, monkeypatch):
+    frame, pending = await _ask(roles["A"])
+    monkeypatch.setenv("NEKO_ACTIVITY_TRACKER_REMOTE", "1")
+    assert (await _reply(frame, choice="yes")).status_code == 409
+    assert not await pending
+    assert not await _waiting()
+
+
 async def test_failed_send_and_cancelled_wait_never_leave_a_card(roles):
     a = roles["A"]
     a.websocket.send_json.side_effect = OSError()

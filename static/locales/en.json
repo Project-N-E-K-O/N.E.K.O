@@ -1,8 +1,9 @@
 {
     "workNote": {
         "replaceExplicitly": "Your existing bookmark is unchanged. To replace it, send /neko bookmark save followed by a space and the new text in chat.",
-        "stuckReserved": "Next time you type “I’m stuck” on its own here, I’ll show the next step in this bookmark once.",
-        "stuckCooling": "Next time you type “I’m stuck” on its own here, I’ll show the next step once. If it’s been less than a minute since my last hint, I’ll skip it and won’t send it later.",
+        "stuckUnavailable": "No reminder set. Enable intent recognition with a positive request limit, or use /neko bookmark hint for a local hint.",
+        "stuckReserved": "One reminder set. With an available model and quota, I’ll show the next step if I recognize that you’re stuck.",
+        "stuckCooling": "One reminder set. If the model detects you’re stuck within a minute of the last hint, you’ll only see a cooldown notice. The reminder won’t repeat.",
         "stuckCancelled": "Stuck reminder canceled.",
         "needNext": "Save one step in your bookmark using the format “Next: Write tests”.",
         "reserved": "I’ll add a bookmark reminder to this focus alert if you’re free.",
@@ -77,7 +78,7 @@
             "playful": "Playful",
             "clear": "Cleared",
             "same": "Same as the displayed cover",
-            "layout": "The template places the title below the illustration.",
+            "layout": "No layout preference was saved. The template always puts the title below the illustration.",
             "empty": "Nothing recorded yet."
         },
         "gameHandbook": {
@@ -86,11 +87,11 @@
             "interrupted": "Could not display the result of this game command. Check again in the current match.",
             "hintNotSaved": "Could not save your hint preference for future matches. Please try again.",
             "hintChoice": "Hint preference received. This match and future matches have separate settings.",
-            "saveHelp": "To keep this for later, say “Save this game tip”.",
-            "saved": "Saved. Next match, say “Show me your game notes” for the full text or “Hint from your game notes” for just the topic.",
+            "saveHelp": "To save this tip for later, send “/neko handbook save” as your next message.",
+            "saved": "Saved. Next match, send “/neko handbook read” for the full tip or “/neko handbook hint” for just the topic.",
             "hint": "Charging",
             "missing": "No matching tip is saved for this game.",
-            "needPage": "Say “Open the game handbook” and read the tip before saving it.",
+            "needPage": "Send “/neko handbook open” first, then follow the instructions on the tip card to save it.",
             "forgotten": "There is no longer a saved tip for this game.",
             "unavailable": "The game handbook is unavailable right now."
         },

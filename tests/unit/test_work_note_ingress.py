@@ -83,6 +83,12 @@ async def decide(owner, text, action, **args):
     return block["text"]
 
 
+async def reserve_stuck(owner, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("NEKO_INTENT_DECISIONS", "1")
+        assert "一次" in await send(owner, "/neko bookmark on-stuck")
+
+
 async def test_cancelled_flush_keeps_only_the_suffix_after_bookmark_save(desk, monkeypatch):
     import asyncio
 
@@ -124,7 +130,7 @@ async def test_bookmark_cancel_during_translation_keeps_focus_alert(desk, monkey
     if work._pending is not None:
         await work._pending
     assert "专注" in await send(owner, "/neko bookmark remind")
-    await send(owner, "/neko bookmark on-stuck")
+    await reserve_stuck(owner, monkeypatch)
     to_thread = asyncio.to_thread
 
     async def translate(fn, *args, **kwargs):
@@ -156,7 +162,7 @@ async def test_bookmark_body_stays_local_and_one_shot_is_consumed_once(desk, mon
     body = "表格已经核对，下一步：比较两份合成图。"
     assert "已保存" in await send(owner, "帮我夹一下，" + body)
     assert body in await send(owner, "/neko bookmark read")
-    assert "一次" in await send(owner, "/neko bookmark on-stuck")
+    await reserve_stuck(owner, monkeypatch)
     assert capture(owner, "刚才做到哪了？") is None
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     assert body in await decide(owner, "刚才做到哪了？", "bookmark_read")
@@ -299,7 +305,7 @@ async def test_delayed_text_retirement_preserves_the_replacement_bookmark(desk):
     "我先想想", "我换任务了", "这项任务完成了",
     "帮我翻译“清除思路书签”", "他说先别提示了", "先取消书签提醒，算了别取消",
 ])
-async def test_conversation_cannot_change_bookmark_without_a_decision(desk, text):
+async def test_conversation_cannot_change_bookmark_without_a_decision(desk, monkeypatch, text):
     owner, _ = desk
     work = owner.component("work")
     try:
@@ -308,7 +314,7 @@ async def test_conversation_cannot_change_bookmark_without_a_decision(desk, text
         if work._pending is not None:
             await work._pending
         await send(owner, "/neko bookmark remind")
-        await send(owner, "/neko bookmark on-stuck")
+        await reserve_stuck(owner, monkeypatch)
         item = work.timer.bookmark
         assert item.reminder is not None and item.on_stuck
         reserved = item.reminder
@@ -331,7 +337,7 @@ async def test_bookmark_operations_act_only_on_the_requested_target(desk, monkey
         await send(owner, "/neko focus")
         if work._pending is not None:
             await work._pending
-        await send(owner, "/neko bookmark on-stuck")
+        await reserve_stuck(owner, monkeypatch)
         await send(owner, "/neko bookmark remind")
         item = work.timer.bookmark
         assert item.on_stuck and item.reminder is not None
@@ -454,11 +460,11 @@ async def test_local_clear_stays_bound_during_settings_read(desk, monkeypatch):
         await owner.aclose()
 
 
-async def test_only_an_explicit_request_can_save_a_unique_current_text_fragment(desk, monkeypatch):
+@pytest.mark.parametrize("body", ["下周一  比较 A/B\nWrite TestCase42", "文" * 400, '"\\\n文' * 100])
+async def test_only_an_explicit_request_can_save_a_unique_current_text_fragment(desk, monkeypatch, body):
     owner, _ = desk
     work = owner.component("work")
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
-    body = "下周一  比较 A/B\nWrite TestCase42"
     text = f"请将以下内容记作这份工作的思路书签：{body}。留待明早。"
     try:
         assert capture(owner, text, source="voice") is None
@@ -580,7 +586,7 @@ async def test_destructive_bookmark_decision_requires_confirmation_of_the_same_t
         if work._pending is not None:
             await work._pending
         await send(owner, "/neko bookmark remind")
-        await send(owner, "/neko bookmark on-stuck")
+        await reserve_stuck(owner, monkeypatch)
         item = work.timer.bookmark
         reminder = item.reminder
         assert reminder is not None and item.on_stuck
@@ -648,7 +654,7 @@ async def test_manual_capture_requires_explicit_replacement_and_keeps_both_passa
         message = await send(owner, "记个思路书签：" + replacement)
         assert "未覆盖" in message and "/neko bookmark save" in message
         assert previous not in message and replacement not in message
-        assert work.timer.bookmark is note and note.on_stuck
+        assert work.timer.bookmark is note and note.on_stuck is (decisions == "1")
         assert previous in await send(owner, "/neko bookmark read")
         assert "已保存" in await send(owner, "/neko bookmark save " + replacement)
         assert replacement in await send(owner, "/neko bookmark read")
@@ -658,5 +664,77 @@ async def test_manual_capture_requires_explicit_replacement_and_keeps_both_passa
         manager._start_turn_context.assert_not_called()
         manager._collect_turn_context.assert_not_awaited()
         assert "synthetic-7" not in str(manager.sync_message_queue.messages)
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("decisions", [None, "0", "1"])
+async def test_no_stuck_subscription_without_semantics_but_local_hint_still_works(desk, monkeypatch, decisions):
+    from main_logic.role_runtime import resources
+
+    owner, _ = desk
+    work = owner.component("work")
+    try:
+        if decisions == "1":
+            monkeypatch.setenv("NEKO_INTENT_LIMIT", "0")
+            monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+        if decisions is None:
+            monkeypatch.delenv("NEKO_INTENT_DECISIONS", raising=False)
+        else:
+            monkeypatch.setenv("NEKO_INTENT_DECISIONS", decisions)
+        await send(owner, "/neko bookmark save Next step: Compare drafts")
+        note = work.timer.bookmark
+        reply = await send(owner, "/neko bookmark on-stuck")
+        assert not note.on_stuck
+        assert "未预约" in reply and "/neko bookmark hint" in reply
+        assert "Compare drafts" in await send(owner, "/neko bookmark hint")
+        assert "未预约" in await send(owner, "/neko bookmark on-stuck")
+        assert not note.on_stuck
+        owner.manager.session.stream_text.assert_not_awaited()
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("cooling", [False, True])
+async def test_stuck_reminder_waits_for_recognized_difficulty_once(desk, monkeypatch, cooling):
+    import asyncio
+
+    from main_logic import intent_decision
+
+    owner, _ = desk
+    work = owner.component("work")
+    manager = owner.manager
+    try:
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+        model = AsyncMock(side_effect=[
+            None,
+            {"action": "bookmark_hint", "args": {"operation": "stuck"}, "source": "request", "confidence": 0.99},
+        ])
+        monkeypatch.setattr(intent_decision, "decide", model)
+        await send(owner, "/neko bookmark save Next step: Compare drafts")
+        if cooling:
+            assert "Compare drafts" in await send(owner, "/neko bookmark hint")
+        line = await send(owner, "/neko bookmark on-stuck")
+        assert "一次" in line and "识别" in line and ("冷却" in line) == cooling
+        assert work.timer.bookmark.on_stuck
+        model.assert_not_awaited()
+        before = manager.render_chat_blocks.await_count
+        for index, text in enumerate(("这段很顺利", "到这一步又找不到突破口了")):
+            await send(owner, text)
+            task = owner.component("expression").intent_task
+            if task:
+                await asyncio.wait_for(task, timeout=2)
+            assert work.timer.bookmark.on_stuck is (index == 0)
+            assert manager.render_chat_blocks.await_count == before + index
+        assert model.await_count == 2
+        final = manager.render_chat_blocks.await_args.args[0][0]["text"]
+        assert ("Compare drafts" in final) == (not cooling)
+        if cooling:
+            assert "一分钟" in final
+        await send(owner, "/neko bookmark on-stuck")
+        assert work.timer.bookmark.on_stuck
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "0")
+        assert "已取消" in await send(owner, "/neko bookmark cancel-stuck")
+        assert not work.timer.bookmark.on_stuck
     finally:
         await owner.aclose()

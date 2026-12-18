@@ -1,8 +1,9 @@
 {
     "workNote": {
         "replaceExplicitly": "O marcador atual não foi alterado. Para substituí-lo, envie /neko bookmark save seguido de um espaço e do novo texto no chat.",
-        "stuckReserved": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo deste marcador uma única vez.",
-        "stuckCooling": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo uma vez. Se ainda não tiver passado um minuto desde a última dica, vou pular o aviso e não vou enviá-lo depois.",
+        "stuckUnavailable": "O lembrete não foi agendado. Ative o reconhecimento de intenção com limite de solicitações maior que zero ou use /neko bookmark hint para ver a dica.",
+        "stuckReserved": "Um lembrete foi agendado. Com modelo e cota disponíveis, o próximo passo será exibido se o modelo detectar que você travou.",
+        "stuckCooling": "Um lembrete foi agendado. Se o modelo detectar que você travou em menos de um minuto desde a última dica, só aparecerá um aviso de espera. O lembrete não será repetido.",
         "stuckCancelled": "Cancelei o lembrete para quando você travar.",
         "needNext": "Salve uma etapa no marcador no formato “Próximo passo: escrever testes”.",
         "reserved": "Se você estiver livre no fim desta sessão de foco, vou incluir o marcador no aviso.",
@@ -77,7 +78,7 @@
             "playful": "Divertido",
             "clear": "Removido",
             "same": "Mesmas cores da capa exibida",
-            "layout": "O modelo coloca o título abaixo da ilustração.",
+            "layout": "A preferência de layout não foi salva. O modelo sempre coloca o título abaixo da ilustração.",
             "empty": "Ainda não há registros."
         },
         "gameHandbook": {
@@ -86,11 +87,11 @@
             "interrupted": "Não foi possível mostrar o resultado do comando. Consulte a partida atual novamente.",
             "hintNotSaved": "Não foi possível salvar sua preferência de dicas para as próximas partidas. Tente novamente.",
             "hintChoice": "Preferência de dicas recebida. Esta partida e as próximas têm configurações separadas.",
-            "saveHelp": "Para guardar a dica para a próxima partida, diga “Salve esta dica do jogo”.",
-            "saved": "Dica salva. Na próxima partida, diga “Mostre suas notas do jogo” para ler o texto ou “Uma dica das notas do jogo” para ver só o tema.",
+            "saveHelp": "Para guardar a dica, envie “/neko handbook save” na próxima mensagem.",
+            "saved": "Dica salva. Na próxima partida, envie “/neko handbook read” para ver a dica completa ou “/neko handbook hint” para ver só o tema.",
             "hint": "Carregar a força",
             "missing": "Não há uma dica salva que corresponda a este jogo.",
-            "needPage": "Diga “Abra o manual do jogo” e leia a dica antes de salvá-la.",
+            "needPage": "Envie “/neko handbook open” primeiro e siga as instruções do cartão para salvar a dica.",
             "forgotten": "Não há mais uma dica salva para este jogo.",
             "unavailable": "O manual do jogo está indisponível no momento."
         },

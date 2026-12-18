@@ -93,6 +93,7 @@ class _Change:
     def card_current(self) -> bool:
         # A new chat session can reuse this role and its last input revision.
         return (self.turn is not None and self.turn.current()
+                and (self.authorized is None or self.authorized())
                 and getattr(self.turn.owner.manager, "session", None) is self.session)
 
 
@@ -368,6 +369,12 @@ class Studio:
             if self.work and known_title(self.work.kind, self.work.title):
                 facts.update(kind=self.work.kind, title=self.work.title,
                              stage=self.work.stage, complete=self.work.complete)
+            if command == "reuse_cover" and authorized is not None and sample and self._prefs:
+                # Show only effects verified by the writer's post-commit snapshot.
+                if self._prefs.get("next_palette") == sample.chosen:
+                    facts["next_palette"] = sample.chosen
+                if sample.requested_title and self._prefs.get("cover_title") == sample.requested_title:
+                    facts["cover_title"] = sample.requested_title
             if command == "hobby_book" and self._skills:
                 facts["book"] = {kind: dict(completed=row.completed, level=row.level)
                                  for kind, row in self._skills.items()}

@@ -52,8 +52,9 @@ def label(language, key):
     return get_locale_text(language, "companionSession.gameHandbook." + key, "")
 
 
-@pytest.mark.parametrize("i,language", enumerate(("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "pt", "es")))
-async def test_reopen_the_same_guide_without_match_history(chat, match, i, language):
+@pytest.mark.parametrize("language", ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "pt", "es"))
+async def test_reopen_the_same_guide_without_match_history(chat, match, language, monkeypatch):
+    monkeypatch.delenv("NEKO_INTENT_DECISIONS", raising=False)
     manager = chat.manager
     manager.user_language = language
     commands = {op: f"/neko handbook {op}" for op in game_library.COMMANDS}
@@ -61,8 +62,13 @@ async def test_reopen_the_same_guide_without_match_history(chat, match, i, langu
     page = get_locale_text(language, "badminton.startTutorial.charge", "")
     assert page
     assert await card(chat, commands["read"]) == label(language, "missing")
-    assert (await card(chat, commands["open"])).splitlines()[0] == page
-    assert await card(chat, commands["save"]) == label(language, "saved")
+    recovery = await card(chat, commands["save"])
+    assert recovery == label(language, "needPage") and commands["open"] in recovery
+    opened = await card(chat, commands["open"])
+    assert opened.splitlines()[0] == page and commands["save"] in opened
+    saved = await card(chat, commands["save"])
+    assert saved == label(language, "saved")
+    assert commands["read"] in saved and commands["hint"] in saved
     match("soccer", "next")
     assert await card(chat, commands["read"]) == label(language, "missing")
     match("badminton", "later")["last_state"] = {}
@@ -73,7 +79,7 @@ async def test_reopen_the_same_guide_without_match_history(chat, match, i, langu
     manager.session.stream_text.assert_not_awaited()
     manager._start_turn_context.assert_not_called()
     manager._focus_inline_decision.assert_not_awaited()
-    assert manager._send_turn_end_to_frontend.await_count == 8
+    assert manager._send_turn_end_to_frontend.await_count == 9
     await chat.aclose()
 
 

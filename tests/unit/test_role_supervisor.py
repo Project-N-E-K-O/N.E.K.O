@@ -59,7 +59,7 @@ async def decide(owner, text, action, args=None, *, source="text"):
             offer = intent_review.capture(reader.turn)
             if offer and action in offer.options:
                 await offer.apply(action, args or {}, "request")
-            return reader
+        return reader
 
 
 def game(current=lambda: True):

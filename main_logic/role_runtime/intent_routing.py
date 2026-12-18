@@ -139,13 +139,13 @@ async def _resolve(turn, expression, domain, current, language):
     previous, expression.last_receipt = expression.last_receipt, None
     state = "\n".join(context)
     if not options or not current():
-        return
+        return None
     if previous and previous.action in options and previous.current(turn):
         extra = f"{state}\nLast shown action: {previous.action}"
         if valid_inputs(turn.text, options, extra, slots):
             state = extra
     if not valid_inputs(turn.text, options, state, slots):
-        return  # Never cut a competing option or a displayed target in half.
+        return None  # Never cut a competing option or a displayed target in half.
 
     owner = turn.owner
     with _INTENT.work(owner, preemptible=True) as branch:
@@ -155,17 +155,17 @@ async def _resolve(turn, expression, domain, current, language):
 
         result = await _choose(turn, options, state, slots, live, language)
         if not live() or not isinstance(result, dict):
-            return
+            return None
         action, args = result.get("action"), result.get("args")
         source, confidence = result.get("source"), result.get("confidence")
         if (type(action) is not str or action not in actions or type(args) is not dict
                 or type(confidence) not in (int, float) or not 0.8 <= confidence <= 1
                 or not (source == "request" or (source == "context" and action == "work_feedback"))):
-            return
+            return None
         choice = {"action": action, "source": source}
         revision = owner.kernel.publish(branch, choice, ttl=_INTENT.ttl, expected_revision=0)
         if owner.kernel.read(owner.root, branch, revision=revision) != choice or not live():
-            return
+            return None
 
     return actions[action], action, args, source
 

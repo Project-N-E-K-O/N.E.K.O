@@ -63,9 +63,11 @@ def _message(lang, action, args, result):
         key = "next_palette" if args["scope"] == "once" else args["field"]
         return label(key) + " · " + label(args["value"])
     if action == "life_feedback":
-        parts = [label("next_palette") + " · " + label(args["palette"])]
-        if "future_title" in args:
-            parts.append(label("cover_title") + " · " + label(args["future_title"]))
+        if "next_palette" not in result:
+            return None
+        parts = [label("next_palette") + " · " + label(result["next_palette"])]
+        if "cover_title" in result:
+            parts.append(label("cover_title") + " · " + label(result["cover_title"]))
         if args.get("separate_text"):
             parts.append(label("layout"))
         return "\n".join(parts)
@@ -119,11 +121,15 @@ def capture(turn: Turn) -> Offer | None:
                 "separate_text": "optional true if requested to keep lettering off the artwork",
             }
 
-    def current():
-        return (settings.intent_enabled() and turn.current() and not studio._closed
-                and studio.desk.mode == mode and turn.owner.component("life") is studio)
-
     async def apply(action, args, source):
+        # The action starts after capture. Its deadline applies to both a reused
+        # studio writer and the transaction it hands to a worker thread.
+        live = turn.bind_current()
+
+        def current():
+            return (settings.intent_enabled() and live() and not studio._closed
+                    and studio.desk.mode == mode and turn.owner.component("life") is studio)
+
         if (source != "request" or action not in options or not current() or type(args) is not dict
                 or not args.keys() <= slots[action].keys()
                 or any(type(v) is not str for k, v in args.items() if k != "separate_text")):

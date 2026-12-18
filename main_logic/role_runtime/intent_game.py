@@ -24,15 +24,17 @@ def _clock(turn, games, guess, *, ready_only=False):
         item = reviews._reviews.get("game_time")
         if item is None or not reviews.valid(item) or not item.issue.matches(issue):
             item = None
-        else:
-            # The game already classified the question. Never buy a second judgment here.
-            reviews._select(item, issue)
+        # A live comparison remains a valid subject even when its cached
+        # judgment is gone. Never start new reasoning on this read-only path.
+        reviews._select(item, issue)
     else:
         item = reviews.offer(issue, source="expression")
     if item is not None:
-        advice = reviews.read(item)
-        if advice and advice.get("suggestion"):
-            return advice["suggestion"]
+        from .review_input import advice_text
+
+        message = advice_text(reviews.read(item))
+        if message:
+            return message
     left = game_issue.live_remaining(guess.conflict)
     if left is not None:
         return f"⏳ {math.ceil(left[0])} s · 🎮 ≤ {math.ceil(left[1])} s"

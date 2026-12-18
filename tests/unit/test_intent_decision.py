@@ -60,6 +60,25 @@ async def test_native_closed_action_never_asks_small_model_or_rehosts(setup):
     assert params["respect_cooldown"] and not params["allow_fallback"]
 
 
+@pytest.mark.parametrize("source", ["none", "request", "context"])
+async def test_native_feedback_only_extracts_args_for_actionable_sources(setup, source):
+    setup.native.return_value = _native("work_feedback", source=source)
+    setup.request.update(options={"work_feedback": "Temporary pacing"}, slots={"work_feedback": {"length": "brief"}})
+    report = dict(REPORT, action="work_feedback", source=source, args={"length": "brief"})
+    setup.chat.return_value.content = json.dumps(report)
+    result = await engine.decide("input", **setup.request)
+    setup.native.assert_awaited_once()
+    if source == "none":
+        assert result is None
+        setup.reader.assert_awaited_once_with("decision")
+        setup.reserve.assert_called_once_with()
+        setup.chat.assert_not_awaited()
+    else:
+        assert result == report
+        setup.chat.assert_awaited_once()
+        assert setup.reserve.call_count == 2
+
+
 async def test_native_then_extract_only_the_selected_schema(setup):
     result = await engine.decide("我想专心七分钟", ui_language="zh-CN", **setup.request)
     assert result == REPORT
@@ -204,6 +223,91 @@ async def test_total_timeout_does_not_start_another_request(setup, monkeypatch):
     assert await engine.decide("Hi", **setup.request) is None
     setup.chat.assert_not_awaited()
     assert setup.reserve.call_count == 1
+
+
+@pytest.mark.parametrize("stage", ["native", "client"])
+async def test_insufficient_shared_time_skips_second_attempt_before_spending(setup, monkeypatch, stage):
+    loop = asyncio.get_running_loop()
+    budget = asyncio.timeout(8)
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: budget)
+
+    def finish(*args, **kwargs):
+        budget.reschedule(loop.time() + 0.1)
+        return _native() if stage == "native" else SimpleNamespace(ainvoke=setup.chat)
+
+    if stage == "native":
+        setup.native.side_effect = finish
+    else:
+        setup.factory.side_effect = finish
+    assert await engine.decide("input", **setup.request) is None
+    setup.reserve.assert_called_once_with()
+    setup.chat.assert_not_awaited()
+    if stage == "native":
+        setup.reader.assert_awaited_once_with("decision")
+
+
+async def test_shared_deadline_cancels_free_request_without_route_backoff(setup, monkeypatch):
+    monkeypatch.setattr(engine, "_free_retry_at", {})
+    setup.configs["recognition"] = dict(CHAT, api_protocol="free", base_url="https://www.lanlan.tech")
+    loop = asyncio.get_running_loop()
+    budget = asyncio.timeout(8)
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: budget)
+
+    async def delayed(*args, **kwargs):
+        budget.reschedule(loop.time())
+        await asyncio.Event().wait()
+
+    setup.chat.side_effect = delayed
+    assert await engine.decide("input", **setup.request) is None
+    assert not engine._free_retry_at
+    assert setup.reserve.call_count == 2
+    setup.chat.assert_awaited_once()
+
+
+def _offer_bookmark(setup):
+    setup.request.update(
+        options={**OPTIONS, "bookmark_save": "Keep a passage"},
+        slots={**SLOTS, "bookmark_save": {"fragment": "Exact substring"}},
+    )
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("fragment", ["文" * 400, '文"\\\n' * 100, "🧭" * 400])
+async def test_long_bookmark_can_return_the_exact_passage_in_one_response(setup, native, fragment):
+    _offer_bookmark(setup)
+    if native:
+        setup.native.return_value = _native("bookmark_save")
+    else:
+        setup.configs["decision"] = {}
+    text = "input:" + fragment
+    report = dict(REPORT, action="bookmark_save", args={"fragment": fragment})
+    setup.chat.return_value.content = json.dumps(report, ensure_ascii=False)
+    assert await engine.decide(text, **setup.request) == report
+    setup.chat.assert_awaited_once()
+    limit = setup.chat.await_args.kwargs["max_completion_tokens"]
+    assert limit == min(1536, len(json.dumps(text, ensure_ascii=False).encode()) + 128)
+    assert setup.reserve.call_count == 1 + int(native)
+
+
+@pytest.mark.parametrize("case", ["ordinary", "different_action", "short"])
+async def test_default_limit_outside_long_bookmark_offer(setup, case):
+    text = "文" * (64 if case == "short" else 400)
+    if case != "ordinary":
+        _offer_bookmark(setup)
+    if case != "different_action":
+        setup.configs["decision"] = {}
+    assert await engine.decide(text, **setup.request) == REPORT
+    assert setup.chat.await_args.kwargs["max_completion_tokens"] == 256
+
+
+@pytest.mark.parametrize("reason", ["length", "max_tokens"])
+async def test_truncated_bookmark_never_reaches_the_writer_even_if_json_parses(setup, reason):
+    _offer_bookmark(setup)
+    setup.native.return_value = _native("bookmark_save")
+    raw = dict(REPORT, action="bookmark_save", args={"fragment": "part"})
+    setup.chat.return_value = SimpleNamespace(content=json.dumps(raw), response_metadata={"finish_reason": reason})
+    assert await engine.decide("input:part" + "文" * 390, **setup.request) is None
+    setup.chat.assert_awaited_once()
 
 
 async def test_all_options_included_or_input_declined(setup):

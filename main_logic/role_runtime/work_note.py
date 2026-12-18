@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from uuid import uuid4
 
+from . import resources, settings
 from .runtime import SessionScope
 
 _LIFETIME = 8 * 3600
@@ -146,6 +147,10 @@ class Bookmark:
         now = desk.clock()
         cooling = self.last_hint is not None and now - self.last_hint < _COOLDOWN
         if op == "on-stuck":
+            # Only semantic decisions can trigger this reminder. A temporarily
+            # busy model may recover, but a disabled route cannot accept a turn.
+            if not settings.intent_enabled() or resources.inference_budget.snapshot()["intent"]["limit"] == 0:
+                return "stuckUnavailable", ""
             if key != "next":
                 return "needNext", ""
             self.on_stuck = True

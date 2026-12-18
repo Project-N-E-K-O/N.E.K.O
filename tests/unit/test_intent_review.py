@@ -129,3 +129,40 @@ async def test_explicit_command_stays_local_and_age_is_measured_at_input(create,
     assert await ask.apply("review_time", {"minutes": 15, "leave_in": 8}, "request") is None
     assert host.last is prior
     reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", ["strategy", "plan"])
+async def test_stage_card_preserves_advice_qualifications_and_question(create, kind):
+    from main_logic.role_runtime import install_work
+    from tests.unit.test_stage_proposal import _work
+
+    def suggest(question, facts):
+        data = json.loads(reply(question, facts))
+        data.update(suggestion="先做一个草稿。", conditions="仅限可以随时停下时。",
+                    uncertainty="剩余时间是估计值。", ask_user="要预留收尾时间吗？")
+        return json.dumps(data)
+
+    owner, host, model = create(reasoner=suggest)
+    install_work.install(owner)
+    _work(owner)
+    item = host.observe("stage_time", source="specialist")
+    await collect(host)
+    _, first = _ask(owner, "这段时间够用吗？")
+    await first.apply("review_stage", {"kind": "facts"}, "request")
+    assert host.last is item
+    _, follow = _ask(owner, "那怎么安排比较好？")
+    card = await follow.apply("review_stage", {"kind": kind}, "request")
+    assert card == "先做一个草稿。\n仅限可以随时停下时。\n剩余时间是估计值。\n要预留收尾时间吗？"
+    model.assert_awaited_once()
+
+
+async def test_receipt_never_splits_conditions_from_the_suggestion():
+    from main_logic.role_runtime.review_input import advice_text
+
+    qualified = {"suggestion": "Try practice", "conditions": "Only if stoppable"}
+    assert advice_text(qualified) == "Try practice\nOnly if stoppable"
+    assert advice_text(dict(qualified, conditions=" ")) is None
+    full = dict(suggestion="a" * 160, conditions="b" * 160, uncertainty="c" * 158)
+    assert len(advice_text(full)) == 480
+    assert advice_text(dict(full, ask_user="?")) is None
+    assert advice_text(dict.fromkeys(full, "🎨" * 130)) is None

@@ -14,7 +14,13 @@ from main_logic.role_runtime import composition, expression, install_work, runti
 from tests.unit.test_installed_work import _say
 from tests.unit.test_proactive_attention import _manager
 from tests.unit.test_proactive_sm_integration import _make_voice_sess
-from tests.unit.test_realtime_proactive_text import _make_client, _sent_events
+from tests.unit.test_realtime_proactive_text import (
+    DUMMY_IMAGE_B64,
+    VisualDeliveryMode,
+    _make_client,
+    _prompt_and_complete,
+    _sent_events,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -171,3 +177,84 @@ async def test_voice_opening_stays_current_until_response_dispatch(monkeypatch, 
     finally:
         await client.close()
         await runtime.close_all([manager, peer])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["native", "cue", "newer", "rejected", "description", "gemini"])
+async def test_final_quiet_gate_retires_only_the_raw_frame_already_sent(monkeypatch, mode):
+    """Withdraw the opening after the image, while the text still awaits admission."""
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    delivered = AsyncMock()
+    monkeypatch.setattr(service, "_increment_proactive_chat_total", delivered)
+    monkeypatch.setattr(service, "_mini_game_invite_count_post_response_chat", Mock())
+    if mode == "gemini":
+        client = _make_client(api_type="gemini", model="gemini-live")
+    elif mode == "description":
+        client = _make_client(api_type="step", model="step-realtime")
+        client._image_recognized_this_turn = True
+        client._image_description = "a tree"
+    else:
+        client = _make_client()
+    manager = _voice_manager(monkeypatch, client)
+    owner = runtime.get_runtime(manager)
+    expression.install(owner)
+    install_work.install(owner)
+    desk = owner.component("work")
+    desk.select("leisure")
+    client._latest_image_b64 = DUMMY_IMAGE_B64
+    client._latest_image_generation = 1
+    client._proactive_image_consumed = False
+    if mode == "cue":
+        client._visual_delivery_mode = VisualDeliveryMode.EXTERNAL_DESCRIPTION
+
+    async def send(raw):
+        event = json.loads(raw)
+        arbiter = client._response_arbiter
+        if event["type"] == "conversation.item.create":
+            if mode == "newer":
+                client._latest_image_generation = 2  # identical bytes, different frame
+            if mode == "rejected":
+                client._route_inject_rejection(_sent_events(client)[0]["event_id"], "image rejected")
+            loop = asyncio.get_running_loop()
+            loop.call_soon(desk.control, "quiet", True)
+            loop.call_soon(arbiter.notify_item_created, {"type": "conversation.item.created", "item": event["item"]})
+        elif event["type"] == "conversation.item.delete":
+            arbiter.notify_item_deleted({"type": "conversation.item.deleted", "item_id": event["item_id"]})
+
+    client.ws.send.side_effect = send
+    if mode == "gemini":
+        client._gemini_session = AsyncMock()
+        client._settle_tools_before_gemini_proactive = AsyncMock(side_effect=lambda: desk.control("quiet", True))
+
+    try:
+        result = await asyncio.wait_for(_open(manager), 3)
+        assert result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_BUSY
+        delivered.assert_not_awaited()
+        assert desk.quiet
+        events = _sent_events(client)
+        assert all(event["type"] != "response.create" for event in events)
+        if mode == "gemini":
+            client._gemini_session.send_realtime_input.assert_awaited_once()
+            client._gemini_session.send_client_content.assert_not_awaited()
+            assert client._proactive_image_consumed
+        elif mode == "description":
+            assert not any(event["type"] == "input_image_buffer.append" for event in events)
+            assert client._image_recognized_this_turn and not client._proactive_image_consumed
+        else:
+            frames = [event for event in events if event["type"] == "input_image_buffer.append"]
+            assert len(frames) == 1
+            persisted = mode in {"native", "cue"}
+            assert client._proactive_image_consumed is persisted
+
+            # A later, permitted opening can only send a newer or rejected frame.
+            desk.control("quiet", False)
+            client.ws.send.reset_mock()
+            client.ws.send.side_effect = None
+            assert await _prompt_and_complete(client, "next opening")
+            resent = [event for event in _sent_events(client) if event["type"] == "input_image_buffer.append"]
+            assert len(resent) == (0 if persisted else 1)
+            client._route_inject_rejection(frames[0]["event_id"], "late image rejection")
+            assert client._proactive_image_consumed is not persisted
+    finally:
+        await client.close()
+        await runtime.close_all([manager])

@@ -120,16 +120,17 @@ async def test_mixed_or_disabled_reads_remain_ordinary_text(chat, monkeypatch, c
 
 
 @pytest.mark.parametrize(
-    "sent,feedback,palette,expected",
+    "sent,feedback,palette,layout,expected",
     [
-        (True, "这次标题很好下次用蓝色", "blue", {"next_palette": "blue"}),
-        (True, "下一幅想试试薄荷绿，沿用刚才那个风格。", "mint", {"next_palette": "mint"}),
-        (True, "这次标题很好", None, {}),
-        (False, "这次标题很好下次用蓝色", "blue", {}),
+        (True, "这次标题很好下次用蓝色", "blue", False, {"next_palette": "blue"}),
+        (True, "下一幅想试试薄荷绿，沿用刚才那个风格。", "mint", False, {"next_palette": "mint"}),
+        (True, "下次用橙色。字和画分开排。", "orange", True, {"next_palette": "orange"}),
+        (True, "这次标题很好", None, False, {}),
+        (False, "这次标题很好下次用蓝色", "blue", False, {}),
     ],
 )
 async def test_cover_feedback_requires_a_sent_card_and_a_color_request(
-    chat, monkeypatch, sent, feedback, palette, expected,
+    chat, monkeypatch, sent, feedback, palette, layout, expected,
 ):
     """The server sees socket completion, not a client render acknowledgement."""
     from starlette.websockets import WebSocketState
@@ -141,7 +142,7 @@ async def test_cover_feedback_requires_a_sent_card_and_a_color_request(
     # a cover that was never sent to the user.
     decide = AsyncMock(return_value=None if palette is None else {
         "action": "life_feedback", "source": "request", "confidence": 0.96,
-        "args": {"palette": palette},
+        "args": {"palette": palette, "separate_text": layout},
     })
     monkeypatch.setattr(intent_decision, "decide", decide)
     manager = chat.manager
@@ -184,6 +185,9 @@ async def test_cover_feedback_requires_a_sent_card_and_a_color_request(
         assert len(cards) == (2 if expected else 1)
         if expected:
             assert cards[1]["blocks"][0]["type"] == "text"
+            if layout:
+                receipt = cards[1]["blocks"][0]["text"]
+                assert "橙色" in receipt and "未保存版式" in receipt
     finally:
         await chat.aclose()
 
@@ -381,4 +385,89 @@ async def test_natural_palette_write_requires_the_same_confirmed_target(chat, mo
             status = manager.render_chat_blocks.await_args.args[0][0]["text"]
             assert "没有修改" in status
     finally:
+        await chat.aclose()
+
+
+@pytest.mark.parametrize("cancel_at", ["queued", "transaction", None])
+async def test_existing_writer_obeys_the_confirmed_actions_lifetime(chat, monkeypatch, cancel_at):
+    """The older writer outlives a timed-out caller, without a new user input."""
+    import threading
+    from starlette.websockets import WebSocketState
+
+    from main_logic import intent_decision
+    from main_logic.role_runtime import intent_confirm
+
+    monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+    manager, studio = chat.manager, chat.component("life")
+    ledger = HobbyLedger(*studio.identity)
+    ledger.prefer("palette", "orange")
+    questions = asyncio.Queue()
+
+    async def send(frame):
+        if frame["type"] == "nekopower_question" and frame.get("question"):
+            questions.put_nowait(frame)
+
+    manager.websocket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_json=send)
+    monkeypatch.setattr(intent_decision, "decide", AsyncMock(return_value={
+        "action": "life_prefer", "source": "request", "confidence": 0.97,
+        "args": {"scope": "future", "field": "palette", "value": "blue"},
+    }))
+
+    blocked, queued, release, writing = (asyncio.Event() for _ in range(4))
+    proceed = threading.Event()
+    loop = asyncio.get_running_loop()
+    perform, submit, prefer = studio._perform, studio._submit, HobbyLedger.prefer
+
+    async def hold_first(change):
+        if not blocked.is_set():
+            blocked.set()
+            await release.wait()
+        await perform(change)
+
+    def submitted(change):
+        submit(change)
+        if change.authorized is not None:
+            queued.set()
+
+    def before_transaction(book, *args, **kwargs):
+        loop.call_soon_threadsafe(writing.set)
+        assert proceed.wait(5)
+        return prefer(book, *args, **kwargs)
+
+    try:
+        await manager._process_stream_input(_input(data="/neko preferences"))
+        await studio.settle()
+        monkeypatch.setattr(studio, "_perform", hold_first)
+        monkeypatch.setattr(studio, "_submit", submitted)
+        monkeypatch.setattr(HobbyLedger, "prefer", before_transaction)
+        await manager._process_stream_input(_input(data="/neko desk", request_id="old-read"))
+        await asyncio.wait_for(blocked.wait(), 3)
+        writer = studio._worker
+        await manager._process_stream_input(_input(data="往后封面我都想用蓝色。", request_id="change"))
+        card = await asyncio.wait_for(questions.get(), 3)
+        assert intent_confirm.answer(card["task_id"], {"question_id": card["question_id"], "choice": "yes"},
+                                     {manager.lanlan_name: manager})
+        await asyncio.wait_for(queued.wait(), 3)
+        assert studio._worker is writer
+        task = chat.component("expression").intent_task
+        if cancel_at != "queued":
+            release.set()
+            await asyncio.wait_for(writing.wait(), 3)
+        if cancel_at:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        release.set()
+        proceed.set()
+        await studio.settle()
+        if cancel_at:
+            manager.render_chat_blocks.assert_not_awaited()
+            assert ledger.preferences() == {"palette": "orange"}
+            assert writing.is_set() == (cancel_at == "transaction")
+        else:
+            await task
+            manager.render_chat_blocks.assert_awaited_once()
+            assert ledger.preferences() == {"palette": "blue"}
+    finally:
+        release.set()
+        proceed.set()
         await chat.aclose()

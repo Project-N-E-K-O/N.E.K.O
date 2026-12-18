@@ -21,6 +21,7 @@ from utils.free_route import free_route_region
 
 logger = logging.getLogger(__name__)
 TIMEOUT_SECONDS = 8.0
+_MIN_SECOND_REQUEST_SECONDS = 1.0
 MAX_OPTIONS = 32
 MIN_CONFIDENCE = 0.8
 _FREE_BACKOFF_SECONDS = 300
@@ -97,16 +98,22 @@ def _parse(raw, options, slots, selected):
     return result
 
 
-def _service_failure(exc, deadline):
-    if isinstance(exc, asyncio.CancelledError):
-        return deadline.expired()
+def _service_failure(exc):
     from httpx import HTTPStatusError, TransportError
     from openai import APIConnectionError, APIStatusError
 
     return isinstance(exc, (TimeoutError, TransportError, HTTPStatusError, APIConnectionError, APIStatusError))
 
 
-async def _recognize(manager, state, options, slots, selected, language, admit, deadline):
+def _output_limit(text, slots, selected):
+    # Only an available literal passage can require copying a long part of the input.
+    if (len(text) <= 64 or "fragment" not in slots.get("bookmark_save", {})
+            or (selected and selected["action"] != "bookmark_save")):
+        return 256
+    return min(1536, max(256, len(_compact(text).encode("utf-8")) + 128))
+
+
+async def _recognize(manager, state, options, slots, selected, language, admit):
     from utils.llm_client import HumanMessage, SystemMessage
     from utils.llm_client.warm_pool import get_warm_chat_llm
     from utils.token_tracker.call_context import llm_call_context
@@ -120,6 +127,7 @@ async def _recognize(manager, state, options, slots, selected, language, admit, 
     route = (free_route_region(True, cfg.get("base_url")) or "other") if free else None
     if route and time.monotonic() < _free_retry_at.get(route, 0.0):
         return None
+    output_limit = _output_limit(state["message"], slots, selected)
     if selected:
         key = selected["action"]
         state = dict(state, action=key, source=selected["source"], description=options[key], slots=slots[key])
@@ -138,15 +146,16 @@ async def _recognize(manager, state, options, slots, selected, language, admit, 
     try:
         with llm_call_context("role_intent"):
             response = await llm.ainvoke(  # noqa: LLM_INPUT_BUDGET  # Bounded state, turn and option schema.
-                messages, max_completion_tokens=256, timeout=TIMEOUT_SECONDS,
+                messages, max_completion_tokens=output_limit, timeout=TIMEOUT_SECONDS,
             )
-    except (Exception, asyncio.CancelledError) as exc:
-        if route and _service_failure(exc, deadline):
+    except Exception as exc:
+        if route and _service_failure(exc):
             _free_retry_at[route] = time.monotonic() + _FREE_BACKOFF_SECONDS
             logger.info("Role intent unavailable on %s, backing off for %d s", route, _FREE_BACKOFF_SECONDS)
         raise
     # A delivered but unusable answer belongs to this turn alone.
-    if getattr(response, "tool_calls", None):
+    metadata = getattr(response, "response_metadata", None) or {}
+    if metadata.get("finish_reason") in ("length", "max_tokens") or getattr(response, "tool_calls", None):
         return None
     return _parse(response.content, options, slots, selected)
 
@@ -183,9 +192,10 @@ async def decide(
             selected = None
             # A rehost sends one request per question and only supports A-Z.
             # Use the site's single JSON call when native selection is unavailable.
-            if routing.site_question_would_send(
+            tried_native = routing.site_question_would_send(
                 routing.SITE_ROLE_INTENT, decision_config=decision, chat_config=None, rehost=False,
-            ):
+            )
+            if tried_native:
                 questions = {
                     "action": ChoiceQuestion(ACTION_QUESTION, {**options, **SKIP}),
                     "source": ChoiceQuestion(SOURCE_QUESTION, SOURCES),
@@ -207,9 +217,18 @@ async def decide(
                     selected = _native_selection(response.answers, options)
                     if not selected or not slots.get(selected["action"]):
                         return selected
-            if not current():
+
+            # A slow decision or pooled-client setup can leave too little time
+            # for a second request. Check again just before spending its slot.
+            def enough_time():
+                remaining = deadline.when() - asyncio.get_running_loop().time()
+                return remaining >= _MIN_SECOND_REQUEST_SECONDS if tried_native else remaining > 0
+
+            if not current() or not enough_time():
                 return None
-            result = await _recognize(manager, state, options, slots, selected, ui_language, admit, deadline)
+            result = await _recognize(
+                manager, state, options, slots, selected, ui_language, lambda: enough_time() and admit(),
+            )
             return result if current() else None
     except Exception as exc:
         # A provider error can contain user input. Only record its type.

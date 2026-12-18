@@ -27,10 +27,14 @@ class Turn:
     revision: int
     can_read_advice: bool = field(default=True, kw_only=True)
     speech_rotation: tuple[str | None, str] | None = field(default=None, kw_only=True, repr=False)
+    input_speech_id: str | None = field(init=False, repr=False, compare=False)
     _scope: SessionScope = field(init=False, repr=False, compare=False)
     _reload_generation: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        # Text prepares local readers before rotating speech. Its background
+        # decision must bind to the same preceding speech, even after rotation.
+        object.__setattr__(self, "input_speech_id", getattr(self.owner.manager, "current_speech_id", None))
         object.__setattr__(self, "_reload_generation", self.owner.reload_generation)
         object.__setattr__(self, "_scope", SessionScope(self.owner))
 
@@ -45,7 +49,14 @@ class Turn:
             _action_guard.reset(token)
 
     def current(self) -> bool:
+        return self._current(_action_guard.get())
+
+    def bind_current(self) -> Callable[[], bool]:
+        """Keep this action's weak guard when work is queued on an older task."""
         guard = _action_guard.get()
+        return lambda: self._current(guard)
+
+    def _current(self, guard) -> bool:
         if guard is not None and guard[0] is self._scope:
             live = guard[1]()
             if live is None or not live():
