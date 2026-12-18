@@ -26,6 +26,11 @@
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/model-profiler.css?v={{ static_asset_version | default('0') }}">
+    {# A running server may have indexed its versioned assets before the salon bundle existed. #}
+    {% set salon_revision = 'salon-36' %}
+    <link rel="stylesheet" href="/static/css/wardrobe.css?v={{ static_asset_version | default('0') }}-{{ salon_revision }}">
+    <script defer src="/static/js/model_manager/live-editors.js?v={{ salon_revision }}"></script>
+    <script defer src="/static/js/model_manager/wardrobe.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
@@ -65,8 +70,63 @@
         </div>
     </header>
 
-    <!-- 左侧浮动玻璃工作台：单块整面卡片 + 细线分区，避免碎盒套娃与胶囊堆砌 -->
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+        <symbol id="salon-cat" viewBox="0 0 44 40">
+            <path fill="currentColor" fill-rule="evenodd" d="M3 26Q2 13 6 1l10 7q6-2 12 0L38 1q4 12 3 25l3 8-9-5q-1 8-13 9-12-1-13-9l-9 5zM8 7l-1 9 6-5zm28 0 1 9-6-5zM11 23v5q1 8 11 8t11-8v-5l-6-6 2 6h-9l-5-6 2 6z"/>
+        </symbol>
+    </svg>
+    <div class="salon-tools" role="group" aria-label="角色外形">
+        <button type="button" data-view="looks" title="皮肤切换" aria-label="皮肤切换">✧</button>
+        <button type="button" data-view="settings" title="模型管理" aria-label="模型管理"><svg><use href="#salon-cat"/></svg></button>
+    </div>
+    <nav class="holo-rail" hidden>
+        <button type="button" data-target=".mm-section--model"><svg><use href="#salon-cat"/></svg><span>角色</span></button>
+        <button type="button" data-target=".mm-section--preview"><svg class="pose-icon" viewBox="0 0 24 24"><circle cx="12" cy="4" r="3" fill="currentColor" stroke="none"/><path d="M3 9h18M12 9v5l-5 7m5-7 5 7" stroke-width="3.5"/></svg><svg class="touch-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8a6 6 0 0 1 12 0M7 8a3 3 0 0 1 6 0M9 14V8a1.5 1.5 0 0 1 3 0v4l5 1a3 3 0 0 1 2.4 3.5L18.5 21H10l-5-6a1.6 1.6 0 0 1 2.3-2.2L9 14Z"/></svg><span>预设</span></button>
+        <button type="button" data-target="#emotion-config-btn"><svg viewBox="0 0 24 24"><path d="M12 21 3 12C-3 4 7 0 12 6c5-6 15-2 9 6Z M2 12h6l2-3 3 6 2-3h7"/></svg><span>情感</span></button>
+        <button type="button" data-target="#parameter-editor-btn"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 18 0c0 14-18 14-18 0ZM8 10v2m8-2v2m-6 4q2 2 4 0"/></svg><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4"/></svg><span>捏脸</span></button>
+        <button type="button" data-target="#profiler-mount"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M3 12h5l2-4 4 8 2-4h5"/></svg><span>性能</span></button>
+    </nav>
+    <nav class="holo-rail png-rail" hidden>
+        <button type="button" data-view="looks"><svg><use href="#salon-cat"/></svg><span>角色</span></button>
+        <button type="button" data-view="preview"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 8l6 4-6 4z"/></svg><span>预览</span></button>
+        <button type="button" data-view="placement"><svg viewBox="0 0 24 24"><path d="M2 12h20M12 2v20M9 5l3-3 3 3M5 9l-3 3 3 3M19 9l3 3-3 3M9 19l3 3 3-3"/></svg><span>位置</span></button>
+    </nav>
     <aside id="sidebar" class="mm-sidebar">
+        <section class="salon-card">
+            <div class="salon-info">
+                <div class="salon-picker">
+                    <svg viewBox="0 0 24 24"><path d="M3 12V3l6 4h6l6-4v12q0 6-9 6t-9-6zM8 12v1m8-1v1m-6 3q2 2 4 0"/></svg>
+                    <span class="salon-name"></span>
+                </div>
+                <button type="button" class="salon-binding" aria-haspopup="dialog" disabled>关联角色卡</button>
+                <button type="button" class="salon-folder" title="导入皮肤模型" data-action="upload-btn">
+                    <svg viewBox="0 0 24 24"><path d="M2 20V4h7l3 3h9v4M2 20l3-9h18l-3 9Z"/></svg>
+                </button>
+                <button type="button" class="salon-delete" title="删除模型" data-action="delete-model-btn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+                </button>
+            </div>
+            <div class="salon-heading"><span>皮肤切换</span><button type="button" class="skin-add">＋ 添加皮肤</button>
+                <button type="button" data-view="settings">模型管理</button>
+                <div class="skin-pages">
+                    <button type="button" aria-label="上一组皮肤">‹</button>
+                    <button type="button" aria-label="下一组皮肤">›</button>
+                </div></div>
+            <div class="holo-forms" aria-label="皮肤切换"></div>
+        </section>
+        <div class="salon-characters">
+            <div class="salon-heading">
+                <span>切换角色</span>
+                <strong class="salon-current"></strong>
+                <button type="button" class="salon-add">＋ 添加角色</button>
+                <button type="button" class="salon-manage" title="角色卡管理" aria-haspopup="dialog">角色卡管理 ↗</button>
+            </div>
+            <div class="salon-carousel">
+                <button type="button" title="上一组" aria-label="上一组">‹</button>
+                <div class="salon-list"></div>
+                <button type="button" title="下一组" aria-label="下一组">›</button>
+            </div>
+        </div>
         <!-- 隐藏文件选择器集合 -->
         <input type="file" id="model-upload" webkitdirectory directory multiple hidden>
         <input type="file" id="pngtuber-model-upload" webkitdirectory directory multiple hidden>
@@ -80,6 +140,11 @@
 
         <!-- 顶置分类切换（直切 Live2D / 3D模型 / PNGTuber，无多余冗余标题） -->
         <div class="mm-workbench-head">
+            <div class="salon-title">
+                <span aria-hidden="true">✦</span>
+                <h2 data-i18n="live2d.manager">Live2D 模型管理</h2>
+                <h2 data-i18n="live2d.touchAnim.title">触摸动画配置</h2>
+            </div>
             <div class="nk-seg mm-type-seg" id="model-type-seg" role="tablist" data-i18n-aria="live2d.modelType" aria-label="模型类型">
                 <button type="button" class="mm-type-seg-btn active" data-model-type-tab="live2d" role="tab" aria-selected="true" tabindex="0">Live2D</button>
                 <button type="button" class="mm-type-seg-btn" data-model-type-tab="live3d" role="tab" aria-selected="false" tabindex="-1" data-i18n="live2d.modelType3d">3D模型</button>
@@ -111,7 +176,15 @@
 
             <!-- 分区 1：当前模型与资源库（首屏主角；危险删除退至区头行尾，导入与工坊全宽对称） -->
             <section class="mm-section mm-section--model" aria-labelledby="mm-card-model-heading">
+                <div class="salon-intent" hidden>
+                    <button type="button" data-view="looks">‹ 返回</button>
+                    <strong></strong>
+                </div>
                 <div class="mm-section-head">
+                    <div class="salon-formats">
+                        <button type="button" data-format="vrm">VRM</button>
+                        <button type="button" data-format="mmd">MMD</button>
+                    </div>
                     <span id="mm-card-model-heading" class="mm-section-title" data-i18n="live2d.selectModel">选择模型</span>
                     <button id="delete-model-btn" class="nk-btn nk-btn--danger mm-header-danger-btn mm-delete-btn" type="button" aria-label="删除模型" data-i18n-title="live2d.deleteModel" data-i18n-aria="live2d.deleteModel">
                         <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.deleteModel" alt="">
@@ -198,6 +271,7 @@
             <section class="mm-section mm-section--preview" aria-labelledby="mm-card-preview-heading">
                 <div class="mm-section-head">
                     <span id="mm-card-preview-heading" class="mm-section-title" data-i18n="live2d.motionPreview">动作预览</span>
+                    <button class="salon-light" type="button" data-view="lighting">打光设置 ↗</button>
                 </div>
 
                 <!-- Live2D 动作选择与播放 -->
@@ -238,12 +312,15 @@
                     </div>
                 </div>
 
-                <!-- Live2D 常驻表情（低频附说明项默认折叠，首屏不堆砌） -->
+                <!-- Live2D 常驻表情 -->
                 <details id="persistent-disclosure" class="mm-disclosure mm-live2d-only">
                     <summary class="mm-disclosure__summary">
                         <span class="mm-disclosure__icon" aria-hidden="true"></span>
-                        <span class="mm-disclosure__title" data-i18n="live2d.selectPersistentExpression">选择常驻表情</span>
-                        <span class="mm-disclosure__dot" aria-hidden="true"></span>
+                        <span class="mm-disclosure__title" data-i18n="live2d.persistentTitle">常驻表情</span>
+                        <span class="persistent-status" role="status">
+                            <span data-i18n="live2d.persistentUnset">未设置</span>
+                            <span data-i18n="live2d.persistentSet">已设置</span>
+                        </span>
                         <span class="mm-disclosure__caret" aria-hidden="true"></span>
                     </summary>
                     <div class="mm-disclosure__body">
@@ -386,6 +463,7 @@
                 <div class="settings-section-header vrm-section-header">
                     <span class="settings-section-badge vrm-badge-label">VRM</span>
                     <span class="settings-section-title" data-i18n="vrm.settingsTitle">VRM 模型设置</span>
+                    <button type="button" id="vrm-reset-lighting" class="nk-btn nk-btn--secondary nk-btn--sm lighting-reset" data-i18n="vrm.lighting.resetLighting">重置默认</button>
                 </div>
 
                 <div class="control-group" id="vrm-lighting-group" style="display:none;">
@@ -498,6 +576,7 @@
                 <div class="settings-section-header mmd-section-header">
                     <span class="settings-section-badge mmd-badge-label">MMD</span>
                     <span class="settings-section-title" data-i18n="mmd.settingsTitle">MMD 模型设置</span>
+                    <button type="button" id="mmd-reset-lighting" class="nk-btn nk-btn--secondary nk-btn--sm lighting-reset" data-i18n="vrm.lighting.resetLighting">重置默认</button>
                 </div>
 
                 <!-- MMD 光照设置 -->
@@ -598,12 +677,35 @@
             </div><!-- /mmd-settings-section -->
 
             <!-- 分区 5：性能分析器（融入整卡底部，默认折叠） -->
+            <section class="mm-section png-placement">
+                <div class="salon-heading"><span>大小与位置</span><button type="button" data-reset-png>重置</button></div>
+                {% for field, label in [('scale','模型大小'), ('offsetX','水平偏移'), ('offsetY','垂直偏移')] %}
+                <div data-placement="{{ field }}">
+                    <span>{{ label }}</span>
+                    <button type="button" data-step="-1" aria-label="{{ label }} −">−</button>
+                    <output></output>
+                    <button type="button" data-step="1" aria-label="{{ label }} +">+</button>
+                </div>
+                {% endfor %}
+                <p>拖动模型调整位置，滚轮调整大小。保存设置后应用。</p>
+            </section>
             <div id="profiler-mount" class="control-group mm-section mm-section--profiler mm-profiler-group"></div>
 
         </div><!-- /sidebar-controls -->
 
+        <section id="live-editor" hidden>
+            <div class="le-head"><button type="button" class="le-back" data-view="looks" aria-label="返回 / Back">‹</button><strong></strong><button type="button" class="le-reset"></button></div>
+            <div class="le-meta"><span></span><button type="button" class="le-zoom" hidden></button><small>Live2D</small></div>
+            <div class="le-body"></div>
+            <div class="le-note" role="status"></div>
+        </section>
         <!-- 底部吸底主操作脚栏：全屏唯一点亮主按钮（保存设置） -->
         <div class="mm-sidebar-footer">
+            <button class="holo-center nk-btn nk-btn--secondary" type="button" title="居中预览">
+                <svg viewBox="0 0 20 20"><path d="M2 7V2h5m6 0h5v5m0 6v5h-5m-6 0H2v-5"/></svg>
+                <span>居中预览</span>
+            </button>
+            <button type="button" class="le-save nk-btn nk-btn--primary" hidden></button>
             <div class="control-group" id="emotion-manager-group">
                 <div id="save-position-wrapper" class="mm-save-wrapper">
                     <button id="save-position-btn" class="nk-btn nk-btn--primary nk-btn--block mm-save-btn" type="button" disabled data-i18n-title="live2d.saveSettings">
@@ -740,8 +842,8 @@
     {% if model_workshop_enabled | default(false) %}
     <script src="/static/js/model_manager/model-workshop.js?v={{ static_asset_version | default('0') }}"></script>
     {% endif %}
-    <script src="/static/js/model_manager/page-controller.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/js/model_manager/background-model-drag.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/page-controller.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
+    <script src="/static/js/model_manager/background-model-drag.js?v={{ static_asset_version | default('0') }}-{{ salon_revision }}"></script>
     <script src="/static/js/model_manager/window-lifecycle.js?v={{ static_asset_version | default('0') }}"></script>
 
     <!-- 性能分析器 -->
@@ -807,7 +909,7 @@
     <script src="/static/tutorial/core/lifecycle-state-store.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/tutorial/core/page-tutorial-manager.js?v={{ static_asset_version | default('0') }}"></script>
     <link rel="stylesheet" href="/static/css/touch-config.css">
-    <script src="/static/touch-config.js"></script>
+    <script src="/static/touch-config.js?v={{ salon_revision }}"></script>
     <!-- 初始化 -->
     <script>
         document.addEventListener('DOMContentLoaded', function() {

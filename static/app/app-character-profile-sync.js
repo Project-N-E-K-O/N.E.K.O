@@ -36,6 +36,31 @@
         panel.className = 'neko-dialog';
         panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-labelledby', id + '-title');
+        if (titleKey === 'cloudImport' && document.body.classList?.contains('character-card-manager-page')) {
+            panel.classList.add('cloud-import');
+            var surface = document.createElement('div');
+            surface.className = 'cloud-import-surface ccm-modal-dialog ccm-modal-dialog--choice';
+            var heading = document.createElement('div');
+            heading.className = 'ccm-modal-title';
+            heading.id = id + '-title';
+            heading.textContent = text(titleKey);
+            surface.appendChild(heading);
+            panel.appendChild(surface);
+            // Older desktop webviews lack native light dismissal. Require both
+            // ends of the gesture to be outside so dragging across the edge is safe.
+            panel.setAttribute('closedby', 'any');
+            if (!('closedBy' in panel)) {
+                var startedOutside = false;
+                panel.addEventListener('pointerdown', function (event) {
+                    startedOutside = event.target === panel && event.button === 0;
+                });
+                panel.addEventListener('click', function (event) {
+                    if (startedOutside && event.target === panel) panel.close();
+                    startedOutside = false;
+                });
+            }
+            return panel;
+        }
         var header = document.createElement('div'); header.className = 'chat-sync-dialog-header';
         var icon = document.createElement('img'); icon.src = '/static/icons/set_on.png'; icon.alt = '';
         var title = document.createElement('h2'); title.id = id + '-title'; title.textContent = text(titleKey);
@@ -132,19 +157,22 @@
         // binds, enables or creates a local character.
         if (dialog || promptDialog) return;
         var panel = openDialog('cloudImport'), state = document.createElement('p');
-        state.className = 'chat-sync-status'; state.textContent = text('working');
-        state.setAttribute('role', 'status'); panel.appendChild(state);
-        var rolesList = document.createElement('div'); rolesList.className = 'chat-sync-role-list'; panel.appendChild(rolesList);
-        var actions = document.createElement('div'); actions.className = 'chat-sync-actions'; panel.appendChild(actions);
+        var surface = panel.querySelector('.cloud-import-surface');
+        var content = surface || panel;
+        var secondary = surface ? 'nk-btn nk-btn--secondary' : 'chat-sync-button chat-sync-secondary';
+        state.className = surface ? 'ccm-modal-desc' : 'chat-sync-status'; state.textContent = text('working');
+        state.setAttribute('role', 'status'); content.appendChild(state);
+        var rolesList = document.createElement('div'); rolesList.className = 'chat-sync-role-list'; content.appendChild(rolesList);
+        var actions = document.createElement('div'); actions.className = 'chat-sync-actions'; content.appendChild(actions);
         var close = document.createElement('button'); close.textContent = text('close'); close.type = 'button';
-        close.className = 'chat-sync-button chat-sync-secondary';
+        close.className = secondary;
         close.addEventListener('click', function () { panel.close(); }); actions.appendChild(close);
         try {
             var roles = await api('/cloud/characters');
             state.textContent = roles.characters.length ? '' : text('cloudEmpty');
             roles.characters.forEach(function (role) {
                 var choose = document.createElement('button'); choose.type = 'button'; choose.textContent = role.displayName;
-                choose.className = 'chat-sync-button chat-sync-secondary';
+                choose.className = surface ? 'ccm-choice-btn' : secondary;
                 choose.addEventListener('click', async function () {
                     choose.disabled = true;
                     try {
@@ -152,11 +180,11 @@
                         // A closed dialog cannot issue a late import request.
                         if (dialog !== panel) return;
                         var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
-                        var section = document.createElement('section'); section.dataset.profilePreview = 'true'; panel.insertBefore(section, actions);
+                        var section = document.createElement('section'); section.dataset.profilePreview = 'true'; content.insertBefore(section, actions);
                         if (!head.profile) { section.textContent = text('cloudProfileEmpty'); return; }
                         preview(section, head.profile);
                         var create = document.createElement('button'); create.type = 'button'; create.textContent = text('cloudCreate');
-                        create.className = 'chat-sync-button';
+                        create.className = surface ? 'nk-btn nk-btn--primary' : 'chat-sync-button';
                         create.addEventListener('click', async function () {
                             create.disabled = true;
                             try {

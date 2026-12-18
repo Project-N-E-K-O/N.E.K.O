@@ -1,0 +1,561 @@
+#salon-3d-emotion {display:none}
+.settings-section-header .lighting-reset {margin-inline-start:auto;flex:none}
+.salon-formats,.salon-light,.salon-card,.salon-characters,.salon-tools,.holo-rail,.holo-center { display:none }
+#sidebar .png-placement,#sidebar .salon-title,.holo-rail .touch-icon {display:none}
+body:has(#sidebar.mode-live2d) .holo-rail .pose-icon {display:none}
+body:has(#sidebar.mode-live2d) .holo-rail .touch-icon {display:block}
+.holo-rail button:disabled {opacity:.5;cursor:default}
+@media (min-width:850px) and (min-height:520px) {
+    body.model-manager-page:has(#sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) {
+        --unit:min(1vw,1.8vh);
+        --card:clamp(280px,min(31vw,49vh),480px);
+        --pad:5vw;
+        --panel-top:clamp(7vh,calc(50vh - var(--card) * .66 - 50px),19vh);
+        --salon-tint:color-mix(in srgb,var(--nk-bg) 36%,transparent);
+        background:var(--nk-bg);
+    }
+    body.model-manager-page:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber))::before {
+        background:linear-gradient(var(--salon-tint),var(--salon-tint)),url('../assets/wardrobe/salon.png') 0 0/108% 100%;
+        opacity:1;mix-blend-mode:normal;animation:none;filter:blur(1.6px);
+    }
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .mm-page-header {
+        position:fixed;inset:0 0 auto;height:7vh;background:none;box-shadow:none;border:none;
+        pointer-events:none;
+    }
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .mm-page-header::after,
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .mm-header-lead h2,
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) #back-text {display:none}
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .mm-header-actions {width:100%;justify-content:space-between}
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) #backToMainBtn {
+        position:fixed;top:1.8vh;left:2.6vw;width:48px;height:46px;
+        pointer-events:auto;background:none;box-shadow:none;
+    }
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) #backToMainBtn::before {
+        content:"❮✧";font:var(--nk-type-page-title);color:var(--nk-primary-ink);background:none;mask:none;
+        width:auto;height:auto;-webkit-text-stroke:1px var(--nk-line);
+    }
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .neko-window-controls {position:fixed;right:1vw;top:0;pointer-events:auto;opacity:.45}
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .neko-window-controls:hover {opacity:1}
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .mm-header-lead {position:fixed;left:10vw;top:3vh;max-width:43vw}
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) #status:not([data-tone=error],[data-tone=warning]) {animation:salon-status 5s forwards}
+    @keyframes salon-status {80% {opacity:1} 100% {opacity:0}}
+    .holo-rail:not([hidden]),body:has(#sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .salon-tools {
+        display:flex;flex-direction:column;position:fixed;z-index:var(--nk-z-dock);align-items:center;
+    }
+    .holo-rail:not([hidden]) {
+        top:16.5%;left:2.55%;height:58.5%;width:clamp(55px,6vw,98px);
+        justify-content:space-evenly;padding-block:2vh;background:var(--nk-surface-1);border:1px solid var(--nk-card-edge);
+        border-radius:60px;box-shadow:var(--nk-card-shadow);
+    }
+    .holo-rail::before,.holo-rail::after {
+        content:"✦";font:clamp(32px,3.6vw,56px)/1 var(--nk-font-display);color:var(--nk-primary-ink);
+        -webkit-text-stroke:2px var(--nk-card-edge);position:absolute;top:0;translate:0 -72%;pointer-events:none;
+    }
+    .holo-rail::after {top:100%;translate:0 -28%}
+    .holo-rail button,.salon-tools button,#sidebar :is(.salon-card,.salon-characters) button {
+        padding:0;border:none;background:none;cursor:pointer;font:inherit;color:inherit;
+    }
+    .holo-rail button {
+        display:grid;place-items:center;width:82%;height:17%;border-radius:24%;
+        font:var(--nk-type-label);letter-spacing:var(--nk-type-label-track);color:var(--nk-ink-2);padding:3px;
+    }
+    .holo-rail button:hover {background:var(--nk-primary-soft)}
+    .holo-rail button[aria-pressed=true],.salon-tools button[aria-pressed=true] {
+        background:var(--nk-lit);color:var(--nk-on-lit);box-shadow:var(--nk-lit-shadow),var(--nk-lit-glow);
+    }
+    .holo-rail svg,.salon-info svg,.holo-center svg {
+        height:min(2.65vw,4.3vh);width:100%;fill:none;stroke:currentColor;stroke-width:1.6;
+        stroke-linecap:round;stroke-linejoin:round;
+    }
+    .holo-rail svg:has(use) {stroke:none}
+    body:has(:is(.mode-live2d,.mode-vrm,.mode-pngtuber)) .salon-tools {
+        right:calc(var(--card) + var(--pad) + 1.65vw);top:var(--panel-top);gap:1.5vh;
+    }
+    .salon-tools button {
+        width:clamp(38px,3.8vw,66px);aspect-ratio:1;border-radius:50%;background:var(--nk-surface-1);
+        display:grid;place-items:center;font:500 clamp(26px,2.9vw,50px)/1 var(--nk-font-display);
+        color:var(--nk-primary-ink);box-shadow:var(--nk-card-shadow);
+    }
+    .salon-tools button[aria-pressed=true] {color:var(--nk-primary-ink)}
+    .salon-tools svg {width:2.35vw;height:2.35vw}
+    #sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber) {
+        top:8vh;left:auto;right:var(--pad);width:max(312px,var(--card));max-height:88vh;
+        background:var(--nk-surface-1);border-radius:20px;border:1px solid var(--nk-card-edge);box-shadow:var(--nk-card-shadow);
+    }
+    #sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber)[data-salon] {
+        top:var(--panel-top);width:var(--card);
+        height:min(calc(100vh - 2 * var(--panel-top)),calc(var(--card) * .8 + 22vh + 100px));
+        gap:var(--space);--space:clamp(10px,2.2vh,24px);
+        background:none;box-shadow:none;border:none;border-radius:0;overflow:visible;
+        pointer-events:none;animation:none;backdrop-filter:none;
+        font:var(--nk-type-hint);letter-spacing:var(--nk-type-hint-track);color:var(--nk-ink);
+    }
+    /* The rail and header already provide all three shortcuts in the wide layout. */
+    #sidebar.mode-live2d .mm-section--links {display:none !important}
+    #sidebar.mode-live2d:is([data-salon=settings],[data-salon=touch]) #sidebar-controls {
+        --row:clamp(32px,4vh,38px);
+        --rhythm:clamp(7px,1vh,10px);
+        --section-pad:clamp(10px,1.4vh,16px);
+
+    }
+    #sidebar.mode-live2d .mm-section:is(.mm-section--model,.mm-section--preview) {
+        flex:none;padding:var(--section-pad) var(--mm-pad-x);gap:var(--rhythm);border:0;
+    }
+    #sidebar.mode-live2d .mm-section.mm-section--model {padding-bottom:0}
+    #sidebar.mode-live2d .mm-section--model::after {
+        content:"";height:1px;background:var(--nk-line);margin-top:calc(var(--section-pad) - var(--rhythm));
+    }
+    #sidebar.mode-live2d .mm-section-title {
+        font:var(--nk-type-hint);letter-spacing:var(--nk-type-hint-track);color:var(--nk-ink);
+    }
+    #sidebar.mode-live2d :is(.mm-select-trigger,.mm-action-btn,.mm-play-btn) {
+        height:var(--row);min-height:var(--row);font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);
+    }
+    #sidebar.mode-live2d .mm-play-btn {width:var(--row);flex:0 0 var(--row)}
+    #sidebar.mode-live2d :is(.mm-inline-row,.mm-model-actions) {gap:var(--rhythm)}
+    #sidebar.mode-live2d .mm-select-trigger {border-color:var(--nk-line)}
+    #sidebar.mode-live2d .mm-select-trigger:hover {border-color:var(--nk-primary)}
+    #sidebar.mode-live2d .mm-select-trigger .round-stroke-text {
+        min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    }
+    #sidebar.mode-live2d .mm-disclosure__body {padding-top:var(--rhythm)}
+    #sidebar.mode-live2d[data-salon=settings] .mm-section--profiler {display:none !important}
+    /* Keep the same frame and footer when swapping model and configuration cards. */
+    #sidebar.mode-live2d[data-salon=stats] #sidebar-controls,
+    #sidebar.mode-pngtuber #sidebar-controls,
+    #sidebar.mode-vrm #sidebar-controls {
+        flex:1 1 auto;
+    }
+    #sidebar.mode-live2d:is([data-salon=settings],[data-salon=touch]) #sidebar-controls,
+    #sidebar.mode-live2d[data-salon=stats] #sidebar-controls,
+    #sidebar.mode-vrm:not([data-salon=looks]) #sidebar-controls {
+        pointer-events:auto;background:var(--nk-surface-1);border-radius:var(--nk-r-card);box-shadow:var(--nk-card-shadow);
+        backdrop-filter:blur(12px);
+    }
+    #sidebar.mode-vrm[data-salon=preview] .mm-section--links,
+    #sidebar.mode-vrm[data-salon=mood] :is(.mm-workbench-head,#sidebar-controls) {display:none !important}
+    #sidebar.mode-vrm[data-salon=mood] #salon-3d-emotion {
+        display:block;flex:1 1 0;min-height:0;width:100%;border:0;pointer-events:auto;
+        background:var(--nk-surface-1);border-radius:var(--nk-r-card);box-shadow:var(--nk-card-shadow);
+    }
+    #sidebar.mode-vrm[data-salon=lighting] .mm-section--3d {
+        flex:none;border:0;padding:var(--space) 5%;gap:var(--space);
+    }
+    #sidebar.mode-live2d[data-salon=looks] > #sidebar-controls,
+    #sidebar.mode-vrm[data-salon=lighting] :is(.mm-workbench-head,.mm-section:not(.mm-section--3d)),
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] .mm-section:not(.mm-section--model,.mm-section--preview),
+    #sidebar.mode-live2d[data-salon=stats] .mm-workbench-head,
+    #sidebar.mode-vrm:is([data-salon=preview],[data-salon=stats]) .mm-workbench-head,
+    #sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber)[data-salon=preview] .mm-section:not(.mm-section--preview,.mm-section--links),
+    #sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber)[data-salon=stats] .mm-section:not(.mm-section--profiler) {display:none !important}
+    #sidebar:is(.mode-live2d,.mode-vrm):is([data-salon=preview],[data-salon=stats]) #sidebar-controls {padding:16px}
+    :is(.mode-live2d,.mode-vrm,.mode-pngtuber)[data-salon=looks] .salon-card,
+    :is(.mode-live2d[data-salon=looks],.mode-vrm[data-salon=looks],.mode-pngtuber) .salon-characters {
+        display:flex;flex-direction:column;gap:calc(var(--card) * .04);padding:5%;
+        position:relative;width:100%;pointer-events:auto;background:var(--nk-surface-1);
+        border:1px solid var(--nk-line);border-radius:calc(var(--card) * .07);
+        box-shadow:var(--nk-card-shadow);backdrop-filter:blur(12px);
+    }
+    .salon-info,.salon-heading {display:flex;align-items:center;justify-content:space-between;gap:3%}
+    .salon-info {border-bottom:1px solid var(--nk-line);padding-bottom:4%}
+    #sidebar .salon-info .salon-picker {display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+    .salon-name {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-transform:uppercase}
+    #sidebar .salon-info button[data-action] {
+        width:11%;aspect-ratio:1;display:grid;place-items:center;background:var(--nk-surface-2);
+        border-radius:5px;color:var(--nk-primary-ink);border:1px solid var(--nk-line);
+    }
+    .salon-info svg,.holo-center svg {width:1.35em;height:1.35em;flex:none}
+    #sidebar .salon-heading button {font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);color:var(--nk-ink-2)}
+    #sidebar .salon-card button:hover:not(:disabled) {color:var(--nk-primary-ink);filter:brightness(1.05)}
+    #sidebar .salon-card button:disabled {opacity:.5;cursor:default}
+    .salon-card .salon-heading {justify-content:flex-start}
+    .salon-card .salon-heading [data-view] {margin-left:auto}
+    .skin-pages:not([hidden]) {display:flex}
+    #sidebar .skin-pages button {width:24px;height:22px;background:var(--nk-surface-2);border-radius:50%;color:var(--nk-primary-ink);font-size:var(--nk-fs-lg)}
+    .holo-forms {
+        display:grid;grid-auto-flow:column;grid-auto-columns:31.6%;gap:2.6%;
+        overflow:auto hidden;scroll-snap-type:x mandatory;padding:3px;scrollbar-width:none;
+    }
+    .holo-forms button {scroll-snap-align:start;scroll-margin:3px}
+    .holo-forms .skin-label {
+        position:absolute;bottom:0;left:0;width:100%;padding:4px;background:var(--nk-surface-1);
+        font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    }
+    .holo-forms .skin-portrait {inset:0;width:100%;height:100%;object-fit:cover;translate:none}
+    .holo-forms .skin-empty {grid-column:span 3;align-self:center;text-align:center;color:var(--nk-ink-2)}
+    #sidebar .holo-forms button {
+        position:relative;overflow:hidden;border-radius:calc(var(--card) * .046);
+        border:1px solid var(--nk-line);aspect-ratio:.625;
+        background:var(--nk-glass-sky);
+    }
+    #sidebar .holo-forms button[aria-pressed=true] {outline:2px solid var(--nk-primary);outline-offset:1px}
+    .holo-forms img {position:absolute;height:304%;width:auto;max-width:none;top:-45%;left:50%;translate:-51% 0}
+    .salon-characters .salon-heading {white-space:nowrap}
+    .salon-current {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--nk-primary-ink)}
+    .salon-carousel {display:grid;grid-template-columns:7% minmax(0,1fr) 7%;align-items:center}
+    #sidebar .salon-carousel>button {height:100%;font-size:var(--nk-fs-lg);color:var(--nk-primary-ink)}
+    #sidebar .salon-carousel>button:disabled {opacity:.3;cursor:default}
+    .salon-list {display:flex;gap:3%;overflow:auto hidden;padding:4px;scroll-snap-type:x mandatory;scrollbar-width:none}
+    #sidebar .salon-list button {
+        flex:0 0 22.75%;min-width:0;height:calc(var(--card) * .215);border-radius:999px;overflow:hidden;
+        scroll-snap-align:start;scroll-margin:4px;border:1px solid var(--nk-line);position:relative;
+        background:var(--nk-glass-sky);color:var(--nk-primary-ink);
+    }
+    #sidebar .salon-list button:hover {border-color:var(--nk-primary)}
+    #sidebar .salon-list button[aria-pressed=true] {outline:2px solid var(--nk-primary);outline-offset:1px}
+    .salon-list button::after {
+        content:attr(aria-label);position:absolute;bottom:0;left:0;width:100%;box-sizing:border-box;
+        padding:1px 5px 4px;background:var(--nk-surface-1);color:var(--nk-ink);
+        font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    }
+    .salon-list button[aria-pressed=true]::after {background:var(--nk-lit);color:var(--nk-on-lit)}
+    .salon-list img {display:block;width:100%;height:100%;object-fit:cover;object-position:center 28%}
+    .salon-list img.full-body {object-fit:cover;transform:scale(1.85);transform-origin:center 12%}
+    .salon-list img.wardrobe-art {position:absolute;height:250%;width:auto;max-width:none;top:-36%;left:50%;translate:-50% 0}
+    #sidebar:is(.mode-pngtuber,.mode-live2d[data-salon],.mode-vrm) .mm-sidebar-footer {
+        display:grid;grid-template-columns:1fr 1fr;gap:5%;padding:0;
+        border:0;background:none;pointer-events:auto;
+    }
+    #sidebar:is(.mode-pngtuber,.mode-live2d[data-salon],.mode-vrm) :is(.holo-center,#save-position-btn) {
+        height:clamp(36px,calc(var(--card) * .13),54px);border-radius:50px;box-shadow:var(--nk-card-shadow);
+        min-width:0;
+        padding:0;
+    }
+    #sidebar:is(.mode-pngtuber,.mode-live2d[data-salon],.mode-vrm) #save-position-btn {background:var(--nk-lit);border-color:var(--nk-on-lit)}
+    #sidebar:is(.mode-pngtuber,.mode-live2d[data-salon],.mode-vrm) .holo-center {
+        display:flex;align-items:center;justify-content:center;gap:5%;
+        padding-inline:6px;
+    }
+    #sidebar:is(.mode-pngtuber,.mode-live2d[data-salon],.mode-vrm) #save-position-btn span {font:inherit}
+    .salon-tools button:hover {box-shadow:var(--nk-hover-ring),var(--nk-shadow-1)}
+
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] #model-workshop-btn::before {display:none}
+    #sidebar.mode-live2d:is([data-salon=settings],[data-salon=touch]) .mm-workbench-head,
+    #sidebar.mode-pngtuber .mm-workbench-head,
+    #sidebar:is(.mode-live2d,.mode-vrm)[data-salon=looks] .mm-workbench-head {
+        order:-2;pointer-events:auto;background:var(--nk-surface-1);border:1px solid var(--nk-card-edge);
+        border-radius:24px 24px 0 0;padding:var(--space) 5% 0;margin-bottom:calc(-1 * var(--space));
+        border-bottom:0;backdrop-filter:blur(12px);
+    }
+    #sidebar.mode-live2d:is([data-salon=settings],[data-salon=touch]) .mm-type-seg button,
+    #sidebar.mode-pngtuber .mm-type-seg button,
+    #sidebar[data-salon=looks]:is(.mode-live2d,.mode-vrm) .mm-type-seg button {
+        height:clamp(28px,4.6vh,42px);font:inherit;
+    }
+    #sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber)[data-salon=looks]:not([data-library]) .salon-characters,
+    #sidebar:is(.mode-vrm[data-salon=looks],.mode-pngtuber) #sidebar-controls {
+        border-radius:0 0 24px 24px;border-top:none;
+    }
+    #sidebar:is(.mode-vrm[data-salon=looks],.mode-pngtuber) #sidebar-controls {
+        order:-1;pointer-events:auto;background:var(--nk-surface-1);box-shadow:var(--nk-card-shadow);
+        backdrop-filter:blur(12px);--mm-pad-x:5%;
+    }
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] .mm-section {
+        padding-block:clamp(9px,1.9vh,24px);gap:clamp(6px,1.3vh,14px);flex:none;
+    }
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] :is(.mm-section-title,.mm-picker-btn,.mm-action-btn) {font:inherit}
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] :is(.mm-picker-btn,.mm-action-btn) {height:clamp(32px,5vh,48px)}
+    #sidebar.mode-vrm #mm-card-model-heading {display:none}
+    #sidebar.mode-vrm .salon-formats {display:flex;gap:8px}
+    .salon-formats button,.salon-light {
+        cursor:pointer;font:inherit;border:none;background:none;color:var(--nk-ink-2);
+    }
+    .salon-formats button {border-radius:20px;padding:5px 11px;background:var(--nk-surface-2)}
+    .salon-formats button[aria-pressed=true] {background:var(--nk-primary-soft);color:var(--nk-primary-ink);box-shadow:inset 0 0 0 1px var(--nk-line)}
+    .salon-formats button:disabled {opacity:.5;cursor:default}
+    #sidebar.mode-vrm .salon-light {display:block;font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track)}
+    .salon-light:hover,.salon-formats button:enabled:hover {color:var(--nk-primary-ink)}
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] .mm-model-actions {position:absolute;right:15%;top:clamp(9px,1.9vh,24px);width:36%;grid-template-columns:30% 1fr;font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track)}
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] .mm-model-actions .mm-action-btn {height:26px;min-height:26px;padding:0}
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] .mm-model-actions #upload-text {display:none}
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks] #model-workshop-btn span {font:var(--nk-type-note);letter-spacing:0}
+    #sidebar:is(.mode-vrm[data-salon=looks],.mode-pngtuber) .salon-characters {flex:none}
+
+    /* The PNG tabs share the header, character strip and footer. Scroll only the tools. */
+    #sidebar.mode-pngtuber[data-salon=preview] .mm-section--preview {
+        padding:var(--space) 5%;gap:var(--space);flex:none;border-top:0;
+    }
+    #sidebar.mode-pngtuber[data-salon=preview] :is(.mm-picker-btn,.mm-action-btn) {
+        height:clamp(32px,5vh,48px);
+    }
+    /* Keep the avatar's own drag, mirror and breathing transforms intact. */
+    body:has(.mode-pngtuber) #pngtuber-container .pngtuber-image {
+        translate:calc(-15vw + var(--png-center-x,0px)) var(--png-center-y,0px);
+        max-width:min(46vw,73vh);
+    }
+    .png-rail:not([hidden]) {height:38%;top:31%}
+    .png-rail button {height:28%}
+    #sidebar.mode-pngtuber[data-salon=preview] .mm-section--links,
+    #sidebar.mode-pngtuber[data-salon=placement] .mm-section:not(.png-placement) {display:none !important}
+    #sidebar.mode-pngtuber[data-salon=placement] .png-placement {
+        display:flex;flex:none;border-top:0;gap:clamp(5px,calc(3vh - 10px),16px);padding:var(--space) 5%;color:var(--nk-ink);font:var(--nk-type-hint);letter-spacing:var(--nk-type-hint-track);
+    }
+    .png-placement [data-placement] {display:grid;grid-template-columns:1fr 32px 76px 32px;align-items:center}
+    .png-placement output {text-align:center;font-variant-numeric:tabular-nums}
+    .png-placement button {
+        height:32px;cursor:pointer;border-radius:16px;border:1px solid var(--nk-line);background:var(--nk-surface-2);color:var(--nk-primary-ink);font:inherit;
+    }
+    .png-placement [data-reset-png] {padding-inline:14px}
+    .png-placement button:hover {background:var(--nk-primary-soft)}
+    .png-placement button:disabled {opacity:.45;cursor:default}
+    .png-placement p {margin:0;font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);color:var(--nk-ink-2)}
+    #sidebar.mode-pngtuber #pngtuber-talk-preview-btn.active {background:var(--nk-lit);color:var(--nk-on-lit)}
+    #sidebar.mode-pngtuber #pngtuber-preview-group {gap:clamp(6px,1.3vh,14px)}
+    #sidebar.mode-pngtuber[data-salon=looks] .mm-section--model .mm-section-head {min-height:26px}
+
+    #sidebar.mode-live2d:is([data-salon=settings],[data-salon=touch]) #model-type-seg {display:none}
+    #sidebar.mode-live2d:is([data-salon=settings],[data-salon=touch]) .salon-title {
+        display:flex;align-items:center;gap:9px;width:100%;min-height:clamp(32px,4.6vh,42px);
+        color:var(--nk-primary-ink);border-bottom:1px solid var(--nk-line);padding-bottom:10px;
+    }
+    .salon-title h2 {margin:0;font:var(--nk-type-row);letter-spacing:var(--nk-type-row-track);color:var(--nk-ink)}
+    #sidebar[data-touch] .salon-title h2:first-of-type,
+    #sidebar:not([data-touch]) .salon-title h2:last-of-type {display:none}
+    #sidebar.mode-live2d:is([data-salon=settings],[data-salon=touch]) #sidebar-controls {
+        flex:1 1 auto;border-radius:0 0 24px 24px;padding:0;--mm-pad-x:5%;
+    }
+    #sidebar[data-salon=looks] .salon-card {flex:1;min-height:0}
+    #sidebar[data-salon=looks] .holo-forms {flex:1;min-height:0;grid-template-rows:minmax(0,1fr)}
+    #sidebar[data-salon=looks] .holo-forms button {aspect-ratio:auto}
+    #sidebar:is(.mode-live2d,.mode-vrm,.mode-pngtuber)[data-salon=looks]:not([data-library]) .salon-characters {flex:none;order:-1}
+    #sidebar .salon-characters .salon-add,#sidebar .salon-card .skin-add {color:var(--nk-primary-ink);white-space:nowrap}
+    #sidebar .salon-characters .salon-manage {color:var(--nk-ink-2);max-width:42%;padding:2px 4px;overflow:hidden;text-overflow:ellipsis}
+    #sidebar:not([data-salon=looks]) .salon-add {display:none}
+    #sidebar:is(.mode-vrm,.mode-pngtuber)[data-salon=looks]:not([data-library]) #sidebar-controls,
+    #sidebar[data-library] :is(.salon-card,.salon-characters) {display:none !important}
+    #sidebar[data-library] #sidebar-controls {flex:1;min-height:0;overflow-y:auto}
+    #sidebar[data-library] .salon-intent {padding:0 0 8px}
+    #sidebar[data-library] .mm-section--model {padding-top:var(--space)}
+    #sidebar[data-library] .mm-section--model .mm-section-head {position:relative}
+    #sidebar[data-library] .mm-section--model .mm-model-actions {top:calc(var(--space) + 40px)}
+    #sidebar[data-library] .salon-intent button {padding:4px 0}
+    #sidebar .salon-card .skin-kind {position:absolute;top:4px;left:4px;padding:2px 5px;border-radius:8px;background:var(--nk-surface-1);color:var(--nk-primary-ink);font:var(--nk-type-note)}
+    #sidebar .salon-list .portrait-fallback {display:grid;place-items:center;height:75%;padding-bottom:20%}
+    .salon-intent:not([hidden]) {display:flex;align-items:center;gap:12px;padding-bottom:var(--rhythm);border-bottom:1px solid var(--nk-line)}
+    .salon-intent strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .salon-intent button {border:none;background:none;color:var(--nk-primary-ink);cursor:pointer;font:inherit;white-space:nowrap}
+    #sidebar .salon-list .salon-slot {border:1px dashed var(--nk-line-strong);background:var(--nk-surface-2);font-size:var(--nk-fs-lg)}
+    .salon-list .salon-slot::after {display:none}
+    .salon-list button[aria-pressed=true] {box-shadow:var(--nk-card-shadow)}
+    .salon-info .salon-name {text-transform:none;font-weight:600}
+    #sidebar .salon-info .salon-binding {
+        max-width:43%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+        padding:5px 8px;border-radius:var(--nk-r-pill);background:var(--nk-primary-soft);
+        color:var(--nk-primary-ink);font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track)
+    }
+    #sidebar .salon-binding:hover {box-shadow:var(--nk-hover-ring)}
+    .salon-card .salon-heading {white-space:nowrap}
+    .salon-card .salon-info {padding-bottom:2%}
+    #sidebar[data-salon=looks] .salon-current {display:none}
+    #sidebar[data-salon=looks] .salon-add {margin-left:auto}
+    .salon-list img:not(.full-body,.wardrobe-art) {height:78%;position:absolute;top:0;left:0;object-position:center}
+    .holo-forms img.skin-portrait {height:calc(100% - 20px);object-fit:contain}
+    .salon-card .salon-heading .skin-pages {flex-shrink:0}
+    @media (max-height:660px) {
+        #sidebar[data-salon=looks] :is(.salon-card,.salon-characters) {padding:3% 5%;gap:6px}
+    }
+}
+
+/* Embedded Live2D editors share the wardrobe panel and footer geometry. */
+#sidebar[data-editor] :is(.mm-workbench-head,#sidebar-controls,#emotion-manager-group) {display:none !important}
+#sidebar .le-save[hidden] {display:none}
+#live-editor .le-zoom {color:var(--nk-primary-ink);font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);background:var(--nk-primary-soft);padding:3px 10px;border-radius:16px}
+#live-editor:not([hidden]) {
+    display:flex;flex-direction:column;min-height:0;flex:1;padding:var(--space) 5%;
+    pointer-events:auto;background:var(--nk-surface-1);box-shadow:var(--nk-card-shadow);border-radius:24px;
+    backdrop-filter:blur(14px);font:var(--nk-type-hint);letter-spacing:var(--nk-type-hint-track);color:var(--nk-ink);
+}
+#sidebar[data-editor] .le-save {
+    border-radius:var(--nk-r-pill);
+    min-width:0;
+}
+#sidebar .le-save:disabled,#live-editor button:disabled {opacity:.64;cursor:default}
+#live-editor button {color:inherit;font:inherit;cursor:pointer;border:none;background:none}
+.le-head,.le-meta,.le-line {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.le-head strong {font:var(--nk-type-card);letter-spacing:var(--nk-type-card-track)}
+.le-meta {padding:7px 0 10px;margin-bottom:12px;border-bottom:1px solid var(--nk-line);color:var(--nk-ink-2);font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track)}
+.le-meta span,.le-line span,.le-select summary {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.le-body,.le-list,.le-choices {overflow:auto;min-height:0}
+.le-body {flex:1}
+.le-note:not(:empty) {padding-top:5px;font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);color:var(--nk-ink-2)}
+.le-moods {display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0 14px}
+#live-editor .le-moods button,#live-editor .le-play,.le-select summary {
+    background:var(--nk-surface-2);border:1px solid var(--nk-line);border-radius:14px;padding:0 5px;
+    height:clamp(32px,5.1vh,44px);display:flex;align-items:center;justify-content:center;gap:6px;
+}
+.le-moods svg {width:1.45em;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.le-select {margin:6px 0 12px}
+.le-select summary {display:block;line-height:clamp(30px,4.8vh,42px);border-radius:22px;padding:0 12px;cursor:pointer}
+.le-select summary::-webkit-details-marker {display:none}
+.le-select summary:before {content:'⌄';float:right}
+.le-choices {max-height:18vh}
+.le-choices label {display:flex;gap:7px;align-items:center;padding:5px;overflow-wrap:anywhere;cursor:pointer}
+.le-choices label:hover,#live-editor button:enabled:hover {background-color:var(--nk-primary-soft)}
+#live-editor .le-play {width:100%;background:var(--nk-primary-soft);color:var(--nk-primary-ink);border-radius:22px}
+.le-tabs {display:flex;background:var(--nk-surface-sunken);padding:4px;border-radius:26px;margin-bottom:10px}
+#live-editor .le-tabs button {flex:1;padding:6px 0;border-radius:18px}
+#live-editor button[aria-pressed=true] {background:var(--nk-lit);color:var(--nk-on-lit);box-shadow:var(--nk-card-shadow)}
+#sidebar[data-editor=face] .le-body {display:flex;flex-direction:column}
+.le-row {padding:5px 4px 8px 0}
+.le-value {width:5em;text-align:center;color:var(--nk-primary-ink);background:var(--nk-surface-2);border:none;border-radius:8px;font:inherit}
+.le-range {appearance:none;width:100%;height:6px;border-radius:6px;background:linear-gradient(to right,var(--nk-lit-a),var(--nk-lit-b) var(--fill),var(--nk-surface-sunken) var(--fill));cursor:pointer;margin:12px 0}
+.le-range::-webkit-slider-thumb {appearance:none;width:16px;height:16px;background:var(--nk-surface-solid);border:1px solid var(--nk-line);border-radius:50%;box-shadow:var(--nk-shadow-1)}
+
+#live-editor .le-range {display:block;margin:13px 0 8px}
+#live-editor .le-row {padding:6px 5px 6px 0}
+.le-select summary[aria-disabled=true] {color:var(--nk-ink-3);cursor:default;background:var(--nk-surface-sunken)}
+.le-select summary[aria-disabled=true]::before {display:none}
+#live-editor .le-back {display:none}
+@media (width < 850px), (height < 520px) {
+    #sidebar[data-editor] {height:calc(100vh - var(--mm-header-h) - 28px);--space:12px}
+    #live-editor .le-back {display:inline-block;font-size:var(--nk-fs-xl)}
+    #live-editor .le-zoom {display:none}
+    #live-editor:not([hidden]) {font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track)}
+    #sidebar[data-editor] .le-save {width:100%;height:36px}
+}
+
+/* Keep long-lived expressions visually distinct from one-shot previews. */
+#persistent-disclosure {
+    position:relative;margin-top:14px;padding:12px;
+    border:1px solid var(--nk-line);border-radius:var(--nk-r-card);
+    background:linear-gradient(115deg,var(--nk-primary-soft),transparent 85%),var(--nk-surface-2);
+}
+#persistent-disclosure::before {
+    content:"";position:absolute;inset:-12px 0 auto;height:1px;background:var(--nk-line);
+}
+#persistent-disclosure .mm-disclosure__summary {
+    margin:0;padding:0;height:auto;min-height:26px;background:none;color:var(--nk-ink);
+    font:var(--nk-type-row);letter-spacing:var(--nk-type-row-track);
+}
+#persistent-disclosure .mm-disclosure__icon {width:17px;height:17px;background:var(--nk-primary-ink)}
+#persistent-disclosure .mm-disclosure__caret {width:13px;height:13px;background:var(--nk-primary-ink)}
+#persistent-disclosure .mm-disclosure__summary:hover {color:var(--nk-primary-ink)}
+.persistent-status {
+    flex:none;border-radius:999px;padding:3px 9px;color:var(--nk-ink-2);background:var(--nk-surface-1);
+    border:1px solid var(--nk-line);font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);
+}
+#persistent-disclosure:has(.persistent-item) .persistent-status {background:var(--nk-glass-sky);color:var(--nk-primary-ink)}
+#persistent-disclosure:has(.persistent-item) .persistent-status span:first-child,
+#persistent-disclosure:not(:has(.persistent-item)) .persistent-status span:last-child {display:none}
+#persistent-expression-group {gap:8px}
+#persistent-disclosure .persistent-hint-box {font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track);color:var(--nk-ink-2)}
+#persistent-list .persistent-item + .persistent-item {margin-top:6px}
+@media (max-height:700px) {
+    #sidebar.mode-live2d[data-salon=settings] #sidebar-controls {--rhythm:5px;--section-pad:8px}
+    #persistent-disclosure {padding:8px 10px;margin-top:10px}
+    #persistent-disclosure::before {top:-8px}
+    #persistent-expression-group {gap:5px}
+}
+
+/* Live2D touch bindings use the same scroll area as motion preview. */
+#sidebar[data-touch] #sidebar-controls > :not(.salon-touch) {display:none !important}
+#sidebar .salon-touch {
+    position:relative;display:block;padding:14px 5% 20px;background:none;
+    backdrop-filter:none;animation:none;z-index:auto;
+
+}
+#sidebar .salon-touch .touch-custom-area-btn {width:100%;margin-bottom:6px}
+#sidebar .salon-touch .hitarea-config {padding:0;background:none;box-shadow:none}
+#sidebar .salon-touch .hitarea-table-head {display:none}
+#sidebar .salon-touch .hitarea-item {
+    grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 0;
+}
+#sidebar .salon-touch .hitarea-sections-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+#sidebar .salon-touch .hitarea-label {display:block}
+#sidebar .salon-touch .touch-try {margin-inline-start:auto;min-height:26px;padding:3px 10px;font:var(--nk-type-note);letter-spacing:var(--nk-type-note-track)}
+#sidebar .salon-touch .multiselect-header {border-radius:12px;min-height:34px}
+
+/* Draw in the Live2D canvas coordinate space, below the wardrobe controls. */
+#live2d-container .area-layer {
+    position:absolute;inset:0;padding:0;background:none;backdrop-filter:none;
+    animation:none;pointer-events:auto;
+}
+#live2d-container .area-layer .touch-custom-preview-wrap {
+    height:100%;border:0;border-radius:0;background:transparent;
+}
+#live2d-container .area-layer .with-grid {
+    background-image:linear-gradient(var(--nk-primary-soft) 1px,transparent 1px),linear-gradient(90deg,var(--nk-primary-soft) 1px,transparent 1px);
+    background-size:24px 24px;
+}
+#live2d-container .area-layer .touch-custom-selection {
+    border:2px dashed var(--nk-primary-ink);background:var(--nk-primary-soft);
+}
+#sidebar[data-area-editing] .mm-sidebar-footer > :not(.area-actions) {display:none !important}
+#sidebar .area-fields {display:grid;gap:16px;color:var(--nk-ink)}
+#sidebar .area-fields h3 {margin:0;font:var(--nk-type-card);letter-spacing:var(--nk-type-card-track)}
+#sidebar .area-fields p {margin:0;color:var(--nk-ink-2);font:var(--nk-type-hint);letter-spacing:var(--nk-type-hint-track)}
+#sidebar .area-fields .touch-custom-name-row {display:grid;gap:6px}
+#sidebar .area-fields .touch-custom-name-input {width:100%;min-width:0;max-width:none;box-sizing:border-box}
+#sidebar .area-tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#sidebar .area-tools button {min-width:0;padding-inline:6px}
+#sidebar .area-actions {display:contents}
+#sidebar .mm-sidebar-footer .nk-btn--secondary {background:var(--nk-surface-solid);color:var(--nk-primary-ink)}
+#sidebar .mm-sidebar-footer .nk-btn--secondary:hover {color:var(--nk-hover-ink)}
+#sidebar .area-tools button[aria-pressed=true] {
+    background:var(--nk-lit);color:var(--nk-on-lit);box-shadow:var(--nk-lit-shadow),var(--nk-lit-glow);
+}
+#sidebar .area-actions button {height:clamp(36px,calc(var(--card) * .13),54px);min-width:0}
+
+/* Keep the tab strip and footer fixed as the binding list opens a detail. */
+#sidebar .salon-touch :is(.area-bindings[inert],.area-leaving) {
+    position:absolute;inset:14px 5% auto;visibility:hidden;pointer-events:none;
+    height:0;overflow:clip;
+}
+@media (prefers-reduced-motion:no-preference) {
+    #sidebar .salon-touch .area-fields:not(.area-leaving) {
+        animation:area-in var(--nk-t-base) var(--nk-detail-in);
+    }
+    #sidebar .salon-touch :is(.area-bindings[inert],.area-leaving) {
+        animation:area-out calc(var(--nk-t-base) * .3) var(--nk-detail-out);
+    }
+    #sidebar .salon-touch .area-bindings.area-returning {
+        animation:area-back var(--nk-t-base) var(--nk-detail-in);
+    }
+    :is(.holo-rail,.salon-tools,.holo-forms,.salon-list,.le-moods,.le-tabs,.salon-formats) button {
+        transition:transform var(--nk-t-fast) var(--nk-ease),box-shadow var(--nk-t-base),color var(--nk-t-base),background-color var(--nk-t-base);
+    }
+    :is(.holo-rail,.salon-tools,.holo-forms,.salon-list,.le-moods,.le-tabs,.salon-formats) button:enabled:active {
+        transform:scale(var(--nk-press));
+    }
+}
+@keyframes area-out {
+    from {visibility:visible;height:auto;opacity:1}
+    to {visibility:visible;height:auto;opacity:0}
+}
+@keyframes area-in {from {translate:var(--nk-detail-shift) 0;opacity:.65}}
+@keyframes area-back {from {translate:calc(-1 * var(--nk-detail-shift)) 0;opacity:.65}}
+
+#wardrobe-cards {
+    width:min(85vw,1400px);height:84vh;max-width:none;max-height:none;
+    margin:auto;padding:0;border:none;overflow:visible;background:transparent;
+    --nk-ears-fill:var(--nk-sky-a);
+}
+#wardrobe-cards > .nk-ears {left:50px;z-index:1}
+#wardrobe-cards .wardrobe-card-shell {
+    display:flex;flex-direction:column;width:100%;height:100%;box-sizing:border-box;
+    border:1px solid var(--nk-line-strong);border-radius:var(--nk-r-panel);
+    box-shadow:var(--nk-shadow-2);overflow:hidden;
+}
+#wardrobe-cards::backdrop {background:var(--nk-scrim);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#wardrobe-cards header {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 3%;border-bottom:1px solid var(--nk-line)}
+#wardrobe-cards .wardrobe-back {flex:none;width:48px;height:44px;padding:0;-webkit-app-region:no-drag}
+#wardrobe-cards .wardrobe-back::before {
+    content:"❮✧";font:var(--nk-type-page-title);color:var(--nk-primary-ink);-webkit-text-stroke:1px var(--nk-line);
+}
+@media (max-width:1100px), (max-height:700px) {
+    #wardrobe-cards {width:92vw;height:90vh}
+    #wardrobe-cards header {padding-block:6px}
+}
+#wardrobe-cards h2 {font:var(--nk-type-page-title);letter-spacing:var(--nk-type-page-title-track);margin:0}
+#wardrobe-card-frame {display:block;width:100%;flex:1;min-height:0;border:0}
+#wardrobe-bind {
+    width:min(400px,90vw);padding:24px;border:1px solid var(--nk-line-strong);
+    border-radius:var(--nk-r-panel);background:var(--nk-surface-solid);
+    color:var(--nk-ink);box-shadow:var(--nk-shadow-2)
+}
+#wardrobe-bind::backdrop {background:var(--nk-scrim);backdrop-filter:blur(6px)}
+#wardrobe-bind h2 {margin:0;font:var(--nk-type-title);letter-spacing:var(--nk-type-title-track)}
+#wardrobe-bind p {font:var(--nk-type-hint);letter-spacing:var(--nk-type-hint-track);overflow-wrap:anywhere;color:var(--nk-ink-2)}
+#wardrobe-bind select {width:100%;margin-bottom:12px}
+#wardrobe-bind footer {display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+#wardrobe-bind footer button:first-child {margin-right:auto}

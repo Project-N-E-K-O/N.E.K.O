@@ -734,28 +734,25 @@ def test_static_asset_version_tracks_vrm_motion_player():
     assert '_PROJECT_ROOT / "static/vrm/motion/player.js"' in source
 
 
-def test_avatar_model_manager_popup_opens_fullscreen():
+def test_avatar_model_manager_popup_opens_windowed():
     source = Path("static/avatar/avatar-ui-popup.js").read_text(encoding="utf-8")
 
-    assert "function buildAvatarFullscreenWindowFeatures()" in source
-    assert "screenRef.availWidth || screenRef.width" in source
-    assert "screenRef.availHeight || screenRef.height" in source
-    assert "features = buildAvatarFullscreenWindowFeatures();" in source
+    assert "features = buildAvatarCenteredWindowFeatures(1200, 760);" in source
     assert "openModelManagerWindow(finalUrl, windowName, features);" in source
     assert "window.handleHideMainUI()" not in source
 
 
-def test_yui_model_manager_handoff_opens_fullscreen():
+def test_yui_model_manager_handoff_opens_windowed():
     source = Path("static/tutorial/yui-guide/page-handoff.js").read_text(encoding="utf-8")
 
-    assert "function buildFullscreenWindowFeatures()" in source
+    assert "function buildModelManagerWindowFeatures()" in source
     assert "function isModelManagerPageUrl(openUrl)" in source
     assert "if (isModelManagerPageUrl(openUrl))" in source
-    assert "return buildFullscreenWindowFeatures();" in source
+    assert "return buildModelManagerWindowFeatures();" in source
     start = source.index("function openModelManagerPage(")
     end = source.index("\n    function ", start + len("function openModelManagerPage("))
     model_manager_block = source[start:end]
-    assert "buildFullscreenWindowFeatures()" in model_manager_block
+    assert "buildModelManagerWindowFeatures()" in model_manager_block
     assert "{ keepMainUIVisible: true }" in model_manager_block
 
 

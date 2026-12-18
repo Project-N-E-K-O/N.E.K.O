@@ -75,6 +75,20 @@ function renderCharaCardsView() {
         renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys);
     }
 
+    const frame = window.frameElement;
+    if (frame?.id === 'wardrobe-card-frame' && frame.dataset.linkedCard) {
+        const linked = Array.from(container.querySelectorAll('.card-name, .list-name'))
+            .find(node => node.textContent === frame.dataset.linkedCard);
+        const entry = linked?.closest('.chara-card-item, .chara-list-item');
+        if (entry) {
+            entry.classList.add('wardrobe-linked');
+            if (!frame.dataset.positioned) {
+                entry.scrollIntoView({block:'nearest'});
+                frame.dataset.positioned = 'true';
+            }
+        }
+    }
+
     // 恢复按钮激活状态
     document.getElementById('chara-view-card-btn')?.classList.toggle('active', charaCardsViewMode === 'card');
     document.getElementById('chara-view-list-btn')?.classList.toggle('active', charaCardsViewMode === 'list');
@@ -399,6 +413,9 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
             avatarImg.className = 'card-face-img';
             avatarImg.alt = name;
             avatarImg.onload = () => {
+                if (avatarImg.naturalHeight * 3 >= 4 * avatarImg.naturalWidth) {
+                    avatarImg.dataset.portrait = 'full';
+                }
                 placeholderSpan.style.display = 'none';
                 avatar.insertBefore(avatarImg, placeholderSpan);
             };

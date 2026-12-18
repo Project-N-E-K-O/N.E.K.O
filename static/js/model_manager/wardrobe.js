@@ -1,0 +1,1097 @@
+(() => {
+    const picker = document.querySelector('#model-select');
+    const panel = document.querySelector('#sidebar');
+    const forms = panel.querySelector('.holo-forms');
+    const rail = document.querySelector('.holo-rail');
+    let touchHost;
+    const controls = document.querySelector('#sidebar-controls');
+    const chinese = document.documentElement.lang.startsWith('zh') || !document.documentElement.lang;
+    const liveEditor = window.createLiveEditors(panel, chinese, framePreview);
+    const labels = ['Model', 'Pose', 'Mood', 'Face', 'Stats'];
+    const status = document.querySelector('#status');
+    new MutationObserver(() => {
+        status.getAnimations().forEach(animation => {
+            if (animation.animationName === 'salon-status') animation.currentTime = 0;
+        });
+    }).observe(document.querySelector('#status-text'), {childList:true, subtree:true});
+
+    let moodFrame;
+    const is3D = () => panel.classList.contains('mode-vrm');
+    const models = panel.querySelector('#vrm-model-select');
+    const formats = panel.querySelectorAll('[data-format]');
+    const touchShortcut = rail.children[1];
+    const face = rail.querySelector('[data-target="#parameter-editor-btn"]');
+    const lightIcon = face.querySelector('svg:last-of-type');
+    const faceIcon = face.querySelector("svg");
+    if (!chinese) panel.querySelector('.salon-light').textContent = 'Lighting ↗';
+
+    function syncFormats() {
+        for (const button of formats) {
+            const format = button.dataset.format;
+            button.disabled = models.disabled || !models.querySelector(`option[data-sub-type="${format}"]:not(:disabled)`);
+            button.setAttribute('aria-pressed', String(models.selectedOptions[0]?.dataset.subType === format));
+        }
+    }
+    for (const button of formats) {
+        button.onclick = () => {
+            const format = button.dataset.format;
+            if (models.selectedOptions[0]?.dataset.subType === format) return;
+            const option = models.querySelector(`option[data-sub-type="${format}"]:not(:disabled)`);
+            if (!option || models.disabled) return;
+            models.value = option.value;
+            models.dispatchEvent(new Event('change', { bubbles:true }));
+        };
+    }
+    const formatObserver = new MutationObserver(syncFormats);
+    formatObserver.observe(models, {childList:true, subtree:true, attributes:true});
+    formatObserver.observe(panel.querySelector('#vrm-model-select-text'), {childList:true, subtree:true});
+    models.addEventListener('change', syncFormats);
+    window.addEventListener('neko-model-manager-mode-set', syncFormats);
+    syncFormats();
+
+    const pngRail = document.querySelector('.png-rail');
+    const pngContainer = document.querySelector('#pngtuber-container');
+    const placement = panel.querySelector('.png-placement');
+    const isPNG = () => panel.classList.contains('mode-pngtuber');
+    if (!chinese) {
+        pngRail.querySelectorAll('span').forEach((el,i) => el.textContent = ['Model','Preview','Position'][i]);
+        placement.querySelector('.salon-heading span').textContent = 'Size and position';
+        placement.querySelector('[data-reset-png]').textContent = 'Reset';
+        placement.querySelector('p').textContent = 'Drag to move, scroll to resize. Save to apply.';
+        placement.querySelectorAll('[data-placement]').forEach((row,i) => {
+            const label = ['Size','Horizontal','Vertical'][i];
+            row.querySelector('span').textContent = label;
+            row.querySelectorAll('button').forEach(btn => btn.setAttribute('aria-label', label + ' ' + btn.textContent));
+        });
+    }
+    let pngReady = false;
+    function pngManager() {
+        const manager = window.pngtuberManager;
+        return isPNG() && pngReady && manager?.image && manager.config && !picker.disabled &&
+            picker.selectedOptions[0]?.dataset.optionalUnavailable !== 'true' ? manager : null;
+    }
+    function updatePlacement() {
+        const manager = pngManager();
+        const current = manager?.getActivePlacement();
+        const coords = manager?.getRenderPlacement(current);
+        for (const row of placement.querySelectorAll('[data-placement]')) {
+            const field = row.dataset.placement;
+            const value = coords?.[field];
+            row.querySelector('output').textContent = !coords ? '—' : field === 'scale'
+                ? Math.round(value * 100) + '%' : Math.round(value) + ' px';
+        }
+        placement.querySelectorAll('button').forEach(btn => btn.disabled = !manager);
+    }
+    function centerPNG(reset = false) {
+        const manager = window.pngtuberManager;
+        const pos = !reset && manager?.config && manager.getRenderPlacement(manager.getActivePlacement());
+        // A temporary viewport shift must never be written to the desktop placement.
+        pngContainer.style.setProperty('--png-center-x', -(pos?.offsetX || 0) + 'px');
+        pngContainer.style.setProperty('--png-center-y', -(pos?.offsetY || 0) + 'px');
+    }
+    placement.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        const manager = pngManager();
+        if (!button || !manager) return;
+        centerPNG(true);
+        manager.beginModelManagerPositionEditing();
+        const {scale, offsetX, offsetY} = manager.getActivePlacement();
+        const step = Number(button.dataset.step);
+        const field = button.closest('[data-placement]')?.dataset.placement;
+        if (field === 'scale') manager.setActiveScale(scale + step * .05);
+        else if (field === 'offsetX') manager.setActiveOffsets(offsetX + step * 10, offsetY);
+        else if (field === 'offsetY') manager.setActiveOffsets(offsetX, offsetY + step * 10);
+        else {
+            manager.setActiveScale(1);
+            manager.setActiveOffsets(0, 0);
+        }
+        manager.applyTransform();
+        if (manager.isLayeredActive()) manager.drawLayeredState();
+        window.stageModelManagerPNGTuberPlacement(manager.config);
+    });
+    window.addEventListener('pngtuber-model-loading', () => {
+        pngReady = false;
+        updatePlacement();
+    });
+    window.addEventListener('pngtuber-model-loaded', () => {
+        pngReady = isPNG();
+        centerPNG(true);
+        updatePlacement();
+    });
+    window.addEventListener('wardrobe:png-placement', updatePlacement);
+    new MutationObserver(updatePlacement).observe(picker, {attributes:true, attributeFilter:['disabled']});
+
+    let framedCamera;
+    let previousType;
+    const artwork = new Set(['yui-lolita', 'yui-origin', 'yui-sister', 'mao_pro']);
+    const portraits = new Map();
+    let target = '';
+    let roster = {};
+    let skinOptions = [];
+
+    // Appearance groups belong to the editing target, not the active chat session.
+    const intent = panel.querySelector('.salon-intent');
+    const addRole = panel.querySelector('.salon-add');
+    const addSkin = panel.querySelector('.skin-add');
+    const choices = new WeakMap();
+    // The combined VRM/MMD select recreates its option nodes on format changes.
+    let pendingPreview;
+    let deferredPreview;
+    let groups = [];
+    let activeGroup;
+    let addMode = '';
+    let stripSignature = '';
+    const family = () => is3D() ? 'live3d' : isPNG() ? 'pngtuber' : 'live2d';
+    const selector = () => is3D() ? models : picker;
+    const storageKey = (owner = target) => 'neko.wardrobe.' + family() + '.v1:' + owner;
+    function modelKey(option) {
+        if (!option) return;
+        if (option.dataset.subType) return option.dataset.subType + ':' + option.value;
+        if (option.dataset.modelType === 'pngtuber') return 'png:' + (option.dataset.url || option.value);
+        return option.dataset.modelPath || option.value;
+    }
+    function catalog() {
+        return Array.from(selector().options).filter(o => o.value && !o.disabled &&
+            (is3D() ? ['vrm','mmd'].includes(o.dataset.subType) :
+                o.dataset.modelType === family() && o.dataset.optionalUnavailable !== 'true'));
+    }
+    function readGroups(owner) {
+        try {
+            const saved = JSON.parse(localStorage.getItem(storageKey(owner)));
+            if (Array.isArray(saved) && saved.every(g => typeof g?.name === 'string' &&
+                Array.isArray(g.keys) && g.keys.every(k => typeof k === 'string'))) return saved;
+        } catch (error) { console.warn('Cannot read wardrobe', error); }
+        return [];
+    }
+    function loadGroups() {
+        groups = readGroups(target);
+        pendingPreview = null;
+        activeGroup = null;
+        stripSignature = '';
+        skinOptions = [];
+        forms.replaceChildren();
+    }
+    function persistGroups() {
+        try { localStorage.setItem(storageKey(), JSON.stringify(groups)); }
+        catch (error) { console.warn('Cannot store wardrobe', error); }
+    }
+    function thumbnail(key) {
+        if (!portraits.has(key)) {
+            try {
+                const url = localStorage.getItem('neko.skin.preview:' + key);
+                if (url?.startsWith('data:image/webp')) portraits.set(key, url);
+            } catch { /* Optional browser cache. */ }
+        }
+        return portraits.get(key);
+    }
+    const bindingButton = panel.querySelector('.salon-binding');
+    function ownedGroup() {
+        return groups.find(group => group.card === target);
+    }
+    function savedOptions(options, owner = target) {
+        return (window.wardrobeSavedOptions?.(roster[owner], family(), binding(owner)) || [])
+            .filter(option => options.includes(option));
+    }
+    function initGroups(options) {
+        if (!options.length) return;
+        const saved = savedOptions(options);
+        let owned = ownedGroup();
+        if (!owned) {
+            // Old groups only carried display names. Only migrate the original YUI
+            // collection and exact saved model keys, never infer owners from labels.
+            if (family() === 'live2d' && target === 'YUI' && groups[0]?.name === target) {
+                owned = groups[0];
+                owned.card = target;
+            } else {
+                owned = {name:target, card:target, keys:[]};
+                if (!groups.length && target === 'YUI' && family() === 'live2d') {
+                    owned.keys = options.filter(o => ['yui-lolita','yui-origin','yui-sister'].includes(o.dataset.modelName)).map(modelKey);
+                }
+                groups.unshift(owned);
+            }
+        }
+        for (const option of saved) {
+            const key = modelKey(option);
+            if (!owned.keys.includes(key)) mergeKeys(owned, [key]);
+        }
+        if (!groups.includes(activeGroup)) activeGroup = null;
+        if (!activeGroup) {
+            const selected = options.find(o => o.selected);
+            activeGroup = groups.find(g => g.keys.includes(modelKey(selected))) || owned;
+        }
+    }
+    function mergeKeys(owned, keys) {
+        owned.keys = [...new Set([...owned.keys, ...keys])];
+        for (const group of groups) {
+            if (group !== owned) group.keys = group.keys.filter(key => !keys.includes(key));
+        }
+        groups = groups.filter(g => g === owned || g.keys.length);
+    }
+    window.wardrobePreferredOption = type => {
+        if (!target || switching || family() !== type || !wide.matches) return null;
+        const options = catalog();
+        initGroups(options);
+        const owned = ownedGroup();
+        if (!owned) return null;
+        return savedOptions(options)[0] || options.find(o => modelKey(o) === owned.last)
+            || options.find(o => owned.keys.includes(modelKey(o)));
+    };
+    function beginAdd(mode, expand = true) {
+        if (family() === 'live2d') view('settings');
+        else {
+            view('looks', true);
+        }
+        addMode = mode;
+        intent.hidden = false;
+        intent.querySelector('strong').textContent = mode === 'skin'
+            ? (chinese ? '添加皮肤 · ' : 'Add skin · ') + activeGroup.name
+            : mode === 'manage' ? (is3D() ? '3D ' : '') + (chinese ? '模型管理' : 'Models') : (chinese ? '添加角色' : 'Add character');
+        if (!expand) return;
+        const prefix = is3D() ? 'vrm' : 'live2d';
+        const trigger = document.getElementById(prefix + '-model-select-btn');
+        trigger.focus();
+        requestAnimationFrame(() => {
+            if (addMode === mode && !trigger.disabled && !document.getElementById(prefix + '-model-dropdown').offsetHeight) trigger.click();
+        });
+    }
+    addRole.onclick = () => beginAdd('role');
+    addSkin.onclick = () => beginAdd('skin');
+    for (const select of [picker, models]) select.addEventListener('change', event => {
+        if (select === selector()) {
+            const choice = {mode:addMode, group:event.detail?.wardrobeGroup || activeGroup, owner:target, family:family()};
+            choices.set(event, choice);
+            if (choice.family !== 'live2d') pendingPreview = {key:modelKey(select.selectedOptions[0]), choice};
+        }
+    }, true);
+    window.addEventListener('wardrobe:model-chosen', ({detail:{option, change}}) => {
+        commitChoice(option, choices.get(change));
+    });
+    window.addEventListener('wardrobe:preview-loaded', ({detail:{option, manual}}) => {
+        if (!catalog().includes(option) || !option.selected) return;
+        const choice = manual && pendingPreview?.key === modelKey(option) && pendingPreview.choice;
+        if (choice) pendingPreview = null;
+        if (switching || !target) deferredPreview = option;
+        else if (choice) commitChoice(option, choice);
+        else {
+            restorePreview(option);
+            sync();
+        }
+        capturePortrait(option);
+    });
+    function restorePreview(option) {
+        const key = modelKey(option);
+        initGroups(catalog());
+        activeGroup = groups.find(g => g.keys.includes(key));
+        if (!activeGroup) {
+            activeGroup = {name:option.text, keys:[key]};
+            groups.push(activeGroup);
+        }
+    }
+    function commitChoice(option, choice) {
+        if (!choice || !target || choice.owner !== target || choice.family !== family() || switching) return;
+        const key = modelKey(option);
+        initGroups(catalog());
+        const existing = groups.find(g => g.keys.includes(key));
+        if (groups.includes(choice.group) && (choice.mode === 'skin' || choice.group.keys.includes(key))) {
+            activeGroup = choice.group;
+        } else if (existing) {
+            activeGroup = existing;
+        } else {
+            activeGroup = {name:option.text, keys:[]};
+            groups.push(activeGroup);
+        }
+        if (choice.mode === 'skin' && activeGroup === ownedGroup()) mergeKeys(activeGroup, [key]);
+        else if (!activeGroup.keys.includes(key)) activeGroup.keys.push(key);
+        activeGroup.last = key;
+        persistGroups();
+        if (choice.mode && addMode === choice.mode && choice.mode !== 'manage') view('looks');
+        sync();
+        if (choice.mode === 'role' && !activeGroup.card) showBinding();
+    }
+
+    function binding(name) {
+        const config = roster[name];
+        const live = config?._reserved?.avatar?.live2d ?? config?.avatar?.live2d ?? config?.live2d;
+        const path = live?.model_path ?? live;
+        if (typeof path !== 'string') return '';
+        const parts = path.replaceAll('\\', '/').split('/');
+        const id = parts.at(-2) || parts.at(-1).replace(/\.model3\.json$/i, '');
+        try { return decodeURIComponent(id); } catch { return id; }
+    }
+
+    function reveal(row, item) {
+        if (!item || !row.clientWidth) return;
+        const offset = item.getBoundingClientRect().left - row.getBoundingClientRect().left;
+        if (offset < 0) row.scrollLeft += offset - 4;
+        else if (offset + item.offsetWidth > row.clientWidth) row.scrollLeft += offset + item.offsetWidth - row.clientWidth + 4;
+    }
+
+    function enableWheel(row) {
+        row.addEventListener('wheel', event => {
+            if (event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY || row.scrollWidth <= row.clientWidth) return;
+            event.preventDefault();
+            row.scrollLeft += Math.sign(event.deltaY) * Math.max(row.firstElementChild.offsetWidth, Math.abs(event.deltaY));
+        }, {passive:false});
+    }
+    function carousel(row, prev, next) {
+        enableWheel(row);
+        function update() {
+            prev.disabled = row.scrollLeft < 1;
+            next.disabled = row.scrollLeft + row.clientWidth >= row.scrollWidth - 1;
+        }
+        row.addEventListener('scroll', update);
+        new ResizeObserver(() => {
+            reveal(row, row.querySelector('[aria-pressed=true]'));
+            update();
+        }).observe(row);
+        for (const arrow of [prev, next]) {
+            arrow.onclick = () => row.scrollBy({
+                left:(arrow === next ? 1 : -1) * row.clientWidth,
+                behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+            });
+        }
+        return update;
+    }
+    const pages = panel.querySelector('.skin-pages');
+    const updatePages = carousel(forms, ...pages.children);
+
+    function skinCard(option) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.dataset.model = option.value;
+        card.title = option.text;
+        card.setAttribute('aria-label', option.text);
+        const model = option.dataset.modelName || option.value;
+        const image = new Image();
+        image.alt = '';
+        if (family() === 'live2d' && artwork.has(model)) {
+            image.src = '/static/assets/wardrobe/' + model + '.webp';
+            card.append(image);
+        } else {
+            const label = document.createElement('span');
+            label.className = 'skin-label';
+            label.textContent = option.text;
+            const portrait = thumbnail(modelKey(option));
+            if (portrait || (family() === 'live2d' && model === binding(target))) {
+                image.className = 'skin-portrait';
+                image.onerror = () => image.remove();
+                image.src = portrait || '/api/characters/catgirl/' + encodeURIComponent(target) + '/card-face';
+                card.append(image);
+            }
+            card.append(label);
+        }
+        if (option.dataset.subType) {
+            const badge = document.createElement('span');
+            badge.className = 'skin-kind';
+            badge.textContent = option.dataset.subType.toUpperCase();
+            card.append(badge);
+        }
+        card.onclick = () => {
+            const picker = selector();
+            if (picker.disabled || option.selected || option.index < 0) return;
+            picker.selectedIndex = option.index;
+            picker.dispatchEvent(new Event('change', {bubbles:true}));
+        };
+        return card;
+    }
+
+    function syncSkins() {
+        if (!target) return;
+        const all = catalog();
+        initGroups(all);
+        if (!activeGroup || !all.length) {
+            renderStrip(all);
+            skinOptions = [];
+            const empty = document.createElement('span');
+            empty.className = 'skin-empty';
+            empty.textContent = all.length ? (chinese ? '等待模型预览' : 'Waiting for preview') :
+                (chinese ? '请选择或导入模型' : 'Select or import a model');
+            forms.replaceChildren(empty);
+            pages.hidden = true;
+            return;
+        }
+        renderStrip(all);
+        const options = activeGroup.keys.map(key => all.find(o => modelKey(o) === key)).filter(Boolean);
+        if (options.length !== skinOptions.length || options.some((o,i) => o !== skinOptions[i]) || !forms.childElementCount) {
+            pages.hidden = options.length <= 3;
+            skinOptions = options;
+            forms.replaceChildren(...options.map(skinCard));
+            updatePages();
+            if (!options.length) {
+                const empty = document.createElement('span');
+                empty.className = 'skin-empty';
+                empty.textContent = chinese ? '请在模型管理中选择模型' : 'Select a model in Models';
+                forms.append(empty);
+            }
+        }
+        options.forEach((option,i) => {
+            const card = forms.children[i];
+            card.disabled = selector().disabled || option.disabled;
+            if (option.selected && card.getAttribute('aria-pressed') !== 'true') requestAnimationFrame(() => reveal(forms, card));
+            card.setAttribute('aria-pressed', String(option.selected));
+        });
+    }
+
+    // Only capture the loaded model. Never render additional Live2D instances for thumbnails.
+    window.addEventListener('wardrobe:model-ready', () => {
+        const option = picker.selectedOptions[0];
+        if (family() !== 'live2d' || !option?.value) return;
+        if (!target || switching) deferredPreview = option;
+        else if (!addMode) {
+            restorePreview(option);
+            sync();
+        }
+        capturePortrait(option);
+    });
+    async function capturePortrait(option) {
+        const picker = selector();
+        const key = modelKey(option);
+        if (!key || !window.avatarPortrait || artwork.has(option.dataset.modelName) || thumbnail(key)) return;
+        try {
+            const result = await window.avatarPortrait.capture({width:180,height:220,modelType:option.dataset.subType || option.dataset.modelType,
+                shape:'square',radius:0,cropMode:'headshot',background:'transparent'});
+            if (!result?.canvas || picker !== selector() || !option.selected || picker.selectedOptions[0] !== option) return;
+            portraits.set(key, result.canvas.toDataURL('image/webp'));
+            try { localStorage.setItem('neko.skin.preview:' + key, portraits.get(key)); }
+            catch { /* Keep the in-memory thumbnail if storage is full. */ }
+            stripSignature = '';
+            if (activeGroup && picker === selector()) renderStrip(catalog());
+            const index = skinOptions.indexOf(option);
+            if (index >= 0) {
+                forms.children[index].replaceWith(skinCard(option));
+                syncSkins();
+            }
+            const active = panel.querySelector('.salon-list [aria-pressed=true]');
+            if (active && !active.querySelector('img') && option.dataset.modelName === binding(target)) {
+                const img = new Image();
+                img.alt = '';
+                img.src = portraits.get(key);
+                active.replaceChildren(img);
+            }
+        } catch (error) { console.warn('Skin preview unavailable', error); }
+    }
+
+    function sync() {
+        const live = panel.classList.contains('mode-live2d');
+        const type = live ? 'live2d' : is3D() ? 'live3d' : 'pngtuber';
+        rail.hidden = !live && !is3D();
+        pngRail.hidden = !isPNG();
+        if (previousType !== type) {
+            if (framedCamera && !is3D()) {
+                framedCamera.clearViewOffset();
+                framedCamera = null;
+            }
+            if (!isPNG()) pngReady = false;
+            previousType = type;
+            syncTouchShortcut();
+            if (target) loadGroups();
+            view('looks');
+            if (live) requestAnimationFrame(framePreview);
+            face.querySelector('span').textContent = is3D() ? (chinese ? '打光' : 'Light') : (chinese ? '捏脸' : 'Face');
+            lightIcon.style.display = is3D() ? '' : 'none';
+            faceIcon.style.display = is3D() ? 'none' : '';
+        }
+        syncSkins();
+        addRole.disabled = !target;
+        addSkin.disabled = !target || !activeGroup || selector().disabled;
+        const name = panel.querySelector('.salon-name');
+        const selected = selector().selectedOptions[0];
+        name.textContent = selected && activeGroup?.keys.includes(modelKey(selected))
+            ? selected.text : activeGroup?.name || target;
+        const choice = currentChoice();
+        const bound = !!choice && choice.group.card === target;
+        bindingButton.disabled = !choice || selector().disabled;
+        bindingButton.textContent = !choice ? (chinese ? '等待预览' : 'Loading') :
+            bound ? (chinese ? '已绑定 · ' : 'Linked · ') + target : (chinese ? '未绑定 · 关联角色卡' : 'Link AI card');
+        bindingButton.title = bound ? (chinese ? '保存到角色卡 · ' : 'Save to · ') + target : bindingButton.textContent;
+        name.title = name.textContent;
+        panel.querySelector('.salon-folder').disabled = !activeGroup || document.querySelector('#upload-btn').disabled;
+        panel.querySelector('.salon-delete').disabled = document.querySelector('#delete-model-btn').disabled;
+    }
+    const observer = new MutationObserver(sync);
+    observer.observe(panel, { attributes: true, attributeFilter: ['class'] });
+    observer.observe(models, {childList:true, attributes:true, subtree:true});
+    observer.observe(picker, { childList: true, attributes: true, subtree: true });
+    observer.observe(document.querySelector('#live2d-model-select-text'), { childList: true });
+    for (const proxy of panel.querySelectorAll('[data-action]')) {
+        const action = document.getElementById(proxy.dataset.action);
+        observer.observe(action, { attributes:true, attributeFilter:['disabled'] });
+        proxy.onclick = () => {
+            if (proxy.classList.contains('salon-folder')) beginAdd('skin', false);
+            action.click();
+        };
+    }
+    picker.addEventListener('change', sync);
+    sync();
+
+    // Frame the preview without modifying the model transform saved for the desktop.
+    const canvas = document.querySelector('#live2d-canvas');
+    const wide = matchMedia('(min-width:850px) and (min-height:520px)');
+    function framePreview() {
+        const app = window.live2dManager?.pixi_app;
+        const model = window.live2dManager?.getCurrentModel?.();
+        if (!app?.stage || !model || model.destroyed) return;
+        if (!wide.matches) {
+            app.stage.position.set(0);
+            app.stage.scale.set(1);
+            return;
+        }
+        const { width, height } = app.renderer.screen;
+        if (!model.height || !height || !width) return;
+        const centerX = model.x + (0.5 - model.anchor.x) * model.width;
+        const centerY = model.y + (0.5 - model.anchor.y) * model.height;
+        // Scale before rasterization to keep the full figure sharp in the dressing room.
+        if (panel.hasAttribute('data-closeup')) {
+            const magnification = Math.min(2.1 * height / model.height, 1.08 * width / model.width);
+            app.stage.scale.set(magnification);
+            app.stage.position.set(width * .35 - centerX * magnification,
+                height * .42 - (centerY - model.height * .32) * magnification);
+            return;
+        }
+        const zoom = Math.min(0.87 * height / model.height, 0.54 * width / model.width);
+        app.stage.scale.set(zoom);
+        app.stage.position.set(width * 0.35 - centerX * zoom, height * 0.55 - centerY * zoom);
+    }
+    window.addEventListener('wardrobe:model-ready', framePreview);
+    new ResizeObserver(framePreview).observe(canvas);
+    const center = panel.querySelector('.holo-center');
+    if (!chinese) {
+        center.title = 'Center view';
+        center.querySelector('span').textContent = 'Center';
+        panel.querySelector('.salon-heading span').textContent = 'Skins';
+        panel.querySelector('.salon-heading [data-view]').textContent = 'Models';
+        panel.querySelector('.salon-characters .salon-heading span').textContent = 'Characters';
+        panel.querySelector('.salon-manage').textContent = 'AI cards';
+        addRole.textContent = '+ Add';
+        addSkin.textContent = '+ Skin';
+        intent.querySelector('button').textContent = '‹ Back';
+        forms.setAttribute('aria-label', 'Skins');
+        pages.firstElementChild.setAttribute('aria-label', 'Previous skins');
+        pages.lastElementChild.setAttribute('aria-label', 'Next skins');
+    }
+    // Crop only the preview camera. Model position, scale and rotation belong to the desktop.
+    function frame3D() {
+        framedCamera?.clearViewOffset();
+        framedCamera = null;
+        if (!wide.matches || !is3D()) return;
+        const mmd = window._modelManagerCurrentLive3dSubType === 'mmd';
+        const manager = mmd ? window.mmdManager : window.vrmManager;
+        const model = manager?.currentModel;
+        const root = mmd ? model?.mesh : model?.vrm?.scene || model?.scene;
+        const camera = manager?.camera;
+        const THREE = window.THREE;
+        if (!root || !camera?.isPerspectiveCamera || !THREE) return;
+        root.updateMatrixWorld(true);
+        camera.updateMatrixWorld();
+        const bounds = new THREE.Box3().setFromObject(root);
+        if (bounds.isEmpty()) return;
+        const top = bounds.getCenter(new THREE.Vector3());
+        const bottom = top.clone();
+        top.y = bounds.max.y;
+        bottom.y = bounds.min.y;
+        top.project(camera);
+        bottom.project(camera);
+        const height = top.y - bottom.y;
+        if (!Number.isFinite(height) || height <= 0) return;
+        const w = innerWidth, h = innerHeight;
+        const targetHeight = 0.77;
+        // Projected coordinates span -1 to 1. Keep the feet on the floor at 92% height.
+        const scale = height / (2 * targetHeight);
+        camera.setViewOffset(w, h, w * ((top.x + bottom.x + 2) / 4 - .35 * scale),
+            h * ((1 - bottom.y) / 2 - .92 * scale), w * scale, h * scale);
+        framedCamera = camera;
+    }
+    window.addEventListener('wardrobe:3d-ready', () => requestAnimationFrame(frame3D));
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+        // The renderer restores placement asynchronously after resizing its canvas.
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            if (is3D()) frame3D();
+            else if (panel.classList.contains('mode-live2d')) framePreview();
+        }, 350);
+    });
+    center.addEventListener('click', () => {
+        if (panel.hasAttribute('data-closeup')) panel.querySelector('.le-zoom').click();
+        else if (isPNG()) centerPNG();
+        else if (is3D()) frame3D();
+        else framePreview();
+    });
+
+
+    function syncTouchShortcut() {
+        const target = document.getElementById('touch-anim-btn');
+        const touch = panel.classList.contains('mode-live2d');
+        touchShortcut.disabled = touch && (!target || target.disabled);
+        touchShortcut.querySelector('span').textContent = touch ? (chinese ? '触摸' : 'Touch') : (chinese ? '预设' : 'Pose');
+        touchShortcut.title = touch ? (chinese ? '触摸动画配置' : 'Touch animation settings') : (chinese ? '动作预览' : 'Motion preview');
+    }
+    new MutationObserver(syncTouchShortcut).observe(panel.querySelector('#touch_set'),
+        {childList:true, subtree:true, attributes:true, attributeFilter:['disabled']});
+    syncTouchShortcut();
+
+
+    function syncMoodFrame(mode) {
+        const selected = models.selectedOptions[0];
+        const type = selected?.dataset.subType === 'mmd' ? 'mmd' : 'vrm';
+        const path = selected?.value || '';
+        if (moodFrame && (!is3D() || moodFrame.dataset.path !== path || moodFrame.dataset.type !== type)) {
+            moodFrame.remove();
+            moodFrame = null;
+        }
+        if (mode !== 'mood' || moodFrame) return;
+        moodFrame = document.createElement('iframe');
+        moodFrame.id = 'salon-3d-emotion';
+        moodFrame.title = type.toUpperCase() + (chinese ? ' 情感映射' : ' Emotion mapping');
+        Object.assign(moodFrame.dataset, {path, type, model:selected?.textContent.trim() || ''});
+        moodFrame.src = '/' + type + '_emotion_manager';
+        controls.after(moodFrame);
+    }
+    document.getElementById('live3d-emotion-config-btn').addEventListener('click', event => {
+        if (!is3D() || !wide.matches) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        view('mood');
+    }, true);
+
+    let persistentSectionVisited = false;
+    function view(mode, library = false) {
+        if (mode === 'settings' && wide.matches && !persistentSectionVisited) {
+            document.getElementById('persistent-disclosure').open = true;
+            persistentSectionVisited = true;
+        }
+        if (library) panel.dataset.library = '';
+        else delete panel.dataset.library;
+        addMode = "";
+        intent.hidden = true;
+        if (touchHost) {
+            if (mode === 'touch' && touchHost.querySelector('.hitarea-config')) return;
+            touchHost.dispatchEvent(new Event('touch-config-close'));
+            touchHost.remove();
+            touchHost = null;
+            delete panel.dataset.touch;
+        }
+        liveEditor.close();
+        if (mode === 'touch') {
+            panel.dataset.touch = '';
+            touchHost = document.createElement('section');
+            touchHost.className = 'touch-config-overlay salon-touch';
+            touchHost.setAttribute('aria-label', touchShortcut.textContent);
+            controls.prepend(touchHost);
+            window.touchPage_open({ inlineHost: touchHost });
+        }
+        syncMoodFrame(mode);
+        panel.dataset.salon = mode;
+        controls.scrollTop = 0;
+        if (mode === 'placement') updatePlacement();
+        for (const button of document.querySelectorAll('.salon-tools button, .png-rail button')) {
+            button.setAttribute('aria-pressed', String(button.dataset.view === (library && button.closest('.salon-tools') ? 'settings' : mode)));
+        }
+        Array.from(rail.children).forEach((button, index) => {
+            button.setAttribute('aria-pressed', String(index === ({ looks:0, settings:0, touch:1, preview:1, mood:2, lighting:3, stats:4 })[mode]));
+        });
+    }
+    const tools = document.querySelector('.salon-tools');
+    if (!chinese) {
+        tools.setAttribute('aria-label', 'Appearance');
+        for (const button of tools.querySelectorAll('button')) {
+            button.title = button.dataset.view === 'looks' ? 'Skins' : 'Model manager';
+            button.setAttribute('aria-label', button.title);
+        }
+    }
+    document.querySelectorAll('[data-view]').forEach(button => {
+        button.onclick = () => {
+            if (button.dataset.view === 'settings' && family() !== 'live2d') beginAdd('manage', false);
+            else view(button.dataset.view);
+        };
+    });
+    for (const [id, kind, index] of [['emotion-config-btn', 'mood', 2], ['parameter-editor-btn', 'face', 3]]) {
+        document.getElementById(id).addEventListener('click', event => {
+            if (!panel.classList.contains('mode-live2d')) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            view('settings');
+            for (const button of document.querySelectorAll('.salon-tools button, .holo-rail button')) {
+                button.setAttribute('aria-pressed', String(button === rail.children[index]));
+            }
+            liveEditor.open(kind);
+        }, true);
+    }
+    wide.addEventListener('change', () => {
+        if (!wide.matches && (panel.dataset.editor || touchHost || panel.dataset.salon === 'mood')) view('looks');
+    });
+    view('looks');
+    Array.from(rail.children).forEach((button, index) => {
+        if (!chinese && button !== face && button !== touchShortcut) button.querySelector('span').textContent = labels[index];
+        const target = document.querySelector(button.dataset.target);
+        button.onclick = () => {
+            if (index === 0) view('looks');
+            else if (index === 1) view(is3D() ? 'preview' : 'touch');
+            else if (is3D() && index === 2) panel.querySelector('#live3d-emotion-config-btn').click();
+            else if (is3D() && index === 3) view('lighting');
+            else if (index === 4) {
+                view('stats');
+                target.querySelector('.profiler-panel.collapsed .profiler-header')?.click();
+            } else target.click();
+        };
+    });
+
+    const manage = panel.querySelector('.salon-manage');
+    let switching = false;
+    async function selectCharacter(name) {
+        if (switching || window.wardrobeSaving?.()) return;
+        const options = catalog();
+        const local = readGroups(name).find(group => group.card === name);
+        const preferred = savedOptions(options, name)[0] ||
+            options.find(o => modelKey(o) === local?.last) || options.find(o => local?.keys.includes(modelKey(o)));
+        const type = family();
+        switching = true;
+        panel.inert = true;
+        try {
+            view('looks');
+            await window.previewWardrobeCharacter(name);
+            await characters();
+        } finally {
+            panel.inert = false;
+            switching = false;
+        }
+        if (target !== name || !preferred) return;
+        if (type !== family()) {
+            panel.querySelector('[data-model-type-tab="' + type + '"]')?.click();
+        } else {
+            const option = catalog().find(o => modelKey(o) === modelKey(preferred));
+            if (option && !option.selected && !selector().disabled) {
+                selector().selectedIndex = option.index;
+                selector().dispatchEvent(new Event('change', {bubbles:true}));
+            }
+        }
+    }
+
+    function currentChoice() {
+        const key = modelKey(selector().selectedOptions[0]);
+        if (!target || !key || !activeGroup?.keys.includes(key)) return null;
+        return {key, group:activeGroup, owner:target, type:family()};
+    }
+
+    async function linkCard(name, choice) {
+        if (switching || window.wardrobeSaving?.() || !Object.hasOwn(roster, name)
+            || choice.owner !== target || choice.type !== family() || choice.key !== currentChoice()?.key) return;
+        const keys = choice.group.card ? [choice.key] : [...choice.group.keys];
+        if (name !== target) {
+            switching = true;
+            panel.inert = true;
+            try {
+                if (!await window.previewWardrobeCharacter(name, true)) return;
+                if (!choice.group.card) {
+                    groups = groups.filter(g => g !== choice.group);
+                    persistGroups();
+                }
+                target = name;
+                loadGroups();
+                initGroups(catalog());
+            } finally {
+                panel.inert = false;
+                switching = false;
+            }
+        }
+        activeGroup = ownedGroup();
+        mergeKeys(activeGroup, keys);
+        activeGroup.last = choice.key;
+        persistGroups();
+        window.hasUnsavedChanges = true;
+        view('looks');
+        sync();
+    }
+
+    function showBinding(preferred = '') {
+        const choice = currentChoice();
+        if (!choice || switching || window.wardrobeSaving?.() || document.getElementById('wardrobe-bind')) return;
+        const dialog = document.createElement('dialog');
+        dialog.id = 'wardrobe-bind';
+        dialog.className = 'nk-surface-enter';
+        dialog.setAttribute('aria-labelledby', 'wardrobe-bind-title');
+        dialog.innerHTML = '<h2 id="wardrobe-bind-title"></h2><p></p><select class="mm-native-select"></select><footer>' +
+            '<button class="nk-btn nk-btn--secondary nk-btn--sm"></button><button class="nk-btn nk-btn--secondary nk-btn--sm"></button>' +
+            '<button class="nk-btn nk-btn--primary nk-btn--sm"></button></footer>';
+        const select = dialog.querySelector('select');
+        const [create, cancel, link] = dialog.querySelectorAll('button');
+        dialog.querySelector('h2').textContent = chinese ? '关联角色卡' : 'Link AI card';
+        const model = choice.group.card ? selector().selectedOptions[0].text : choice.group.name;
+        dialog.querySelector('p').textContent = chinese
+            ? '将「' + model + '」' + (!choice.group.card && choice.group.keys.length > 1 ? '及其皮肤' : '') +
+                '关联到所选角色卡。关联保存在本机，点击「保存设置」后才会更新角色外形。'
+            : 'Link “' + model + '” locally. Save settings to apply the appearance to the selected card.';
+        const prompt = chinese ? '选择已有角色卡' : 'Choose an AI card';
+        select.setAttribute('aria-label', prompt);
+        select.add(new Option(prompt, ''));
+        for (const name of Object.keys(roster)) select.add(new Option(name, name));
+        select.value = preferred || choice.group.card || '';
+        create.textContent = chinese ? '＋ 新建角色卡' : '+ New card';
+        cancel.textContent = chinese ? '取消' : 'Cancel';
+        link.textContent = chinese ? '确认关联' : 'Link';
+        select.onchange = () => { link.disabled = !select.value; };
+        select.onchange();
+        let closing = false;
+        function close(next) {
+            if (closing) return;
+            closing = true;
+            window.NekoUI.playLeave(dialog, () => {
+                dialog.close();
+                dialog.remove();
+                next?.();
+            });
+        }
+        cancel.onclick = () => close();
+        dialog.oncancel = event => { event.preventDefault(); close(); };
+        dialog.onclick = event => {
+            if (event.target !== dialog) return;
+            const rect = dialog.getBoundingClientRect();
+            if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
+        };
+        create.onclick = () => close(() => openCards(true));
+        link.onclick = () => close(() => linkCard(select.value, choice));
+        document.body.append(dialog);
+        dialog.showModal();
+    }
+    bindingButton.onclick = () => showBinding();
+    window.wardrobeCanSave = type => {
+        const choice = currentChoice();
+        if (switching || type !== family() || !choice || selector().disabled ||
+            (new URLSearchParams(location.search).get('lanlan_name') || target) !== target) {
+            return null;
+        }
+        if (choice.group.card === target && Object.hasOwn(roster, target)) return true;
+        showBinding();
+        return false;
+    };
+
+    function openCards(create = false) {
+        if (switching || window.wardrobeSaving?.() || document.querySelector('#wardrobe-cards')) return;
+        const dialog = document.createElement('dialog');
+        dialog.id = 'wardrobe-cards';
+        dialog.classList.add('nk-surface-enter');
+        const title = chinese ? '角色卡管理' : 'Character cards';
+        dialog.setAttribute('aria-label', title);
+        const header = document.createElement('header');
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'nk-btn nk-btn--ghost wardrobe-back';
+        back.title = chinese ? '返回外形' : 'Back to appearance';
+        back.setAttribute('aria-label', back.title);
+        const label = document.createElement('h2');
+        label.textContent = title;
+        const frame = document.createElement('iframe');
+        frame.id = 'wardrobe-card-frame';
+        if (!create && activeGroup?.card) frame.dataset.linkedCard = activeGroup.card;
+        frame.title = title;
+        frame.src = '/character_card_manager';
+        const previous = new Set(Object.keys(roster));
+        let selected = '';
+        frame.addEventListener('wardrobe-selection', event => {
+            selected = event.detail;
+        });
+        header.append(label, back);
+        const shell = document.createElement('div');
+        shell.className = 'wardrobe-card-shell nk-glass--sky';
+        shell.append(header, frame);
+        dialog.append(window.NekoUI.createEars(), shell);
+        document.body.append(dialog);
+        function canReturn() {
+            const doc = frame.contentDocument;
+            if (!doc) return true;
+            const cloud = doc.getElementById('card-cloudsave-frame');
+            if (cloud) {
+                cloud.dispatchEvent(new CustomEvent('cloudsave-dismiss'));
+                return false;
+            }
+            const editing = doc.querySelector('.catgirl-panel-overlay, dialog[open], #master-profile-backdrop:not([aria-hidden="true"])');
+            if (!editing) return true;
+            label.textContent = chinese ? '请先关闭正在编辑的面板' : 'Close the editor first';
+            frame.focus();
+            return false;
+        }
+        let leaving = false;
+        function returnToAppearance() {
+            if (leaving || !canReturn()) return;
+            leaving = true;
+            window.NekoUI.playLeave(dialog, () => dialog.close());
+        }
+        back.onclick = returnToAppearance;
+        dialog.oncancel = event => {
+            event.preventDefault();
+            returnToAppearance();
+        };
+        frame.addEventListener('load', () => {
+            const doc = frame.contentDocument;
+            if (create) {
+                doc.querySelector('.chara-add-btn')?.click();
+            }
+            frame.contentDocument?.addEventListener('click', () => { label.textContent = title; });
+        });
+        dialog.onclose = async () => {
+            dialog.remove();
+            try {
+                if (create) {
+                    const data = await RequestHelper.fetchJson('/api/characters');
+                    roster = data['猫娘'] || {};
+                    const added = Object.keys(roster).filter(name => !previous.has(name));
+                    sync();
+                    showBinding(added.length === 1 ? added[0] : '');
+                } else await characters(selected, previous);
+            } catch (error) {
+                console.warn('Character refresh failed', error);
+            }
+            manage.focus({preventScroll:true});
+        };
+        dialog.showModal();
+    }
+    manage.onclick = () => openCards();
+
+    const list = panel.querySelector('.salon-list');
+    const updateArrows = carousel(list, list.previousElementSibling, list.nextElementSibling);
+    if (!chinese) {
+        for (const arrow of [list.previousElementSibling, list.nextElementSibling]) {
+            arrow.title = arrow === list.previousElementSibling ? 'Previous characters' : 'Next characters';
+            arrow.setAttribute('aria-label', arrow.title);
+        }
+    }
+
+    function chooseGroup(group, options) {
+        const picker = selector();
+        if (picker.disabled || switching) return;
+        const option = options.find(o => modelKey(o) === group.last) ||
+            options.find(o => group.keys.includes(modelKey(o)));
+        if (!option || option.disabled) return;
+        if (option.selected) {
+            activeGroup = group;
+            sync();
+            return;
+        }
+        picker.selectedIndex = option.index;
+        picker.dispatchEvent(new CustomEvent('change', {bubbles:true, detail:{wardrobeGroup:group}}));
+    }
+
+    function renderStrip(options) {
+        const available = new Map(options.map(o => [modelKey(o),o]));
+        const shown = groups.filter(group => group.keys.some(k => available.has(k)));
+        const previewKey = modelKey(selector().selectedOptions[0]);
+        const signature = JSON.stringify([target, family(), Object.keys(roster), shown, groups.indexOf(activeGroup), previewKey]);
+        if (signature === stripSignature) return;
+        stripSignature = signature;
+        panel.querySelector('.salon-current').textContent = activeGroup?.name || target;
+        const entries = [];
+        for (const name of Object.keys(roster)) {
+            if (name !== target) {
+                entries.push(portrait(name, target));
+                continue;
+            }
+            for (const group of shown) {
+                const base = group.card === target && family() === 'live2d';
+                const key = group.keys.includes(previewKey) && available.has(previewKey) ? previewKey :
+                    available.has(group.last) ? group.last : group.keys.find(k => available.has(k));
+                const label = group.card && !base ? available.get(key).text : group.name;
+                const button = base ? portrait(name, target) : document.createElement('button');
+                button.type = 'button';
+                button.title = label;
+                button.setAttribute('aria-label', label);
+                button.setAttribute('aria-pressed', String(group === activeGroup));
+                if (!base) {
+                    const model = available.get(key).dataset.modelName;
+                    const img = new Image();
+                    img.alt = '';
+                    if (family() === 'live2d' && artwork.has(model)) {
+                        img.className = 'wardrobe-art';
+                        img.src = '/static/assets/wardrobe/' + model + '.webp';
+                    } else if (thumbnail(key)) img.src = thumbnail(key);
+                    else {
+                        const fallback = document.createElement('span');
+                        fallback.className = 'portrait-fallback';
+                        fallback.textContent = (available.get(key).dataset.subType || label.slice(0,2)).toUpperCase();
+                        button.append(fallback);
+                    }
+                    if (img.src) button.append(img);
+                }
+                button.onclick = () => chooseGroup(group, catalog());
+                entries.push(button);
+            }
+        }
+        if (entries.length < 4) {
+            const slot = document.createElement('button');
+            slot.type = 'button';
+            slot.className = 'salon-slot';
+            slot.textContent = '＋';
+            slot.setAttribute('aria-label', chinese ? '添加角色' : 'Add character');
+            slot.onclick = addRole.onclick;
+            entries.push(slot);
+        }
+        list.replaceChildren(...entries);
+        reveal(list, list.querySelector('[aria-pressed=true]'));
+        updateArrows();
+    }
+    function portrait(name, current) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = name;
+        button.setAttribute('aria-label', name);
+        button.setAttribute('aria-pressed', String(name === current));
+        const img = new Image();
+        img.alt = '';
+        img.loading = 'lazy';
+        img.onload = () => {
+            if (!img.className && img.naturalHeight > img.naturalWidth * 1.1) img.className = 'full-body';
+        };
+        img.onerror = () => {
+            img.onerror = () => { button.textContent = Array.from(name).slice(0,2).join(''); };
+            const model = binding(name);
+            const option = Array.from(picker.options).find(o => o.dataset.modelName === model);
+            const cached = portraits.get(option?.dataset.modelPath);
+            if (cached) img.src = cached;
+            else if (artwork.has(model)) {
+                img.className = 'wardrobe-art';
+                img.src = '/static/assets/wardrobe/' + model + '.webp';
+            } else img.onerror();
+        };
+        img.src = '/api/characters/catgirl/' + encodeURIComponent(name) + '/card-face';
+        button.append(img);
+        button.onclick = () => {
+            if (name !== target) selectCharacter(name).catch(error => console.warn('Preview failed', error));
+        };
+        return button;
+    }
+
+    let portraitGeneration = 0;
+    async function characters(selected = '', previous = null) {
+        const generation = ++portraitGeneration;
+        const current = new URLSearchParams(location.search).get('lanlan_name')
+            || (await RequestHelper.fetchJson('/api/config/page_config')).lanlan_name;
+        const data = await RequestHelper.fetchJson('/api/characters');
+        if (generation !== portraitGeneration) return;
+        roster = data['猫娘'] || {};
+        const names = Object.keys(roster);
+        if (!switching && names.length) {
+            const added = previous && names.find(name => !previous.has(name));
+            let desired = names.includes(selected) ? selected : added || current;
+            if (!names.includes(desired)) {
+                const active = (await RequestHelper.fetchJson('/api/config/page_config')).lanlan_name;
+                if (generation !== portraitGeneration) return;
+                desired = names.includes(active) ? active : names[0];
+            }
+            if (desired !== current) return selectCharacter(desired);
+        }
+        if (target !== current || !groups.length) {
+            target = current;
+            loadGroups();
+        }
+        // A character's saved preview can finish before the card list request.
+        if (deferredPreview?.selected && catalog().includes(deferredPreview)) {
+            restorePreview(deferredPreview);
+        }
+        deferredPreview = null;
+        stripSignature = '';
+        skinOptions = [];
+        sync();
+        reveal(list, list.querySelector('[aria-pressed=true]'));
+        updateArrows();
+    }
+    characters().catch(error => console.warn('Character portraits unavailable', error));
+})();

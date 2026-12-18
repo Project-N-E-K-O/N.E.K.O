@@ -7,6 +7,10 @@
     'use strict';
 
     // DOM 元素
+    const inlineFrame = window.frameElement?.id === 'salon-3d-emotion' ? window.frameElement : null;
+    const getHost = () => inlineFrame ? window.parent : window.opener;
+    if (inlineFrame) document.body.classList.add('emotion-inline');
+
     const modelSelect = document.getElementById('model-select');
     const modelSingleselect = document.getElementById('model-singleselect');
     const modelSingleselectHeader = modelSingleselect.querySelector('.singleselect-header');
@@ -44,8 +48,8 @@
         if (_activePreviewMorph !== null) {
             const prevMorph = _activePreviewMorph;
             _activePreviewMorph = null;
-            if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
-                window.opener.mmdManager.expression.setMorphWeight(prevMorph, 0);
+            if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
+                getHost().mmdManager.expression.setMorphWeight(prevMorph, 0);
             }
         }
     }
@@ -372,6 +376,15 @@
 
                 syncModelSelectorPlaceholder();
                 syncEmptyHint();
+                if (inlineFrame && !currentModelInfo) {
+                    const {path, model} = inlineFrame.dataset;
+                    const options = Array.from(modelSelect.options).filter(option => option.dataset.info);
+                    const selected = options.find(option => {
+                        const info = JSON.parse(option.dataset.info);
+                        return path && (info.path === path || info.url === path);
+                    }) || options.find(option => option.value === model);
+                    if (selected) selectModelFromDropdown(selected.value, JSON.parse(selected.dataset.info));
+                }
             } else {
                 modelListState = 'empty';
                 const emptyText = getModelPlaceholderText();
@@ -460,8 +473,8 @@
     function getMorphsFromParentWindow() {
         return new Promise((resolve) => {
             // 直接从父窗口的 mmdManager 获取
-            if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
-                const morphs = window.opener.mmdManager.expression.getMorphNames();
+            if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
+                const morphs = getHost().mmdManager.expression.getMorphNames();
                 if (morphs && morphs.length > 0) {
                     console.log('[MMD Emotion] 从父窗口获取到 Morph 列表:', morphs.length, '个');
                     resolve(morphs);
@@ -470,7 +483,7 @@
             }
 
             // 尝试通过 postMessage 获取
-            if (window.opener && !window.opener.closed) {
+            if (getHost() && !getHost().closed) {
                 const messageHandler = (event) => {
                     if (event.origin !== window.location.origin) {
                         return;
@@ -486,7 +499,7 @@
                     }
                 };
                 window.addEventListener('message', messageHandler);
-                window.opener.postMessage({ type: 'mmd-get-morphs' }, window.location.origin);
+                getHost().postMessage({ type: 'mmd-get-morphs' }, window.location.origin);
 
                 setTimeout(() => {
                     window.removeEventListener('message', messageHandler);
@@ -587,17 +600,17 @@
 
                 // 发送 morph 预览到父窗口；仅在实际开始播放（setMorphWeight 返回 true）后才标记为 playing / aria-pressed
                 let previewStarted = false;
-                if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
+                if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
                     // 先清除所有情感 morph
-                    window.opener.mmdManager.expression._clearEmotionMorphs();
+                    getHost().mmdManager.expression._clearEmotionMorphs();
                     // 设置预览的 morph
-                    if (window.opener.mmdManager.expression.setMorphWeight(morphName, 1.0) === true) {
+                    if (getHost().mmdManager.expression.setMorphWeight(morphName, 1.0) === true) {
                         _activePreviewMorph = morphName;
                         previewStarted = true;
                     }
-                } else if (window.opener && !window.opener.closed && typeof window.opener.postMessage === 'function') {
+                } else if (getHost() && !getHost().closed && typeof getHost().postMessage === 'function') {
                     // postMessage 通道无播放确认回执，仅转发请求而不置播放态，避免误报成功
-                    window.opener.postMessage({
+                    getHost().postMessage({
                         type: 'mmd-preview-morph',
                         morph: morphName
                     }, window.location.origin);
@@ -624,8 +637,8 @@
                     if (_activePreviewMorph === morphName) {
                         _activePreviewMorph = null;
                     }
-                    if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
-                        window.opener.mmdManager.expression.setMorphWeight(morphName, 0);
+                    if (getHost() && !getHost().closed && getHost().mmdManager && getHost().mmdManager.expression) {
+                        getHost().mmdManager.expression.setMorphWeight(morphName, 0);
                     }
                 }, 3000);
             });
@@ -914,8 +927,8 @@
                     } finally {
                         channel?.close();
                     }
-                    if (window.opener && !window.opener.closed) {
-                        const parentManager = window.opener.mmdManager;
+                    if (getHost() && !getHost().closed) {
+                        const parentManager = getHost().mmdManager;
                         if (parentManager?.currentModel?.configName === modelName) {
                             void parentManager.expression?.loadMoodMap(modelName);
                         }
