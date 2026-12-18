@@ -13019,7 +13019,15 @@ def test_day1_takeover_operation_uses_round_operation_registry(
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
             director.sceneRunId = 42;
-            director.getAgentSwitchSnapshot = async () => ({ agent: false });
+            const dispatch = director.operationRegistry.run.bind(director.operationRegistry);
+            director.operationRegistry.run = (scene, ...args) => {
+                events.push('dispatch:' + scene.operation);
+                return dispatch(scene, ...args);
+            };
+            director.getAgentSwitchSnapshot = async () => {
+                events.push('snapshot');
+                return { agentMaster: false, keyboardControl: false, userPlugin: false };
+            };
             director.clearExternalizedChatGuideTarget = () => events.push('clear-external-chat');
             director.runTakeoverKeyboardControlSequence = async (step, performance, runId) => {
                 events.push('keyboard:' + String(step && step.anchor || ''));
@@ -13373,15 +13381,7 @@ def test_day1_takeover_capture_from_screen_entry_invite_does_not_clear_cursor(mo
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
             director.sceneRunId = 42;
-            const dispatch = director.operationRegistry.run.bind(director.operationRegistry);
-            director.operationRegistry.run = (scene, ...args) => {
-                events.push('dispatch:' + scene.operation);
-                return dispatch(scene, ...args);
-            };
-            director.getAgentSwitchSnapshot = async () => {
-                events.push('snapshot');
-                return { agentMaster: false, keyboardControl: false, userPlugin: false };
-            };
+            director.getAgentSwitchSnapshot = async () => ({ agent: false });
             director.clearExternalizedChatGuideTarget = () => events.push('clear-external-chat');
             director.runTakeoverKeyboardControlSequence = async (step, performance, runId) => {
                 events.push('keyboard:' + String(step && step.anchor || ''));
