@@ -1353,14 +1353,89 @@ document.addEventListener('DOMContentLoaded', async () => {
     // A persistent edit plays its mapped expressions through the same SDK as
     // manual preview. Its POST can finish before that playback has settled.
     // Track edits independently so saves retain their existing ordering.
-    function beginPersistentEdit(loadGeneration) {
+    function beginPersistentEdit(loadGeneration, model = live2dModel) {
         let finish;
         const done = new Promise(resolve => { finish = resolve; });
-        pendingPersistentEdits.set(done, { model: live2dModel, loadGeneration });
+        pendingPersistentEdits.set(done, { model, loadGeneration });
         return () => {
             pendingPersistentEdits.delete(done);
             finish();
         };
+    }
+
+    function cancelExpressionPreview() {
+        if (window._expressionPreviewRestoreTimer != null) {
+            clearTimeout(window._expressionPreviewRestoreTimer);
+            window._expressionPreviewRestoreTimer = null;
+        }
+        window._currentExpressionPreviewToken = null;
+    }
+
+    function beginExpressionPreview(model) {
+        cancelExpressionPreview();
+        const loadGeneration = live2dModelLoadGeneration;
+        const manager = window.live2dManager;
+        const token = ++expressionPreviewSequence;
+        window._currentExpressionPreviewToken = token;
+        const ownsPreview = () => window._currentExpressionPreviewToken === token
+            && live2dPreviewStillCurrent(loadGeneration)
+            && manager === window.live2dManager
+            && model === (manager ? manager.getCurrentModel() : live2dModel);
+        const earlierEdits = [];
+        for (const [done, edit] of pendingPersistentEdits) {
+            if (edit.model === model && edit.loadGeneration === loadGeneration) earlierEdits.push(done);
+        }
+        // A switched model no longer owns this request, but its stale token
+        // can still be ours to release. Never release a successor's token.
+        const releasePreview = () => {
+            if (window._currentExpressionPreviewToken === token) cancelExpressionPreview();
+        };
+        // Both an explicit clear and the reset fallback replay the resident
+        // expressions through the SDK. A later preview must wait for that too.
+        const clear = async () => {
+            const finish = beginPersistentEdit(loadGeneration, model);
+            try {
+                await manager?.clearExpression?.();
+            } finally {
+                finish();
+            }
+        };
+        return { ownsPreview, earlierEdits, releasePreview, clear };
+    }
+
+    async function clearExpressionPreview(announce = false) {
+        const manager = window.live2dManager;
+        const model = manager?.getCurrentModel();
+        if (currentModelType !== 'live2d' || !model || typeof manager.clearExpression !== 'function') return;
+        const { ownsPreview, earlierEdits, releasePreview, clear } = beginExpressionPreview(model);
+        try {
+            if (earlierEdits.length) await Promise.all(earlierEdits);
+            if (!ownsPreview() || expressionSelect.value !== '_no_expression_') return;
+            await clear();
+            if (announce && ownsPreview() && expressionSelect.value === '_no_expression_') {
+                showStatus(t('live2d.expressionCleared', '表情已清除'), 1000);
+            }
+        } catch (error) {
+            console.warn('[Live2D] 清除表情失败:', error);
+        } finally {
+            releasePreview();
+        }
+    }
+
+    async function applyPersistentEdit(loadGeneration, previousPreview) {
+        const manager = window.live2dManager;
+        if (!manager) return;
+        try {
+            await manager.syncEmotionMappingWithServer({ replacePersistentOnly: true });
+            if (!live2dPreviewStillCurrent(loadGeneration) || manager !== window.live2dManager
+                || manager.getCurrentModel() !== live2dModel) return;
+            // A newer request is waiting for this edit. Only the old preview
+            // should lose its timer when setup supersedes its SDK playback.
+            if (window._currentExpressionPreviewToken === previousPreview) cancelExpressionPreview();
+            await manager.setupPersistentExpressions();
+        } catch (error) {
+            console.warn('应用常驻表情到预览模型失败:', error);
+        }
     }
 
     let pngtuberModelListSequence = 0;
@@ -6404,14 +6479,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             if (selectedValue === '_no_expression_') {
-                if (window.live2dManager?.currentModel) {
-                    try {
-                        await window.live2dManager.clearExpression();
-                    } catch (err) {
-                        console.warn('[Live2D] 清除表情失败:', err);
-                    }
-                }
                 playExpressionBtn.disabled = false;
+                await clearExpressionPreview();
                 return;
             }
 
@@ -6438,14 +6507,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         if (expressionSelect.value === '_no_expression_') {
-            try {
-                if (window.live2dManager && typeof window.live2dManager.clearExpression === 'function') {
-                    await window.live2dManager.clearExpression();
-                }
-                showStatus(t('live2d.expressionCleared', '表情已清除'), 1000);
-            } catch (error) {
-                console.warn('清除表情失败:', error);
-            }
+            await clearExpressionPreview(true);
             return;
         }
 
@@ -6470,18 +6532,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             const file = definition && (definition.File || definition.file);
             return file === previewFile;
         });
-        const loadGeneration = live2dModelLoadGeneration;
-        const previewToken = ++expressionPreviewSequence;
-        const ownsPreview = () => window._currentExpressionPreviewToken === previewToken
-            && live2dPreviewStillCurrent(loadGeneration)
-            && currentModel === (window.live2dManager ? window.live2dManager.getCurrentModel() : live2dModel);
+        const { ownsPreview, earlierEdits, releasePreview, clear } = beginExpressionPreview(currentModel);
 
         try {
-            // 清除之前的表情预览恢复定时器
-            if (window._expressionPreviewRestoreTimer) {
-                clearTimeout(window._expressionPreviewRestoreTimer);
-                window._expressionPreviewRestoreTimer = null;
-            }
             // 使在途的动作预览 fetch 回调失效，防止异步返回后设置恢复定时器打断表情
             if (window._motionPreviewRestoreTimer) {
                 clearTimeout(window._motionPreviewRestoreTimer);
@@ -6489,15 +6542,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             window._currentMotionPreviewId = null;
 
-            // 创建预览标记，防止快速连续点击时并发 await 导致多个定时器共存
-            window._currentExpressionPreviewToken = previewToken;
-            const earlierEdits = [];
-            for (const [done, edit] of pendingPersistentEdits) {
-                if (edit.model === currentModel && edit.loadGeneration === loadGeneration) earlierEdits.push(done);
-            }
             if (earlierEdits.length) {
                 await Promise.all(earlierEdits);
-                if (!ownsPreview() || expressionSelect.value !== selectedFile) return;
+                if (!ownsPreview() || expressionSelect.value !== selectedFile) return releasePreview();
             }
 
             // expression 方法是异步的，需要使用 await
@@ -6507,31 +6554,38 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : await currentModel.expression(expressionName);
 
             // await 返回后检查标记是否仍然匹配（可能已被新的预览覆盖）
-            if (!ownsPreview()) return;
+            if (!ownsPreview()) return releasePreview();
 
             // Live2D SDK 的 expression 方法成功时可能返回 falsy 值，这里改为检查是否抛出异常
             // 如果没有抛出异常，就认为播放成功
             showStatus(t('live2d.playingExpression', `播放表情: ${expressionName}`, { expression: expressionName }), 1000);
 
             // 设置自动恢复定时器：5秒后平滑恢复到初始状态
-            window._expressionPreviewRestoreTimer = setTimeout(() => {
+            window._expressionPreviewRestoreTimer = setTimeout(async () => {
+                if (!ownsPreview()) return releasePreview();
                 window._expressionPreviewRestoreTimer = null;
-                if (!ownsPreview()) return; // 已被新的预览覆盖
-                window._currentExpressionPreviewToken = null;
                 console.log('[ModelManager] 表情预览结束，自动恢复到初始状态');
-                if (window.live2dManager && typeof window.live2dManager.smoothResetToInitialState === 'function') {
-                    window.live2dManager.smoothResetToInitialState().catch(e => {
-                        console.warn('[ModelManager] 平滑恢复失败:', e);
-                        if (window.live2dManager && typeof window.live2dManager.clearExpression === 'function') {
-                            window.live2dManager.clearExpression();
+                const manager = window.live2dManager;
+                try {
+                    if (typeof manager?.smoothResetToInitialState === 'function') {
+                        try {
+                            await manager.smoothResetToInitialState();
+                            return;
+                        } catch (error) {
+                            console.warn('[ModelManager] 平滑恢复失败:', error);
                         }
-                    });
-                } else if (window.live2dManager && typeof window.live2dManager.clearExpression === 'function') {
-                    window.live2dManager.clearExpression();
+                    }
+                    if (ownsPreview()) await clear();
+                } catch (error) {
+                    console.warn('[Live2D] 清除表情失败:', error);
+                } finally {
+                    releasePreview();
                 }
             }, 5000);
         } catch (error) {
-            if (!ownsPreview()) return;
+            const current = ownsPreview();
+            releasePreview();
+            if (!current) return;
             console.error('播放表情失败:', error);
             showStatus(t('live2d.playExpressionFailed', `播放表情失败: ${expressionName}`, { expression: expressionName }), 2000);
         }
@@ -8408,6 +8462,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (persistentSelect.disabled) return;
         persistentSelect.disabled = true;
         const loadGeneration = live2dModelLoadGeneration;
+        const previousPreview = window._currentExpressionPreviewToken;
         const finishEdit = beginPersistentEdit(loadGeneration);
 
         try {
@@ -8457,16 +8512,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 await loadPersistentExpressions();
                 if (!live2dPreviewStillCurrent(loadGeneration)) return;
                 persistentSelect.value = '';
-                // 立即应用常驻表情到预览模型
-                if (window.live2dManager) {
-                    try {
-                        await window.live2dManager.syncEmotionMappingWithServer({ replacePersistentOnly: true });
-                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
-                        await window.live2dManager.setupPersistentExpressions();
-                    } catch (e) {
-                        console.warn('应用常驻表情到预览模型失败:', e);
-                    }
-                }
+                await applyPersistentEdit(loadGeneration, previousPreview);
             } else {
                 showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
                 persistentSelect.value = '';
@@ -8487,6 +8533,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.removePersistentExpression = async function (file) {
         if (!currentModelInfo || !live2dModel) return;
         const loadGeneration = live2dModelLoadGeneration;
+        const previousPreview = window._currentExpressionPreviewToken;
         const finishEdit = beginPersistentEdit(loadGeneration);
 
         try {
@@ -8516,16 +8563,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showStatus(t('live2d.persistentExpressionRemoved', '常驻表情已删除'), 2000);
                         await loadPersistentExpressions();
                         if (!live2dPreviewStillCurrent(loadGeneration)) return;
-                        // 立即应用常驻表情变化到预览模型
-                        if (window.live2dManager) {
-                            try {
-                                await window.live2dManager.syncEmotionMappingWithServer({ replacePersistentOnly: true });
-                                if (!live2dPreviewStillCurrent(loadGeneration)) return;
-                                await window.live2dManager.setupPersistentExpressions();
-                            } catch (e) {
-                                console.warn('应用常驻表情变化到预览模型失败:', e);
-                            }
-                        }
+                        await applyPersistentEdit(loadGeneration, previousPreview);
                     } else {
                         showStatus(t('live2d.persistentExpressionRemoveFailed', '删除常驻表情失败'), 2000);
                     }
