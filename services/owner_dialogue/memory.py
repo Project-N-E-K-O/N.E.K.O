@@ -4,6 +4,7 @@ import json
 from urllib.parse import quote
 
 from config import MEMORY_SERVER_PORT
+from memory.recall_render import render_recall_block
 from utils.internal_http_client import get_internal_http_client
 from utils import instance_access
 
@@ -46,7 +47,11 @@ class OwnerMemoryClient:
 
     async def recall(self, character, query):
         response = await self.request("POST", f"/query_memory/{quote(character, safe='')}", json={"query": query})
-        return json.dumps(response.json(), ensure_ascii=False)
+        # Recall hits become prompt text here, not a structured API response.
+        # Shared rendering bounds entries and the whole block; tokenization
+        # stays off-loop, before the complete dialogue request is budgeted.
+        block = await asyncio.to_thread(render_recall_block, response.json().get("results"))
+        return block.text
 
     async def cache(self, character, account_id, text, reply):
         # Standard /cache queues the existing extraction pipeline. Never call facts directly.

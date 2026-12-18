@@ -425,6 +425,10 @@ async def unbind_owner_identity(req: OwnerUnbindRequest):
 
 
 @app.post("/internal/identity/owner/attest-dm")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def attest_dm_owner(request: Request, req: OwnerUnbindRequest):
     """Accept a provider-verified login identity from a trusted local service.
 

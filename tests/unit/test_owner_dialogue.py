@@ -1,6 +1,7 @@
 """Independent dialogue and generic identity contracts (no desktop runtime)."""
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -90,7 +91,7 @@ async def test_memory_uses_standard_routes_and_decodable_cache(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         mem = OwnerMemoryClient(client)
         assert await mem.context("cat") == "plain context"
-        assert json.loads(await mem.recall("cat", "q")) == {"results": []}
+        assert await mem.recall("cat", "q") == ""
         await mem.cache("cat", "example:owner", "hello", "reply")
     assert [r.url.path for r in seen] == ["/new_dialog/cat", "/query_memory/cat", "/cache/cat"]
     payload = json.loads(seen[-1].content)
@@ -105,6 +106,85 @@ async def test_memory_uses_standard_routes_and_decodable_cache(monkeypatch):
     assert [m.content for m in decoded] == ["hello", "reply"]
     assert all(m.metadata["account_id"] == "example:owner" for m in decoded)
     assert all(instance_access.INTERNAL_SERVICE_HEADER in r.headers for r in seen)
+
+
+async def test_memory_recall_uses_shared_renderer_off_event_loop(monkeypatch):
+    import services.owner_dialogue.memory as memory_module
+    from memory.recall_render import RenderedRecallBlock
+
+    results = [{"text": "a memory", "tier": "fact", "entity": "user"}]
+    response = SimpleNamespace(json=lambda: {"results": results, "internal": "not prompt text"})
+    mem = OwnerMemoryClient()
+    mem.request = AsyncMock(return_value=response)
+    loop_thread = threading.get_ident()
+    calls = []
+
+    def render(received):
+        calls.append(received)
+        assert threading.get_ident() != loop_thread
+        return RenderedRecallBlock(text="bounded recall", kept=1, dropped=0)
+
+    monkeypatch.setattr(memory_module, "render_recall_block", render, raising=False)
+    assert await mem.recall("cat", "q") == "bounded recall"
+    assert calls == [results]
+    mem.request.assert_awaited_once_with("POST", "/query_memory/cat", json={"query": "q"})
+
+
+async def test_memory_recall_bounds_real_rendered_hits():
+    from config import RECALL_RENDER_TOTAL_MAX_TOKENS
+    from memory.recall_render import render_recall_block
+    from utils.tokenize import count_tokens
+
+    results = [{"text": "important memory " * 2000, "tier": "fact", "entity": "user"}
+               for _ in range(40)]
+    mem = OwnerMemoryClient()
+    mem.request = AsyncMock(return_value=SimpleNamespace(
+        json=lambda: {"results": results, "internal": "must-not-reach-model"}))
+    rendered = await mem.recall("cat", "q")
+    expected = await asyncio.to_thread(render_recall_block, results)
+    assert rendered == expected.text
+    assert 0 < count_tokens(rendered) <= RECALL_RENDER_TOTAL_MAX_TOKENS
+    assert expected.dropped > 0
+    assert "important memory" in rendered
+    assert "must-not-reach-model" not in rendered
+
+
+@pytest.mark.parametrize("payload", [{}, {"results": []}, {"results": None}])
+async def test_memory_recall_empty_results(payload):
+    mem = OwnerMemoryClient()
+    mem.request = AsyncMock(return_value=SimpleNamespace(json=lambda: payload))
+    assert await mem.recall("cat", "q") == ""
+
+
+@pytest.mark.parametrize("identity", ["internal", "local", None])
+async def test_dm_attestation_write_policy_keeps_internal_auth(monkeypatch, identity):
+    from fastapi import HTTPException, Request
+    from app.memory_server import trust_identity_routes as routes
+    from app.memory_server.lifecycle_gate import CharacterWriteMode, get_route_write_policy
+    from utils import instance_access
+
+    route = next(route for route in routes.app.routes
+                 if getattr(route, "path", None) == "/internal/identity/owner/attest-dm")
+    policy = get_route_write_policy(route)
+    assert policy is not None
+    assert policy.mode is CharacterWriteMode.EXEMPT
+    assert policy.reason == "global trust/identity store; isolated from character memory"
+    monkeypatch.setattr(instance_access, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(instance_access, "_internal_service_identity", lambda *_: identity)
+    monkeypatch.setattr(routes, "_require_loaded_identity_pool", lambda: None)
+    bind = AsyncMock(return_value={"persisted": True, "is_owner_dm": True})
+    monkeypatch.setattr(trust_store, "abind_dm_owner_account", bind)
+    request = Request({"type": "http", "method": "POST", "path": route.path, "headers": []})
+    payload = routes.OwnerUnbindRequest(account_id="example:owner")
+    if identity == "internal":
+        assert await route.endpoint(request, payload) == bind.return_value
+        bind.assert_awaited_once_with("example:owner")
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await route.endpoint(request, payload)
+        assert exc.value.status_code == 403
+        assert exc.value.detail == "internal_service_required"
+        bind.assert_not_awaited()
 
 
 @pytest.fixture
