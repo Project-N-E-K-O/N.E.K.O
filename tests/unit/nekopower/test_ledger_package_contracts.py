@@ -492,6 +492,24 @@ def _check_patch_routing_in_tree(
         mod = node.module or ""
         return (node.level == 0 and mod == FACADE_MODULE_PATH) or (node.level == 1 and mod == "")
 
+    def _collect_fn_owner_imports(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+        owners: set[str] = set()
+        stack: list[ast.AST] = list(fn.body)
+        while stack:
+            n = stack.pop()
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            if isinstance(n, ast.ImportFrom) and _is_facade_import_from(n):
+                for a in n.names:
+                    if a.name in OWNER_SUBMODULES:
+                        owners.add(a.asname or a.name)
+            elif isinstance(n, ast.Import):
+                for a in n.names:
+                    if any(a.name == f"{FACADE_MODULE_PATH}.{om}" for om in OWNER_SUBMODULES):
+                        owners.add(a.asname or a.name)
+            stack.extend(ast.iter_child_nodes(n))
+        return owners
+
     def _check_def_time_expr(expr: ast.AST | None, context: str) -> None:
         if expr is None:
             return
@@ -526,6 +544,9 @@ def _check_patch_routing_in_tree(
             # Annotations are stringified via ``from __future__ import annotations`` and are not evaluated.
             inner = _collect_fn_bound(node)
             fn_owner_aliases = dict(local_owner_aliases)
+            fn_depth = len(scopes) + 1
+            for owner_alias in _collect_fn_owner_imports(node):
+                fn_owner_aliases[owner_alias] = fn_depth
             for stmt in node.body:
                 _visit_body(stmt, [*scopes, inner], fn_owner_aliases)
             return
@@ -1315,7 +1336,14 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
         "    return nekopower.host.ledger.schema.sqlite3\n"
         "def after_comp(items):\n"
         "    _ = [mod_s.sqlite3 for mod_s in items]\n"
-        "    return mod_s.sqlite3\n",
+        "    return mod_s.sqlite3\n"
+        "def closure_before_local_import():\n"
+        "    def inner_read():\n"
+        "        return mod_s.sqlite3\n"
+        "    def inner_shadowed(mod_s):\n"
+        "        return mod_s.sqlite3\n"
+        "    from . import schema as mod_s\n"
+        "    return inner_read(), inner_shadowed(object())\n",
         filename="bad_dotted.py",
     )
     violations = _check_patch_routing_in_tree(
@@ -1330,3 +1358,5 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
     assert not any("bad_dotted.py:14:" in v for v in violations), violations
     assert not any("bad_dotted.py:16:" in v for v in violations), violations
     assert any("bad_dotted.py:17:" in v and "through owner module 'mod_s'" in v for v in violations), violations
+    assert any("bad_dotted.py:20:" in v and "through owner module 'mod_s'" in v for v in violations), violations
+    assert not any("bad_dotted.py:22:" in v for v in violations), violations
