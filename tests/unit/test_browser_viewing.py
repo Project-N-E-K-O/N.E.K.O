@@ -570,6 +570,79 @@ async def test_local_setup_is_separate_from_inviting_and_can_be_forgotten(desk, 
     assert (await command(restarted, "status"))["state"] == "unpaired"
 
 
+async def test_completed_v1_setup_still_opens_without_a_new_code(desk, tmp_path):
+    # Existing format from before staged commits, using the synthetic desk only.
+    alice, _, _ = desk
+    saved = tmp_path / "browser_viewing" / "pair-v1"
+    saved.parent.mkdir()
+    saved.write_bytes(_ID.encode("ascii") + bytes(32))
+    host = browser.BrowserHost(state_dir=tmp_path, pair=paired)
+    controller = alice.manager.websocket
+    controller.send_json = AsyncMock()
+    await host.control(alice.manager, controller, {"action": "browser_pairing", "op": "status"})
+    assert controller.send_json.await_args.args[0]["state"] == "paired"
+    assert not await host.guide(alice.manager, controller)
+    assert host.active is None
+
+
+@pytest.mark.parametrize("finish", ["cancel", "depart", "timeout", "complete"])
+async def test_first_setup_can_end_while_storage_is_busy(desk, tmp_path, monkeypatch, finish):
+    from main_routers import browser_pairing
+
+    alice, _, _ = desk
+    manager = alice.manager
+    controller = manager.websocket
+    controller.send_json = AsyncMock()
+    host = browser.BrowserHost(state_dir=tmp_path, pair=paired)
+
+    async def command(target, op):
+        await target.control(manager, controller, {"action": "browser_pairing", "op": op})
+        return controller.send_json.await_args.args[0]["state"]
+
+    # The normal disk write finishes, but the worker has not yet returned
+    # to the event loop to accept or decline this first pairing.
+    written, resume = asyncio.Event(), asyncio.Event()
+    through = browser_pairing.to_thread_through_cancellation
+    clock = Mock(return_value=time.monotonic())
+    monkeypatch.setattr(browser_pairing, "time", SimpleNamespace(monotonic=clock))
+
+    async def slow_write(*args, **kwargs):
+        result = await through(*args, **kwargs)
+        if not written.is_set():
+            written.set()
+            await resume.wait()
+        return result
+
+    monkeypatch.setattr(browser_pairing, "to_thread_through_cancellation", slow_write)
+    assert await command(host, "begin") == "pending"
+    setup = asyncio.create_task(host.serve(Socket()))
+    cancel = None
+    try:
+        await asyncio.wait_for(written.wait(), 3)
+        if finish == "cancel":
+            cancel = asyncio.create_task(command(host, "cancel"))
+            await asyncio.sleep(0)  # deliver this click before the write returns
+        elif finish == "depart":
+            host.depart(controller)
+        elif finish == "timeout":
+            clock.return_value += browser_pairing._SETUP_SECONDS
+    finally:
+        resume.set()
+        await setup
+
+    expected = "paired" if finish == "complete" else "unpaired"
+    if cancel:
+        assert await cancel == expected
+    if finish == "complete":
+        assert await command(host, "cancel") == "paired"  # cannot undo a completed pairing
+    else:
+        assert all(c.args[0]["state"] != "paired" for c in controller.send_json.await_args_list)
+    assert await command(host, "status") == expected
+    reopened = browser.BrowserHost(state_dir=tmp_path, pair=paired)
+    assert await command(reopened, "status") == expected
+    assert await reopened.guide(manager, controller) == (finish != "complete")
+
+
 async def test_unpaired_host_never_previews_or_consumes_an_invitation(desk, tmp_path):
     alice, _, _ = desk
     say(alice, "/neko watch")

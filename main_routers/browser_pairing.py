@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from utils.asyncio_executor import to_thread_through_cancellation
-from utils.file_utils import atomic_write_bytes
+from utils.file_utils import atomic_write_bytes, replace_with_busy_retry
 
 _SETUP_SECONDS = 300
 
@@ -64,9 +64,6 @@ class PairingBook:
     def _remove(self):
         self._path().unlink(missing_ok=True)
 
-    def _write(self, pair):
-        atomic_write_bytes(self._path(), pair.extension.encode("ascii") + pair.key)
-
     def _drop(self):
         if pending := self._pending:
             self._pending = None
@@ -110,6 +107,10 @@ class PairingBook:
         return True
 
     async def control(self, extension, manager, socket, op, current, revoke, request_id=None, *, pairing_id=None):
+        # Like closing the panel or timing out, cancel must take effect even
+        # while confirm() is waiting for the preparatory disk write.
+        if op == "cancel" and current(manager, socket):
+            self.depart(socket)
         async with self._lock:
             if not current(manager, socket):
                 return {"state": "disabled"}
@@ -128,13 +129,11 @@ class PairingBook:
                     return {"state": "unpaired"}
             if self._forget_pending:
                 return {"state": "forget_failed", "pairing_id": self._forget_pending}
-            pending = self._pending_valid(extension, current)
+            self._pending_valid(extension, current)
             if pair := await self._load(extension):
                 return {"state": "paired", "pairing_id": pair.pairing_id}
             if not current(manager, socket):
                 return {"state": "disabled"}
-            if op == "cancel" and pending is not None and pending.controller is socket:
-                self._drop()
             if op != "begin":
                 return {"state": "pending" if self._pending else "unpaired"}
             if self._pending is not None and self._pending.controller is not socket:
@@ -164,16 +163,22 @@ class PairingBook:
             p = self._pending_valid(pair.extension, current)
             if p is None or p.pair is not pair:
                 raise ValueError("Pairing no longer active")
+            target = self._path()
+            staged = target.with_name(f".{target.name}.{uuid.uuid4().hex}.pending")
             try:
-                await to_thread_through_cancellation(self._write, pair)
+                # Only the final name is ever loaded as a completed pairing.
+                await to_thread_through_cancellation(
+                    atomic_write_bytes, staged, pair.extension.encode("ascii") + pair.key,
+                )
                 if self._pending_valid(pair.extension, current) is not p:
                     raise ValueError("Pairing ended")
-            except (asyncio.CancelledError, ValueError):
-                # The controller closed or setup expired during the local write.
-                self._drop()
-                await self._finish_forget(pair.pairing_id)
+                # Commit decision. From here on, a late cancel waits for the
+                # result and cannot silently forget an established pairing.
+                p.timer.cancel()
+                self._pending = None
+                await to_thread_through_cancellation(replace_with_busy_retry, staged, target)
+            except BaseException:
+                await to_thread_through_cancellation(staged.unlink, missing_ok=True)
                 raise
-            p.timer.cancel()
-            self._pending = None
             self._paired = pair
             return p.manager, p.controller, p.request_id
