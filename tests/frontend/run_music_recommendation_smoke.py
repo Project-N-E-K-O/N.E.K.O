@@ -95,6 +95,7 @@ def main():
         return {'count': len(meme_requests)}
     locale = json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8"))
     html = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+    <link rel="stylesheet" href="/static/css/neko-ui.css">
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css">
     <link rel="stylesheet" href="/static/libs/APlayer.min.css"><link rel="stylesheet" href="/static/css/music_ui.css">
     <style>body{margin:0;background:#faf8ff}#root{height:100vh}</style></head><body><div id="root"></div>
