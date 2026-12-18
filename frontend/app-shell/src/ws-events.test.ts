@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { expect, expectTypeOf, test } from 'vitest';
 import { WS_EVENTS, type WsAction, type WsEventType, type WsFrame } from '@neko/shared-contracts/ws-events';
+import type { HandledEvent } from './websocket/message-dispatcher';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const tableDir = join(root, 'frontend/app-shell/src/websocket/handlers');
@@ -37,10 +38,13 @@ function registeredHandlers(): Set<string> {
 
 test('the main dispatch table covers the chat events and no foreign wire protocol', () => {
   // Heartbeats need no UI callback. Cat motion travels through the generic visit_* relay.
-  const relayed = new Set<WsEventType>([
+  const withoutHandler = [
     'pong', 'visit_cat_pose', 'visit_cat_scene', 'visit_cat_world', 'visit_cat_world_intent',
-  ]);
-  const expected = Object.keys(WS_EVENTS).filter(name => !relayed.has(name as WsEventType));
+  ] as const satisfies readonly WsEventType[];
+  // A handler file can remain on disk after its factory is dropped from the dispatcher.
+  expectTypeOf<HandledEvent>().toEqualTypeOf<Exclude<WsEventType, typeof withoutHandler[number]>>();
+  const relayed = new Set<string>(withoutHandler);
+  const expected = Object.keys(WS_EVENTS).filter(name => !relayed.has(name));
   expect([...registeredHandlers()].sort()).toEqual(expected.sort());
 });
 
