@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from launcher_core.frontend_bundles import validate_frontend_bundles
+from tests.support.shell_template import expand_init_domains
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_CHAT_HOST_DIR = REPO_ROOT / "static" / "app" / "app-react-chat-window"
@@ -250,7 +251,7 @@ def test_templates_activate_chat_host_core_without_inline_init_and_keep_order():
         (INDEX_TEMPLATE, "/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}"),
         (CHAT_TEMPLATE, "/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}"),
     ):
-        html = template_path.read_text(encoding="utf-8")
+        html = expand_init_domains(template_path.read_text(encoding="utf-8"))
         assert "__NEKO_APP_SHELL__" not in html
         assert "initDomain(" not in html
         for legacy_name, _ in ALL_MIGRATED_FILES_ORDERED:
@@ -270,7 +271,7 @@ def test_templates_activate_chat_host_core_without_inline_init_and_keep_order():
             )
             assert html.count(tag) == 1
         features_idx = html.index('data-init-domain="chat-host-features"')
-        persona_idx = html.index("/static/app/visit-persona-panel.js")
+        persona_idx = html.index('data-init-domain="visit-persona-panel"')
         api_idx = html.index('data-init-domain="chat-host-api"')
         assert shell_idx < init_idx < react_idx < surface_idx < features_idx < persona_idx < api_idx
 

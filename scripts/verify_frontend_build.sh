@@ -35,6 +35,7 @@ for app_shell_file in \
   neko-chat-sync.iife.js \
   neko-drawing-guess.iife.js \
   neko-visit-persona.iife.js \
+  neko-terminal-boot.iife.js \
   neko-prompt-shared.iife.js \
   neko-agent-hud.iife.js \
   neko-crop-overlay.iife.js \

@@ -12,13 +12,15 @@
     <!-- 诊断观测：必须最早加载（与 index.html 同序）。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
     <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
-    <script src="/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/neko-terminal-boot.iife.js?v={{ static_asset_version }}"></script>
     <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-readonly-lock"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-terminal-control"></script>
     <!-- 会话控制单一状态源（与 index.html 同序加载，独立运行） -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="session-control-store"></script>
+    <!-- 终端输入保护生效后，再加载主窗口的其余域。 -->
+    <script src="/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>

@@ -36,13 +36,15 @@
          localStorage.NEKO_DEBUG_HEALTH=1 + 刷新启用。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
     <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
-    <script src="/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/neko-terminal-boot.iife.js?v={{ static_asset_version }}"></script>
     <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-readonly-lock"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-terminal-control"></script>
     <!-- 会话控制单一状态源（管理语音/屏幕共享/静音/重置/返回状态与显式动作） -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="session-control-store"></script>
+    <!-- 终端输入保护生效后，再加载主窗口的其余域。 -->
+    <script src="/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
          即保持原行为。详见 static/frame-pacing.js。 -->
