@@ -213,11 +213,25 @@ def test_the_shell_changes_shape_continuously_with_one_stroke(page: Page, theme)
             strokes: base.length,
             width: base.length ? getComputedStyle(base[0]).strokeWidth : '',
             panelBorder: getComputedStyle(panel).borderTopColor,
+            frame: document.timeline.currentTime,
             ib: parseFloat(cs.getPropertyValue('--nkm-ib')),
             ir: parseFloat(cs.getPropertyValue('--nkm-ir')),
         };
     """
     for target in ("open", "close"):
+        # The HUD cancels its own animations at commit, so retain the edge track on the click.
+        page.evaluate(
+            """() => {
+                const wrap = document.querySelector('.nkm-panelwrap');
+                const edge = () => parseFloat(getComputedStyle(wrap).getPropertyValue('--nkm-ib'));
+                const before = edge();
+                document.querySelector('.nkm-star').addEventListener('click', () => {
+                    const track = wrap.getAnimations().find(a => a.effect.getKeyframes().some(k => '--nkm-ib' in k));
+                    const motion = window.__shellEdge = { before, first: edge(), edge, track };
+                    track.ready.then(() => { motion.start = track.startTime; });
+                }, { once: true });
+            }"""
+        )
         _start_sampler(page, sample)
         page.click(".nkm-star")
         page.wait_for_timeout(1700)
@@ -229,14 +243,36 @@ def test_the_shell_changes_shape_continuously_with_one_stroke(page: Page, theme)
         assert {s["strokes"] for s in samples} == {1}
         assert len({s["width"] for s in samples}) == 1
         assert all(s["panelBorder"].replace(" ", "") in ("rgba(0,0,0,0)", "transparent") for s in samples)
-        # The far edge moves over many frames, never in one jump.
-        values = [s["ib"] for s in samples]
-        travel = max(values) - min(values)
+        live = [s["ib"] for s in samples]
+        travel = max(live) - min(live)
         assert travel > 100
-        steps = [abs(b - a) for a, b in zip(values, values[1:])]
-        assert max(steps) < travel * 0.45, (target, max(steps), travel)
-        moving = [d for d in steps if d > 0.5]
-        assert len(moving) >= 5
+        # Fill gaps left by a busy timer with the actual animation at 20 ms intervals.
+        # Check the curve alone and with the live frames, so an override during playback still fails.
+        paths = page.evaluate(
+            """(live) => {
+                const { before, first, edge, track, start } = window.__shellEdge;
+                if (!Number.isFinite(start)) throw new Error('HUD shell animation never started');
+                const after = edge();
+                const timed = [];
+                try {
+                    for (let t = 0; t < 1700; t += 20) {
+                        track.currentTime = t * track.playbackRate;
+                        timed.push({ frame: start + t, ib: edge() });
+                    }
+                } finally {
+                    track.cancel();
+                    delete window.__shellEdge;
+                }
+                const path = points => [before, first, ...points.map(p => p.ib), after];
+                return [path(timed), path(timed.concat(live).sort((a, b) => a.frame - b.frame))];
+            }""",
+            samples,
+        )
+        for values in paths:
+            steps = [abs(b - a) for a, b in zip(values, values[1:])]
+            assert max(steps) < travel * 0.45, (target, max(steps), travel)
+            moving = [d for d in steps if d > 0.5]
+            assert len(moving) >= 5
     assert page.evaluate("() => document.querySelector('.nkm').dataset.state") == "closed"
 
 
