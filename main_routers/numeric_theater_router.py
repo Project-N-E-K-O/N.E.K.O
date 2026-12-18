@@ -2212,7 +2212,12 @@ async def archive_numeric_session(request: Request):
                         compatible = False
                     if stored is None:
                         return _error("numeric_session_not_found", 404)
-                    current_binding = _ensure_current_catgirl(stored.session, config_manager)
+                    try:
+                        current_binding = _ensure_current_catgirl(stored.session, config_manager)
+                    except ValueError as exc:
+                        # A character conflict is not a memory service failure: no request has been
+                        # sent yet, so answer 409 like the other routes and let the client re-read.
+                        return _cast_binding_error(exc)
                     if receipt.get("character_id") != current_binding.get("character_id"):
                         return _error("numeric_end_receipt_character_mismatch", 409)
                     if stored.session.status != "ended" or stored.session.revision != receipt["revision"]:
@@ -2707,11 +2712,13 @@ async def forget_numeric_story_memory(request: Request):
         # hand the old name to another character. A cast target is exactly the case this route newly
         # allows, so it holds the character lock across the whole flow; the current character keeps
         # the released-lock path (the memory service may wait behind its /settle compression).
-        try:
-            cast_target = expected_character_id != numeric_v2_catgirl_binding(config_manager)["character_id"]
-        except Exception:
-            # Unreadable character config: take the safer path and let the by-id check below report it.
-            cast_target = True
+        # Choosing that path is only a fast read, so the body re-checks it against the binding it will
+        # actually send: a request that turns out to target a non-current character must not run unlocked.
+        def _still_the_current_character(binding: Mapping[str, str]) -> bool:
+            try:
+                return numeric_v2_catgirl_binding(config_manager)["character_id"] == binding["character_id"]
+            except Exception:
+                return False
 
         async def _forget_story_memory(*, character_lock_held: bool):
             async with (nullcontext() if character_lock_held else character_config_mutation_lock), numeric_v2_story_session_guard(
@@ -2723,6 +2730,11 @@ async def forget_numeric_story_memory(request: Request):
                 except ValueError as exc:
                     if str(exc) != "catgirl_changed_requires_new_session":
                         raise
+                    return _error("catgirl_changed_requires_refresh", 409)
+                if not character_lock_held and not _still_the_current_character(binding):
+                    # The current character switched while this request waited for the story lock;
+                    # with casting on the by-id check above accepts the new non-current target, so
+                    # refuse here and let the client retry through the held-lock path.
                     return _error("catgirl_changed_requires_refresh", 409)
                 await _assert_numeric_writable(config_manager, "memory")
                 archive_store = _archive_store(config_manager)
@@ -2758,6 +2770,9 @@ async def forget_numeric_story_memory(request: Request):
             # The durable intent above makes every later step retryable. The current
             # character's round trip runs without the global character lock (the memory
             # service may wait behind /settle compression for it); a cast target holds it.
+            if not character_lock_held and not _still_the_current_character(binding):
+                # Same reason as above, re-checked right before the by-name request.
+                return _error("catgirl_changed_requires_refresh", 409)
             response = await get_internal_http_client().post(
                 f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/"
                 f"{quote(binding['catgirl_name'], safe='')}/theater/forget",
@@ -2816,6 +2831,13 @@ async def forget_numeric_story_memory(request: Request):
             }
 
         async with _memory_operation_lock(config_manager, story_id):
+            try:
+                # Classify next to the wait it guards: a read taken seconds earlier could describe a
+                # character that is no longer current by the time the lock is granted.
+                cast_target = expected_character_id != numeric_v2_catgirl_binding(config_manager)["character_id"]
+            except Exception:
+                # Unreadable character config: take the safer path and let the by-id check report it.
+                cast_target = True
             if cast_target:
                 async with character_config_mutation_lock:
                     return await _forget_story_memory(character_lock_held=True)

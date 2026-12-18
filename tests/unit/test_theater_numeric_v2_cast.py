@@ -348,3 +348,71 @@ def test_forget_holds_the_character_lock_only_for_a_cast_target(tmp_path, monkey
     # keeps the released-lock path.
     assert observed == [True, False]
 
+
+def test_archiving_a_cast_session_after_the_switch_turns_off_reports_a_character_conflict(tmp_path, monkeypatch):
+    """A character conflict is answered as such, not as a memory service failure."""
+
+    _manager, client = _cast_client(tmp_path, monkeypatch)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(url)
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={"story_id": _STORY_ID, "session_id": "cast_session", "base_revision": 0, "base_lifecycle_revision": 0},
+        ).json()
+        # The remembered cast character is dropped, so the receipt's Session can no longer bind it.
+        _enable_casting(client, False)
+        blocked = client.post(
+            f"{_BASE}/session/archive",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "revision": 0,
+                "end_receipt_id": ended["end_receipt_id"],
+                "archive_request_id": ended["archive_request_id"],
+            },
+        )
+
+    assert blocked.status_code == 409
+    assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
+    # Nothing reached the memory service: this was never a memory write failure.
+    assert [url for url in posted if url.endswith("/theater/archive")] == []
+
+
+def test_forget_refuses_when_the_current_character_switched_while_waiting(tmp_path, monkeypatch):
+    """A stale cast decision may not send an unlocked by-name forget for a non-current character."""
+
+    _manager, client = _cast_client(tmp_path, monkeypatch)
+    real = numeric_theater_router.numeric_v2_catgirl_binding
+    reads: list[int] = []
+    posted: list[str] = []
+
+    def switching(config_manager):
+        reads.append(1)
+        # The request was authorised while this character was still current.
+        if len(reads) == 1:
+            return real(config_manager)
+        return {"character_id": _CAST_ID, "catgirl_name": "新猫娘"}
+
+    async def post(url, **kwargs):
+        posted.append(url)
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        monkeypatch.setattr(numeric_theater_router, "numeric_v2_catgirl_binding", switching)
+        blocked = client.post(f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID})
+
+    assert blocked.status_code == 409
+    assert blocked.json()["reason"] == "catgirl_changed_requires_refresh"
+    # Nothing reached the memory service: by-name deletion was not sent without the lock.
+    assert posted == []
+
