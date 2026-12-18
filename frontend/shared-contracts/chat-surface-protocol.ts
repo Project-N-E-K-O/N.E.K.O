@@ -143,7 +143,11 @@ export type ChatRendererCommand = { requestId: string } & (
   | { kind: 'probe-tutorial-active' | 'focus-input' }
   | { kind: 'toggle-minimize'; onlyIfCollapsed?: boolean }
   | { kind: 'select-galgame-option'; optionIndex: number }
-  | { kind: 'toggle-voice-session' | 'toggle-screen-share' | 'trigger-screenshot' | 'toggle-mic-mute' }
+  | {
+      kind: 'toggle-voice-session' | 'toggle-screen-share' | 'trigger-screenshot' | 'toggle-mic-mute';
+      // The Pet preload checks the document that received the shortcut.
+      frameToken: string;
+    }
 );
 
 export interface ChatSurfaceCommand {

@@ -1,11 +1,11 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import contract from '@neko/shared-contracts/desktop-contract.v1.json';
 import {
-  CHAT_SURFACE_PROTOCOL_VERSION, CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
+  type ChatRendererCommand, CHAT_SURFACE_PROTOCOL_VERSION, CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
   CHAT_RENDERER_COMMAND_KINDS, CHAT_SURFACE_COMMAND_KINDS,
   VALID_COMPACT_CHAT_STATES, VALID_HOST_KINDS, VALID_MINIMIZED_IMPLEMENTATIONS,
   VALID_SUPPRESSION_REASONS,
@@ -25,6 +25,7 @@ function isHost(node: ts.Node): boolean {
 function* pageFiles(): Generator<string> {
   for (const dir of ['frontend/app-shell/src', 'frontend/react-neko-chat/src', 'static/app']) {
     const base = path.join(root, dir);
+    if (dir === 'static/app' && !existsSync(base)) continue;
     for (const name of readdirSync(base, { recursive: true, encoding: 'utf8' })) {
       if (/\.[jt]sx?$/.test(name) && !/\.(?:test|spec|d)\.[jt]sx?$/.test(name)) yield path.join(base, name);
     }
@@ -64,6 +65,10 @@ function scanBindings() {
 describe('desktop contract v1', () => {
   it('matches both directions of chat surface protocol v1', () => {
     const { surface } = contract;
+    type PetCommand = Extract<ChatRendererCommand, { kind: keyof typeof surface.petHotkeys }>;
+    expectTypeOf<PetCommand>().toEqualTypeOf<{
+      requestId: string;
+    } & { kind: keyof typeof surface.petHotkeys; frameToken: string }>();
     expect(surface.version).toBe(CHAT_SURFACE_PROTOCOL_VERSION);
     expect(surface.channels.STATE_SNAPSHOT).toBe(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT);
     expect(surface.commands).toEqual([...CHAT_SURFACE_COMMAND_KINDS]);
