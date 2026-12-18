@@ -417,12 +417,15 @@ def _model_output_mentions_word(text: Any, word: DrawingGuessWord, word_aliases_
 
 def _extract_user_guess_word(text: str, word_aliases_fn: Any = None) -> DrawingGuessWord | None:
     from . import drawing_guess as _dg
-    if word_aliases_fn is None:
+    explicit_aliases = word_aliases_fn is not None
+    if not explicit_aliases:
         word_aliases_fn = _dg._word_aliases
+    matches_fn = None if explicit_aliases and _dg._matches_exact_word_alias is _matches_exact_word_alias else _dg._matches_exact_word_alias
+    mentions_fn = None if explicit_aliases and _dg._mentions_word_alias is _mentions_word_alias else _dg._mentions_word_alias
     return _svc._extract_user_guess_word(
         text,
-        matches_exact_word_alias_fn=_dg._matches_exact_word_alias,
-        mentions_word_alias_fn=_dg._mentions_word_alias,
+        matches_exact_word_alias_fn=matches_fn,
+        mentions_word_alias_fn=mentions_fn,
         word_aliases_fn=word_aliases_fn,
     )
 
@@ -432,26 +435,54 @@ def _guard_hidden_answer_model_line(
     session: dict[str, Any],
     allow_answer_reveal: bool = False,
     answer: DrawingGuessWord | None = None,
+    hidden_answer_for_model_output_fn: Any = None,
+    model_output_mentions_word_fn: Any = None,
+    word_aliases_fn: Any = None,
 ) -> tuple[str, bool]:
     from . import drawing_guess as _dg
+    explicit_aliases = word_aliases_fn is not None
+    if not explicit_aliases:
+        word_aliases_fn = _dg._word_aliases
+    if hidden_answer_for_model_output_fn is None:
+        hidden_answer_for_model_output_fn = _dg._hidden_answer_for_model_output
+    
+    mentions_fn = model_output_mentions_word_fn
+    if mentions_fn is None:
+        mentions_fn = None if explicit_aliases and _dg._model_output_mentions_word is _model_output_mentions_word else _dg._model_output_mentions_word
+    
     return _svc._guard_hidden_answer_model_line(
         line,
         session=session,
         allow_answer_reveal=allow_answer_reveal,
         answer=answer,
-        hidden_answer_for_model_output_fn=_dg._hidden_answer_for_model_output,
-        model_output_mentions_word_fn=_dg._model_output_mentions_word,
-        word_aliases_fn=_dg._word_aliases,
+        hidden_answer_for_model_output_fn=hidden_answer_for_model_output_fn,
+        model_output_mentions_word_fn=mentions_fn,
+        word_aliases_fn=word_aliases_fn,
     )
 
 def _extract_explicit_classifier_guess(
-    user_text: str, guess_text: Any
+    user_text: str, guess_text: Any,
+    word_aliases_fn: Any = None,
+    extract_user_guess_word_fn: Any = None,
+    mentions_word_alias_fn: Any = None,
 ) -> DrawingGuessWord | None:
     from . import drawing_guess as _dg
+    explicit_aliases = word_aliases_fn is not None
+    if not explicit_aliases:
+        word_aliases_fn = _dg._word_aliases
+    
+    extract_fn = extract_user_guess_word_fn
+    if extract_fn is None:
+        extract_fn = None if explicit_aliases and _dg._extract_user_guess_word is _extract_user_guess_word else _dg._extract_user_guess_word
+    
+    mentions_fn = mentions_word_alias_fn
+    if mentions_fn is None:
+        mentions_fn = None if explicit_aliases and _dg._mentions_word_alias is _mentions_word_alias else _dg._mentions_word_alias
+    
     return _svc._extract_explicit_classifier_guess(
         user_text,
         guess_text,
-        word_aliases_fn=_dg._word_aliases,
-        extract_user_guess_word_fn=_dg._extract_user_guess_word,
-        mentions_word_alias_fn=_dg._mentions_word_alias,
+        word_aliases_fn=word_aliases_fn,
+        extract_user_guess_word_fn=extract_fn,
+        mentions_word_alias_fn=mentions_fn,
     )

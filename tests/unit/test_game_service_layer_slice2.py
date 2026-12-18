@@ -886,7 +886,10 @@ def test_drawing_guess_all_wrappers_pass_arguments():
     assert revealed is True
 
     # 6. _extract_explicit_classifier_guess
-    assert drawing_guess._extract_explicit_classifier_guess("red apple", "apple").id == "apple"
+    assert (
+        drawing_guess._extract_explicit_classifier_guess("red apple", "apple").id
+        == "apple"
+    )
 
     # 7. _is_svg_text_leak
     assert drawing_guess._is_svg_text_leak("red apple", word) is True
@@ -915,48 +918,86 @@ def test_drawing_guess_all_wrappers_pass_arguments():
     )
     assert reason == "ok"
 
+
 def test_drawing_guess_words_legacy_2_arg_callbacks_patch_penetration(monkeypatch):
     from main_routers.game_router import drawing_guess
     from services.game.drawing_guess_words import DrawingGuessWord
-    
+
     # 1. 2-arg callback for _matches_exact_word_alias
-    monkeypatch.setattr(drawing_guess, "_matches_exact_word_alias", lambda text, word: True)
+    monkeypatch.setattr(
+        drawing_guess, "_matches_exact_word_alias", lambda text, word: True
+    )
     # _extract_user_guess_word will call it with 2 args
     result = drawing_guess._extract_user_guess_word("some_garbage_text")
     assert result is not None
-    
+
     # 2. 2-arg callback for _model_output_mentions_word
-    monkeypatch.setattr(drawing_guess, "_model_output_mentions_word", lambda text, word: True)
+    monkeypatch.setattr(
+        drawing_guess, "_model_output_mentions_word", lambda text, word: True
+    )
     word = DrawingGuessWord("test_word", "test_category", {})
-    line, revealed = drawing_guess._guard_hidden_answer_model_line("safe text", session={}, answer=word)
+    line, revealed = drawing_guess._guard_hidden_answer_model_line(
+        "safe text", session={}, answer=word
+    )
     assert revealed is True
+
 
 def test_drawing_guess_svg_is_svg_text_leak_legacy_2_arg_callback(monkeypatch):
     from main_routers.game_router import drawing_guess
     from services.game.drawing_guess_words import DrawingGuessWord
-    
+
     # patch _word_aliases instead to return {"gold"} as requested, but wait, the review said:
     # "patch drawing_guess._word_aliases 返回 {'gold'} 后调用 drawing_guess._sanitize_model_svg(...) 清理含 fill='gold' 的圆"
     monkeypatch.setattr(drawing_guess, "_word_aliases", lambda w: {"gold"})
-    
+
     word = DrawingGuessWord("test_word", "test_category", {})
     svg_text = '<svg><circle fill="gold"/></svg>'
     svg, reason = drawing_guess._sanitize_model_svg(svg_text, word)
     assert svg is None
     assert reason == "svg_answer_leak"
 
+
 def test_drawing_guess_svg_normalize_drawing_plan_number_overflow():
     from services.game.drawing_guess_svg import _normalize_drawing_plan_number
     import pytest
+
     with pytest.raises(ValueError, match="drawing_plan_number_out_of_range"):
         _normalize_drawing_plan_number(10**309, field="cx", minimum=0.0, maximum=800.0)
 
+
 def test_drawing_guess_svg_normalize_drawing_plan_number_rounding_idempotency():
     from services.game.drawing_guess_svg import _normalize_drawing_plan_number
+
     # stroke_width=0.563 -> max 32.0, min 0.0 -> valid
     # wait, review said:
     # x1=0.2815, min_value=0.0, max_value=800.0 (or something) -> rounds to 0.282?
     # No, if min is e.g. 0.2815 and we round... wait, let's just test what the review specified:
     # "stroke_width=0.563, x1=0.2815"
-    assert _normalize_drawing_plan_number(0.563, field="stroke_width", minimum=0.563, maximum=32.0) == 0.563
-    assert _normalize_drawing_plan_number(0.2815, field="x1", minimum=0.2815, maximum=800.0) == 0.282
+    assert (
+        _normalize_drawing_plan_number(
+            0.563, field="stroke_width", minimum=0.563, maximum=32.0
+        )
+        == 0.563
+    )
+    assert (
+        _normalize_drawing_plan_number(
+            0.2815, field="x1", minimum=0.2815, maximum=800.0
+        )
+        == 0.282
+    )
+
+
+def test_drawing_guess_words_extract_user_guess_word_explicit_word_aliases():
+    from main_routers.game_router import drawing_guess
+
+    # Use standard text "apple" which normally matches "apple"
+    # But if word_aliases_fn=lambda _: set(), it should return None
+    assert (
+        drawing_guess._extract_user_guess_word("apple", word_aliases_fn=lambda _: set())
+        is None
+    )
+
+    # Normally it should extract apple
+    from services.game.drawing_guess_words import _WORD_BY_ID
+
+    assert drawing_guess._extract_user_guess_word("apple").id == "apple"
