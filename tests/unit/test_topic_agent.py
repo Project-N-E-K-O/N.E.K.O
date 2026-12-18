@@ -12,6 +12,7 @@ from main_logic.role_runtime import resources
 from main_logic.role_runtime.runtime import get_runtime
 from main_logic.topic.pipeline import TopicHookPool
 from nekopower.host.local_research import Document
+from nekopower.runtime.tools.web import fetch_page
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
 from tests.unit.test_topic_research_prepared import _candidate, application as application
 
@@ -80,7 +81,7 @@ async def test_real_model_adapter_receives_only_read_tools_and_observed_citation
     assert material["material_hint"]["links"] == [
         {"title": "Opening", "type": "article", "url": "https://example.invalid/opening"}
     ]
-    host.read.assert_awaited_once_with("https://example.invalid/opening")
+    host.read.assert_awaited_once_with("https://example.invalid/opening", skip_proxied=True)
     assert "Winter starts on a bass note" in str(host.llm.last_request())
     assert _candidate()["online_angle"] not in str(host.llm.requests[0])
     assert len(host.llm.requests) == host.llm.closed_streams == 3
@@ -118,11 +119,82 @@ async def test_web_source_must_be_read_before_it_can_support_a_report(transport,
     host.llm.aclose.assert_awaited_once()
 
 
+async def test_search_content_does_not_replace_a_normally_read_page(transport, monkeypatch):
+    host = transport
+    row = host.search.return_value["results"][0]
+    row.update(backend="anysearch", content="Short snippet", abstract="Short snippet")
+    extract = AsyncMock(return_value="Other text")
+    monkeypatch.setattr("utils.web_scraper.research_extract.extract_anysearch_page", extract)
+    _search_and_read(host.llm)
+    host.llm.add(say(json.dumps({"summary": "Intro.", "source_ids": ["1"]})), finish())
+    assert await host.pool._deepen_material("A", _candidate(), "en") == "researched"
+    assert "Winter starts on a bass note" in str(host.llm.last_request())
+    assert "Short snippet" not in str(host.llm.last_request())
+    extract.assert_not_awaited()
+    host.search.assert_awaited_once_with("Winter", limit=6, research_sources=True)
+
+
+@pytest.mark.parametrize("origin", ["anysearch", "other", "missing", "empty", "cancelled"])
+async def test_research_reads_only_eligible_results_through_their_own_provider(
+    transport, monkeypatch, origin,
+):
+    host = transport
+    row = host.search.return_value["results"][0]
+    row.update(abstract="Search result", content="Search result")
+    if origin != "missing":
+        row["backend"] = "other" if origin == "other" else "anysearch"
+    extract = AsyncMock(return_value="" if origin == "empty" else "Independent article")
+    if origin == "cancelled":
+        extract.side_effect = asyncio.CancelledError
+    monkeypatch.setattr("utils.web_scraper.research_extract.extract_anysearch_page", extract)
+    monkeypatch.setattr("nekopower.runtime.tools.web.fetch_page", fetch_page)
+    monkeypatch.setattr("nekopower.runtime.tools.web.select_proxy", lambda _parts: "configured")
+    client = Mock(side_effect=AssertionError("No client expected for this source"))
+    monkeypatch.setattr("httpx.AsyncClient", client)
+    _search_and_read(host.llm)
+    host.llm.add(say(json.dumps({"summary": "Found.", "source_ids": ["1", "2"]})), finish())
+    material = _candidate()
+    if origin == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await host.pool._deepen_material("A", material, "en")
+        host.llm.aclose.assert_awaited_once()
+    elif origin == "anysearch":
+        assert await host.pool._deepen_material("A", material, "en") == "researched"
+        assert "Independent article" in str(host.llm.last_request())
+        assert "Independent article" not in str(host.llm.requests[1])
+        assert "Search result" not in str(host.llm.last_request())
+        assert [link["url"] for link in material["material_hint"]["links"]] == [row["url"]]
+        host.derive.assert_not_awaited()
+        assert await host.pool._deepen_material("A", _candidate(), "en") == "cached"
+    else:
+        assert await host.pool._deepen_material("A", material, "en") == "fallback"
+        assert material["material_hint"] == {"summary": "floor"}
+        host.derive.assert_awaited_once()
+    if origin in {"other", "missing"}:
+        extract.assert_not_awaited()
+    else:
+        extract.assert_awaited_once_with(row["url"])
+    client.assert_not_called()
+
+
+async def test_ordinary_familiar_preserves_the_configured_route(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr("nekopower.runtime.tools.web.select_proxy", lambda _parts: "configured")
+    monkeypatch.setattr(httpx, "create_ssl_context", Mock())
+    factory = Mock(side_effect=RuntimeError("Reached the normal client"))
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    with pytest.raises(RuntimeError, match="Reached the normal client"):
+        await fetch_page("https://example.invalid/article")
+    assert factory.call_args.kwargs["proxy"] == "configured"
+
+
 async def test_disabling_plugin_mid_read_prevents_another_model_turn_or_fallback(transport):
     host = transport
     _search_and_read(host.llm)
 
-    async def disable(url):
+    async def disable(url, *, skip_proxied):
+        assert skip_proxied
         host.manager.agent_flags["user_plugin_enabled"] = False
         return SimpleNamespace(kind="text", status=200, content="not for the model")
 

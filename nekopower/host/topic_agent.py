@@ -36,7 +36,7 @@ def _track(turn: ResearchTurn) -> None:
     )
 
 
-async def run_topic_agent(brief, session, *, search, on_turn):
+async def run_topic_agent(brief, session, *, search, on_turn, extract_anysearch=None):
     """One prompt, bounded sources and a provider owned by this invocation."""
     from config.prompts._locale import normalize_prompt_locale
     from config.prompts.prompts_research import RESEARCH_INSTRUCTIONS
@@ -68,6 +68,7 @@ async def run_topic_agent(brief, session, *, search, on_turn):
         _track(turn)
 
     queries = set()
+    anonymous_sources: set[str] = set()
     reads = 0
 
     async def lookup(query):
@@ -82,12 +83,18 @@ async def run_topic_agent(brief, session, *, search, on_turn):
             return []
         if not response.get("success") or not session.active():
             return []
-        return [
-            Document(row["title"], row["url"], "")
-            for row in response.get("results", ())[:6]
-            if isinstance(row, Mapping) and isinstance(row.get("title"), str)
-            and isinstance(row.get("url"), str) and row["url"].startswith(("http://", "https://"))
-        ]
+        documents = []
+        for row in response.get("results", ())[:6]:
+            if not isinstance(row, Mapping) or not isinstance(row.get("title"), str):
+                continue
+            url = row.get("url")
+            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                continue
+            # Only the gateway can mark this invocation's anonymous results.
+            if row.get("backend") == "anysearch":
+                anonymous_sources.add(url)
+            documents.append(Document(row["title"], url, ""))
+        return documents
 
     async def read(doc):
         nonlocal reads
@@ -96,7 +103,13 @@ async def run_topic_agent(brief, session, *, search, on_turn):
         reads += 1
         try:
             async with asyncio.timeout(session.budget.per_call):
-                page = await web.fetch_page(doc.url)
+                try:
+                    page = await web.fetch_page(doc.url, skip_proxied=True)
+                except web.ProxyRequired:
+                    if extract_anysearch is None or doc.url not in anonymous_sources or not session.active():
+                        return ""
+                    text = await extract_anysearch(doc.url)
+                    return text if session.active() and isinstance(text, str) else ""
                 if not session.active() or not 200 <= page.status < 300:
                     return ""
                 if page.kind == "html":

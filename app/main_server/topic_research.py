@@ -70,10 +70,12 @@ def register_topic_research(get_manager) -> None:
         async def execute(brief, session):
             # Called only inside a live research partition and after a cache miss.
             from nekopower.host.topic_agent import run_topic_agent
+            from utils.web_scraper.research_extract import extract_anysearch_page
             from utils.web_scraper.search_gateway import search_via_plugin
 
             return await run_topic_agent(
-                brief, session, search=search_via_plugin,
+                brief, session, search=partial(search_via_plugin, research_sources=True),
+                extract_anysearch=extract_anysearch_page,
                 on_turn=partial(_record, owner.kernel.role_id),
             )
 
