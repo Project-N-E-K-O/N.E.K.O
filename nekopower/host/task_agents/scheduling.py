@@ -913,6 +913,13 @@ class SchedulingMixin:
                 else:
                     spec = spec.model_copy(update={"space_brief_tokens": 0})
             await runtime.start(spec)
+            if driver is not None and not driver.opened(runtime, session.session_id):
+                # start has queued the refusal. Mark it before yielding to
+                # the event pump, or it counts as the first provider output.
+                # Only the runtime that opens the session is told its preset.
+                session.refused_runtime = driver.name
+                session.opened_in_runtime = False
+                return True  # Authorized. The caller will open the fallback.
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
                 # Its row says it is sent to another model than its task agent last ran on (its
@@ -1376,7 +1383,7 @@ class SchedulingMixin:
             # unavailable brief can never leak space entries into the opening.
             if not await open_if_authorized(runtime, spec):
                 return False
-            if driver is not None and not driver.opened(runtime, session.session_id):
+            if driver is not None and not session.opened_in_runtime:
                 # dsh was made ready and still opened no session. It says
                 # why in an event, which is on its way and is where the
                 # reason is recorded (``_on_error``). dsh does not hold the
@@ -1384,9 +1391,7 @@ class SchedulingMixin:
                 # as when dsh could not be made ready (starting over, should
                 # dsh have a session of it from before): the user is not
                 # left with a failed commission to hand in again.
-                session.refused_runtime = runtime_name
                 driver = None
-                session.opened_in_runtime = False
                 runtime_name, runtime = RUNTIME_BUILTIN, self._runtimes.builtin()
                 session.runtime, session.runtime_name = runtime, runtime_name
                 await self._ledger.update(commission.id, runtime=runtime_name)

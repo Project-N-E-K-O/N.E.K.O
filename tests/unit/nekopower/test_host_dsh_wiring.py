@@ -659,6 +659,30 @@ async def test_a_dsh_that_was_ready_and_opens_no_session_leaves_the_commission_t
     assert "a moment ago" in fallback["reason"] and "no such directory" in fallback["reason"]
 
 
+async def test_refused_start_does_not_release_siblings_waiting_for_first_output(hosts, tmp_path, monkeypatch):
+    host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "sorted")]), Installation())
+    host.fake.behaviour["refuses"] = "no such directory"
+    manager = host.task_agents
+    on_error = manager._on_error
+    first_output = []
+    preset_written = AsyncMock(wraps=host.ledger.preset_was_told)
+    monkeypatch.setattr(host.ledger, "preset_was_told", preset_written)
+
+    async def observe(session, event, refused):
+        if event.get("command") == "start":
+            # The event pump is FIFO. No output from the built-in runtime
+            # can have been handled before this refusal.
+            first_output.append(session.first_output.is_set())
+        await on_error(session, event, refused)
+
+    monkeypatch.setattr(manager, "_on_error", observe)
+    done = await wait_status(host, await _dispatch(host, "sort the photos"), "done", "failed")
+    assert (done.status, done.runtime) == ("done", RUNTIME_BUILTIN)
+    assert first_output == [False]
+    preset_written.assert_awaited_once()
+    assert [item["reason"] for item in await _fallbacks(host, done.id)] == ["no such directory"]
+
+
 async def test_a_start_the_built_in_runtime_refuses_still_fails_the_commission(hosts, tmp_path):
     # Only dsh's refusal is made up for; a session nothing can open is a failed commission, as before.
     host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "sorted")]), Installation())
