@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -119,19 +120,26 @@ function renderer(pathname: string) {
 describe('WebSocket app-shell registration', () => {
     it.each(['index', 'chat'])('activates synchronously in the %s template at the old dependency boundary', page => {
         const html = fs.readFileSync(path.join(root, 'templates', page + '.html'), 'utf8');
-        const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map(match => match[0]);
-        const at = (needle: string) => {
-            const hits = scripts.filter(script => script.includes(needle));
-            expect(hits, needle).toHaveLength(1);
-            return scripts.indexOf(hits[0]);
-        };
-        const activation = at('data-init-domain="websocket"');
-        expect(scripts[activation]).toContain('/static/dist/app-shell/init.js');
-        expect(scripts[activation]).not.toMatch(/\b(?:async|defer)\b/);
-        for (const dependency of ['app-state.js', 'app-terminal-control.js', 'app-settings.js', 'data-init-domain="interpage"']) {
-            expect(at(dependency)).toBeLessThan(activation);
-        }
-        expect(at('/static/app/app.js?')).toBeGreaterThan(activation);
+        const { JSDOM } = createRequire(import.meta.url)('jsdom');
+        const fragment: DocumentFragment = JSDOM.fragment(html);
+        const dist = '/static/dist/app-shell/';
+        const slots = [...fragment.querySelectorAll('script[src]')].flatMap(script => {
+            const src = script.getAttribute('src')!.split('?')[0];
+            if (!src.startsWith(dist)) return [src];
+            expect(script.matches('[async],[defer],[nomodule],[type="module"]'), src).toBe(false);
+            if (src !== dist + 'init.js') return [src];
+            const names = (script.getAttribute('data-init-domain') ?? '').split(',').map(name => name.trim());
+            expect(names.every(Boolean), src).toBe(true);
+            return names;
+        });
+        const required = [
+            '/static/debug-health.js', dist + 'neko-terminal-boot.iife.js',
+            'app-readonly-lock', 'app-terminal-control', 'session-control-store',
+            dist + (page === 'index' ? 'neko-pet-shell.iife.js' : 'neko-chat-shell.iife.js'),
+            'app-state', 'interpage', 'app-settings', 'websocket',
+            'game-route-sync', 'app-telemetry', 'app-buttons', 'app',
+        ];
+        expect(slots.filter(slot => required.includes(slot))).toEqual(required);
         expect(html).not.toContain('/static/app/app-websocket.js');
         expect(fs.existsSync(path.join(root, 'static/app/app-websocket.js'))).toBe(false);
     });
@@ -140,7 +148,7 @@ describe('WebSocket app-shell registration', () => {
         for (const file of ['neko-pet-shell.iife.js', 'neko-chat-shell.iife.js']) {
             expect(bundles.get(file)).toMatch(/import\(["']\/static\/dist\/app-shell\/neko-screen-inspection\.js["']\)/);
         }
-        for (const file of ['neko-avatar-buttons-base.iife.js', 'neko-minimized-preview.iife.js']) {
+        for (const file of ['neko-terminal-boot.iife.js', 'neko-avatar-buttons-base.iife.js', 'neko-minimized-preview.iife.js']) {
             const host: { __NEKO_APP_SHELL__?: AppShellRegistry } = {};
             vm.runInNewContext(bundles.get(file)!, { window: host });
             expect(host.__NEKO_APP_SHELL__?.hasDomain('websocket')).toBe(false);

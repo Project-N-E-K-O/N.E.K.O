@@ -10,6 +10,11 @@ on:
       - 'frontend/react-neko-chat/**'
       - 'static/app-part-test-utils.cjs'
       - 'static/app/**'
+      - 'templates/**/*.html'
+      - 'static/**/*.html'
+      - 'main_routers/pages_router.py'
+      - 'utils/static_assets.py'
+      - 'utils/frontend_outputs.py'
       - 'static/common_ui.js'
       - 'static/tutorial/yui-guide/common.js'
       - '.github/workflows/frontend-app-shell.yml'
@@ -48,9 +53,17 @@ jobs:
         working-directory: frontend/app-shell
         run: npm test
 
+      - name: Test page and bundle guards
+        working-directory: frontend/app-shell
+        run: node --test scripts/check-entrypoints.test.mjs
+
       - name: Build app-shell bundles
         working-directory: frontend/app-shell
         run: npm run build
+
+      - name: Verify page activation against the built bundles
+        working-directory: frontend/app-shell
+        run: node scripts/check-entrypoints.mjs
 
       - name: Verify emitted app-shell bundles
         run: |
