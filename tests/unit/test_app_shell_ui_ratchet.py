@@ -30,6 +30,9 @@ EXPECTED_APP_SHELL_ARTIFACTS = (
     "static/dist/app-shell/neko-chat-shell.iife.js",
     "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     "static/dist/app-shell/neko-minimized-preview.iife.js",
+    "static/dist/app-shell/neko-drawing-guess.iife.js",
+    "static/dist/app-shell/neko-crop-overlay.iife.js",
+    "static/dist/app-shell/neko-screen-inspection.js",
     "static/dist/app-shell/init.js",
 )
 
@@ -173,7 +176,7 @@ def test_templates_use_zero_inline_ui_init_and_preserve_slot_order():
 
 
 def test_pages_router_removes_legacy_ui_glob_and_tracks_app_shell_dist():
-    """Verify pages_router drops legacy app-ui glob and versions all 5 app-shell artifacts."""
+    """Verify pages_router drops legacy app-ui glob and versions all app-shell artifacts."""
     router_text = PAGES_ROUTER.read_text(encoding="utf-8")
     assert "static/app/app-ui" not in router_text
 

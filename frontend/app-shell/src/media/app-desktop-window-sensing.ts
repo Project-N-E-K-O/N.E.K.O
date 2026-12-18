@@ -3,7 +3,58 @@
  * lifecycle. The page remains a consumer: it does not read windows, schedule
  * checks, retain a second target, or produce Cat Mind actions.
  */
-(function () {
+type Rect = { x: number; y: number; width: number; height: number };
+type Movement = Pick<Rect, 'x' | 'y'>;
+type SceneEntry = { key: string; kind: 'external' | 'app'; collisionOnly?: boolean; rect: Readonly<Rect> };
+type SensingMode = 'gravity' | 'legacy';
+interface SensingUpdate {
+    sessionId?: unknown;
+    status: string;
+    reason?: unknown;
+    rect?: unknown;
+    changes?: unknown;
+    movement?: unknown;
+    windows?: unknown;
+}
+interface SharedResult {
+    status: string;
+    sessionId: string;
+    revision: number;
+    timestamp: number;
+    reason?: string;
+    rect?: Readonly<Rect>;
+    movement?: Readonly<Movement> | null;
+    changes?: readonly string[];
+    windows?: readonly SceneEntry[];
+}
+type Listener = (result: Readonly<SharedResult> | null) => void;
+type CatEvent = Event & { detail?: { active?: boolean; appearance?: string; type?: string; tier?: string } };
+interface Observation {
+    status: string;
+    changes?: string[];
+    movement?: Movement | null;
+    rect?: Rect;
+    reason?: string;
+}
+
+declare const window: Window & {
+    nekoDesktopWindowSensing?: {
+        start(request: { mode: SensingMode }): Promise<SensingUpdate | null>;
+        stop(sessionId: string): Promise<unknown> | void;
+        onChanged(callback: (value: SensingUpdate) => void): () => void;
+    };
+    nekoDesktopWindowSensingContext?: {
+        getCurrent(): Readonly<SharedResult> | null;
+        subscribe(listener: Listener): () => void;
+    };
+    nekoCatMind?: { getState(): { tier: string } | null };
+    NekoCatMindContract?: {
+        EVENT_NAMES?: { OBSERVATION?: string };
+        OBSERVATION_TYPES?: { DESKTOP_OCCLUSION_OR_LAYER_CHANGE?: string };
+    };
+};
+
+export function init(): void {
     'use strict';
 
     const CAT_ACTIVE_EVENT = 'neko:cat-local-active-change';
@@ -24,7 +75,7 @@
     let startPending = false;
     let sessionId = '';
     let sessionMode = '';
-    let unsubscribeChanged = null;
+    let unsubscribeChanged: (() => void) | null = null;
 
     function getBridge() {
         const bridge = window.nekoDesktopWindowSensing;
@@ -42,16 +93,17 @@
     }
 
     let sharedRevision = 0;
-    let sharedResult = null;
-    let lastObservedRect = null;
-    const sharedListeners = new Set();
+    let sharedResult: Readonly<SharedResult> | null = null;
+    let lastObservedRect: Rect | null = null;
+    const sharedListeners = new Set<Listener>();
 
-    function readSessionId(value) {
+    function readSessionId(value: unknown) {
         return typeof value === 'string' && value.length > 0 ? value : '';
     }
 
-    function readRect(value) {
-        if (!value || typeof value !== 'object') return null;
+    function readRect(input: unknown): Rect | null {
+        if (!input || typeof input !== 'object') return null;
+        const value = input as Record<string, unknown>;
         const rect = {
             x: Number(value.x),
             y: Number(value.y),
@@ -69,8 +121,9 @@
         return rect;
     }
 
-    function readMovement(value) {
-        if (!value || typeof value !== 'object') return null;
+    function readMovement(input: unknown): Movement | null {
+        if (!input || typeof input !== 'object') return null;
+        const value = input as Record<string, unknown>;
         const movement = {
             x: Number(value.x),
             y: Number(value.y),
@@ -82,16 +135,16 @@
         return movement;
     }
 
-    function readChanges(value) {
+    function readChanges(value: unknown): string[] {
         if (!Array.isArray(value)) return [];
         return value.filter((change, index, all) => (
             VALID_CHANGES.has(change) && all.indexOf(change) === index
         ));
     }
 
-    function readWindowScene(value) {
-        const keys = new Set();
-        const windows = [];
+    function readWindowScene(value: unknown) {
+        const keys = new Set<string>();
+        const windows: SceneEntry[] = [];
         for (const item of Array.isArray(value) ? value.slice(0, 256) : []) {
             const rect = item && readRect(item.rect);
             if (!rect || typeof item.key !== 'string' || !/^window-\d+$/.test(item.key)
@@ -104,7 +157,7 @@
         return Object.freeze(windows);
     }
 
-    function normalizeSharedResult(value, expectedSessionId) {
+    function normalizeSharedResult(value: SensingUpdate | null, expectedSessionId: string): Readonly<SharedResult> | null {
         if (!value || typeof value !== 'object') return null;
         const valueSessionId = readSessionId(value.sessionId);
         if (!valueSessionId || valueSessionId !== expectedSessionId) return null;
@@ -151,7 +204,7 @@
         });
     }
 
-    function notifySharedListeners(value) {
+    function notifySharedListeners(value: Readonly<SharedResult> | null) {
         Array.from(sharedListeners).forEach((listener) => {
             try {
                 listener(value);
@@ -159,7 +212,7 @@
         });
     }
 
-    function updateSharedResult(value, expectedSessionId) {
+    function updateSharedResult(value: SensingUpdate | null, expectedSessionId: string) {
         const normalized = normalizeSharedResult(value, expectedSessionId);
         if (!normalized) return false;
         sharedRevision = normalized.revision;
@@ -178,7 +231,7 @@
         getCurrent() {
             return sharedResult;
         },
-        subscribe(listener) {
+        subscribe(listener: Listener) {
             if (typeof listener !== 'function' || disposed) {
                 return function noop() {};
             }
@@ -190,8 +243,8 @@
     });
     window.nekoDesktopWindowSensingContext = sharedContext;
 
-    function readTier(fallbackTier) {
-        if (['cat1', 'cat2', 'cat3'].includes(fallbackTier)) {
+    function readTier(fallbackTier?: string) {
+        if (fallbackTier && ['cat1', 'cat2', 'cat3'].includes(fallbackTier)) {
             return fallbackTier;
         }
         try {
@@ -206,12 +259,12 @@
         return '';
     }
 
-    function publishObservation(value) {
+    function publishObservation(value: SensingUpdate | null) {
         if (!cat1Active || playgroundActive || disposed || !value || typeof value !== 'object') {
             return false;
         }
         const status = value.status;
-        const detail = { status: status === 'ready' ? 'current' : status };
+        const detail: Observation = { status: status === 'ready' ? 'current' : status };
         if (status === 'ready' || status === 'current' || status === 'changed') {
             const rect = readRect(value.rect);
             if (!rect) return false;
@@ -248,7 +301,7 @@
         return true;
     }
 
-    function sameRect(left, right) {
+    function sameRect(left: Rect | null, right: Rect | null) {
         return !!(left
             && right
             && left.x === right.x
@@ -306,14 +359,14 @@
         } catch (_) {}
     }
 
-    async function startSession(mode) {
+    async function startSession(mode: SensingMode) {
         if (disposed || !sensingActive || startPending || sessionId) return;
         const bridge = getBridge();
         if (!bridge) return;
         const expectedGeneration = generation;
         startPending = true;
         removeChangedSubscription();
-        let ownUnsubscribe = null;
+        let ownUnsubscribe: (() => void) | null = null;
         const removeOwnSubscription = () => {
             const cleanup = ownUnsubscribe;
             ownUnsubscribe = null;
@@ -371,7 +424,7 @@
         }
     }
 
-    function syncCatSession(tier) {
+    function syncCatSession(tier?: string) {
         const currentTier = readTier(tier);
         const wasCat1Active = cat1Active;
         const desiredMode = playgroundActive ? 'gravity' : 'legacy';
@@ -402,7 +455,7 @@
         }
     }
 
-    function handleCatAppearanceChange(event) {
+    function handleCatAppearanceChange(event: CatEvent) {
         const detail = event && event.detail && typeof event.detail === 'object'
             ? event.detail
             : {};
@@ -411,7 +464,7 @@
         syncCatSession(detail.tier);
     }
 
-    function handleCatTierChange(event) {
+    function handleCatTierChange(event: CatEvent) {
         const detail = event && event.detail && typeof event.detail === 'object'
             ? event.detail
             : {};
@@ -419,7 +472,7 @@
         syncCatSession(detail.tier);
     }
 
-    function handlePlaygroundState(event) {
+    function handlePlaygroundState(event: CatEvent) {
         const detail = event && event.detail && typeof event.detail === 'object'
             ? event.detail
             : {};
@@ -458,4 +511,4 @@
     window.addEventListener(GOODBYE_STATE_CLEARED_EVENT, handleGoodbyeStateCleared);
     window.addEventListener('pagehide', dispose);
     window.addEventListener('beforeunload', dispose);
-})();
+}

@@ -1,4 +1,4 @@
-"""Contract tests for app-shell 1B-C0 test bridges, 5-entry alignment, and CI wiring."""
+"""Contract tests for app-shell 1B-C0 test bridges, entry alignment, and CI wiring."""
 
 from __future__ import annotations
 
@@ -30,6 +30,9 @@ EXPECTED_APP_SHELL_BUNDLES = (
     "neko-chat-shell.iife.js",
     "neko-avatar-buttons-base.iife.js",
     "neko-minimized-preview.iife.js",
+    "neko-drawing-guess.iife.js",
+    "neko-crop-overlay.iife.js",
+    "neko-screen-inspection.js",
     "init.js",
 )
 
@@ -476,7 +479,7 @@ assert.equal(bareExports.depValue, 42);
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-def test_app_shell_five_bundle_manifest_aligned_across_build_packaging_and_router() -> None:
+def test_app_shell_bundle_manifest_aligned_across_build_packaging_and_router() -> None:
     build_mjs = (REPO_ROOT / "frontend" / "app-shell" / "scripts" / "build.mjs").read_text(encoding="utf-8")
     build_sh = (REPO_ROOT / "build_frontend.sh").read_text(encoding="utf-8")
     build_bat_bytes = (REPO_ROOT / "build_frontend.bat").read_bytes()

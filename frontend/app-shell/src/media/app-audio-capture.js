@@ -5,7 +5,7 @@
  *
  * 导出：window.appAudioCapture
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -5210,4 +5210,4 @@
     mod.updateMicListSelection = updateMicListSelection;
 
     window.appAudioCapture = mod;
-})();
+}

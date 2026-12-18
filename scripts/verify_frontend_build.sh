@@ -31,6 +31,9 @@ for app_shell_file in \
   neko-chat-shell.iife.js \
   neko-avatar-buttons-base.iife.js \
   neko-minimized-preview.iife.js \
+  neko-drawing-guess.iife.js \
+  neko-crop-overlay.iife.js \
+  neko-screen-inspection.js \
   init.js; do
   required_app_shell_file="static/dist/app-shell/$app_shell_file"
   if [ ! -s "$required_app_shell_file" ]; then
