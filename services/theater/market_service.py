@@ -77,7 +77,7 @@ def get_active_launch(
     launches: dict[str, dict[str, Any]],
     request_id: str,
     *,
-    current_character_id: str,
+    get_current_character_id: Callable[[], str],
     now: float | None = None,
 ) -> dict[str, Any]:
     """Return an active launch entry bound to the current character or raise ValueError."""
@@ -85,7 +85,7 @@ def get_active_launch(
     value = launches.get(request_id)
     if value is None:
         raise ValueError("theater_market_request_expired")
-    if value["character_id"] != current_character_id:
+    if value["character_id"] != get_current_character_id():
         raise ValueError("catgirl_changed_requires_new_session")
     return value
 
@@ -240,7 +240,7 @@ async def import_market_story_package(
         else lambda: get_active_launch(
             launches,
             request_id,
-            current_character_id=hooks.get_character_id(),
+            get_current_character_id=hooks.get_character_id,
             now=current_time(),
         )
     )

@@ -583,15 +583,15 @@ def test_theater_market_helpers_hostname_ttl_and_hash_router_url() -> None:
         "active": {"request_id": "active", "character_id": "c1", "phase": "browsing", "expires": 50.0},
     }
     row = theater_market_svc.get_active_launch(
-        launches, "active", current_character_id="c1", now=10.0
+        launches, "active", get_current_character_id=lambda: "c1", now=10.0
     )
     assert row["request_id"] == "active"
     assert "expired" not in launches
 
     with pytest.raises(ValueError, match="theater_market_request_expired"):
-        theater_market_svc.get_active_launch(launches, "expired", current_character_id="c1", now=10.0)
+        theater_market_svc.get_active_launch(launches, "expired", get_current_character_id=lambda: "c1", now=10.0)
     with pytest.raises(ValueError, match="catgirl_changed_requires_new_session"):
-        theater_market_svc.get_active_launch(launches, "active", current_character_id="c2", now=10.0)
+        theater_market_svc.get_active_launch(launches, "active", get_current_character_id=lambda: "c2", now=10.0)
 
     browse_url = theater_market_svc.build_market_launch_url(
         "https://market.test/",

@@ -57,7 +57,7 @@ def _prune():
 
 def _launch(request_id):
     return _svc.get_active_launch(
-        _launches, request_id, current_character_id=_current_character_id(), now=time.monotonic()
+        _launches, request_id, get_current_character_id=_current_character_id, now=time.monotonic()
     )
 
 
