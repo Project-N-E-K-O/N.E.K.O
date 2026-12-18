@@ -1153,7 +1153,7 @@ test('a proactive round that asks for vision records that vision is in use', () 
 });
 
 test('app-settings gives the switch reconcile a baseline once settings load settles without periodic blind push', () => {
-    const settingsSource = flatDomainScript('static/app/app-settings.js');
+    const settingsSource = readMigratedPartSource('static/app/app-settings.js', { transpile: false });
     // Merged or failed GET: the finally of the load chain still establishes the reconcile baseline.
     assert.match(settingsSource, /\}\)\.finally\(\(\) => \{[\s\S]*?syncSpeechVisionWithSwitches\(\);\s*\}\);/);
     // The GET never started: catch still establishes the reconcile baseline.

@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
