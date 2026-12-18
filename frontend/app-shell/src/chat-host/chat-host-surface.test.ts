@@ -6,13 +6,16 @@ import vm from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
-import { CHAT_HOST_CORE_DOMAIN } from './index';
+import { CHAT_HOST_CORE_DOMAIN, initYarnBall } from './index';
+import { getChatHostContext } from './context';
+import { MINIMIZED_MESSAGE_VIEW_DOMAIN } from './minimized-message-view';
 import {
   CHAT_HOST_SURFACE_DOMAIN,
   CHAT_HOST_SURFACE_REQUIRED_GLOBALS,
   createLegacyDesktopShim,
   initGeometryAndMessages,
   initSameWindowHost,
+  initChatHostSurfaceDomain,
   registerChatHostSurfaceDomain,
 } from './surface';
 
@@ -26,9 +29,6 @@ interface BuildModule {
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const APP_SHELL_ROOT = path.resolve(THIS_DIR, '..', '..');
-const REPO_ROOT = path.resolve(APP_SHELL_ROOT, '..', '..');
-const LEGACY_CHAT_HOST_DIR = path.join(REPO_ROOT, 'static', 'app', 'app-react-chat-window');
-const MANIFEST_PATH = path.join(LEGACY_CHAT_HOST_DIR, 'parts-manifest.json');
 
 function createClassList(initial: string[] = []) {
   const set = new Set<string>(initial);
@@ -335,15 +335,8 @@ describe('chat-host-surface domain (Track 1B-C3b)', () => {
       const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
       expect(registry.isDomainInitialized(CHAT_HOST_SURFACE_DOMAIN)).toBe(true);
 
-      const parts = env.win.__appReactChatWindowParts as Record<string, unknown>;
-      expect(typeof parts.normalizeMessage).toBe('function');
-      expect(typeof parts.ensureBundleLoaded).toBe('function');
-      expect(typeof parts.setChatSurfaceMode).toBe('function');
-      expect(typeof parts.syncMinimizedYarnBall).toBe('function');
-      expect(typeof parts.syncMinimizedChatMessage).toBe('function');
-      expect(typeof parts.applySameWindowViewShift).toBe('function');
-      expect(typeof parts.createLegacyDesktopShim).toBe('function');
-      expect(parts.legacyDesktopShim).toBe(env.win.nekoLegacyDesktopShim);
+      expect(env.win.__appReactChatWindowParts).toBeUndefined();
+      expect(env.win.nekoLegacyDesktopShim).toBeTruthy();
 
       const viewShiftCount = env.listenerCount('neko:same-window-chat-view-shift');
       expect(viewShiftCount).toBe(1);
@@ -352,20 +345,33 @@ describe('chat-host-surface domain (Track 1B-C3b)', () => {
     }
   });
 
-  it('keeps the remaining 5 legacy parts in manifest order and registers onto standalone AppShellRegistry cleanly', () => {
-    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
-      version: number;
-      parts: string[];
-    };
-    expect(manifest.version).toBe(1);
-    expect(manifest.parts).toEqual([
-      'minimized-message-view.js',
-      'cat-local-chat-lexicon.js',
-      'cat-local-chat.js',
-      'visit-chat.js',
-      'resize-drag-and-api.js',
-    ]);
+  it('registers only the view in the lightweight preview bundle', () => {
+    const env = createSurfaceSandbox();
+    vm.runInContext(previewBundleCode, env.context, { filename: 'neko-minimized-preview.iife.js' });
+    const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    expect(registry.listRegisteredDomains()).toEqual([MINIMIZED_MESSAGE_VIEW_DOMAIN]);
+    expect(env.win.createNekoMinimizedMessageView).toBeUndefined();
+    env.runInitJs(MINIMIZED_MESSAGE_VIEW_DOMAIN);
+    expect(typeof env.win.createNekoMinimizedMessageView).toBe('function');
+    expect(registry.initDomain(MINIMIZED_MESSAGE_VIEW_DOMAIN)).toBe(false);
+    expect(env.win.reactChatWindowHost).toBeUndefined();
+    expect(env.win.nekoVisitChat).toBeUndefined();
+  });
 
+  it('installs every surface binding in the window-local host context', () => {
+    const env = createSurfaceSandbox();
+    initYarnBall(env.win);
+    initChatHostSurfaceDomain(env.win, env.doc);
+    const parts = getChatHostContext(env.win);
+    expect(typeof parts.normalizeMessage).toBe('function');
+    expect(typeof parts.ensureBundleLoaded).toBe('function');
+    expect(typeof parts.setChatSurfaceMode).toBe('function');
+    expect(typeof parts.syncMinimizedYarnBall).toBe('function');
+    expect(typeof parts.syncMinimizedChatMessage).toBe('function');
+    expect(typeof parts.applySameWindowViewShift).toBe('function');
+    expect(typeof parts.createLegacyDesktopShim).toBe('function');
+    expect(parts.legacyDesktopShim).toBe(env.win.nekoLegacyDesktopShim);
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
     const registry = createAppShellRegistry();
     registerChatHostSurfaceDomain(registry);
     expect(registry.hasDomain(CHAT_HOST_SURFACE_DOMAIN)).toBe(true);
@@ -379,7 +385,7 @@ describe('chat-host-surface domain (Track 1B-C3b)', () => {
       ensureViewProps: () => ({}),
       normalizeCompactDomRect: (r: unknown) => r,
     };
-    env.win.__appReactChatWindowParts = parts;
+    getChatHostContext(env.win, parts);
     env.win.appChatAvatar = {
       getCurrentAvatarDataUrl: () => 'data:image/png;base64,LIVE_AVATAR',
     };

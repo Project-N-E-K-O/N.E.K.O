@@ -28,6 +28,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext, resolveChatHostContext } from './context';
+
 import {
     CHAT_SURFACE_PROTOCOL_VERSION,
     CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
@@ -61,17 +63,6 @@ export interface ChatSurfaceProtocolConfig {
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
     return globalThis as any;
-}
-
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
 }
 
 export function normalizeRect(raw: any): ChatSurfaceBounds | null {
@@ -183,7 +174,7 @@ export function createChatSurfaceProtocol(
 ): ChatSurfaceProtocolApi {
     const opts: ChatSurfaceProtocolConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
-    let I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
     let fallbackMachine: any = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
 
@@ -220,7 +211,7 @@ export function createChatSurfaceProtocol(
     }
 
     function getMachine(): any {
-        const liveParts = targetWindow && targetWindow.__appReactChatWindowParts;
+        const liveParts = targetWindow && getChatHostContext(targetWindow);
         return (
             opts.shellStateMachine
             || I.shellStateMachine
@@ -1007,7 +998,7 @@ export function createChatSurfaceProtocol(
 export function initBootstrapSurfaceProtocol(targetWindow?: any): ChatSurfaceProtocolApi {
     const w = targetWindow || getDefaultWindow();
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: ChatSurfaceProtocolConfig): ChatSurfaceProtocolApi {
         const merged: ChatSurfaceProtocolConfig = Object.assign(

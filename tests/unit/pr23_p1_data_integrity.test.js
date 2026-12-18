@@ -1292,7 +1292,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         doc.addEventListener = () => {};
     }
     // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
-    const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+    const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
     runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', ctx).initBootstrapStateAndGeometry();
     runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
     runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
@@ -1303,10 +1303,10 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     win._geminiTurnEndSealed = true;
     win.currentTurnGeminiBubbles = ['old-b1'];
     win.currentTurnGeminiAttachments = ['old-att1'];
-    const reactParts = win.__appReactChatWindowParts;
+    const reactParts = chatHostContext(ctx);
     const realState = reactParts.state;
     reactParts.renderWindow = () => {};
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js'), 'utf8'), ctx);
+    runMigratedPartInContext('frontend/app-shell/src/chat-host/resize-drag-and-api.ts', ctx).initResizeDragAndApi();
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8'), ctx);
 
     // Seed pre-switch React messages, delayed choicePrompt, and launched mini-game session dedupe

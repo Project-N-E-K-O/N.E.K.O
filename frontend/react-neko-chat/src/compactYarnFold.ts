@@ -10,7 +10,7 @@
 // 开始收（或从小球放线）时量一次外框，之后每帧照这份快照画；快照在的时候外框的盒子钉在量到的样子（见 ensureSnapshot），
 // 条这时候该变高变矮（她的全文收回、抽屉收起）也不跟着变，不然线和玻璃跟不上球。收到头、或者收到一半掉头时，
 // 玻璃已经收进一行以内，这时把快照和钉子换到条眼下的样子（见 resnap）；放回到头才把钉子拔掉。
-// 线头的形状和网页上收起后的小球、桌面壳读的序列帧是同一条曲线：static/app/app-react-chat-window/yarn-ball.js（window.NekoYarnBall）。
+// 线头的形状和网页上收起后的小球、桌面壳读的序列帧是同一条曲线：frontend/app-shell/src/chat-host/yarn-ball.ts（window.NekoYarnBall）。
 
 type Point = [number, number];
 

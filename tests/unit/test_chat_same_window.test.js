@@ -9,10 +9,9 @@ const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
-const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { initChatHostInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const CHAT = read('templates/chat.html');
-const SURFACE_SCRIPTS = [...CHAT.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)].map((match) => match[1]);
 const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const PAGE_STYLE = CHAT.match(/<style>([\s\S]*?)<\/style>/)[1];
 
@@ -201,8 +200,6 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
   w.addEventListener('react-chat-window:opened', () => { page.opened += 1; });
   w.addEventListener('react-chat-window:chat-surface-mode-change', (event) => page.modes.push(event.detail.mode));
 
-  // 最后一个脚本会删掉内部对象，这里先留一份：测试要用它送气泡内容。
-  page.parts = w.__appReactChatWindowParts = {};
   page.start = async (startOpts = {}) => {
     if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
     if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
@@ -211,9 +208,7 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
     }
     if (host) {
       const vmContext = dom.getInternalVMContext();
-      runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
-      runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext).initChatHostSurfaceDomain();
-      for (const file of SURFACE_SCRIPTS) w.eval(read(file));
+      page.parts = initChatHostInContext(vmContext);
     }
     await flush();
   };

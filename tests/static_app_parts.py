@@ -248,6 +248,16 @@ def domain_source_paths(
     return part_paths
 
 
+def read_visit_chat_sources() -> str:
+    """Read the visit coordinator and its message and invitation modules in domain order."""
+    paths = domain_source_paths(REPO_ROOT / "static" / "app" / "app-react-chat-window")
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in paths
+        if path.stem == "visit-chat" or path.stem.startswith("visit-chat-")
+    )
+
+
 def js_part_paths(
     directory: Path,
     *,

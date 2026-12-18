@@ -1,7 +1,52 @@
-(function () {
-    'use strict';
+import type { AppShellRegistry } from '@neko/shared-contracts';
 
-    function createView({ onGesture, onAction }) {
+type PreviewAction =
+    | { kind: 'focus_chat'; taskId: string }
+    | { kind: 'open_power_detail'; detailRef: { page: string } };
+interface PreviewLabels {
+    replyLabel?: string;
+    detailLabel?: string;
+    tasksLabel?: string;
+    statusLabels?: Record<string, string> | null;
+}
+interface PreviewMessage extends PreviewLabels {
+    key?: string;
+    text?: string;
+    tasks_preview?: unknown[];
+    chatLabel?: string;
+    closeLabel?: string;
+    previewOpen?: boolean;
+    dark?: boolean;
+    previewSide: string;
+    shadowInset?: number;
+    tailOffset: number;
+    openId: number;
+    closeId?: number;
+}
+interface PreviewViewOptions {
+    onGesture: (name: string) => void;
+    onAction?: ((action: PreviewAction) => void) | null;
+}
+interface DesktopPreview {
+    gesture(name: string, detail?: Record<string, number>): void;
+    action?(action: PreviewAction): void;
+    onMessage(listener: (message: PreviewMessage) => void): void;
+}
+
+declare const window: Window & {
+    t?: (key: string) => string;
+    createNekoMinimizedMessageView?: (options: PreviewViewOptions) => unknown;
+    nekoMinimizedMessagePreview?: DesktopPreview;
+};
+
+export const MINIMIZED_MESSAGE_VIEW_DOMAIN = 'minimized-message-view' as const;
+
+export function registerMinimizedMessageViewDomain(registry: AppShellRegistry): void {
+    registry.registerDomain(MINIMIZED_MESSAGE_VIEW_DOMAIN, { init: initMinimizedMessageView });
+}
+
+export function initMinimizedMessageView(): void {
+    function createView({ onGesture, onAction }: PreviewViewOptions) {
         const frame = document.createElement('section');
         frame.className = 'neko-minimized-message-frame';
         frame.inert = true;
@@ -9,15 +54,15 @@
             <button class="nk-winbtn neko-minimized-message-close" type="button"></button>
             <div class="neko-minimized-tasks" hidden></div>
             <div class="neko-minimized-message-copy" tabindex="0"><div class="message-block-text"></div></div>`;
-        const tasksWrap = frame.querySelector('.neko-minimized-tasks');
-        const copy = frame.querySelector('.neko-minimized-message-copy');
-        const textBlock = copy.firstElementChild;
-        const close = frame.querySelector('.neko-minimized-message-close');
-        let messageKey;
+        const tasksWrap = frame.querySelector<HTMLElement>('.neko-minimized-tasks')!;
+        const copy = frame.querySelector<HTMLElement>('.neko-minimized-message-copy')!;
+        const textBlock = copy.firstElementChild as HTMLElement;
+        const close = frame.querySelector<HTMLButtonElement>('.neko-minimized-message-close')!;
+        let messageKey: string | undefined;
         let lastTasksSignature = '';
-        let visibilityAnimation;
+        let visibilityAnimation: Animation | undefined;
 
-        const STATUS_FALLBACKS = {
+        const STATUS_FALLBACKS: Record<string, [string, string]> = {
             waiting_user: ['agent.taskHud.statusWaitingUser', '等你回话'],
             running: ['agent.taskHud.statusRunning', '运行中'],
             queued: ['agent.taskHud.statusQueued', '队列中'],
@@ -27,7 +72,7 @@
             cancelled: ['agent.taskHud.statusCancelled', '已取消'],
         };
 
-        function resolveStatusLabel(status, labels) {
+        function resolveStatusLabel(status: string, labels: PreviewLabels) {
             if (labels && labels.statusLabels && typeof labels.statusLabels[status] === 'string' && labels.statusLabels[status].trim()) {
                 return labels.statusLabels[status].trim();
             }
@@ -44,13 +89,13 @@
             return status;
         }
 
-        function emitAction(payload) {
+        function emitAction(payload: PreviewAction) {
             if (typeof onAction === 'function') {
                 onAction(payload);
             }
         }
 
-        function renderTasks(tasks, labels) {
+        function renderTasks(tasks: unknown, labels: PreviewLabels) {
             const list = Array.isArray(tasks) ? tasks.slice(0, 3) : [];
             const canAct = typeof onAction === 'function';
             const signature = JSON.stringify({ list, labels, canAct });
@@ -154,7 +199,7 @@
             return frame.hasAttribute('data-preview-open');
         }
 
-        function setOpen(open) {
+        function setOpen(open: boolean) {
             if (open === isOpen()) return Promise.resolve(false);
             const style = getComputedStyle(frame);
             const start = { opacity: style.opacity, transform: style.transform };
@@ -179,7 +224,7 @@
         });
         frame.addEventListener('focusin', () => onGesture('hover'));
         frame.addEventListener('focusout', event => {
-            if (!frame.contains(event.relatedTarget) && !frame.matches(':hover')) onGesture('leave');
+            if (!frame.contains(event.relatedTarget as Node | null) && !frame.matches(':hover')) onGesture('leave');
         });
 
         return {
@@ -188,7 +233,7 @@
             setOpen,
             // tailOffset: where the tail should point, from the bubble's left outer edge.
             // Call it after the bubble has its final width: the far edge's distance is taken from it.
-            setPlacement(side, tailOffset) {
+            setPlacement(side: string, tailOffset: number) {
                 frame.dataset.previewSide = side;
                 frame.style.setProperty('--message-tail-offset', tailOffset + 'px');
                 frame.style.setProperty('--message-tail-offset-end', (frame.offsetWidth - tailOffset) + 'px');
@@ -231,7 +276,7 @@
                 return Math.min(maxHeight, Math.ceil(edgeHeight + contentHeight));
             },
             syncCopyOverflow,
-            observeLayout(onLayout) {
+            observeLayout(onLayout: ResizeObserverCallback) {
                 const observer = new ResizeObserver(onLayout);
                 observer.observe(tasksWrap);
                 observer.observe(textBlock);
@@ -239,8 +284,8 @@
             escape() {
                 if (isOpen()) onGesture('dismiss');
             },
-            update(next) {
-                const safeNext = next && typeof next === 'object' ? next : {};
+            update(next: Partial<PreviewMessage>) {
+                const safeNext: Partial<PreviewMessage> = next && typeof next === 'object' ? next : {};
                 renderTasks(safeNext.tasks_preview, {
                     replyLabel: safeNext.replyLabel || '',
                     detailLabel: safeNext.detailLabel || '',
@@ -289,12 +334,12 @@
             const height = view.preferredHeight();
             if (height === lastHeight) return;
             lastHeight = height;
-            desktop.gesture('layout', { height });
+            desktop!.gesture('layout', { height });
         }
         const canDispatchActions = typeof desktop.action === 'function';
         const view = createView({
             onGesture: gesture => desktop.gesture(gesture),
-            onAction: canDispatchActions ? payload => desktop.action(payload) : null,
+            onAction: canDispatchActions ? payload => desktop.action!(payload) : null,
         });
         document.body.appendChild(view.frame);
         view.observeLayout(reportLayout);
@@ -332,4 +377,4 @@
             if (!document.hasFocus()) desktop.gesture('blur');
         });
     }
-})();
+}

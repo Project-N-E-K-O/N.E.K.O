@@ -1130,8 +1130,7 @@ const ctx = vm.createContext({{
     clearTimeout,
 }});
 const mod = runMigratedPartInContext('frontend/app-shell/src/chat-host/bootstrap-state-and-geometry.ts', ctx);
-mod.initBootstrapStateAndGeometry();
-const I = win.__appReactChatWindowParts;
+const I = mod.initBootstrapStateAndGeometry();
 I.clampCompactSurfacePosition = (left, top) => ({{ left, top }});
 const measured = height => ({{ height, heightMeasured: true }});
 // A placeholder height before the composer mounts must not lock the legacy bottom.
@@ -1853,12 +1852,12 @@ assert.equal(
 def test_galgame_turn_end_listener_ignores_new_user_icebreaker():
     react_host = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    guard_block = react_host.split("function isNewUserIcebreakerTurnEndEvent(event)", 1)[1].split(
+    guard_block = react_host.split("function isNewUserIcebreakerTurnEndEvent(", 1)[1].split(
         "window.addEventListener('neko-assistant-turn-end'",
         1,
     )[0]
     listener_block = react_host.split(
-        "window.addEventListener('neko-assistant-turn-end', function (event)",
+        "window.addEventListener('neko-assistant-turn-end', function (event",
         1,
     )[1].split("\n        });", 1)[0]
 
@@ -2167,7 +2166,7 @@ def test_moved_drag_suppresses_trailing_release_click():
 
     assert "suppressDragReleaseClick = false;" in script
 
-    stop_block = script.split("function stopDrag(options)", 1)[1].split(
+    stop_block = script.split("function stopDrag(options", 1)[1].split(
         "function bindDragging()",
         1,
     )[0]
@@ -2215,7 +2214,7 @@ def test_minimized_yarn_drag_reports_forced_release_as_cancel():
     assert "lifecycleSequence: dragState.yarnLifecycleSequence" in dispatch_block
     assert "yarnLifecycleSequence: getCurrentIdleChatLifecycleSequence()" in start_block
 
-    stop_block = script.split("function stopDrag(options)", 1)[1].split(
+    stop_block = script.split("function stopDrag(options", 1)[1].split(
         "function bindDragging()",
         1,
     )[0]
@@ -2231,7 +2230,7 @@ def test_minimized_yarn_drag_reports_forced_release_as_cancel():
 def test_react_chat_host_exports_compact_lifecycle_restore_api():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     host_block = script.rsplit("Object.assign(window.reactChatWindowHost", 1)[1].split(
-        "delete window.__appReactChatWindowParts",
+        "connectSurfaceProtocolAndAdapters();",
         1,
     )[0]
 
@@ -2428,14 +2427,8 @@ def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_chan
         f"Expected end marker {end_marker!r} after handleDesktopCompactLayoutChange"
     )
     handler_block = after_handler.split(end_marker, 1)[0]
-    resize_drag_script = (
-        Path(__file__).resolve().parents[2]
-        / "static"
-        / "app"
-        / "app-react-chat-window"
-        / "resize-drag-and-api.js"
-    ).read_text(encoding="utf-8")
-    stop_drag_block = resize_drag_script.split("I.stopDrag = function stopDrag(options)", 1)[1].split(
+    resize_drag_script = read_path_or_parts(APP_REACT_CHAT_WINDOW_PATH.directory / "resize-drag-and-api.js")
+    stop_drag_block = resize_drag_script.split("I.stopDrag = function stopDrag(options", 1)[1].split(
         "function bindDragging()",
         1,
     )[0]
@@ -2480,7 +2473,7 @@ def test_compact_surface_tracking_stops_idle_raf_but_keeps_active_sessions():
         "function revealPendingCompactSurfaceOpen",
         1,
     )[0]
-    drag_start_block = script.split("function startDrag(clientX, clientY, options)", 1)[1].split(
+    drag_start_block = script.split("function startDrag(clientX", 1)[1].split(
         "function updateDrag",
         1,
     )[0]

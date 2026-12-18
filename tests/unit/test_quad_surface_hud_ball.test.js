@@ -17,11 +17,10 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const ASK_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-nekopower-ask.js'), 'utf8');
 const HUD_SOURCE = fs.readFileSync(path.join(ROOT, 'static/common-ui-hud.js'), 'utf8');
 const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-plugin-views.js'), 'utf8');
-const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const AGENT_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-agent.js'), 'utf8');
 const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-websocket.js'), 'utf8');
 const DOCK_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/minimize-and-idle-dock.js', { repoRoot: ROOT });
-const PREVIEW_VIEW_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimized-message-view.js'), 'utf8');
 const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
 const INDEX_CSS = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
 
@@ -907,7 +906,6 @@ function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi
         parts.getSameWindowChatApi = () => sameWindowApi;
     }
     const win = {
-        __appReactChatWindowParts: parts,
         reactChatWindowHost: {},
         AgentHUD: { openPowerWindow(ref) { openedRefs.push(ref); } },
         nekoMinimizedMessagePreview: desktopApi,
@@ -962,7 +960,8 @@ function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi
         Math,
         JSON,
     });
-    vm.runInContext(PREVIEW_VIEW_SOURCE, ctx, { filename: 'minimized-message-view.js' });
+    chatHostContext(ctx, parts);
+    runMigratedPartInContext('frontend/app-shell/src/chat-host/minimized-message-view.ts', ctx).initMinimizedMessageView();
     runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', ctx, { repoRoot: ROOT }).initMinimizeAndIdleDock();
     parts.openWindow = () => { openWindowCalls.push('openWindow'); };
     parts.toggleMinimized = () => { openWindowCalls.push('toggleMinimized'); };

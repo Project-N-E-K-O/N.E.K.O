@@ -408,7 +408,7 @@ def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync()
     assert (
         source.index('/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}')
         < source.index('/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"')
-        < source.index('/static/app/app-react-chat-window')
+        < source.index('data-init-domain="chat-host-core"')
     )
     assert '/static/app/app-interpage' not in source
 

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const base = path.join(__dirname, '../../static/app/app-react-chat-window');
-const { runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
 const adapterSources = ['app-chat-text-utils.js', 'app-chat-adapter.js']
   .map(file => fs.readFileSync(path.join(base, '..', file), 'utf8'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -21,12 +21,13 @@ function fixture({ withAdapter = false, withPreview = false, electron = true, lo
   let timerId = 0;
   const I = {
     _sortKeySeq: 0,
-    state: { messages: [], _galgameRequestSeq: 0 },
+    state: { messages: [], _galgameRequestSeq: 0, viewProps: {} },
     renderWindow() {},
+    getCurrentChatSurfaceMode() { return 'compact'; },
+    getCurrentCompactChatState() { return 'default'; },
     isCatLocalChatActive() { return false; },
   };
   const window = {
-    __appReactChatWindowParts: I,
     appState: { lanlan_name: 'Neko' },
     addEventListener(type, listener) {
       if (!listeners.has(type)) listeners.set(type, []);
@@ -53,6 +54,7 @@ function fixture({ withAdapter = false, withPreview = false, electron = true, lo
       });
     },
   });
+  chatHostContext(ctx, I);
   runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
   runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
   I.renderWindow = () => {};

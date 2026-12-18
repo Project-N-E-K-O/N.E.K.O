@@ -39,6 +39,8 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page
 
+from tests.frontend.chat_host_fixture import chat_host_fixture
+
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://bubble.test"
 CHAT_CSS = "/static/react/neko-chat/neko-chat-window.css"
@@ -75,13 +77,12 @@ WEB_HTML = """<!doctype html>
 <body class="nk-dialogs">
 <div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div>
 <div id="ball"></div>
-<script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
-<script src="/static/dist/app-shell/init.js" data-init-domain="chat-host-core,chat-host-surface"></script>
+<script src="/chat-host-fixture.js"></script>
 <script>
   const shell = document.getElementById('react-chat-window-shell');
   const overlay = document.getElementById('react-chat-window-overlay');
   const ball = document.getElementById('ball');
-  Object.assign(window.__appReactChatWindowParts, {
+  window.__parts = Object.assign(chatHostFixture.install({}), {
     minimized: true,
     getShell: () => shell,
     getOverlay: () => overlay,
@@ -92,9 +93,7 @@ WEB_HTML = """<!doctype html>
     dispatchHostEvent: () => {},
     getBallTasksPreview: () => [],
   });
-  window.__parts = window.__appReactChatWindowParts;
 </script>
-<script src="/static/app/app-react-chat-window/minimized-message-view.js"></script>
 </body>
 </html>
 """
@@ -153,6 +152,9 @@ def _route_repo(page: Page, html=None):
 
     def route(request_route):
         path = urlparse(request_route.request.url).path
+        if path == "/chat-host-fixture.js":
+            request_route.fulfill(status=200, body=chat_host_fixture(), content_type="application/javascript; charset=utf-8")
+            return
         if path == CHAT_CSS:
             request_route.fulfill(status=200, body=CHAT_CSS_SOURCE.read_bytes(), content_type="text/css; charset=utf-8")
             return
@@ -222,6 +224,8 @@ def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_widt
     page.set_viewport_size({"width": WINDOW_WIDTH, "height": 72 + 2 * SHADOW_INSET})
     page.goto(f"{ORIGIN}/static/minimized-chat-message-preview.html", wait_until="load")
     _assert_styles_loaded(missing)
+    assert page.evaluate("() => window.__NEKO_APP_SHELL__.listInitializedDomains()") == ["minimized-message-view"]
+    assert page.evaluate("() => !('reactChatWindowHost' in window) && !('__appReactChatWindowParts' in window)")
     message = {"key": "reply-1", "text": text, "previewSide": "above", "tailOffset": tail_offset,
                "shadowInset": SHADOW_INSET, "dark": theme == "dark", "previewOpen": True, "openId": 1,
                "chatLabel": "Chat", "closeLabel": "Close", "tasks_preview": tasks or [],

@@ -2053,7 +2053,29 @@ function runMigratedPartInContext(legacyPath, context, options = {}) {
 }
 
 
+// Use the same module cache and the same WindowProxy as the VM under test.
+// The host context is private to the app-shell bundle in production.
+function chatHostContext(context, initial) {
+    const sandbox = vm.isContext(context) ? context : vm.createContext(context);
+    const host = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', sandbox);
+    return host.getChatHostContext(vm.runInContext('window', sandbox), initial);
+}
+
+function initChatHostInContext(context) {
+    const sandbox = vm.isContext(context) ? context : vm.createContext(context);
+    const hostModule = (name) => runMigratedPartInContext(
+        'frontend/app-shell/src/chat-host/' + name + '.ts', sandbox,
+    );
+    const parts = hostModule('index').initChatHostCoreDomain();
+    hostModule('surface').initChatHostSurfaceDomain();
+    hostModule('interactions').initChatHostFeaturesDomain();
+    hostModule('resize-drag-and-api').initResizeDragAndApi();
+    return parts;
+}
+
 module.exports = {
+    chatHostContext,
+    initChatHostInContext,
     domainSourcePaths,
     jsPartPaths,
     readJsParts,

@@ -49,10 +49,9 @@ async function exerciseResponse(body, options = {}) {
         if (options.realHost) {
             const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
             const vmContext = dom.getInternalVMContext();
-            runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', vmContext).initBootstrapStateAndGeometry();
+            parts = runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', vmContext).initBootstrapStateAndGeometry();
             runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', vmContext).initGeometryAndMessages();
             runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', vmContext).initMessageBundleActionsAndPrompts();
-            parts = w.__appReactChatWindowParts;
             parts.renderWindow = () => {};
             host = Object.assign(w.reactChatWindowHost, { appendMessage: parts.appendMessage,
                 updateMessage: parts.updateMessage, removeMessage: parts.removeMessage, clearMessages: parts.clearMessages });

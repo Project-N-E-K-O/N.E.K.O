@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
-const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const UID_A = 'a'.repeat(32);
 const UID_B = 'b'.repeat(32);
 
@@ -778,15 +778,16 @@ test('restore leaves no custom image behind as an assistant message fallback', (
     let display = custom; let model = '';
     const I = { _sortKeySeq: 0, state: { messages: [] }, renderWindow() {} };
     const window = {
-        __appReactChatWindowParts: I,
         appState: {},
         appChatAvatarState: { isCustomDataUrl: url => url === custom },
         appChatAvatar: { getCurrentAvatarDataUrl: () => display, getModelAvatarDataUrl: () => model }
     };
     const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const sandbox = vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} });
+    chatHostContext(sandbox, I);
     runMigratedPartInContext(
         'static/app/app-react-chat-window/geometry-and-messages.js',
-        vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} }),
+        sandbox,
         { repoRoot: root },
     ).initGeometryAndMessages();
     // Created while the custom avatar shows and no model capture exists yet.
@@ -821,11 +822,12 @@ test('direct model capture fallback broadcasts only model preview cache', () => 
         getCachedPreview: () => null,
         getModelAvatarDataUrl: () => 'data:image/png;base64,MODEL'
     };
-    const parts = h.window.__appReactChatWindowParts = {
+    const parts = {
         showToast() {}, getI18nText: (_, fallback) => fallback, dispatchHostEvent() {}
     };
     h.window.addEventListener('chat-avatar-preview-updated', event => events.push(event.detail));
     const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    chatHostContext(h.context, parts);
     runMigratedPartInContext(
         'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
         h.context,

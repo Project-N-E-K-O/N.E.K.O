@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
 function readModule(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
@@ -202,9 +202,9 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
   runMigratedPartInContext('static/app/app-react-chat-window/standalone-window-adapter.js', vmContext, { repoRoot: ROOT }).initStandaloneWindowAdapter();
   runMigratedPartInContext('static/app/app-react-chat-window/legacy-desktop-shim.js', vmContext, { repoRoot: ROOT }).initLegacyDesktopShim();
   runMigratedPartInContext('static/app/app-react-chat-window/game-lease-bridge.js', vmContext, { repoRoot: ROOT }).initGameLeaseBridge();
-  windowObj.__appReactChatWindowParts.standaloneWindowAdapter.init();
-  windowObj.__appReactChatWindowParts.legacyDesktopShim.init();
-  windowObj.__appReactChatWindowParts.gameLeaseBridge.init();
+  chatHostContext(vmContext).standaloneWindowAdapter.init();
+  chatHostContext(vmContext).legacyDesktopShim.init();
+  chatHostContext(vmContext).gameLeaseBridge.init();
 
   return {
     windowObj,

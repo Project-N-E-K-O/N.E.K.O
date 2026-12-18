@@ -5,11 +5,26 @@
  * the current temporary transcript. Standalone Chat pages only display the
  * snapshot delivered by the existing goodbye cross-window state channel.
  */
-(function () {
-    'use strict';
+import { getChatHostContext } from './context';
 
+declare const window: Window & Record<string, any>;
+
+interface LocalChatItem {
+    id: string;
+    role: string;
+    text: string;
+    imageUrl?: string;
+    imageAlt?: string;
+    imageWidth?: number;
+    imageHeight?: number;
+    createdAt: number;
+    sequence: number;
+    requestId: string;
+}
+
+export function initCatLocalChat(): void {
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    var I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I = getChatHostContext(window);
     var MAX_ITEMS = 40;
     var MAX_SEEN_REQUESTS = 128;
     var REPLY_DELAY_MIN_MS = 320;
@@ -22,19 +37,19 @@
         active: false,
         tier: 'none',
         enteredAt: 0,
-        items: []
+        items: [] as LocalChatItem[]
     };
-    var replyQueue = [];
+    var replyQueue: Array<{ requestId: string; enteredAt: number }> = [];
     var replyTimer = 0;
     var itemSequence = 0;
     var seenRequestIds = Object.create(null);
-    var seenRequestOrder = [];
+    var seenRequestOrder: string[] = [];
     var lastReplyText = '';
     var lastAppliedSnapshotAt = 0;
 
-    function buildVersionedAssetUrl(path) {
+    function buildVersionedAssetUrl(path: string) {
         try {
-            if (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) {
+            if (typeof document !== 'undefined' && document.currentScript && 'src' in document.currentScript && document.currentScript.src) {
                 var version = new URL(document.currentScript.src, window.location.href).searchParams.get('v');
                 if (version) return path + '?v=' + encodeURIComponent(version);
             }
@@ -42,7 +57,7 @@
         return path;
     }
 
-    function normalizeTier(value) {
+    function normalizeTier(value: unknown) {
         return value === 'cat1' || value === 'cat2' || value === 'cat3' ? value : 'cat1';
     }
 
@@ -68,7 +83,7 @@
         }
     }
 
-    function cloneItem(item) {
+    function cloneItem(item: any): LocalChatItem | null {
         if (!item || typeof item !== 'object') return null;
         var role = item.role === 'user' ? 'user' : (item.role === 'assistant' ? 'assistant' : '');
         var text = typeof item.text === 'string' ? item.text : '';
@@ -89,8 +104,8 @@
         };
     }
 
-    function cloneItems(items) {
-        return (Array.isArray(items) ? items : []).map(cloneItem).filter(Boolean).slice(-MAX_ITEMS);
+    function cloneItems(items: unknown): LocalChatItem[] {
+        return (Array.isArray(items) ? items : []).map(cloneItem).filter((item): item is LocalChatItem => item !== null).slice(-MAX_ITEMS);
     }
 
     function clearReplyWork() {
@@ -140,14 +155,14 @@
         }
     }
 
-    function restoreCompactSubtitleState(previousActive) {
+    function restoreCompactSubtitleState(previousActive: boolean) {
         if (!previousActive || state.active) return;
         if (typeof I.setCompactChatState === 'function') {
             I.setCompactChatState('default');
         }
     }
 
-    function syncHostPresentation(previousActive, previousAttachmentsVisible) {
+    function syncHostPresentation(previousActive: boolean, previousAttachmentsVisible: boolean) {
         if (previousActive === state.active) return;
         if (typeof I.applyGalgameBodyClass === 'function') {
             I.applyGalgameBodyClass();
@@ -164,7 +179,7 @@
         }
     }
 
-    function applySnapshot(snapshot) {
+    function applySnapshot(snapshot: any) {
         var next = snapshot && typeof snapshot === 'object' ? snapshot : {};
         var nextUpdatedAt = Number(next.updatedAt);
         if (Number.isFinite(nextUpdatedAt) && nextUpdatedAt > 0) {
@@ -236,7 +251,7 @@
         return getSnapshot();
     }
 
-    function publishSnapshot(reason) {
+    function publishSnapshot(reason: string) {
         if (!isCanonicalPage()) return false;
         syncFromCatMind();
         if (typeof window.postGoodbyeChatComposerHiddenState !== 'function') return false;
@@ -244,13 +259,13 @@
         return true;
     }
 
-    function pick(values, random) {
+    function pick(values: any, random: () => number) {
         if (!Array.isArray(values) || !values.length) return undefined;
         var index = Math.floor(random() * values.length);
         return values[Math.max(0, Math.min(values.length - 1, index))];
     }
 
-    function composeReply(tier, randomFn) {
+    function composeReply(tier: string, randomFn?: () => number) {
         var lexicon = window.nekoCatLocalChatLexicon;
         if (!lexicon) return '';
         var random = typeof randomFn === 'function' ? randomFn : Math.random;
@@ -280,7 +295,7 @@
         return leadingPause + voiceParts.join('') + punctuation + face;
     }
 
-    function chooseReply(tier) {
+    function chooseReply(tier: string) {
         var candidate = composeReply(tier);
         for (var attempt = 0; attempt < 3 && candidate === lastReplyText; attempt += 1) {
             candidate = composeReply(tier);
@@ -289,7 +304,7 @@
         return candidate;
     }
 
-    function composeHissStretchReply(randomFn) {
+    function composeHissStretchReply(randomFn?: () => number) {
         var lexicon = window.nekoCatLocalChatLexicon;
         var hiss = lexicon && lexicon.easterEggs && lexicon.easterEggs.hissStretch;
         if (!hiss) return '';
@@ -310,7 +325,7 @@
         }
     }
 
-    function chooseHissStretchReply(tier) {
+    function chooseHissStretchReply(tier: string) {
         if (normalizeTier(tier) !== 'cat1' || Math.random() >= CAT1_HISS_STRETCH_EASTER_EGG_RATE) {
             return null;
         }
@@ -323,7 +338,7 @@
         };
     }
 
-    function appendItem(role, text, requestId) {
+    function appendItem(role: string, text: string, requestId: string) {
         itemSequence += 1;
         var now = Date.now();
         state.items.push({
@@ -339,7 +354,7 @@
         }
     }
 
-    function appendStickerItem(imageUrl, imageAlt, requestId) {
+    function appendStickerItem(imageUrl: string, imageAlt: string, requestId: string) {
         if (!imageUrl) return;
         itemSequence += 1;
         var now = Date.now();
@@ -360,17 +375,17 @@
         }
     }
 
-    function rememberRequestId(requestId) {
+    function rememberRequestId(requestId: string) {
         if (seenRequestIds[requestId]) return false;
         seenRequestIds[requestId] = true;
         seenRequestOrder.push(requestId);
         if (seenRequestOrder.length > MAX_SEEN_REQUESTS) {
-            delete seenRequestIds[seenRequestOrder.shift()];
+            delete seenRequestIds[seenRequestOrder.shift()!];
         }
         return true;
     }
 
-    function observeAcceptedLocalText(requestId) {
+    function observeAcceptedLocalText(requestId: string) {
         var catMind = window.nekoCatMind;
         if (!catMind || typeof catMind.observe !== 'function') return false;
         var current = readCatMindState();
@@ -424,7 +439,7 @@
         }, delay);
     }
 
-    function submit(payload) {
+    function submit(payload: any) {
         if (!isCanonicalPage()) return false;
         syncFromCatMind();
         var text = payload && typeof payload.text === 'string' ? payload.text.trim() : '';
@@ -474,7 +489,7 @@
         }).filter(Boolean);
     };
 
-    I.submitCatLocalChatText = function submitCatLocalChatText(payload) {
+    I.submitCatLocalChatText = function submitCatLocalChatText(payload: any) {
         var text = payload && typeof payload.text === 'string' ? payload.text.trim() : '';
         if (!I.isCatLocalChatActive() || !text) return false;
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
@@ -497,10 +512,10 @@
         composeHissStretchReply: composeHissStretchReply
     });
 
-    window.addEventListener('neko:cat-local-chat-state', function (event) {
+    window.addEventListener('neko:cat-local-chat-state', function (event: Event & { detail?: any }) {
         applySnapshot(event && event.detail);
     });
-    window.addEventListener('neko:cat-local-chat-submit-request', function (event) {
+    window.addEventListener('neko:cat-local-chat-submit-request', function (event: Event & { detail?: any }) {
         submit(event && event.detail);
     });
     window.addEventListener('neko:cat-local-active-change', function () {
@@ -509,7 +524,7 @@
     window.addEventListener('neko:goodbye-state-cleared', function () {
         publishSnapshot('goodbye-state-cleared');
     });
-    window.addEventListener('neko:auto-goodbye:state-change', function (event) {
+    window.addEventListener('neko:auto-goodbye:state-change', function (event: Event & { detail?: any }) {
         var detail = event && event.detail;
         if (detail && detail.type === 'visual-tier') {
             publishSnapshot('cat-local-tier-change');
@@ -525,4 +540,4 @@
     } else if (isCanonicalPage()) {
         syncFromCatMind();
     }
-})();
+}

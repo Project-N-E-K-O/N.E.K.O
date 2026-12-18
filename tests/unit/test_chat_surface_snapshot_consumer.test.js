@@ -20,11 +20,11 @@ const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
 const {
   readMigratedPartSource,
-  runJsPartsInNewContext,
+  chatHostContext,
+  initChatHostInContext,
   runMigratedPartInContext,
 } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
-const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
 const read = (relPath) => readMigratedPartSource(relPath, { repoRoot: ROOT }).replace(/\r\n/g, '\n');
 const MIGRATED_INIT_EXPORTS = {
   'static/app/app-react-chat-window/yarn-ball.js': 'initYarnBall',
@@ -226,16 +226,13 @@ async function createChatPage(t, options = {}) {
     props: null,
     overlay: w.document.getElementById('react-chat-window-overlay'),
     shell: w.document.getElementById('react-chat-window-shell'),
-    parts: (w.__appReactChatWindowParts = {}),
   };
 
   if (includeGameRouteSync) {
     w.eval(read('static/app/game-route-sync.js'));
   }
   const vmContext = dom.getInternalVMContext();
-  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext, { repoRoot: ROOT }).initChatHostCoreDomain();
-  runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext, { repoRoot: ROOT }).initChatHostSurfaceDomain();
-  runJsPartsInNewContext(PARTS_DIR, vmContext, { repoRoot: ROOT });
+  page.parts = initChatHostInContext(vmContext);
   await flush();
   return page;
 }
@@ -828,7 +825,7 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
   loadChatPart(dom, 'static/app/app-react-chat-window/standalone-window-adapter.js');
   loadChatPart(dom, 'static/app/app-react-chat-window/game-lease-bridge.js');
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   const machineSnapshotEvents = [];
   machine.subscribe((ev) => {
     if (ev && ev.kind === 'authoritative-snapshot') machineSnapshotEvents.push(ev);
@@ -934,7 +931,7 @@ test('surfaceProtocol stays synchronized with ChatShellStateMachine when machine
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
 
   const proto = w.nekoChatSurfaceProtocol;
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   const receivedSeqs = [];
   const unsubscribe = proto.subscribe((snap) => receivedSeqs.push(snap.seq));
   proto.connect();
@@ -1164,7 +1161,7 @@ test('Pure Web full-mode async collapse tracks ownership across .is-collapsing a
   loadChatPart(dom, 'static/app/app-react-chat-window/legacy-desktop-shim.js');
   loadChatPart(dom, 'static/app/app-react-chat-window/game-lease-bridge.js');
 
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   machine.requestSurfaceMode('full');
 
   // Simulate Pure Web full -> minimized 420ms animation: logicalMode stays 'full' while .is-collapsing is set.
@@ -1259,7 +1256,7 @@ test('reportClientCapabilities dedupes concurrent calls and retries on rejection
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
 
   const proto = w.nekoChatSurfaceProtocol;
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
 
   // Missing hostKind in snapshot must NOT fall back to state machine default 'standalone'.
   assert.equal(proto.getHostKind(), null);
@@ -1808,7 +1805,7 @@ test('surfaceProtocol ignores delayed in-flight command reply snapshots and capa
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
 
   const proto = w.nekoChatSurfaceProtocol;
-  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machine = chatHostContext(dom.getInternalVMContext()).shellStateMachine;
   const connectPromise = proto.connect();
   assert.ok(resolveCapReply, 'client-capabilities request should be in flight');
 
@@ -1843,7 +1840,7 @@ test('surfaceProtocol ignores delayed in-flight command reply snapshots and capa
 
   // Also test empty-cache destroy -> preload later supplies snapshot -> getLatestSnapshot() must NOT ingest/resubscribe.
   let preloadSnap = null;
-  const freshProto = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+  const freshProto = chatHostContext(dom.getInternalVMContext()).createChatSurfaceProtocol({
     window: w,
     getDesktopChatSurface: () => ({
       capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
@@ -2468,7 +2465,7 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
 
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
   // Case A: Mock machine reports lastSnapshotSeq >= 0 without getLastSnapshot() -> MUST NOT return cached:true with snapshot:null.
-  const protoWithoutSnap = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+  const protoWithoutSnap = chatHostContext(dom.getInternalVMContext()).createChatSurfaceProtocol({
     window: w,
     shellStateMachine: { getState: () => ({ lastSnapshotSeq: 1 }) },
   });
@@ -2478,7 +2475,7 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
 
   // Case B: Real bootstrap-02 state machine already applied seq:1 -> getLastSnapshot() hydrates cache without extra get-snapshot.
   loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
-  const realMachine = w.__appReactChatWindowParts.createChatShellStateMachine({ eventTarget: w });
+  const realMachine = chatHostContext(dom.getInternalVMContext()).createChatShellStateMachine({ eventTarget: w });
   realMachine.applyAuthoritativeSnapshot({
     protocolVersion: 1,
     seq: 1,
@@ -2487,7 +2484,7 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
     presentation: 'expanded',
     compactChatState: 'default',
   });
-  const protoWithRealMachine = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+  const protoWithRealMachine = chatHostContext(dom.getInternalVMContext()).createChatSurfaceProtocol({
     window: w,
     shellStateMachine: realMachine,
   });
@@ -2561,8 +2558,8 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
   };
   loadChatPart(domOptOut, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
   loadChatPart(domOptOut, 'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js');
-  assert.equal(wOpt.__appReactChatWindowParts.shellStateMachine.isAuthoritativeSnapshotDriven(), false, 'explicit supportsSurfaceSnapshot:false must disable snapshot delegation even when getLatestSnapshot exists');
-  const localLease = wOpt.__appReactChatWindowParts.shellStateMachine.acquireLease({
+  assert.equal(chatHostContext(domOptOut.getInternalVMContext()).shellStateMachine.isAuthoritativeSnapshotDriven(), false, 'explicit supportsSurfaceSnapshot:false must disable snapshot delegation even when getLatestSnapshot exists');
+  const localLease = chatHostContext(domOptOut.getInternalVMContext()).shellStateMachine.acquireLease({
     owner: 'theater',
     leaseId: 'theater:local-optout',
     desiredPresentation: 'expanded',
@@ -2678,7 +2675,7 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
       },
     };
     loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
-    const parts = w.__appReactChatWindowParts;
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
 
     const buffered2 = makeSnapshot({
@@ -2739,7 +2736,7 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
       },
     };
     loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
-    const parts = w.__appReactChatWindowParts;
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
     const seen = [];
     proto.subscribe((snap) => seen.push(`${snap.hostSession}:${snap.seq}`));
@@ -2786,7 +2783,7 @@ test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot befo
       },
     };
     loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
-    const parts = w.__appReactChatWindowParts;
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
     const received = [];
     proto.subscribe((snap) => received.push(`${snap.hostSession}:${snap.seq}`));
@@ -2981,7 +2978,7 @@ test('bootstrap-01-surface-protocol aborts outer ingest, subscribe, requestIniti
       },
     };
     loadChatPart(dom, 'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js');
-    const parts = w.__appReactChatWindowParts;
+    const parts = chatHostContext(dom.getInternalVMContext());
     const proto = parts.createChatSurfaceProtocol({ window: w });
     proto.subscribe((snap) => onFirstNotify(proto, snap));
 

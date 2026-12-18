@@ -1682,7 +1682,6 @@ def test_react_chat_assets_use_react_chat_cache_version():
     react_chat_assets = [
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
-        "/static/app/app-react-chat-window/resize-drag-and-api.js",
         "/static/app/app-chat-adapter.js",
         "/static/app/app-buttons.js",
     ]
@@ -1691,7 +1690,7 @@ def test_react_chat_assets_use_react_chat_cache_version():
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in index_html
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in chat_html
 
-    for domain in ("chat-host-core", "chat-host-surface"):
+    for domain in ("chat-host-core", "chat-host-surface", "chat-host-features", "chat-host-api"):
         domain_init = (
             f'/static/dist/app-shell/init.js?v={{{{ static_asset_version }}}}" data-init-domain="{domain}"'
         )
