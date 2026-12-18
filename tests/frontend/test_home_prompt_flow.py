@@ -11083,443 +11083,179 @@ def test_day2_first_line_highlights_capsule_input_and_centers_cursor(mock_page: 
     assert {"type": "operation", "operation": "open-compact-tool-fan"} not in result
 
 
-@pytest.mark.frontend
-def test_day3_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <div
-                        id="compact-chat-input"
-                        data-compact-geometry-owner="surface"
-                        data-compact-geometry-item="input"
-                        style="position:absolute; left:140px; top:110px; width:360px; height:60px;"
-                    ></div>
-                    <button
-                        class="compact-input-tool-item-galgame"
-                        style="position:absolute; left:560px; top:120px; width:42px; height:42px;"
-                    ></button>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_wrap'
-            );
-            director.currentSceneId = 'day3_galgame_choices';
-            director.cursor.showAt(581, 141);
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
-            };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 5, 7);
-            return events;
-        }
-        """
-    )
-
-    first_highlight = {
-        "type": "highlight",
-        "key": "day3_wrap",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": "day3_wrap-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 140,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    assert move in result
-    assert operation in result
-    assert settled_highlight in result
-    assert result.index(first_highlight) < result.index(move)
-    assert result.index(move) < result.index(operation)
-    assert result.index(operation) < result.index(settled_highlight)
-
-
-@pytest.mark.frontend
-def test_day4_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <div
-                        id="chat-window"
-                        style="position:absolute; left:40px; top:40px; width:560px; height:280px;"
-                    ></div>
-                    <div
-                        id="compact-chat-input"
-                        data-compact-geometry-owner="surface"
-                        data-compact-geometry-item="input"
-                        style="position:absolute; left:140px; top:250px; width:360px; height:60px;"
-                    ></div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day4-companion-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[4].round.scenes.find(
-                (candidate) => candidate.id === 'day4_wrap'
-            );
-            director.currentSceneId = 'day4_return_home';
-            director.cursor.showAt(540, 110);
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
-            director.enableInterrupts = () => {};
-            director.playAvatarFloatingPetalTransitionAtCue = async (playedScene) => {
-                events.push({ type: 'petal', sceneId: playedScene.id });
-            };
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
-            };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 4, 7, 8);
-            return events;
-        }
-        """
-    )
-
-    first_highlight = {
-        "type": "highlight",
-        "key": "day4_wrap",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": "day4_wrap-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 280,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    assert move in result
-    assert operation in result
-    assert settled_highlight in result
-    assert result.index(first_highlight) < result.index(move)
-    assert result.index(move) < result.index(operation)
-    assert result.index(operation) < result.index(settled_highlight)
-
-
-@pytest.mark.frontend
-def test_day5_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <div
-                        id="chat-window"
-                        style="position:absolute; left:40px; top:40px; width:560px; height:280px;"
-                    ></div>
-                    <div
-                        id="compact-chat-input"
-                        data-compact-geometry-owner="surface"
-                        data-compact-geometry-item="input"
-                        style="position:absolute; left:140px; top:250px; width:360px; height:60px;"
-                    ></div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day5-personalization-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[5].round.scenes.find(
-                (candidate) => candidate.id === 'day5_wrap'
-            );
-            director.currentSceneId = 'day5_memory_entry';
-            director.cursor.showAt(540, 110);
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
-            director.enableInterrupts = () => {};
-            director.playAvatarFloatingPetalTransitionAtCue = async (playedScene) => {
-                events.push({ type: 'petal', sceneId: playedScene.id });
-            };
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
-            };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 5, 3, 4);
-            return events;
-        }
-        """
-    )
-
-    first_highlight = {
-        "type": "highlight",
-        "key": "day5_wrap",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": "day5_wrap-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 280,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    assert move in result
-    assert operation in result
-    assert settled_highlight in result
-    assert result.index(first_highlight) < result.index(move)
-    assert result.index(move) < result.index(operation)
-    assert result.index(operation) < result.index(settled_highlight)
-
-
-@pytest.mark.frontend
-@pytest.mark.parametrize(
-    ("day", "script_name", "scene_id", "current_scene_id", "scene_index", "total_scenes"),
-    [
-        (6, "tutorial/yui-guide/days/day6-agent-guide.js", "day6_wrap", "day6_wrap_cleanup", 7, 8),
-        (7, "tutorial/yui-guide/days/day7-graduation-guide.js", "day7_graduation_wrap", "day7_memory_control", 2, 3),
-    ],
-)
-def test_day6_day7_wrap_highlights_capsule_input_and_keeps_cursor_there(
-    mock_page: Page,
+def _check_daily_input_wrap(
+    page: Page,
     day: int,
     script_name: str,
     scene_id: str,
-    current_scene_id: str,
-    scene_index: int,
-    total_scenes: int,
-):
+    move_ms: int | None,
+    *,
+    timeline: bool,
+) -> None:
+    page.route("**/*", lambda route: route.abort())
     _bootstrap_page(
-        mock_page,
+        page,
         setup_js="""
             window.history.pushState({}, '', '/');
             document.body.innerHTML = `
                 <div id="react-chat-window-root">
-                    <div
-                        id="chat-window"
-                        style="position:absolute; left:40px; top:40px; width:560px; height:280px;"
-                    ></div>
+                    <div id="chat-window" style="position:absolute; left:40px; top:40px; width:560px; height:280px;"></div>
+                    <div id="agent-task-hud" style="position:absolute; left:650px; top:80px; width:260px; height:140px;"></div>
                     <div
                         id="compact-chat-input"
                         data-compact-geometry-owner="surface"
                         data-compact-geometry-item="input"
                         style="position:absolute; left:140px; top:250px; width:360px; height:60px;"
                     ></div>
+                    <button class="compact-input-tool-item-galgame"
+                        style="position:absolute; left:560px; top:120px; width:42px; height:42px;"></button>
                 </div>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, script_name),
+        script_names=(script_name, "tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
     )
-
-    result = mock_page.evaluate(
+    result = page.evaluate(
         """
-        async ({ day, sceneId, currentSceneId, sceneIndex, totalScenes }) => {
+        async ({ day, sceneId, timeline }) => {
             const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[day].round.scenes.find(
-                (candidate) => candidate.id === sceneId
-            );
-            director.currentSceneId = currentSceneId;
-            director.cursor.showAt(540, 110);
+            const scenes = window.YuiGuideDailyGuides[day].round.scenes;
+            const index = scenes.findIndex(candidate => candidate.id === sceneId);
+            const source = scenes[index];
+            if (!source?.timelinePlayback) throw new Error('Missing timeline for ' + sceneId);
+            const scene = timeline ? source : { ...source, timelinePlayback: false };
+            const input = document.getElementById('compact-chat-input');
+            if (day === 3) input.style.top = '110px';
+            director.currentSceneId = scenes[index - 1].id;
             director.speakGuideLine = async () => null;
+            // Keep the cue after the longest move and hold without loading recorded audio.
+            director.getGuideVoiceDurationMs = () => 4600;
+            director.getAvatarFloatingNarrationDurationMs = () => 4600;
             director.waitForSceneDelay = async () => true;
             director.appendGuideChatMessage = () => {};
             director.applyGuideEmotion = () => {};
-            director.prepareAvatarFloatingScene = async () => {};
             director.enableInterrupts = () => {};
-            director.playAvatarFloatingPetalTransitionAtCue = async (playedScene) => {
-                events.push({ type: 'petal', sceneId: playedScene.id });
+            director.runReturnControlCueWavePerformance = async () => {};
+            director.cursor.showAt(581, 141);
+            if (day === 6) {
+                // Day 6 holds the HUD point through both cleanup and wrap.
+                // Move the existing cursor there as the previous scene does.
+                const hud = document.getElementById('agent-task-hud');
+                director.currentSceneId = 'day6_agent_task_hud_control';
+                await director.moveCursorToElement(hud, 0, { exactDuration: true });
+                const cleanup = scenes[index - 1];
+                if (cleanup.id !== 'day6_wrap_cleanup') throw new Error('Missing HUD cleanup');
+                const cleaned = await director.playAvatarFloatingScene(
+                    { ...cleanup, timelinePlayback: timeline }, day, index - 1, scenes.length
+                );
+                if (!cleaned || !director.cursor.hasVisiblePosition()) throw new Error('HUD cursor lost at cleanup');
+            }
+            const events = [];
+            const highlight = director.applyGuideHighlights.bind(director);
+            director.applyGuideHighlights = config => {
+                events.push(['highlight', config.key, config.primary?.id]);
+                return highlight(config);
             };
-            director.applyGuideHighlights = (config) => {
-                events.push({
-                    type: 'highlight',
-                    key: config.key || '',
-                    primaryId: config.primary && config.primary.id,
-                    primaryItem: config.primary && config.primary.getAttribute('data-compact-geometry-item'),
-                });
+            const move = director.moveCursorToElement.bind(director);
+            director.moveCursorToElement = (element, durationMs, options) => {
+                events.push(['move', element.id, durationMs]);
+                return move(element, 0, { ...options, exactDuration: true });
             };
-            director.runAvatarFloatingSceneOperation = async (playedScene) => {
-                events.push({ type: 'operation', operation: playedScene.operation || '' });
-                return true;
+            const operate = director.runAvatarFloatingSceneOperation.bind(director);
+            director.runAvatarFloatingSceneOperation = async (...args) => {
+                const result = await operate(...args);
+                if (args[0].operation) events.push(['operation', args[0].operation]);
+                return result;
             };
-            director.moveCursorToElement = async (element, durationMs) => {
-                const rect = element.getBoundingClientRect();
-                events.push({
-                    type: 'move',
-                    id: element.id || '',
-                    item: element.getAttribute('data-compact-geometry-item'),
-                    x: rect.left + rect.width / 2,
-                    y: rect.top + rect.height / 2,
-                    durationMs,
-                });
-                return true;
+            const state = () => {
+                const point = director.overlay.getCursorPosition();
+                return {
+                    input: director.overlay.actionHighlightedElement === input,
+                    highlighted: !!(director.overlay.actionHighlightedElement || director.overlay.persistentHighlightedElement),
+                    visible: director.cursor.hasVisiblePosition(),
+                    point: point && [point.x, point.y],
+                };
+            };
+            let beforePetals;
+            let afterPetals;
+            const petals = director.petalTransitionController;
+            petals.preloadReturnPetalSequence = () => Promise.resolve(null);
+            petals.playReturn = async options => {
+                events.push(['petal', director.currentSceneId]);
+                beforePetals = state();
+                options.onTransitionStart();
+                afterPetals = state();
             };
 
-            await director.playAvatarFloatingScene(scene, day, sceneIndex, totalScenes);
-            return events;
+            // Legacy playback starts its petal timer alongside narration. Hold the
+            // cue until cleanup completes so the timer stub cannot fire too early.
+            const startCue = director.playAvatarFloatingPetalTransitionAtCue.bind(director);
+            let delayedCue;
+            if (!timeline) {
+                director.playAvatarFloatingPetalTransitionAtCue = async (...args) => { delayedCue = args; };
+            }
+            const completed = await director.playAvatarFloatingScene(scene, day, index, scenes.length);
+            if (delayedCue) await startCue(...delayedCue);
+            return { completed, events, beforePetals, afterPetals };
         }
         """,
-        {
-            "day": day,
-            "sceneId": scene_id,
-            "currentSceneId": current_scene_id,
-            "sceneIndex": scene_index,
-            "totalScenes": total_scenes,
-        },
+        {"day": day, "sceneId": scene_id, "timeline": timeline},
+    )
+    assert result["completed"]
+    expected = [["highlight", scene_id, "compact-chat-input"]]
+    if move_ms is not None:
+        expected.extend([["move", "compact-chat-input", move_ms], ["operation", "cleanup"]])
+        if not timeline:
+            expected.append(["highlight", f"{scene_id}-settled", "compact-chat-input"])
+    expected.append(["petal", scene_id])
+    assert result["events"] == expected
+    input_point = [320, 140 if day == 3 else 280]
+    assert result["beforePetals"] == {
+        "input": True,
+        "highlighted": True,
+        "visible": True,
+        "point": [780, 150] if day == 6 else input_point,
+    }
+    assert result["afterPetals"]["highlighted"] is False
+    assert result["afterPetals"]["visible"] is False
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+def test_day3_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page, timeline: bool):
+    _check_daily_input_wrap(
+        mock_page, 3, "tutorial/yui-guide/days/day3-interaction-guide.js", "day3_wrap", 760, timeline=timeline,
     )
 
-    first_highlight = {
-        "type": "highlight",
-        "key": scene_id,
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    settled_highlight = {
-        "type": "highlight",
-        "key": f"{scene_id}-settled",
-        "primaryId": "compact-chat-input",
-        "primaryItem": "input",
-    }
-    move = {
-        "type": "move",
-        "id": "compact-chat-input",
-        "item": "input",
-        "x": 320,
-        "y": 280,
-        "durationMs": 760,
-    }
-    operation = {"type": "operation", "operation": "cleanup"}
-    assert first_highlight in result
-    if scene_id == "day7_graduation_wrap":
-        assert move in result
-        assert operation in result
-        assert result.index(move) < result.index(operation)
-        assert result.index(operation) < result.index(settled_highlight)
-        assert settled_highlight in result
-        assert result.index(first_highlight) < result.index(move)
-    else:
-        assert not any(event.get("type") == "move" for event in result)
-    assert {"type": "petal", "sceneId": scene_id} in result
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+def test_day4_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page, timeline: bool):
+    _check_daily_input_wrap(
+        mock_page, 4, "tutorial/yui-guide/days/day4-companion-guide.js", "day4_wrap", 900, timeline=timeline,
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+def test_day5_wrap_highlights_capsule_input_and_keeps_cursor_there(mock_page: Page, timeline: bool):
+    _check_daily_input_wrap(
+        mock_page, 5, "tutorial/yui-guide/days/day5-personalization-guide.js", "day5_wrap", 760, timeline=timeline,
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("timeline", [True, False], ids=["timeline", "legacy"])
+@pytest.mark.parametrize(
+    ("day", "script_name", "scene_id", "move_ms"),
+    [
+        (6, "tutorial/yui-guide/days/day6-agent-guide.js", "day6_wrap", None),
+        (7, "tutorial/yui-guide/days/day7-graduation-guide.js", "day7_graduation_wrap", 760),
+    ],
+)
+def test_day6_day7_wrap_highlights_capsule_input_and_keeps_cursor_there(
+    mock_page: Page, day: int, script_name: str, scene_id: str, move_ms: int | None, timeline: bool,
+):
+    _check_daily_input_wrap(mock_page, day, script_name, scene_id, move_ms, timeline=timeline)
 
 
 @pytest.mark.frontend
