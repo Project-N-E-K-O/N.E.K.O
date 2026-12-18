@@ -47,7 +47,11 @@ uv run --no-sync python launcher.py
 
 ### 调整休闲时的主动程度
 
-在普通文字框输入 `/neko leisure` 后，可以单独发送下列任一句。每次调整保留 90 秒，切换场景或说“可以主动找我了”可提前恢复。回答长短另用 `/neko length brief`、`/neko length natural`、`/neko length expanded` 调节，`/neko length default` 恢复默认。
+在普通文字框输入 `/neko leisure` 后，任选下表中的一句单独发送。临时调整持续 90 秒，切换场景或说“可以主动找我了”可提前恢复。
+
+如果刚说过“先别打扰我”，再说“不要更频繁”会保留安静状态，结束时间也不会改变。想马上试沉稳节奏，请先发“可以主动找我了”，再单独发“不要更频繁”。
+
+回答长短另用 `/neko length brief`、`/neko length natural`、`/neko length expanded` 调节，`/neko length default` 恢复默认。
 
 | 想要的节奏 | 发送的文字 | 普通闲聊会怎样变化 |
 | --- | --- | --- |
@@ -63,14 +67,14 @@ uv run --no-sync python launcher.py
 
 另设 `NEKO_DELIBERATION_PROPOSALS=1`，有已采纳的作品阶段目标且剩余额度不足时，普通文字回复可选择提议比较。用户表达担忧不会自动改计划。每个主服务进程默认在滚动一小时内最多发起 12 次独立判断，游戏与共看短评另计。额外模型调用可能产生费用。
 
-[研究会话](/records/research-3430-local)另需 `NEKO_RESEARCH=1`。要让临时使魔生成新报告，还要开启当前角色的使魔和插件，保留话题池的深搜和在线丰富开关，并配置 `memory` 模型和 `web_search` 插件。多轮研究可能产生额外费用。关闭研究并重启后，原有单次查询仍可使用。
+[研究会话](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/records/research-3430-local.md)另需 `NEKO_RESEARCH=1`。要让临时使魔生成新报告，还要开启当前角色的使魔和插件，保留话题池的深搜和在线丰富开关，并配置 `memory` 模型和 `web_search` 插件。多轮研究可能产生额外费用。关闭研究并重启后，原有单次查询仍可使用。
 
 ### 入口与限制
 
 - [表达](role-expression.zh-CN.md)优先保留[已有记忆原文和召回](role-runtime-memory.md)。独立语音转写进入支持本轮上下文的文字会话时，可以取已准备好的事实。原生实时语音只观察转写，不等待判断、插入假消息或额外发起一轮回复。
-- [游戏](role-game-companion.zh-CN.md)读取当前角色、当前局已上报的事实。[内置共看](/watch_together)的播放进度只能说明最近看到哪里。
+- [游戏](role-game-companion.zh-CN.md)读取当前角色、当前局已上报的事实。[内置共看](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/watch_together.md)的播放进度只能说明最近看到哪里。
 - 网页共看默认关闭。请按[浏览器扩展说明](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/adapters/media/extension/README.md)（仓库内 `adapters/media/extension/README.md`）在 Chromium 浏览器中安装扩展。保持本机服务端口为 `48911`，另设 `NEKO_BROWSER_VIEWING=1` 和 `NEKO_BROWSER_COMPANION_EXTENSION_ID`，然后重启服务。首次在聊天窗口输入 `/neko pair` 完成配对。每次观看另发 `/neko watch`，在扩展中确认角色和视频后才会分享当前显示的原生字幕。启用分析可能产生模型费用。
-- [角色会话](role-sessions.zh-CN.md)按角色隔离，[注意力调度](role-attention.zh-CN.md)会在用户接话后撤销过时的普通开场。[插件工具](/role-plugin-turn.zh-CN)与[使魔和信使](/role-execution-turns.zh-CN)继续使用各自的执行入口。
+- [角色会话](role-sessions.zh-CN.md)按角色隔离，[注意力调度](role-attention.zh-CN.md)会在用户接话后撤销过时的普通开场。[插件工具](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/role-plugin-turn.zh-CN.md)与[使魔和信使](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/role-execution-turns.zh-CN.md)继续使用各自的执行入口。
 
 ## 本地定向验证
 
