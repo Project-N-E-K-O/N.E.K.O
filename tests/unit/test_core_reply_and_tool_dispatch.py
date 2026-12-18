@@ -135,3 +135,30 @@ def test_turn_carry_and_tool_continuation_keep_their_original_patch_points(monke
     manager._tool_call_turn_ids["second"] = "user"
     manager._link_tool_continuation("second", "third")
     carry_tool.assert_called_once_with(manager, "second", "third", pin_unknown=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["SESSION_TURN_THRESHOLD", "SESSION_ARCHIVE_TRIGGER_TOKENS"])
+async def test_renewal_reads_current_turn_and_context_limits(monkeypatch, limit):
+    from main_logic.core import turn
+
+    session = Mock(spec=core.OmniOfflineClient)
+    session._conversation_history = []
+    host = SimpleNamespace(
+        lanlan_name="Lan", session=session, is_hot_swap_imminent=False,
+        is_preparing_new_session=False, _session_turn_count=0,
+        pending_session_warmed_up_event=None, pending_agent_callbacks=[],
+        sync_message_queue=Mock(),
+    )
+    coordinator = core.ReplyTurnCoordinator.for_manager(host)
+    monkeypatch.setattr(turn, "SESSION_TURN_THRESHOLD", 1)
+    monkeypatch.setattr(turn, "SESSION_ARCHIVE_TRIGGER_TOKENS", 1)
+    await coordinator._finalize_turn_after_emit()
+    host.sync_message_queue.put.assert_not_called()
+
+    monkeypatch.setattr(turn, limit, 0)
+    await coordinator._finalize_turn_after_emit()
+    assert host.is_preparing_new_session
+    host.sync_message_queue.put.assert_called_once_with({
+        "type": "system", "data": "renew session", "boundary_id": host._memory_summary_boundary_id,
+    })

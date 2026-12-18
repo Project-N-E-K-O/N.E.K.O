@@ -28,6 +28,10 @@ import time
 from collections import deque
 from typing import Any, Callable, Optional
 from fastapi import WebSocketDisconnect
+from config import (
+    SESSION_ARCHIVE_TRIGGER_TOKENS,  # noqa: F401 - read by reply_turn at wrap-up
+    SESSION_TURN_THRESHOLD,  # noqa: F401 - retained for renewal callers
+)
 from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
