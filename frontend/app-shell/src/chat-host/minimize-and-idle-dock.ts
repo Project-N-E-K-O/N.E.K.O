@@ -3284,8 +3284,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     });
 
     var authoritativeMountPending = false;
-    // 上一次照快照画出来、并且已经通知出去的是球还是条。
-    var authoritativeAnnouncedMinimized = false;
+    // 上一次照快照画出来给人看的是哪种模式。
+    var authoritativeDrawnMode = 'compact';
     var authoritativeCloseTeardownOwed = false;
     I.authoritativeDomReady = false;
     I.isAuthoritativeCloseTeardownOwed = function isAuthoritativeCloseTeardownOwed() {
@@ -3433,11 +3433,12 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
         // 桌面端的桥和别的模块靠这条通知知道收起、展开了。不发的话桥以为条还开着：视图停在条那么大，
         // 在球上按下会被它当成拖条截走，球拖不动也点不开。
-        if (authoritativeAnnouncedMinimized !== nextMinimized) {
-            authoritativeAnnouncedMinimized = nextMinimized;
+        var previousDrawnMode = authoritativeDrawnMode;
+        authoritativeDrawnMode = nextMode;
+        if ((previousDrawnMode === 'minimized') !== nextMinimized) {
             I.dispatchHostEvent('chat-surface-mode-change', {
                 mode: nextMode,
-                previousMode: nextMinimized ? 'compact' : 'minimized',
+                previousMode: previousDrawnMode,
                 desktopBallAlreadyTakenOver: false
             });
         }

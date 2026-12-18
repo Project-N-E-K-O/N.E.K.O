@@ -370,6 +370,12 @@ test('folding and unfolding decided by a snapshot still tells the desktop bridge
   assert.equal(pinned.style.left, '300px');
   const { x, y } = page.props.compactUnfoldFrom;
   assert.deepEqual([x, y], [329, 69]);
+  await page.clock.advance(1000);
+  log.length = 0;
+
+  // 条和完整界面之间换不算收起、展开；从完整界面收起时说的是从完整界面来的。
+  assert.deepEqual(await push({ surfaceMode: 'full', effectiveSurfaceMode: 'full' }), []);
+  assert.deepEqual(await push(ball), ['full -> minimized while ball']);
 });
 
 test('all 6 MinimizedImplementation values (including packaged Win/macOS external ball carriers) are accepted as first-class values', async (t) => {
