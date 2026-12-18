@@ -1224,3 +1224,30 @@ for (const reason of ["expired", "closed", "replacement", "episode ended"]) {
         assert.equal(getEventListeners(app.video, "ended").length, 0);
     });
 }
+
+test("withdrawing a choice during a slow tab check releases the local player immediately", async () => {
+    const app = fixture();
+    await flush();
+    const ws = app.sockets[0];
+    ws.receive(preview);
+    const query = app.tabs.query;
+    let complete;
+    app.tabs.query = () => new Promise(resolve => { complete = resolve; });
+    app.post(choose);
+    await flush();
+    assert.equal(getEventListeners(app.video, "ended").length, 1);
+    app.post({ ...choose, analysis: false, revision: 2 });
+    await flush();
+    assert.equal(getEventListeners(app.video, "ended").length, 0);
+    assert.equal(app.reads, 0);
+    assert.deepEqual(ws.sent, []);
+    assert.equal(app.state().status, "preview");
+    app.tabs.query = query;
+    app.post({ ...choose, revision: 3 });
+    await flush();
+    complete([]); // The abandoned check fails after a new selection succeeds.
+    await flush();
+    assert.deepEqual(app.state(), { kind: "bound", invitation, revision: 3 });
+    assert.equal(app.reads, 0);
+    app.closePanel();
+});

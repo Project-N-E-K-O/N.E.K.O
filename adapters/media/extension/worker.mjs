@@ -194,13 +194,13 @@ async function choose(run, message) {
     const choice = run.choice = { revision: message.revision };
     const current = () => active === run && run.choice === choice;
     try {
-        const [[target], [tab]] = await Promise.all([
-            chrome.scripting.executeScript({
-                target: { tabId: run.tabId }, world: "ISOLATED", injectImmediately: true,
-                files: ["observe.js"],
-            }),
-            chrome.tabs.query({ active: true, lastFocusedWindow: true }),
-        ]);
+        // A slow tab check must not delay connecting the player to its
+        // cancellation path. Only enable the button once both are ready.
+        const tabCheck = chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+        const [target] = await chrome.scripting.executeScript({
+            target: { tabId: run.tabId }, world: "ISOLATED", injectImmediately: true,
+            files: ["observe.js"],
+        });
         if (target?.frameId !== 0 || !target.documentId || !target.result) {
             if (current()) stop(run, "unsupported");
             return;
@@ -210,12 +210,14 @@ async function choose(run, message) {
             documentId: target.documentId, name: target.result,
         });
         if (!current()) return port.disconnect();
-        if (tab?.id !== run.tabId || tab.windowId !== run.windowId) return stop(run, "reselect");
         port.onDisconnect.addListener(() => { if (current()) stop(run, "reselect"); });
-        port.onMessage.addListener(frame => {
+        port.onMessage.addListener(async frame => {
             if (!current()) return;
             try {
                 if (frame.kind === "bound") {
+                    const [tab] = await tabCheck;
+                    if (!current()) return;
+                    if (tab?.id !== run.tabId || tab.windowId !== run.windowId) return stop(run, "reselect");
                     if (status !== "preview" || choice.bound || Date.now() >= run.deadline) return stop(run, "reselect");
                     choice.bound = true;
                     run.panel.postMessage({ kind: "bound", invitation: run.invitation, revision: choice.revision });
