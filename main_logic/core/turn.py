@@ -51,6 +51,7 @@ from main_logic.agent_event_bus import (
     schedule_conversation_fact_observed_best_effort,
 )
 from config import SESSION_ARCHIVE_TRIGGER_TOKENS, SESSION_TURN_THRESHOLD
+from config.ws_events import WsEventType
 from uuid import uuid4
 import numpy as np
 from ._shared import (
@@ -575,15 +576,14 @@ class TurnMixin:
         if not text_clean:
             return False
         effective_turn_id = turn_id or self.current_speech_id
-        payload: dict[str, Any] = {
-            "type": "gemini_response",
-            "text": text_clean,
-            "isNewMessage": False,
-            "turn_id": effective_turn_id,
-            "request_id": getattr(self, "_active_text_request_id", None),
-            "ui_enabled": False,
-            "tts_enabled": True,
-        }
+        payload: dict[str, Any] = WsEventType.GEMINI_RESPONSE.frame(
+            text=text_clean,
+            isNewMessage=False,
+            turn_id=effective_turn_id,
+            request_id=getattr(self, "_active_text_request_id", None),
+            ui_enabled=False,
+            tts_enabled=True,
+        )
         if tts_cutover:
             payload["tts_cutover"] = True
         effective_timeout = (
@@ -1094,7 +1094,10 @@ class TurnMixin:
         """
         try:
             if self._has_connected_websocket():
-                await self.websocket.send_json({'type': 'system', 'data': 'turn abandoned', 'request_id': request_id})
+                await self.websocket.send_json(WsEventType.SYSTEM.frame(
+                    data='turn abandoned',
+                    request_id=request_id,
+                ))
         except Exception as e:
             logger.debug("[%s] turn abandoned not sent: %s", self.lanlan_name, e)
 
@@ -1401,7 +1404,7 @@ class TurnMixin:
         never takes a ``_pending_turn_meta`` another reply staged, and clears
         the shared field only while that still holds its own.
         """
-        turn_end_msg: dict = {'type': 'system', 'data': 'turn end'}
+        turn_end_msg: dict = WsEventType.SYSTEM.frame(data='turn end')
         pending_meta = (
             getattr(self, '_pending_turn_meta', None)
             if reply_turn is None else reply_turn.meta
@@ -1550,7 +1553,7 @@ class TurnMixin:
         ``_send_turn_end_to_frontend`` sends its WebSocket copy.
         ``close_tool_state=False`` leaves the turn state alone, for a caller
         that saw a user turn begin in the meantime."""
-        turn_end_msg: dict = {'type': 'system', 'data': 'turn end agent_callback'}
+        turn_end_msg: dict = WsEventType.SYSTEM.frame(data='turn end agent_callback')
         proactive_kind = _proactive_turn_end_kind.get()
         if proactive_kind:
             turn_end_msg['proactive_kind'] = proactive_kind
@@ -2728,11 +2731,10 @@ class TurnMixin:
             if self.websocket and hasattr(self.websocket, 'send_json'):
                 ws_state = getattr(self.websocket, 'client_state', None)
                 if ws_state is None or ws_state == ws_state.CONNECTED:
-                    payload = {
-                        'type': 'mini_game_invite_resolved',
-                        'session_id': outcome.get('session_id') or '',
-                        'action': outcome['action'],
-                    }
+                    payload = WsEventType.MINI_GAME_INVITE_RESOLVED.frame(
+                        session_id=outcome.get('session_id') or '',
+                        action=outcome['action'],
+                    )
                     if outcome.get('game_url'):
                         payload['game_url'] = outcome['game_url']
                     if outcome.get('game_type'):
@@ -2902,13 +2904,12 @@ class TurnMixin:
         session_id = str(uuid4())
         separator = "&" if "?" in url_template else "?"
         query = urlencode({"lanlan_name": self.lanlan_name, "session_id": session_id})
-        payload = {
-            "type": "mini_game_invite_resolved",
-            "session_id": session_id,
-            "action": "open_game",
-            "game_url": f"{url_template}{separator}{query}",
-            "game_type": game_type,
-        }
+        payload = WsEventType.MINI_GAME_INVITE_RESOLVED.frame(
+            session_id=session_id,
+            action="open_game",
+            game_url=f"{url_template}{separator}{query}",
+            game_type=game_type,
+        )
         try:
             ws = self.websocket
             if ws and hasattr(ws, "send_json"):
@@ -3218,10 +3219,7 @@ class TurnMixin:
         if isinstance(self.session, OmniRealtimeClient):
             if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
                 try:
-                    message = {
-                        "type": "user_transcript",
-                        "text": transcript.strip()
-                    }
+                    message = WsEventType.USER_TRANSCRIPT.frame(text=transcript.strip())
                     if source_game_route_identity is not None:
                         game_type, session_id, route_instance_id = source_game_route_identity
                         message["game_type"] = game_type
@@ -3396,13 +3394,12 @@ class TurnMixin:
             if request_id is _REQUEST_ID_UNSET
             else request_id
         )
-        message = {
-            "type": "gemini_response",
-            "text": text_clean,
-            "isNewMessage": is_first_chunk,
-            "turn_id": effective_turn_id,
-            "request_id": effective_request_id,
-        }
+        message = WsEventType.GEMINI_RESPONSE.frame(
+            text=text_clean,
+            isNewMessage=is_first_chunk,
+            turn_id=effective_turn_id,
+            request_id=effective_request_id,
+        )
         # Source proof is server-created and immutable for this particular reply.
         proof = mark_turn_origin(self, effective_turn_id, 'chat')
         message['chat_original_source'] = proof
@@ -3620,12 +3617,11 @@ class TurnMixin:
             and self.websocket.client_state == self.websocket.client_state.CONNECTED
         ):
             try:
-                message = {
-                    "type": "user_transcript",
-                    "text": clean,
-                    "source": source,
-                    "request_id": request_id,
-                }
+                message = WsEventType.USER_TRANSCRIPT.frame(
+                    text=clean,
+                    source=source,
+                    request_id=request_id,
+                )
                 if isinstance(metadata, dict):
                     route_identity = {
                         "game_type": metadata.get("game_type") or metadata.get("kind"),
@@ -3753,14 +3749,13 @@ class TurnMixin:
         if (not raw or not raw.strip()) and not structured_blocks:
             return False
         effective_turn_id = turn_id or request_id or str(uuid4())
-        message = {
-            "type": "gemini_response",
-            "text": raw,
-            "isNewMessage": True,
-            "turn_id": effective_turn_id,
-            "request_id": request_id,
-            "metadata": {"source": source, "passthrough": True},
-        }
+        message = WsEventType.GEMINI_RESPONSE.frame(
+            text=raw,
+            isNewMessage=True,
+            turn_id=effective_turn_id,
+            request_id=request_id,
+            metadata={"source": source, "passthrough": True},
+        )
         if structured_blocks:
             message["blocks"] = structured_blocks
         if not (
@@ -3811,16 +3806,15 @@ class TurnMixin:
         ):
             return False
         try:
-            payload = {
-                "type": "chat_blocks",
-                "blocks": structured_blocks,
-                "request_id": request_id,
-                "metadata": {
+            payload = WsEventType.CHAT_BLOCKS.frame(
+                blocks=structured_blocks,
+                request_id=request_id,
+                metadata={
                     "source": source,
                     "source_name": source_name or "",
                     "passthrough": True,
                 },
-            }
+            )
             if reply_tail is not None:
                 payload["reply_tail"] = reply_tail
             await self.websocket.send_json(payload)
@@ -3843,12 +3837,11 @@ class TurnMixin:
         """Emit a turn-end carrying mirror metadata (cross_server uses
         the metadata to decide whether to fold the turn into ordinary
         chat memory or skip it)."""
-        turn_end_msg = {
-            "type": "system",
-            "data": "turn end",
-            "request_id": request_id,
-            "meta": metadata if isinstance(metadata, dict) else {},
-        }
+        turn_end_msg = WsEventType.SYSTEM.frame(
+            data="turn end",
+            request_id=request_id,
+            meta=metadata if isinstance(metadata, dict) else {},
+        )
         from main_logic.mirror_meta import is_mirror_turn_end_meta
 
         if is_mirror_turn_end_meta(turn_end_msg["meta"]):

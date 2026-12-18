@@ -27,6 +27,7 @@ import re
 import time
 from typing import Optional
 from fastapi import WebSocketDisconnect
+from config.ws_events import WsEventType
 from utils.frontend_utils import (
     contains_chinese,
     replace_blank,
@@ -2520,10 +2521,7 @@ class TtsRuntimeMixin:
         writing.result()
 
     def _audio_chunk_header(self, effective_speech_id: str) -> dict:
-        header = {
-            "type": "audio_chunk",
-            "speech_id": effective_speech_id
-        }
+        header = WsEventType.AUDIO_CHUNK.frame(speech_id=effective_speech_id)
         runtime = tts_output_runtime.get()
         if runtime is not None and runtime.audio_done_timeout_ms is not None:
             header["audio_done_timeout_ms"] = runtime.audio_done_timeout_ms
@@ -2575,10 +2573,7 @@ class TtsRuntimeMixin:
                     self._speech_output_total += 1
                     self._last_speech_output_time = time.time()
                     self._last_speech_output_bytes = len(tts_audio)
-                done_message = {
-                    "type": "audio_done",
-                    "speech_id": speech_id
-                }
+                done_message = WsEventType.AUDIO_DONE.frame(speech_id=speech_id)
                 correlation_id = self._game_speech_correlation_for(speech_id)
                 if correlation_id:
                     done_message["sdk_speech_correlation_id"] = correlation_id
@@ -2672,10 +2667,7 @@ class TtsRuntimeMixin:
             # attached while this call was waiting for the frame lock.
             websocket = self.websocket
             if websocket and hasattr(websocket, 'client_state') and websocket.client_state == websocket.client_state.CONNECTED:
-                message = {
-                    "type": "audio_done",
-                    "speech_id": speech_id
-                }
+                message = WsEventType.AUDIO_DONE.frame(speech_id=speech_id)
                 correlation_id = self._game_speech_correlation_for(speech_id)
                 if correlation_id:
                     message["sdk_speech_correlation_id"] = correlation_id
