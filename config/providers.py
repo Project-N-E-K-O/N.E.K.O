@@ -653,6 +653,23 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
         "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
     },
 )
+# Hopscotch (api.hopscotchlabs.ai/v1). Ids name the serving provider (z-ai/glm-5.3); a bare id
+# returns 400. Observed (2026-12-17, reasoning tokens on short logic prompts):
+#   - z-ai/glm-5.3 thinks by default (69-94). The registered GLM form thinking:{type:disabled}
+#     returns 400, as does reasoning_effort=none; reasoning:{effort:none} and enable_thinking
+#     are ignored. Top-level reasoning_effort=low gives 0 (3/3) and high is accepted (low|high|max
+#     only), so the effort table replaces both registered forms.
+#   - Tools work with reasoning_effort low and high (finish_reason tool_calls).
+#   - z-ai/glm-5.3-flash (the conversation / vision default, GLM-5.3 takes no images) resolves
+#     to the registered glm-5.3-flash entry; its reasoning_effort=low passes through as is
+#     (1 reasoning token, image_url and tools work).
+HOPSCOTCH_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "z-ai/glm-5.3": ("low", "high"),
+}
+_HOPSCOTCH_REASONING = RouterReasoningConfig(
+    strip_prefixes=("z-ai/",),
+    efforts=HOPSCOTCH_REASONING_EFFORT,
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -683,6 +700,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "atlascloud": _ATLASCLOUD_REASONING,
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
+    "hopscotch": _HOPSCOTCH_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,
@@ -1349,6 +1367,18 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         header_name="x-opencode-session",
         header_value=f"ses_{uuid.uuid4().hex}",
     ),
+    # Hopscotch passes each upstream's prompt cache through. GLM behind it ignores
+    # max_completion_tokens and stops at max_tokens (measured 2026-12-17, cap 40: glm-5.3 wrote
+    # 253 tokens under max_completion_tokens and 40 under max_tokens; glm-5.3-flash the same).
+    "hopscotch": CacheProviderConfig(
+        provider_id="hopscotch",
+        name="Hopscotch",
+        base_url="https://api.hopscotchlabs.ai/v1",
+        base_url_pattern="api.hopscotchlabs.ai",
+        cache_mode="upstream",
+        requires_header=False,
+        token_limit_field="max_tokens",
+    ),
     "anthropic": CacheProviderConfig(
         provider_id="anthropic",
         name="Anthropic Claude",
@@ -1393,6 +1423,7 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
     "doubao": "doubao",
     "ark_coding_plan": "doubao",
     "opencode_go": "opencode_go",
+    "hopscotch": "hopscotch",
     "claude": "anthropic",
     API_PROTOCOL_ANTHROPIC: "anthropic",
 }
