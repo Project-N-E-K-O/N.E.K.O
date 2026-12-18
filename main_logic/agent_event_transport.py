@@ -124,13 +124,23 @@ class InProcessEndpoint:
         accepted: concurrent.futures.Future[bool] = concurrent.futures.Future()
 
         def deliver() -> None:
+            running = False
+            result = False
             try:
-                if accepted.set_running_or_notify_cancel():
-                    accepted.set_result(self._enqueue(payload))
+                running = accepted.set_running_or_notify_cancel()
+                if running:
+                    result = self._enqueue(payload)
+            except BaseException as exc:
+                if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+                    raise
+                logger.warning("Merged event admission failed (%s)", type(exc).__name__)
             finally:
-                # A timed-out caller cannot free its slot while a callback
-                # retaining the payload is still queued on the owner loop.
+                # A queued payload holds its slot until this callback runs.
+                # Return the slot before waking a worker that may immediately
+                # retry. Once running, even a failed admission needs a receipt.
                 self._worker_slots.release()
+                if running:
+                    accepted.set_result(result)
 
         try:
             loop.call_soon_threadsafe(deliver, context=contextvars.Context())

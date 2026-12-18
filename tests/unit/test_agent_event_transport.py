@@ -279,6 +279,49 @@ async def test_worker_timeout_cannot_report_failure_after_admission_started(monk
             agent.close()
 
 
+@pytest.mark.parametrize("error", [asyncio.CancelledError, BaseException])
+async def test_worker_receipt_settles_if_owner_admission_raises(monkeypatch, error):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    monkeypatch.setattr(transport, "_WORKER_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(transport, "_MAX_PENDING", 1)
+    entered = threading.Event()
+    release = threading.Event()
+    received = []
+
+    def receive(event, _submit):
+        if event["id"] == 1:
+            entered.set()
+            if not release.wait(3):
+                raise AssertionError("admission barrier was never released")
+            raise error("private failure")
+        received.append(event["id"])
+        return True
+
+    with _merged():
+        channel = transport.merged_event_bus()
+        main = channel.connect("main", receive)
+        agent = channel.connect("agent", receive)
+
+        async def worker():
+            sending = asyncio.create_task(agent.send({"id": 1}))
+            try:
+                assert await asyncio.to_thread(entered.wait, 2)
+                await asyncio.sleep(0.08)
+                assert not sending.done()
+            finally:
+                release.set()
+            assert not await asyncio.wait_for(sending, 1)
+            assert await agent.send({"id": 2})
+
+        try:
+            await asyncio.to_thread(lambda: asyncio.run(worker()))
+            assert received == [2]
+        finally:
+            release.set()
+            main.close()
+            agent.close()
+
+
 async def test_worker_timeout_withdraws_unstarted_delivery_and_bounds_backlog(monkeypatch):
     monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
     monkeypatch.setattr(transport, "_WORKER_TIMEOUT_S", 0.03)

@@ -177,7 +177,73 @@ async def test_shutdown_during_signing_can_fall_back_before_dispatch(monkeypatch
     assert not server.server_state.tasks
 
 
-async def test_a_late_application_error_cannot_become_a_pre_send_retry():
+def _assert_private_warning(caplog, phase, error_type):
+    records = [r for r in caplog.records if r.name == memory_transport.__name__]
+    assert len(records) == 1
+    record, = records
+    assert record.levelname == "WARNING"
+    assert record.args == (phase, error_type)
+    assert record.getMessage() == f"Memory history transport failed (phase={phase}, type={error_type})"
+    assert record.exc_info is None and record.exc_text is None and record.stack_info is None
+
+
+@pytest.mark.parametrize("completed", [False, True])
+async def test_detached_asgi_failure_is_reported_once_without_request_data(caplog, completed):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def app(scope, receive, send):
+        if completed:
+            await JSONResponse({"status": "cached"})(scope, receive, send)
+        entered.set()
+        await release.wait()
+        raise ValueError("private failure", scope["path"])
+
+    with _merged(app) as server:
+        caller = asyncio.create_task(cross_server._post_memory_server(
+            "cache", "private-name", [{"content": "private-input"}], timeout_s=3,
+        ))
+        try:
+            async with asyncio.timeout(4):
+                await entered.wait()
+                pending, = server.server_state.tasks
+                if completed:
+                    assert await caller == (True, "", {"status": "cached"})
+                else:
+                    caller.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await caller
+                assert not pending.done()
+                release.set()
+                await asyncio.wait({pending})
+        finally:
+            release.set()
+            await asyncio.gather(caller, *server.server_state.tasks, return_exceptions=True)
+    assert not server.server_state.tasks
+    _assert_private_warning(caplog, "after_response" if completed else "before_headers", "ValueError")
+
+
+async def test_second_terminal_body_does_not_complete_the_receipt_twice(caplog):
+    completed = []
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        for _ in range(2):
+            await send({"type": "http.response.body", "body": b""})
+        completed.append(True)
+
+    # A permissive downstream send isolates the completion future from HTTPX's
+    # independent ASGI protocol validation.
+    with _merged(app):
+        request = memory_transport._Request(
+            app, cross_server.MEMORY_SERVER_PORT, memory_transport.current_merged_runtime(),
+            asyncio.get_running_loop().time() + 2,
+        )
+        await request._serve({}, AsyncMock(), AsyncMock())
+    assert completed == [True]
+    assert not [r for r in caplog.records if r.name == memory_transport.__name__]
+
+
+async def test_a_late_application_error_cannot_become_a_pre_send_retry(caplog):
     calls = []
 
     async def app(scope, receive, send):
@@ -189,15 +255,18 @@ async def test_a_late_application_error_cannot_become_a_pre_send_retry():
         ok, detail, result = await _post()
     assert not ok and detail.startswith("HTTP 500") and result == {"http_status": 500}
     assert calls == ["/cache/Lan"]
+    _assert_private_warning(caplog, "before_headers", "ConnectError")
 
 
-async def test_partial_2xx_is_never_a_success():
+async def test_partial_2xx_is_never_a_success(caplog):
     async def app(scope, receive, send):
         await send({"type": "http.response.start", "status": 200, "headers": []})
         raise RuntimeError("interrupted reply")
 
-    with _merged(app), pytest.raises(httpx.RemoteProtocolError):
+    with _merged(app), pytest.raises(httpx.RemoteProtocolError) as failure:
         await _post()
+    assert failure.value.__cause__ is None and failure.value.__context__ is None
+    _assert_private_warning(caplog, "after_headers", "RuntimeError")
 
 
 @pytest.mark.parametrize("reason", ["timeout", "caller", "server"])

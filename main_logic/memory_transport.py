@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 import os
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
@@ -33,6 +34,9 @@ import httpx
 
 from utils.http.internal_client import internal_service_event_hooks
 from utils.merged_runtime import MergedRuntime, current_merged_runtime, get_merged_app, register_merged_request
+
+
+logger = logging.getLogger(__name__)
 
 
 class MemoryServiceTransport(Protocol):
@@ -58,19 +62,6 @@ class _NotDispatched(Exception):
 _pending: set[asyncio.Task] = set()
 
 
-def _isolated_task(coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task:
-    task = asyncio.create_task(coro, name=name, context=contextvars.Context())
-    _pending.add(task)
-    task.add_done_callback(_finished, context=contextvars.Context())
-    return task
-
-
-def _finished(task: asyncio.Task) -> None:
-    _pending.discard(task)
-    if not task.cancelled():
-        task.exception()  # A timed-out caller will not collect a late error.
-
-
 @dataclass(slots=True)
 class _Request:
     app: Any
@@ -79,6 +70,27 @@ class _Request:
     deadline: float
     admitted: bool = False
     withdrawn: bool = False
+    _phase: str = "before_dispatch"
+    _reported: bool = False
+
+    def _isolated_task(self, coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task:
+        task = asyncio.create_task(coro, name=name, context=contextvars.Context())
+        _pending.add(task)
+        task.add_done_callback(self._finished, context=contextvars.Context())
+        return task
+
+    def _finished(self, task: asyncio.Task) -> None:
+        _pending.discard(task)
+        if task.cancelled():
+            return
+        # Always retrieve late exceptions, even after the caller has gone.
+        # The server failure can also end the client task with a protocol
+        # error. Report the original type only, never its text or traceback.
+        error = task.exception()
+        if error is None or isinstance(error, _NotDispatched) or self._reported:
+            return
+        self._reported = True
+        logger.warning("Memory history transport failed (phase=%s, type=%s)", self._phase, type(error).__name__)
 
     async def _serve(self, scope, receive, send) -> None:
         # ASGI apps can run background work after sending the final body.
@@ -92,8 +104,11 @@ class _Request:
             await send(message)
             if message["type"] == "http.response.start":
                 started = True
+                self._phase = "after_headers"
             elif message["type"] == "http.response.body" and not message.get("more_body", False):
-                complete.set_result(None)
+                if not complete.done():
+                    self._phase = "after_response"
+                    complete.set_result(None)
 
         async def dispatch():
             # Recheck after asynchronous signing, immediately before entering
@@ -110,9 +125,10 @@ class _Request:
             ):
                 raise _NotDispatched
             self.admitted = True
+            self._phase = "before_headers"
             await self.app(scope, receive, forward)
 
-        server = _isolated_task(dispatch(), "memory-history-asgi")
+        server = self._isolated_task(dispatch(), "memory-history-asgi")
         try:
             await asyncio.wait((complete, server), return_when=asyncio.FIRST_COMPLETED)
             if complete.done():
@@ -121,7 +137,8 @@ class _Request:
                 server.result()  # Propagate pre-dispatch failures or a server-side cancellation.
             if started:
                 # An empty 2xx is a legitimate acknowledgement, a broken response is not.
-                raise httpx.RemoteProtocolError("Incomplete Memory response")
+                # Do not chain an application error that may include the private request.
+                raise httpx.RemoteProtocolError("Incomplete Memory response") from None
             # Match Uvicorn's failure before headers. Never expose an app
             # exception as a pre-send connection error that could repeat a write.
             await send({"type": "http.response.start", "status": 500, "headers": []})
@@ -161,7 +178,7 @@ class InProcessMemoryTransport:
         request = _Request(self.app, self.port, self.owner, loop.time() + timeout)
         # Match the server task boundary: never inherit the calling role's
         # language, admission state, locks or other ContextVar overrides.
-        task = _isolated_task(request.send(url, json, timeout), "memory-history-request")
+        task = request._isolated_task(request.send(url, json, timeout), "memory-history-request")
         try:
             done, _ = await asyncio.wait((task,), timeout=timeout)
         except asyncio.CancelledError:
