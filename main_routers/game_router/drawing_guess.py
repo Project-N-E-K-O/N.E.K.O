@@ -22,6 +22,7 @@ here will not affect consumption inside services.game.* internals.
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 import uuid
 from typing import Any
@@ -1764,6 +1765,7 @@ def _localized_line(locale: str, key: str) -> str:
 
 
 __all__ = [
+    "random",
     "MAX_AI_GUESS_ATTEMPTS",
     "ROUND_AI_GUESS_SECONDS",
     "ROUND_DRAW_SECONDS",

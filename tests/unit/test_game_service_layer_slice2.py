@@ -849,3 +849,12 @@ def test_drawing_guess_svg_is_svg_text_leak_patch_penetration(monkeypatch):
 
     assert drawing_guess._is_svg_text_leak("patched_alias", word) is True
     assert drawing_guess._is_svg_text_leak("test_word", word) is False
+
+def test_drawing_guess_models_wrong_word_fallback():
+    from main_routers.game_router._drawing_guess_models import _wrong_word
+    from services.game.drawing_guess_words import DrawingGuessWord
+    
+    # _wrong_word should fallback to random.choice if there are no exact category matches
+    word = DrawingGuessWord("mock_word", "mock_category", {})
+    fallback = _wrong_word(word)
+    assert fallback.id != "mock_word"
