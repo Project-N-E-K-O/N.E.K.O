@@ -288,18 +288,31 @@ class ForgetArchiveMixin:
         keeps the legacy file intact so boot is never blocked.
         """
         from memory.archive_shards import migrate_fact_archive_to_shards_sync
+        from utils.cloudsave_runtime import cloudsave_writable_transaction
 
         def _migrate() -> tuple[bool, int, int]:
-            with self._get_lock(lanlan_name):
-                _facts_facade.assert_cloudsave_writable(
-                    self._config_manager,
-                    operation="archive",
-                    target=f"memory/{lanlan_name}/facts_archive.json",
-                )
-                return migrate_fact_archive_to_shards_sync(
-                    self._character_dir(lanlan_name),
-                    legacy_path=self._facts_archive_path(lanlan_name),
-                )
+            target = f"memory/{lanlan_name}/facts_archive.json"
+            _facts_facade.assert_cloudsave_writable(self._config_manager, operation="archive", target=target)
+            source = self._facts_archive_path(lanlan_name)
+            if not os.path.isfile(source):
+                return False, 0, 0
+            # Import can replace the entire shard directory. Match its lock
+            # order: cloud apply first, then the synchronous character lock.
+            with cloudsave_writable_transaction(
+                self._config_manager, operation="archive", target=target,
+            ):
+                # Legacy cleanup can already hold this character lock while
+                # waiting for a cloud transaction. Never wait in reverse order,
+                # even if cancellation released the outer async lock early.
+                lock = self._get_lock(lanlan_name)
+                if not lock.acquire(blocking=False):
+                    return False, 0, 0
+                try:
+                    return migrate_fact_archive_to_shards_sync(
+                        self._character_dir(lanlan_name), legacy_path=source,
+                    )
+                finally:
+                    lock.release()
 
         async with self._get_persist_alock(lanlan_name):
             try:

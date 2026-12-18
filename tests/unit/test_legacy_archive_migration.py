@@ -1,8 +1,12 @@
 """Legacy archive migration must be safe even after a partial first attempt."""
 
+import asyncio
 import json
+import threading
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -211,7 +215,8 @@ def test_replaced_legacy_source_is_never_removed(tmp_path, monkeypatch, during_p
     else:
         monkeypatch.setattr(shards, "atomic_write_json", stage)
     migrated, _, _ = shards.migrate_fact_archive_to_shards_sync(str(tmp_path))
-    assert migrated is during_publication
+    assert not migrated
+    assert not (folder / shards.MIGRATION_SENTINEL_FILENAME).exists()
     assert json.loads(flat.read_text(encoding="utf-8")) == restored
     assert _rows(folder) == (original if during_publication else [])
 
@@ -261,3 +266,167 @@ def test_interrupted_publication_retries_scoped_facts_without_growth(tmp_path, m
     assert _copies(_rows(folder)) == _copies(rows)
     assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
     assert _copies(_rows(folder)) == _copies(rows)
+
+
+@pytest.mark.parametrize("change", ["remove_shard", "remove_directory", "replace_shard"])
+def test_migration_rechecks_previous_copies_after_staging(tmp_path, monkeypatch, change):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    target = folder / "2025-03-01_12345678.json"
+    row = {"id": "x", "text": "keep this row"}
+    atomic_write_json(flat, [row])
+    atomic_write_json(target, [row])
+    original = flat.read_bytes()
+
+    def staged(path, data, **kwargs):
+        atomic_write_json(path, data, **kwargs)
+        if Path(path).name == shards.MIGRATION_SENTINEL_FILENAME:
+            if change == "remove_directory":
+                folder.rename(tmp_path / "prior-directory")
+            else:
+                target.rename(tmp_path / "prior-shard.json")
+                if change == "replace_shard":
+                    atomic_write_json(target, [{"id": "independent"}])
+
+    with monkeypatch.context() as before_publish:
+        before_publish.setattr(shards, "atomic_write_json", staged)
+        assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+
+    assert flat.read_bytes() == original
+    assert row in shards.read_fact_archive_sync(str(tmp_path), strict=True, identity_fn=_fact_scoped_identity)
+    assert not (folder / shards.MIGRATION_SENTINEL_FILENAME).exists()
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (True, 1, 1)
+    assert row in _rows(folder)
+    assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+
+
+@pytest.mark.parametrize("replaced_marker", [False, True])
+def test_missing_copy_after_marker_publish_keeps_source_and_foreign_marker(tmp_path, monkeypatch, replaced_marker):
+    flat = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    folder = tmp_path / shards.FACT_ARCHIVE_DIRNAME
+    folder.mkdir()
+    target = folder / "2025-03-01_12345678.json"
+    marker = folder / shards.MIGRATION_SENTINEL_FILENAME
+    row = {"id": "x"}
+    atomic_write_json(flat, [row])
+    atomic_write_json(target, [row])
+    original = flat.read_bytes()
+    link = shards.os.link
+
+    def publish(source, destination):
+        link(source, destination)
+        if Path(destination) == marker:
+            target.rename(tmp_path / "prior-shard.json")
+            if replaced_marker:
+                marker.rename(tmp_path / "prior-marker")
+                atomic_write_json(marker, {"source": "other"})
+
+    with monkeypatch.context() as during_publish:
+        during_publish.setattr(shards.os, "link", publish)
+        assert shards.migrate_fact_archive_to_shards_sync(str(tmp_path)) == (False, 0, 0)
+    assert flat.read_bytes() == original
+    if replaced_marker:
+        assert json.loads(marker.read_text(encoding="utf-8")) == {"source": "other"}
+    else:
+        assert not marker.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+@pytest.mark.parametrize("state", ["absent", "active_fence", "maintenance", "ready"])
+async def test_startup_migration_respects_cloud_apply_before_file_lock(tmp_path, monkeypatch, kind, state):
+    from memory import facts
+    from memory.facts.forget_archive import ForgetArchiveMixin
+    from memory.reflection import evidence_flow
+    from utils import cloudsave_runtime
+
+    flat = tmp_path / f"{kind}s_archive.json"
+    folder = tmp_path / f"{kind}_archive"
+    config = object()
+    trace = []
+    main_thread = threading.get_ident()
+    manager = SimpleNamespace(_config_manager=config)
+    if state != "absent":
+        atomic_write_json(flat, [{"id": "x"}])
+
+    @contextmanager
+    def transaction(cm, *, operation, target):
+        assert cm is config
+        assert operation == "archive"
+        assert target == f"memory/Character/{flat.name}"
+        assert threading.get_ident() != main_thread
+        trace.append("guard")
+        if state == "maintenance":
+            raise cloudsave_runtime.MaintenanceModeError("maintenance", operation=operation, target=target)
+        yield
+        assert not flat.exists()
+        trace.append("committed")
+
+    class FileLock:
+        def acquire(self, *, blocking):
+            assert trace == ["guard"] and not blocking
+            trace.append("file_lock")
+            return True
+
+        def release(self):
+            trace.append("unlock")
+
+    def preflight(cm, *, operation, target):
+        assert cm is config and threading.get_ident() != main_thread
+        if state == "active_fence":
+            trace.append("already_blocked")
+            raise cloudsave_runtime.MaintenanceModeError("maintenance", operation=operation, target=target)
+
+    monkeypatch.setattr(cloudsave_runtime, "cloudsave_writable_transaction", transaction)
+    monkeypatch.setattr(facts, "assert_cloudsave_writable", preflight)
+    monkeypatch.setattr(evidence_flow, "assert_cloudsave_writable", preflight)
+    if kind == "fact":
+        manager._get_lock = lambda _: FileLock()
+        manager._get_persist_alock = lambda _: asyncio.Lock()
+        manager._character_dir = lambda _: str(tmp_path)
+        manager._facts_archive_path = lambda _: str(flat)
+        migrate = ForgetArchiveMixin.aone_shot_archive_migration
+    else:
+        manager._reflections_legacy_archive_path = lambda _: str(flat)
+        manager._reflections_archive_dir = lambda _: str(folder)
+        migrate = evidence_flow.EvidenceFlowMixin.aone_shot_archive_migration
+
+    assert await migrate(manager, "Character") is (state == "ready")
+    if state == "absent":
+        assert trace == []
+        assert not folder.exists()
+    elif state in {"maintenance", "active_fence"}:
+        assert trace == (["guard"] if state == "maintenance" else ["already_blocked"])
+        assert flat.exists() and not folder.exists()
+    else:
+        middle = ["file_lock", "unlock"] if kind == "fact" else []
+        assert trace == ["guard", *middle, "committed"]
+        assert _rows(folder) == [{"id": "x"}]
+
+
+@pytest.mark.asyncio
+async def test_fact_migration_defers_instead_of_waiting_for_legacy_cleanup(tmp_path, monkeypatch):
+    from memory import facts
+    from memory.facts.forget_archive import ForgetArchiveMixin
+    from utils import cloudsave_runtime
+
+    source = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    atomic_write_json(source, [{"id": "x"}])
+    original = source.read_bytes()
+    attempts = []
+
+    class Busy:
+        def acquire(self, *, blocking):
+            attempts.append(blocking)
+            return False
+
+    manager = SimpleNamespace(
+        _config_manager=object(), _get_lock=lambda _: Busy(),
+        _get_persist_alock=lambda _: asyncio.Lock(), _facts_archive_path=lambda _: str(source),
+    )
+    monkeypatch.setattr(facts, "assert_cloudsave_writable", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cloudsave_runtime, "cloudsave_writable_transaction", lambda *args, **kwargs: nullcontext())
+    assert not await ForgetArchiveMixin.aone_shot_archive_migration(manager, "Character")
+    assert attempts == [False]
+    assert source.read_bytes() == original and not (tmp_path / shards.FACT_ARCHIVE_DIRNAME).exists()
