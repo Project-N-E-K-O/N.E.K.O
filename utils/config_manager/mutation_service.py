@@ -73,20 +73,32 @@ LOCK_ORDER: tuple[str, ...] = (
 )
 
 class _ForkSafeLock:
-    """Identity-preserving ``threading.Lock`` wrapper resettable in-place after POSIX ``fork()``."""
+    """Identity-preserving ``threading.Lock`` wrapper resettable in-place after POSIX ``fork()``.
 
-    __slots__ = ("_lock",)
+    Tracks the acquiring thread id so if the holding thread itself ever calls
+    ``os.fork()`` (forbidden by contract inside mutation critical sections, but
+    defended here), the child re-acquires the replacement lock so exiting the
+    parent's ``with`` block does not raise ``RuntimeError``.
+    """
+
+    __slots__ = ("_lock", "_owner_tid")
 
     def __init__(self) -> None:
         """Create an unlocked underlying ``threading.Lock``."""
         self._lock = threading.Lock()
+        self._owner_tid: int | None = None
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         """Acquire the underlying lock."""
-        return self._lock.acquire(blocking, timeout)
+        acquired = self._lock.acquire(blocking, timeout)
+        if acquired:
+            self._owner_tid = threading.get_ident()
+        return acquired
 
     def release(self) -> None:
         """Release the underlying lock."""
+        if self._owner_tid == threading.get_ident():
+            self._owner_tid = None
         self._lock.release()
 
     def locked(self) -> bool:
@@ -95,15 +107,19 @@ class _ForkSafeLock:
 
     def __enter__(self) -> bool:
         """Enter the context manager by acquiring the underlying lock."""
-        return self._lock.__enter__()
+        return self.acquire()
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """Exit the context manager by releasing the underlying lock."""
-        self._lock.__exit__(exc_type, exc_val, exc_tb)
+        self.release()
 
     def _reset_after_fork(self) -> None:
         """Replace the underlying lock in-place in a POSIX forked child."""
+        held_by_current = self._owner_tid == threading.get_ident()
         self._lock = threading.Lock()
+        self._owner_tid = None
+        if held_by_current:
+            self.acquire()
 
     def __repr__(self) -> str:
         """Return a readable representation including the wrapped lock."""
@@ -111,33 +127,54 @@ class _ForkSafeLock:
 
 
 class _ForkSafeRLock:
-    """Identity-preserving ``threading.RLock`` wrapper resettable in-place after POSIX ``fork()``."""
+    """Identity-preserving ``threading.RLock`` wrapper resettable in-place after POSIX ``fork()``.
 
-    __slots__ = ("_lock",)
+    Tracks owner thread id and reentrant hold depth so if the holding thread
+    itself ever calls ``os.fork()``, the child re-acquires the fresh lock to
+    the same depth before returning to any enclosing ``with`` blocks.
+    """
+
+    __slots__ = ("_lock", "_owner_tid", "_depth")
 
     def __init__(self) -> None:
         """Create an unlocked underlying ``threading.RLock``."""
         self._lock = threading.RLock()
+        self._owner_tid: int | None = None
+        self._depth: int = 0
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         """Acquire the underlying reentrant lock."""
-        return self._lock.acquire(blocking, timeout)
+        acquired = self._lock.acquire(blocking, timeout)
+        if acquired:
+            self._owner_tid = threading.get_ident()
+            self._depth += 1
+        return acquired
 
     def release(self) -> None:
         """Release the underlying reentrant lock."""
+        tid = threading.get_ident()
+        if self._owner_tid == tid and self._depth > 0:
+            self._depth -= 1
+            if self._depth == 0:
+                self._owner_tid = None
         self._lock.release()
 
     def __enter__(self) -> bool:
         """Enter the context manager by acquiring the underlying reentrant lock."""
-        return self._lock.__enter__()
+        return self.acquire()
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         """Exit the context manager by releasing the underlying reentrant lock."""
-        self._lock.__exit__(exc_type, exc_val, exc_tb)
+        self.release()
 
     def _reset_after_fork(self) -> None:
         """Replace the underlying reentrant lock in-place in a POSIX forked child."""
+        held_depth = self._depth if self._owner_tid == threading.get_ident() else 0
         self._lock = threading.RLock()
+        self._owner_tid = None
+        self._depth = 0
+        for _ in range(held_depth):
+            self.acquire()
 
     def __repr__(self) -> str:
         """Return a readable representation including the wrapped reentrant lock."""
@@ -174,10 +211,13 @@ _MAX_STRONG_FALLBACK_SERVICES = 256
 def _reset_mutation_locks_after_fork() -> None:
     """Reset module-level mutation locks in-place in a POSIX forked child.
 
-    Preserves object identity for all exported lock primitives (notably
-    ``VOICE_STORAGE_LOCK``, ``_JSON_FILE_LOCKS``, ``_JSON_FILE_LOCKS_GUARD``,
-    and ``_HELD_JSON_FILES``) so callers that imported them by value never
-    split onto stale parent locks after ``os.fork()``.
+    Callers must not invoke ``os.fork()`` while holding any config mutation
+    lock. As defense-in-depth, each ``_ForkSafeLock`` / ``_ForkSafeRLock``
+    preserves object identity (for callers that imported ``VOICE_STORAGE_LOCK``
+    or guard locks by value), clears locks held by dead parent threads, and
+    re-acquires the replacement lock to the same depth if the forking thread
+    itself held it so exiting enclosing ``with`` blocks never raises
+    ``RuntimeError``.
     """
     _JSON_FILE_LOCKS.clear()
     _JSON_FILE_LOCKS_GUARD._reset_after_fork()
