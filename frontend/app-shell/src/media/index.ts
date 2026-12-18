@@ -1,6 +1,6 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { init as initDesktopCaptureProvider } from './desktop-capture-provider';
-import { init as initAudioPlayback } from './app-audio-playback.js';
+import { init as initAudioPlayback } from './app-audio-playback';
 import { init as initSpatialAudio } from './app-spatial-audio';
 import { init as initVoiceReadiness } from './app-voice-readiness';
 import { init as initAudioCapture } from './app-audio-capture.js';

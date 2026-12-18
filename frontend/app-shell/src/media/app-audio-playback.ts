@@ -1,5 +1,5 @@
 /**
- * app-audio-playback.js — Audio playback, scheduling, lip-sync & speaker volume
+ * app-audio-playback.ts — Audio playback, scheduling, lip-sync & speaker volume
  *
  * Extracted from the monolithic app.js.
  * Exposes functions via  window.appAudioPlayback  (mod)  and backward-compatible
@@ -9,40 +9,75 @@
  *   - app-state.js           → window.appState  (S), window.appConst (C), window.appUtils
  *   - ogg-opus-decoder-wrapper.js → resetOggOpusDecoder(), decodeOggOpusChunk()
  */
-export function init() {
+import type {
+    AudioPlayback, DecodedAudio, DecoderIdentity, IncomingAudio, InputId, LegacyManagers, LipSyncSession,
+    MouthModel, MuteSync, PlaybackHost, PlayerContext, ScheduledSource, SpeechPlaybackState, StreamHeader,
+    TurnId, VolumeChannel, VolumeSpec,
+} from './audio-playback-contract';
+
+declare const window: Omit<Window, keyof PlaybackHost> & PlaybackHost;
+declare function resetOggOpusDecoder(): Promise<void>;
+declare function invalidateOggOpusDecoder(): void;
+declare function decodeOggOpusChunk(bytes: Uint8Array, identity: DecoderIdentity): Promise<DecodedAudio | null>;
+declare function flushOggOpusDecoder(identity: DecoderIdentity): Promise<DecodedAudio | null>;
+
+type CloseReason = 'completed' | 'error' | 'fallback';
+type TurnEvent = Event & { detail?: { turnId?: InputId; source?: string } };
+type VolumeEvent = Event & { detail?: { channel: string; settled?: boolean } };
+type FinalizeOptions = { force?: boolean; lipSyncOwner?: object };
+
+interface PlaybackObservation {
+    id: string;
+    turnId: string;
+    socket: WebSocket | null;
+    closeReason: CloseReason | null;
+}
+interface ClosedObservation {
+    turnId: string;
+    epoch: number;
+    reason: CloseReason;
+}
+interface SettledSpeech {
+    speechId: string;
+    turnId: string;
+    epoch: number;
+    completionSource: string | null;
+}
+
+export function init(): void {
     'use strict';
 
-    const mod = {};
+    const mod = {} as AudioPlayback;
     const S = window.appState;
     const C = window.appConst;
     let audioReceiveSequence = 0;
-    const audioStreamHeaders = new Map();
-    let cancelIncomingAudioReceive = null;
+    const audioStreamHeaders = new Map<string, StreamHeader>();
+    let cancelIncomingAudioReceive: (() => void) | null = null;
     // 正在解码的那一项（出队之后、解码完成之前它不在任何队列里）；只给
     // pendingAudioCountForSpeech 这类只读查询看，播放逻辑不读它
-    let processingAudioBlobItem = null;
+    let processingAudioBlobItem: IncomingAudio | null = null;
     const DEFAULT_SPEAKER_DEVICE_ID = C.DEFAULT_SPEAKER_DEVICE_ID || 'default';
     const SELECTED_SPEAKER_STORAGE_KEY = 'neko_selected_speaker';
-    let audioPlayerContextSetupPromise = null;
-    let speakerTransitionPromise = Promise.resolve();
+    let audioPlayerContextSetupPromise: Promise<string | null> | null = null;
+    let speakerTransitionPromise: Promise<unknown> = Promise.resolve();
     let localSpeakerPreferenceRevision = 0;
     // Local guide cancellation outlives a successor speech, but not its socket.
     // Keep only identities, never audio; terminal signals release open producers.
-    const locallyInterruptedSpeeches = new WeakMap();
+    const locallyInterruptedSpeeches = new WeakMap<WebSocket, Set<string>>();
 
-    function normalizeAssistantPlaybackGain(value) {
+    function normalizeAssistantPlaybackGain(value: unknown) {
         var gain = Number(value);
         if (!Number.isFinite(gain)) return 1;
         return Math.max(0, Math.min(2, gain));
     }
 
-    function normalizeSpeakerDeviceId(deviceId) {
+    function normalizeSpeakerDeviceId(deviceId: unknown) {
         return typeof deviceId === 'string' && deviceId.length > 0
             ? deviceId
             : DEFAULT_SPEAKER_DEVICE_ID;
     }
 
-    function notifySpeakerDeviceChanged(reason) {
+    function notifySpeakerDeviceChanged(reason: string) {
         window.dispatchEvent(new CustomEvent('neko:speaker-device-changed', {
             detail: {
                 selectedDeviceId: normalizeSpeakerDeviceId(S.selectedSpeakerId),
@@ -53,7 +88,7 @@ export function init() {
         }));
     }
 
-    function persistSelectedSpeaker(deviceId) {
+    function persistSelectedSpeaker(deviceId: string) {
         var normalized = normalizeSpeakerDeviceId(deviceId);
         try {
             if (normalized === DEFAULT_SPEAKER_DEVICE_ID) {
@@ -68,14 +103,14 @@ export function init() {
         }
     }
 
-    function getContextEffectiveSpeakerId(context, fallbackDeviceId) {
+    function getContextEffectiveSpeakerId(context: PlayerContext, fallbackDeviceId: string) {
         if (context && typeof context.sinkId === 'string') {
             return normalizeSpeakerDeviceId(context.sinkId);
         }
         return normalizeSpeakerDeviceId(fallbackDeviceId);
     }
 
-    async function applySpeakerDeviceToContext(context, deviceId) {
+    async function applySpeakerDeviceToContext(context: PlayerContext, deviceId: string) {
         if (!context) return false;
         var normalized = normalizeSpeakerDeviceId(deviceId);
         if (typeof context.setSinkId !== 'function') {
@@ -95,7 +130,7 @@ export function init() {
         return true;
     }
 
-    function enqueueSpeakerTransition(operation) {
+    function enqueueSpeakerTransition<T>(operation: () => Promise<T>) {
         var task = speakerTransitionPromise.catch(function () {
             // A failed transition must not poison later selections or recovery.
         }).then(operation);
@@ -106,7 +141,7 @@ export function init() {
         return task;
     }
 
-    async function fallbackToDefaultSpeaker(context, error, reason, defaultAlreadyFailed) {
+    async function fallbackToDefaultSpeaker(context: PlayerContext, error: unknown, reason: string, defaultAlreadyFailed?: boolean) {
         console.warn('[Audio] 播放设备不可用，回退到系统默认播放设备:', error);
         if (normalizeSpeakerDeviceId(S.selectedSpeakerId) !== DEFAULT_SPEAKER_DEVICE_ID) {
             S.selectedSpeakerAvailable = false;
@@ -179,7 +214,7 @@ export function init() {
         return S.audioPlayerContext;
     }
 
-    async function selectSpeakerDevice(deviceId) {
+    async function selectSpeakerDevice(deviceId: string) {
         var normalized = normalizeSpeakerDeviceId(deviceId);
         if (audioPlayerContextSetupPromise) {
             await audioPlayerContextSetupPromise;
@@ -272,7 +307,7 @@ export function init() {
         });
     }
 
-    async function reconcileSelectedSpeakerDevices(devices) {
+    async function reconcileSelectedSpeakerDevices(devices: MediaDeviceInfo[]) {
         if (S.audioPlayerContext && audioPlayerContextSetupPromise) {
             await audioPlayerContextSetupPromise;
         }
@@ -382,7 +417,7 @@ export function init() {
         });
     });
 
-    function normalizeAssistantTurnId(turnId) {
+    function normalizeAssistantTurnId(turnId: InputId) {
         if (turnId === undefined || turnId === null || turnId === '') {
             return null;
         }
@@ -404,20 +439,20 @@ export function init() {
     // 而跳过收尾。默认沿用短等待，有独立收尾预算的音频流以音频头为准。
     const ASSISTANT_AUDIO_STREAM_CLOSE_GIVEUP_MS = 700;
     let _assistantTurnCompletionFallbackTimer = 0;
-    let _assistantTurnCompletionFallbackTurnId = null;
+    let _assistantTurnCompletionFallbackTurnId: string | null = null;
     let _audioStreamCloseGiveUpTimer = 0;
-    let _audioStreamCloseGiveUpTurnId = null;
+    let _audioStreamCloseGiveUpTurnId: string | null = null;
     let _pendingAudioMetaStallTimer = 0;
     let _stuckSpeakingFallbackTimer = 0;
     const SPEECH_PLAYBACK_STATE_KEY = 'neko_speech_playback_state';
     const SPEECH_PLAYBACK_CHANNEL_NAME = 'neko_speech_playback_channel';
     const SPEECH_PLAYBACK_STATE_HEARTBEAT_MS = 200;
-    let _speechPlaybackChannel = null;
-    let _speechPlaybackStateHeartbeatTimer = 0;
-    let _speechMouthBins = null;
-    let _speechMouthWave = null;
+    let _speechPlaybackChannel: BroadcastChannel | false | null = null;
+    let _speechPlaybackStateHeartbeatTimer: ReturnType<typeof setTimeout> | 0 = 0;
+    let _speechMouthBins: Uint8Array<ArrayBuffer> | null = null;
+    let _speechMouthWave: Uint8Array<ArrayBuffer> | null = null;
 
-    function captureSpeechMouthFrame(state) {
+    function captureSpeechMouthFrame(state: SpeechPlaybackState) {
         // Sample the existing speech analyser, never the microphone or game
         // BGM. Reuse the 200ms bridge heartbeat and at most 512 scratch bytes.
         const analyser = S.globalAnalyser;
@@ -484,9 +519,9 @@ export function init() {
         }, SPEECH_PLAYBACK_STATE_HEARTBEAT_MS);
     }
 
-    function publishSpeechPlaybackState(reason, patch) {
+    function publishSpeechPlaybackState(reason: string, patch?: Partial<SpeechPlaybackState>) {
         var audioTime = S.audioPlayerContext ? S.audioPlayerContext.currentTime : 0;
-        var scheduledEnd = patch && Number.isFinite(patch.scheduledEndAudioTime)
+        var scheduledEnd = patch && typeof patch.scheduledEndAudioTime === 'number' && Number.isFinite(patch.scheduledEndAudioTime)
             ? patch.scheduledEndAudioTime
             : (S.nextChunkTime || 0);
         var remaining = Math.max(0, scheduledEnd - audioTime);
@@ -497,7 +532,7 @@ export function init() {
             !!S.decoderResetPromise ||
             !!S.isProcessingIncomingAudioBlob
         );
-        var state = Object.assign({
+        var state: SpeechPlaybackState = Object.assign({
             type: 'speech_playback_state',
             active: remaining > 0.05 || S.scheduledSources.length > 0 || S.audioBufferQueue.length > 0 || pendingAudioWork,
             speechId: S.currentPlayingSpeechId || null,
@@ -547,7 +582,7 @@ export function init() {
         return window.NEKO_DEBUG_BUBBLE_LIFECYCLE === true;
     }
 
-    function logAudioLifecycle(label, extra) {
+    function logAudioLifecycle(label: string, extra?: object) {
         if (!audioTraceEnabled()) {
             return;
         }
@@ -567,7 +602,7 @@ export function init() {
         }, extra || {}));
     }
 
-    function emitAssistantSpeechLifecycleEvent(eventName, detail) {
+    function emitAssistantSpeechLifecycleEvent(eventName: string, detail: object) {
         window.dispatchEvent(new CustomEvent(eventName, {
             detail: Object.assign({
                 timestamp: Date.now()
@@ -592,11 +627,11 @@ export function init() {
         return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + Math.random().toString(36).slice(2);
     }
     const playbackPresenterId = newPlaybackObservationId();
-    let playbackObservation = null;
-    let playbackClosedObservation = null;
-    let fallbackSettledSpeech = null;
+    let playbackObservation: PlaybackObservation | null = null;
+    let playbackClosedObservation: ClosedObservation | null = null;
+    let fallbackSettledSpeech: SettledSpeech | null = null;
 
-    function sendVoicePlaybackSignal(action, turnId, stopReason) {
+    function sendVoicePlaybackSignal(action: 'voice_play_start' | 'voice_play_end', turnId: TurnId, stopReason?: string) {
         try {
             var sock = S.socket;
             if (sock && typeof sock.send === 'function' &&
@@ -614,7 +649,7 @@ export function init() {
         } catch (_) { /* noop — best-effort signal */ }
     }
 
-    var AVATAR_LEGACY_MANAGER_KEYS = {
+    var AVATAR_LEGACY_MANAGER_KEYS: Record<string, keyof LegacyManagers> = {
         live2d: 'live2dManager',
         vrm: 'vrmManager',
         mmd: 'mmdManager',
@@ -625,13 +660,13 @@ export function init() {
         return window.AvatarRuntimeHost || null;
     }
 
-    function getAvatarAdapter(kind) {
+    function getAvatarAdapter(kind: string) {
         var host = getAvatarHost();
         if (!host || typeof host.getAdapter !== 'function') return null;
         return host.getAdapter(kind) || null;
     }
 
-    function getAvatarManager(kind) {
+    function getAvatarManager(kind: string) {
         var normalized = String(kind || '').trim().toLowerCase();
         var adapter = getAvatarAdapter(normalized);
         if (adapter && typeof adapter.getManager === 'function') {
@@ -642,7 +677,7 @@ export function init() {
         return legacyKey ? (window[legacyKey] || null) : null;
     }
 
-    function resolveLipSyncRuntime(kind) {
+    function resolveLipSyncRuntime(kind: string) {
         var host = getAvatarHost();
         if (host && typeof host.forActive === 'function') {
             var activeManager = host.forActive(function (adapter, mgr) {
@@ -708,14 +743,14 @@ export function init() {
         }
     }
 
-    function pruneStalledPendingAudioMetaQueue(nowMs) {
+    function pruneStalledPendingAudioMetaQueue(nowMs: number) {
         var currentTimeMs = Number.isFinite(nowMs) ? nowMs : Date.now();
         if (!Array.isArray(S.pendingAudioChunkMetaQueue) || S.pendingAudioChunkMetaQueue.length === 0) {
             return [];
         }
 
-        var retained = [];
-        var removed = [];
+        var retained: typeof S.pendingAudioChunkMetaQueue = [];
+        var removed: typeof S.pendingAudioChunkMetaQueue = [];
         S.pendingAudioChunkMetaQueue.forEach(function (item) {
             if (!item) {
                 return;
@@ -804,7 +839,7 @@ export function init() {
         }, Math.max(0, nextDueAt - Date.now()));
     }
 
-    function dispatchAssistantSpeechStart(turnId) {
+    function dispatchAssistantSpeechStart(turnId: InputId) {
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         // 新 chunk 入队 = 真实音频活动，无论是不是同一 turn 都要撤掉 stuck watchdog。
         // 否则 choppy stream 里：第一段播完 arm 表 → 第二段到来仍是同一 turn 早 return →
@@ -836,7 +871,7 @@ export function init() {
         sendVoicePlaybackSignal('voice_play_start', normalizedTurnId);
     }
 
-    function dispatchAssistantSpeechEnd(turnId) {
+    function dispatchAssistantSpeechEnd(turnId: InputId) {
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         if (!normalizedTurnId || S.assistantSpeechActiveTurnId !== normalizedTurnId) {
             logAudioLifecycle('dispatchAssistantSpeechEnd:skip', {
@@ -913,7 +948,7 @@ export function init() {
         return incomingBlobTurnId;
     }
 
-    function dispatchAssistantSpeechCancel(source) {
+    function dispatchAssistantSpeechCancel(source: string) {
         var normalizedTurnId = resolveAssistantSpeechCancelTurnId();
         if (!normalizedTurnId) {
             logAudioLifecycle('dispatchAssistantSpeechCancel:skip', {
@@ -976,7 +1011,7 @@ export function init() {
         S.assistantAudioTurnBySpeechId = {};
     }
 
-    function isAssistantAudioStreamClosed(turnId) {
+    function isAssistantAudioStreamClosed(turnId: InputId) {
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         if (!normalizedTurnId) {
             return false;
@@ -990,7 +1025,7 @@ export function init() {
     }
 
     // audio_done 按 speech_id 对账，所以在音频头到达时记下当时解析出的 turnId。
-    function rememberAssistantAudioSpeechTurn(speechId, turnId, audioDoneTimeoutMs) {
+    function rememberAssistantAudioSpeechTurn(speechId: InputId, turnId: InputId, audioDoneTimeoutMs?: number) {
         var sid = normalizeAssistantTurnId(speechId);
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         if (!sid || !normalizedTurnId) {
@@ -1037,16 +1072,17 @@ export function init() {
         }
     }
 
-    function hasAssistantAudioHeader(turnId) {
-        var header = audioStreamHeaders.get(normalizeAssistantTurnId(turnId));
+    function hasAssistantAudioHeader(turnId: InputId) {
+        const id = normalizeAssistantTurnId(turnId);
+        var header = id && audioStreamHeaders.get(id);
         return !!header && header.epoch === S.incomingAudioEpoch;
     }
 
     // 后端权威信号：该 speech_id 的音频流已关闭，之后不会再有属于它的 chunk。
-    function noteAssistantAudioStreamClosed(speechId) {
+    function noteAssistantAudioStreamClosed(speechId: InputId) {
         var sid = normalizeAssistantTurnId(speechId);
         var interrupted = S.socket && locallyInterruptedSpeeches.get(S.socket);
-        if (interrupted && interrupted.delete(sid)) {
+        if (sid && S.socket && interrupted && interrupted.delete(sid)) {
             if (interrupted.size === 0) locallyInterruptedSpeeches.delete(S.socket);
             // A cancelled producer's completion belongs to no current playback.
             return false;
@@ -1070,7 +1106,7 @@ export function init() {
         return true;
     }
 
-    function enqueueAssistantAudioStreamClose(speechId, turnId, force) {
+    function enqueueAssistantAudioStreamClose(speechId: TurnId, turnId: string, force: boolean) {
         const header = audioStreamHeaders.get(turnId);
         if (header && header.epoch !== S.incomingAudioEpoch) return;
         S.incomingAudioBlobQueue.push({
@@ -1082,7 +1118,7 @@ export function init() {
     }
     // 等 audio_done 的有界放弃。刻意不加 hasAssistantSpeechActivity 守卫：
     // 这里要兜的就是"speech 还挂着 active、队列已空、只差信号"这个状态。
-    function scheduleAudioStreamCloseGiveUp(turnId) {
+    function scheduleAudioStreamCloseGiveUp(turnId: InputId) {
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         if (!normalizedTurnId) {
             return;
@@ -1095,7 +1131,7 @@ export function init() {
 
         _audioStreamCloseGiveUpTurnId = normalizedTurnId;
         const announcedTimeout = audioStreamHeaders.get(normalizedTurnId)?.audioDoneTimeoutMs;
-        const delayMs = Number.isFinite(announcedTimeout) && announcedTimeout > ASSISTANT_AUDIO_STREAM_CLOSE_GIVEUP_MS
+        const delayMs = typeof announcedTimeout === 'number' && Number.isFinite(announcedTimeout) && announcedTimeout > ASSISTANT_AUDIO_STREAM_CLOSE_GIVEUP_MS
             ? announcedTimeout : ASSISTANT_AUDIO_STREAM_CLOSE_GIVEUP_MS;
         logAudioLifecycle('audioStreamCloseGiveUp:armed', {
             turnId: normalizedTurnId,
@@ -1207,7 +1243,7 @@ export function init() {
         }, STUCK_SPEAKING_FALLBACK_MS);
     }
 
-    function clearActiveAudioSpeechGeneration(expectedSpeechId) {
+    function clearActiveAudioSpeechGeneration(expectedSpeechId?: InputId) {
         if (!S.activeAudioSpeechGenerationId) return;
         if (expectedSpeechId && S.activeAudioSpeechGenerationId !== expectedSpeechId) return;
         S.activeAudioSpeechGenerationId = null;
@@ -1228,7 +1264,7 @@ export function init() {
         S.assistantTurnSettledId = null;
     }
 
-    function scheduleAssistantTurnCompletionFallback(turnId, source) {
+    function scheduleAssistantTurnCompletionFallback(turnId: InputId, source?: string) {
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         clearAssistantTurnCompletionFallback();
         if (!normalizedTurnId) {
@@ -1266,7 +1302,7 @@ export function init() {
         }, ASSISTANT_TURN_COMPLETION_FALLBACK_MS);
     }
 
-    function resolveAssistantAudioTurnId(turnId, speechId) {
+    function resolveAssistantAudioTurnId(turnId: InputId, speechId?: InputId) {
         return normalizeAssistantTurnId(
             turnId ||
             S.assistantTurnId ||
@@ -1277,7 +1313,7 @@ export function init() {
         );
     }
 
-    function isAssistantTurnPlaybackDrained(turnId) {
+    function isAssistantTurnPlaybackDrained(turnId: InputId) {
         pruneStalledPendingAudioMetaQueue(Date.now());
         schedulePendingAudioMetaStallCheck();
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
@@ -1328,7 +1364,7 @@ export function init() {
         });
     }
 
-    function hasAssistantSpeechActivity(turnId) {
+    function hasAssistantSpeechActivity(turnId: InputId) {
         var normalizedTurnId = normalizeAssistantTurnId(turnId);
         if (!normalizedTurnId) {
             return false;
@@ -1372,7 +1408,7 @@ export function init() {
         }
     }
 
-    function maybeFinalizeAssistantSpeech(turnId, options) {
+    function maybeFinalizeAssistantSpeech(turnId?: InputId, options?: FinalizeOptions) {
         var force = !!(options && options.force);
         var normalizedTurnId = normalizeAssistantTurnId(
             turnId || S.assistantSpeechActiveTurnId || S.assistantTurnCompletedId
@@ -1471,7 +1507,7 @@ export function init() {
             logAudioLifecycle('event:turn-start');
         });
 
-        window.addEventListener('neko-assistant-turn-end', function (event) {
+        window.addEventListener('neko-assistant-turn-end', function (event: TurnEvent) {
             var turnId = normalizeAssistantTurnId(event.detail && event.detail.turnId);
             var source = event.detail && event.detail.source;
             var speechStartedForTurn = normalizeAssistantTurnId(S.assistantSpeechStartedTurnId) === turnId;
@@ -1511,7 +1547,7 @@ export function init() {
             maybeFinalizeAssistantSpeech(turnId);
         });
 
-        window.addEventListener('neko-assistant-speech-cancel', function (event) {
+        window.addEventListener('neko-assistant-speech-cancel', function (event: TurnEvent) {
             const cancelledTurnId = normalizeAssistantTurnId(event.detail && event.detail.turnId);
             if (_live2dLipSyncSession && _live2dLipSyncSession.turnId && cancelledTurnId &&
                 _live2dLipSyncSession.turnId !== cancelledTurnId) return;
@@ -1552,7 +1588,7 @@ export function init() {
 
     // ======================== Audio queue management ========================
 
-    function releaseAssistantPlaybackGraph(source) {
+    function releaseAssistantPlaybackGraph(source: ScheduledSource) {
         if (!source) return;
         try { source.disconnect(); } catch (_) { /* noop */ }
         try { source._nekoPlaybackGainNode?.disconnect(); } catch (_) { /* noop */ }
@@ -1647,13 +1683,13 @@ export function init() {
         // Physical decoder cleanup is deferred; its cached tail is retired.
     }
 
-    function isAssistantSpeechInterrupted(speechId) {
+    function isAssistantSpeechInterrupted(speechId: string) {
         var interrupted = S.socket && locallyInterruptedSpeeches.get(S.socket);
         return !!speechId && (speechId === S.interruptedSpeechId ||
             !!(interrupted && interrupted.has(speechId)));
     }
 
-    function clearLocalAssistantSpeechInterruptions(socket) {
+    function clearLocalAssistantSpeechInterruptions(socket: WebSocket | null) {
         if (socket) locallyInterruptedSpeeches.delete(socket);
     }
 
@@ -1667,7 +1703,7 @@ export function init() {
             if (!turnId || isAssistantTurnPlaybackDrained(turnId)) return false;
         }
         S.interruptedSpeechId = S.currentPlayingSpeechId || null;
-        var speechTurnId = S.assistantAudioTurnBySpeechId[S.interruptedSpeechId];
+        var speechTurnId = S.interruptedSpeechId && S.assistantAudioTurnBySpeechId[S.interruptedSpeechId];
         if (S.socket && S.interruptedSpeechId && !isAssistantAudioStreamClosed(speechTurnId)) {
             var interrupted = locallyInterruptedSpeeches.get(S.socket);
             if (!interrupted) {
@@ -1757,8 +1793,8 @@ export function init() {
     // ======================== Lip-sync ========================
 
     // 定时器驱动时的取消句柄（rAF 驱动时用 S.animationFrameId）
-    let _lipSyncPacedCancel = null;
-    let _live2dLipSyncSession = null;
+    let _lipSyncPacedCancel: (() => void) | null = null;
+    let _live2dLipSyncSession: LipSyncSession | null = null;
 
     // 取消已排的口型同步帧：rAF / 定时器两种驱动都覆盖
     function cancelLipSyncFrame() {
@@ -1774,7 +1810,7 @@ export function init() {
 
     // 排下一帧：Electron Pet 里渲染后端切到定时器驱动时，本循环也走定时器（周期同渲染
     // tick），否则这条 rAF 链会单独把 Blink 主帧顶回显示器刷新率。返回是否为定时器驱动。
-    function scheduleLipSyncFrame(animate) {
+    function scheduleLipSyncFrame(animate: () => void) {
         const pacing = window.nekoFramePacing;
         if (pacing && typeof pacing.requestPacedFrame === 'function' &&
             typeof pacing.currentTimerTickFps === 'function' && pacing.currentTimerTickFps() != null) {
@@ -1787,7 +1823,7 @@ export function init() {
         return false;
     }
 
-    function startLipSync(model, analyser, turnId) {
+    function startLipSync(model: MouthModel, analyser: AnalyserNode | null, turnId?: InputId) {
         console.log('[LipSync] 开始口型同步', { hasModel: !!model, hasAnalyser: !!analyser });
         if (!analyser || getActiveAvatarModelType() !== 'live2d') return null;
         if (_live2dLipSyncSession) {
@@ -1797,7 +1833,7 @@ export function init() {
         const owner = {};
         const bridge = window.LanLan1;
         const usesOwnership = !!(bridge && typeof bridge.beginLipSync === 'function');
-        if (usesOwnership && !bridge.beginLipSync(owner)) return null;
+        if (bridge && typeof bridge.beginLipSync === 'function' && !bridge.beginLipSync(owner)) return null;
         const session = { owner: owner, bridge: bridge, model: model,
             usesOwnership: usesOwnership,
             turnId: normalizeAssistantTurnId(turnId || S.assistantSpeechActiveTurnId || S.assistantTurnId),
@@ -1807,7 +1843,8 @@ export function init() {
         _lastMouthOpen = 0;
         _lipSyncSkipCounter = 0;
 
-        var dataArray = new Uint8Array(analyser.fftSize);
+        const activeAnalyser = analyser;
+        var dataArray = new Uint8Array(activeAnalyser.fftSize);
 
         function animate() {
             if (_live2dLipSyncSession !== session) return;
@@ -1823,7 +1860,7 @@ export function init() {
             _lipSyncSkipCounter = 0;
 
             try {
-                analyser.getByteTimeDomainData(dataArray);
+                activeAnalyser.getByteTimeDomainData(dataArray);
             } catch (error) {
                 stopLipSync(model, owner);
                 console.warn('[LipSync] 音频采样失败，释放口型控制:', error);
@@ -1854,13 +1891,13 @@ export function init() {
         return _live2dLipSyncSession === session ? owner : null;
     }
 
-    function stopLipSync(model, owner) {
+    function stopLipSync(model?: MouthModel, owner?: object) {
         const session = _live2dLipSyncSession;
         if (owner !== undefined && (!session || session.owner !== owner)) return false;
         _live2dLipSyncSession = null;
         console.log('[LipSync] 停止口型同步');
         cancelLipSyncFrame();
-        if (session && session.usesOwnership) {
+        if (session && session.usesOwnership && session.bridge) {
             session.bridge.endLipSync(session.owner);
         } else if (window.LanLan1 && typeof window.LanLan1.setMouth === 'function') {
             window.LanLan1.setMouth(0);
@@ -1894,7 +1931,8 @@ export function init() {
 
             initializeGlobalAnalyser();
             // If init still failed, fall back to connecting sources directly to destination
-            var hasAnalyser = !!S.globalAnalyser;
+            if (!S.audioPlayerContext) return;
+            const hasAnalyser = !!S.globalAnalyser;
 
             // Pre-schedule all chunks within the lookahead window.
             // 只在有 chunk 可 schedule 时才 clamp nextChunkTime，
@@ -1909,13 +1947,14 @@ export function init() {
                         S.nextChunkTime = S.audioPlayerContext.currentTime;
                     }
                     var item = S.audioBufferQueue.shift();
+                    if (!item) break;
                     var nextBuffer = item.buffer;
                     if (window.DEBUG_AUDIO) {
                         console.log('ctx', S.audioPlayerContext.sampleRate,
                             'buf', nextBuffer.sampleRate);
                     }
 
-                    var source = S.audioPlayerContext.createBufferSource();
+                    var source: ScheduledSource = S.audioPlayerContext.createBufferSource();
                     source.buffer = nextBuffer;
                     source._nekoAssistantTurnId = resolveAssistantAudioTurnId(item.turnId, item.speechId);
                     var playbackGain = normalizeAssistantPlaybackGain(item.playbackGain);
@@ -1923,7 +1962,7 @@ export function init() {
                     playbackGainNode.gain.value = playbackGain;
                     source._nekoPlaybackGainNode = playbackGainNode;
                     source.connect(playbackGainNode);
-                    var playbackTailNode = playbackGainNode;
+                    var playbackTailNode: AudioNode = playbackGainNode;
                     if (playbackGain > 1 && typeof S.audioPlayerContext.createDynamicsCompressor === 'function') {
                         // Boosted game speech gets a per-source peak limiter so 2x gain
                         // remains usable without altering the user's global speaker mix.
@@ -1937,7 +1976,7 @@ export function init() {
                         playbackGainNode.connect(limiter);
                         playbackTailNode = limiter;
                     }
-                    if (hasAnalyser) {
+                    if (hasAnalyser && S.globalAnalyser) {
                         playbackTailNode.connect(S.globalAnalyser);
                     } else {
                         playbackTailNode.connect(S.audioPlayerContext.destination);
@@ -1954,7 +1993,7 @@ export function init() {
                     }
                     var lipSyncTurnChanged = _live2dLipSyncSession && _live2dLipSyncSession.turnId &&
                         source._nekoAssistantTurnId && _live2dLipSyncSession.turnId !== source._nekoAssistantTurnId;
-                    if (hasAnalyser && (!S.lipSyncActive || lipSyncTurnChanged)) {
+                    if (hasAnalyser && S.globalAnalyser && (!S.lipSyncActive || lipSyncTurnChanged)) {
                         var activeLipSyncManager = activeModelType && activeModelType !== 'live2d'
                             ? resolveLipSyncRuntime(activeModelType)
                             : null;
@@ -2025,13 +2064,13 @@ export function init() {
                     try {
                         source.start(scheduledStartTime);
                     } catch (error) {
-                        if (startedLipSyncOwner) stopLipSync(window.LanLan1.live2dModel, startedLipSyncOwner);
+                        if (startedLipSyncOwner) stopLipSync(window.LanLan1?.live2dModel, startedLipSyncOwner);
                         releaseAssistantPlaybackGraph(source);
                         throw error;
                     }
 
                     // On-ended callback: handle lip sync stop & cleanup
-                    source.onended = (function (src) {
+                    source.onended = (function (src: ScheduledSource) {
                         return function () {
                             var index = S.scheduledSources.indexOf(src);
                             if (index !== -1) {
@@ -2093,7 +2132,7 @@ export function init() {
 
     // ======================== Audio blob handling ========================
 
-    async function handleAudioBlob(blob, expectedEpoch, speechId, turnId, playbackGain) {
+    async function handleAudioBlob(blob: Blob, expectedEpoch?: number, speechId?: InputId, turnId?: InputId, playbackGain?: number) {
         if (expectedEpoch === undefined) expectedEpoch = S.incomingAudioEpoch;
 
         var arrayBuffer = await blob.arrayBuffer();
@@ -2105,13 +2144,13 @@ export function init() {
             return;
         }
 
-        await ensureAudioPlayerContext();
+        const player = await ensureAudioPlayerContext();
         if (expectedEpoch !== S.incomingAudioEpoch) {
             return;
         }
 
-        if (S.audioPlayerContext.state === 'suspended') {
-            await S.audioPlayerContext.resume();
+        if (player.state === 'suspended') {
+            await player.resume();
             if (expectedEpoch !== S.incomingAudioEpoch) {
                 return;
             }
@@ -2153,7 +2192,7 @@ export function init() {
         queueDecodedAssistantAudio(float32Data, sampleRate, expectedEpoch, speechId, turnId, playbackGain);
     }
 
-    function queueDecodedAssistantAudio(float32Data, sampleRate, expectedEpoch, speechId, turnId, playbackGain) {
+    function queueDecodedAssistantAudio(float32Data: Float32Array<ArrayBuffer>, sampleRate: number, expectedEpoch: number, speechId: InputId, turnId: InputId, playbackGain?: number) {
         if (!float32Data || float32Data.length === 0) {
             return;
         }
@@ -2161,6 +2200,7 @@ export function init() {
             return;
         }
 
+        if (!S.audioPlayerContext) throw new Error('Missing audio context for decoded audio');
         var audioBuffer = S.audioPlayerContext.createBuffer(1, float32Data.length, sampleRate);
         audioBuffer.copyToChannel(float32Data, 0);
 
@@ -2198,7 +2238,7 @@ export function init() {
 
     // ======================== Incoming audio blob queue ========================
 
-    function enqueueIncomingAudioBlob(blob) {
+    function enqueueIncomingAudioBlob(blob: Blob) {
         pruneStalledPendingAudioMetaQueue(Date.now());
         var meta = null;
         while (S.pendingAudioChunkMetaQueue.length > 0) {
@@ -2282,7 +2322,7 @@ export function init() {
                 processingAudioBlobItem = item;
                 // One cancellation callback per current wait. Completed packets
                 // must not accumulate reactions on an unresolved epoch promise.
-                const cancellation = new Promise(resolve => { cancelIncomingAudioReceive = resolve; });
+                const cancellation = new Promise<void>(resolve => { cancelIncomingAudioReceive = resolve; });
                 if (item.kind === 'audio_done') {
                     const beforeFlush = audioStreamHeaders.get(item.turnId);
                     if (item.force && (!beforeFlush ? item.receiveSequence !== null
@@ -2310,7 +2350,7 @@ export function init() {
                         S.assistantAudioStreamClosedTurnId = item.turnId;
                         S.assistantAudioStreamClosedEpoch = item.epoch;
                         // A synthetic close is a fallback, never proof of natural completion.
-                        var closeReason = closeError ? 'error' : (item.force ? 'fallback' : 'completed');
+                        const closeReason: CloseReason = closeError ? 'error' : (item.force ? 'fallback' : 'completed');
                         playbackClosedObservation = { turnId: item.turnId, epoch: item.epoch, reason: closeReason };
                         if (playbackObservation && playbackObservation.turnId === item.turnId) {
                             playbackObservation.closeReason = closeReason;
@@ -2374,7 +2414,7 @@ export function init() {
 
     var VOLUME_CHANGED_EVENT = 'neko:volume-changed';
 
-    function createVolumeChannel(spec) {
+    function createVolumeChannel(spec: VolumeSpec): VolumeChannel {
         function gain() {
             return S[spec.mutedField] === true ? 0 : S[spec.volumeField] / 100;
         }
@@ -2408,7 +2448,7 @@ export function init() {
         }
 
         // settled === false：还在拖动途中（没松手）。界面靠它分清「停下来的音量」和「路过的音量」
-        function notify(settled) {
+        function notify(settled?: boolean) {
             try {
                 window.dispatchEvent(new CustomEvent(VOLUME_CHANGED_EVENT, {
                     detail: { channel: spec.name, settled: settled !== false }
@@ -2422,7 +2462,7 @@ export function init() {
         }
 
         // persist === false：拖动途中，只让声音跟着变，不写存储
-        function setVolume(volume, persist) {
+        function setVolume(volume: number, persist?: boolean) {
             var next = Math.round(Number(volume));
             if (!(next >= 0 && next <= spec.max)) return false;
             S[spec.volumeField] = next;
@@ -2433,7 +2473,7 @@ export function init() {
             return true;
         }
 
-        function setMuted(muted) {
+        function setMuted(muted: boolean) {
             S[spec.mutedField] = muted === true;
             spec.apply();
             save();
@@ -2462,7 +2502,7 @@ export function init() {
             setMuted: setMuted,
             // 返回一个取消订阅的函数
             subscribe: function (listener) {
-                var handler = function (event) {
+                var handler = function (event: VolumeEvent) {
                     if (event && event.detail && event.detail.channel === spec.name) listener(event.detail.settled !== false);
                 };
                 window.addEventListener(VOLUME_CHANGED_EVENT, handler);
@@ -2490,9 +2530,9 @@ export function init() {
     var TTS_MUTE_OWNED_KEY = 'neko_tts_muted_by_volume';
 
     // deps: isSilent()，request(method, body) 返回 Promise（成功给 { muted }，失败给 null），getOwned() / setOwned(bool)
-    function createTtsMuteSync(deps) {
-        var chain = Promise.resolve();
-        function step() {
+    function createTtsMuteSync(deps: MuteSync) {
+        var chain: Promise<void | null> = Promise.resolve();
+        function step(): Promise<void | null> | null {
             var silent = deps.isSilent() === true;
             var owned = deps.getOwned() === true;
             if (silent && !owned) {
@@ -2522,14 +2562,14 @@ export function init() {
         };
     }
 
-    function requestTtsMute(method, body) {
-        var headers = { Accept: 'application/json' };
+    function requestTtsMute(method: 'GET' | 'POST', body?: { muted: boolean }): Promise<{ muted: boolean } | null> {
+        var headers: Record<string, string> = { Accept: 'application/json' };
         var security = window.nekoLocalMutationSecurity;
         var ready = body && security && typeof security.getMutationHeaders === 'function'
             ? Promise.resolve(security.getMutationHeaders()).catch(function () { return null; })
             : Promise.resolve(null);
         return ready.then(function (extra) {
-            var options = { method: method, headers: headers, credentials: 'same-origin' };
+            var options: RequestInit = { method: method, headers: headers, credentials: 'same-origin' };
             if (body) {
                 headers['Content-Type'] = 'application/json';
                 if (extra) Object.assign(headers, extra);
@@ -2599,12 +2639,12 @@ export function init() {
      * 的 buffer。串门 pacer 用它判「这一行确实没有尾块了」（docs/design/
      * visit-infrastructure.md §5 PR-13）：结束标记到达时尾块可能还在异步解码。
      */
-    function pendingAudioCountForSpeech(speechId) {
+    function pendingAudioCountForSpeech(speechId: InputId) {
         var sid = normalizeAssistantTurnId(speechId);
         if (!sid) return 0;
         var epoch = S.incomingAudioEpoch;
         var count = 0;
-        var matches = function (item) {
+        var matches = function (item: { shouldSkip?: boolean; speechId: TurnId } | null) {
             return !!item && !item.shouldSkip && normalizeAssistantTurnId(item.speechId) === sid;
         };
         S.pendingAudioChunkMetaQueue.forEach(function (item) {
@@ -2613,7 +2653,7 @@ export function init() {
         S.incomingAudioBlobQueue.forEach(function (item) {
             if (matches(item) && item.epoch === epoch) count += 1;
         });
-        if (matches(processingAudioBlobItem) && processingAudioBlobItem.epoch === epoch) count += 1;
+        if (processingAudioBlobItem && matches(processingAudioBlobItem) && processingAudioBlobItem.epoch === epoch) count += 1;
         // 已解码的 buffer 不带世代：清队列时整队清空，留在队里的都属当前世代
         S.audioBufferQueue.forEach(function (item) {
             if (matches(item)) count += 1;
@@ -2644,7 +2684,7 @@ export function init() {
     async function openAssistantVoiceTap() {
         var context = await ensureAudioPlayerContext();
         initializeGlobalAnalyser();
-        var analyser = S.globalAnalyser;
+        const analyser = S.globalAnalyser;
         if (!context || !analyser || typeof context.createMediaStreamDestination !== 'function') return null;
         var destination = context.createMediaStreamDestination();
         destination.channelCount = 1;
@@ -2669,7 +2709,7 @@ export function init() {
      * openAssistantVoiceTap (no echo back to the peer). Resolves a handle with
      * stop(), or null when it cannot be routed.
      */
-    async function playExternalVoiceTrack(track) {
+    async function playExternalVoiceTrack(track: MediaStreamTrack) {
         var context = await ensureAudioPlayerContext();
         initializeGlobalAnalyser();
         if (!context || !track || typeof window.MediaStream !== 'function') return null;

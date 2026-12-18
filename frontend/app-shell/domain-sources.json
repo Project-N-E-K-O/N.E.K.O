@@ -340,7 +340,7 @@
     "static/app/app-react-chat-window/same-window-host.js": "frontend/app-shell/src/chat-host/same-window-host.ts",
     "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
     "static/app/desktop-capture-provider.js": "frontend/app-shell/src/media/desktop-capture-provider.ts",
-    "static/app/app-audio-playback.js": "frontend/app-shell/src/media/app-audio-playback.js",
+    "static/app/app-audio-playback.js": "frontend/app-shell/src/media/app-audio-playback.ts",
     "static/app/app-spatial-audio.js": "frontend/app-shell/src/media/app-spatial-audio.ts",
     "static/app/app-voice-readiness.js": "frontend/app-shell/src/media/app-voice-readiness.ts",
     "static/app/app-audio-capture.js": "frontend/app-shell/src/media/app-audio-capture.js",
