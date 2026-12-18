@@ -959,6 +959,28 @@ def test_drawing_guess_svg_is_svg_text_leak_legacy_2_arg_callback(monkeypatch):
     assert reason == "svg_answer_leak"
 
 
+def test_drawing_guess_svg_text_leak_encoded_attr(monkeypatch):
+    from main_routers.game_router import drawing_guess
+    from services.game.drawing_guess_words import DrawingGuessWord
+
+    monkeypatch.setattr(drawing_guess, "_word_aliases", lambda w: {"gold"})
+
+    word = DrawingGuessWord("test_word", "test_category", {})
+
+    # Encoded 'gold' -> '&#103;&#111;&#108;&#100;'
+    # First, test directly parseable SVG
+    svg_text = '<svg><circle fill="&#103;&#111;&#108;&#100;"/></svg>'
+    svg, reason = drawing_guess._sanitize_model_svg(svg_text, word)
+    assert svg is None
+    assert reason == "svg_answer_leak"
+
+    # Second, test SVG needing repair
+    svg_text_repair = '<svg><circle fill="&#103;&#111;&#108;&#100;"></svg>'
+    svg_repair, reason_repair = drawing_guess._sanitize_model_svg(svg_text_repair, word)
+    assert svg_repair is None
+    assert reason_repair == "svg_answer_leak"
+
+
 def test_drawing_guess_svg_normalize_drawing_plan_number_overflow():
     from services.game.drawing_guess_svg import _normalize_drawing_plan_number
     import pytest

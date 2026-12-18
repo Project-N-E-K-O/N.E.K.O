@@ -1122,7 +1122,11 @@ def _sanitize_svg_element(
     cleaned = ET.Element(tag, attrs)
     for child in list(element):
         sanitized_child = _sanitize_svg_element(
-            child, word=word, depth=depth + 1, counts=counts
+            child,
+            word=word,
+            depth=depth + 1,
+            counts=counts,
+            is_svg_text_leak_fn=is_svg_text_leak_fn,
         )
         if sanitized_child is not None:
             cleaned.append(sanitized_child)
@@ -1157,7 +1161,13 @@ def _sanitize_model_svg(
 
     counts = {"elements": 0, "paths": 0, "drawing_elements": 0}
     try:
-        cleaned_root = _sanitize_svg_element(root, word=word, depth=1, counts=counts)
+        cleaned_root = _sanitize_svg_element(
+            root,
+            word=word,
+            depth=1,
+            counts=counts,
+            is_svg_text_leak_fn=is_svg_text_leak_fn,
+        )
     except ValueError as exc:
         reason = str(exc)
         if not _is_repairable_svg_reference_reason(reason):
@@ -1168,7 +1178,11 @@ def _sanitize_model_svg(
         counts = {"elements": 0, "paths": 0, "drawing_elements": 0}
         try:
             cleaned_root = _sanitize_svg_element(
-                repaired_root, word=word, depth=1, counts=counts
+                repaired_root,
+                word=word,
+                depth=1,
+                counts=counts,
+                is_svg_text_leak_fn=is_svg_text_leak_fn,
             )
         except ValueError:
             return None, reason
