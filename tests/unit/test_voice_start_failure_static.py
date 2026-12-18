@@ -7,6 +7,7 @@ from tests.static_app_parts import read_path_or_parts
 
 import pytest
 
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_stdin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -500,11 +501,11 @@ def test_screen_share_start_is_single_flight_across_ui_entry_points():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     wrapper = "async " + _js_function_block(source, "startScreenSharing")
     pending_check = _js_function_block(source, "isScreenSharingStartPending")
     cancel_start = _js_function_block(source, "cancelPendingScreenSharingStart")
-    assert "var screenSharingStartAttempt = null;" in source
+    assert re.search(r"var screenSharingStartAttempt\s*= null;", source)
 
     node_harness = f"""
 const assert = require('assert');
@@ -605,7 +606,7 @@ def test_pending_screen_share_cancellation_releases_the_late_stream():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     remember_stream = _js_function_block(
         source, "rememberScreenSharingAttemptStream"
     )
@@ -709,7 +710,7 @@ def test_stale_screen_video_play_cannot_replace_the_new_sender():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     start_streaming = _js_function_block(source, "startScreenVideoStreaming")
 
     node_harness = f"""

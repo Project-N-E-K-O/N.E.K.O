@@ -30,11 +30,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_stdin
 from tests.static_app_parts import resolve_migrated_part_path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-APP_SCREEN_PATH = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-screen.js")
+APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
 APP_PROACTIVE_PATH = PROJECT_ROOT / "static" / "app" / "app-proactive.js"
 APP_BUTTONS_PATH = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-buttons.js")
 
@@ -137,7 +138,7 @@ def _proactive_src() -> str:
 
 
 def _screen_src() -> str:
-    return APP_SCREEN_PATH.read_text(encoding="utf-8")
+    return flat_domain_source(APP_SCREEN_PATH)
 
 
 # --------------------------------------------------------------------------

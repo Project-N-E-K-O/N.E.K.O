@@ -24,6 +24,10 @@ window.appUtils = { isMobile: () => window.captureMobile, dbToLinear: db => Math
 window.t = key => key;
 window.showStatusToast = () => {};
 window.captureCalls = []; window.captureStreams = []; window.captureFrames = []; window.captureControls = [];
+// Keep the startup permission probe out of the capture transaction, even on slow workers.
+window.capturePermissionReady = new Promise(resolve => {
+    window.addEventListener('mic-permission-ready', resolve, { once: true });
+});
 const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 navigator.mediaDevices.getUserMedia = async options => {
     window.captureCalls.push(options);
@@ -47,6 +51,10 @@ window.appState.socket = { readyState: 1, send(data) {
 async function runCaptureCase(origin, mobile, fallback = false, flip = false, normalEnd = true, host = "/") {
     await win.loadURL(origin + host);
     const result = await win.webContents.executeJavaScript(`(async () => {
+        await window.capturePermissionReady;
+        const permissionCalls = captureCalls.slice();
+        const permissionReleased = captureStreams.length === 1
+            && captureStreams[0].getTracks().every(track => track.readyState === 'ended');
         captureMobile = ${mobile}; flipPlatformDuringPermission = ${flip};
         appState.selectedMicrophoneId = ${fallback ? "'nonexistent-controlled-device'" : 'null'};
         if (!window.__NEKO_APP_SHELL__?.isDomainInitialized('app-audio-capture')) {
@@ -60,7 +68,8 @@ async function runCaptureCase(origin, mobile, fallback = false, flip = false, no
             } }, 10);
             const deadline = setTimeout(() => { clearInterval(timer); reject(new Error('no real Worklet PCM')); }, 5000);
         });
-        const result = { calls: captureCalls, frames: captureFrames.slice(0, 3),
+        const result = { permissionCalls, permissionReleased,
+            calls: captureCalls.slice(permissionCalls.length), frames: captureFrames.slice(0, 3),
             contextRate: appState.audioContext.sampleRate,
             effectiveAgc: captureStreams.at(-1).getAudioTracks()[0].getSettings().autoGainControl };
         await stopMicCapture({ normalEnd: ${normalEnd} });
@@ -68,6 +77,8 @@ async function runCaptureCase(origin, mobile, fallback = false, flip = false, no
         result.tracksReleased = captureStreams.every(stream => stream.getTracks().every(track => track.readyState === 'ended'));
         return result;
     })()`, true);
+    assert.deepEqual(result.permissionCalls, [{ audio: true }]);
+    assert.equal(result.permissionReleased, true);
     assert.equal(result.calls.length, fallback ? 2 : 1);
     assert.ok(result.calls.every(call => call.audio.autoGainControl === mobile));
     assert.equal(result.effectiveAgc, mobile);

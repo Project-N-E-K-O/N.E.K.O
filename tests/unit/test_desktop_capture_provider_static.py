@@ -286,12 +286,13 @@ def test_native_frame_stream_lifecycle_preserves_source_and_cancels_stale_frames
     assert "'captureSourceAsDataUrl'" in native_stream
     assert "data:image/jpeg;base64," in screen
     assert "(S.screenCaptureStream || activeNativeCaptureSourceId)" in screen
-    assert "var isNativeCaptureActive = activeNativeCaptureSourceId !== null;" in select_source
     # Whitespace-insensitive: a native start, a switch restart or any start in
     # flight also counts as sharing, so switching sources restarts it.
     assert "var isScreenSharingRunning = isScreenShareRunning();" in select_source
     running = screen.split("function isScreenShareRunning()", 1)[1][:400]
-    assert "activeNativeCaptureSourceId !== null" in running
+    assert "var nativeRunning = activeNativeCaptureSourceId !== null" in running
+    assert "&& !isScreenSharingStartPending();" in running
+    assert "return nativeRunning" in running
     assert "!isStopControlDisabled()" in running
     assert "sourceSwitchRestart !== null" in running
     assert re.search(

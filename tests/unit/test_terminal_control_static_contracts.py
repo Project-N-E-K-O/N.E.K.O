@@ -125,7 +125,15 @@ def test_copied_frames_that_act_on_the_page_are_reviewed() -> None:
 
 # ---- G2: typed text has one way out ------------------------------------------
 
-_STREAM_DATA_SEND_RE = re.compile(r"action:\s*['\"]stream_data['\"]")
+# A TypeScript interface member ends in a semicolon, which is not legal
+# after the property value in an executable object literal.
+_STREAM_DATA_SEND_RE = re.compile(r"action:\s*['\"]stream_data['\"](?!\s*;)")
+
+
+def test_stream_data_scan_distinguishes_type_members_from_runtime_objects() -> None:
+    assert not _STREAM_DATA_SEND_RE.search("interface Frame { action: 'stream_data'; data: string }")
+    assert _STREAM_DATA_SEND_RE.search("send({ action: 'stream_data', data: frame })")
+    assert _STREAM_DATA_SEND_RE.search('send({ data: frame, action: "stream_data" })')
 
 
 def test_typed_text_is_sent_from_one_place() -> None:

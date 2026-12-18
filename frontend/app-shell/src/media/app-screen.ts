@@ -1,5 +1,5 @@
 /**
- * app-screen.js — Screen sharing, video streaming, and desktop source selector
+ * app-screen.ts — Screen sharing, video streaming, and desktop source selector
  *
  * Extracted from the monolithic app.js.
  * Publishes the existing window globals when the host initializes this domain.
@@ -11,10 +11,43 @@
  *   window.selectScreenSource, window.getSelectedScreenSourceId,
  *   window.renderFloatingScreenSourceList
  */
-export function init() {
+import type { MaskHint } from './capture-mask-contract';
+import type {
+    AcquireOptions, BackendScreenshot, CaptureFallback, CaptureType, ControlUpdate, FrameMaskOptions,
+    NativeImage, RememberedCapture, RememberedSource, RenderOptions, ScreenHost, ScreenModule, ScreenPopup,
+    ScreenProvider, ScreenSource, ShareStart, ShareStopOptions, SourceId, SourceMeta, SourceQuery,
+    StreamMessage, ValidationResult,
+} from './screen-contract';
+
+declare const window: Omit<Window, keyof ScreenHost> & ScreenHost;
+
+interface DesktopStreamOptions {
+    audio: false;
+    video: {
+        mandatory: { chromeMediaSource: 'desktop'; chromeMediaSourceId: string; maxFrameRate: number };
+    };
+}
+declare const navigator: Navigator & {
+    mediaDevices: { getUserMedia(options: DesktopStreamOptions): Promise<MediaStream> };
+};
+type NativeCapture = { provider: ScreenProvider; sourceId: string };
+type SourceIndex = number | null;
+type SourceChange = { notifyBackend?: boolean };
+type TitleRefresh = { partial?: boolean };
+type SourceSelection = { force?: boolean };
+type BrowserCapture = { readOnly?: boolean };
+type ChooseSource = { available: boolean; currentIds: Set<string> | null; source: ScreenSource | null };
+type SourcePreview = { host: HTMLElement; source: ScreenSource };
+type DesktopCaptureError = { name?: string; message?: string };
+type SourceCard = HTMLElement & { _nekoRenameNeedsConfirm?: boolean; _nekoRenameAcknowledged?: boolean };
+type PickerConstraints = DisplayMediaStreamOptions & {
+    video: MediaTrackConstraints & { cursor?: 'always' | 'motion' | 'never' };
+};
+
+export function init(): void {
     'use strict';
 
-    const mod = {};
+    const mod = {} as ScreenModule;
     const S = window.appState;
     const C = window.appConst;
     const safeT = window.safeT;
@@ -26,31 +59,31 @@ export function init() {
     // 「记住窗口」时才写入，与 selectedScreenWindowTitle 受同一个开关约束。
     const SCREEN_SOURCE_LABEL_KEY = 'selectedScreenSourceLabel';
     const MAX_REMEMBERED_WINDOW_TITLE_LENGTH = 512;
-    const screenCaptureStreamSources = new WeakMap();
+    const screenCaptureStreamSources = new WeakMap<MediaStream, string>();
     window.getScreenCaptureStreamSourceId = stream => screenCaptureStreamSources.get(stream);
     var screenSourceSelectionGeneration = 0;
     window.getScreenSourceSelectionGeneration = () => screenSourceSelectionGeneration;
-    var explicitScreenSourceSelectionGeneration = null;
+    var explicitScreenSourceSelectionGeneration: number | null = null;
     // 来源列表里最近一次点击的令牌：所有列表（宠物窗口菜单、设置面板等）共用，
     // 后点的那次让更早、还在确认来源是否存在的点击作废。
-    var latestScreenSourceClickToken = null;
+    var latestScreenSourceClickToken: object | null = null;
     // 选择被改成某个来源（不含清空）的次数。进行中的点选据此判断期间有没有
     // 出现更新的选择；后台只是清空选择时不推进，不会作废用户的点击。
     var screenSourceChoiceGeneration = 0;
     // 来源列表里还在确认来源是否存在的点选：开始分享前等它们结束，免得先拿
     // 上一个来源（或默认的整块屏幕）开播，再被晚到的选择切走。
-    var pendingScreenSourceValidations = new Set();
+    var pendingScreenSourceValidations = new Set<Promise<ValidationResult>>();
     // 最近一次点选（latestScreenSourceClickToken 对应的那次）的确认结果。
-    var latestScreenSourceClickOutcome = null;
+    var latestScreenSourceClickOutcome: ValidationResult | null = null;
 
     // 返回的 release(outcome)：'committed' 这次点击选中了来源；'rejected' 来源
     // 不在或需要用户再确认一次；'superseded' 被更新的点击或选择取代。
-    function holdScreenShareStartForSourceValidation(clickToken) {
-        var resolveValidation = null;
-        var validation = new Promise(function (resolve) { resolveValidation = resolve; });
+    function holdScreenShareStartForSourceValidation(clickToken: object) {
+        var resolveValidation: (outcome: ValidationResult) => void;
+        var validation = new Promise<ValidationResult>(function (resolve) { resolveValidation = resolve; });
         pendingScreenSourceValidations.add(validation);
         var released = false;
-        return function (outcome) {
+        return function (outcome?: ValidationResult) {
             if (released) return;
             released = true;
             outcome = outcome || 'superseded';
@@ -61,12 +94,12 @@ export function init() {
             resolveValidation(outcome);
         };
     }
-    var explicitScreenSourceSelectionTitle = null;
+    var explicitScreenSourceSelectionTitle: string | null = null;
 
     // 调用方先写好 S.selectedScreenSourceId 再调用。
     // options.notifyBackend === false: the same window found again under a
     // new ID (remembered title, unique match) -- no notice to the backend.
-    function markScreenSourceSelectionChanged(options) {
+    function markScreenSourceSelectionChanged(options?: SourceChange) {
         screenSourceSelectionGeneration += 1;
         if (S.selectedScreenSourceId) screenSourceChoiceGeneration += 1;
         explicitScreenSourceSelectionGeneration = null;
@@ -93,12 +126,12 @@ export function init() {
         } catch (_) { }
     }
 
-    function markCurrentScreenSourceSelectionExplicit(sourceTitle) {
+    function markCurrentScreenSourceSelectionExplicit(sourceTitle?: string) {
         explicitScreenSourceSelectionGeneration = screenSourceSelectionGeneration;
         explicitScreenSourceSelectionTitle = normalizeScreenSourceTitle(sourceTitle);
     }
 
-    function isCurrentScreenSourceSelectionExplicit(source) {
+    function isCurrentScreenSourceSelectionExplicit(source: ScreenSource) {
         var normalizedExplicitTitle = normalizeScreenSourceTitle(
             explicitScreenSourceSelectionTitle
         );
@@ -107,7 +140,7 @@ export function init() {
             && normalizedExplicitTitle === normalizeScreenSourceTitle(source && source.name);
     }
 
-    function currentExplicitScreenSourceSelectionMatches(expectedTitle) {
+    function currentExplicitScreenSourceSelectionMatches(expectedTitle: string) {
         var normalizedExplicitTitle = normalizeScreenSourceTitle(
             explicitScreenSourceSelectionTitle
         );
@@ -120,7 +153,7 @@ export function init() {
                 || normalizedExplicitTitle === normalizedExpectedTitle);
     }
 
-    function normalizeScreenSourceTitle(value) {
+    function normalizeScreenSourceTitle(value: unknown) {
         return String(value || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
     }
 
@@ -142,7 +175,7 @@ export function init() {
         }
     }
 
-    function storeRememberedWindowTitle(title) {
+    function storeRememberedWindowTitle(title?: SourceId) {
         try {
             var value = String(title || '').trim();
             if (!value || value.length > MAX_REMEMBERED_WINDOW_TITLE_LENGTH) {
@@ -163,7 +196,7 @@ export function init() {
 
     function updateScreenSourceTitleMatchToggleState() {
         var enabled = isScreenSourceTitleMatchEnabled();
-        document.querySelectorAll('.neko-screen-source-title-match-toggle').forEach(function (input) {
+        document.querySelectorAll<HTMLInputElement>('.neko-screen-source-title-match-toggle').forEach(function (input) {
             input.checked = enabled;
             input.dispatchEvent(new CustomEvent('neko:toggle-visual-sync'));
         });
@@ -173,7 +206,7 @@ export function init() {
         var selectedId = S.selectedScreenSourceId;
         if (!selectedId || !selectedId.startsWith('window:')) return;
         if (!currentExplicitScreenSourceSelectionMatches('')) return;
-        var options = document.querySelectorAll('.screen-source-option');
+        var options = document.querySelectorAll<HTMLElement>('.screen-source-option');
         for (var i = 0; i < options.length; i += 1) {
             if (options[i].dataset.sourceId === selectedId
                 && options[i].getClientRects().length > 0) {
@@ -184,7 +217,7 @@ export function init() {
         storeRememberedWindowTitle(explicitScreenSourceSelectionTitle);
     }
 
-    function setScreenSourceTitleMatchEnabled(enabled) {
+    function setScreenSourceTitleMatchEnabled(enabled: boolean) {
         try {
             if (enabled) {
                 localStorage.setItem(SCREEN_SOURCE_TITLE_MATCH_ENABLED_KEY, 'true');
@@ -214,25 +247,25 @@ export function init() {
             : null;
     }
 
-    function isNativeFrameProvider(provider) {
+    function isNativeFrameProvider(provider: ScreenProvider | null): provider is ScreenProvider & { nativeFrameCapture: true } {
         return !!(provider && provider.nativeFrameCapture
             && typeof provider.captureSourceAsDataUrl === 'function');
     }
 
     // 归一化逻辑在 desktop-capture-provider.js：旧版桌面端没有声明标志时按平台推断。
     // 两个函数来自同一个脚本，没有它就不会有 provider。
-    function desktopSourceEnumerationMayPrompt(provider) {
+    function desktopSourceEnumerationMayPrompt(provider: ScreenProvider | null) {
         return window.desktopSourceEnumerationMayPrompt(provider) === true;
     }
 
-    async function requestWindowsGraphicsCaptureFallback(provider, error, sourceId) {
+    async function requestWindowsGraphicsCaptureFallback(provider: ScreenProvider | null, error: unknown, sourceId: SourceId) {
         if (!provider || typeof provider.requestWindowsGraphicsCaptureFallback !== 'function') {
             return null;
         }
         try {
             return await provider.requestWindowsGraphicsCaptureFallback({
-                name: String(error && error.name || ''),
-                message: String(error && error.message || ''),
+                name: String((error as DesktopCaptureError | null)?.name || ''),
+                message: String((error as DesktopCaptureError | null)?.message || ''),
                 deferRestartUntilConfirmed: true,
                 sourceType: typeof sourceId === 'string' && sourceId.startsWith('window:')
                     ? 'window'
@@ -244,7 +277,7 @@ export function init() {
         }
     }
 
-    async function confirmWindowsGraphicsCaptureFallback(provider, fallback) {
+    async function confirmWindowsGraphicsCaptureFallback(provider: ScreenProvider | null, fallback: CaptureFallback | null): Promise<CaptureFallback | null> {
         if (!fallback || fallback.restartApproved !== true || !fallback.restartToken
             || !provider || typeof provider.restartWindowsGraphicsCaptureFallback !== 'function') {
             return fallback;
@@ -273,7 +306,7 @@ export function init() {
             if (!container || container.classList.contains('hidden') || container.classList.contains('minimized')) {
                 continue;
             }
-            var computed = window.getComputedStyle ? getComputedStyle(container) : null;
+            var computed = typeof window.getComputedStyle === 'function' ? getComputedStyle(container) : null;
             if (container.style.display === 'none' || (computed && computed.display === 'none')) continue;
             if (container.style.visibility === 'hidden' || (computed && computed.visibility === 'hidden')) continue;
             return true;
@@ -289,11 +322,11 @@ export function init() {
     }
 
     var nativeCaptureGeneration = 0;
-    var activeNativeCaptureSourceId = null;
+    var activeNativeCaptureSourceId: string | null = null;
 
     // ======================== DOM refs (lazy, filled on first use) ========================
-    function dom(id) {
-        return document.getElementById(id);
+    function dom(id: string) {
+        return document.getElementById(id) as HTMLButtonElement | null;
     }
     function screenButton()       { return dom('screenButton'); }
     function micButton()          { return dom('micButton'); }
@@ -328,7 +361,7 @@ export function init() {
         return !mute || !!mute.disabled;
     }
 
-    function patchSessionControls(updates, reason) {
+    function patchSessionControls(updates: ControlUpdate, reason: string) {
         var sessionControl = window.nekoSessionControl;
         if (sessionControl && typeof sessionControl.patch === 'function') {
             sessionControl.patch(updates, reason);
@@ -379,7 +412,7 @@ export function init() {
      * 的代码点都应调用此函数，保证 getDisplayMedia 兜底也能认用户的选择。
      * fire-and-forget，不阻塞调用方。
      */
-    function pushSelectedSourceToMain(sourceId) {
+    function pushSelectedSourceToMain(sourceId: SourceId) {
         try {
             var provider = resolveDesktopCaptureProvider();
             if (provider && typeof provider.setSelectedSource === 'function') {
@@ -397,9 +430,9 @@ export function init() {
     // 和枚举，以及其他同源窗口的广播。显示时只取当前选中 id 的那一条，所以广播
     // 和本地选择谁先到都不会互相覆盖。窗口标题未开启「记住窗口」时只存在这里，不落盘。
     var MAX_KNOWN_SCREEN_SOURCE_META = 16;
-    var knownScreenSourceMeta = [];
+    var knownScreenSourceMeta: SourceMeta[] = [];
 
-    function getKnownScreenSourceMeta(sourceId) {
+    function getKnownScreenSourceMeta(sourceId: SourceId) {
         if (!sourceId) return null;
         for (var i = 0; i < knownScreenSourceMeta.length; i += 1) {
             if (knownScreenSourceMeta[i].id === sourceId) return knownScreenSourceMeta[i];
@@ -407,13 +440,13 @@ export function init() {
         return null;
     }
 
-    function forgetKnownScreenSourceMeta(sourceId) {
+    function forgetKnownScreenSourceMeta(sourceId: SourceId) {
         knownScreenSourceMeta = knownScreenSourceMeta.filter(function (meta) {
             return meta.id !== sourceId;
         });
     }
 
-    function addKnownScreenSourceMeta(meta) {
+    function addKnownScreenSourceMeta(meta: SourceMeta) {
         forgetKnownScreenSourceMeta(meta.id);
         knownScreenSourceMeta.push(meta);
         if (knownScreenSourceMeta.length > MAX_KNOWN_SCREEN_SOURCE_META) {
@@ -421,7 +454,7 @@ export function init() {
         }
     }
 
-    function readPersistedScreenSourceMeta() {
+    function readPersistedScreenSourceMeta(): SourceMeta | null {
         try {
             var record = JSON.parse(localStorage.getItem(SCREEN_SOURCE_LABEL_KEY) || 'null');
             if (record && typeof record.id === 'string') return record;
@@ -436,7 +469,7 @@ export function init() {
                 localStorage.removeItem(SCREEN_SOURCE_LABEL_KEY);
                 return;
             }
-            var record = { id: meta.id };
+            var record: SourceMeta = { id: meta.id };
             if (typeof meta.screenIndex === 'number') record.screenIndex = meta.screenIndex;
             // 与 storeRememberedWindowTitle 同一规则：超长标题不落盘（也不截断），
             // 本次会话仍用内存里的完整标题显示。
@@ -483,7 +516,7 @@ export function init() {
     // 已选中但具体名称未知时的单数兜底文案。来源列表的分组标题
     // app.screenSource.screens / windows 是复数，不能拿来当某一个来源的名字
     // （英文会显示成 "Windows"）。
-    function getGenericScreenSourceLabel(sourceId) {
+    function getGenericScreenSourceLabel(sourceId: SourceId) {
         if (typeof sourceId === 'string' && sourceId.startsWith('window:')) {
             return window.t ? window.t('app.screenSource.genericWindow') : '窗口';
         }
@@ -501,7 +534,7 @@ export function init() {
         } catch (_) { }
     }
 
-    function normalizeScreenSourceMeta(source, screenIndex) {
+    function normalizeScreenSourceMeta(source: ScreenSource, screenIndex?: SourceIndex): SourceMeta | null {
         if (!source || typeof source.id !== 'string' || !source.id) return null;
         return {
             id: source.id,
@@ -513,7 +546,7 @@ export function init() {
     // 同源的其他窗口（Pet / Chat）通过内存广播拿到本窗口选中的来源名称：
     // 窗口标题在未开启「记住窗口」时不落盘，只能这样同步；每次选择都会发送，
     // 不依赖内容变化才触发的 storage 事件。
-    var screenSourceLabelChannel = null;
+    var screenSourceLabelChannel: BroadcastChannel | null = null;
     try {
         if (typeof BroadcastChannel === 'function') {
             screenSourceLabelChannel = new BroadcastChannel('neko-screen-source-label');
@@ -535,7 +568,7 @@ export function init() {
      * 记录当前选中源（枚举结果里的 { id, name }）并通知设置行刷新。调用方先更新
      * S.selectedScreenSourceId；清除选择时传 null。
      */
-    function rememberScreenSourceLabel(source, screenIndex) {
+    function rememberScreenSourceLabel(source: ScreenSource | null, screenIndex?: SourceIndex) {
         var meta = source && source.id
             ? normalizeScreenSourceMeta({ id: String(source.id), name: source.name }, screenIndex)
             : null;
@@ -553,7 +586,7 @@ export function init() {
      * 用本次枚举结果刷新当前选中源的名称：升级前保存的选择没有名称记录，
      * 窗口标题也可能已经变了，以当前枚举为准。
      */
-    function refreshSelectedScreenSourceLabelFromSources(screens, windows, options) {
+    function refreshSelectedScreenSourceLabelFromSources(screens: ScreenSource[], windows: ScreenSource[], options?: TitleRefresh) {
         var sourceId = S.selectedScreenSourceId;
         if (!sourceId) return;
         var screenIndex = screens.findIndex(function (s) { return s.id === sourceId; });
@@ -596,7 +629,7 @@ export function init() {
     // 面板反复开关不会累积监听器。常驻状态行用「标签：值」的写法，不复用
     // 描述一次事件的 toast 模板 app.screenSource.selected（西语、葡语配上
     // 阴性名词会出现性数不一致）。
-    function renderScreenSourceSummary(summary) {
+    function renderScreenSourceSummary(summary: HTMLElement) {
         var currentLabel = getSelectedScreenSourceLabel();
         summary.hidden = !currentLabel;
         summary.textContent = !currentLabel ? '' : (window.t
@@ -605,7 +638,7 @@ export function init() {
         summary.title = currentLabel;
     }
     window.addEventListener('neko:screen-source-changed', function () {
-        document.querySelectorAll('.screen-source-current').forEach(renderScreenSourceSummary);
+        document.querySelectorAll<HTMLElement>('.screen-source-current').forEach(renderScreenSourceSummary);
     });
 
     // ======================== clearSelectedScreenSource ========================
@@ -615,7 +648,7 @@ export function init() {
      * 已不复存在（HWND 失效、窗口被关、屏幕被拔掉）时，防止下一次截图仍拿同一个
      * 过期 ID 去走必然失败的快路径。
      */
-    function clearSelectedScreenSource(reason) {
+    function clearSelectedScreenSource(reason?: string) {
         if (S.selectedScreenSourceId == null) return;
         try {
             console.log('[屏幕源] 清除失效的选中源' + (reason ? ' (' + reason + ')' : ''), S.selectedScreenSourceId);
@@ -633,8 +666,8 @@ export function init() {
     }
     mod.clearSelectedScreenSource = clearSelectedScreenSource;
 
-    function reconcileRememberedWindowSource(sources) {
-        var result = {
+    function reconcileRememberedWindowSource(sources: ScreenSource[]) {
+        var result: RememberedSource = {
             enabled: isScreenSourceTitleMatchEnabled(),
             hadRememberedTitle: false,
             status: 'disabled',
@@ -643,7 +676,7 @@ export function init() {
         if (!result.enabled) return result;
 
         sources = Array.isArray(sources) ? sources : [];
-        var selectedSource = sources.find(function (source) {
+        const selectedSource = sources.find(function (source) {
             return source.id === S.selectedScreenSourceId;
         });
         var rememberedTitle = readRememberedWindowTitle();
@@ -714,8 +747,8 @@ export function init() {
     }
     mod.reconcileRememberedWindowSource = reconcileRememberedWindowSource;
 
-    function rememberedSelectionAllowed(sources, sourceId, rememberedTitle) {
-        var selected = sources.find(function (source) {
+    function rememberedSelectionAllowed(sources: ScreenSource[], sourceId: SourceId, rememberedTitle: string) {
+        const selected = sources.find(function (source) {
             return source.id === sourceId && source.id.startsWith('window:');
         });
         var matches = rememberedTitle ? sources.filter(function (source) {
@@ -731,14 +764,14 @@ export function init() {
             : isCurrentScreenSourceSelectionExplicit(selected));
     }
 
-    async function prepareRememberedWindowCapture(options) {
+    async function prepareRememberedWindowCapture(options?: BrowserCapture): Promise<RememberedCapture> {
         var rememberedTitle = normalizeScreenSourceTitle(readRememberedWindowTitle());
         var titleMatchEnabled = isScreenSourceTitleMatchEnabled();
         var selectedWindowIsBounded = typeof S.selectedScreenSourceId === 'string'
             && S.selectedScreenSourceId.startsWith('window:');
         var required = titleMatchEnabled && (!!rememberedTitle || selectedWindowIsBounded);
 
-        function buildCaptureResult(allowed, status) {
+        function buildCaptureResult(allowed: boolean, status: string): RememberedCapture {
             var expectedGeneration = screenSourceSelectionGeneration;
             var expectedSourceId = S.selectedScreenSourceId;
             var expectedTitle = normalizeScreenSourceTitle(readRememberedWindowTitle());
@@ -839,7 +872,7 @@ export function init() {
      * 路径（截图、隐藏NEKO 重截、主动搭话）共用同一份语义，避免漏处理。
      * 返回 true 表示已清理（调用方可据此判断要不要走下一个兜底）。
      */
-    function maybeClearSourceOnNotFound(direct, reason) {
+    function maybeClearSourceOnNotFound(direct: Pick<NativeImage, 'error'> | null, reason?: string) {
         if (!direct || direct.error !== 'Source not found') return false;
         clearSelectedScreenSource(reason);
         return true;
@@ -871,7 +904,7 @@ export function init() {
             var record = readPersistedScreenSourceMeta();
             if (!record) {
                 // 只丢被删记录对应的那个来源：本页可能选着另一个仍然有效的来源。
-                var removedRecord = null;
+                var removedRecord: SourceMeta | null = null;
                 try { removedRecord = JSON.parse(e.oldValue || 'null'); } catch (_) { }
                 if (removedRecord && removedRecord.id === S.selectedScreenSourceId) {
                     forgetKnownScreenSourceMeta(removedRecord.id);
@@ -1026,7 +1059,7 @@ export function init() {
      * @returns {{dataUrl: string, width: number, height: number}|null}
      *   canvas 绘制/编码失败（如超大虚拟显示器超出 canvas 上限）时返回 null，由调用方兜底
      */
-    function captureCanvasFrame(video, jpegQuality, detectBlack, fullResolution) {
+    function captureCanvasFrame(video: HTMLVideoElement, jpegQuality?: number, detectBlack?: boolean, fullResolution?: boolean) {
         if (jpegQuality === undefined) jpegQuality = 0.8;
 
         // 流无效时 videoWidth/videoHeight 为 0，直接返回 null 避免生成空图
@@ -1036,6 +1069,7 @@ export function init() {
 
         var canvas = document.createElement('canvas');
         var ctx = canvas.getContext('2d');
+        if (!ctx) return null;
 
         // 计算缩放后的尺寸（保持宽高比，限制到720p）。
         // fullResolution=true 时保留原生分辨率不缩放 —— 手动截图走这条路，让裁剪在全
@@ -1104,7 +1138,7 @@ export function init() {
      * Electron 的 NativeImage.toDataURL() 返回 PNG，而 stream_data 的
      * 屏幕数据校验只接受 data:image/jpeg;base64,...。
      */
-    function normalizeNativeCaptureDataUrlForStream(dataUrl) {
+    function normalizeNativeCaptureDataUrlForStream(dataUrl: string) {
         if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
             return Promise.resolve(null);
         }
@@ -1112,11 +1146,11 @@ export function init() {
             return Promise.resolve(dataUrl);
         }
 
-        return new Promise(function (resolve) {
+        return new Promise<string | null>(function (resolve) {
             var image = new Image();
             var settled = false;
 
-            function finish(result) {
+            function finish(result: string | null) {
                 if (settled) return;
                 settled = true;
                 image.onload = null;
@@ -1146,6 +1180,7 @@ export function init() {
                     canvas.width = width;
                     canvas.height = height;
                     var context = canvas.getContext('2d');
+                    if (!context) return finish(null);
                     context.drawImage(image, 0, 0, width, height);
                     var jpegDataUrl = canvas.toDataURL('image/jpeg', 0.8);
                     finish(jpegDataUrl.startsWith('data:image/jpeg;base64,') ? jpegDataUrl : null);
@@ -1171,7 +1206,7 @@ export function init() {
      * @param {boolean} [fullResolution] - true 时保留原生分辨率（手动截图用），不缩放到720p
      * @returns {Promise<{dataUrl: string, width: number, height: number}|null>}
      */
-    async function captureFrameFromStream(stream, jpegQuality, fullResolution) {
+    async function captureFrameFromStream(stream: MediaStream, jpegQuality?: number, fullResolution?: boolean) {
         if (!stream || !stream.active) return null;
         var video = document.createElement('video');
         video.srcObject = stream;
@@ -1206,7 +1241,7 @@ export function init() {
 
     // ======================== acquireOrReuseCachedStream ========================
     // A cached capture stream is usable while it is active and has a live video track.
-    function isLiveCaptureStream(stream) {
+    function isLiveCaptureStream(stream: MediaStream | null) {
         if (!stream || !stream.active || typeof stream.getVideoTracks !== 'function') {
             return false;
         }
@@ -1220,7 +1255,7 @@ export function init() {
     // stream already in use: stop the redundant new one and hand back the cached
     // one instead of overwriting it, which would orphan the cached stream's tracks
     // and cut off the share sending from it.
-    function reuseLiveCachedStreamInsteadOf(newStream) {
+    function reuseLiveCachedStreamInsteadOf(newStream: MediaStream) {
         var cached = S.screenCaptureStream;
         if (!cached || cached === newStream || !isLiveCaptureStream(cached)) {
             return null;
@@ -1237,8 +1272,8 @@ export function init() {
 
     // 流实际截的是哪个桌面源（#3474 遮罩查询要用）。选中源失效时，下面会清空
     // S.selectedScreenSourceId 并回退到第一个 screen: 源，事后读选中状态只能拿到 null。
-    var streamCaptureSourceIds = typeof WeakMap === 'function' ? new WeakMap() : null;
-    function getStreamCaptureSourceId(stream) {
+    var streamCaptureSourceIds = typeof WeakMap === 'function' ? new WeakMap<MediaStream, string>() : null;
+    function getStreamCaptureSourceId(stream: MediaStream) {
         if (!stream || !streamCaptureSourceIds) return null;
         return streamCaptureSourceIds.get(stream) || null;
     }
@@ -1252,7 +1287,7 @@ export function init() {
     // with no stream before. Tell the backend as soon as the pick arrives, as
     // for a native source change, so that evidence is released before the
     // next request. A pick dropped later (stale or cancelled) only voids more.
-    function requestDisplayMediaStream(constraints) {
+    function requestDisplayMediaStream(constraints: PickerConstraints) {
         var mask = window.appCaptureMask;
         // Called synchronously: the picker needs the transient user activation.
         var request = mask && typeof mask.requestDisplayMedia === 'function'
@@ -1263,7 +1298,7 @@ export function init() {
             return stream;
         });
     }
-    function recordStreamCaptureSource(stream, sourceId) {
+    function recordStreamCaptureSource(stream: MediaStream, sourceId: SourceId) {
         if (stream && sourceId && streamCaptureSourceIds) streamCaptureSourceIds.set(stream, sourceId);
         return stream;
     }
@@ -1274,7 +1309,7 @@ export function init() {
      * @param {boolean} opts.allowPrompt - 是否允许 getDisplayMedia 弹窗（用户手势上下文传true）
      * @returns {Promise<MediaStream|null>}
      */
-    async function acquireOrReuseCachedStream(opts) {
+    async function acquireOrReuseCachedStream(opts?: AcquireOptions): Promise<MediaStream | null> {
         if (!opts) opts = {};
 
         var desktopProvider = resolveDesktopCaptureProvider();
@@ -1289,7 +1324,7 @@ export function init() {
         var rememberedResolutionTitle = normalizeScreenSourceTitle(
             readRememberedWindowTitle()
         );
-        var currentSources = null;
+        var currentSources: ScreenSource[] | null = null;
 
         // Electron source IDs are enumeration snapshots and can later be reused for
         // another window. On providers that can enumerate without prompting, resolve
@@ -1356,7 +1391,7 @@ export function init() {
                 var timedOut = false;
                 var acquisitionGeneration = screenSourceSelectionGeneration;
                 var acquisitionSelectionId = S.selectedScreenSourceId;
-                var newStream = await Promise.race([
+                const newStream = await Promise.race([
                     (async function () {
                         var captureSourceId = selectedSourceId;
                         // Linux desktopCapturer may be backed by xdg-desktop-portal;
@@ -1430,7 +1465,7 @@ export function init() {
                         screenCaptureStreamSources.set(stream, captureSourceId);
                         return stream;
                     })(),
-                    new Promise(function (_, reject) {
+                    new Promise<never>(function (_, reject) {
                         setTimeout(function () { timedOut = true; reject(new Error('Electron capture timeout')); }, 500);
                     })
                 ]);
@@ -1458,7 +1493,7 @@ export function init() {
                     return newStream;
                 }
             } catch (electronErr) {
-                console.warn('[acquireStream] Electron 源获取失败:', electronErr.message);
+                console.warn('[acquireStream] Electron 源获取失败:', (electronErr as DesktopCaptureError | null)?.message);
             }
         }
 
@@ -1470,7 +1505,7 @@ export function init() {
         // 3. getDisplayMedia（仅 web/Electron 流 provider；Tauri 原生帧不支持 Chromium picker）
         if (opts.allowPrompt && !isNativeFrameProvider(desktopProvider)
             && !S.screenCaptureAutoPromptFailed &&
-            navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
+            navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
             try {
                 var pickerGeneration = screenSourceSelectionGeneration;
                 var pickerSelectionId = S.selectedScreenSourceId;
@@ -1551,7 +1586,7 @@ export function init() {
         }
     }
 
-    async function isLocalCsrfFailure(resp) {
+    async function isLocalCsrfFailure(resp: Response) {
         if (!resp || resp.status !== 403) return false;
         try {
             var cloned = typeof resp.clone === 'function' ? resp.clone() : resp;
@@ -1562,12 +1597,12 @@ export function init() {
         }
     }
 
-    async function secureLocalScreenshotFetch(url, options) {
+    async function secureLocalScreenshotFetch(url: string, options?: RequestInit) {
         var helper = window.nekoLocalMutationSecurity;
         var requestOptions = options || {};
         var baseHeaders = Object.assign({}, requestOptions.headers);
 
-        async function send(headers) {
+        async function send(headers: HeadersInit) {
             return fetch(url, {
                 method: requestOptions.method || 'POST',
                 headers: headers,
@@ -1609,7 +1644,7 @@ export function init() {
         }
         try {
             var resp = await secureLocalScreenshotFetch('/api/screenshot', { method: 'POST' });
-            var json = null;
+            var json: BackendScreenshot | null = null;
             try {
                 json = await resp.json();
             } catch (_) {
@@ -1650,7 +1685,7 @@ export function init() {
         }
         try {
             var resp = await secureLocalScreenshotFetch('/api/screenshot/interactive', { method: 'POST' });
-            var json = null;
+            var json: BackendScreenshot | null = null;
             try {
                 json = await resp.json();
             } catch (_) {
@@ -1672,7 +1707,7 @@ export function init() {
             };
         } catch (e) {
             console.warn('[截图] 系统原生交互截图请求失败:', e);
-            return { dataUrl: null, status: null, canceled: false, error: e && e.message ? e.message : null };
+            return { dataUrl: null, status: null, canceled: false, error: (e as DesktopCaptureError | null)?.message || null };
         }
     }
     mod.fetchBackendInteractiveScreenshot = fetchBackendInteractiveScreenshot;
@@ -1689,7 +1724,7 @@ export function init() {
     }
 
     // ======================== syncFloatingScreenButtonState ========================
-    function syncFloatingScreenButtonState(isActive) {
+    function syncFloatingScreenButtonState(isActive: boolean) {
         // 更新所有存在的 manager 的按钮状态
         var managers = [window.live2dManager, window.vrmManager, window.mmdManager, window.pngtuberManager];
 
@@ -1759,12 +1794,12 @@ export function init() {
      *        调用方已经知道这一帧来自哪种画面来源时显式传入；传 null 表示
      *        「已确认无法判定」→ 不叠加。省略时按 sourceId / 缓存流推断。
      */
-    function buildStreamDataMessage(dataUrl, input_type, sourceId, explicitCaptureType) {
+    function buildStreamDataMessage(dataUrl: string, input_type: string, sourceId?: SourceId, explicitCaptureType?: CaptureType): StreamMessage {
         // live_share: a continuous share frame (manual screen share, voice-time
         // vision heartbeat), not an image the user chose to attach. The backend
         // keeps these out of a text session's attachment queue and its replay.
         // User screenshot attachments are sent by app-buttons.js without it.
-        var msg = { action: 'stream_data', data: dataUrl, input_type: input_type, live_share: true };
+        var msg: StreamMessage = { action: 'stream_data', data: dataUrl, input_type: input_type, live_share: true };
         // 仅屏幕分享可能包含 Avatar；移动相机拍的是现实画面，无 Avatar
         if (input_type === 'screen') {
             var captureType = resolveStreamFrameCaptureType(sourceId, explicitCaptureType);
@@ -1782,7 +1817,7 @@ export function init() {
      * @param {string|null|undefined} sourceId 原生帧的显式源 ID
      * @param {'screen'|'viewport'|null|undefined} explicitCaptureType 见 buildStreamDataMessage
      */
-    function resolveStreamFrameCaptureType(sourceId, explicitCaptureType) {
+    function resolveStreamFrameCaptureType(sourceId?: SourceId, explicitCaptureType?: CaptureType): CaptureType {
         if (typeof explicitCaptureType !== 'undefined') {
             // 单帧路径的画面可能来自缓存流 / 原生帧 / 后端整屏兜底，三者互相回退。
             // 发送时的 S.screenCaptureStream / S.selectedScreenSourceId 描述的是
@@ -1802,7 +1837,7 @@ export function init() {
 
     // ======================== self-UI mask (#3474) ========================
     // 遮罩实现在 app-capture-mask.js；模块缺失时按「拿不到区域」处理（原样发送，等同改动前）。
-    function beginScreenFrameMaskSession(inputType, hint) {
+    function beginScreenFrameMaskSession(inputType: string, hint: MaskHint) {
         if (inputType !== 'screen') return null;
         var mask = window.appCaptureMask;
         if (!mask || typeof mask.beginMaskSession !== 'function') return null;
@@ -1822,7 +1857,7 @@ export function init() {
      *        stream：浏览器流帧所属的流，用来判断共享的是不是本标签页
      * @returns {Promise<object|null>} 要发送的消息；null 表示这一帧不发
      */
-    async function buildMaskedStreamDataMessage(dataUrl, input_type, sourceId, explicitCaptureType, maskOptions) {
+    async function buildMaskedStreamDataMessage(dataUrl: string, input_type: string, sourceId?: SourceId, explicitCaptureType?: CaptureType, maskOptions?: FrameMaskOptions) {
         // 后端整屏兜底图是桌面截图：移动端会把它标成 'camera'，但它照样拍得到聊天区，也要遮。
         var opts0 = maskOptions || {};
         if (input_type !== 'screen' && opts0.via !== 'backend') {
@@ -1849,7 +1884,7 @@ export function init() {
     }
     mod.buildMaskedStreamDataMessage = buildMaskedStreamDataMessage;
 
-    function getLiveVisionStreamBlockedReason(inputType) {
+    function getLiveVisionStreamBlockedReason(inputType: string) {
         if (inputType !== 'screen' && inputType !== 'camera') {
             return '';
         }
@@ -1866,7 +1901,7 @@ export function init() {
     }
     mod.getLiveVisionStreamBlockedReason = getLiveVisionStreamBlockedReason;
 
-    function canSendLiveVisionStreamFrame(inputType) {
+    function canSendLiveVisionStreamFrame(inputType: string) {
         if (inputType !== 'screen' && inputType !== 'camera') {
             return true;
         }
@@ -1875,7 +1910,7 @@ export function init() {
     }
     mod.canSendLiveVisionStreamFrame = canSendLiveVisionStreamFrame;
 
-    async function stopLiveVisionStreamIfBlocked(inputType) {
+    async function stopLiveVisionStreamIfBlocked(inputType: string) {
         var blockedReason = getLiveVisionStreamBlockedReason(inputType);
         if (!blockedReason) {
             return false;
@@ -1886,7 +1921,7 @@ export function init() {
     mod.stopLiveVisionStreamIfBlocked = stopLiveVisionStreamIfBlocked;
 
     // ======================== startScreenVideoStreaming ========================
-    function startScreenVideoStreaming(stream, input_type) {
+    function startScreenVideoStreaming(stream: MediaStream, input_type: string) {
         var generation = nativeCaptureGeneration;
 
         function isCurrentStream() {
@@ -2001,7 +2036,7 @@ export function init() {
     }
     mod.startScreenVideoStreaming = startScreenVideoStreaming;
 
-    async function startNativeScreenStreaming(provider, sourceId, inputType) {
+    async function startNativeScreenStreaming(provider: ScreenProvider, sourceId: string, inputType: string) {
         stopScreening();
         var generation = nativeCaptureGeneration;
         var captureSocket = S.socket;
@@ -2084,6 +2119,7 @@ export function init() {
                 if (isCurrentNativeCapture()) await stopLiveVisionStreamIfBlocked(inputType);
                 return false;
             }
+            if (!captureSocket) return false;
             captureSocket.send(JSON.stringify(nativeMessage));
             return true;
         }
@@ -2132,7 +2168,7 @@ export function init() {
     }
     mod.startNativeScreenStreaming = startNativeScreenStreaming;
 
-    function restartActiveNativeCaptureForSourceRemap(previousSourceId, nextSourceId) {
+    function restartActiveNativeCaptureForSourceRemap(previousSourceId: SourceId, nextSourceId: SourceId) {
         if (!previousSourceId || !nextSourceId || previousSourceId === nextSourceId
             || activeNativeCaptureSourceId !== previousSourceId) {
             return;
@@ -2175,7 +2211,7 @@ export function init() {
     }
 
     // notifyBackend: the share ends here (not restarted right away), so tell the backend.
-    function releaseActiveScreenCaptureForSourceChange(notifyBackend) {
+    function releaseActiveScreenCaptureForSourceChange(notifyBackend?: boolean) {
         var shareWasEngaged = !!notifyBackend && isManualScreenShareEngaged();
         stopScreening();
         if (S.screenCaptureStream) {
@@ -2210,7 +2246,7 @@ export function init() {
         return !!(screen && screen.classList && screen.classList.contains('active'));
     }
 
-    function restartActiveCaptureForSourceRemap(previousSourceId, nextSourceId) {
+    function restartActiveCaptureForSourceRemap(previousSourceId: SourceId, nextSourceId: SourceId) {
         if (!previousSourceId || !nextSourceId || previousSourceId === nextSourceId) return;
 
         if (activeNativeCaptureSourceId === previousSourceId) {
@@ -2256,8 +2292,8 @@ export function init() {
     // ======================== getMobileCameraStream ========================
     // isStale：调用方的启动已被取消时返回 true，此时既不再试下一个摄像头，
     // 也不弹失败提示。
-    async function getMobileCameraStream(isStale) {
-        var makeConstraints = function (facing) {
+    async function getMobileCameraStream(isStale?: () => boolean) {
+        var makeConstraints = function (facing: ConstrainDOMString): MediaStreamConstraints {
             return {
                 video: {
                     facingMode: facing,
@@ -2298,10 +2334,10 @@ export function init() {
     // 所有入口共享同一次启动尝试，避免授权弹窗未返回时重复创建捕获流。
     // attempt 上的 cancelled 标记让“停止”可以否决尚未返回的系统授权弹窗；
     // getDisplayMedia 本身不可中断，因此晚到的流会在返回后立即释放。
-    var screenSharingStartAttempt = null;
+    var screenSharingStartAttempt: ShareStart | null = null;
     // 进行中的换源重启（停止、等待、重新开始）的令牌；新的选择会换掉它，
     // 其他停止会清掉它。
-    var sourceSwitchRestart = null;
+    var sourceSwitchRestart: object | null = null;
     // 手动分享已经跑起来（启动成功后置 true，任何停止或界面复位后置 false）。
     // 换源重启期间界面保持「共享中」，不能再用按钮状态判断分享是否在跑。
     var manualScreenShareRunning = false;
@@ -2315,7 +2351,7 @@ export function init() {
     // 传入时原调用方跟着新启动结束并拿到它的结果，而不是在取消时立即返回，
     // 否则按「启动结束后是否在分享」记状态的调用方（语音自动共享、开关的
     // busy 状态）会读到半途的结果。
-    function cancelPendingScreenSharingStart(startReplacement) {
+    function cancelPendingScreenSharingStart(startReplacement?: () => Promise<void>) {
         var attempt = screenSharingStartAttempt;
         if (!attempt) return false;
 
@@ -2390,7 +2426,7 @@ export function init() {
     // the backend. This does not start the voice-time vision heartbeat; whether it
     // runs is decided by its own switches. A stream only cached for proactive
     // vision just leaves the cache.
-    function handleScreenCaptureTrackEnded(stream) {
+    function handleScreenCaptureTrackEnded(stream: MediaStream) {
         if (S.screenCaptureStream !== stream) {
             if (stream && typeof stream.getTracks === 'function') {
                 stream.getTracks().forEach(function (track) {
@@ -2447,14 +2483,14 @@ export function init() {
         syncFloatingScreenButtonState(false);
     }
 
-    function rememberScreenSharingAttemptStream(attempt, stream) {
+    function rememberScreenSharingAttemptStream(attempt: ShareStart, stream: MediaStream) {
         if (attempt && stream && stream !== attempt.initialStream) {
             attempt.acquiredStream = stream;
         }
         return stream;
     }
 
-    function discardCancelledScreenSharingStart(attempt) {
+    function discardCancelledScreenSharingStart(attempt: ShareStart) {
         if (!attempt || !attempt.cancelled) {
             return false;
         }
@@ -2494,7 +2530,7 @@ export function init() {
 
     async function startScreenSharing() {
         if (isScreenSharingStartPending()) {
-            return screenSharingStartAttempt.settled;
+            return screenSharingStartAttempt?.settled ?? undefined;
         }
         // Defensive cleanup for attempts created before immediate detaching was
         // introduced. Their own finally/cleanup still retains the attempt object.
@@ -2502,7 +2538,7 @@ export function init() {
             screenSharingStartAttempt = null;
         }
 
-        var attempt = {
+        var attempt: ShareStart = {
             cancelled: false,
             initialStream: S.screenCaptureStream,
             acquiredStream: null,
@@ -2512,7 +2548,7 @@ export function init() {
         };
         // 取消（例如用户停止）后调用方立即继续，不再等可能永不返回的系统
         // 授权请求；那次请求晚到的流仍由 discardCancelledScreenSharingStart 释放。
-        var cancelledSignal = new Promise(function (resolve) {
+        var cancelledSignal = new Promise<void>(function (resolve) {
             attempt.resolveCancelled = resolve;
         });
         attempt.promise = startScreenSharingOnce(attempt);
@@ -2531,7 +2567,7 @@ export function init() {
     // 手动启动进行中打开隐私模式、或关掉「主动搭话」/「屏幕分享」时，不动那次
     // 启动复用的主动视觉流（释放会被跳过）。启动最终没跑起来（失败或被取消）
     // 时，若主动视觉也不再需要这条流，在这里补释放，不用等 idle 检查。
-    function releaseReusedStreamIfUnheld(attempt) {
+    function releaseReusedStreamIfUnheld(attempt: ShareStart) {
         if (isProactiveVisionHoldingStream()) return;
         if (manualScreenShareRunning || isScreenSharingStartPending()
             || sourceSwitchRestart !== null) return;
@@ -2566,7 +2602,7 @@ export function init() {
         }
     }
 
-    async function startScreenSharingOnce(attempt) {
+    async function startScreenSharingOnce(attempt: ShareStart) {
         // 等待期间用户可能又点了别的来源，新的确认会在等待中加进来：一直等到
         // 没有进行中的确认为止。最后一次点选被拒（来源已关闭，或标题变了要
         // 再确认）时停止这次启动，不拿上一个来源（或默认整块屏幕）开播；更早
@@ -2589,7 +2625,7 @@ export function init() {
 
         var windowsGraphicsCapturePrompted = false;
         try {
-            var nativeCapture = null;
+            var nativeCapture: NativeCapture | null = null;
             // Capture into a local reference first. A cancelled browser picker may
             // return after proactive vision has already installed another stream;
             // it must never overwrite that newer global stream.
@@ -2610,7 +2646,7 @@ export function init() {
             if (discardCancelledScreenSharingStart(attempt)) return;
 
             // 如果上下文被暂停，则恢复它
-            if (S.audioPlayerContext.state === 'suspended') {
+            if (S.audioPlayerContext?.state === 'suspended') {
                 await S.audioPlayerContext.resume();
                 if (discardCancelledScreenSharingStart(attempt)) return;
             }
@@ -2666,7 +2702,7 @@ export function init() {
             if (captureStream == null) {
                 if (isMobile()) {
                     // 移动端使用摄像头
-                    var tmp = await getMobileCameraStream(function () {
+                    const tmp: unknown = await getMobileCameraStream(function () {
                         return attempt.cancelled;
                     });
                     if (tmp instanceof MediaStream) {
@@ -2690,7 +2726,7 @@ export function init() {
                     if (!selectedSourceId && !hasRememberedWindowTitle
                         && isNativeFrameProvider(desktopProvider)) {
                         try {
-                            var initialScreens = await desktopProvider.getSources({ types: ['screen'] });
+                            var initialScreens = await desktopProvider.getSources!({ types: ['screen'] });
                             // 已取消的启动不能再改写选中的来源。
                             if (discardCancelledScreenSharingStart(attempt)) return;
                             if (initialScreens && initialScreens.length > 0) {
@@ -2733,12 +2769,12 @@ export function init() {
                         && typeof desktopProvider.getSources === 'function') {
                         // 验证选中的源是否仍然存在（窗口可能已关闭）
                         try {
-                            var manualResolutionGeneration = screenSourceSelectionGeneration;
-                            var manualResolutionSourceId = S.selectedScreenSourceId;
-                            var manualResolutionTitle = normalizeScreenSourceTitle(
+                            var manualResolutionGeneration: number | undefined = screenSourceSelectionGeneration;
+                            var manualResolutionSourceId: SourceId | undefined = S.selectedScreenSourceId;
+                            var manualResolutionTitle: string | undefined = normalizeScreenSourceTitle(
                                 readRememberedWindowTitle()
                             );
-                            var manualResolutionEnabled = isScreenSourceTitleMatchEnabled();
+                            var manualResolutionEnabled: boolean | undefined = isScreenSourceTitleMatchEnabled();
                             var currentSources = await window.invokeDesktopCaptureWithTimeout(
                                 desktopProvider,
                                 'getSources',
@@ -2897,7 +2933,7 @@ export function init() {
                                 // Linux Portal 每次枚举都可能再次弹系统窗口，因此直接进入
                                 // 一次 getDisplayMedia，让用户重新选择来源。
                                 try {
-                                    var fallbackSources = await desktopProvider.getSources({
+                                    var fallbackSources = await desktopProvider.getSources!({
                                         types: ['screen'],
                                         thumbnailSize: { width: 1, height: 1 }
                                     });
@@ -2956,7 +2992,7 @@ export function init() {
                                     if (!manualCaptureIdentityIsCurrent()) return;
                                     // 用户关闭系统选择器时沿用标准路径的取消语义，
                                     // 不要把此前的指定源失败误报为 WGC 故障。
-                                    if (fallback2Err.name === 'NotAllowedError') throw fallback2Err;
+                                    if (fallback2Err && typeof fallback2Err === 'object' && 'name' in fallback2Err && fallback2Err.name === 'NotAllowedError') throw fallback2Err;
                                     console.warn('[屏幕源] getDisplayMedia 回退也失败:', fallback2Err);
                                 }
                             }
@@ -3007,7 +3043,7 @@ export function init() {
                         } catch (displayErr) {
                             if (discardCancelledScreenSharingStart(attempt)) return;
                             // 用户主动取消则直接抛出，不兜底
-                            if (displayErr.name === 'NotAllowedError') throw displayErr;
+                            if (displayErr && typeof displayErr === 'object' && 'name' in displayErr && displayErr.name === 'NotAllowedError') throw displayErr;
                             console.warn('[屏幕源] getDisplayMedia 失败，停止屏幕分享:', displayErr);
                             var displayWgcFallback = await requestWindowsGraphicsCaptureFallback(
                                 desktopProvider,
@@ -3083,6 +3119,7 @@ export function init() {
 
                 // 当用户停止共享屏幕时
                 captureStream.getVideoTracks()[0].onended = function () {
+                    if (!captureStream) return;
                     if (S.screenCaptureStream !== captureStream) {
                         if (typeof captureStream.getTracks === 'function') {
                             captureStream.getTracks().forEach(function (track) {
@@ -3139,7 +3176,8 @@ export function init() {
             console.error(window.t('console.startupFailed'), err);
             var hint = '';
             var isDesktop = !isMobile();
-            switch (err.name) {
+            const failure = err as DesktopCaptureError;
+                switch (failure.name) {
                 case 'NotAllowedError':
                     hint = isDesktop
                         ? '用户取消了屏幕共享，或系统未授予屏幕录制权限'
@@ -3162,7 +3200,7 @@ export function init() {
                 );
             }
             if (!windowsGraphicsCapturePrompted) {
-                window.showStatusToast(err.name + ': ' + err.message + (hint ? '\n' + hint : ''), 5000);
+                window.showStatusToast(failure.name + ': ' + failure.message + (hint ? '\n' + hint : ''), 5000);
             }
         }
     }
@@ -3172,7 +3210,7 @@ export function init() {
      * 停止屏幕分享。
      * @param {boolean} forceRelease - 是否强制释放流。false时若主动视觉仍活跃则保留缓存流。
      */
-    async function stopScreenSharing(forceRelease) {
+    async function stopScreenSharing(forceRelease?: boolean) {
         // 换源重启以外的停止（用户停止、失败收尾）都取消还没走到启动的换源
         // 重启，否则它醒来后会把刚停掉的分享重新打开。
         sourceSwitchRestart = null;
@@ -3185,7 +3223,7 @@ export function init() {
     // options.resumeProactiveVision === false: do not start the voice-time vision
     // heartbeat while finishing (used when the track was ended externally, which
     // never started it before either).
-    function releaseScreenSharing(forceRelease, forSourceSwitch, options) {
+    function releaseScreenSharing(forceRelease?: boolean, forSourceSwitch?: boolean, options?: ShareStopOptions) {
         var wasEngaged = isManualScreenShareEngaged();
         manualScreenShareRunning = false;
         cancelPendingScreenSharingStart();
@@ -3237,7 +3275,7 @@ export function init() {
     // 分享真正停下后的界面与主动视觉收尾。
     // options.notify: the share was in use; tell the backend it has stopped.
     // options.resumeProactiveVision === false: do not resume the voice-time vision timer.
-    function finishScreenSharingStopped(options) {
+    function finishScreenSharingStopped(options?: ShareStopOptions) {
         // 仅在主动录像/语音连接分享时更新禁用状态；任何情况下都移除分享样式。
         resetScreenSharingControls();
         if (options && options.notify) notifyScreenShareStopped();
@@ -3310,7 +3348,7 @@ export function init() {
         }
     };
 
-    function getScreenSourceDisplayName(source, screenIndex) {
+    function getScreenSourceDisplayName(source: ScreenSource, screenIndex?: SourceIndex) {
         if (!source) return '';
 
         var rawName = source.name ? String(source.name) : '';
@@ -3347,7 +3385,7 @@ export function init() {
     // ======================== selectScreenSource ========================
     // options.force：id 与当前相同也当作一次新选择，推进选择代次，让还在等待
     // 的分享启动作废（来源 id 只是枚举快照，同一个 id 可能已换成别的窗口）。
-    async function selectScreenSource(sourceId, sourceName, displayName, screenIndex, options) {
+    async function selectScreenSource(sourceId: SourceId, sourceName?: string, displayName?: string, screenIndex?: SourceIndex, options?: SourceSelection) {
         var previousSourceId = S.selectedScreenSourceId;
         S.selectedScreenSourceId = sourceId;
         if (previousSourceId !== sourceId || (options && options.force === true)) {
@@ -3412,14 +3450,13 @@ export function init() {
         // button is enabled only after that awaited frame returns. Treat this
         // pending interval as active so switching sources invalidates the old
         // generation before its late frame can be accepted.
-        var isNativeCaptureActive = activeNativeCaptureSourceId !== null;
         // 换源重启或其他启动还在进行时，分享只是还没跑起来。这次选择推进了
         // 代次，会让那次还在等待的启动作废；如果这里不接着重启，分享就停在
         // 那里了。
         var isScreenSharingRunning = isScreenShareRunning();
         var isScreenSharingActive = isScreenSharingRunning || isScreenSharingStartPending();
 
-        if (!isScreenSharingRunning && isScreenSharingActive && window.switchScreenSharing) {
+        if (!isScreenSharingRunning && isScreenSharingActive && typeof window.switchScreenSharing === 'function') {
             // 分享还没跑起来，只是启动在等授权：没有要停的分享，不走停顿，
             // 直接取消这次启动、用新来源重新启动。期间一直处于「启动中」，
             // 开关照旧按取消处理，不会出现一段既不在启动也不显示共享的空档。
@@ -3432,7 +3469,7 @@ export function init() {
             return;
         }
 
-        if (isScreenSharingActive && window.switchScreenSharing) {
+        if (isScreenSharingActive && typeof window.switchScreenSharing === 'function') {
             console.log('[屏幕源] 检测到正在屏幕分享中，将自动重启以应用新源');
             // 不等上一次重启：它可能卡在还没返回的授权请求上。这里的停止会
             // 取消并脱开那次等待中的启动；上一次重启若还没走到启动，醒来时
@@ -3462,11 +3499,11 @@ export function init() {
 
     // ======================== 来源卡片名称刷新 ========================
     // 把卡片上的名称换成当前标题（窗口的显示名就是标题；屏幕显示序号不变）。
-    function applyScreenSourceOptionName(option, name) {
+    function applyScreenSourceOptionName(option: HTMLElement, name: string) {
         option.dataset.sourceName = name;
         option.dataset.sourceSearchText = normalizeScreenSourceTitle(name);
         option.title = name;
-        var optionLabel = option.querySelector('.screen-source-option-label');
+        var optionLabel = option.querySelector<HTMLElement>('.screen-source-option-label');
         if (optionLabel) {
             if (String(option.dataset.sourceId || '').startsWith('window:')) {
                 optionLabel.textContent = name;
@@ -3479,7 +3516,7 @@ export function init() {
     // 不必整块重建；有改动就按当前筛选重算一次可见窗口。
     window.refreshScreenSourceOptionNames = function (container, sources) {
         if (!container) return;
-        var names = new Map();
+        var names = new Map<string, string>();
         (sources || []).forEach(function (source) {
             if (!source || !source.id) return;
             var id = String(source.id);
@@ -3488,8 +3525,8 @@ export function init() {
             if (name || id.startsWith('window:')) names.set(id, name);
         });
         var changed = false;
-        container.querySelectorAll('.screen-source-option').forEach(function (option) {
-            var name = names.get(option.dataset.sourceId);
+        container.querySelectorAll<SourceCard>('.screen-source-option').forEach(function (option) {
+            var name = names.get(option.dataset.sourceId || '');
             if (name !== undefined && name !== (option.dataset.sourceName || '')) {
                 applyScreenSourceOptionName(option, name);
                 // 窗口卡片的缩略图还是旧的（id 可能已换成另一个窗口），点选时
@@ -3517,19 +3554,19 @@ export function init() {
     // ======================== updateScreenSourceListSelection ========================
     function updateScreenSourceListSelection() {
         var popupIds = ['live2d-popup-screen', 'vrm-popup-screen', 'mmd-popup-screen'];
-        var screenPopups = [];
+        var screenPopups: HTMLElement[] = [];
         popupIds.forEach(function (popupId) {
             var screenPopup = document.getElementById(popupId);
             if (screenPopup) screenPopups.push(screenPopup);
         });
-        document.querySelectorAll('.neko-mic-popup-screen-sources').forEach(function (screenPopup) {
+        document.querySelectorAll<HTMLElement>('.neko-mic-popup-screen-sources').forEach(function (screenPopup) {
             screenPopups.push(screenPopup);
         });
 
         screenPopups.forEach(function (screenPopup) {
             if (!screenPopup) return;
 
-            var options = screenPopup.querySelectorAll('.screen-source-option');
+            var options = screenPopup.querySelectorAll<HTMLElement>('.screen-source-option');
             options.forEach(function (option) {
                 var sourceId = option.dataset.sourceId;
                 var isSelected = sourceId === S.selectedScreenSourceId;
@@ -3549,14 +3586,15 @@ export function init() {
     mod.updateScreenSourceListSelection = updateScreenSourceListSelection;
 
     // ======================== renderFloatingScreenSourceList ========================
-    window.renderFloatingScreenSourceList = async function (popupArg, renderOptions) {
-        var screenPopup = popupArg || document.getElementById('live2d-popup-screen');
-        renderOptions = renderOptions || {};
-        if (!screenPopup) {
+    window.renderFloatingScreenSourceList = async function (popupArg, options) {
+        const popup = popupArg || document.getElementById('live2d-popup-screen');
+        const renderOptions = options || {};
+        if (!popup) {
             console.warn('[屏幕源] 弹出框不存在');
             return false;
         }
 
+        const screenPopup: ScreenPopup = popup;
         var popupId = screenPopup.id;
         var renderToken = (Number(screenPopup._screenSourceRenderToken) || 0) + 1;
         screenPopup._screenSourceRenderToken = renderToken;
@@ -3570,8 +3608,8 @@ export function init() {
         };
         if (!isPopupAvailable()) return false;
 
-        var desktopProvider = resolveDesktopCaptureProvider();
-        if (!desktopProvider || typeof desktopProvider.getSources !== 'function') {
+        const provider = resolveDesktopCaptureProvider();
+        if (!provider || typeof provider.getSources !== 'function') {
             screenPopup.innerHTML = '';
             var notAvailableItem = document.createElement('div');
             notAvailableItem.textContent = window.t ? window.t('app.screenSource.notAvailable') : '仅在桌面版可用';
@@ -3585,6 +3623,7 @@ export function init() {
 
         // 悬停打开时调用方传 deferEnumeration：Linux 上枚举来源可能弹出系统
         // 分享对话框，先只放一个按钮，用户点击后再枚举。
+        const desktopProvider = provider;
         if (renderOptions.deferEnumeration === true) {
             screenPopup.innerHTML = '';
             appendCurrentSourceSummary(screenPopup);
@@ -3593,7 +3632,7 @@ export function init() {
         }
 
         // 延迟枚举时列表是空的，在按钮上方显示当前选中的来源。
-        function appendCurrentSourceSummary(targetPopup) {
+        function appendCurrentSourceSummary(targetPopup: HTMLElement) {
             var summary = document.createElement('div');
             summary.className = 'screen-source-current';
             renderScreenSourceSummary(summary);
@@ -3611,7 +3650,7 @@ export function init() {
 
         // 采用系统对话框返回的唯一来源：它就是用户这次在系统层面的明确选择。
         // 调用方不等它，所以整段都在 try 里，永远不会 reject。
-        async function adoptPortalSource(portalSource) {
+        async function adoptPortalSource(portalSource: ScreenSource) {
             // id 与之前相同也走完整选择：来源 id 只是枚举快照，可能已经换成
             // 另一个窗口，缓存的流和正在进行的分享都要按新选择重建，还在等待的
             // 分享启动也要作废，不会把上一次选的窗口分享出去。
@@ -3640,7 +3679,7 @@ export function init() {
         // 点选列表里的来源前确认它仍然存在。会弹系统对话框的桌面端（Linux
         // 门户）不能为了确认再枚举一次，列表本身就是用户刚在对话框里选的；
         // 枚举失败也放行，开始分享时还有原有的校验。
-        async function checkListedScreenSourceAvailable(sourceId) {
+        async function checkListedScreenSourceAvailable(sourceId: string): Promise<ChooseSource> {
             if (desktopSourceEnumerationMayPrompt(desktopProvider)) {
                 return { available: true, currentIds: null, source: null };
             }
@@ -3668,14 +3707,14 @@ export function init() {
         }
 
         // 把列表里已经不存在的来源去掉，避免用户再点到它们。
-        function dropUnavailableScreenSourceOptions(targetPopup, currentIds) {
+        function dropUnavailableScreenSourceOptions(targetPopup: HTMLElement, currentIds: Set<string> | null) {
             if (!currentIds) return;
-            targetPopup.querySelectorAll('.screen-source-option').forEach(function (option) {
-                if (!currentIds.has(option.dataset.sourceId)) option.remove();
+            targetPopup.querySelectorAll<HTMLElement>('.screen-source-option').forEach(function (option) {
+                if (!currentIds.has(option.dataset.sourceId || '')) option.remove();
             });
             // 分组被移空就连标题一起隐藏，不留一块空网格。
-            targetPopup.querySelectorAll('.screen-source-group-label').forEach(function (groupLabel) {
-                var grid = groupLabel.nextElementSibling;
+            targetPopup.querySelectorAll<HTMLElement>('.screen-source-group-label').forEach(function (groupLabel) {
+                var grid = groupLabel.nextElementSibling as HTMLElement | null;
                 if (grid && !grid.querySelector('.screen-source-option')) {
                     groupLabel.style.display = 'none';
                     grid.style.display = 'none';
@@ -3692,7 +3731,7 @@ export function init() {
             }
         }
 
-        function appendDeferredLoadButton(targetPopup, deferredOptions, buttonText) {
+        function appendDeferredLoadButton(targetPopup: ScreenPopup, deferredOptions: RenderOptions, buttonText?: string) {
             // 通用按钮组件（static/neko-ui.js）。类名 screen-source-deferred-load 保留，别处按它找这个按钮。
             var deferredLoadButton = window.NekoUI.createButton({
                 label: buttonText || (window.t
@@ -3737,7 +3776,7 @@ export function init() {
 
             // 第一阶段只枚举来源元数据。Electron 明确允许用 0x0 跳过每个窗口的
             // 缩略图捕获，名称返回后立即绘制，完整图片在第二阶段后台补齐。
-            var sources = await desktopProvider.getSources({
+            var sources = await provider.getSources({
                 types: ['window', 'screen'],
                 thumbnailSize: { width: 0, height: 0 }
             });
@@ -3780,7 +3819,7 @@ export function init() {
             // 分组：屏幕和窗口
             var screens = sources.filter(function (s) { return s.id.startsWith('screen:'); });
             var windows = sources.filter(function (s) { return s.id.startsWith('window:'); });
-            var previewHosts = new Map();
+            var previewHosts = new Map<string, SourcePreview>();
 
             // Electron 的 source ID 只适合当前枚举结果；显式开启“记住窗口”后，
             // 用规范化标题重新解析当前 ID。只有唯一精确匹配才恢复，避免同名窗口误选。
@@ -3806,7 +3845,7 @@ export function init() {
                 };
             }
 
-            function renderPreviewLoading(host) {
+            function renderPreviewLoading(host: HTMLElement) {
                 host.innerHTML = '';
                 host.className = 'screen-source-thumbnail screen-source-thumbnail-loading';
                 host.textContent = window.t ? window.t('app.screenSource.loading') : 'Loading...';
@@ -3822,7 +3861,7 @@ export function init() {
                 });
             }
 
-            function renderPreviewFallback(host, source) {
+            function renderPreviewFallback(host: HTMLElement, source: ScreenSource) {
                 host.innerHTML = '';
                 host.className = 'screen-source-thumbnail screen-source-thumbnail-fallback';
                 host.textContent = source.id.startsWith('screen:') ? '\uD83D\uDDA5\uFE0F' : '\uD83E\uDE9F';
@@ -3835,7 +3874,7 @@ export function init() {
                 });
             }
 
-            function sourceThumbnailDataUrl(source) {
+            function sourceThumbnailDataUrl(source: ScreenSource) {
                 if (!source || !source.thumbnail) return '';
                 if (typeof source.thumbnail === 'string') return source.thumbnail;
                 if (typeof source.thumbnail.toDataURL === 'function') {
@@ -3844,7 +3883,7 @@ export function init() {
                 return '';
             }
 
-            function renderPreviewImage(host, source) {
+            function renderPreviewImage(host: HTMLElement, source: ScreenSource) {
                 var thumbnailDataUrl = '';
                 try {
                     thumbnailDataUrl = sourceThumbnailDataUrl(source);
@@ -3893,13 +3932,13 @@ export function init() {
             }
 
             // 创建屏幕源选项元素（网格样式：垂直布局，名字在下）
-            function createSourceOption(source, screenIndex) {
+            function createSourceOption(source: ScreenSource, screenIndex?: SourceIndex) {
                 // 系统对话框只返回用户选的那一块屏幕时，它在列表里排第一不代表
                 // 它是第 1 块显示器，与副标题一样只显示「屏幕」。
                 var displayName = isPortalPick && source.id.startsWith('screen:')
                     ? getGenericScreenSourceLabel(source.id)
                     : getScreenSourceDisplayName(source, screenIndex);
-                var option = document.createElement('div');
+                var option: SourceCard = document.createElement('div');
                 option.className = 'screen-source-option';
                 option.dataset.sourceId = source.id;
                 option.dataset.sourceName = source.name || '';
@@ -3991,10 +4030,8 @@ export function init() {
                         // 列表已换成新一轮渲染：选中前和新列表里这张卡片的标题对一下，
                         // 对不上（或新列表里没有它）就不选，请用户在新列表里重新点。
                         if (!renderIsCurrent && availability.available) {
-                            var freshCard = null;
-                            screenPopup.querySelectorAll('.screen-source-option').forEach(function (card) {
-                                if (card.dataset.sourceId === source.id) freshCard = card;
-                            });
+                            const freshCard = Array.from(screenPopup.querySelectorAll<HTMLElement>('.screen-source-option'))
+                                .reverse().find(card => card.dataset.sourceId === source.id);
                             // 确认失败（拿不到最新标题）时用旧卡片上的标题去对。
                             var expectedName = availability.source
                                 ? String(availability.source.name || '')
@@ -4090,8 +4127,8 @@ export function init() {
                 return option;
             }
 
-            var windowGrid = null;
-            var noWindowMatchesItem = null;
+            var windowGrid: HTMLDivElement | null = null;
+            var noWindowMatchesItem: HTMLDivElement | null = null;
             if (windows.length > 0) {
                 var filterWrap = document.createElement('div');
                 Object.assign(filterWrap.style, {
@@ -4130,8 +4167,8 @@ export function init() {
                     if (!windowGrid) return;
                     var query = normalizeScreenSourceTitle(titleFilterInput.value);
                     var visibleCount = 0;
-                    windowGrid.querySelectorAll('.screen-source-option').forEach(function (option) {
-                        var visible = !query || option.dataset.sourceSearchText.indexOf(query) !== -1;
+                    windowGrid.querySelectorAll<HTMLElement>('.screen-source-option').forEach(function (option) {
+                        var visible = !query || (option.dataset.sourceSearchText || '').indexOf(query) !== -1;
                         option.hidden = !visible;
                         option.style.display = visible ? 'flex' : 'none';
                         if (visible) visibleCount += 1;
@@ -4180,9 +4217,10 @@ export function init() {
                 });
                 screenPopup.appendChild(windowLabel);
 
-                windowGrid = createGridContainer();
+                const cards = createGridContainer();
+                windowGrid = cards;
                 windows.forEach(function (source) {
-                    windowGrid.appendChild(createSourceOption(source, null));
+                    cards.appendChild(createSourceOption(source, null));
                 });
                 screenPopup.appendChild(windowGrid);
 
@@ -4230,7 +4268,7 @@ export function init() {
             // 第二阶段在后台获取整批缩略图。N.E.K.O.-PC 对这个显式缓存请求
             // 做 60 秒单快照缓存和 in-flight 去重；旧弹窗的迟到结果不会越过 token。
             Promise.resolve().then(function () {
-                var thumbnailOptions = {
+                var thumbnailOptions: SourceQuery = {
                     types: ['window', 'screen'],
                     thumbnailSize: { width: 160, height: 100 },
                     thumbnailCache: true
@@ -4247,7 +4285,7 @@ export function init() {
                 );
             }).then(function (thumbnailSources) {
                 if (!isPopupAvailable()) return;
-                var thumbnailsById = new Map();
+                var thumbnailsById = new Map<string, ScreenSource>();
                 (thumbnailSources || []).forEach(function (source) {
                     thumbnailsById.set(source.id, source);
                 });
@@ -4299,7 +4337,7 @@ export function init() {
      *   'viewport' — 浏览器窗口/标签页截图，坐标直接映射
      *   null       — 无法确定或不应叠加（如其他应用窗口、手机相机等）
      */
-    function detectScreenshotCaptureType(stream, sourceId) {
+    function detectScreenshotCaptureType(stream?: MediaStream | null, sourceId?: SourceId): CaptureType {
         // Electron source ID: 'screen:0:0' → 全屏, 'window:12345' → 窗口
         if (sourceId) {
             if (sourceId.startsWith('screen:')) return 'screen';
@@ -4339,7 +4377,7 @@ export function init() {
     // sourceId 只被 startsWith('screen:') 判一下就丢弃，getSettings() 里没有任何
     // 显示器标识，运行时又不能重新 getSources（Linux Portal 会再弹系统窗口）。
     // 所以这里只做闸门：确认是多屏就不叠。宁可不叠，也不叠到错误的屏上。
-    var multiDisplayCache = null;   // true / false / null(未知)
+    var multiDisplayCache: boolean | null = null;   // true / false / null(未知)
     var multiDisplayCacheAt = 0;
     // 桥上没有显示器拓扑变更事件（electronScreen 只有 getAllDisplays /
     // getCurrentDisplay / getCursorPoint / getDesktopCoordinateSnapshot /
@@ -4394,7 +4432,7 @@ export function init() {
      * @param {'screen'|'viewport'|null} captureType
      * @returns {{ centerX: number, centerY: number, width: number, height: number } | null}
      */
-    function getAvatarScreenPosition(captureType) {
+    function getAvatarScreenPosition(captureType: CaptureType) {
         if (!captureType) return null;
 
         // 如果 live2d-container 被最小化/隐藏，截图中无 Avatar
