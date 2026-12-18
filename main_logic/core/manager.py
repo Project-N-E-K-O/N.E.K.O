@@ -31,7 +31,7 @@ from config import MEMORY_SERVER_PORT, AVATAR_INTERACTION_DEDUPE_MAX_ITEMS
 from utils.config_manager import get_config_manager
 from queue import Queue
 import soxr
-from ._shared import logger, ContextAppendResult, _ReplyTurn
+from ._shared import logger, ContextAppendResult
 
 from main_logic.dialogue_output import DialogueOutput
 
@@ -39,6 +39,8 @@ from .proactive_context import ProactiveContextAssembler
 from .proactive_stream import ProactiveDeliveryCoordinator
 from .session_shutdown import SessionShutdownCoordinator
 from .client_bootstrap import ClientBootstrapCoordinator
+from .reply_turn import ReplyTurnCoordinator
+from .tool_dispatch import ToolDispatchCoordinator
 from .context_append import ContextAppendMixin
 from .focus import FocusMixin
 from .tts_runtime import TtsRuntimeMixin
@@ -286,6 +288,8 @@ class LLMSessionManager(
         self._task_outcome = self._init_task_outcome_coordinator()
         self._session_start_guard = self._init_session_start_guard_coordinator()
         self._session_renewal = self._init_session_renewal_coordinator()
+        self._reply_turn = ReplyTurnCoordinator(self)
+        self._tool_dispatch = ToolDispatchCoordinator(self)
         self._session_shutdown = SessionShutdownCoordinator(self)
         self._client_bootstrap = ClientBootstrapCoordinator(self)
         self._proactive_context = ProactiveContextAssembler(self)
@@ -361,7 +365,6 @@ class LLMSessionManager(
         # Provisional acted marks of calls under a name another source holds
         # (ToolCallingMixin._on_tool_call); the turn counts them as acted.
         self._turn_provisional_acts = set()
-        self._tool_continued_from = {}
         # Bumped by every toolkit music stop: a play still resolving drops.
         self._toolkit_music_stop_generation = 0
         # The track the toolkit last handed to the player, until a stop or
@@ -466,16 +469,9 @@ class LLMSessionManager(
         # preventing Voice ID and custom credentials from reaching unrelated providers such as CosyVoice.
         self._tts_fallback_uses_default_voice: bool = False
         self._active_text_request_id: Optional[str] = None
-        self._turn_wrap_up_owed = False
-        # Typed inputs being handled (StreamingMixin._process_stream_input):
-        # an owed wrap-up waits for their reply rather than running before it.
-        self._reply_setup_depth = 0
         # The independent-ASR voice turn (its id) holding an owed wrap-up from
         # its speech onset until it ends (TurnMixin._voice_turn_holds_owed_wrap_up).
         self._voice_turn_wrap_up_hold: Optional[str] = None
-        # Last response handed to Offline client (see _shared._ReplyTurn). Hot-swap
-        # promotion uses it to carry in-flight responses across speech-id rotation.
-        self._open_reply_turn: Optional[_ReplyTurn] = None
         self._magic_command_image_drop_request_ids: set[str] = set()
         self._magic_command_image_drop_request_order: deque[str] = deque()
         # (request_id, staged image) pairs for offline attachments still queued in

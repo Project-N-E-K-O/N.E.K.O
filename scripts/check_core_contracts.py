@@ -164,6 +164,8 @@ ASR_BRIDGE_OWNER_SUBMODULES = (
     "asr_turn_dispatch",
 )
 SESSION_COLLABORATOR_OWNER_SUBMODULES = (
+    "reply_turn",
+    "tool_dispatch",
     "session_shutdown",
     "client_bootstrap",
     "_collaborator",
