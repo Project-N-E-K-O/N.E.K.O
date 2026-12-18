@@ -33,6 +33,7 @@ _YUI_DIRECTOR_DEPENDENCIES = (
     "tutorial/visual/petal-transition-controller.js",
     "tutorial/visual/highlight-controller.js",
     "tutorial/visual/controllers.js",
+    "dist/app-shell/neko-guide-core.iife.js",
     "tutorial/visual/resistance-controllers.js",
     "tutorial/core/operation-registry.js",
     "tutorial/core/settings-tour-flow.js",

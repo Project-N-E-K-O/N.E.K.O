@@ -10,7 +10,7 @@ export const OUT_DIR = path.resolve(REPO_ROOT, 'static/dist/app-shell');
 const SHARED_CONTRACTS_DIR = path.resolve(PACKAGE_ROOT, '../shared-contracts');
 
 /**
- * All 5 IIFE bundles emitted by frontend/app-shell.
+ * Independent IIFE bundles emitted by frontend/app-shell.
  *
  * Rollup/Vite does not support multiple entries in a single `format: 'iife'`
  * build (it errors on code-splitting). We invoke Vite's programmatic `build()`
@@ -41,6 +41,12 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     entry: 'src/entries/minimized-preview.ts',
     globalName: '__NEKO_APP_SHELL_MINIMIZED_PREVIEW_BUNDLE__',
     fileName: 'neko-minimized-preview.iife.js',
+  }),
+  Object.freeze({
+    id: 'guide-core',
+    entry: 'src/entries/guide-core.ts',
+    globalName: 'NekoGuideCore',
+    fileName: 'neko-guide-core.iife.js',
   }),
   Object.freeze({
     id: 'init',

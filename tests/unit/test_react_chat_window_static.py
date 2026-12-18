@@ -1513,8 +1513,8 @@ def test_externalized_chat_input_spotlight_uses_global_overlay_only():
     assert "metrics.waylandWorkAreaCarrier === true" in script
     assert "metrics.niriWaylandRuntime !== true" in script
     assert "const sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
-    assert "rt.toYuiGuideScreenRect({" in update_block
-    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
+    assert "const bounds = spotlightBounds(sourceRect, padding);" in update_block
+    assert "rt.toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
     assert "kind !== 'input' && isYuiGuidePcOverlayAvailable()" not in update_block
     assert "hideYuiGuideChatSpotlightElement" not in script
     assert "hideYuiGuideChatSpotlightElements" not in script

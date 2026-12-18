@@ -568,8 +568,8 @@ def test_externalized_chat_spotlight_keeps_variant_pipeline_but_day1_uses_capsul
     assert "variant: typeof event.data.variant === 'string' ? event.data.variant : ''" in interpage_source
     assert "yuiGuideChatSpotlightVariant = '';" in interpage_source
     assert "yuiGuideChatSpotlightLastPcVariant = '';" in interpage_source
-    assert "toYuiGuideScreenRect({" in interpage_source
-    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
+    assert "const bounds = spotlightBounds(sourceRect, padding);" in interpage_source
+    assert "toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
     assert "rememberYuiGuideChatPcSpotlightRects(kind, pcRects, rt.yuiGuideChatSpotlightVariant);" in interpage_source
     assert "rt.yuiGuideChatSpotlightLastPcVariant === rt.yuiGuideChatSpotlightVariant" in interpage_source
     assert "const sceneSpotlightVariant = scene && typeof scene.spotlightVariant === 'string'" in scene_source

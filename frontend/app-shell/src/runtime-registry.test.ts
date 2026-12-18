@@ -250,13 +250,14 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     };
   }
 
-  it('emits all 5 expected IIFE bundles', () => {
+  it('emits the expected IIFE bundles', () => {
     const fileNames = buildMod.APP_SHELL_ENTRIES.map((spec) => spec.fileName);
     expect(fileNames).toEqual([
       'neko-pet-shell.iife.js',
       'neko-chat-shell.iife.js',
       'neko-avatar-buttons-base.iife.js',
       'neko-minimized-preview.iife.js',
+      'neko-guide-core.iife.js',
       'init.js',
     ]);
     for (const fileName of fileNames) {
@@ -295,6 +296,22 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       expect(typeof registry.initDomain).toBe('function');
     },
   );
+
+  it('exposes only the guide helpers to classic tutorial pages without booting a shell', () => {
+    const code = fs.readFileSync(path.join(tempOutDir, 'neko-guide-core.iife.js'), 'utf8');
+    const env = createStrictBareWindowSandbox();
+    vm.runInContext(code, env.context);
+
+    expect(code).not.toMatch(/\beval\s*\(|\bnew\s+Function\s*\(/);
+    expect(env.forbiddenHits).toEqual([]);
+    expect(env.addedContextKeys()).toEqual(['NekoGuideCore']);
+    expect(env.windowReads).toEqual([]);
+    expect(env.windowWrites).toEqual([]);
+    const guide = env.context.NekoGuideCore as typeof import('./entries/guide-core');
+    expect(guide.GUIDE_EVENTS.PLUGIN_DASHBOARD_HANDOFF_EVENT).toBe('neko:yui-guide:plugin-dashboard:start');
+    expect(guide.narrationResumeOffsetMs(6000, 7000)).toBe(5600);
+    expect(guide.trackInterruptShakeMotion(guide.createInterruptShakeMotion(), { x: 0, y: 0, at: 1 })).toBeNull();
+  });
 
   it('init.js is a safe no-op without document or currentScript and activates data-init-domain synchronously', () => {
     const petBundlePath = path.join(tempOutDir, 'neko-pet-shell.iife.js');

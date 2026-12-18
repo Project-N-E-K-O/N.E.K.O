@@ -8,6 +8,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '../../../shared-yui-guide/geometry';
 import type {
     InterpagePoint,
     InterpageRuntime,
@@ -117,11 +118,8 @@ export function initGuideTargets(rt: InterpageRuntime): void {
     function getYuiGuideChatCapsuleTextAnchor(): { element: Element; rect: DOMRect } | null {
         const anchor = getYuiGuideChatVisibleElement('#react-chat-window-root [data-compact-hit-region-id="capsule:text"]')
             || getYuiGuideChatVisibleElement('#react-chat-window-root .compact-chat-capsule-button');
-        if (!anchor || typeof anchor.getBoundingClientRect !== 'function') {
-            return null;
-        }
-        const rect = anchor.getBoundingClientRect();
-        if (!rect || rect.width <= 0 || rect.height <= 0) {
+        const rect = measureGuideTarget(anchor);
+        if (!anchor || !rect) {
             return null;
         }
         return {
@@ -162,10 +160,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         const elements = Array.prototype.slice.call(scope.querySelectorAll(selector)) as Element[];
         for (let index = 0; index < elements.length; index += 1) {
             const element = elements[index];
-            const rect = element && typeof element.getBoundingClientRect === 'function'
-                ? element.getBoundingClientRect()
-                : null;
-            if (rect && rect.width > 0 && rect.height > 0) {
+            if (measureGuideTarget(element)) {
                 return element;
             }
         }
@@ -175,10 +170,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
     function getYuiGuideChatVisibleElements(selector: string, root?: ParentNode | null): Element[] {
         const scope: ParentNode = root || document;
         return (Array.prototype.slice.call(scope.querySelectorAll(selector)) as Element[]).filter(function (element, index, array) {
-            const rect = element && typeof element.getBoundingClientRect === 'function'
-                ? element.getBoundingClientRect()
-                : null;
-            return !!element && array.indexOf(element) === index && !!rect && rect.width > 0 && rect.height > 0;
+            return array.indexOf(element) === index && !!measureGuideTarget(element);
         });
     }
 
@@ -318,14 +310,8 @@ export function initGuideTargets(rt: InterpageRuntime): void {
 
     function getYuiGuideChatCursorTargetPoint(kind: string, options?: Record<string, any>): InterpagePoint | null {
         const target = getYuiGuideChatCursorTarget(kind, options);
-        const rect = target && typeof target.getBoundingClientRect === 'function'
-            ? target.getBoundingClientRect()
-            : null;
-        if (!rect || rect.width <= 0 || rect.height <= 0) return null;
-        return {
-            x: rect.left + rect.width / 2,
-            y: rect.top + rect.height / 2
-        };
+        const rect = measureGuideTarget(target);
+        return rect ? guideTargetCenter(rect) : null;
     }
 
     function ensureYuiGuideChatCursorElement(): HTMLElement | null {
@@ -652,13 +638,10 @@ export function initGuideTargets(rt: InterpageRuntime): void {
 
         const padding = kind === 'window' ? 10 : 8;
         const radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, Math.round((sourceRect.height + padding * 2) / 2)));
+        const bounds = spotlightBounds(sourceRect, padding);
         if (pcOverlayAvailable) {
-            const pcRects = [rt.toYuiGuideScreenRect({
-                left: sourceRect.left - padding,
-                top: sourceRect.top - padding,
-                width: sourceRect.width + padding * 2,
-                height: sourceRect.height + padding * 2
-            }, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)].filter(Boolean) as InterpageScreenRect[];
+            const pcRects = [rt.toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)]
+                .filter(Boolean) as InterpageScreenRect[];
             rememberYuiGuideChatPcSpotlightRects(kind, pcRects, rt.yuiGuideChatSpotlightVariant);
             rt.sendYuiGuidePcOverlayPatch({ spotlights: pcRects }, false, patchOptions);
             if (spotlight) {
@@ -674,10 +657,10 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         spotlight.classList.remove('is-window', 'is-input');
         spotlight.classList.add(kind === 'window' ? 'is-window' : 'is-input');
         spotlight.classList.add('is-visible');
-        spotlight.style.left = Math.round(sourceRect.left - padding) + 'px';
-        spotlight.style.top = Math.round(sourceRect.top - padding) + 'px';
-        spotlight.style.width = Math.round(sourceRect.width + padding * 2) + 'px';
-        spotlight.style.height = Math.round(sourceRect.height + padding * 2) + 'px';
+        spotlight.style.left = Math.round(bounds.left) + 'px';
+        spotlight.style.top = Math.round(bounds.top) + 'px';
+        spotlight.style.width = Math.round(bounds.width) + 'px';
+        spotlight.style.height = Math.round(bounds.height) + 'px';
         spotlight.style.borderRadius = radius + 'px';
     }
 
