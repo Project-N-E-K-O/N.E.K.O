@@ -1,0 +1,418 @@
+"""Exercise both event lanes with real loopback sockets and synthetic events."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import contextmanager
+import contextvars
+import threading
+from types import SimpleNamespace
+
+import orjson
+import pytest
+
+from main_logic import agent_event_bus as bus
+from main_logic import agent_event_transport as transport
+from utils.merged_runtime import bind_merged_runtime
+
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@contextmanager
+def _merged(*, stopping=lambda: False):
+    apps = [(object(), port, name) for port, name in enumerate(("Main", "Agent", "Memory"), 15000)]
+    servers = {
+        name: SimpleNamespace(started=True, server_state=SimpleNamespace(tasks=set()))
+        for _, _, name in apps
+    }
+    with bind_merged_runtime(apps, servers, stopping=stopping) as runtime:
+        runtime.mark_ready({name: asyncio.current_task() for name in servers})
+        yield runtime
+
+
+def _bind_random_ports(monkeypatch):
+    for name in ("SESSION_PUB_ADDR", "AGENT_PUSH_ADDR", "ANALYZE_PUSH_ADDR"):
+        monkeypatch.setattr(bus, name, "tcp://127.0.0.1:*")
+
+
+def _connect_bound_ports(monkeypatch, main):
+    for name, sock in (
+        ("SESSION_PUB_ADDR", main.pub),
+        ("AGENT_PUSH_ADDR", main.pull),
+        ("ANALYZE_PUSH_ADDR", main.analyze_push),
+    ):
+        if sock is not None:
+            monkeypatch.setattr(bus, name, sock.getsockopt_string(bus.zmq.LAST_ENDPOINT))
+
+
+async def _until(predicate):
+    async with asyncio.timeout(5):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("mode", ["zmq", "inprocess"])
+@pytest.mark.skipif(bus.zmq is None, reason="pyzmq unavailable")
+async def test_ack_session_broadcast_and_external_plugin_coexist(monkeypatch, mode):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", mode)
+    _bind_random_ports(monkeypatch)
+    received, broadcasts = [], []
+
+    async def main_event(event):
+        received.append(event)
+        if event.get("event_type") == "turn_check_ack":
+            bus.notify_turn_check_ack(event["event_id"])
+
+    async def agent_event(event):
+        if event.get("event_type") == "turn_check_request":
+            await agent.emit_to_main({"event_type": "turn_check_ack", "event_id": event["event_id"]})
+        else:
+            broadcasts.append(event)
+
+    main = bus.MainServerAgentBridge(main_event)
+    agent = bus.AgentServerEventBridge(agent_event)
+    plugin = bus.zmq.Context()
+    push = plugin.socket(bus.zmq.PUSH)
+    subscriber = plugin.socket(bus.zmq.SUB)
+    subscriber.setsockopt(bus.zmq.SUBSCRIBE, b"")
+    with _merged():
+        try:
+            await main.start()
+            _connect_bound_ports(monkeypatch, main)
+            monkeypatch.setattr(bus, "_main_bridge_ref", main)
+            push.connect(bus.AGENT_PUSH_ADDR)
+            subscriber.connect(bus.SESSION_PUB_ADDR)
+            assert not await main.publish_analyze_request({"event_type": "before-peer"})
+            await agent.start()
+            assert (main.analyze_push is None) == (mode == "inprocess")
+            assert (agent.analyze_pull is None) == (mode == "inprocess")
+            assert (agent.push is None) == (mode == "inprocess")
+            # Wait for subscriptions and the reliable receiver independently.
+            async with asyncio.timeout(5):
+                while not broadcasts or not subscriber.poll(0):
+                    assert await main.publish_session_event({"event_type": "warmup"})
+                    await asyncio.sleep(0.01)
+                while not await main.publish_analyze_request({"event_type": "ready"}):
+                    await asyncio.sleep(0.01)
+            await _until(lambda: {"event_type": "ready"} in broadcasts)
+            assert await bus.publish_turn_check_reliably(
+                "test", user_text="synthetic", reply_text="synthetic", retries=0, ack_timeout_s=3,
+            )
+
+            # The plugin uses the external PULL receiver even in merged mode.
+            # Malformed JSON and non-object envelopes must never reach the app.
+            push.send(b"{", bus.zmq.NOBLOCK)
+            push.send(b"[]", bus.zmq.NOBLOCK)
+            push.send(orjson.dumps({"event_type": "plugin-probe"}), bus.zmq.NOBLOCK)
+            await _until(lambda: {"event_type": "plugin-probe"} in received)
+            assert [event["event_type"] for event in received] == ["turn_check_ack", "plugin-probe"]
+
+            observed = {"event_type": "conversation_turn_observed", "event_id": "exactly-once"}
+            assert await main.publish_session_event(observed)
+            assert await main.publish_session_event({"event_type": "barrier"})
+            await _until(lambda: {"event_type": "barrier"} in broadcasts)
+            assert broadcasts.count(observed) == 1
+            observed_external = []
+            async with asyncio.timeout(5):
+                while {"event_type": "barrier"} not in observed_external:
+                    if subscriber.poll(0):
+                        observed_external.append(orjson.loads(subscriber.recv(bus.zmq.NOBLOCK)))
+                    else:
+                        await asyncio.sleep(0.01)
+            assert observed_external.count(observed) == 1
+        finally:
+            push.close(linger=0)
+            subscriber.close(linger=0)
+            plugin.term()
+            await asyncio.gather(main.stop(), agent.stop())
+        assert not await main.publish_analyze_request({})
+        assert not await agent.emit_to_main({})
+
+
+async def test_local_transport_needs_launcher_and_selects_once_per_run(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    assert transport.merged_event_bus() is None
+    with _merged():
+        direct = transport.merged_event_bus()
+        assert direct is not None
+        monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "zmq")
+        assert transport.merged_event_bus() is direct
+    with _merged():
+        assert transport.merged_event_bus() is None
+    monkeypatch.delenv("NEKO_AGENT_EVENT_TRANSPORT")
+    with _merged():
+        assert transport.merged_event_bus() is None
+
+
+def _receiver(callback):
+    def receive(event, submit):
+        submit(callback(event))
+        return True
+    return receive
+
+
+async def test_direct_snapshot_context_order_pressure_and_worker_handoff(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    monkeypatch.setattr(transport, "_MAX_PENDING", 2)
+    marker = contextvars.ContextVar("speaker", default=None)
+    marker.set("publisher")
+    owner = asyncio.get_running_loop()
+    deliveries = []
+    gate = asyncio.Event()
+
+    async def consume(event):
+        deliveries.append((event, marker.get(), asyncio.get_running_loop()))
+        await gate.wait()
+
+    with _merged():
+        channel = transport.merged_event_bus()
+        agent = channel.connect("agent", _receiver(consume))
+        assert not await agent.send({})
+        main = channel.connect("main", _receiver(consume))
+        try:
+            assert not await main.send({"unsupported": object()})
+            assert not await main.send([])
+            first = {"nested": [{"items": (1, 2)}]}
+            assert await main.send(first)
+            first["nested"].clear()
+            assert await main.send({"id": 2})
+            assert not await main.send({"id": 3})
+            assert not deliveries
+            await asyncio.sleep(0)
+            assert deliveries == [
+                ({"nested": [{"items": [1, 2]}]}, None, owner),
+                ({"id": 2}, None, owner),
+            ]
+            gate.set()
+            await _until(lambda: not agent._pending)
+            assert await asyncio.to_thread(lambda: asyncio.run(agent.send({"id": 4})))
+            await _until(lambda: len(deliveries) == 3)
+            assert deliveries[-1] == ({"id": 4}, None, owner)
+        finally:
+            main.close()
+            agent.close()
+
+
+async def test_direct_frame_cap_and_stop_do_not_leak_to_next_owner(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    monkeypatch.setattr(bus, "AGENT_FRAME_HANDOFF_MAX_IN_FLIGHT", 2)
+    waiting = asyncio.Event()
+    received = []
+    cancelled = []
+    stopping = False
+
+    async def consume(event):
+        received.append(event["id"])
+        try:
+            await waiting.wait()
+        finally:
+            cancelled.append(event["id"])
+
+    with _merged(stopping=lambda: stopping) as runtime:
+        channel = transport.merged_event_bus()
+        receiver = bus.AgentServerEventBridge(consume)
+        receiver._owner_loop = asyncio.get_running_loop()
+        main = channel.connect("main", _receiver(consume))
+        agent = channel.connect("agent", receiver._submit_to_loop)
+        try:
+            for index in range(3):
+                accepted = await main.send({"event_type": bus.PROVIDER_FRAME_OBSERVED_EVENT, "id": index})
+                assert accepted == (index < 2)
+            assert receiver.frame_handoff_drops == 1
+            assert await main.send({"event_type": "turn_check_request", "id": 3})
+            await asyncio.sleep(0)
+            assert received == [0, 1, 3]
+            stopping = True
+            assert not await main.send({"id": 4})
+            agent.close()
+            # Uvicorn owns cancellation of requests that exceed its grace period.
+            draining = runtime.services["agent"][2].server_state.tasks
+            assert len(draining) == 3
+            for task in draining:
+                task.cancel()
+            await asyncio.gather(*draining, return_exceptions=True)
+            assert sorted(cancelled) == [0, 1, 3]
+            assert not receiver._inflight_frames
+            assert not agent._pending
+        finally:
+            main.close()
+            agent.close()
+    with _merged():
+        assert transport.merged_event_bus() is not channel
+        assert not await main.send({"id": 5})
+
+async def test_worker_timeout_cannot_report_failure_after_admission_started(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    monkeypatch.setattr(transport, "_WORKER_TIMEOUT_S", 0.03)
+    started = threading.Event()
+    release = threading.Event()
+    received = []
+
+    def delayed_receive(event, _submit):
+        started.set()
+        if not release.wait(3):
+            raise AssertionError("worker never released the admission barrier")
+        received.append(event)
+        return True
+
+    with _merged():
+        channel = transport.merged_event_bus()
+        main = channel.connect("main", delayed_receive)
+        agent = channel.connect("agent", delayed_receive)
+
+        async def worker():
+            sending = asyncio.create_task(agent.send({"id": 1}))
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                await asyncio.sleep(0.08)
+                assert not sending.done(), "the owner already started delivery"
+            finally:
+                release.set()
+            return await sending
+
+        try:
+            assert await asyncio.to_thread(lambda: asyncio.run(worker()))
+            assert received == [{"id": 1}]
+        finally:
+            main.close()
+            agent.close()
+
+
+async def test_worker_timeout_withdraws_unstarted_delivery_and_bounds_backlog(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    monkeypatch.setattr(transport, "_WORKER_TIMEOUT_S", 0.03)
+    monkeypatch.setattr(transport, "_MAX_PENDING", 1)
+    received = []
+    results = []
+
+    def receive(event, _submit):
+        received.append(event)
+        return True
+
+    with _merged():
+        channel = transport.merged_event_bus()
+        main = channel.connect("main", receive)
+        agent = channel.connect("agent", receive)
+
+        async def worker():
+            results.append(await agent.send({"id": 1}))
+            # The loop still holds the cancelled callback. It must not
+            # accumulate another callback for each stalled worker.
+            assert not agent._worker_slots.acquire(blocking=False)
+            results.append(await agent.send({"id": 2}))
+
+        def stall_owner_until_timeout():
+            thread = threading.Thread(target=lambda: asyncio.run(worker()), daemon=True)
+            thread.start()
+            thread.join(3)
+            assert not thread.is_alive()
+
+        try:
+            stall_owner_until_timeout()
+            assert results == [False, False]
+            await asyncio.sleep(0)
+            assert received == []
+            assert await asyncio.to_thread(lambda: asyncio.run(agent.send({"id": 3})))
+            assert received == [{"id": 3}]
+        finally:
+            main.close()
+            agent.close()
+
+
+@pytest.mark.parametrize("all_lost", [False, True])
+async def test_direct_lost_ack_retries_once_without_replaying_work(monkeypatch, all_lost):
+    from collections import OrderedDict
+
+    from app.agent_server import api_runtime
+
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    attempts, checks = [], []
+
+    class Host:
+        async def check_turn(self, **kwargs):
+            checks.append(kwargs["event_id"])
+            return SimpleNamespace(verdict="none", skipped="", action="", model_calls=0)
+
+    async def ready_host():
+        return Host()
+
+    async def emit_ack(kind, lanlan, **payload):
+        attempts.append(payload["event_id"])
+        if not all_lost and len(attempts) == 2:
+            await agent.emit_to_main({"event_type": kind, **payload})
+
+    async def consume_ack(event):
+        bus.notify_turn_check_ack(event["event_id"])
+
+    main = bus.MainServerAgentBridge(consume_ack)
+    agent = bus.AgentServerEventBridge(api_runtime._handle_turn_check_request)
+    monkeypatch.setattr(bus, "_main_bridge_ref", main)
+    monkeypatch.setattr(api_runtime, "_turn_checks_seen", OrderedDict())
+    monkeypatch.setattr(api_runtime, "_emit_main_event", emit_ack)
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(api_runtime, "ready_host", ready_host)
+    with _merged():
+        channel = transport.merged_event_bus()
+        main._direct = channel.connect("main", main._receive_direct)
+        agent._direct = channel.connect("agent", agent._submit_to_loop)
+        main.ready = agent.ready = True
+        main.owner_loop = agent._owner_loop = asyncio.get_running_loop()
+        main.owner_thread_id = threading.get_ident()
+        try:
+            success = await bus.publish_turn_check_reliably(
+                "test", user_text="synthetic", reply_text="synthetic", ack_timeout_s=0.1, retries=1,
+            )
+            assert success is not all_lost
+            assert len(attempts) == 2 and attempts[0] == attempts[1]
+            assert checks == attempts[:1]
+            assert attempts[0] not in bus._ack_waiters
+        finally:
+            await asyncio.gather(main.stop(), agent.stop())
+
+async def test_accepted_report_outlives_bridge_and_is_tracked_by_the_destination(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    reports = []
+
+    async def receive(event):
+        await asyncio.sleep(0.3)
+        reports.append(event)
+
+    with _merged() as runtime:
+        channel = transport.merged_event_bus()
+        main = channel.connect("main", _receiver(receive))
+        agent = channel.connect("agent", _receiver(receive))
+        report = {"event_type": "task_result", "event_id": "committed"}
+        assert await agent.send(report)
+        main.close()
+        assert not await agent.send({"event_type": "another"})
+        agent.close()
+        draining = runtime.services["main"][2].server_state.tasks
+        assert len(draining) == 1
+        await asyncio.gather(*draining)
+        assert reports == [report]
+        assert not draining
+
+
+async def test_direct_admission_requires_signed_startup_and_live_drain(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    apps = [(object(), 12345, "Main"), (object(), 12346, "Agent")]
+    servers = {name: SimpleNamespace(started=True) for _, _, name in apps}
+    received = []
+
+    async def receive(event):
+        received.append(event)
+
+    with bind_merged_runtime(apps, servers, stopping=lambda: False) as runtime:
+        channel = transport.merged_event_bus()
+        main = channel.connect("main", _receiver(receive))
+        agent = channel.connect("agent", _receiver(receive))
+        try:
+            assert not await agent.send({"id": "startup"})
+            runtime.mark_ready({name: asyncio.current_task() for name in servers})
+            assert not await agent.send({"id": "no-drain"})
+            await asyncio.sleep(0)
+            assert received == []
+        finally:
+            main.close()
+            agent.close()
