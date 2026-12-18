@@ -1,0 +1,211 @@
+"""Contracts for the WebSocket registry, scanner and checked-in TS types."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+
+from config.ws_events import WsEventType
+from scripts.check_ws_events import ROOT, SCHEMA, TYPES, check, read_registry, render_types, validate_event
+from scripts.ws_event_scan import scan_source
+
+
+REGISTRY = read_registry(ROOT / SCHEMA)
+SOURCE = Path("services/example.py")
+
+
+def _events(source: str, *, path: Path = SOURCE):
+    return scan_source(path, dedent(source))
+
+
+def test_every_declared_event_round_trips_without_enum_or_payload_coercion():
+    for event in WsEventType:
+        fields = dict.fromkeys(event.required_fields)
+        assert REGISTRY["WsEventType"][event.value] == event.required_fields
+        body = event.frame(**fields, extra={"type": "not_a_wire_event"})
+        assert type(body["type"]) is str
+        assert json.loads(json.dumps(body)) == {
+            "type": event.value, **fields, "extra": {"type": "not_a_wire_event"},
+        }
+    with pytest.raises(ValueError, match="speech_id"):
+        WsEventType.AUDIO_CHUNK.frame()
+    with pytest.raises(ValueError, match="owns its type"):
+        WsEventType.PONG.frame(type="other")
+
+
+def test_checked_in_types_are_current_and_all_application_protocols_have_producers():
+    assert (ROOT / TYPES).read_text(encoding="utf-8") == render_types(REGISTRY)
+    assert check(ROOT) == []
+
+
+@pytest.mark.parametrize("source", [
+    'ws.send_json({"type": "new_wire_value"})',
+    'await socket.send_text(json.dumps({"type": "new_wire_value"}))',
+    'await socket.send_text(\'{"type":"new_wire_value"}\')',
+    'await websocket.send({"type": "websocket.send", "text": json.dumps({"type": "new_wire_value"})})',
+    'await getattr(ws, "send_json")(data=dict(type="new_wire_value"))',
+    'ws.send_frame({**{"type": "new_wire_value"}})',
+    'await self._send_to_socket_if_new(sock, {"type": "new_wire_value"}, [])',
+    'await self.host.send_frame(WsEventType.NEW_WIRE_VALUE.frame())',
+    'await self._get_dialogue_output().send_turn_end(data, desktop_payload={"type": "new_wire_value"})',
+    'payload = {"type": "new_wire_value"}; await ws.send_json(payload.copy())',
+    'first = {}; second = first; second["type"] = "new_wire_value"; await ws.send_json(first)',
+    'payload = {}; payload.update(type="new_wire_value"); await ws.send_json(payload)',
+    'payload = {}; payload |= {"type": "new_wire_value"}; await ws.send_json(payload)',
+    'self.latest = dict(type="new_wire_value"); self._post_display(dict(self.latest))',
+    'tag = "type"; name = "new_wire_value"; ws.send_json({tag: name})',
+    'build = WsEventType.NEW_WIRE_VALUE.frame; ws.send_json(build())',
+    'build = lambda tag: {"type": tag}; ws.send_json(build("new_wire_value"))',
+    """
+    from json import dumps as encode
+    tag = "new_wire_value"
+    frame: dict = {"type": tag}
+    msg = frame
+    text = encode(msg)
+    alias = websocket.send_text
+    write = alias
+    await write(text)
+    """,
+    """
+    async def emit(frame):
+        data = json.dumps(frame)
+        await ws.send_text(data)
+
+    def make(tag):
+        return {"type": tag}
+
+    await emit(make("new_wire_value"))
+    """,
+    """
+    async def publish():
+        async def deliver():
+            await ws.send_json(payload)
+        payload = {"type": "new_wire_value"}
+        await deliver()
+    """,
+    """
+    async def send(ws, payload):
+        await ws.send_json(payload)
+    frame = {}
+    frame["type"] = "new_wire_value"
+    await send(ws, frame)
+    frame["type"] = "not_sent"
+    """,
+])
+def test_unregistered_event_is_flagged_at_the_wire_boundary(source):
+    events = _events(source)
+    assert {event.name for event in events} == {"new_wire_value"}
+    for event in events:
+        assert "WS_UNKNOWN_TYPE WsEventType.new_wire_value" in validate_event(REGISTRY, SOURCE, event)
+
+
+def test_conditional_origins_and_discriminator_aliases_survive_the_branch_merge():
+    events = _events("""
+        if full:
+            payload = {"type": "audio_done"}
+        else:
+            tag = "audio_chunk" if first else "unexpected"
+            payload = dict(type=tag)
+        await ws.send_json(payload)
+    """)
+    assert {e.name for e in events} == {"audio_done", "audio_chunk", "unexpected"}
+
+
+def test_frames_are_top_level_only_and_external_traffic_is_out_of_scope():
+    events = _events("""
+        unrelated = {"type": "not_an_event"}
+        payload = {"type": "ordinary_result"}
+        payload = {
+            "type": "chat_blocks", "blocks": [{"type": "text"}],
+            "metadata": json.dumps({"type": "serialized_data"}),
+        }
+        await ws.send_json(payload)
+        payload.update(type="changed_after_send")
+        await post("/api/elsewhere", json={"type": "http_body"})
+        async with websockets.connect(url) as ws:
+            await ws.send(json.dumps({"type": "upstream_event"}))
+        await push_sock.send_json({"type": "zmq_topic"})
+    """)
+    assert {event.name for event in events} == {"chat_blocks"}
+
+
+def test_direct_imports_follow_only_the_sent_factories_without_executing_them(tmp_path):
+    services = tmp_path / "services"
+    services.mkdir()
+    (services / "frames.py").write_text(dedent("""
+        raise RuntimeError("scanner must never import a payload source")
+        TAG = "known_constant"
+        FIXED = {"type": "fixed_frame"}
+        def make():
+            value = {"type": "from_helper"}
+            return value
+        def not_delivered():
+            return {"type": "business_record"}
+    """), encoding="utf-8")
+    events = scan_source(SOURCE, dedent("""
+        from .frames import make as build, TAG
+        import services.frames as frames
+        result = frames.not_delivered()
+        ws.send_json({"type": TAG})
+        ws.send_json(frames.FIXED)
+        outgoing = build()
+        ws.send_text(json.dumps(outgoing))
+    """), root=tmp_path)
+    assert {e.name for e in events} == {"known_constant", "fixed_frame", "from_helper"}
+    assert next(e for e in events if e.name == "from_helper").source == Path("services/frames.py")
+
+
+def test_local_factory_only_contributes_calls_reaching_a_socket():
+    events = _events("""
+        def build(kind):
+            return {"type": kind}
+        internal = build("not_a_frame")
+        await socket.send_json(build("pong"))
+    """)
+    assert {e.name for e in events} == {"pong"}
+
+
+def test_static_frame_shape_and_unresolved_discriminator_fail_without_running_application_code():
+    events = _events("""
+        from config.ws_events import WsEventType as Wire
+        await ws.send_json(Wire.AUDIO_CHUNK.frame(incorrect_key="id"))
+        await ws.send_json({"type": compute_at_runtime()})
+        await ws.send_json(passthrough)
+    """)
+    issues = {validate_event(REGISTRY, SOURCE, event).split()[1] for event in events}
+    assert issues == {"WS_FIELDS", "WS_DYNAMIC_TYPE"}
+
+
+def test_action_and_auxiliary_protocols_do_not_grant_chat_event_names():
+    action = _events("""
+        cmd = message.get("action")
+        if cmd in {"ping", "new_action"}:
+            await websocket.send_json({"type": "pong"})
+    """, path=Path("main_routers/websocket_router.py"))
+    assert {(event.protocol, event.name) for event in action} == {
+        ("WsAction", "ping"), ("WsAction", "new_action"), ("WsEventType", "pong"),
+    }
+    for name in ("frame_ack", "credentials", "start_session", "session.update"):
+        (wrong,) = _events(f'ws.send_json({{"type": "{name}"}})')
+        assert "WS_UNKNOWN_TYPE" in validate_event(REGISTRY, SOURCE, wrong)
+
+
+@pytest.mark.parametrize("declaration", [
+    'A = "a"\n    A = "a"',
+    'BAD = "other_name"',
+    'TAG = "tag", "type"',
+    'TAG = "tag", "field", "field"',
+])
+def test_invalid_wire_declarations_are_rejected(tmp_path, declaration):
+    source = tmp_path / "ws_events.py"
+    source.write_text(
+        f'class WsEventType(StrEnum):\n    {declaration}\nclass WsAction(StrEnum):\n    B = "b"\n',
+        encoding="utf-8",
+    )
+    ast.parse(source.read_text(encoding="utf-8"))
+    with pytest.raises(ValueError):
+        read_registry(source)
