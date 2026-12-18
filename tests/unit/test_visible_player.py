@@ -633,3 +633,81 @@ async def test_native_edit_during_preparation_needs_a_fresh_observation(player, 
         assert p.calls == ([(setup["text"], first["text"])] if boundary == "spent" else [])
         assert not p.host.read() and len(builds) == 1
     assert p.budget.attempts == len(p.calls)
+
+
+@pytest.mark.parametrize("boundary", [
+    "end", "end_during_cleanup", "advance_during_cleanup", "no_observation",
+    "early", "speed_change", "expired", "interrupted", "paused", "spent", "spent_advance", "context",
+])
+async def test_highlight_after_context_cleanup_needs_a_live_player_observation(player, monkeypatch, boundary):
+    p = player
+    spent = boundary in {"spent", "spent_advance"}
+    original = caption_reader.review
+    preparing, retiring, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    p.release.set()
+
+    async def review(**kw):
+        if preparing.is_set():
+            return await original(**kw)
+        if spent:
+            kw["before_request"]()
+        preparing.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            retiring.set()
+            await release.wait()
+            raise
+
+    monkeypatch.setattr(caption_reader, "review", review)
+    p.send(0, dict(p.a, text="纸箱放好了。"), "resume")
+    p.send(.5, dict(p.b, text="门铃响了。"))
+    await asyncio.wait_for(preparing.wait(), 1)
+    old = p.host._reader._task
+    text = "小狗跑过来。" if boundary == "context" else "结果送来一只猫。"
+    replacement = dict(key="3", text=text, start=1, end=1.5)
+    try:
+        p.send(1, replacement)
+        await asyncio.wait_for(retiring.wait(), 1)
+        if boundary == "advance_during_cleanup":
+            p.send(1.25, replacement)
+        elif boundary in {"end_during_cleanup", "expired"}:
+            p.send(1.5)
+            if boundary == "expired":
+                # Keep observing playback. The display window alone should expire.
+                for step in range(1, 6):
+                    p.send(1.5 + step / 10)
+        elif boundary == "interrupted":
+            p.host.interrupt()
+        elif boundary == "paused":
+            p.send(kind="pause")
+        assert p.budget._busy and not p.calls
+    finally:
+        release.set()
+        await asyncio.gather(old, return_exceptions=True)
+
+    await asyncio.sleep(0)
+    assert not p.budget._busy and not p.calls
+    assert p.budget.attempts == int(spent)
+    if boundary == "early":
+        p.send(1.25)
+        assert p.host.closed
+    elif boundary == "speed_change":
+        p.send(1.5, rate=2)
+        p.send(1.75, rate=2)
+    elif boundary == "expired":
+        p.send(2.1)
+        assert not p.host.closed
+    elif boundary == "spent_advance":
+        p.send(1.25, replacement)
+        await asyncio.sleep(0)
+        p.send(1.5)
+    elif boundary == "end_during_cleanup":
+        p.send(1.75)
+    elif boundary not in {"no_observation", "paused"}:
+        p.send(1.5)
+    await asyncio.sleep(0)
+    ready = boundary in {"end", "end_during_cleanup", "advance_during_cleanup", "spent_advance"}
+    assert [lines[-1] for lines in p.calls] == ([text] if ready else [])
+    assert p.budget.attempts == int(ready) + int(spent)
+    assert bool(p.host.read()) == ready

@@ -125,7 +125,6 @@ class VisiblePlayer:
         self._reader.observe_input()
         previous = self._media.read(self._owner)
         if cue is None:
-            self._reader.recheck_native(None, pos)
             if previous and not self._media.end(self._owner, previous[-1]):
                 # The line vanished before its declared end. It may have been
                 # withdrawn or replaced. It cannot authorize a later reaction.
@@ -137,7 +136,10 @@ class VisiblePlayer:
                 self._reader.withdraw()
             elif previous:
                 last = previous[-1]
-                self._reader.confirm_edit(last, pos, last.end_s + _AFTER_REVEAL_S * rate)
+                # The last cue has actually ended. Use its original deadline
+                # even when cleanup covered the entire visible interval.
+                until_s = last.end_s + _AFTER_REVEAL_S * rate
+                self._reader.recheck_native(last, pos, until_s, ended=True)
             return
         if type(cue) is not dict or cue.keys() != {"key", "text", "start", "end"} or cue["end"] is None:
             self.close()
@@ -162,7 +164,6 @@ class VisiblePlayer:
                 if shown is earlier:
                     until_s = shown.end_s + _AFTER_REVEAL_S * rate
                     self._reader.recheck_native(shown, pos, until_s)
-                    self._reader.confirm_edit(shown, pos, until_s)
                 else:
                     self._reader.revise_native(earlier, shown, pos)
                 return

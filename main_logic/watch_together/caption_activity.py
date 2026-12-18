@@ -250,6 +250,14 @@ class _Draft:
         return self.key == cue.key and self.start_s == cue.start_s
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _Handoff:
+    cue: Cue
+    position: float
+    stamp: tuple
+    unspent_context: bool
+
+
 @dataclass(slots=True, eq=False, repr=False)
 class _Reading:
     """Only committed cue identities can back a display or its receipt."""
@@ -311,7 +319,7 @@ class CaptionActivity:
         self._reaction: Reaction | None = None
         self._task: asyncio.Task | None = None
         self._reading: _Reading | None = None
-        self._handoff: tuple[Cue, float, tuple] | None = None
+        self._handoff: _Handoff | None = None
         self._closed = False
 
     def _retire_fragment(self):
@@ -402,6 +410,7 @@ class CaptionActivity:
     def offer(
         self, result: Cue, *, until_s: float,
         previous: Cue | None = None, replacement_at: float | None = None,
+        ended_handoff: bool = False,
     ) -> asyncio.Task | None:
         """Offer a stable cue once. A trusted turn boundary can flag an implicit callback."""
         draft, self._draft = self._draft, None
@@ -414,7 +423,12 @@ class CaptionActivity:
             # its opportunity. Other players and ordinary contention never queue.
             if (replacement_at is not None and self._task is not None
                     and self._budget.available() and self._welcome()):
-                self._handoff = (result, replacement_at, activity_stamp(self._manager))
+                # Native _last is recorded only when the request spends its slot.
+                unspent_context = (
+                    previous is not None and self._reading is not None and self._reading.context
+                    and self._last != (previous.key, previous.start_s)
+                )
+                self._handoff = _Handoff(result, replacement_at, activity_stamp(self._manager), unspent_context)
             return None
         lines = self._window(result, until_s)
         if len(lines) < 2 or self._last == (result.key, result.start_s):
@@ -441,6 +455,8 @@ class CaptionActivity:
         )
         repeat = identical and silent == (previous, activity_stamp(self._manager))
         kind = None if repeat else _candidate(lines, continuation=continuation)
+        if ended_handoff and kind != "highlight":
+            return None
         if kind is None or (kind == "context" and not self._budget.available(context=True)):
             # A live native cue may grow from a fragment into a payoff.
             # Only a purely local miss can be reconsidered. No deferred
@@ -485,7 +501,7 @@ class CaptionActivity:
         if self._draft is None and self._silent is None and not pending and self._handoff is None:
             return
         stamp = activity_stamp(self._manager) if self._welcome() else None
-        if self._handoff is not None and self._handoff[-1] != stamp:
+        if self._handoff is not None and self._handoff.stamp != stamp:
             self._handoff = None
         if self._silent is not None and self._silent[-1] != stamp:
             self._silent = None
@@ -503,7 +519,7 @@ class CaptionActivity:
         elif previous.text != cue.text or draft.edited_at is not None:
             self._draft = replace(draft, edited_at=position)
 
-    def confirm_edit(self, cue: Cue, position: float, until_s: float) -> None:
+    def _confirm_edit(self, cue: Cue, position: float, until_s: float) -> None:
         """Confirm the latest edit on an advancing observation or the actual end."""
         draft = self._draft
         if draft is None or draft.edited_at is None or position <= draft.edited_at:
@@ -531,11 +547,11 @@ class CaptionActivity:
         self.withdraw()
         return owned
 
-    def recheck_native(self, cue: Cue | None, position: float, until_s: float | None = None) -> None:
+    def recheck_native(self, cue: Cue, position: float, until_s: float, *, ended: bool = False) -> None:
         """Only a fresh player observation can start work, never the release callback."""
         # Keep a dispatched review on the same visible version. Its media
         # deadline depends on playback speed, unlike the real time limit.
-        if cue is not None and until_s is not None:
+        if not ended:
             reading, item = self._reading, self._reaction
             if reading is not None and reading.cues and reading.cues[-1] is cue:
                 reading.until_s = until_s
@@ -543,14 +559,16 @@ class CaptionActivity:
                 evidence = self._media.retime_native(self._owner, item.evidence, until_s)
                 if evidence is not item.evidence:
                     self._reaction = replace(item, evidence=evidence)
-        if self._handoff is None:
+        pending = self._handoff
+        if pending is None:
+            self._confirm_edit(cue, position, until_s)
             return
-        expected, start, stamp = self._handoff
-        if cue is not expected or until_s is None or stamp != activity_stamp(self._manager):
+        if (cue is not pending.cue or pending.stamp != activity_stamp(self._manager)
+                or (ended and not pending.unspent_context)):
             self._handoff = None
-        elif position > start and self._task is None:
+        elif position > pending.position and self._task is None:
             self._handoff = None
-            self.offer(expected, until_s=until_s)
+            self.offer(cue, until_s=until_s, ended_handoff=ended)
 
     def withdraw(self) -> None:
         """Cancel obsolete work. Only _finished may release the shared slot."""
