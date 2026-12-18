@@ -2138,9 +2138,10 @@ def test_compact_avatar_tool_manager_uses_desktop_work_area_for_carrier_layout()
 def test_compact_surface_drag_uses_declared_surface_and_no_drag_exclusions():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "function isCompactDragSurfaceTarget(target)" in script
-    assert "target.closest('[data-compact-no-drag=\"true\"]')" in script
-    assert "target.closest('[data-compact-drag-surface=\"true\"]')" in script
+    target_body = script.split("function isCompactDragSurfaceTarget(", 1)[1].split("function startDrag(", 1)[0]
+    assert "if (!target || typeof target.closest !== 'function') return false;" in target_body
+    assert "target.closest('[data-compact-no-drag=\"true\"]')" in target_body
+    assert "target.closest('[data-compact-drag-surface=\"true\"]')" in target_body
     assert "function isCompactDragHandleTarget(target)" not in script
     assert "target.closest('[data-compact-drag-handle=\"true\"]')" not in script
     assert "if (dragState.compactSurface && !dragState.moved) return;" in script
