@@ -22,6 +22,49 @@ This module preserves every late-binding monkeypatch hook expected on
 
 from __future__ import annotations
 
+__all__ = [
+    "DrawingGuessWord",
+    "_SvgRepairParser",
+    "_append_game_chat",
+    "_build_drawing_guess_memory_summary",
+    "_drawing_guess_chat_public_details",
+    "_drawing_guess_memory_label",
+    "_drawing_plan_coordinate",
+    "_drawing_plan_object_from_payload",
+    "_drawing_plan_svg_number",
+    "_drawing_plan_to_svg",
+    "_drawing_plan_visible_color",
+    "_extract_svg_fragment",
+    "_is_repairable_svg_reference_reason",
+    "_is_safe_svg_attr_value",
+    "_is_safe_svg_color",
+    "_is_svg_text_leak",
+    "_iter_balanced_json_object_candidates",
+    "_local_xml_name",
+    "_normalize_drawing_plan_color",
+    "_normalize_drawing_plan_number",
+    "_normalize_drawing_plan_path",
+    "_normalize_memory_consent",
+    "_normalize_repaired_svg_attr",
+    "_parse_json_object_payload",
+    "_parse_model_drawing_plan_payload",
+    "_parse_model_svg_payload",
+    "_recent_game_chat_payload",
+    "_repair_svg_xml_tree",
+    "_sanitize_drawing_plan",
+    "_sanitize_memory_summary_text",
+    "_sanitize_model_svg",
+    "_sanitize_svg_element",
+    "_serialize_svg_element",
+    "_strip_json_fence",
+    "_strip_repairable_svg_references",
+    "_svg_attr_has_external_reference",
+    "_truncate_text",
+    "_validated_drawing_from_plan",
+    "_wrap_svg",
+]
+
+
 from typing import Any
 
 from services.game import drawing_guess_svg as _svc

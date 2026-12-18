@@ -9,16 +9,9 @@ This router owns the game-specific round state for the standalone
 from __future__ import annotations
 
 import asyncio
-import json  # noqa: F401
-import math  # noqa: F401
-import random  # noqa: F401
-import re  # noqa: F401
 import time
-import unicodedata  # noqa: F401
 import uuid
-from html.parser import HTMLParser  # noqa: F401
-from typing import Any, Iterable  # noqa: F401
-from urllib.parse import quote  # noqa: F401
+from typing import Any
 from xml.etree import ElementTree as ET  # noqa: F401
 from xml.sax.saxutils import quoteattr  # noqa: F401
 
