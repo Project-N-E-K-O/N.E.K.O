@@ -118,7 +118,7 @@ for (const rawPath of ['/user_vrm/a%20b.vrm', 'a%20b.vrm', '/user_vrm/a b.vrm', 
     const expected = rawPath.split('/').pop();
     assert.equal(ModelPathHelper.findVrmOption(options, rawPath).getAttribute('data-filename'), expected);
 }}
-assert.equal({source.count("ModelPathHelper.findVrmOption(vrmModelSelect.options,")}, 2, 'both selection and restoration must use the same identity rule');
+assert.equal({source.count("ModelPathHelper.findVrmOption(vrmModelSelect.options,")}, 3, 'selection, restoration and wardrobe must use the same VRM identity rule');
 """)
 
 
@@ -218,7 +218,7 @@ assert.equal(
     'a%20b.vrm',
     'raw data-path match for literal %20 must win over encoded space URL'
 );
-assert.equal({source.count("ModelPathHelper.findMmdOption(vrmModelSelect.options,")}, 2, 'both MMD selection and restoration must use the same identity rule');
+assert.equal({source.count("ModelPathHelper.findMmdOption(vrmModelSelect.options,")}, 3, 'selection, restoration and wardrobe must use the same MMD identity rule');
 """)
 
 
@@ -355,7 +355,7 @@ const vm = require('node:vm');
 const options = [], items = [];
 const models = [{{name: 'Avatar', filename: 'Avatar.vrm'}}, {{name: 'Avatar', filename: 'Avatar.VRM'}}, {{name: 'Other', filename: 'Other.vrm'}}];
 const context = vm.createContext({{
-    modelListController: null, modelListState: 'loading', disposed: false, AbortController,
+    inlineFrame: null, modelListController: null, modelListState: 'loading', disposed: false, AbortController,
     fetch: async (_url, init) => {{
         assert.equal(init.signal.aborted, false);
         return {{ok: true, json: async () => ({{success: true, models}})}};
@@ -724,8 +724,9 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
 
     boot = source.split("} else {\n                // Live2D 模型\n", 1)[1]
     boot = boot.split("InitializationTouchSet(catgirlConfig);", 1)[0]
-    assert "currentModelType !== 'live2d'" in boot.split("await RequestHelper.fetchJson(apiUrl);", 1)[0]
-    assert "currentModelType !== 'live2d'" in boot.split("await RequestHelper.fetchJson(apiUrl);", 1)[1]
+    before, after = boot.split("await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params);", 1)
+    assert "currentModelType !== 'live2d'" in before
+    assert "currentModelType !== 'live2d'" in after.split("if (!currentModelData.success)", 1)[0]
     assert "currentModelType !== 'live2d'" in boot.split("await loadModel(model_name, model_info, model_info.item_id);", 1)[1]
 
 
