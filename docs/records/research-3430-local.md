@@ -11,6 +11,14 @@
 5. 关闭任一环境开关并重启即可回退。未开启角色的使魔和插件、配置不完整或研究失败时，仍可使用原有的单次查询。关闭研究不会禁用原话题池的其他在线功能。
 6. 按普通话题发送，消息确认接收后才记为使用。研究期间被打断时，按原排期重试，不发送未经研究的旧提示。一次明确拒收可复用报告重排。
 
+## 联网时怎样读正文
+
+研究优先使用使魔原有的网页阅读功能。如果某个结果按你的设置需要代理，临时使魔不会自行改走直连，也不会通过代理打开这个结果。只有本次搜索由官方 AnySearch 匿名返回的链接，才会按需交回同一服务提取正文。配置了 AnySearch 密钥、使用其他搜索来源或只有旧缓存时，都不会把链接转交给这项匿名服务。普通搜索的缓存、日常使魔和你的代理设置保持原样。
+
+搜索摘要不能充当正文。一篇读不到，还能引用其他已读文章。如果补查后只剩一轮总结，会优先读一篇新文章，没有新链接就按排名选一篇只见过标题的文章。每篇只尝试一次，最多给研究模型看前 3,000 个字符。没有可引用的正文时，若时间和名额允许就退回原来的单次查询，不记作多轮研究成功。
+
+一次在线研究最多查 2 次、读 4 篇、调用研究模型 4 次，连同可能的单查回退共用 24 秒。这里按研究步骤计数，插件重试、切换搜索来源等可能产生更多实际请求。匿名提取正文也可能消耗同一服务的额度。
+
 ## 如何区分结果
 
 `_deepen_material` 返回本次处理结果，调试日志只记录以下状态名。未开启、既有的同一份素材重复准备时返回空值。
@@ -49,9 +57,11 @@
 ```powershell
 uv run --offline --no-sync --no-env-file python -B -m pytest -p no:cacheprovider -q `
   tests/unit/test_topic_agent.py tests/unit/test_topic_research_handoff.py `
-  tests/unit/test_topic_research_deadline.py tests/unit/test_topic_research_delivery.py
+  tests/unit/test_topic_research_deadline.py tests/unit/test_topic_research_delivery.py `
+  tests/unit/test_research_extract.py tests/unit/test_search_gateway_anysearch.py
 ```
 
 - `test_topic_agent.py` 通过普通注册入口和实际模型适配器，替换模型配置、底层客户端、检索、正文和计量出口。覆盖禁用、未读来源、回退争用、超预算拒发、流提前关闭、取消和客户端回收。
-- `test_topic_research_handoff.py` 使用真实的角色内核、话题池、使魔循环、SQLite 和投递队列。模型及资料为替身，模拟入库时的短暂打断、拒收、成功回执和重开去重。核实四次模型请求、两篇正文、补查及同一份报告复用。
+- `test_topic_research_handoff.py` 使用真实的角色内核、话题池、使魔循环、SQLite 和投递队列。模型及资料为替身，模拟入库时的短暂打断、拒收、成功回执和重开去重。核实四次模型请求、补查时读取新文章或尚未读过的旧结果、失败不重试及同一份报告复用。
+- `test_research_extract.py` 和 `test_search_gateway_anysearch.py` 使用模拟响应，验证本次匿名搜索的来源标记、普通搜索缓存及正文提取。
 - 未验证公网搜索、线上模型表现、实际费用、安装包和真人收听。实际来源的质量与模型对原文的理解仍须另验。
