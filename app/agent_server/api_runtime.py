@@ -639,7 +639,8 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
         )
 
 
-async def _on_session_event(event: Dict[str, Any]) -> None:
+async def _on_session_event(event: Dict[str, Any]) -> asyncio.Task | None:
+    """Dispatch immediately and return delegated turn checks for direct delivery to drain."""
     event_type = (event or {}).get("event_type")
     if event_type == "agent_intent_restore_signal":
         # First-real-client-session signal from main_server (sent on
@@ -669,10 +670,9 @@ async def _on_session_event(event: Dict[str, Any]) -> None:
         _forward_conversation_fact(event)
         return
     if event_type == "turn_check_request":
-        _create_tracked_task(_handle_turn_check_request(event))
-        return
+        return _create_tracked_task(_handle_turn_check_request(event))
     if event_type == "turn_check_external_fallback":
-        _create_tracked_task(_handle_turn_check_external_fallback(event))
+        return _create_tracked_task(_handle_turn_check_external_fallback(event))
 
 
 async def _settle_region() -> None:
