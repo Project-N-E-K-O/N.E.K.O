@@ -48,7 +48,7 @@ def test_asr_authority_is_per_key_not_granted_by_unrelated_setting_change():
     # (2) A full snapshot from a successful partial POST or 412 grants the same
     # server authority when the boot GET was unavailable.
     snapshot_merge = _block_after(
-        settings_source, "function _mergeConversationSettingsSnapshot(data, preservedKeys) {"
+        settings_source, "function _mergeConversationSettingsSnapshot(data: ServerSnapshot, preservedKeys: ReadonlySet<string>) {"
     )
     assert "S.independentAsrAuthoritative = true;" in snapshot_merge
 
@@ -104,7 +104,7 @@ def test_cross_window_adopted_values_roll_the_dirty_baseline():
 
     assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "function _handleIncomingSharedSettingsEvent(event) {", 1
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
     )[1].split(
         "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
     )[0]
@@ -133,7 +133,7 @@ def test_equal_write_ids_are_broken_by_explicit_asr_intent():
 
     assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "function _handleIncomingSharedSettingsEvent(event) {", 1
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
     )[1].split(
         "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
     )[0]
@@ -178,7 +178,8 @@ def test_asr_decision_tuple_survives_unrelated_saves():
     )
     assert signature is not None, "_writeSharedSettings signature is missing"
     parameter_names = {
-        parameter.strip() for parameter in signature.group("params").split(",")
+        parameter.partition(":")[0].strip().removesuffix("?")
+        for parameter in signature.group("params").split(",")
     }
     assert {
         "snapshot",
@@ -191,7 +192,7 @@ def test_asr_decision_tuple_survives_unrelated_saves():
     assert "_lastAsrDecision.value === snapshot.independentAsrEnabled" in write_fn
 
     # ...the reader parses it defensively, falling back to today's behaviour...
-    read_fn = _block_after(settings_source, "function _readSharedWriteMeta(settings) {")
+    read_fn = _block_after(settings_source, "function _readSharedWriteMeta(settings: Snapshot | null): ParsedMeta | null {")
     assert "asrDecision:" in read_fn
     assert "_isValidAsrWriteId(" in read_fn
     assert "meta.asrDecision.writeId," in read_fn

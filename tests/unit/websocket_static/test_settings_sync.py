@@ -125,7 +125,7 @@ def test_settings_hydration_marked_on_server_merge_and_user_change():
     # must never mark hydration (pinned by
     # test_periodic_sync_removed_and_non_user_sync_never_marks_hydration).
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
     assert sync_fn.count("S.settingsHydrated = true;") == 1
     user_initiated_gate = _block_after(sync_fn, "if (userInitiated) {")
@@ -204,12 +204,12 @@ def test_periodic_sync_removed_and_non_user_sync_never_marks_hydration():
     # (3) Change-driven debounced save helper exists and uses setTimeout only,
     # while syncSettingsToServer() still gates hydration strictly on userInitiated.
     debounce_fn = _block_after(
-        settings_source, "function scheduleDebouncedSave(options) {"
+        settings_source, "function scheduleDebouncedSave(options?: SaveOptions) {"
     )
     assert "setTimeout(" in debounce_fn
     assert "setInterval(" not in debounce_fn
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
     assert sync_fn.count("S.settingsHydrated = true;") == 1
     assert "S.settingsHydrated = true;" in _block_after(sync_fn, "if (userInitiated) {")
@@ -236,7 +236,7 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     # saveSettings' full (non-skipServerSync) path is the other user seam —
     # the settings popup, subtitle toggles and chat-window toggles all route
     # through it — so it must pass userInitiated too.
-    save_fn = settings_source.split("function saveSettings(options)", 1)[1].split(
+    save_fn = settings_source.split("function saveSettings(options?: SaveOptions)", 1)[1].split(
         "function loadSettings()",
         1,
     )[0]
@@ -272,7 +272,7 @@ def test_settings_post_snapshot_waits_bounded_for_boot_get_merge():
     # The gate await sits inside the queued runSync, before the send-time
     # snapshot and the fetch.
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
     run_sync_body = sync_fn.split("const runSync = async () =>", 1)[1]
     gate_index = run_sync_body.index("await _settingsGetGate;")
@@ -317,10 +317,10 @@ def test_settings_posts_serialize_so_a_stale_body_cannot_win_persistence():
     # The chain tail starts resolved and is module-scoped (shared by the
     # toggle path AND the periodic tick, so those cannot race each other
     # either).
-    assert "let _syncChainTail = Promise.resolve();" in settings_source
+    assert "let _syncChainTail: Promise<void | boolean> = Promise.resolve();" in settings_source
 
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
 
     # Chaining structure: the queued body is attached on BOTH fulfillment and
@@ -351,10 +351,10 @@ def test_settings_posts_serialize_so_a_stale_body_cannot_win_persistence():
 def test_cross_window_settings_posts_use_cas_and_persist_asr_decision_order():
     settings_source = read_path_or_parts(APP_SETTINGS_PATH)
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
 
-    assert "let _conversationSettingsEtag = null;" in settings_source
+    assert "let _conversationSettingsEtag: string | null = null;" in settings_source
     assert "headers['If-Match'] = _conversationSettingsEtag;" in sync_fn
     assert "response.status === 412" in sync_fn
     assert "const preservedKeys = new Set(_pendingSettingsKeys);" in sync_fn
@@ -409,7 +409,7 @@ def test_cross_window_asr_flip_marks_hydration_and_asr_dirty():
 
     assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "function _handleIncomingSharedSettingsEvent(event) {", 1
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
     )[1].split(
         "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
     )[0]
@@ -471,7 +471,7 @@ def test_cross_window_asr_flip_marks_hydration_and_asr_dirty():
     # first-launch boot-defaults write in another window can never arm this
     # window's periodic sync or handshake.
     apply_fn = settings_source.split(
-        "function applySharedRuntimeSettings(settings) {", 1
+        "function applySharedRuntimeSettings(settings: Snapshot) {", 1
     )[1].split("function isManualScreenShareActive()", 1)[0]
     assert "settingsHydrated" not in apply_fn
     assert "_dirtySettingsKeys" not in apply_fn
@@ -526,7 +526,7 @@ def test_settings_get_gate_timeout_downgrades_post_to_dirty_keys_only():
     # The send-time body: full snapshot only when server values were merged,
     # dirty-keys-only otherwise, and the fetch must post THAT body.
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
     run_sync_body = sync_fn.split("const runSync = async () =>", 1)[1]
     assert (
@@ -551,7 +551,7 @@ def test_settings_get_gate_timeout_downgrades_post_to_dirty_keys_only():
 
     # The picker copies ONLY pending keys (negative: acknowledged or untouched
     # keys cannot be dragged back into the partial body).
-    pick_fn = settings_source.split("function _pickDirtySettings(settings) {", 1)[1].split(
+    pick_fn = settings_source.split("function _pickDirtySettings(settings: Snapshot) {", 1)[1].split(
         "function applySharedRuntimeSettings", 1
     )[0]
     assert "_pendingSettingsKeys.forEach((key) => {" in pick_fn
@@ -621,7 +621,7 @@ def test_concurrent_asr_toggles_are_totally_ordered_not_swapped():
     # dropped from the apply set.
     assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "function _handleIncomingSharedSettingsEvent(event) {", 1
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
     )[1].split(
         "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
     )[0]

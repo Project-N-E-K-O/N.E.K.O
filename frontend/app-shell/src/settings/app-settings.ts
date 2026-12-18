@@ -1,12 +1,42 @@
+import type {
+    ConversationSettings,
+    DeferredSnapshot,
+    KeyWrites,
+    ParsedMeta,
+    ReplayGroup,
+    Revisions,
+    SaveOptions,
+    ServerSnapshot,
+    SettingDecision,
+    SettingsApi,
+    SettingsBus,
+    SettingsEvent,
+    SettingsResponse,
+    SettingsRuntimeHost,
+    SettingsStore,
+    SharedWriteMeta,
+    Snapshot,
+    StoreChange,
+    SubtitleChange,
+    SubtitlePatch,
+    SubtitleSyncOptions,
+    SyncEnvelope,
+    SyncOptions,
+    WriteToken,
+} from './conversation-settings-contracts';
+
+// registerSettingsDomain ensures appState, appConst and appUtils are loaded.
+// Keep this view of the host local to this module.
+declare const window: SettingsRuntimeHost;
+
 /**
- * app-settings.js — 设置保存/加载模块
+ * app-settings.ts — 设置保存/加载模块
  * 负责 saveSettings / loadSettings、地区检测、设置迁移
  * 依赖: app-state.js (window.appState, window.appConst, window.appUtils)
  */
-export function init() {
+export function init(): void {
     'use strict';
 
-    const mod = {};
     const S = window.appState;
     const C = window.appConst;
     const U = window.appUtils;
@@ -16,13 +46,18 @@ export function init() {
     // 变更驱动防抖落盘状态（已彻底移除周期 setInterval 盲推）
     const SAVE_DEBOUNCE_MS = 250;
     const _SYNC_RETRY_DELAYS_MS = [4000, 12000, 30000];
-    let _debouncedSaveTimerId = null;
-    let _debouncedSaveOptions = null;
-    let _syncRetryTimerId = null;
+    let _debouncedSaveTimerId: ReturnType<typeof setTimeout> | null = null;
+    let _debouncedSaveOptions: SaveOptions | null = null;
+    let _syncRetryTimerId: ReturnType<typeof setTimeout> | null = null;
     let _syncRetryAttempt = 0;
     let _queuedSyncCount = 0;
     let _hasFailedServerSync = false;
     let _hasTutorialDeferredSync = false;
+
+    // Browser timers are numeric. In a Node host a pending retry must not keep the process alive.
+    function _unrefTimer(timer: number | { unref?(): void }) {
+        if (timer && typeof timer !== 'number' && typeof timer.unref === 'function') timer.unref();
+    }
 
     function _settingsStore() {
         return (window.NekoSettingsStore && typeof window.NekoSettingsStore === 'object')
@@ -30,14 +65,14 @@ export function init() {
             : null;
     }
 
-    function _syncStoreHydrated(flag) {
+    function _syncStoreHydrated(flag: boolean) {
         const store = _settingsStore();
         if (store && typeof store.markHydrated === 'function') {
             store.markHydrated(flag === true);
         }
     }
 
-    function _syncStoreExplicitDirty(key) {
+    function _syncStoreExplicitDirty(key: string) {
         const store = _settingsStore();
         if (store && typeof store.markExplicitDirty === 'function') {
             store.markExplicitDirty(key);
@@ -49,13 +84,13 @@ export function init() {
     // acknowledged by a successful POST. A delayed boot GET preserves pending
     // keys unconditionally and preserves acknowledged dirty keys only when the
     // returned revision does not supersede the POST that acknowledged them.
-    const _dirtySettingsKeys = new Set();
-    const _pendingSettingsKeys = new Set();
-    const _forcedDirtySettingsKeys = new Set();
-    const _subtitleBusRolledBaselineKeys = new Map();
+    const _dirtySettingsKeys = new Set<string>();
+    const _pendingSettingsKeys = new Set<string>();
+    const _forcedDirtySettingsKeys = new Set<string>();
+    const _subtitleBusRolledBaselineKeys = new Map<string, unknown>();
     let _crossWindowMutationVersion = 0;
-    const _crossWindowKeyMutationVersions = Object.create(null);
-    let _settingsBaseline = null;
+    const _crossWindowKeyMutationVersions: Revisions = Object.create(null);
+    let _settingsBaseline: Snapshot | null = null;
     // Cross-window write metadata (Codex P2): saveSettings() writes EVERY
     // conversation key into the shared localStorage snapshot, so a receiving
     // window cannot tell a real independentAsrEnabled toggle from the
@@ -76,12 +111,12 @@ export function init() {
     // that does not prove its field values observed every earlier user edit.
     // Carrying these per-key source tokens lets receivers compare the data's
     // actual provenance instead of mistaking the envelope timestamp for it.
-    const _knownSharedKeyWrites = Object.create(null);
+    const _knownSharedKeyWrites: KeyWrites = Object.create(null);
     // Server revision floors are deliberately separate from per-key browser
     // write provenance. A GET/merge can prove that a server revision won, but
     // its freshly minted localStorage envelope did not produce that field and
     // must not become the field's source token.
-    const _knownServerKeyRevisions = Object.create(null);
+    const _knownServerKeyRevisions: Revisions = Object.create(null);
     // Window-unique second sort key for concurrent shared-settings writes. Per
     // document load; stability across reloads is not needed because every
     // comparison reads the id off the write itself, and sessionStorage would be
@@ -95,10 +130,13 @@ export function init() {
     // two windows holding divergent values that both write before observing each
     // other each adopt the other and stay swapped forever. That needs no
     // millisecond tie at all -- a strictly older foreign write still wins.
-    let _lastAsrDecision = null;
+    let _lastAsrDecision: SettingDecision | null = null;
     let _asrDecisionWriteIdFloor = 0;
-    function _isValidAsrWriteId(value, serverAuthoritative) {
-        if (!Number.isSafeInteger(value) || value < 0
+    function _isInteger(value: unknown): value is number {
+        return Number.isInteger(value);
+    }
+    function _isValidAsrWriteId(value: unknown, serverAuthoritative?: boolean): value is number {
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0
             || value > Number.MAX_SAFE_INTEGER - 1) return false;
         // The server is the clock authority for persisted decision tuples.
         // Rechecking its accepted ceiling against this browser's Date.now()
@@ -112,11 +150,11 @@ export function init() {
         return value <= maxAccepted;
     }
     function _noteSettingDecision(
-        current,
-        writeId,
-        writerId,
-        value,
-        isFreshChoice
+        current: SettingDecision | null,
+        writeId: number,
+        writerId: string,
+        value: boolean | undefined,
+        isFreshChoice?: boolean
     ) {
         // A write that merely re-asserts the value already decided is not a new
         // choice: _dirtySettingsKeys is monotone, so every later save from a
@@ -134,16 +172,16 @@ export function init() {
         }
         return { writeId: writeId, writerId: writerId || '', value: value };
     }
-    let _lastOptimizationDecision = null;
+    let _lastOptimizationDecision: SettingDecision | null = null;
     // Durable write-ahead bit for the optimization handshake. A localStorage
     // decision can outlive the page that issued its POST; keep it authoritative
     // across reloads until the exact decision is acknowledged by the server.
     let _optimizationDecisionPendingSync = false;
     function _noteAsrDecision(
-        writeId,
-        writerId,
-        value,
-        isFreshChoice
+        writeId: number,
+        writerId: string,
+        value: boolean | undefined,
+        isFreshChoice?: boolean
     ) {
         const nextDecision = _noteSettingDecision(
             _lastAsrDecision,
@@ -161,10 +199,10 @@ export function init() {
         }
     }
     function _noteOptimizationDecision(
-        writeId,
-        writerId,
-        value,
-        isFreshChoice
+        writeId: number,
+        writerId: string,
+        value: boolean | undefined,
+        isFreshChoice?: boolean
     ) {
         _lastOptimizationDecision = _noteSettingDecision(
             _lastOptimizationDecision,
@@ -175,10 +213,10 @@ export function init() {
         );
     }
     function _settingWriteOutranksLocalChoice(
-        meta,
-        settingKey,
-        decisionKey,
-        localDecision
+        meta: ParsedMeta,
+        settingKey: string,
+        decisionKey: 'asrDecision' | 'optimizationDecision',
+        localDecision: SettingDecision | null
     ) {
         if (!localDecision) return true;
         // Order on the DECISION that produced this value, not on the id of the
@@ -199,7 +237,7 @@ export function init() {
         // build) reads as '' and loses, keeping this window's own choice.
         return (decision.writerId || '') > localDecision.writerId;
     }
-    function _asrWriteOutranksLocalChoice(meta) {
+    function _asrWriteOutranksLocalChoice(meta: ParsedMeta) {
         return _settingWriteOutranksLocalChoice(
             meta,
             'independentAsrEnabled',
@@ -207,7 +245,7 @@ export function init() {
             _lastAsrDecision
         );
     }
-    function _optimizationWriteOutranksLocalChoice(meta) {
+    function _optimizationWriteOutranksLocalChoice(meta: ParsedMeta) {
         return _settingWriteOutranksLocalChoice(
             meta,
             'voiceInputResourceOptimizationEnabled',
@@ -215,39 +253,39 @@ export function init() {
             _lastOptimizationDecision
         );
     }
-    function _normalizeServerAsrDecision(value, serverAuthoritative) {
+    function _normalizeServerAsrDecision(value: unknown, serverAuthoritative?: boolean): SettingDecision | null {
         if (!value || typeof value !== 'object') return null;
-        if (!_isValidAsrWriteId(value.writeId, serverAuthoritative)) return null;
-        if (typeof value.writerId !== 'string'
+        if (!('writeId' in value) || !_isValidAsrWriteId(value.writeId, serverAuthoritative)) return null;
+        if (!('writerId' in value) || typeof value.writerId !== 'string'
             || !/^[\x20-\x7E]{1,128}$/.test(value.writerId)) return null;
-        if (typeof value.value !== 'boolean') return null;
+        if (!('value' in value) || typeof value.value !== 'boolean') return null;
         return {
             writeId: value.writeId,
             writerId: value.writerId,
             value: value.value
         };
     }
-    function _asrDecisionOutranks(candidate, current) {
+    function _asrDecisionOutranks(candidate: SettingDecision | null, current: SettingDecision | null) {
         if (!candidate) return false;
         if (!current) return true;
         if (candidate.writeId > current.writeId) return true;
         if (candidate.writeId < current.writeId) return false;
         return candidate.writerId > current.writerId;
     }
-    function _asrDecisionsEqual(left, right) {
+    function _asrDecisionsEqual(left: SettingDecision | null, right: SettingDecision | null) {
         return !!left && !!right
             && left.writeId === right.writeId
             && left.writerId === right.writerId
             && left.value === right.value;
     }
-    function _sharedWriteTokenOutranks(candidate, current) {
+    function _sharedWriteTokenOutranks(candidate: WriteToken | null, current: WriteToken | null) {
         if (!candidate) return false;
         if (!current) return true;
         if (candidate.writeId > current.writeId) return true;
         if (candidate.writeId < current.writeId) return false;
         return (candidate.writerId || '') > (current.writerId || '');
     }
-    function _sharedWriteTokensEqual(left, right) {
+    function _sharedWriteTokensEqual(left: WriteToken | null, right: WriteToken | null) {
         return !!left && !!right
             && left.writeId === right.writeId
             && (left.writerId || '') === (right.writerId || '');
@@ -255,7 +293,7 @@ export function init() {
     function _seedSubtitleKnownWriteTokens() {
         const subtitleStore = window.nekoSubtitleShared;
         if (!subtitleStore || typeof subtitleStore.seedKnownWriteTokens !== 'function') return;
-        const tokens = {};
+        const tokens: KeyWrites = {};
         let hasTokens = false;
         for (const key of ['subtitleEnabled', 'userLanguage']) {
             const tok = _knownSharedKeyWrites[key];
@@ -268,7 +306,7 @@ export function init() {
             try { subtitleStore.seedKnownWriteTokens(tokens); } catch (_) { }
         }
     }
-    function _rememberSharedKeyWrites(keys, token, acceptedSettings) {
+    function _rememberSharedKeyWrites(keys: string[], token: WriteToken, acceptedSettings?: Snapshot) {
         if (!Array.isArray(keys) || !token) return;
         let updatedSubtitleFloor = false;
         for (const key of keys) {
@@ -276,11 +314,11 @@ export function init() {
             if (_SHARED_SETTINGS_KEYS.indexOf(key) === -1) continue;
             if (acceptedSettings
                 && !Object.prototype.hasOwnProperty.call(acceptedSettings, key)) continue;
-            const candidate = {
+            const candidate: WriteToken = {
                 writeId: token.writeId,
                 writerId: token.writerId || ''
             };
-            if (Number.isInteger(token.confirmedRevision)
+            if (_isInteger(token.confirmedRevision)
                 && token.confirmedRevision >= 0) {
                 candidate.confirmedRevision = token.confirmedRevision;
             }
@@ -292,8 +330,8 @@ export function init() {
             } else if (_sharedWriteTokensEqual(
                 candidate,
                 _knownSharedKeyWrites[key]
-            ) && Number.isInteger(candidate.confirmedRevision)
-                && (!Number.isInteger(
+            ) && _isInteger(candidate.confirmedRevision)
+                && (!_isInteger(
                     _knownSharedKeyWrites[key].confirmedRevision
                 ) || candidate.confirmedRevision
                     > _knownSharedKeyWrites[key].confirmedRevision)) {
@@ -305,20 +343,20 @@ export function init() {
             _seedSubtitleKnownWriteTokens();
         }
     }
-    function _rememberKnownSharedKeyWrites(knownWrites, acceptedSettings) {
+    function _rememberKnownSharedKeyWrites(knownWrites: KeyWrites, acceptedSettings: Snapshot) {
         if (!knownWrites) return;
         for (const key of Object.keys(knownWrites)) {
             _rememberSharedKeyWrites([key], knownWrites[key], acceptedSettings);
         }
     }
     function _knownSharedKeyWritesSnapshot() {
-        const snapshot = {};
+        const snapshot: KeyWrites = {};
         for (const key of Object.keys(_knownSharedKeyWrites)) {
             snapshot[key] = {
                 writeId: _knownSharedKeyWrites[key].writeId,
                 writerId: _knownSharedKeyWrites[key].writerId
             };
-            if (Number.isInteger(
+            if (_isInteger(
                 _knownSharedKeyWrites[key].confirmedRevision
             )) {
                 snapshot[key].confirmedRevision =
@@ -327,16 +365,16 @@ export function init() {
         }
         return snapshot;
     }
-    function _rememberServerKeyRevisions(revisions, acceptedSettings) {
+    function _rememberServerKeyRevisions(revisions: Record<string, number | null>, acceptedSettings: Snapshot) {
         if (!revisions || typeof revisions !== 'object') return;
         for (const key of Object.keys(revisions)) {
             if (_SHARED_SETTINGS_KEYS.indexOf(key) === -1) continue;
             if (acceptedSettings
                 && !Object.prototype.hasOwnProperty.call(acceptedSettings, key)) continue;
             const revision = revisions[key];
-            if (!Number.isInteger(revision) || revision < 0) continue;
+            if (!_isInteger(revision) || revision < 0) continue;
             _knownServerKeyRevisions[key] = Math.max(
-                Number.isInteger(_knownServerKeyRevisions[key])
+                _isInteger(_knownServerKeyRevisions[key])
                     ? _knownServerKeyRevisions[key]
                     : 0,
                 revision
@@ -351,19 +389,19 @@ export function init() {
     // for that key: the server has since superseded that write, so the value
     // it travels with is stale whatever its token order. Shared by the
     // storage listener's per-key checks and _unseenSharedRevocationToken.
-    function _keyTokenPredatesServerFloor(key, token) {
+    function _keyTokenPredatesServerFloor(key: string, token: WriteToken | null) {
         const localServerRevision = _knownServerKeyRevisions[key];
         return !!(token
-            && Number.isInteger(token.confirmedRevision)
-            && Number.isInteger(localServerRevision)
+            && _isInteger(token.confirmedRevision)
+            && _isInteger(localServerRevision)
             && token.confirmedRevision < localServerRevision);
     }
     function _confirmSharedKeyWrites(
-        payload,
-        serverSettings,
-        revision
+        payload: Snapshot,
+        serverSettings: Snapshot | null | undefined,
+        revision: number | null | undefined
     ) {
-        if (!Number.isInteger(revision) || !serverSettings
+        if (!_isInteger(revision) || !serverSettings
             || typeof serverSettings !== 'object') return;
         const currentSettings = getConversationSettings();
         for (const key of Object.keys(payload || {})) {
@@ -373,22 +411,23 @@ export function init() {
             const currentToken = _knownSharedKeyWrites[key];
             if (!currentToken) continue;
             currentToken.confirmedRevision = Math.max(
-                Number.isInteger(currentToken.confirmedRevision)
+                _isInteger(currentToken.confirmedRevision)
                     ? currentToken.confirmedRevision
                     : 0,
                 revision
             );
         }
     }
-    function _serverAsrDecision(data) {
+    function _serverAsrDecision(data: ServerSnapshot) {
         const decisions = data && data.decisions;
         return _normalizeServerAsrDecision(
             decisions && decisions.independentAsrEnabled,
             true
         );
     }
-    function _adoptAsrDecisionTuple(value, serverAuthoritative) {
+    function _adoptAsrDecisionTuple(value: unknown, serverAuthoritative: boolean) {
         const decision = _normalizeServerAsrDecision(value, serverAuthoritative);
+        if (!decision) return false;
         const alreadyCurrent = _asrDecisionsEqual(
             decision,
             _lastAsrDecision
@@ -404,7 +443,7 @@ export function init() {
         );
         return true;
     }
-    function _rebaseAsrDecisionForReset(serverDecision, resetValue) {
+    function _rebaseAsrDecisionForReset(serverDecision: SettingDecision | null, resetValue: boolean) {
         let floor = _asrDecisionWriteIdFloor;
         if (_lastAsrDecision) {
             floor = Math.max(floor, _lastAsrDecision.writeId);
@@ -429,7 +468,7 @@ export function init() {
         };
         _asrDecisionWriteIdFloor = writeId;
     }
-    function _responseEtag(response) {
+    function _responseEtag(response: Response) {
         try {
             return response && response.headers && typeof response.headers.get === 'function'
                 ? response.headers.get('ETag')
@@ -438,9 +477,9 @@ export function init() {
             return null;
         }
     }
-    function _adoptServerAsrDecision(data) {
+    function _adoptServerAsrDecision(data: ServerSnapshot) {
         const decision = _serverAsrDecision(data);
-        if (!_adoptAsrDecisionTuple(decision, true)) return false;
+        if (!decision || !_adoptAsrDecisionTuple(decision, true)) return false;
         // Decision ordering is independent from localStorage envelope ordering.
         // In particular, a server clock ahead of this browser must not raise the
         // shared-write floor and make later envelopes invalid to sibling windows.
@@ -466,7 +505,7 @@ export function init() {
         } catch (_) {}
     }
 
-    function _mergeConversationSettingsSnapshot(data, preservedKeys) {
+    function _mergeConversationSettingsSnapshot(data: ServerSnapshot, preservedKeys: ReadonlySet<string>) {
         const serverSettings = _serverSettingsForMerge(data);
         if (!serverSettings || typeof serverSettings !== 'object') return;
         const previousSubtitleEnabled = S.subtitleEnabled;
@@ -477,7 +516,7 @@ export function init() {
         const resetReplacesAsrDecision = resetSnapshot
             && !protectedKeys.has('independentAsrEnabled')
             && typeof serverSettings.independentAsrEnabled === 'boolean';
-        if (resetReplacesAsrDecision) {
+        if (resetReplacesAsrDecision && typeof serverSettings.independentAsrEnabled === 'boolean') {
             _rebaseAsrDecisionForReset(
                 rawServerAsrDecision,
                 serverSettings.independentAsrEnabled
@@ -495,7 +534,7 @@ export function init() {
             : !!(_lastAsrDecision
             && (!serverAsrDecision
                 || _asrDecisionOutranks(_lastAsrDecision, serverAsrDecision)));
-        const acceptedSettings = {};
+        const acceptedSettings: Snapshot = {};
         for (const key of Object.keys(serverSettings)) {
             if (key === 'independentAsrEnabled'
                 && (adoptedAsr || preserveLocalAsrDecision)) continue;
@@ -625,9 +664,9 @@ export function init() {
     // The tail remains per-JS-realm, so cross-window requests can overlap.
     // Their server persistence is ordered separately by the ETag CAS protocol
     // below plus the same ASR decision tuple localStorage already uses.
-    let _syncChainTail = Promise.resolve();
-    let _conversationSettingsEtag = null;
-    let _conversationSettingsRevision = null;
+    let _syncChainTail: Promise<void | boolean> = Promise.resolve();
+    let _conversationSettingsEtag: string | null = null;
+    let _conversationSettingsRevision: number | null = null;
     // Highest server revision whose full field set has been reconciled by this
     // window (direct server GET, own confirmed 200 POST, or a peer server
     // snapshot with zero filtered keys and zero unreconciled cross-window
@@ -635,13 +674,13 @@ export function init() {
     // `conversation_settings_changed` notices so an observed-only CAS revision
     // from a partially merged peer snapshot cannot suppress a same-revision
     // server GET needed to advance per-key ETag watermarks.
-    let _reconciledConversationSettingsRevision = null;
+    let _reconciledConversationSettingsRevision: number | null = null;
     // Cross-window mutation version represented by the current ETag. A field
     // explicitly edited after this watermark is absent from that server
     // revision even when the edit arrived before the next CAS request began.
     // Preserve such fields across a 412; mutationVersionAtSend alone only sees
     // edits that arrive after the request snapshot.
-    const _conversationSettingsEtagKeyMutationVersions = Object.create(null);
+    const _conversationSettingsEtagKeyMutationVersions: Revisions = Object.create(null);
     const _CONVERSATION_SETTINGS_MAX_ATTEMPTS = 3;
     const _CONVERSATION_SETTINGS_REQUEST_TIMEOUT_MS = 15000;
     // 「首启等 settings/telemetry 决议」专属 marker：只有 localStorage 走过首启分支才会写
@@ -689,16 +728,17 @@ export function init() {
         'modelClickShakeEnabled'
     ];
 
-    function _normalizeIndependentAsrProviderPreference(value) {
+    function _normalizeIndependentAsrProviderPreference(value: unknown) {
         // Accepted values mirror INDEPENDENT_ASR_PROVIDER_PREFERENCES in
         // utils/conversation_settings_constants.py; anything else follows the
         // Core route.
+        if (typeof value !== 'string') return 'auto';
         return ['auto', 'faster_whisper'].indexOf(value) !== -1
             ? value
             : 'auto';
     }
 
-    function _defaultConversationSettingsForReset() {
+    function _defaultConversationSettingsForReset(): ConversationSettings & Snapshot {
         return {
             activityContextPromptEnabled: true,
             proactiveChatEnabled: true,
@@ -736,7 +776,7 @@ export function init() {
         };
     }
 
-    function _serverSettingsForMerge(data) {
+    function _serverSettingsForMerge(data: ServerSnapshot): Snapshot | null | undefined {
         const settings = data && data.settings;
         if (data && data.reset === true) {
             return Object.assign(
@@ -764,8 +804,8 @@ export function init() {
      * 获取对话相关设置（仅包含需要同步到服务器的设置）
      * 注意：不包含 renderQuality、targetFrameRate、mouseTrackingEnabled 等性能/外观设置
      */
-    function getConversationSettings() {
-        const settings = {
+    function getConversationSettings(): ConversationSettings & Snapshot {
+        const settings: ConversationSettings & Snapshot = {
             activityContextPromptEnabled: S.activityContextPromptEnabled,
             proactiveChatEnabled: S.proactiveChatEnabled,
             proactiveVisionEnabled: S.proactiveVisionEnabled,
@@ -811,7 +851,7 @@ export function init() {
      * so a toggle-and-back still leaves its key dirty (the set is monotone —
      * a key the user touched stays user-authoritative for the boot merge).
      */
-    function markUserDirtySettingsKeys(keys, options) {
+    function markUserDirtySettingsKeys(keys: string[], options?: { force?: boolean }) {
         if (!Array.isArray(keys)) return;
         const force = !!(options && options.force === true);
         for (const key of keys) {
@@ -829,19 +869,20 @@ export function init() {
         }
     }
 
-    function _markUserDirtySettings(options) {
+    function _markUserDirtySettings(options?: { rollBaseline?: boolean }) {
         const rollBaseline = !(options && options.rollBaseline === false);
         const current = getConversationSettings();
-        if (_settingsBaseline) {
+        const baseline = _settingsBaseline;
+        if (baseline) {
             const keys = new Set(
-                Object.keys(current).concat(Object.keys(_settingsBaseline))
+                Object.keys(current).concat(Object.keys(baseline))
             );
             keys.forEach((key) => {
                 const cur = Object.prototype.hasOwnProperty.call(current, key)
                     ? current[key]
                     : undefined;
-                const base = Object.prototype.hasOwnProperty.call(_settingsBaseline, key)
-                    ? _settingsBaseline[key]
+                const base = Object.prototype.hasOwnProperty.call(baseline, key)
+                    ? baseline[key]
                     : undefined;
                 if (cur !== base) {
                     _dirtySettingsKeys.add(key);
@@ -905,7 +946,7 @@ export function init() {
         return _lastSharedWriteId;
     }
 
-    function _nextAsrDecisionWriteId(envelopeWriteId) {
+    function _nextAsrDecisionWriteId(envelopeWriteId: number) {
         const decisionFloor = Math.max(
             _asrDecisionWriteIdFloor,
             _lastAsrDecision
@@ -929,8 +970,8 @@ export function init() {
      * skipServerSync) BEFORE its userInitiated sync runs _markUserDirtySettings,
      * so at write time the diff is the only evidence the key was just toggled.
      */
-    function _collectExplicitSharedKeys(snapshot) {
-        const keys = [];
+    function _collectExplicitSharedKeys(snapshot: Snapshot) {
+        const keys: string[] = [];
         _SHARED_SETTINGS_KEYS.forEach((key) => {
             if (!Object.prototype.hasOwnProperty.call(snapshot, key)) return;
             const divergedFromBaseline = !!_settingsBaseline
@@ -943,7 +984,7 @@ export function init() {
         return keys;
     }
 
-    function _settingDivergedFromBaseline(snapshot, key) {
+    function _settingDivergedFromBaseline(snapshot: Snapshot, key: string) {
         return !!_settingsBaseline
             && Object.prototype.hasOwnProperty.call(_settingsBaseline, key)
             && _settingsBaseline[key] !== snapshot[key];
@@ -964,12 +1005,12 @@ export function init() {
      * handshake, and POSTs the wrong value back on its next full sync.
      */
     function _writeSharedSettings(
-        snapshot,
-        explicitKeys,
-        pendingRecovery,
-        serverAuthoritativeKeys
+        snapshot: Snapshot,
+        explicitKeys: string[],
+        pendingRecovery?: boolean,
+        serverAuthoritativeKeys?: string[] | null
     ) {
-        const payload = Object.assign({}, snapshot);
+        const payload: Snapshot = Object.assign({}, snapshot);
         payload[_SHARED_WRITE_META_KEY] = {
             writeId: _nextSharedWriteId(),
             writerId: _SHARED_WRITER_ID,
@@ -991,7 +1032,7 @@ export function init() {
         // newer than an explicit edit the sender never observed.
         if (Array.isArray(serverAuthoritativeKeys)
             && serverAuthoritativeKeys.length > 0
-            && Number.isInteger(_conversationSettingsRevision)) {
+            && _isInteger(_conversationSettingsRevision)) {
             ownMeta.serverRevision = _conversationSettingsRevision;
             ownMeta.serverAuthoritativeKeys =
                 serverAuthoritativeKeys.slice();
@@ -1000,7 +1041,7 @@ export function init() {
             // but the merge envelope did not produce any of these field values.
             for (const key of ownMeta.serverAuthoritativeKeys) {
                 _knownServerKeyRevisions[key] = Math.max(
-                    Number.isInteger(_knownServerKeyRevisions[key])
+                    _isInteger(_knownServerKeyRevisions[key])
                         ? _knownServerKeyRevisions[key]
                         : 0,
                     ownMeta.serverRevision
@@ -1079,17 +1120,17 @@ export function init() {
 
     const _SETTINGS_SYNC_BUS_TOPIC = 'settings-sync';
     const _SETTINGS_SYNC_BUS_KIND = 'conversation-snapshot';
-    let _boundSettingsSyncBus = null;
-    let _unsubscribeSettingsSyncBus = null;
+    let _boundSettingsSyncBus: SettingsBus | null = null;
+    let _unsubscribeSettingsSyncBus: (() => void) | null = null;
     let _settingsSyncBusDomReadyBound = false;
-    const _seenIncomingSnapshotTransports = new Map();
-    const _deferredPendingSharedSnapshots = new Map();
-    let _boundDeferredPendingStore = null;
-    let _deferredPendingStoreUnsub = null;
+    const _seenIncomingSnapshotTransports = new Map<string, 'bus' | 'storage'>();
+    const _deferredPendingSharedSnapshots = new Map<string, DeferredSnapshot>();
+    let _boundDeferredPendingStore: SettingsStore | null = null;
+    let _deferredPendingStoreUnsub: (() => void) | null = null;
     let _deferredPendingEventBound = false;
     let _deferredPendingReplaying = false;
 
-    function _rememberIncomingSnapshotTransport(dedupKey, transport) {
+    function _rememberIncomingSnapshotTransport(dedupKey: string, transport: 'bus' | 'storage') {
         if (!dedupKey) return true;
         const prev = _seenIncomingSnapshotTransports.get(dedupKey);
         if (prev && (prev !== transport || transport === 'bus')) {
@@ -1098,12 +1139,12 @@ export function init() {
         _seenIncomingSnapshotTransports.set(dedupKey, transport);
         if (_seenIncomingSnapshotTransports.size > 64) {
             const oldest = _seenIncomingSnapshotTransports.keys().next().value;
-            _seenIncomingSnapshotTransports.delete(oldest);
+            if (oldest !== undefined) _seenIncomingSnapshotTransports.delete(oldest);
         }
         return true;
     }
 
-    function _publishSharedSettingsOverBus(payload) {
+    function _publishSharedSettingsOverBus(payload: Snapshot) {
         const bus = _ensureSettingsSyncBus();
         if (!bus || typeof bus.publish !== 'function') return;
         try {
@@ -1120,18 +1161,17 @@ export function init() {
         }
     }
 
-    function _extractSharedKeyProvenance(meta, key) {
-        if (!meta) return null;
+    function _extractSharedKeyProvenance(meta: ParsedMeta, key: string) {
         const isExplicit = Array.isArray(meta.changedKeys) && meta.changedKeys.indexOf(key) !== -1;
-        const isServerAuth = Number.isInteger(meta.serverRevision)
+        const isServerAuth = _isInteger(meta.serverRevision)
             && Array.isArray(meta.serverAuthoritativeKeys)
             && meta.serverAuthoritativeKeys.indexOf(key) !== -1;
         const serverRev = isServerAuth
             ? meta.serverRevision
-            : (meta.serverKeyRevisions && Number.isInteger(meta.serverKeyRevisions[key])
+            : (meta.serverKeyRevisions && _isInteger(meta.serverKeyRevisions[key])
                 ? meta.serverKeyRevisions[key]
                 : null);
-        let token = null;
+        let token: WriteToken | null = null;
         if (key === 'independentAsrEnabled') {
             if (meta.asrDecision) {
                 token = { writeId: meta.asrDecision.writeId, writerId: meta.asrDecision.writerId || '' };
@@ -1153,7 +1193,7 @@ export function init() {
                 known
                 && known.writeId === meta.writeId
                 && (known.writerId || '') === (meta.writerId || '')
-                && Number.isInteger(known.confirmedRevision)
+                && _isInteger(known.confirmedRevision)
             ) {
                 token.confirmedRevision = known.confirmedRevision;
             }
@@ -1162,73 +1202,69 @@ export function init() {
         } else if (!meta.knownKeyWritesPresent && !isServerAuth) {
             token = { writeId: meta.writeId, writerId: meta.writerId || '' };
         }
-        return {
-            isExplicit,
-            isServerAuth,
-            serverRev,
-            token
-        };
+        return isServerAuth && serverRev !== null
+            ? { isExplicit, isServerAuth: true, serverRev, token } as const
+            : { isExplicit, isServerAuth: false, serverRev, token } as const;
     }
 
-    function _compareSharedKeyProvenance(key, candMeta, prevMeta) {
-        if (candMeta && !prevMeta) return 1;
-        if (!candMeta && prevMeta) return -1;
-        if (!candMeta && !prevMeta) return 0;
+    function _compareSharedKeyProvenance(key: string, candMeta: ParsedMeta | null, prevMeta: ParsedMeta | null) {
+        if (!candMeta) return prevMeta ? -1 : 0;
+        if (!prevMeta) return 1;
         const cand = _extractSharedKeyProvenance(candMeta, key);
         const prev = _extractSharedKeyProvenance(prevMeta, key);
         if (cand.isServerAuth && !prev.isServerAuth) {
-            if (prev.token && !Number.isInteger(prev.token.confirmedRevision)) return -1;
-            if (prev.token && Number.isInteger(prev.token.confirmedRevision) && cand.serverRev < prev.token.confirmedRevision) return -1;
-            if (Number.isInteger(prev.serverRev) && cand.serverRev < prev.serverRev) return -1;
-            if (Number.isInteger(prev.serverRev) && cand.serverRev === prev.serverRev) return 0;
+            if (prev.token && !_isInteger(prev.token.confirmedRevision)) return -1;
+            if (prev.token && _isInteger(prev.token.confirmedRevision) && cand.serverRev < prev.token.confirmedRevision) return -1;
+            if (_isInteger(prev.serverRev) && cand.serverRev < prev.serverRev) return -1;
+            if (_isInteger(prev.serverRev) && cand.serverRev === prev.serverRev) return 0;
             return 1;
         }
         if (prev.isServerAuth && !cand.isServerAuth) {
-            if (cand.token && !Number.isInteger(cand.token.confirmedRevision)) return 1;
-            if (cand.token && Number.isInteger(cand.token.confirmedRevision) && prev.serverRev < cand.token.confirmedRevision) return 1;
-            if (Number.isInteger(cand.serverRev) && prev.serverRev < cand.serverRev) return 1;
-            if (Number.isInteger(cand.serverRev) && prev.serverRev === cand.serverRev) return 0;
+            if (cand.token && !_isInteger(cand.token.confirmedRevision)) return 1;
+            if (cand.token && _isInteger(cand.token.confirmedRevision) && prev.serverRev < cand.token.confirmedRevision) return 1;
+            if (_isInteger(cand.serverRev) && prev.serverRev < cand.serverRev) return 1;
+            if (_isInteger(cand.serverRev) && prev.serverRev === cand.serverRev) return 0;
             return -1;
         }
         if (cand.isServerAuth && prev.isServerAuth && cand.serverRev !== prev.serverRev) {
             return cand.serverRev > prev.serverRev ? 1 : -1;
         }
-        if (cand.token && Number.isInteger(cand.token.confirmedRevision)
-            && Number.isInteger(prev.serverRev)
+        if (cand.token && _isInteger(cand.token.confirmedRevision)
+            && _isInteger(prev.serverRev)
             && cand.token.confirmedRevision < prev.serverRev) {
             return -1;
         }
-        if (prev.token && Number.isInteger(prev.token.confirmedRevision)
-            && Number.isInteger(cand.serverRev)
+        if (prev.token && _isInteger(prev.token.confirmedRevision)
+            && _isInteger(cand.serverRev)
             && prev.token.confirmedRevision < cand.serverRev) {
             return 1;
         }
         if (cand.token && prev.token) {
             if (_sharedWriteTokenOutranks(cand.token, prev.token)) return 1;
             if (_sharedWriteTokenOutranks(prev.token, cand.token)) return -1;
-            if (Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev) && cand.serverRev !== prev.serverRev) {
+            if (_isInteger(cand.serverRev) && _isInteger(prev.serverRev) && cand.serverRev !== prev.serverRev) {
                 return cand.serverRev > prev.serverRev ? 1 : -1;
             }
-            if (Number.isInteger(cand.serverRev) && !Number.isInteger(prev.serverRev)) return 1;
-            if (!Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev)) return -1;
+            if (_isInteger(cand.serverRev) && !_isInteger(prev.serverRev)) return 1;
+            if (!_isInteger(cand.serverRev) && _isInteger(prev.serverRev)) return -1;
             if (cand.isExplicit !== prev.isExplicit) return cand.isExplicit ? 1 : -1;
-            const candConf = Number.isInteger(cand.token.confirmedRevision) ? cand.token.confirmedRevision : -1;
-            const prevConf = Number.isInteger(prev.token.confirmedRevision) ? prev.token.confirmedRevision : -1;
+            const candConf = _isInteger(cand.token.confirmedRevision) ? cand.token.confirmedRevision : -1;
+            const prevConf = _isInteger(prev.token.confirmedRevision) ? prev.token.confirmedRevision : -1;
             if (candConf !== prevConf) return candConf > prevConf ? 1 : -1;
             return 0;
         }
         if (cand.token && !prev.token) return 1;
         if (!cand.token && prev.token) return -1;
-        if (Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev) && cand.serverRev !== prev.serverRev) {
+        if (_isInteger(cand.serverRev) && _isInteger(prev.serverRev) && cand.serverRev !== prev.serverRev) {
             return cand.serverRev > prev.serverRev ? 1 : -1;
         }
-        if (Number.isInteger(cand.serverRev) && !Number.isInteger(prev.serverRev)) return 1;
-        if (!Number.isInteger(cand.serverRev) && Number.isInteger(prev.serverRev)) return -1;
+        if (_isInteger(cand.serverRev) && !_isInteger(prev.serverRev)) return 1;
+        if (!_isInteger(cand.serverRev) && _isInteger(prev.serverRev)) return -1;
         if (cand.isExplicit !== prev.isExplicit) return cand.isExplicit ? 1 : -1;
         return 0;
     }
 
-    function _mergeMirroredSharedWriteMeta(existing, existingMeta, settings, meta, wroteKeys, fullAccept) {
+    function _mergeMirroredSharedWriteMeta(existing: Snapshot | null, existingMeta: ParsedMeta | null, settings: Snapshot, meta: ParsedMeta | null, wroteKeys: ReadonlySet<string>, fullAccept: boolean): SharedWriteMeta | null {
         const rawIncomingMeta = settings && settings[_SHARED_WRITE_META_KEY];
         if (!meta || !rawIncomingMeta || typeof rawIncomingMeta !== 'object') {
             return existing && existing[_SHARED_WRITE_META_KEY] ? existing[_SHARED_WRITE_META_KEY] : null;
@@ -1242,7 +1278,7 @@ export function init() {
         const existingWriteId = existingMeta ? existingMeta.writeId : 0;
         const incomingWriteId = meta.writeId;
         const advanceEnvelope = !existingMeta || incomingWriteId >= existingWriteId;
-        const nextKnownKeyWrites = {};
+        const nextKnownKeyWrites: KeyWrites = {};
         if (existingMeta) {
             for (const key of Object.keys(existingMeta.knownKeyWrites)) {
                 nextKnownKeyWrites[key] = Object.assign({}, existingMeta.knownKeyWrites[key]);
@@ -1259,7 +1295,7 @@ export function init() {
                 }
             }
         }
-        const nextServerKeyRevisions = {};
+        const nextServerKeyRevisions: Revisions = {};
         if (existingMeta) {
             for (const key of Object.keys(existingMeta.serverKeyRevisions)) {
                 nextServerKeyRevisions[key] = existingMeta.serverKeyRevisions[key];
@@ -1274,20 +1310,20 @@ export function init() {
                         writeId: meta.writeId,
                         writerId: meta.writerId || ''
                     };
-                } else if (Number.isInteger(meta.serverRevision)
+                } else if (_isInteger(meta.serverRevision)
                     && meta.serverAuthoritativeKeys.indexOf(key) !== -1) {
                     delete nextKnownKeyWrites[key];
                 }
             }
-            if (meta.serverKeyRevisions && Number.isInteger(meta.serverKeyRevisions[key])) {
+            if (meta.serverKeyRevisions && _isInteger(meta.serverKeyRevisions[key])) {
                 nextServerKeyRevisions[key] = Math.max(
-                    Number.isInteger(nextServerKeyRevisions[key]) ? nextServerKeyRevisions[key] : 0,
+                    _isInteger(nextServerKeyRevisions[key]) ? nextServerKeyRevisions[key] : 0,
                     meta.serverKeyRevisions[key]
                 );
             }
-            if (Number.isInteger(meta.serverRevision) && meta.serverAuthoritativeKeys.indexOf(key) !== -1) {
+            if (_isInteger(meta.serverRevision) && meta.serverAuthoritativeKeys.indexOf(key) !== -1) {
                 nextServerKeyRevisions[key] = Math.max(
-                    Number.isInteger(nextServerKeyRevisions[key]) ? nextServerKeyRevisions[key] : 0,
+                    _isInteger(nextServerKeyRevisions[key]) ? nextServerKeyRevisions[key] : 0,
                     meta.serverRevision
                 );
             }
@@ -1295,7 +1331,7 @@ export function init() {
         const nextChangedKeys = advanceEnvelope
             ? meta.changedKeys.filter((key) => wroteKeys.has(key))
             : (existingMeta ? existingMeta.changedKeys.filter((key) => !wroteKeys.has(key)) : []);
-        const nextMeta = {
+        const nextMeta: SharedWriteMeta = {
             writeId: Math.max(existingWriteId, incomingWriteId),
             writerId: advanceEnvelope ? (meta.writerId || '') : (existingMeta ? (existingMeta.writerId || '') : ''),
             changedKeys: nextChangedKeys,
@@ -1312,16 +1348,17 @@ export function init() {
             knownKeyWrites: nextKnownKeyWrites,
             serverKeyRevisions: nextServerKeyRevisions
         };
-        const incomingAuthWrote = Number.isInteger(meta.serverRevision)
+        const incomingAuthWrote = _isInteger(meta.serverRevision)
             ? meta.serverAuthoritativeKeys.filter((key) => wroteKeys.has(key))
             : [];
-        const existingRev = existingMeta && Number.isInteger(existingMeta.serverRevision)
+        const existingRev = existingMeta && _isInteger(existingMeta.serverRevision)
             ? existingMeta.serverRevision
             : null;
         const existingAuth = existingMeta && Array.isArray(existingMeta.serverAuthoritativeKeys)
             ? existingMeta.serverAuthoritativeKeys.filter((key) => !wroteKeys.has(key))
             : [];
-        if (incomingAuthWrote.length > 0 && (existingRev === null || meta.serverRevision > existingRev)) {
+        if (incomingAuthWrote.length > 0 && meta.serverRevision !== null
+            && (existingRev === null || meta.serverRevision > existingRev)) {
             nextMeta.serverRevision = meta.serverRevision;
             nextMeta.serverAuthoritativeKeys = incomingAuthWrote;
         } else if (incomingAuthWrote.length > 0 && meta.serverRevision === existingRev) {
@@ -1350,7 +1387,7 @@ export function init() {
         return nextMeta;
     }
 
-    function _mirrorBusSnapshotToIsolatedStorage(settings, incoming, meta) {
+    function _mirrorBusSnapshotToIsolatedStorage(settings: Snapshot, incoming: Snapshot, meta: ParsedMeta | null) {
         if (typeof localStorage === 'undefined' || !localStorage
             || typeof localStorage.getItem !== 'function'
             || typeof localStorage.setItem !== 'function') {
@@ -1358,20 +1395,20 @@ export function init() {
         }
         try {
             const existingRaw = localStorage.getItem('project_neko_settings');
-            const existing = existingRaw ? JSON.parse(existingRaw) : null;
+            const existing: Snapshot | null = existingRaw ? JSON.parse(existingRaw) : null;
             const existingMeta = _readSharedWriteMeta(existing);
             if (existingMeta && !meta) {
                 // 不允许无元数据的旧快照覆写带版本元数据的 localStorage。
                 return;
             }
-            const merged = existing && typeof existing === 'object'
+            const merged: Snapshot = existing && typeof existing === 'object'
                 ? Object.assign({}, existing)
                 : {};
             const candidateKeys = _SHARED_SETTINGS_KEYS.slice();
             if (candidateKeys.indexOf('userLanguage') === -1) {
                 candidateKeys.push('userLanguage');
             }
-            const wroteKeys = new Set();
+            const wroteKeys = new Set<string>();
             for (const key of candidateKeys) {
                 if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
                 const incomingVal = incoming[key];
@@ -1381,7 +1418,7 @@ export function init() {
                     shouldWrite = true;
                 } else if (!existingMeta) {
                     shouldWrite = !hasExistingKey || existing[key] !== incomingVal || !!meta;
-                } else {
+                } else if (meta) {
                     const candProv = _extractSharedKeyProvenance(meta, key);
                     const prevProv = _extractSharedKeyProvenance(existingMeta, key);
                     const sameTokenAlreadyStored = !!(
@@ -1391,16 +1428,16 @@ export function init() {
                         && prevProv.token
                         && _sharedWriteTokensEqual(candProv.token, prevProv.token)
                         && (
-                            !Number.isInteger(candProv.token.confirmedRevision)
+                            !_isInteger(candProv.token.confirmedRevision)
                             || (
-                                Number.isInteger(prevProv.token.confirmedRevision)
+                                _isInteger(prevProv.token.confirmedRevision)
                                 && prevProv.token.confirmedRevision >= candProv.token.confirmedRevision
                             )
                         )
                         && (
-                            !Number.isInteger(candProv.serverRev)
+                            !_isInteger(candProv.serverRev)
                             || (
-                                Number.isInteger(prevProv.serverRev)
+                                _isInteger(prevProv.serverRev)
                                 && prevProv.serverRev >= candProv.serverRev
                             )
                         )
@@ -1449,7 +1486,7 @@ export function init() {
         } catch (_) { }
     }
 
-    function _isSharedKeyPendingInStore(store, sharedKey) {
+    function _isSharedKeyPendingInStore(store: SettingsStore | null, sharedKey: string) {
         if (!store || typeof store.isPending !== 'function') return false;
         if (store.isPending(sharedKey)) return true;
         if (sharedKey === 'focusModeEnabled' && store.isPending('allowInterrupt')) return true;
@@ -1457,14 +1494,14 @@ export function init() {
         return false;
     }
 
-    function _sharedKeysForStoreKey(storeKey) {
+    function _sharedKeysForStoreKey(storeKey: string | null | undefined) {
         if (storeKey === 'allowInterrupt') return ['focusModeEnabled'];
         if (storeKey === 'privacyMode') return ['proactiveVisionEnabled'];
         if (typeof storeKey === 'string' && storeKey) return [storeKey];
         return [];
     }
 
-    function _replaySettledPendingSharedSnapshots(settledDetail) {
+    function _replaySettledPendingSharedSnapshots(settledDetail: StoreChange | null) {
         if (_deferredPendingReplaying || _deferredPendingSharedSnapshots.size === 0) return;
         const store = _settingsStore();
         // 本窗写入以 ok: true 落定时，丢弃排队中的无元数据旧快照，防止无版本旧包盲覆写刚成功的本窗写入。
@@ -1477,14 +1514,14 @@ export function init() {
                 }
             }
         }
-        const readyByGroup = new Map();
+        const readyByGroup = new Map<string, ReplayGroup>();
         for (const [sharedKey, entry] of Array.from(_deferredPendingSharedSnapshots.entries())) {
             if (_isSharedKeyPendingInStore(store, sharedKey)) continue;
             _deferredPendingSharedSnapshots.delete(sharedKey);
             const groupKey = `${entry.fromBus ? '1' : '0'}:${entry.raw}`;
             let group = readyByGroup.get(groupKey);
             if (!group) {
-                group = { raw: entry.raw, fromBus: entry.fromBus, keys: new Set() };
+                group = { raw: entry.raw, fromBus: entry.fromBus, keys: new Set<string>() };
                 readyByGroup.set(groupKey, group);
             }
             group.keys.add(sharedKey);
@@ -1524,14 +1561,15 @@ export function init() {
         }
         if (!_deferredPendingEventBound && typeof window.addEventListener === 'function') {
             _deferredPendingEventBound = true;
-            window.addEventListener('neko:settings-changed', function (evt) {
+            window.addEventListener('neko:settings-changed', function (event) {
+                const evt = event as CustomEvent<StoreChange>;
                 if (evt && evt.detail && evt.detail.external === true) return;
                 _replaySettledPendingSharedSnapshots(evt && evt.detail ? evt.detail : null);
             });
         }
     }
 
-    function _deferPendingSharedSnapshot(sharedKey, settingsSnapshot, fromCrossWindowBus, parsedMeta) {
+    function _deferPendingSharedSnapshot(sharedKey: string, settingsSnapshot: Snapshot, fromCrossWindowBus: boolean, parsedMeta?: ParsedMeta | null) {
         if (!sharedKey || !settingsSnapshot || typeof settingsSnapshot !== 'object') return;
         try {
             const candidateMeta = parsedMeta !== undefined ? parsedMeta : _readSharedWriteMeta(settingsSnapshot);
@@ -1551,7 +1589,7 @@ export function init() {
         } catch (_) { }
     }
 
-    function _handleSettingsSyncBusMessage(envelope) {
+    function _handleSettingsSyncBusMessage(envelope: SyncEnvelope) {
         const payload = envelope && envelope.payload;
         if (!payload || typeof payload !== 'object' || payload.kind !== _SETTINGS_SYNC_BUS_KIND) {
             return;
@@ -1567,7 +1605,7 @@ export function init() {
         } catch (_) { }
     }
 
-    function _ensureSettingsSyncBus(explicitBus) {
+    function _ensureSettingsSyncBus(explicitBus?: SettingsBus): SettingsBus | null {
         const candidate = explicitBus || (
             window.nekoCrossWindowBus && typeof window.nekoCrossWindowBus.subscribe === 'function'
                 ? window.nekoCrossWindowBus
@@ -1613,12 +1651,12 @@ export function init() {
      * payloads that carry none — a window still running the previous build —
      * so those keep falling back to the legacy value-difference detection.
      */
-    function _readSharedWriteMeta(settings) {
+    function _readSharedWriteMeta(settings: Snapshot | null): ParsedMeta | null {
         const meta = settings ? settings[_SHARED_WRITE_META_KEY] : null;
         if (!meta || typeof meta !== 'object') return null;
         if (!_isValidAsrWriteId(meta.writeId)) return null;
-        const knownKeyWrites = {};
-        const serverKeyRevisions = {};
+        const knownKeyWrites: KeyWrites = {};
+        const serverKeyRevisions: Revisions = {};
         const rawKnownKeyWrites = meta.knownKeyWrites;
         const knownKeyWritesPresent = !!rawKnownKeyWrites
             && typeof rawKnownKeyWrites === 'object';
@@ -1633,7 +1671,7 @@ export function init() {
                         ? token.writerId
                         : ''
                 };
-                if (Number.isInteger(token.confirmedRevision)
+                if (_isInteger(token.confirmedRevision)
                     && token.confirmedRevision >= 0) {
                     knownKeyWrites[key].confirmedRevision =
                         token.confirmedRevision;
@@ -1646,13 +1684,13 @@ export function init() {
             for (const key of Object.keys(rawServerKeyRevisions)) {
                 const revision = rawServerKeyRevisions[key];
                 if (_SHARED_SETTINGS_KEYS.indexOf(key) !== -1
-                    && Number.isInteger(revision)
+                    && _isInteger(revision)
                     && revision >= 0) {
                     serverKeyRevisions[key] = revision;
                 }
             }
         }
-        const serverRevision = Number.isInteger(meta.serverRevision)
+        const serverRevision = _isInteger(meta.serverRevision)
             && meta.serverRevision >= 0
             ? meta.serverRevision
             : null;
@@ -1665,7 +1703,7 @@ export function init() {
         if (serverRevision !== null) {
             for (const key of serverAuthoritativeKeys) {
                 serverKeyRevisions[key] = Math.max(
-                    Number.isInteger(serverKeyRevisions[key])
+                    _isInteger(serverKeyRevisions[key])
                         ? serverKeyRevisions[key]
                         : 0,
                     serverRevision
@@ -1754,8 +1792,8 @@ export function init() {
      * (fields absent from the request keep their persisted values), and
      * validates per field, so omitted keys are simply left alone.
      */
-    function _pickDirtySettings(settings) {
-        const partial = {};
+    function _pickDirtySettings(settings: Snapshot) {
+        const partial: Snapshot = {};
         _pendingSettingsKeys.forEach((key) => {
             if (Object.prototype.hasOwnProperty.call(settings, key)) {
                 partial[key] = settings[key];
@@ -1764,7 +1802,7 @@ export function init() {
         return partial;
     }
 
-    function _clearAcknowledgedPendingSettings(payload) {
+    function _clearAcknowledgedPendingSettings(payload: Snapshot) {
         const current = getConversationSettings();
         for (const key of Object.keys(payload)) {
             // A later local edit may have happened while this POST was in
@@ -1777,8 +1815,8 @@ export function init() {
         }
     }
 
-    function _settingsChangedSince(snapshot, mutationVersion) {
-        const changedKeys = new Set();
+    function _settingsChangedSince(snapshot: Snapshot, mutationVersion: number) {
+        const changedKeys = new Set<string>();
         const current = getConversationSettings();
         const keys = new Set(Object.keys(snapshot).concat(Object.keys(current)));
         keys.forEach((key) => {
@@ -1797,7 +1835,7 @@ export function init() {
     }
 
     function _etagKeyMutationVersionsSnapshot() {
-        const snapshot = {};
+        const snapshot: Revisions = {};
         _SHARED_SETTINGS_KEYS.forEach((key) => {
             snapshot[key] =
                 _conversationSettingsEtagKeyMutationVersions[key] || 0;
@@ -1805,8 +1843,8 @@ export function init() {
         return snapshot;
     }
 
-    function _crossWindowSettingsNewerThanEtag(etagKeyMutationVersions) {
-        const changedKeys = new Set();
+    function _crossWindowSettingsNewerThanEtag(etagKeyMutationVersions: Revisions) {
+        const changedKeys = new Set<string>();
         _SHARED_SETTINGS_KEYS.forEach((key) => {
             if ((_crossWindowKeyMutationVersions[key] || 0)
                 > (etagKeyMutationVersions[key] || 0)) {
@@ -1823,18 +1861,18 @@ export function init() {
     // another window does not overwrite a newer server value on retry. A
     // write without a confirmed revision (unconfirmed, or this window's own
     // edit) cannot be ordered against the server and is left to the caller.
-    function _confirmedValueSupersededOnServer(key, serverSettings, serverRevision) {
+    function _confirmedValueSupersededOnServer(key: string, serverSettings: Snapshot | null | undefined, serverRevision: number | null | undefined) {
         if (key === 'independentAsrEnabled') return false;
         if (!serverSettings || typeof serverSettings !== 'object'
-            || !Number.isInteger(serverRevision)) return false;
+            || !_isInteger(serverRevision)) return false;
         if (!Object.prototype.hasOwnProperty.call(serverSettings, key)) return false;
         const token = _knownSharedKeyWrites[key];
-        if (!token || !Number.isInteger(token.confirmedRevision)) return false;
+        if (!token || !_isInteger(token.confirmedRevision)) return false;
         // A delayed 412 can be older than a server value this window has
         // since taken from a server merge; only a snapshot newer than both
         // may replace the current value.
         const localServerRevision = _knownServerKeyRevisions[key];
-        const floor = Number.isInteger(localServerRevision)
+        const floor = _isInteger(localServerRevision)
             ? Math.max(token.confirmedRevision, localServerRevision)
             : token.confirmedRevision;
         return serverRevision > floor
@@ -1851,10 +1889,10 @@ export function init() {
         return false;
     }
 
-    function _markReconciledConversationSettingsRevision(revision) {
-        if (!Number.isInteger(revision)) return;
+    function _markReconciledConversationSettingsRevision(revision: number | null | undefined) {
+        if (!_isInteger(revision)) return;
         if (
-            !Number.isInteger(_reconciledConversationSettingsRevision)
+            !_isInteger(_reconciledConversationSettingsRevision)
             || revision > _reconciledConversationSettingsRevision
         ) {
             _reconciledConversationSettingsRevision = revision;
@@ -1862,9 +1900,9 @@ export function init() {
     }
 
     function _markEtagConfirmedSharedSettings(
-        settingsAtSend,
-        serverSettings,
-        mutationVersionAtSend
+        settingsAtSend: Snapshot,
+        serverSettings: Snapshot | null | undefined,
+        mutationVersionAtSend: number
     ) {
         if (!serverSettings || typeof serverSettings !== 'object') return;
         _SHARED_SETTINGS_KEYS.forEach((key) => {
@@ -1876,7 +1914,7 @@ export function init() {
         });
     }
 
-    function _noteCrossWindowMutations(settings, explicitKeys) {
+    function _noteCrossWindowMutations(settings: Snapshot, explicitKeys: string[] | null) {
         _SHARED_SETTINGS_KEYS.forEach((key) => {
             if (!Object.prototype.hasOwnProperty.call(settings, key)) return;
             // Metadata declares user intent per key, including a same-value
@@ -1894,24 +1932,23 @@ export function init() {
     }
 
     // Preserve existing scheduling behavior except for the dialog-only preference.
-    function hasSharedSchedulingChanges(settings) {
+    function hasSharedSchedulingChanges(settings: Snapshot) {
         return !!settings && _SHARED_SETTINGS_KEYS.some((key) =>
             key !== 'activityContextPromptEnabled'
             && Object.prototype.hasOwnProperty.call(settings, key)
             && S[key] !== settings[key]);
     }
 
-    let _activeSubtitleSyncContext = null;
+    let _activeSubtitleSyncContext: SubtitleSyncOptions | null = null;
 
-    function _buildSubtitleSyncContextForIncomingEvent(incoming, meta, event) {
+    function _buildSubtitleSyncContextForIncomingEvent(incoming: Snapshot, meta: ParsedMeta | null, event: SettingsEvent) {
         const fromBus = !!(event && event._fromCrossWindowBus);
-        const syncWriteTokens = {};
-        const serverAuthoritativeKeys = [];
+        const syncWriteTokens: KeyWrites = {};
+        const serverAuthoritativeKeys: string[] = [];
         if (meta) {
             for (const key of ['subtitleEnabled', 'userLanguage']) {
                 if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
                 const prov = _extractSharedKeyProvenance(meta, key);
-                if (!prov) continue;
                 if (prov.isServerAuth) {
                     serverAuthoritativeKeys.push(key);
                 } else if (prov.token) {
@@ -1930,10 +1967,10 @@ export function init() {
         };
     }
 
-    function applySharedRuntimeSettings(settings) {
+    function applySharedRuntimeSettings(settings: Snapshot) {
         if (!settings || typeof settings !== 'object') return false;
         let changed = false;
-        const changedKeys = [];
+        const changedKeys: string[] = [];
         _SHARED_SETTINGS_KEYS.forEach((key) => {
             if (!Object.prototype.hasOwnProperty.call(settings, key)) return;
             if (S[key] !== settings[key]) {
@@ -1969,7 +2006,7 @@ export function init() {
         if (changed && S.renderQuality) {
             window.cursorFollowPerformanceLevel = U.mapRenderQualityToFollowPerf(S.renderQuality);
         }
-        const subtitlePatch = {};
+        const subtitlePatch: SubtitlePatch = {};
         if (Object.prototype.hasOwnProperty.call(settings, 'subtitleEnabled')
             && typeof settings.subtitleEnabled === 'boolean') {
             subtitlePatch.subtitleEnabled = S.subtitleEnabled;
@@ -1984,7 +2021,7 @@ export function init() {
             && typeof window.nekoSubtitleShared.updateSettings === 'function'
         ) {
             try {
-                const subtitleSyncOptions = { source: 'app-settings-sync' };
+                const subtitleSyncOptions: SubtitleSyncOptions = { source: 'app-settings-sync' };
                 if (_activeSubtitleSyncContext) {
                     if (typeof _activeSubtitleSyncContext.persist === 'boolean') {
                         subtitleSyncOptions.persist = _activeSubtitleSyncContext.persist;
@@ -2048,27 +2085,28 @@ export function init() {
     // explicit local write the server has not confirmed yet, or one it
     // confirmed at a later revision. The storage listener drops such values;
     // sharedSwitchRevokedElsewhere uses the same rule.
-    function _serverSnapshotIsOlderForKey(meta, key) {
+    function _serverSnapshotIsOlderForKey(meta: ParsedMeta, key: string) {
+        if (meta.serverRevision === null) return false;
         const localToken = _knownSharedKeyWrites[key];
         const mergeToken = meta.knownKeyWrites[key];
         let confirmedRevision = localToken
-            && Number.isInteger(localToken.confirmedRevision)
+            && _isInteger(localToken.confirmedRevision)
             ? localToken.confirmedRevision
             : null;
         if (_sharedWriteTokensEqual(localToken, mergeToken)
-            && Number.isInteger(mergeToken.confirmedRevision)) {
+            && _isInteger(mergeToken.confirmedRevision)) {
             confirmedRevision = Math.max(
-                Number.isInteger(confirmedRevision) ? confirmedRevision : 0,
+                _isInteger(confirmedRevision) ? confirmedRevision : 0,
                 mergeToken.confirmedRevision
             );
         }
         const localServerRevision = _knownServerKeyRevisions[key];
-        return !!((Number.isInteger(_conversationSettingsRevision)
+        return !!((_isInteger(_conversationSettingsRevision)
                 && meta.serverRevision < _conversationSettingsRevision)
-            || (localToken && !Number.isInteger(confirmedRevision))
-            || (Number.isInteger(confirmedRevision)
+            || (localToken && !_isInteger(confirmedRevision))
+            || (_isInteger(confirmedRevision)
                 && meta.serverRevision < confirmedRevision)
-            || (Number.isInteger(localServerRevision)
+            || (_isInteger(localServerRevision)
                 && meta.serverRevision < localServerRevision));
     }
 
@@ -2085,8 +2123,8 @@ export function init() {
     // the revoking window's own event, arriving next, settles the same way.
     // An incidental stale "false" another window copied along in an
     // unrelated save is not a choice and is ignored.
-    function _unseenSharedRevocationToken(key) {
-        let stored = null;
+    function _unseenSharedRevocationToken(key: string) {
+        let stored: Snapshot | null = null;
         try {
             const raw = localStorage.getItem('project_neko_settings');
             stored = raw ? JSON.parse(raw) : null;
@@ -2119,10 +2157,10 @@ export function init() {
     // key is server-authoritative in that snapshot and not older than what
     // this window holds, the storage listener's rule). A stale "false" copied
     // along in an unrelated save is neither and does not count.
-    function sharedSwitchRevokedElsewhere(key) {
+    function sharedSwitchRevokedElsewhere(key: string) {
         if (_SHARED_SETTINGS_KEYS.indexOf(key) === -1) return false;
         if (_unseenSharedRevocationToken(key)) return true;
-        let stored = null;
+        let stored: Snapshot | null = null;
         try {
             const raw = localStorage.getItem('project_neko_settings');
             stored = raw ? JSON.parse(raw) : null;
@@ -2132,7 +2170,7 @@ export function init() {
         if (!stored || stored[key] !== false) return false;
         const meta = _readSharedWriteMeta(stored);
         if (!meta || meta.writerId === _SHARED_WRITER_ID) return false;
-        if (!Number.isInteger(meta.serverRevision)
+        if (!_isInteger(meta.serverRevision)
             || meta.serverAuthoritativeKeys.indexOf(key) === -1) return false;
         return !_serverSnapshotIsOlderForKey(meta, key);
     }
@@ -2152,7 +2190,7 @@ export function init() {
     // revocation in localStorage and the server body. Adopt it first, the way
     // the storage listener will once the event arrives. A value this window
     // changed since its last sync is newer intent and stays.
-    function _adoptUnseenVisionRevocation(value) {
+    function _adoptUnseenVisionRevocation(value: boolean) {
         const key = 'proactiveVisionEnabled';
         if (value !== true) return value;
         if (_settingsBaseline
@@ -2247,11 +2285,11 @@ export function init() {
      * 从服务器加载对话设置（异步）
      * 成功时返回设置对象，失败时返回 null
      */
-    async function loadSettingsFromServer(options) {
+    async function loadSettingsFromServer(options?: { bounded?: boolean }): Promise<ServerSnapshot | null> {
         const bounded = !!(options && options.bounded);
         try {
-            let response;
-            let data;
+            let response: Response;
+            let data: SettingsResponse;
             if (bounded) {
                 const res = await _fetchConversationSettingsJsonWithTimeout(
                     '/api/config/conversation-settings',
@@ -2280,7 +2318,7 @@ export function init() {
                 settings: hasSettings ? data.settings : null,
                 telemetryBranch,
                 etag,
-                revision: Number.isInteger(data.revision) ? data.revision : null,
+                revision: _isInteger(data.revision) ? data.revision : null,
                 decisions: data.decisions || null,
                 reset: data.reset === true
             };
@@ -2290,7 +2328,7 @@ export function init() {
         return null;
     }
 
-    function _fetchConversationSettingsJsonWithTimeout(url, options) {
+    function _fetchConversationSettingsJsonWithTimeout(url: string, options: RequestInit): Promise<{ response: Response; data: SettingsResponse }> {
         const AbortControllerCtor =
             (typeof window.AbortController === 'function'
                 && window.AbortController)
@@ -2303,19 +2341,17 @@ export function init() {
         if (abortController) {
             requestOptions.signal = abortController.signal;
         }
-        let timeoutId = null;
-        const timeoutPromise = new Promise((_, reject) => {
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+        const timeoutPromise = new Promise<never>((_, reject) => {
             timeoutId = setTimeout(() => {
                 if (abortController) abortController.abort();
                 reject(new Error('conversation settings request timed out'));
             }, _CONVERSATION_SETTINGS_REQUEST_TIMEOUT_MS);
-            if (timeoutId && typeof timeoutId.unref === 'function') {
-                timeoutId.unref();
-            }
+            _unrefTimer(timeoutId);
         });
         const requestPromise = (async () => {
             const response = await fetch(url, requestOptions);
-            const data = await response.json();
+            const data: SettingsResponse = await response.json();
             return { response, data };
         })();
         return Promise.race([requestPromise, timeoutPromise]).finally(() => {
@@ -2329,7 +2365,7 @@ export function init() {
         return _pendingSettingsKeys.size > 0 || _optimizationDecisionPendingSync === true;
     }
 
-    function _cancelFailedSyncRetry(resetAttempt) {
+    function _cancelFailedSyncRetry(resetAttempt: boolean) {
         if (_syncRetryTimerId !== null) {
             if (typeof clearTimeout === 'function') {
                 clearTimeout(_syncRetryTimerId);
@@ -2370,9 +2406,7 @@ export function init() {
             }
             syncSettingsToServer({ isRetry: true });
         }, delayMs);
-        if (_syncRetryTimerId && typeof _syncRetryTimerId.unref === 'function') {
-            _syncRetryTimerId.unref();
-        }
+        _unrefTimer(_syncRetryTimerId);
     }
 
     function _isHomeTutorialSuppressionActive() {
@@ -2393,7 +2427,7 @@ export function init() {
      *   userInitiated: true——只有这类调用才把设置标记为已水合（S.settingsHydrated）。
      *   非用户发起的调用不传 userInitiated，永远不标记。
      */
-    async function syncSettingsToServer(options) {
+    async function syncSettingsToServer(options?: SyncOptions): Promise<void> {
         const userInitiated = !!(options && options.userInitiated);
         const isRetry = !!(options && options.isRetry);
         const isPendingFlush = !!(options && options.isPendingFlush);
@@ -2501,7 +2535,7 @@ export function init() {
                     )
                         ? Object.assign({}, _lastOptimizationDecision)
                         : null;
-                    const headers = { 'Content-Type': 'application/json' };
+                    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
                     const revisionAtSend = _conversationSettingsRevision;
                     if (_conversationSettingsEtag) {
                         headers['If-Match'] = _conversationSettingsEtag;
@@ -2541,10 +2575,10 @@ export function init() {
                         // concurrent writes using up every attempt drop the sync;
                         // the edit stays pending for retry or next save.
                         if (response.status === 412
-                            && Number.isInteger(data.revision)
-                            && Number.isInteger(_conversationSettingsRevision)
+                            && _isInteger(data.revision)
+                            && _isInteger(_conversationSettingsRevision)
                             && data.revision < _conversationSettingsRevision
-                            && !(Number.isInteger(revisionAtSend)
+                            && !(_isInteger(revisionAtSend)
                                 && data.revision < revisionAtSend)) {
                             if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
                                 continue;
@@ -2554,10 +2588,10 @@ export function init() {
                             return;
                         }
                         if (nextEtag) _conversationSettingsEtag = nextEtag;
-                        if (Number.isInteger(data.revision)) {
+                        if (_isInteger(data.revision)) {
                             _conversationSettingsRevision = data.revision;
                             if (
-                                Number.isInteger(_reconciledConversationSettingsRevision)
+                                _isInteger(_reconciledConversationSettingsRevision)
                                 && data.revision < _reconciledConversationSettingsRevision
                             ) {
                                 _reconciledConversationSettingsRevision = null;
@@ -2661,7 +2695,7 @@ export function init() {
                             });
                         }
                         if (
-                            Number.isInteger(data.revision)
+                            _isInteger(data.revision)
                             && !_hasUnreconciledCrossWindowMutations()
                         ) {
                             _markReconciledConversationSettingsRevision(data.revision);
@@ -2749,10 +2783,10 @@ export function init() {
         }
     }
 
-    function _mergeStringKeyLists(prevList, nextList) {
-        const merged = [];
-        const seen = new Set();
-        const addAll = (list) => {
+    function _mergeStringKeyLists(prevList: string[] | undefined, nextList: string[] | undefined) {
+        const merged: string[] = [];
+        const seen = new Set<string>();
+        const addAll = (list: string[] | undefined) => {
             if (!Array.isArray(list)) return;
             for (const key of list) {
                 if (typeof key !== 'string' || !key || seen.has(key)) continue;
@@ -2765,24 +2799,26 @@ export function init() {
         return merged;
     }
 
-    function _mergeDebouncedSaveOptions(prevOpts, nextOpts) {
+    function _mergeDebouncedSaveOptions(prevOpts: SaveOptions | null, nextOpts: SaveOptions) {
         if (!prevOpts) return nextOpts;
         const merged = Object.assign({}, prevOpts, nextOpts);
         // 只要前后任一次需要同步服务器，就不能降级为 skipServerSync / serverMerged / pendingRecovery
         merged.skipServerSync = !!(prevOpts.skipServerSync && nextOpts.skipServerSync);
         merged.serverMerged = !!(prevOpts.serverMerged && nextOpts.serverMerged);
         merged.pendingRecovery = !!(prevOpts.pendingRecovery && nextOpts.pendingRecovery);
-        const prevHasExplicit = Array.isArray(prevOpts.explicitSharedKeys);
-        const nextHasExplicit = Array.isArray(nextOpts.explicitSharedKeys);
+        const prevExplicit = prevOpts.explicitSharedKeys;
+        const nextExplicit = nextOpts.explicitSharedKeys;
+        const prevHasExplicit = Array.isArray(prevExplicit);
+        const nextHasExplicit = Array.isArray(nextExplicit);
         if (prevHasExplicit && nextHasExplicit) {
             merged.explicitSharedKeys = _mergeStringKeyLists(
                 prevOpts.explicitSharedKeys,
                 nextOpts.explicitSharedKeys
             );
         } else if (prevHasExplicit && nextOpts.serverMerged) {
-            merged.explicitSharedKeys = prevOpts.explicitSharedKeys.slice();
+            merged.explicitSharedKeys = prevExplicit.slice();
         } else if (nextHasExplicit && prevOpts.serverMerged) {
-            merged.explicitSharedKeys = nextOpts.explicitSharedKeys.slice();
+            merged.explicitSharedKeys = nextExplicit.slice();
         } else {
             // 混入普通用户编辑时交由 saveSettings 按 _collectExplicitSharedKeys 自动收集全部待同步键
             delete merged.explicitSharedKeys;
@@ -2803,7 +2839,7 @@ export function init() {
      * 变更驱动的防抖落盘：仅在发生真实设置变更时触发，合并短时间内的连续写入。
      * 不再使用周期性 setInterval 盲推，彻底避免未水合默认值定时覆盖服务端。
      */
-    function scheduleDebouncedSave(options) {
+    function scheduleDebouncedSave(options?: SaveOptions) {
         const opts = options && typeof options === 'object' ? options : {};
         const delayMs = Number.isFinite(Number(opts.debounceMs)) && Number(opts.debounceMs) >= 0
             ? Number(opts.debounceMs)
@@ -2829,9 +2865,7 @@ export function init() {
             _debouncedSaveOptions = null;
             saveSettings(pendingOpts || undefined);
         }, delayMs);
-        if (_debouncedSaveTimerId && typeof _debouncedSaveTimerId.unref === 'function') {
-            _debouncedSaveTimerId.unref();
-        }
+        _unrefTimer(_debouncedSaveTimerId);
     }
 
     /**
@@ -2841,15 +2875,15 @@ export function init() {
      * unsaved local edits are preserved and subsequent saves carry the latest
      * ETag/revision without ever wedging `_syncChainTail`.
      */
-    function refreshFromServer(notice) {
+    function refreshFromServer(notice?: { revision?: number }): Promise<boolean> {
         const runRefresh = async () => {
             await _settingsGetGate;
             try {
-                const noticeRevision = notice && Number.isInteger(notice.revision)
+                const noticeRevision = notice && _isInteger(notice.revision)
                     ? notice.revision
                     : null;
                 if (noticeRevision !== null
-                    && Number.isInteger(_reconciledConversationSettingsRevision)
+                    && _isInteger(_reconciledConversationSettingsRevision)
                     && noticeRevision <= _reconciledConversationSettingsRevision) {
                     return false;
                 }
@@ -2857,9 +2891,9 @@ export function init() {
                 const etagKeyMutationVersionsBeforeGet = _etagKeyMutationVersionsSnapshot();
                 const data = await loadSettingsFromServer({ bounded: true });
                 if (!data) return false;
-                const dataRevision = Number.isInteger(data.revision) ? data.revision : null;
+                const dataRevision = _isInteger(data.revision) ? data.revision : null;
                 if (dataRevision !== null
-                    && Number.isInteger(_conversationSettingsRevision)
+                    && _isInteger(_conversationSettingsRevision)
                     && dataRevision < _conversationSettingsRevision) {
                     return false;
                 }
@@ -2902,7 +2936,7 @@ export function init() {
                     if (!_hasUnreconciledCrossWindowMutations()) {
                         _reconciledConversationSettingsRevision = dataRevision;
                     } else if (
-                        Number.isInteger(_reconciledConversationSettingsRevision)
+                        _isInteger(_reconciledConversationSettingsRevision)
                         && dataRevision < _reconciledConversationSettingsRevision
                     ) {
                         _reconciledConversationSettingsRevision = null;
@@ -2952,7 +2986,7 @@ export function init() {
      *   首启用——避免在 loadSettingsFromServer 拿到 telemetryBranch 之前就把首启本地
      *   默认值写到服务器、回头被自己的 GET 当成「云端已有偏好」，干扰首启决议时序
      */
-    function saveSettings(options) {
+    function saveSettings(options?: SaveOptions) {
         if (options && options.debounce === true) {
             scheduleDebouncedSave(options);
             return;
@@ -3191,7 +3225,7 @@ export function init() {
         S.subtitleEnabled = currentSubtitleEnabled;
         S.userLanguage = currentUserLanguage;
         if (subtitleStore && typeof subtitleStore.updateSettings === 'function') {
-            const subtitleSaveTokens = {};
+            const subtitleSaveTokens: KeyWrites = {};
             const writtenAuthKeys = writtenMeta && Array.isArray(writtenMeta.serverAuthoritativeKeys)
                 ? writtenMeta.serverAuthoritativeKeys
                 : [];
@@ -3249,7 +3283,7 @@ export function init() {
         try {
             const saved = localStorage.getItem('project_neko_settings');
             if (saved) {
-                const settings = JSON.parse(saved);
+                const settings: Snapshot = JSON.parse(saved);
                 // A booting window has by definition already "applied" the
                 // snapshot it is loading, so seed the applied-id floor from it.
                 // Otherwise this window's first write can mint an id at or
@@ -3266,7 +3300,7 @@ export function init() {
                         settings
                     );
                     _rememberSharedKeyWrites(bootMeta.changedKeys, bootMeta, settings);
-                    if (Number.isInteger(bootMeta.serverRevision)) {
+                    if (_isInteger(bootMeta.serverRevision)) {
                         _conversationSettingsRevision =
                             bootMeta.serverRevision;
                         _conversationSettingsEtag =
@@ -3290,7 +3324,7 @@ export function init() {
                     // ordering token and the floor for the next local choice.
                     _adoptAsrDecisionTuple(
                         bootMeta.asrDecision,
-                        Number.isInteger(bootMeta.serverRevision)
+                        _isInteger(bootMeta.serverRevision)
                     );
                 } else if (bootMeta
                     && bootMeta.changedKeys.indexOf('independentAsrEnabled') !== -1) {
@@ -3607,8 +3641,8 @@ export function init() {
                 _settingsMergedFromServer = true;
                 _syncStoreHydrated(true);
                 const serverSnapshotOlderThanCurrent =
-                    Number.isInteger(serverResult.revision)
-                    && Number.isInteger(_conversationSettingsRevision)
+                    _isInteger(serverResult.revision)
+                    && _isInteger(_conversationSettingsRevision)
                     && serverResult.revision < _conversationSettingsRevision;
                 const serverSettings = serverSnapshotOlderThanCurrent
                     ? null
@@ -3625,7 +3659,7 @@ export function init() {
                     && !_pendingSettingsKeys.has('independentAsrEnabled')
                     && (_crossWindowKeyMutationVersions.independentAsrEnabled || 0)
                         <= mutationVersionAtGetStart;
-                if (resetReplacesAsrDecision) {
+                if (resetReplacesAsrDecision && typeof serverSettings.independentAsrEnabled === 'boolean') {
                     _rebaseAsrDecisionForReset(
                         rawServerAsrDecision,
                         serverSettings.independentAsrEnabled
@@ -3649,17 +3683,17 @@ export function init() {
                 const serverSnapshotNewerThanCurrent =
                     (!serverSnapshotOlderThanCurrent
                         && serverResult.reset === true)
-                    || (Number.isInteger(serverResult.revision)
-                        && Number.isInteger(_conversationSettingsRevision)
+                    || (_isInteger(serverResult.revision)
+                        && _isInteger(_conversationSettingsRevision)
                         && serverResult.revision > _conversationSettingsRevision);
                 const shouldAdoptServerVersion =
-                    !Number.isInteger(_conversationSettingsRevision)
-                    || (Number.isInteger(serverResult.revision)
+                    !_isInteger(_conversationSettingsRevision)
+                    || (_isInteger(serverResult.revision)
                         && serverResult.revision
                             >= _conversationSettingsRevision);
                 if (serverResult.etag && shouldAdoptServerVersion) {
                     _conversationSettingsEtag = serverResult.etag;
-                    if (Number.isInteger(serverResult.revision)) {
+                    if (_isInteger(serverResult.revision)) {
                         _conversationSettingsRevision = serverResult.revision;
                     }
                     _SHARED_SETTINGS_KEYS.forEach((key) => {
@@ -3667,7 +3701,7 @@ export function init() {
                             mutationVersionAtGetStart;
                     });
                     if (
-                        Number.isInteger(serverResult.revision)
+                        _isInteger(serverResult.revision)
                         && !_hasUnreconciledCrossWindowMutations()
                     ) {
                         _markReconciledConversationSettingsRevision(serverResult.revision);
@@ -3693,7 +3727,7 @@ export function init() {
                     shouldReschedule = true;
                 }
 
-                const acceptedSharedSettings = {};
+                const acceptedSharedSettings: Snapshot = {};
                 if (serverSettings) {
                     // Field-level merge (Codex P2): apply server values to the
                     // keys the user never touched, preserve the dirty ones. A
@@ -3883,7 +3917,7 @@ export function init() {
             // the catch keeps the gate non-rejecting if the merge throws.
             _settingsGetGate = Promise.race([
                 mergeSettled.catch(() => { }),
-                new Promise((resolve) => { setTimeout(resolve, SETTINGS_GET_GATE_TIMEOUT_MS); })
+                new Promise<void>((resolve) => { setTimeout(resolve, SETTINGS_GET_GATE_TIMEOUT_MS); })
             ]);
         } catch (error) {
             console.error('服务器设置同步启动失败:', error);
@@ -3898,10 +3932,10 @@ export function init() {
 
     // ======================== 初始化调用 ========================
 
-    function _handleIncomingSharedSettingsEvent(event) {
+    function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {
         if (event.key !== 'project_neko_settings' || !event.newValue) return;
         try {
-            const settings = JSON.parse(event.newValue);
+            const settings: Snapshot = JSON.parse(event.newValue);
             // Cross-window independent-ASR flips are authoritative (Codex P2):
             // detect the flip BEFORE applySharedRuntimeSettings mutates S.
             const meta = _readSharedWriteMeta(settings);
@@ -4177,7 +4211,7 @@ export function init() {
                     const localToken = _knownSharedKeyWrites[key];
                     const mergeToken = meta.knownKeyWrites[key];
                     const serverAuthoritative =
-                        Number.isInteger(meta.serverRevision)
+                        _isInteger(meta.serverRevision)
                         && meta.serverAuthoritativeKeys.indexOf(key) !== -1;
                     if (serverAuthoritative) {
                         if (_serverSnapshotIsOlderForKey(meta, key)) {
@@ -4200,8 +4234,8 @@ export function init() {
                     // value is newer, not a stale copy.
                     const senderServerRevision = meta.serverKeyRevisions[key];
                     const senderKnowsNewerServer =
-                        Number.isInteger(senderServerRevision)
-                        && Number.isInteger(_knownServerKeyRevisions[key])
+                        _isInteger(senderServerRevision)
+                        && _isInteger(_knownServerKeyRevisions[key])
                         && senderServerRevision > _knownServerKeyRevisions[key];
                     if (!senderKnowsNewerServer
                         && _keyTokenPredatesServerFloor(key, mergeToken)) {
@@ -4230,11 +4264,11 @@ export function init() {
                 for (const key of _SHARED_SETTINGS_KEYS) {
                     if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
                     if (meta.changedKeys.indexOf(key) !== -1) continue;
-                    const serverAuth = Number.isInteger(meta.serverRevision)
+                    const serverAuth = _isInteger(meta.serverRevision)
                         && meta.serverAuthoritativeKeys.indexOf(key) !== -1;
                     if (serverAuth) continue;
                     if (meta.knownKeyWrites && meta.knownKeyWrites[key]) continue;
-                    if (meta.serverKeyRevisions && Number.isInteger(meta.serverKeyRevisions[key])) continue;
+                    if (meta.serverKeyRevisions && _isInteger(meta.serverKeyRevisions[key])) continue;
                     if (incoming === settings) incoming = Object.assign({}, settings);
                     delete incoming[key];
                 }
@@ -4271,8 +4305,8 @@ export function init() {
                     }
                 }
             }
-            const pendingKeysToReassert = [];
-            const supersededPendingKeys = [];
+            const pendingKeysToReassert: string[] = [];
+            const supersededPendingKeys: string[] = [];
             if (meta) {
                 // Keep this as for...of: static listener-contract tests slice
                 // at the first callback terminator.
@@ -4287,12 +4321,12 @@ export function init() {
                         meta.changedKeys.indexOf(key) !== -1;
                     const incomingHasKey = Object.prototype.hasOwnProperty.call(incoming, key);
                     const isSubtitlePendingKey = key === 'subtitleEnabled' || key === 'userLanguage';
-                    const incomingSubtitleProv = isSubtitlePendingKey ? _extractSharedKeyProvenance(meta, key) : null;
+                    const incomingSubtitleProv = isSubtitlePendingKey && meta ? _extractSharedKeyProvenance(meta, key) : null;
                     const incomingSubtitleConfirmed = !!(
                         incomingSubtitleProv
                         && (
                             incomingSubtitleProv.isServerAuth
-                            || (incomingSubtitleProv.token && Number.isInteger(incomingSubtitleProv.token.confirmedRevision))
+                            || (incomingSubtitleProv.token && _isInteger(incomingSubtitleProv.token.confirmedRevision))
                         )
                     );
                     const incomingSubtitleSameValueUnconfirmed = isSubtitlePendingKey
@@ -4370,8 +4404,8 @@ export function init() {
                         }, incoming);
                     }
                 }
-                if (Number.isInteger(meta.serverRevision)) {
-                    if (!Number.isInteger(_conversationSettingsRevision)
+                if (_isInteger(meta.serverRevision)) {
+                    if (!_isInteger(_conversationSettingsRevision)
                         || meta.serverRevision > _conversationSettingsRevision) {
                         _conversationSettingsRevision = meta.serverRevision;
                         _conversationSettingsEtag =
@@ -4414,7 +4448,7 @@ export function init() {
                 && incoming.independentAsrEnabled === meta.asrDecision.value) {
                 _adoptAsrDecisionTuple(
                     meta.asrDecision,
-                    Number.isInteger(meta.serverRevision)
+                    _isInteger(meta.serverRevision)
                 );
             }
             // Roll the dirty-diff baseline for every key just adopted from
@@ -4455,7 +4489,7 @@ export function init() {
                             prov
                             && (
                                 prov.isServerAuth
-                                || (prov.token && Number.isInteger(prov.token.confirmedRevision))
+                                || (prov.token && _isInteger(prov.token.confirmedRevision))
                             )
                         );
                         if (confirmedOrServer || _subtitleBusRolledBaselineKeys.get(key) !== S[key]) {
@@ -4592,7 +4626,7 @@ export function init() {
         };
         window.addEventListener('online', retryFailedSyncOnResume);
         window.addEventListener('neko:home-tutorial-features-suppressed', function (event) {
-            const detail = event && event.detail ? event.detail : null;
+            const detail = (event as CustomEvent<{ active?: boolean }>)?.detail;
             if (!detail || detail.active !== false) return;
             if (_isHomeTutorialSuppressionActive()) return;
             if (!(_hasFailedServerSync || _hasTutorialDeferredSync)) return;
@@ -4605,15 +4639,15 @@ export function init() {
             window.nekoSubtitleShared && typeof window.nekoSubtitleShared.SETTINGS_EVENT === 'string'
         ) ? window.nekoSubtitleShared.SETTINGS_EVENT : 'neko-subtitle-settings-change';
         window.addEventListener(subtitleSettingsEventName, function (event) {
-            const detail = event && event.detail ? event.detail : null;
+            const detail = (event as CustomEvent<SubtitleChange>)?.detail;
             if (!detail || (detail.source !== 'subtitle-bus-sync' && detail.source !== 'subtitle-storage-sync')) {
                 return;
             }
             const changedKeys = Array.isArray(detail.changedKeys) ? detail.changedKeys : [];
             const state = detail.state && typeof detail.state === 'object' ? detail.state : null;
             if (!state || !changedKeys.length) return;
-            const appliedKeys = [];
-            const storeNotifyKeys = [];
+            const appliedKeys: string[] = [];
+            const storeNotifyKeys: string[] = [];
             let removedPending = false;
             const incomingTokens = detail.keyWriteTokens && typeof detail.keyWriteTokens === 'object'
                 ? detail.keyWriteTokens
@@ -4786,21 +4820,22 @@ export function init() {
 
     // ======================== 导出 ========================
 
-    mod.saveSettings = saveSettings;
-    mod.markUserDirtySettingsKeys = markUserDirtySettingsKeys;
-    mod.scheduleDebouncedSave = scheduleDebouncedSave;
-    mod.flushDebouncedSave = flushDebouncedSave;
-    mod.cancelDebouncedSave = cancelDebouncedSave;
-    mod.connectCrossWindowBus = _ensureSettingsSyncBus;
-    mod.visionConsentForBackend = visionConsentForBackend;
-    mod.sharedSwitchRevokedElsewhere = sharedSwitchRevokedElsewhere;
-    mod.loadSettings = loadSettings;
-    mod.syncSettingsToServer = syncSettingsToServer;
-    mod.refreshFromServer = refreshFromServer;
-    mod.getConversationSettings = getConversationSettings;
-    mod.initProactiveChatScheduler = initProactiveChatScheduler;
-    mod._isUserRegionChina = _isUserRegionChina;
-
+    const mod: SettingsApi = {
+        saveSettings,
+        markUserDirtySettingsKeys,
+        scheduleDebouncedSave,
+        flushDebouncedSave,
+        cancelDebouncedSave,
+        connectCrossWindowBus: _ensureSettingsSyncBus,
+        visionConsentForBackend,
+        sharedSwitchRevokedElsewhere,
+        loadSettings,
+        syncSettingsToServer,
+        refreshFromServer,
+        getConversationSettings,
+        initProactiveChatScheduler,
+        _isUserRegionChina,
+    };
     window.appSettings = mod;
 
     // 与权威 NekoSettingsStore 共享持久化与水合状态桥接（未加载 store 的页面安全跳过）

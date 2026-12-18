@@ -4,7 +4,7 @@ import { init as initDesktopKeys } from './app-settings-desktop-keys';
 import { init as initShellProvider } from './app-settings-shell-provider';
 import { init as initSettingsWindow } from './app-settings-window';
 import { init as initCharacter } from './app-character.js';
-import { init as initSettings } from './app-settings.js';
+import { init as initSettings } from './app-settings';
 import { init as initStorageLocation } from './app-storage-location.js';
 
 export function registerSettingsStoreDomain(registry: AppShellRegistry): void {
