@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { importPairing } from "../../adapters/media/extension/pairing-store.mjs";
 import { getEventListeners, setMaxListeners } from "node:events";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -18,7 +19,14 @@ const build = () => spawnSync(process.execPath, [fileURLToPath(new URL("extensio
 const first = build();
 assert.equal(first.status, 0, first.stderr.toString());
 const read = file => readFileSync(join(out, file), "utf8");
-const worker = read("worker.mjs"), observer = read("observe.js");
+// The worker and player run unmodified apart from substituting their imports
+// with the fixture's paired channel and profile storage.
+const worker = read("worker.mjs").replace(/^import .*;$/gm, "");
+const observer = read("observe.js");
+const invitation = "abcd".repeat(8);
+const preview = { kind: "preview", role: "纪云", invitation, expiresIn: 30000 };
+const consent = { kind: "start", captions: true, analysis: true, invitation };
+const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test("new directory only, eight complete locales, single reader and restricted host", () => {
     assert.notEqual(build().status, 0);
@@ -26,7 +34,8 @@ test("new directory only, eight complete locales, single reader and restricted h
     assert.deepEqual(manifest.permissions, ["activeTab", "scripting"]);
     assert.equal(manifest.incognito, "not_allowed");
     assert.equal(manifest.manifest_version, 3);
-    assert.equal(manifest.version, "0.2.0");
+    assert.ok(read("paired-channel.mjs").length);
+    assert.ok(read("pairing-store.mjs").length);
     for (const key of ["host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"]) {
         assert.equal(manifest[key], undefined);
     }
@@ -38,8 +47,10 @@ test("new directory only, eight complete locales, single reader and restricted h
     for (const locale of ["en", "zh_CN", "zh_TW", "ja", "ko", "pt_BR", "es", "ru"]) {
         const messages = JSON.parse(read("_locales/" + locale + "/messages.json"));
         for (const key of ["name", "description", "idle", "captions", "analysis", "start", "stop",
-            "connecting", "sharing", "unsupported", "offline", "setup"]) {
+            "connecting", "sharing", "unsupported", "offline", "setup", "preview", "checking", "unpaired",
+            "pair", "pairCode", "forget", "badPairing", "storageError", "reselect"]) {
             assert.ok(messages[key].message.trim());
+            if (key === "start" || key === "sharing") assert.match(messages[key].message, /\{role\}/);
         }
     }
 });
@@ -82,7 +93,7 @@ class Element extends EventTarget {
     remove() { this.isConnected = false; }
 }
 
-function fixture({ incognito = false, count = 1, mode = "showing", paused = false } = {}) {
+function fixture({ incognito = false, count = 1, mode = "showing", paused = false, paired = true, refuse = false, failedSave = false } = {}) {
     const id = "test-extension", badge = [], messages = [], sockets = [], overlays = [];
     const workerPort = new Signal(), playerPort = new Signal();
     const scripts = [];
@@ -142,10 +153,10 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
         bufferedAmount = 0;
         sent = [];
         constructor(url) { this.url = url; sockets.push(this); }
-        open() { this.readyState = 1; this.onopen(); }
+        open() { this.readyState = 1; }
         send(text) { this.sent.push(JSON.parse(text)); }
         receive(value) { this.onmessage({ data: JSON.stringify(value) }); }
-        close() { this.readyState = 3; this.onclose(); }
+        close() { this.readyState = 3; this.onclose?.(); }
     }
     const chrome = {
         action: { setBadgeBackgroundColor() {}, setBadgeText: item => badge.push(item.text), setTitle() {} },
@@ -173,19 +184,47 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
             },
         },
     };
-    runInNewContext(worker, { ...common, WebSocket: Socket, chrome });
-    const [panel, controls] = portPair();
-    controls.onMessage.addListener(state => messages.push(state));
-    workerPort.emit(Object.assign(panel, { name: "panel", sender: { id, url: chrome.runtime.getURL("popup.html") } }));
+    let remembered = paired ? "saved" : null;
+    const states = [];
+    runInNewContext(worker, {
+        ...common, WebSocket: Socket, chrome,
+        importPairing: async code => code === "test-code" ? "new" : Promise.reject(),
+        loadPairing: async () => remembered,
+        savePairing: async key => {
+            if (failedSave) throw Error("storage unavailable");
+            remembered = key;
+        },
+        forgetPairing: async () => { remembered = null; },
+        async openPairedChannel(ws, key) {
+            assert.ok(key);
+            if (refuse) throw Error("cannot pair");
+            ws.open();
+            return ws;
+        },
+    });
+    function attachPanel() {
+        const [panel, controls] = portPair();
+        controls.onMessage.addListener(state => { messages.push(state.status); states.push(state); });
+        workerPort.emit(Object.assign(panel, { name: "panel", sender: { id, url: chrome.runtime.getURL("popup.html") } }));
+        return controls;
+    }
+    let controls = attachPanel();
     async function start(captions = true, analysis = true) {
-        const message = { kind: "start", captions, analysis };
-        controls.postMessage(message);
-        await new Promise(resolve => setImmediate(resolve));
-        return sockets[0];
+        await flush();
+        const ws = sockets.at(-1);
+        if (messages.at(-1) === "checking" && ws) ws.receive(preview);
+        controls.postMessage({ kind: "start", captions, analysis, invitation });
+        await flush();
+        return ws;
     }
     return {
+        claimed: () => remembered,
+        closePanel: () => controls.disconnect(),
+        reopen() { controls = attachPanel(); },
+        post: message => controls.postMessage(message),
+        state: () => states.at(-1),
         video, track, document, players, dialogs, sockets, paints, messages, badge, start, scripts, tabs: chrome.tabs,
-        async ready() { const ws = await start(); ws.open(); ws.receive({ kind: "ready" }); return ws; },
+        async ready() { const ws = await start(); ws.receive({ kind: "ready" }); return ws; },
         openPopover(node) {
             popovers.push(node);
             const event = new Event("beforetoggle");
@@ -258,13 +297,13 @@ test("explicit dual consent, no private tabs, no ambiguous player or hidden trac
     await ambiguous.start();
     assert.equal(ambiguous.messages.at(-1), "unsupported");
     assert.equal(ambiguous.reads, 0);
-    assert.equal(ambiguous.sockets.length, 0);
+    assert.equal(ambiguous.sockets[0].sent.length, 0);
     for (const options of [{ incognito: true }, { count: 0 }, { count: 2 }, { mode: "hidden" }]) {
         const app = fixture(options);
         await app.start();
         assert.equal(app.messages.at(-1), "unsupported");
         assert.equal(app.reads, 0);
-        assert.equal(app.sockets.length, 0);
+        assert.ok(app.sockets.every(ws => ws.readyState === 3 && !ws.sent.length));
         if (options.incognito) assert.equal(app.injections, 0);
     }
 });
@@ -273,8 +312,7 @@ test("only after ready, fresh sequence, idle only while paused, stop detaches", 
     const app = fixture({ paused: true });
     const ws = await app.start();
     assert.equal(ws.url, "ws://127.0.0.1:48911/ws/companion/visible");
-    ws.open();
-    assert.deepEqual(ws.sent, [{ kind: "start", captions: true, analysis: true }]);
+    assert.deepEqual(ws.sent, [consent]);
     assert.equal(app.reads, 0);
     assert.deepEqual(app.scripts, ["observe.js"]);
     ws.receive({ kind: "ready" });
@@ -415,7 +453,6 @@ for (const action of ["change", "seek", "pause", "hide", "second-player", "cance
 test("handshake invalidated by replacement, no queued frames or automatic reconnect", async () => {
     const switched = fixture();
     const socket = await switched.start();
-    socket.open();
     switched.video.dispatchEvent(new Event("loadstart"));
     socket.receive({ kind: "ready" });
     assert.equal(switched.reads, 0);
@@ -514,15 +551,25 @@ test("the popup requires both choices for each new sharing session", () => {
     const sent = [];
     worker.onMessage.addListener(message => sent.push(message));
     const nodes = Object.fromEntries(["captions", "analysis", "start", "choices", "status", "stop",
-        "extensionId"].map(id => [id, {}]));
+        "pairCode", "pairing", "forget", "extensionId"].map(id => [id, {}]));
     const form = nodes.choices;
     form.reset = () => { nodes.captions.checked = nodes.analysis.checked = false; };
     form.checkValidity = () => nodes.captions.checked && nodes.analysis.checked;
+    const en = JSON.parse(read("_locales/en/messages.json"));
     runInNewContext(read("popup.mjs"), {
         document: { documentElement: {}, querySelectorAll: () => [], getElementById: id => nodes[id] },
-        chrome: { i18n: { getMessage: key => key, getUILanguage: () => "en" }, runtime: { connect: () => panel } },
+        chrome: { i18n: { getMessage: key => en[key].message, getUILanguage: () => "en" }, runtime: { connect: () => panel } },
     });
-    worker.postMessage("idle");
+    worker.postMessage({ status: "unpaired" });
+    assert.ok(!nodes.pairing.hidden && form.hidden);
+    nodes.pairing.checkValidity = () => true;
+    nodes.pairCode.value = "test-code";
+    nodes.pairing.onsubmit({ preventDefault() {} });
+    assert.equal(nodes.pairCode.value, "");
+    const role = "小花 <&> $&";
+    worker.postMessage({ status: "preview", paired: true, role, invitation });
+    assert.equal(nodes.start.textContent, "Watch with " + role);
+    assert.ok(!form.hidden && nodes.pairing.hidden && !nodes.forget.hidden);
     nodes.captions.checked = true;
     form.onchange();
     assert.equal(nodes.start.disabled, true);
@@ -531,13 +578,16 @@ test("the popup requires both choices for each new sharing session", () => {
     assert.equal(nodes.start.disabled, false);
     form.onsubmit({ preventDefault() {}, submitter: nodes.start });
     assert.equal(nodes.start.disabled, true);
-    worker.postMessage("sharing");
+    worker.postMessage({ status: "sharing", paired: true, role });
+    assert.ok(nodes.status.textContent.includes(role));
     assert.ok(form.hidden && !nodes.stop.hidden);
     nodes.stop.onclick();
-    worker.postMessage("idle");
-    assert.ok(!form.hidden && nodes.stop.hidden && nodes.start.disabled);
+    worker.postMessage({ status: "idle", paired: true });
+    assert.ok(form.hidden && nodes.stop.hidden && nodes.start.disabled);
+    assert.equal(nodes.start.textContent, "");
     assert.ok(!nodes.captions.checked && !nodes.analysis.checked);
-    assert.deepEqual(sent, [{ kind: "start", captions: true, analysis: true }, { kind: "stop" }]);
+    nodes.forget.onclick();
+    assert.deepEqual(sent, [{ kind: "pair", code: "test-code" }, consent, { kind: "stop" }, { kind: "forget" }]);
 });
 
 test("tab switch stops even if the old document stays visible", async () => {
@@ -562,7 +612,7 @@ test("dragging the selected tab out or switching during injection cancels the se
     let n = 5;
     race.tabs.query = async () => [{ id: n++, windowId: 1, incognito: false }];
     await race.start();
-    assert.equal(race.sockets.length, 0);
+    assert.equal(race.sockets[0].readyState, 3);
     assert.equal(race.reads, 0);
 });
 
@@ -603,7 +653,7 @@ test("unrelated fullscreen and hidden containers cannot start or acknowledge", a
         app.document.fullscreenElement = wrapper;
         await app.start();
         assert.equal(app.reads, 0);
-        assert.equal(app.sockets.length, 0);
+        assert.ok(app.sockets.every(ws => ws.readyState === 3 && !ws.sent.length));
     }
 });
 
@@ -696,7 +746,7 @@ test("a hidden player does not enable any fallback source", async () => {
     app.video.isConnected = false;
     await app.start();
     assert.deepEqual(app.scripts, ["observe.js"]);
-    assert.equal(app.sockets.length, 0);
+    assert.ok(app.sockets.every(ws => ws.readyState === 3 && !ws.sent.length));
     assert.equal(app.reads, 0);
 });
 
@@ -774,3 +824,103 @@ for (const layer of ["dialog", "popover"]) {
         });
     }
 }
+
+test("the extension imports a non-exportable key for this profile", async () => {
+    const key = await importPairing("A".repeat(43));
+    assert.equal(key.extractable, false);
+    assert.equal(key.algorithm.name, "HKDF");
+    assert.deepEqual(key.usages, ["deriveKey"]);
+    await assert.rejects(importPairing("invalid"));
+});
+
+test("pairing persists only after the paired host replies and does not start playback", async () => {
+    const app = fixture({ paired: false });
+    await flush();
+    assert.equal(app.state().status, "unpaired");
+    assert.equal(app.sockets.length, 0);
+    app.post({ kind: "pair", code: "test-code" });
+    await flush();
+    assert.equal(app.claimed(), null);
+    const ws = app.sockets[0];
+    ws.receive({ kind: "reselect" });
+    ws.close();
+    await flush();
+    assert.equal(app.claimed(), "new");
+    assert.equal(app.state().status, "reselect");
+    assert.ok(app.state().paired);
+    assert.equal(app.reads + app.injections, 0);
+    app.closePanel();
+    app.reopen();
+    await flush();
+    const next = app.sockets[1];
+    next.receive(preview);
+    assert.equal(app.state().role, preview.role);
+    assert.equal(app.reads + app.injections, 0);
+    await app.start();
+    next.receive({ kind: "ready" });
+    assert.equal(app.state().status, "sharing");
+    app.closePanel();
+    app.reopen();
+    assert.equal(app.sockets.length, 2);
+    assert.equal(app.state().status, "sharing");
+    assert.equal(app.state().role, preview.role);
+    app.post({ kind: "forget" });
+    await flush();
+    assert.equal(app.claimed(), null);
+    assert.equal(next.readyState, 3);
+    assert.equal(app.state().status, "unpaired");
+    assert.equal(app.state().role, undefined);
+});
+
+for (const reason of ["handshake", "missing", "storage", "early-ready"]) {
+    test("no pairing or playback on " + reason, async () => {
+        const app = fixture({ paired: false, refuse: reason === "handshake", failedSave: reason === "storage" });
+        await flush();
+        app.post({ kind: "pair", code: "test-code" });
+        await flush();
+        const ws = app.sockets[0];
+        if (reason === "missing") ws.close();
+        if (reason === "storage") ws.receive(preview);
+        if (reason === "early-ready") ws.receive({ kind: "ready" });
+        await flush();
+        assert.equal(app.claimed(), null);
+        assert.equal(ws.readyState, 3);
+        assert.equal(app.injections + app.reads, 0);
+    });
+}
+
+for (const reason of ["expired", "ambiguous", "replacement", "new-invitation", "tab", "close", "stale-click"]) {
+    test("preview cannot transfer on " + reason, async () => {
+        const app = fixture();
+        await flush();
+        const ws = app.sockets[0];
+        app.post(consent);
+        assert.equal(app.injections, 0);
+        ws.receive(preview);
+        assert.equal(app.state().invitation, invitation);
+        if (reason === "expired") app.tick(preview.expiresIn);
+        if (reason === "ambiguous") ws.receive({ kind: "reselect" });
+        if (reason === "replacement") ws.receive({ ...preview, role: "other" });
+        if (reason === "new-invitation") ws.receive({ ...preview, invitation: "a".repeat(32) });
+        if (reason === "tab") app.tabs.onActivated.emit({ tabId: 66, windowId: 1 });
+        if (reason === "close") app.closePanel();
+        else app.post({ ...consent, invitation: reason === "stale-click" ? "b".repeat(32) : invitation });
+        await flush();
+        assert.equal(ws.readyState, 3);
+        assert.equal(app.injections + app.reads, 0);
+        assert.equal(ws.sent.length, 0);
+    });
+}
+
+test("host rechecks the invitation after consent and before first caption", async () => {
+    const app = fixture();
+    const ws = await app.start();
+    assert.equal(app.reads, 0);
+    ws.receive({ kind: "reselect" });
+    ws.receive({ kind: "ready" });
+    app.tick(125);
+    assert.equal(app.state().status, "reselect");
+    assert.equal(app.state().role, undefined);
+    assert.equal(app.reads, 0);
+    assert.equal(ws.readyState, 3);
+});

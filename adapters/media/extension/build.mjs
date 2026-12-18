@@ -20,7 +20,7 @@ for (const values of Object.values(locales)) {
     }
 }
 await mkdir(out); // Refuse to overwrite an existing tree, including an installed copy.
-for (const file of ["manifest.json", "popup.html", "popup.css", "popup.mjs", "worker.mjs"]) {
+for (const file of ["manifest.json", "popup.html", "popup.css", "popup.mjs", "worker.mjs", "paired-channel.mjs", "pairing-store.mjs"]) {
     await copyFile(source(file), join(out, file));
 }
 await writeFile(join(out, "observe.js"), observer);
