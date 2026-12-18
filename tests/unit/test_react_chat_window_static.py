@@ -41,6 +41,7 @@ STATIC_DARK_MODE_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "cs
 STATIC_INDEX_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "js" / "index.js"
 REACT_CHAT_STYLES_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "styles.css"
 REACT_CHAT_APP_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "App.tsx"
+COMPACT_SOURCE_DIR = REACT_CHAT_APP_PATH.parent / "compact"
 REACT_CHAT_AVATAR_TOOL_MANAGER_PATH = (
     Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "AvatarToolItemManager.tsx"
 )
@@ -924,6 +925,8 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    desktop_source = (COMPACT_SOURCE_DIR / "desktop-layout.ts").read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
 
     metrics_block = script.split("function getCompactSurfaceMetrics()", 1)[1].split(
         "function clampCompactSurfacePosition(left, top, metrics)",
@@ -977,16 +980,16 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     assert "neko:compact-surface-resize-request" in script
     assert "neko:compact-surface-layout-change" in script
     assert "neko:compact-surface-resize-width-change" in script
-    assert "function isDesktopCompactSurfaceLayoutActive()" in app_source
-    assert "document.documentElement.style.removeProperty('--compact-surface-resize-width');" in app_source
+    assert "function isDesktopCompactSurfaceLayoutActive()" in desktop_source
+    assert "document.documentElement.style.removeProperty('--compact-surface-resize-width');" in resize_source
     assert "&& !isDesktopCompactSurfaceLayoutActive()" in app_source
-    assert "const getClampedCompactSurfaceResizeWidthForSide = useCallback" in app_source
-    assert "resizeState.anchorRightScreen - areaLeft" in app_source
-    assert "areaRight - resizeState.anchorLeftScreen" in app_source
-    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(startWidth);" in app_source
-    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(nextWidth);" in app_source
-    assert "if (isDesktopCompactSurfaceLayoutActive()) {\n        setCompactSurfaceResizeWidth(null);" in app_source
-    assert "applyCompactSurfaceResizeWidthVar(null);\n        return;\n      }\n      const resizeState = compactSurfaceResizeStateRef.current;" in app_source
+    assert "const getClampedCompactSurfaceResizeWidthForSide = useCallback" in resize_source
+    assert "resizeState.anchorRightScreen - areaLeft" in resize_source
+    assert "areaRight - resizeState.anchorLeftScreen" in resize_source
+    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(startWidth);" in resize_source
+    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(nextWidth);" in resize_source
+    assert "if (isDesktopCompactSurfaceLayoutActive()) {\n        setCompactSurfaceResizeWidth(null);" in resize_source
+    assert "applyCompactSurfaceResizeWidthVar(null);\n        return;\n      }\n      const resizeState = compactSurfaceResizeStateRef.current;" in resize_source
 
     assert "--compact-surface-active-width: var(--compact-surface-resize-width, var(--compact-surface-width, 430px));" in resize_shell_block
     assert "width: var(--compact-surface-active-width);" in resize_shell_block
@@ -1015,7 +1018,8 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
 def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    constants = (COMPACT_SOURCE_DIR / "constants.ts").read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
 
     mobile_compact_block = css_block(
         styles,
@@ -1044,14 +1048,14 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
         1,
     )[0]
 
-    assert "COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH = 180" in app_source
-    assert "COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER = 16" in app_source
-    assert "getCompactSurfaceResizeMinAvailableWidth" in app_source
-    assert "getCompactSurfaceResizeViewportGutter" in app_source
-    assert "maxAvailableWidth - viewportGutter" in app_source
-    assert "window.innerWidth <= 768" in app_source
-    assert "lanlan-pet-mode" in app_source
-    assert "__LANLAN_IS_ELECTRON_PET__" in app_source
+    assert "COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH = 180" in constants
+    assert "COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER = 16" in constants
+    assert "getCompactSurfaceResizeMinAvailableWidth" in resize_source
+    assert "getCompactSurfaceResizeViewportGutter" in resize_source
+    assert "maxAvailableWidth - viewportGutter" in resize_source
+    assert "window.innerWidth <= 768" in resize_source
+    assert "lanlan-pet-mode" in resize_source
+    assert "__LANLAN_IS_ELECTRON_PET__" in resize_source
     assert "COMPACT_SURFACE_MOBILE_MIN_WIDTH = 180" in script
     assert "COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER" in script
     assert "COMPACT_SURFACE_RESIZE_MAX_WIDTH" in mobile_width_bounds_block
@@ -1180,6 +1184,7 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hit_regions():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    growth_source = (COMPACT_SOURCE_DIR / "useCompactGeometryAndGrowth.ts").read_text(encoding="utf-8")
     hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
     geometry_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
@@ -1207,7 +1212,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
     for region in ("`input:tool:${id}`", "input:tool-arrange", "input:tool-tray"):
         assert region in hangers_source
     # 开合、换了手上的道具都要让宿主重新量一遍；加减一颗、换位置由挂件自己报
-    geometry_effect = app_source.split(
+    geometry_effect = growth_source.split(
         "window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));", 1
     )[1].split("]);", 1)[0]
     for dependency in ("compactToolDrawerOpen", "activeAvatarToolId", "effectiveCompactChatState"):
@@ -1336,15 +1341,11 @@ def test_compact_choice_hit_contract_uses_real_options_only():
 
 
 def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_polling():
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    placement_effect = (COMPACT_SOURCE_DIR / "useCompactChoicePlacement.ts").read_text(encoding="utf-8")
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
     host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
-    placement_effect = app_source.split("if (!compactChoiceLayerOpen) return;", 1)[1].split(
-        "const requestCompactChatState = useCallback",
-        1,
-    )[0]
-
+    assert "if (!compactChoiceLayerOpen) return;" in placement_effect
     assert "const shellNode = compactInputShellRef.current;" in placement_effect
     assert "const nextShellNode = compactInputShellRef.current;" in placement_effect
     assert "appShellRef.current" not in placement_effect
@@ -2594,7 +2595,7 @@ def test_full_chat_glass_flow_revived_and_gated():
 def test_compact_history_resize_bar_is_draggable_and_persisted():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "useCompactHistoryResize.ts").read_text(encoding="utf-8")
 
     # Top resize-bar styles: vertical drag, pointer reception, normally transparent visuals, no native-window dragging.
     bar_block = css_block(
@@ -2630,12 +2631,12 @@ def test_compact_history_resize_bar_is_draggable_and_persisted():
     # Include the bar in under-choice pointer-events:none / dimming rules.
     assert ".compact-export-history-anchor.under-choice-prompt .compact-export-history-resize-bar," in styles
     # Plain clicks never persist; finish saves only when moved.
-    assert "if (phase !== 'cancel' && resizeState.heightChanged && resizeState.lastHeight !== resizeState.initialHeight) {" in app_source
+    assert "if (phase !== 'cancel' && resizeState.heightChanged && resizeState.lastHeight !== resizeState.initialHeight) {" in resize_source
 
     # Height limits use the reserved override variable and a separate localStorage key; changes trigger host geometry recalculation for Electron windows.
-    assert "COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight'" in app_source
-    assert "'--compact-history-slot-height'" in app_source
-    assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in app_source
+    assert "COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight'" in resize_source
+    assert "'--compact-history-slot-height'" in resize_source
+    assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in resize_source
 
 
 def test_compact_visit_system_prompts_follow_choice_dimming_in_both_themes():

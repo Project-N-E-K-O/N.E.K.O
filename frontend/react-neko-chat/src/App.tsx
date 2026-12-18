@@ -85,14 +85,12 @@ import {
   COMPACT_ATTACHMENT_ROW_HEIGHT,
   COMPACT_SPEECH_MAX_ROWS,
   COMPACT_SURFACE_LINE_HEIGHT,
-  chooseCompactChoicePlacement,
   chooseCompactGrowDirection,
   getCompactSurfaceGeometry,
   getNextCompactSpeechPosition,
   type CompactGrowDirection,
   type CompactSpeechPosition,
 } from './compactSurfaceLayout';
-import { getCompactHistoryVisibleCap, useCompactStackPlacement } from './useCompactStackPlacement';
 import { useFocusGlow } from './useFocusGlow';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
@@ -136,20 +134,19 @@ import {
 import {
   COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS,
   COMPACT_MANAGER_NO_SLOTS,
-  COMPACT_GROW_EDGE_GAP,
-  COMPACT_GEOMETRY_REFRESH_THROTTLE_MS,
   COMPACT_PLUS_OUT_MIN_WIDTH,
   COMPACT_TOOL_DRAWER_TOGGLE_DEDUPE_MS,
-  COMPACT_SURFACE_RESIZE_MIN_WIDTH,
   COMPACT_SURFACE_DEFAULT_WIDTH,
-  COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH,
-  COMPACT_SURFACE_RESIZE_MAX_WIDTH,
-  COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER,
-  COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER,
 } from './compact/constants';
 import { getCompactPreviewTurnKey, getCompactMessagePreview } from './compact/message-preview';
 import { useCompactCaption } from './compact/useCompactCaption';
 import { useSpeechRevealTicker } from './compact/useSpeechRevealTicker';
+import { isDesktopCompactSurfaceLayoutActive } from './compact/desktop-layout';
+import { useCompactSurfaceResize } from './compact/useCompactSurfaceResize';
+import { useCompactHistoryResize } from './compact/useCompactHistoryResize';
+import { useCompactChoicePlacement } from './compact/useCompactChoicePlacement';
+import { useCompactGeometryAndGrowth } from './compact/useCompactGeometryAndGrowth';
+import { useCompactSurfaceDrag } from './compact/useCompactSurfaceDrag';
 
 export type ChatWindowProps = ChatWindowSchemaProps & {
   audioMessageControl?: import('react').ReactNode;
@@ -199,10 +196,6 @@ const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExp
 // ⚠️ 'neko.experiment.compactHistoryDefault' 是已退役的「历史首启默认」A/B 分组 key（退役记录见
 // utils/token_tracker.py 的已退役实验清单）：存量用户 localStorage 里仍残留 'open'/'closed' 值，
 // 只停读写、不清理（保留取证窗口），勿把该 key 名挪作他用。
-const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
-// 在毛线球、右边圆钮或玻璃空白处按下后，指针移动超过此像素阈值即视为「拖动聊天条」，
-// 而不是「点一下」。与宿主 surface 拖拽的 CLICK_THRESHOLD(5px) 量级一致。
-const COMPACT_INPUT_TOOL_ORIGIN_DRAG_THRESHOLD = 6;
 // 一次性的工具：点完那一串收回。开关型（翻译、灵感）和道具点了不收
 const COMPACT_ONE_SHOT_TOOLS = new Set<string>(['screenshot', 'import', 'export', 'jukebox']);
 // 内置的四个道具是线描图标，和工具一个画法；用户自己做的用它自己的图
@@ -221,52 +214,11 @@ const COMPACT_SPEECH_LONG_PRESS_MS = 450;
 // 发出去以后等她回话：三个点最多挂这么久（她一直不回就回到空着的样子）
 const COMPACT_AWAITING_REPLY_MAX_MS = 60000;
 
-// compact 历史堆砌区（CompactExportHistoryPanel）顶部 resize bar 的高度上限钳位参数。
-// 下限压到 ~1-2 个气泡以便节约屏幕；上限对齐 anchor 的 max-height（width*1.46 / 78% 视口），
-// 避免拖超 anchor 二次截断产生「拖了没反应」的死区。默认（未拖动）公式仍是 width*1.18 / 63%。
-const COMPACT_HISTORY_SLOT_MIN_HEIGHT = 120;
-const COMPACT_HISTORY_SLOT_MAX_VIEWPORT_RATIO = 0.78;
-const COMPACT_HISTORY_SLOT_DEFAULT_WIDTH_RATIO = 1.18;
-const COMPACT_HISTORY_SLOT_DEFAULT_VIEWPORT_RATIO = 0.63;
-// scroll 区上方的 bar(12px+margin) 与下方 controls(展开块 ≤44px) 的固定 chrome；
-// 从 anchor max-height 里扣掉，避免拖到上限时 scroll 吃满 anchor、controls 溢出被裁成非交互。
-const COMPACT_HISTORY_SLOT_CHROME_RESERVE = 72;
-// 剧场记录多一行标题和「结束」：和 styles.css 里 .is-theater-history 按剩余空间封顶时扣的一致
-const COMPACT_THEATER_HISTORY_CHROME_RESERVE = 84;
-const COMPACT_CHOICE_PLACEMENT_HYSTERESIS = 24;
 const COMPOSER_OPTION_MARQUEE_MIN_DISTANCE = 6;
 const COMPOSER_OPTION_MARQUEE_MIN_DURATION_MS = 1400;
 const COMPOSER_OPTION_MARQUEE_MAX_DURATION_MS = 12000;
 const COMPOSER_OPTION_MARQUEE_PIXELS_PER_SECOND = 96;
 const COMPOSER_OPTION_MARQUEE_END_PADDING = 28;
-
-type CompactSurfaceResizeSide = 'left' | 'right';
-
-type CompactSurfaceResizeState = {
-  pointerId: number;
-  side: CompactSurfaceResizeSide;
-  startPointerX: number;
-  startWidth: number;
-  lastWidth: number;
-  limitStalled: boolean;
-  anchorLeftScreen: number;
-  anchorRightScreen: number;
-  anchorTopScreen: number;
-  surfaceHeight: number;
-  captureTarget: Element | null;
-};
-
-type CompactHistoryResizeState = {
-  pointerId: number;
-  startPointerY: number;
-  startHeight: number;
-  initialHeight: number;
-  lastHeight: number;
-  startedSlotHeight: number | null;
-  heightChanged: boolean;
-  limitStalled: boolean;
-  captureTarget: Element | null;
-};
 
 function formatTheaterBlockText(
   type: 'player_action' | 'narration' | 'dialogue' | 'ending',
@@ -281,57 +233,6 @@ function formatTheaterBlockText(
     || (normalized.startsWith('(') && normalized.endsWith(')'))
   );
   return alreadyWrapped ? normalized : `（${normalized}）`;
-}
-
-type DesktopCompactChoicePlacementLayout = {
-  compactChoicePlacement?: 'above' | 'below' | null;
-  surface?: {
-    left?: number;
-    top?: number;
-    width?: number;
-    height?: number;
-  } | null;
-  windowBounds?: {
-    x?: number;
-    y?: number;
-    width?: number;
-    height?: number;
-  } | null;
-  workArea?: {
-    x?: number;
-    y?: number;
-    width?: number;
-    height?: number;
-  } | null;
-};
-
-function clampCompactSurfaceResizeWidth(
-  width: number,
-  maxAvailableWidth: number,
-  minAvailableWidth = COMPACT_SURFACE_RESIZE_MIN_WIDTH,
-  viewportGutter = COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER,
-): number {
-  const maxWidth = Math.max(
-    0,
-    Math.min(COMPACT_SURFACE_RESIZE_MAX_WIDTH, maxAvailableWidth - viewportGutter),
-  );
-  const minWidth = Math.min(minAvailableWidth, maxWidth || minAvailableWidth);
-  return Math.round(Math.max(minWidth, Math.min(width, Math.max(minWidth, maxWidth))));
-}
-
-function getCompactSurfaceResizePointerX(event: ReactPointerEvent<HTMLDivElement>): number {
-  const screenX = Number(event.screenX);
-  if (Number.isFinite(screenX)) {
-    return screenX;
-  }
-  return event.clientX;
-}
-
-function isDesktopCompactSurfaceLayoutActive(): boolean {
-  return typeof window !== 'undefined'
-    && !!(window as typeof window & {
-      __nekoDesktopCompactLayout?: { windowBounds?: unknown } | null;
-    }).__nekoDesktopCompactLayout?.windowBounds;
 }
 
 function readPersistedCompactExportHistoryOpen(): boolean {
@@ -353,53 +254,6 @@ function persistCompactExportHistoryOpen(open: boolean) {
   } catch {
     // localStorage can be unavailable in restricted hosts; keep the in-memory state.
   }
-}
-
-function readPersistedCompactHistorySlotHeight(): number | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const persisted = window.localStorage?.getItem(COMPACT_HISTORY_HEIGHT_STORAGE_KEY);
-    if (persisted === null || persisted === undefined) return null;
-    const value = Number(persisted);
-    return Number.isFinite(value) && value > 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function persistCompactHistorySlotHeight(value: number | null) {
-  if (typeof window === 'undefined') return;
-  try {
-    if (value === null) {
-      window.localStorage?.removeItem(COMPACT_HISTORY_HEIGHT_STORAGE_KEY);
-    } else {
-      window.localStorage?.setItem(COMPACT_HISTORY_HEIGHT_STORAGE_KEY, String(Math.round(value)));
-    }
-  } catch {
-    // localStorage can be unavailable in restricted hosts; keep the in-memory state.
-  }
-}
-
-// 历史区高度上限的基数：Electron 独立窗口用工作区高度（窗口可能只覆盖部分屏，不能用 innerHeight），
-// 网页路径用视口高度。与 styles.css 里默认公式的 63vh / workarea*0.63 取同一基数。
-function getCompactHistoryViewportBase(): number {
-  if (typeof window === 'undefined') return 900;
-  const desktopLayout = (window as typeof window & {
-    __nekoDesktopCompactLayout?: { workArea?: { height?: number } | null } | null;
-  }).__nekoDesktopCompactLayout;
-  const workAreaHeight = Number(desktopLayout?.workArea?.height);
-  if (isDesktopCompactSurfaceLayoutActive() && Number.isFinite(workAreaHeight) && workAreaHeight > 0) {
-    return workAreaHeight;
-  }
-  return window.innerHeight || 900;
-}
-
-function getCompactHistoryResizePointerY(event: ReactPointerEvent<HTMLDivElement>): number {
-  const screenY = Number(event.screenY);
-  if (Number.isFinite(screenY)) {
-    return screenY;
-  }
-  return event.clientY;
 }
 
 type ToolIconItem = AvatarToolItem;
@@ -1045,33 +899,10 @@ function CompactChatApp({
   // 键盘打开的：把焦点放到第一颗圆钮上
   const compactDrawerFocusFirstToolRef = useRef(false);
   const compactToggleKeyActivationRef = useRef(false);
-  // compact surface 控件（毛线球、右边圆钮、玻璃空白处）的「按住拖动对话框」手势追踪。
-  const compactToolOriginDragRef = useRef<{
-    pointerId: number;
-    startClientX: number;
-    startClientY: number;
-    startScreenX: number;
-    startScreenY: number;
-    moved: boolean;
-    hostDragEnded?: boolean;
-    primeEnded?: boolean;
-    lastForwardedClientX?: number;
-    lastForwardedClientY?: number;
-    lastForwardedScreenX?: number;
-    lastForwardedScreenY?: number;
-    captureTarget: Element | null;
-    // 同一次按下冒泡到外层时 nativeEvent 相同；任务栏松手丢失 pointerup 后的新按下是另一个事件。
-    nativeEvent?: Event;
-  } | null>(null);
-  const compactToolOriginDocumentCleanupRef = useRef<(() => void) | null>(null);
-  // 专用于「拖动聊天条后吞掉补发 click」的标志：拖完松手时浏览器补发的那一下不能算成点了圆钮或毛线球。
-  const compactToolOriginSuppressClickRef = useRef(false);
   const compactInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const compactChoiceLayerRef = useRef<HTMLDivElement | null>(null);
-  const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
+  const compactSpeechRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef(visibleDraft);
   const compactPreviewTextRef = useRef<HTMLSpanElement | null>(null);
-  const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
   // 挂在条外面的那一串按钮开着没有
   const [compactToolDrawerOpen, setCompactToolDrawerOpen] = useState(false);
   const compactToolDrawerOpenRef = useRef(false);
@@ -1105,7 +936,6 @@ function CompactChatApp({
   const [compactSendStamping, setCompactSendStamping] = useState(false);
   const compactSendStampTimerRef = useRef<number | null>(null);
   const [compactSendStampSeq, setCompactSendStampSeq] = useState(0);
-  const [compactSurfaceResizeWidth, setCompactSurfaceResizeWidth] = useState<number | null>(null);
   // Focus 凝神: subtle cognition indicator. Driven by the backend `focus_state`
   // ws message (app-websocket.js → 'neko-focus-state' CustomEvent). Inert by
   // default — the backend only emits it when FOCUS_MODE_ENABLED.
@@ -1113,9 +943,6 @@ function CompactChatApp({
   // 凝神 thinking-dots: backend pulses `focus_thinking` (app-websocket.js →
   // 'neko-focus-thinking') while a Focus turn thinks-on but hasn't spoken yet.
   const [focusThinking, setFocusThinking] = useState(false);
-  const [compactHistorySlotHeight, setCompactHistorySlotHeight] = useState<number | null>(readPersistedCompactHistorySlotHeight);
-  const [compactHistoryResizeActive, setCompactHistoryResizeActive] = useState(false);
-  const [compactHistoryResizeContentLocked, setCompactHistoryResizeContentLocked] = useState(false);
   // 快照一次再复用：open/mounted 必须来自同一次持久化读取，单读单源避免后续给初始化引入副作用时，
   // 两个 useState 各算一次导致 open/mounted 分裂初态。无偏好一律折叠（「历史首启默认」A/B 已退役）。
   const [initialCompactExportHistoryOpen] = useState(readPersistedCompactExportHistoryOpen);
@@ -1232,8 +1059,6 @@ function CompactChatApp({
   const theaterHistoryRestoreRef = useRef<{ open: boolean; mounted: boolean } | null>(null);
   // host 折叠取消序号上次值，用于检测「取消」事件（见下方 useLayoutEffect）。
   const prevCompactMinimizeCancelSeqRef = useRef(compactMinimizeCancelSeq);
-  const compactSurfaceResizeStateRef = useRef<CompactSurfaceResizeState | null>(null);
-  const compactHistoryResizeStateRef = useRef<CompactHistoryResizeState | null>(null);
   const compactHistoryVisibilitySuppressClickRef = useRef(false);
   const compactExportHistoryUnmountTimerRef = useRef<number | null>(null);
   const submittingRef = useRef(false);
@@ -1539,213 +1364,16 @@ function CompactChatApp({
     ? getEffectiveCompactChatState(requestedCompactChatState, compactSurfaceChoicesVisible, composerHidden)
     : requestedCompactChatState;
   const compactTextInputVisible = isCompactSurface && effectiveCompactChatState === 'input' && !audioMessageActive;
-  const [compactInputRows, setCompactInputRows] = useState(1);
-  const measureCompactInputRows = useCallback(() => {
-    const input = compactInputRef.current;
-    if (!input?.value) {
-      setCompactInputRows(1);
-      return;
-    }
 
-    const style = window.getComputedStyle(input);
-    const lineHeight = parseFloat(style.lineHeight);
-    if (!(lineHeight > 0)) return;
-    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-    const { height } = input.style;
-    const scrollTop = input.scrollTop;
-    // Measure at the one-line minimum so a tall input can also shrink.
-    input.style.height = '0px';
-    const rows = Math.round((input.scrollHeight - padding) / lineHeight);
-    input.style.height = height;
-    input.scrollTop = scrollTop;
-    // 能放字的宽度变了（小加号挪出来时右内边距在过渡）行数会变多：光标在末尾的话跟到最底。
-    // 这一步也会被字体加载完、换字体、窗口改宽触发：人用滚轮把草稿翻上去看的时候（不在最底）不拽回来
-    if (!input.hasAttribute('data-scroll-bottom')) pinCompactInputToEnd(input);
-    setCompactInputRows(Math.max(1, Math.min(5, rows)));
-  }, []);
-
-  useLayoutEffect(() => {
-    if (compactTextInputVisible) measureCompactInputRows();
-    else setCompactInputRows(1);
-  }, [compactTextInputVisible, measureCompactInputRows, visibleDraft]);
-
-  useEffect(() => {
-    const input = compactInputRef.current;
-    if (!compactTextInputVisible || !input) return;
-    // 比的是内容框宽度，不是 clientWidth：小加号挪出来时右侧内边距在过渡、输入框本身宽度不变，
-    // clientWidth（含内边距）不变，但能放字的宽度变了，要跟着重量行数
-    let width = -1;
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => {
-      const next = entries[entries.length - 1]?.contentRect.width ?? input.clientWidth;
-      if (next === width) return;
-      width = next;
-      measureCompactInputRows();
-    });
-    observer?.observe(input);
-    document.fonts?.addEventListener('loadingdone', measureCompactInputRows);
-    window.addEventListener('neko:chat-font-preset-changed', measureCompactInputRows);
-    return () => {
-      observer?.disconnect();
-      document.fonts?.removeEventListener('loadingdone', measureCompactInputRows);
-      window.removeEventListener('neko:chat-font-preset-changed', measureCompactInputRows);
-    };
-  }, [compactTextInputVisible, measureCompactInputRows]);
-
-  useEffect(() => {
-    const shell = compactInputShellRef.current;
-    if (!isCompactSurface || !shell || typeof ResizeObserver === 'undefined') return;
-    let height = shell.offsetHeight;
-    const observer = new ResizeObserver(() => {
-      if (shell.offsetHeight === height) return;
-      height = shell.offsetHeight;
-      window.dispatchEvent(new CustomEvent('neko:compact-surface-height-change', { detail: { height } }));
-    });
-    observer.observe(shell, { box: 'border-box' });
-    return () => observer.disconnect();
-  }, [isCompactSurface]);
-
-  const getCompactSurfaceResizeMaxAvailableWidth = useCallback(() => {
-    const desktopWindow = window as typeof window & {
-      __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-    };
-    const workAreaWidth = Number(desktopWindow.__nekoDesktopCompactLayout?.workArea?.width);
-    if (Number.isFinite(workAreaWidth) && workAreaWidth > 0) {
-      return workAreaWidth;
-    }
-    return window.innerWidth || COMPACT_SURFACE_RESIZE_MIN_WIDTH + COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER;
-  }, []);
-  const getCompactSurfaceResizeMinAvailableWidth = useCallback(() => (
-    !document.body?.classList.contains('electron-chat-window')
-      && !document.body?.classList.contains('lanlan-pet-mode')
-      && !(window as typeof window & { __LANLAN_IS_ELECTRON_PET__?: boolean }).__LANLAN_IS_ELECTRON_PET__
-      && window.innerWidth <= 768
-      ? COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH
-      : COMPACT_SURFACE_RESIZE_MIN_WIDTH
-  ), []);
-  const getCompactSurfaceResizeViewportGutter = useCallback(() => (
-    !document.body?.classList.contains('electron-chat-window')
-      && !document.body?.classList.contains('lanlan-pet-mode')
-      && !(window as typeof window & { __LANLAN_IS_ELECTRON_PET__?: boolean }).__LANLAN_IS_ELECTRON_PET__
-      && window.innerWidth <= 768
-      ? COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER
-      : COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER
-  ), []);
-  const getClampedCompactSurfaceResizeWidth = useCallback((width: number) => (
-    clampCompactSurfaceResizeWidth(
-      width,
-      getCompactSurfaceResizeMaxAvailableWidth(),
-      getCompactSurfaceResizeMinAvailableWidth(),
-      getCompactSurfaceResizeViewportGutter(),
-    )
-  ), [
-    getCompactSurfaceResizeMaxAvailableWidth,
-    getCompactSurfaceResizeMinAvailableWidth,
-    getCompactSurfaceResizeViewportGutter,
-  ]);
-  const getClampedCompactSurfaceResizeWidthForSide = useCallback((
-    side: CompactSurfaceResizeSide,
-    width: number,
-    resizeState?: CompactSurfaceResizeState | null,
-  ) => {
-    const desktopWindow = window as typeof window & {
-      __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-    };
-    const workArea = desktopWindow.__nekoDesktopCompactLayout?.workArea;
-    const areaX = Number(workArea?.x);
-    const areaWidth = Number(workArea?.width);
-    if (
-      resizeState
-      && isDesktopCompactSurfaceLayoutActive()
-      && Number.isFinite(areaX)
-      && Number.isFinite(areaWidth)
-      && areaWidth > 0
-    ) {
-      const edgePad = COMPACT_SURFACE_RESIZE_VIEWPORT_GUTTER / 2;
-      const areaLeft = areaX + edgePad;
-      const areaRight = areaX + areaWidth - edgePad;
-      const maxWidth = side === 'left'
-        ? resizeState.anchorRightScreen - areaLeft
-        : areaRight - resizeState.anchorLeftScreen;
-      if (Number.isFinite(maxWidth) && maxWidth > 0) {
-        const viewportGutter = getCompactSurfaceResizeViewportGutter();
-        return clampCompactSurfaceResizeWidth(
-          width,
-          maxWidth + viewportGutter,
-          getCompactSurfaceResizeMinAvailableWidth(),
-          viewportGutter,
-        );
-      }
-    }
-    return getClampedCompactSurfaceResizeWidth(width);
-  }, [
-    getCompactSurfaceResizeMinAvailableWidth,
-    getCompactSurfaceResizeViewportGutter,
-    getClampedCompactSurfaceResizeWidth,
-  ]);
-  const getCurrentCompactSurfaceWidth = useCallback(() => {
-    const frameWidth = compactInputShellRef.current
-      ?.querySelector<HTMLElement>('.compact-chat-surface-frame, [data-compact-geometry-part="inputBody"], [data-compact-geometry-part="capsuleBody"]')
-      ?.getBoundingClientRect().width;
-    if (Number.isFinite(frameWidth) && frameWidth && frameWidth > 0) {
-      return getClampedCompactSurfaceResizeWidth(frameWidth);
-    }
-    const desktopLayout = (window as typeof window & {
-      __nekoDesktopCompactLayout?: {
-        surfaceScreenRect?: {
-          width?: number;
-        } | null;
-      } | null;
-    }).__nekoDesktopCompactLayout;
-    const desktopSurfaceWidth = Number(desktopLayout?.surfaceScreenRect?.width);
-    if (isDesktopCompactSurfaceLayoutActive() && Number.isFinite(desktopSurfaceWidth) && desktopSurfaceWidth > 0) {
-      return getClampedCompactSurfaceResizeWidth(desktopSurfaceWidth);
-    }
-    const rectWidth = compactInputShellRef.current?.getBoundingClientRect().width;
-    if (Number.isFinite(rectWidth) && rectWidth && rectWidth > 0) {
-      return getClampedCompactSurfaceResizeWidth(rectWidth);
-    }
-    const cssWidth = Number.parseFloat(
-      window.getComputedStyle(document.documentElement).getPropertyValue('--compact-surface-width'),
-    );
-    if (Number.isFinite(cssWidth) && cssWidth > 0) {
-      return getClampedCompactSurfaceResizeWidth(cssWidth);
-    }
-    return getClampedCompactSurfaceResizeWidth(COMPACT_SURFACE_DEFAULT_WIDTH);
-  }, [getClampedCompactSurfaceResizeWidth]);
-  const getCurrentCompactSurfaceFrameRect = useCallback(() => {
-    const shell = compactInputShellRef.current;
-    const rect = shell
-      ?.querySelector<HTMLElement>('.compact-chat-surface-frame, [data-compact-geometry-part="inputBody"], [data-compact-geometry-part="capsuleBody"]')
-      ?.getBoundingClientRect();
-    if (
-      rect
-      && Number.isFinite(rect.left)
-      && Number.isFinite(rect.top)
-      && Number.isFinite(rect.width)
-      && Number.isFinite(rect.height)
-      && rect.width > 0
-      && rect.height > 0
-    ) {
-      return rect;
-    }
-    const shellRect = shell?.getBoundingClientRect();
-    if (
-      shellRect
-      && Number.isFinite(shellRect.left)
-      && Number.isFinite(shellRect.top)
-      && Number.isFinite(shellRect.width)
-      && Number.isFinite(shellRect.height)
-      && shellRect.width > 0
-      && shellRect.height > 0
-    ) {
-      return shellRect;
-    }
-    return null;
-  }, []);
-  const compactSurfaceEffectiveWidth = isCompactSurface
-    && compactSurfaceResizeWidth !== null
-    ? getClampedCompactSurfaceResizeWidth(compactSurfaceResizeWidth)
-    : null;
+  const {
+    compactSurfaceResizeStateRef,
+    getCurrentCompactSurfaceWidth,
+    compactSurfaceEffectiveWidth,
+    handleCompactSurfaceResizePointerDown,
+    handleCompactSurfaceResizePointerMove,
+    handleCompactSurfaceResizePointerUp,
+    handleCompactSurfaceResizePointerCancel,
+  } = useCompactSurfaceResize({ compactInputShellRef, isCompactSurface });
   // 串门工具条使用独立 Portal，不能改变 Galgame 选项原本的上下布局。
   const visitBarVisible = isCompactSurface
     && !catLocalTextOnly
@@ -2199,269 +1827,23 @@ function CompactChatApp({
     inputNode.setSelectionRange(selectionEnd, selectionEnd);
   }, [composerDisabled, effectiveCompactChatState, isCompactSurface]);
 
-  const refreshCompactStackPlacement = useCompactStackPlacement({
-    enabled: isCompactSurface,
-    shellRef: compactInputShellRef,
-    frameRef: compactFrameRef,
+  const {
+    compactChoiceLayerRef,
+    compactVisitLayerRef,
+    compactChoiceLayerPlacement,
+    refreshCompactStackPlacement,
+  } = useCompactChoicePlacement({
+    galgameOptions,
+    galgameOptionsLoading,
+    choicePrompt,
+    compactInputShellRef,
+    compactToolbarFootprint,
+    compactFrameRef,
+    isCompactSurface,
+    visitBarVisible,
+    compactChoiceLayerOpen,
+    compactSpeechRef,
   });
-
-  useEffect(() => {
-    if (!isCompactSurface) return;
-    if (!compactChoiceLayerOpen) return;
-
-    const shellNode = compactInputShellRef.current;
-    const layerNode = compactChoiceLayerRef.current;
-    if (!shellNode || !layerNode) return;
-
-    const gap = 16;
-    let frameId: number | null = null;
-
-    const syncChoiceLayerSurfaceVars = (
-      surfaceRect: { left: number; top: number; width: number; height: number },
-      layerNode: HTMLElement,
-    ) => {
-      layerNode.style.setProperty('--compact-choice-surface-left', `${surfaceRect.left}px`);
-      layerNode.style.setProperty('--compact-choice-surface-top', `${surfaceRect.top}px`);
-      layerNode.style.setProperty('--compact-choice-surface-width', `${Math.max(1, surfaceRect.width)}px`);
-      layerNode.style.setProperty('--compact-choice-surface-height', `${Math.max(1, surfaceRect.height)}px`);
-    };
-
-    const getDesktopCompactLayout = (event?: Event) => {
-      const eventDetail = event instanceof CustomEvent ? event.detail : null;
-      if (eventDetail && typeof eventDetail === 'object') {
-        return eventDetail as DesktopCompactChoicePlacementLayout;
-      }
-      return (window as typeof window & {
-        __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-      }).__nekoDesktopCompactLayout;
-    };
-
-    const getDesktopLayoutSurfaceRect = (layout?: DesktopCompactChoicePlacementLayout | null) => {
-      const surface = layout?.surface;
-      const left = Number(surface?.left);
-      const top = Number(surface?.top);
-      const width = Number(surface?.width);
-      const height = Number(surface?.height);
-      if (
-        !Number.isFinite(left)
-        || !Number.isFinite(top)
-        || !Number.isFinite(width)
-        || !Number.isFinite(height)
-        || width <= 0
-        || height <= 0
-      ) {
-        return null;
-      }
-      return {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
-        width,
-        height,
-      };
-    };
-
-    const syncChoiceLayerSurfaceVarsFromDesktopLayout = (layout?: DesktopCompactChoicePlacementLayout | null) => {
-      const nextLayerNode = compactChoiceLayerRef.current;
-      if (!nextLayerNode) return false;
-      const surfaceRect = getDesktopLayoutSurfaceRect(layout ?? getDesktopCompactLayout());
-      if (!surfaceRect) return false;
-      syncChoiceLayerSurfaceVars(surfaceRect, nextLayerNode);
-      return true;
-    };
-
-    const getDesktopPlacementSpace = (surfaceRect: { top: number; height: number }) => {
-      const layout = (window as typeof window & {
-        __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-      }).__nekoDesktopCompactLayout;
-      const windowBounds = layout?.windowBounds;
-      const workArea = layout?.workArea;
-      const windowY = Number(windowBounds?.y);
-      const workAreaY = Number(workArea?.y);
-      const workAreaHeight = Number(workArea?.height);
-      if (
-        !Number.isFinite(windowY)
-        || !Number.isFinite(workAreaY)
-        || !Number.isFinite(workAreaHeight)
-        || workAreaHeight <= 0
-      ) {
-        return null;
-      }
-
-      const layoutSurfaceTop = Number(layout?.surface?.top);
-      const layoutSurfaceHeight = Number(layout?.surface?.height);
-      const measuredTop = Number.isFinite(surfaceRect.top) ? surfaceRect.top : layoutSurfaceTop;
-      const measuredHeight = Number.isFinite(surfaceRect.height) && surfaceRect.height > 0
-        ? surfaceRect.height
-        : layoutSurfaceHeight;
-      const surfaceScreenTop = windowY + (Number.isFinite(measuredTop) ? measuredTop : 0);
-      const surfaceScreenBottom = surfaceScreenTop
-        + (Number.isFinite(measuredHeight) && measuredHeight > 0 ? measuredHeight : Math.max(1, surfaceRect.height));
-      const workAreaBottom = workAreaY + workAreaHeight;
-      return {
-        availableAbove: Math.max(0, surfaceScreenTop - workAreaY),
-        availableBelow: Math.max(0, workAreaBottom - surfaceScreenBottom),
-      };
-    };
-
-    // 选项贴着玻璃：玻璃往下长了（附件）就贴着玻璃的底边；在上方时要让开上沿那行小字。
-    // 挂着的按钮和选项抢同一侧时，按钮贴着条（它们连在毛线球上），选项排在按钮外面
-    const unionWithGlass = (rect: { left: number; top: number; width: number; height: number }) => {
-      let top = rect.top;
-      let bottom = rect.top + rect.height;
-      const frameRect = compactFrameRef.current?.getBoundingClientRect();
-      if (frameRect && frameRect.height > 0) {
-        top = Math.min(top, frameRect.top);
-        bottom = Math.max(bottom, frameRect.bottom);
-      }
-      const hangers = compactInputShellRef.current
-        ?.querySelector<HTMLElement>('.compact-input-tool-drawer[data-compact-input-tool-drawer-open="true"]');
-      const hangersRect = hangers?.getBoundingClientRect();
-      const hangDown = hangers?.getAttribute('data-compact-input-tool-drawer-direction') === 'down';
-      if (hangersRect && hangersRect.height > 0) {
-        if (hangDown) bottom = Math.max(bottom, hangersRect.bottom);
-        else top = Math.min(top, hangersRect.top);
-      }
-      compactChoiceLayerRef.current?.toggleAttribute('data-compact-choice-beside-buttons', hangDown);
-      const speechNode = compactSpeechRef.current;
-      if (speechNode?.getAttribute('data-speech-position') === 'ticker') {
-        const labelRect = speechNode.querySelector('.compact-chat-speech-label')?.getBoundingClientRect();
-        if (labelRect && labelRect.height > 0) top = Math.min(top, labelRect.top);
-      }
-      return { left: rect.left, top, width: rect.width, height: bottom - top, right: rect.left + rect.width, bottom };
-    };
-
-    const updatePlacement = (desktopLayoutOverride?: DesktopCompactChoicePlacementLayout | null) => {
-      const nextShellNode = compactInputShellRef.current;
-      const nextLayerNode = compactChoiceLayerRef.current;
-      if (!nextShellNode || !nextLayerNode) return;
-
-      const desktopLayout = desktopLayoutOverride ?? getDesktopCompactLayout();
-      const desktopForcedPlacement = desktopLayout?.compactChoicePlacement;
-      const shellRect = nextShellNode.getBoundingClientRect();
-      const desktopLayoutSurfaceRect = getDesktopLayoutSurfaceRect(desktopLayout);
-      const surfaceRect = unionWithGlass(desktopLayoutSurfaceRect ?? shellRect);
-      syncChoiceLayerSurfaceVars(surfaceRect, nextLayerNode);
-      const layerRect = nextLayerNode.getBoundingClientRect();
-      const layerHeight = Math.max(layerRect.height, nextLayerNode.scrollHeight);
-      const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-      const desktopSpace = getDesktopPlacementSpace(surfaceRect);
-      const availableBelow = desktopSpace?.availableBelow ?? Math.max(0, viewportHeight - surfaceRect.bottom);
-      const availableAbove = desktopSpace?.availableAbove ?? Math.max(0, surfaceRect.top);
-      const visitLayerNode = compactVisitLayerRef.current;
-      const measuredVisitReserve = visitBarVisible && visitLayerNode
-        ? Math.ceil(Math.max(visitLayerNode.getBoundingClientRect().height, visitLayerNode.scrollHeight)) + 22
-        : 0;
-      const cssVisitReserve = Number.parseFloat(window.getComputedStyle(document.documentElement)
-        .getPropertyValue('--compact-visit-layer-reserved-block-size')) || 0;
-      const visitReserve = visitBarVisible ? Math.max(measuredVisitReserve, cssVisitReserve) : 0;
-      const requiredBelow = layerHeight + gap;
-      const requiredAbove = layerHeight + gap + visitReserve;
-      const setAvailableBlockSize = (placement: 'above' | 'below') => {
-        const available = placement === 'above'
-          ? availableAbove - gap - visitReserve
-          : availableBelow - gap;
-        nextLayerNode.style.setProperty('--compact-choice-available-block-size', `${Math.max(0, Math.floor(available))}px`);
-      };
-      // 选项在上方时，历史整体让到选项上面；历史到了条下方、选项也在下方时，让到选项下面。
-      // 桌面壳指定位置和自己判断的两条路都要写
-      const setStackReserve = (placement: 'above' | 'below') => {
-        const reserve = `${Math.ceil(layerHeight) + 12}px`;
-        document.documentElement.style.setProperty('--compact-choice-above-reserve', placement === 'above' ? reserve : '0px');
-        document.documentElement.style.setProperty('--compact-choice-below-reserve', placement === 'below' ? reserve : '0px');
-        refreshCompactStackPlacement();
-      };
-      if (desktopForcedPlacement === 'above' || desktopForcedPlacement === 'below') {
-        setAvailableBlockSize(desktopForcedPlacement);
-        setStackReserve(desktopForcedPlacement);
-        setCompactChoiceLayerPlacement(current => (current === desktopForcedPlacement ? current : desktopForcedPlacement));
-        return;
-      }
-      // 优先在条的下方；下方放不下才到上方（夹在条和历史之间）。带迟滞，在边界上不来回翻
-      setCompactChoiceLayerPlacement((current) => {
-        const placement = chooseCompactChoicePlacement({
-          current,
-          availableBelow,
-          availableAbove,
-          requiredBelow,
-          requiredAbove,
-          hysteresis: COMPACT_CHOICE_PLACEMENT_HYSTERESIS,
-        });
-        setAvailableBlockSize(placement);
-        setStackReserve(placement);
-        return placement;
-      });
-    };
-
-    let scheduledDesktopLayoutOverride: DesktopCompactChoicePlacementLayout | null | undefined;
-    const schedulePlacementUpdate = () => {
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId);
-      }
-      frameId = window.requestAnimationFrame(() => {
-        frameId = null;
-        const desktopLayoutOverride = scheduledDesktopLayoutOverride;
-        scheduledDesktopLayoutOverride = undefined;
-        updatePlacement(desktopLayoutOverride);
-      });
-    };
-    const schedulePlacementUpdateWithDesktopLayout = (layout?: DesktopCompactChoicePlacementLayout | null) => {
-      scheduledDesktopLayoutOverride = layout;
-      schedulePlacementUpdate();
-    };
-
-    syncChoiceLayerSurfaceVarsFromDesktopLayout();
-    schedulePlacementUpdate();
-
-    const visualViewport = window.visualViewport;
-    const handleDesktopCompactLayoutChange = (event: Event) => {
-      const layout = getDesktopCompactLayout(event);
-      syncChoiceLayerSurfaceVarsFromDesktopLayout(layout);
-      schedulePlacementUpdateWithDesktopLayout(layout);
-    };
-    window.addEventListener('resize', schedulePlacementUpdate);
-    window.addEventListener('neko:compact-surface-layout-change', schedulePlacementUpdate);
-    window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
-    visualViewport?.addEventListener('resize', schedulePlacementUpdate);
-    visualViewport?.addEventListener('scroll', schedulePlacementUpdate);
-
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => {
-        schedulePlacementUpdate();
-      });
-      observer.observe(shellNode);
-      observer.observe(layerNode);
-      // 玻璃往下长（附件）时外框不变高，要看玻璃本身
-      if (compactFrameRef.current) observer.observe(compactFrameRef.current);
-      // 她那一行在条外面（上沿小字）展开、收起时，外框和玻璃都不变：要看那一行自己，选项在上方时跟着让开
-      const speechNode = compactSpeechRef.current;
-      if (speechNode) {
-        observer.observe(speechNode);
-        const speechLabel = speechNode.querySelector('.compact-chat-speech-label');
-        if (speechLabel) observer.observe(speechLabel);
-      }
-      const visitLayerNode = compactVisitLayerRef.current;
-      if (visitBarVisible && visitLayerNode) observer.observe(visitLayerNode);
-    }
-
-    return () => {
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId);
-      }
-      window.removeEventListener('resize', schedulePlacementUpdate);
-      window.removeEventListener('neko:compact-surface-layout-change', schedulePlacementUpdate);
-      window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
-      visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
-      visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
-      observer?.disconnect();
-      document.documentElement.style.removeProperty('--compact-choice-above-reserve');
-      document.documentElement.style.removeProperty('--compact-choice-below-reserve');
-      refreshCompactStackPlacement();
-    };
-    // 挂着的按钮开合、多一排少一排、换了边：选项跟着让
-  }, [compactChoiceLayerOpen, compactToolbarFootprint, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, refreshCompactStackPlacement, visitBarVisible]);
 
   const requestCompactChatState = useCallback((nextState: CompactChatState) => {
     if (!isCompactSurface) return;
@@ -2472,571 +1854,40 @@ function CompactChatApp({
     onCompactChatStateChange?.(nextState);
   }, [compactTextEntryLocked, isCompactSurface, isCompactChatStateControlled, onCompactChatStateChange]);
 
-  useEffect(() => {
-    if (!isCompactSurface || !visitBarVisible) return;
-
-    const layerNode = compactVisitLayerRef.current;
-    if (!layerNode) return;
-
-    // 坐标直接继承 documentElement 上与聊天框相同的实时 CSS 变量。
-    // 不再把位置复制到 Portal 的内联变量并延迟到下一帧，否则连续拖拽时会明显落后。
-    const syncVisitLayerReservedBlockSize = () => {
-      const nextLayerNode = compactVisitLayerRef.current;
-      if (!nextLayerNode) return;
-      const visitLayerHeight = Math.max(nextLayerNode.getBoundingClientRect().height, nextLayerNode.scrollHeight);
-      document.documentElement.style.setProperty(
-        '--compact-visit-layer-reserved-block-size',
-        `${Math.ceil(visitLayerHeight) + 22}px`,
-      );
-      refreshCompactStackPlacement();
-    };
-
-    syncVisitLayerReservedBlockSize();
-
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(syncVisitLayerReservedBlockSize);
-      observer.observe(layerNode);
-    }
-
-    return () => {
-      observer?.disconnect();
-      document.documentElement.style.removeProperty('--compact-visit-layer-reserved-block-size');
-      refreshCompactStackPlacement();
-    };
-  }, [isCompactSurface, refreshCompactStackPlacement, visitBarVisible]);
-
-  const applyCompactSurfaceResizeWidthVar = useCallback((width: number | null) => {
-    const shell = compactInputShellRef.current;
-    if (isDesktopCompactSurfaceLayoutActive()) {
-      document.documentElement.style.removeProperty('--compact-surface-resize-width');
-      shell?.style.removeProperty('--compact-surface-resize-width');
-      return;
-    }
-    if (width === null) {
-      document.documentElement.style.removeProperty('--compact-surface-resize-width');
-      shell?.style.removeProperty('--compact-surface-resize-width');
-      return;
-    }
-    const value = `${getClampedCompactSurfaceResizeWidth(width)}px`;
-    document.documentElement.style.setProperty('--compact-surface-resize-width', value);
-    shell?.style.setProperty('--compact-surface-resize-width', value);
-  }, [getClampedCompactSurfaceResizeWidth]);
-
-  const dispatchCompactSurfaceResizeRequest = useCallback((
-    side: CompactSurfaceResizeSide,
-    width: number,
-    phase: 'start' | 'move' | 'end',
-    options?: { keepCarrier?: boolean },
-  ) => {
-    const resizeState = compactSurfaceResizeStateRef.current;
-    const screenRect = resizeState ? {
-      left: side === 'left' ? resizeState.anchorRightScreen - width : resizeState.anchorLeftScreen,
-      top: resizeState.anchorTopScreen,
-      width,
-      height: resizeState.surfaceHeight,
-      right: side === 'left' ? resizeState.anchorRightScreen : resizeState.anchorLeftScreen + width,
-      bottom: resizeState.anchorTopScreen + resizeState.surfaceHeight,
-    } : undefined;
-    window.dispatchEvent(new CustomEvent('neko:compact-surface-resize-request', {
-      detail: { side, width, phase, screenRect, keepCarrier: options?.keepCarrier === true },
-    }));
-  }, []);
-
-  const finishCompactSurfaceResize = useCallback((event?: ReactPointerEvent<HTMLDivElement>) => {
-    const resizeState = compactSurfaceResizeStateRef.current;
-    if (!resizeState) return;
-    if (event && resizeState.pointerId !== event.pointerId) return;
-    dispatchCompactSurfaceResizeRequest(resizeState.side, resizeState.lastWidth, 'end', {
-      keepCarrier: resizeState.limitStalled,
-    });
-    applyCompactSurfaceResizeWidthVar(null);
-    setCompactSurfaceResizeWidth(null);
-    const captureTarget = resizeState.captureTarget;
-    if (captureTarget && typeof captureTarget.releasePointerCapture === 'function') {
-      try {
-        if (captureTarget.hasPointerCapture?.(resizeState.pointerId)) {
-          captureTarget.releasePointerCapture(resizeState.pointerId);
-        }
-      } catch (_) {}
-    }
-    compactSurfaceResizeStateRef.current = null;
-  }, [applyCompactSurfaceResizeWidthVar, dispatchCompactSurfaceResizeRequest]);
-
-  const handleCompactSurfaceResizePointerDown = useCallback((
-    side: CompactSurfaceResizeSide,
-    event: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    if (!isCompactSurface) return;
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const startWidth = getCurrentCompactSurfaceWidth();
-    const frameRect = getCurrentCompactSurfaceFrameRect();
-    const shellRect = compactInputShellRef.current?.getBoundingClientRect();
-    const desktopLayout = (window as typeof window & {
-      __nekoDesktopCompactLayout?: {
-        surfaceScreenRect?: {
-          left?: number;
-          top?: number;
-          width?: number;
-          height?: number;
-          right?: number;
-        };
-      };
-    }).__nekoDesktopCompactLayout;
-    const desktopSurface = desktopLayout?.surfaceScreenRect;
-    const anchorLeftScreen = frameRect
-      ? window.screenX + frameRect.left
-      : (
-        Number.isFinite(desktopSurface?.left)
-          ? Number(desktopSurface?.left)
-          : (shellRect ? window.screenX + shellRect.left : 0)
-      );
-    const anchorRightScreen = frameRect
-      ? anchorLeftScreen + startWidth
-      : (
-        Number.isFinite(desktopSurface?.right)
-          ? Number(desktopSurface?.right)
-          : anchorLeftScreen + startWidth
-      );
-    const anchorTopScreen = frameRect
-      ? window.screenY + frameRect.top
-      : (
-        Number.isFinite(desktopSurface?.top)
-          ? Number(desktopSurface?.top)
-          : (shellRect ? window.screenY + shellRect.top : 0)
-      );
-    const surfaceHeight = frameRect
-      ? Math.max(1, frameRect.height)
-      : (
-        Number.isFinite(desktopSurface?.height) && Number(desktopSurface?.height) > 0
-          ? Number(desktopSurface?.height)
-          : Math.max(1, shellRect?.height ?? 58)
-      );
-    compactSurfaceResizeStateRef.current = {
-      pointerId: event.pointerId,
-      side,
-      startPointerX: getCompactSurfaceResizePointerX(event),
-      startWidth,
-      lastWidth: startWidth,
-      limitStalled: false,
-      anchorLeftScreen,
-      anchorRightScreen,
-      anchorTopScreen,
-      surfaceHeight,
-      captureTarget: event.currentTarget,
-    };
-    applyCompactSurfaceResizeWidthVar(startWidth);
-    if (!isDesktopCompactSurfaceLayoutActive()) {
-      setCompactSurfaceResizeWidth(startWidth);
-    }
-    dispatchCompactSurfaceResizeRequest(side, startWidth, 'start');
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-    } catch (_) {}
-  }, [
-    applyCompactSurfaceResizeWidthVar,
-    dispatchCompactSurfaceResizeRequest,
-    getCurrentCompactSurfaceFrameRect,
+  const {
+    compactHistoryResizeActive,
+    compactHistoryResizeContentLocked,
+    handleCompactHistoryResizePointerDown,
+    handleCompactHistoryResizePointerMove,
+    handleCompactHistoryResizePointerUp,
+    handleCompactHistoryResizePointerCancel,
+  } = useCompactHistoryResize({
+    theaterActive,
+    compactExportHistoryMounted,
+    isCompactSurface,
     getCurrentCompactSurfaceWidth,
-    isCompactSurface,
-  ]);
+  });
 
-  const handleCompactSurfaceResizePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const resizeState = compactSurfaceResizeStateRef.current;
-    if (!resizeState || resizeState.pointerId !== event.pointerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const pointerX = getCompactSurfaceResizePointerX(event);
-    const deltaX = pointerX - resizeState.startPointerX;
-    const signedDelta = resizeState.side === 'right' ? deltaX : -deltaX;
-    const rawWidth = resizeState.startWidth + signedDelta;
-    const nextWidth = getClampedCompactSurfaceResizeWidthForSide(
-      resizeState.side,
-      rawWidth,
-      resizeState,
-    );
-    const hitLimit = nextWidth !== Math.round(rawWidth);
-    if (nextWidth === resizeState.lastWidth) {
-      if (hitLimit) {
-        resizeState.startPointerX = pointerX;
-        resizeState.startWidth = nextWidth;
-        resizeState.limitStalled = true;
-      }
-      return;
-    }
-    resizeState.limitStalled = hitLimit;
-    resizeState.lastWidth = nextWidth;
-    if (hitLimit) {
-      resizeState.startPointerX = pointerX;
-      resizeState.startWidth = nextWidth;
-    }
-    applyCompactSurfaceResizeWidthVar(nextWidth);
-    if (!isDesktopCompactSurfaceLayoutActive()) {
-      setCompactSurfaceResizeWidth(nextWidth);
-    }
-    dispatchCompactSurfaceResizeRequest(resizeState.side, nextWidth, 'move');
-  }, [applyCompactSurfaceResizeWidthVar, dispatchCompactSurfaceResizeRequest, getClampedCompactSurfaceResizeWidthForSide]);
-
-  const handleCompactSurfaceResizePointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    finishCompactSurfaceResize(event);
-  }, [finishCompactSurfaceResize]);
-
-  const handleCompactSurfaceResizePointerCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    finishCompactSurfaceResize(event);
-  }, [finishCompactSurfaceResize]);
-
-  const getCompactHistorySlotMaxHeight = useCallback(() => {
-    const base = getCompactHistoryViewportBase();
-    // 上限只受「屏幕可用高度」约束（去掉对话条宽度挂钩那条）；panel 里 scroll 上方有 bar、下方有 controls，
-    // 先扣掉这部分非滚动 chrome，scroll 区才不会吃满 anchor 把 controls / 底部气泡顶出可视/可点区。
-    const anchorMax = base * COMPACT_HISTORY_SLOT_MAX_VIEWPORT_RATIO;
-    return Math.round(Math.max(
-      COMPACT_HISTORY_SLOT_MIN_HEIGHT,
-      anchorMax - COMPACT_HISTORY_SLOT_CHROME_RESERVE,
-    ));
-  }, []);
-
-  const getClampedCompactHistorySlotHeight = useCallback((height: number) => (
-    Math.round(Math.max(
-      COMPACT_HISTORY_SLOT_MIN_HEIGHT,
-      Math.min(height, getCompactHistorySlotMaxHeight()),
-    ))
-  ), [getCompactHistorySlotMaxHeight]);
-
-  // 拖动时还要看样式表此刻按剩下的空间封到多高：不然拖到看不见的高度，往回拖会先空拖一段。
-  // 只管拖动，不写进 slot 变量：条挪开以后要能恢复成原来的高度
-  const getCompactHistoryDragMaxHeight = useCallback(() => Math.max(
-    COMPACT_HISTORY_SLOT_MIN_HEIGHT,
-    Math.min(
-      getCompactHistorySlotMaxHeight(),
-      getCompactHistoryVisibleCap() - (theaterActive ? COMPACT_THEATER_HISTORY_CHROME_RESERVE : COMPACT_HISTORY_SLOT_CHROME_RESERVE),
-    ),
-  ), [getCompactHistorySlotMaxHeight, theaterActive]);
-
-  // 用户未拖动过时（slot 为 null），起拖高度取 styles.css 默认公式值（width*1.18 / 63%），
-  // 保证拖动第一帧从当前可见高度连续起步、不跳变。
-  const getCompactHistoryStartHeight = useCallback(() => {
-    // 起拖基准必须是「当前可见高度」（按当前约束 clamp 后）。存量高度可能来自更大屏 / 更宽 surface，
-    // 此时面板已被钳到 max、若用 stale 大值做基准，向下拖会出现「先拖一段没反应」的死区。
-    if (compactHistorySlotHeight !== null) {
-      return getClampedCompactHistorySlotHeight(compactHistorySlotHeight);
-    }
-    const surfaceWidth = getCurrentCompactSurfaceWidth();
-    const base = getCompactHistoryViewportBase();
-    return getClampedCompactHistorySlotHeight(Math.round(Math.min(
-      surfaceWidth * COMPACT_HISTORY_SLOT_DEFAULT_WIDTH_RATIO,
-      base * COMPACT_HISTORY_SLOT_DEFAULT_VIEWPORT_RATIO,
-    )));
-  }, [compactHistorySlotHeight, getClampedCompactHistorySlotHeight, getCurrentCompactSurfaceWidth]);
-
-  const applyCompactHistorySlotHeightVar = useCallback((height: number | null) => {
-    if (typeof document === 'undefined') return;
-    // 内容布局高度锚定在「最大高度」上（scroll-content min-height 用它），缩小 slot 只裁剪可视窗口、
-    // 不再让内容随 slot 收缩 reflow。max 只挂屏幕/工作区高度，会随视口变化，故每次 apply 一并刷新。
-    document.documentElement.style.setProperty(
-      '--compact-history-slot-max-height',
-      `${getCompactHistorySlotMaxHeight()}px`,
-    );
-    if (height === null) {
-      document.documentElement.style.removeProperty('--compact-history-slot-height');
-    } else {
-      document.documentElement.style.setProperty(
-        '--compact-history-slot-height',
-        `${getClampedCompactHistorySlotHeight(height)}px`,
-      );
-    }
-    // CSS 变量变更不会自己通知宿主；让宿主重算 history 命中 rect / Electron 窗口 bounds / 鼠标穿透区。
-    // 同时通知 panel：slot/max 已变，按 autoScrollToBottom 把可视窗口重新锚定到下端（卷帘从上往下收）。
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
-    }
-  }, [getClampedCompactHistorySlotHeight, getCompactHistorySlotMaxHeight]);
-
-  const dispatchCompactHistoryResizeRequest = useCallback((phase: 'start' | 'end' | 'cancel', options?: { keepCarrier?: boolean }) => {
-    if (typeof window === 'undefined') return;
-    window.dispatchEvent(new CustomEvent('neko:compact-history-resize-request', {
-      detail: { phase, keepCarrier: options?.keepCarrier === true },
-    }));
-  }, []);
-
-  const releaseCompactHistoryResizeCapture = useCallback((resizeState: CompactHistoryResizeState) => {
-    const captureTarget = resizeState.captureTarget;
-    if (captureTarget && typeof captureTarget.releasePointerCapture === 'function') {
-      try {
-        if (captureTarget.hasPointerCapture?.(resizeState.pointerId)) {
-          captureTarget.releasePointerCapture(resizeState.pointerId);
-        }
-      } catch (_) {}
-    }
-  }, []);
-
-  const cancelCompactHistoryResize = useCallback(() => {
-    const resizeState = compactHistoryResizeStateRef.current;
-    if (!resizeState) return;
-    releaseCompactHistoryResizeCapture(resizeState);
-    if (resizeState.heightChanged) {
-      setCompactHistorySlotHeight(resizeState.startedSlotHeight);
-      applyCompactHistorySlotHeightVar(resizeState.startedSlotHeight);
-    }
-    compactHistoryResizeStateRef.current = null;
-    setCompactHistoryResizeActive(false);
-    setCompactHistoryResizeContentLocked(false);
-    dispatchCompactHistoryResizeRequest('cancel', { keepCarrier: resizeState.limitStalled });
-  }, [applyCompactHistorySlotHeightVar, dispatchCompactHistoryResizeRequest, releaseCompactHistoryResizeCapture]);
-
-  const finishCompactHistoryResize = useCallback((event?: ReactPointerEvent<HTMLDivElement>) => {
-    const resizeState = compactHistoryResizeStateRef.current;
-    if (!resizeState) return;
-    if (event && resizeState.pointerId !== event.pointerId) return;
-    const phase = event && event.type === 'pointercancel' ? 'cancel' : 'end';
-    // 只在真正拖动过才落库：纯点击不该把响应式默认高度锁成固定像素值（否则之后视口/宽度变化不再响应）。
-    if (phase !== 'cancel' && resizeState.heightChanged && resizeState.lastHeight !== resizeState.initialHeight) {
-      persistCompactHistorySlotHeight(resizeState.lastHeight);
-      setCompactHistorySlotHeight(resizeState.lastHeight);
-    } else if (resizeState.heightChanged) {
-      setCompactHistorySlotHeight(resizeState.startedSlotHeight);
-      applyCompactHistorySlotHeightVar(resizeState.startedSlotHeight);
-    }
-    releaseCompactHistoryResizeCapture(resizeState);
-    compactHistoryResizeStateRef.current = null;
-    setCompactHistoryResizeActive(false);
-    setCompactHistoryResizeContentLocked(false);
-    dispatchCompactHistoryResizeRequest(phase, { keepCarrier: resizeState.limitStalled });
-  }, [applyCompactHistorySlotHeightVar, dispatchCompactHistoryResizeRequest, releaseCompactHistoryResizeCapture]);
-
-  const handleCompactHistoryResizePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isCompactSurface) return;
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const startHeight = Math.min(getCompactHistoryStartHeight(), getCompactHistoryDragMaxHeight());
-    compactHistoryResizeStateRef.current = {
-      pointerId: event.pointerId,
-      startPointerY: getCompactHistoryResizePointerY(event),
-      startHeight,
-      initialHeight: startHeight,
-      lastHeight: getClampedCompactHistorySlotHeight(startHeight),
-      startedSlotHeight: compactHistorySlotHeight,
-      heightChanged: false,
-      limitStalled: false,
-      captureTarget: event.currentTarget,
-    };
-    setCompactHistoryResizeActive(true);
-    setCompactHistoryResizeContentLocked(false);
-    dispatchCompactHistoryResizeRequest('start');
-    try {
-      event.currentTarget.setPointerCapture?.(event.pointerId);
-    } catch (_) {}
-  }, [compactHistorySlotHeight, dispatchCompactHistoryResizeRequest, getClampedCompactHistorySlotHeight, getCompactHistoryDragMaxHeight, getCompactHistoryStartHeight, isCompactSurface]);
-
-  const handleCompactHistoryResizePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const resizeState = compactHistoryResizeStateRef.current;
-    if (!resizeState || resizeState.pointerId !== event.pointerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    // bar 在堆砌区顶部：上拖（deltaY < 0）增高，下拖减高。
-    const pointerY = getCompactHistoryResizePointerY(event);
-    const deltaY = pointerY - resizeState.startPointerY;
-    const rawHeight = resizeState.startHeight - deltaY;
-    const maxHeight = getCompactHistoryDragMaxHeight();
-    const nextHeight = Math.min(getClampedCompactHistorySlotHeight(rawHeight), maxHeight);
-    const hitLimit = rawHeight < COMPACT_HISTORY_SLOT_MIN_HEIGHT || rawHeight > maxHeight;
-    if (nextHeight === resizeState.lastHeight) {
-      if (hitLimit) {
-        resizeState.startPointerY = pointerY;
-        resizeState.startHeight = nextHeight;
-        resizeState.limitStalled = true;
-      }
-      return;
-    }
-    resizeState.heightChanged = true;
-    resizeState.limitStalled = hitLimit;
-    resizeState.lastHeight = nextHeight;
-    setCompactHistoryResizeContentLocked(true);
-    if (hitLimit) {
-      resizeState.startPointerY = pointerY;
-      resizeState.startHeight = nextHeight;
-    }
-    setCompactHistorySlotHeight(nextHeight);
-    applyCompactHistorySlotHeightVar(nextHeight);
-  }, [applyCompactHistorySlotHeightVar, getClampedCompactHistorySlotHeight, getCompactHistoryDragMaxHeight]);
-
-  const handleCompactHistoryResizePointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    finishCompactHistoryResize(event);
-  }, [finishCompactHistoryResize]);
-
-  const handleCompactHistoryResizePointerCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    finishCompactHistoryResize(event);
-  }, [finishCompactHistoryResize]);
-
-  useEffect(() => {
-    if (isCompactSurface && compactExportHistoryMounted) return;
-    cancelCompactHistoryResize();
-  }, [cancelCompactHistoryResize, compactExportHistoryMounted, isCompactSurface]);
-
-  useEffect(() => () => {
-    cancelCompactHistoryResize();
-  }, [cancelCompactHistoryResize]);
-
-  // 把已存/恢复的高度写进 CSS 变量（覆盖默认公式）；slot 为 null 时清掉、回落默认。
-  useEffect(() => {
-    if (!isCompactSurface) return;
-    applyCompactHistorySlotHeightVar(compactHistorySlotHeight);
-  }, [applyCompactHistorySlotHeightVar, compactHistorySlotHeight, isCompactSurface]);
-
-  // 视口 / 工作区 / compact surface 宽度变化后，按新约束重写 CSS 变量（用新 max clamp 显示高度）。
-  // 刻意不改 state、不覆盖 storage：存量 raw 值保留，换屏 / 改宽再放大时能恢复；起拖死区另由
-  // getCompactHistoryStartHeight 对基准 clamp 解决。
-  useEffect(() => {
-    if (!isCompactSurface) return undefined;
-    const reapplySlotHeight = () => applyCompactHistorySlotHeightVar(compactHistorySlotHeight);
-    window.addEventListener('resize', reapplySlotHeight);
-    window.addEventListener('neko:desktop-compact-layout-change', reapplySlotHeight);
-    window.addEventListener('neko:compact-surface-resize-width-change', reapplySlotHeight);
-    return () => {
-      window.removeEventListener('resize', reapplySlotHeight);
-      window.removeEventListener('neko:desktop-compact-layout-change', reapplySlotHeight);
-      window.removeEventListener('neko:compact-surface-resize-width-change', reapplySlotHeight);
-    };
-  }, [applyCompactHistorySlotHeightVar, compactHistorySlotHeight, isCompactSurface]);
-
-  useEffect(() => {
-    if (!isCompactSurface || compactSurfaceEffectiveWidth === null) {
-      applyCompactSurfaceResizeWidthVar(null);
-      return;
-    }
-    applyCompactSurfaceResizeWidthVar(compactSurfaceEffectiveWidth);
-    window.dispatchEvent(new CustomEvent('neko:compact-surface-resize-width-change', {
-      detail: { width: compactSurfaceEffectiveWidth },
-    }));
-  }, [applyCompactSurfaceResizeWidthVar, compactSurfaceEffectiveWidth, isCompactSurface]);
-
-  useEffect(() => () => {
-    applyCompactSurfaceResizeWidthVar(null);
-  }, [applyCompactSurfaceResizeWidthVar]);
-
-  useEffect(() => {
-    if (!isCompactSurface) return undefined;
-    const clampExistingWidth = () => {
-      if (isDesktopCompactSurfaceLayoutActive()) {
-        setCompactSurfaceResizeWidth(null);
-        applyCompactSurfaceResizeWidthVar(null);
-        return;
-      }
-      setCompactSurfaceResizeWidth(current => (
-        current === null ? current : getClampedCompactSurfaceResizeWidth(current)
-      ));
-    };
-    window.addEventListener('resize', clampExistingWidth);
-    window.addEventListener('neko:desktop-compact-layout-change', clampExistingWidth);
-    return () => {
-      window.removeEventListener('resize', clampExistingWidth);
-      window.removeEventListener('neko:desktop-compact-layout-change', clampExistingWidth);
-    };
-  }, [getClampedCompactSurfaceResizeWidth, isCompactSurface]);
-
-  useEffect(() => {
-    if (!isCompactSurface) return undefined;
-    const syncAppliedResizeWidth = (event: Event) => {
-      if (isDesktopCompactSurfaceLayoutActive()) {
-        setCompactSurfaceResizeWidth(null);
-        applyCompactSurfaceResizeWidthVar(null);
-        return;
-      }
-      const resizeState = compactSurfaceResizeStateRef.current;
-      if (!resizeState) return;
-      const width = Number((event as CustomEvent).detail?.width);
-      if (!Number.isFinite(width) || width <= 0) return;
-      const appliedWidth = getClampedCompactSurfaceResizeWidth(width);
-      resizeState.lastWidth = appliedWidth;
-      applyCompactSurfaceResizeWidthVar(appliedWidth);
-      setCompactSurfaceResizeWidth(appliedWidth);
-    };
-    window.addEventListener('neko:compact-surface-layout-change', syncAppliedResizeWidth);
-    return () => {
-      window.removeEventListener('neko:compact-surface-layout-change', syncAppliedResizeWidth);
-    };
-  }, [applyCompactSurfaceResizeWidthVar, getClampedCompactSurfaceResizeWidth, isCompactSurface]);
-
-  useEffect(() => {
-    if (!isCompactSurface) return;
-    const frameId = window.requestAnimationFrame(() => {
-      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));
-    });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [
-    activeAvatarToolId,
-    compactGrowDirection,
+  const { compactInputRows, measureCompactSpaceBelow } = useCompactGeometryAndGrowth({
+    composerAttachments,
+    visibleDraft,
+    compactInputShellRef,
+    compactInputRef,
     compactToolDrawerOpen,
-    effectiveCompactChatState,
+    compactToolDrawerOpenRef,
+    compactGrowDirection,
+    setCompactGrowDirection,
+    compactFrameRef,
+    activeAvatarToolId,
     isCompactSurface,
-  ]);
-
-  // 玻璃往上、往下长高的整段过渡里，可点的范围跟着变：节流着让宿主重新收集上报的矩形（桌面端靠它判断哪里能点）。
-  useEffect(() => {
-    const frame = compactFrameRef.current;
-    if (!isCompactSurface || !frame || typeof ResizeObserver === 'undefined') return undefined;
-    let lastAt = 0;
-    let trailingTimer = 0;
-    const refresh = () => {
-      lastAt = Date.now();
-      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
-    };
-    const observer = new ResizeObserver(() => {
-      const elapsed = Date.now() - lastAt;
-      if (elapsed >= COMPACT_GEOMETRY_REFRESH_THROTTLE_MS) {
-        refresh();
-        return;
-      }
-      if (trailingTimer) return;
-      trailingTimer = window.setTimeout(() => {
-        trailingTimer = 0;
-        refresh();
-      }, COMPACT_GEOMETRY_REFRESH_THROTTLE_MS - elapsed);
-    });
-    observer.observe(frame);
-    // 她那一行在条外面（上沿小字）展开、收起时外框和玻璃都不变：也要盯着它
-    const speechNode = compactSpeechRef.current;
-    if (speechNode) observer.observe(speechNode);
-    return () => {
-      observer.disconnect();
-      if (trailingTimer) window.clearTimeout(trailingTimer);
-    };
-  }, [isCompactSurface]);
+    effectiveCompactChatState,
+    compactTextInputVisible,
+    compactSpeechRef,
+  });
 
   // ── 挂在条外面的按钮（CompactToolHangers） ──────────────────────────────
   // 点右边的加号（打了字以后是圆钮左边那颗小加号）展开，下面放得下往下挂，放不下往上；只能点开，悬停不展开。
   // 它们是聊天条的一部分：点外面不收；Esc、再点一次加号、一次性的工具用完才收。
-  // 从锚线量起：打字框（输入态）、「点进去打字」的透明按钮（字幕态）底边都钉在锚线上，不跟着玻璃往下长。
-  // 外框在网页上不含往下长的那一截、桌面端含，量外框的话附件开着时会把它自己也算成占掉的地方
-  const measureCompactSpaceBelow = useCallback(() => {
-    const anchorRect = compactFrameRef.current
-      ?.querySelector<HTMLElement>('.composer-input, .compact-chat-capsule-button')
-      ?.getBoundingClientRect();
-    const rect = anchorRect && anchorRect.height > 0 ? anchorRect : compactInputShellRef.current?.getBoundingClientRect();
-    if (!rect || !(rect.height > 0)) return Number.POSITIVE_INFINITY;
-    const layout = (window as typeof window & {
-      __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-    }).__nekoDesktopCompactLayout;
-    const windowY = Number(layout?.windowBounds?.y);
-    const workAreaY = Number(layout?.workArea?.y);
-    const workAreaHeight = Number(layout?.workArea?.height);
-    if (Number.isFinite(windowY) && Number.isFinite(workAreaY) && Number.isFinite(workAreaHeight) && workAreaHeight > 0) {
-      return workAreaY + workAreaHeight - (windowY + rect.bottom) - COMPACT_GROW_EDGE_GAP;
-    }
-    const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-    return viewportHeight - rect.bottom - COMPACT_GROW_EDGE_GAP;
-  }, []);
 
   const closeCompactToolDrawer = useCallback(() => {
     compactPluginIntentSeqRef.current += 1;
@@ -3097,268 +1948,14 @@ function CompactChatApp({
     if (openCompactToolDrawer() && options?.keyboard) compactDrawerFocusFirstToolRef.current = true;
   }, [closeCompactToolDrawer, openCompactToolDrawer]);
 
-  // 附件从无到有的那一刻定往哪边长（按钮挂着时跟着按钮，不翻）。从 0 算起：从完整模式切过来时紧凑条是带着附件新挂上的，挂上那一下也要量
-  const previousCompactAttachmentCountRef = useRef(0);
-  useLayoutEffect(() => {
-    const previous = previousCompactAttachmentCountRef.current;
-    previousCompactAttachmentCountRef.current = composerAttachments.length;
-    if (previous > 0 || composerAttachments.length === 0 || compactToolDrawerOpenRef.current) return;
-    setCompactGrowDirection(chooseCompactGrowDirection(measureCompactSpaceBelow(), COMPACT_ATTACHMENT_ROW_HEIGHT));
-  }, [composerAttachments.length, measureCompactSpaceBelow]);
-
-  // ── compact surface 控件「按住拖动对话框」手势 ────────────────────────────
-  // 在 toggle / fan 中心 / 毛球 / 胶囊按下后移动超阈值 → 把 surface
-  // 拖拽交给宿主（web: app-react-chat-window / Electron: preload-chat-react.js）经
-  // neko:compact-surface-drag-grab 接管。
-  // 点按（无移动）语义保持原样：toggle 展开/关闭，fan 原点收起，毛球折叠，胶囊进入 input，
-  // textarea、input 与 contenteditable 正常聚焦/选择。文本编辑控件中的指针移动始终留给光标与文本选择，
-  // 不能被父层冒泡的 pointer 事件重新解释为窗口拖拽。
-  // 用 compactToolOriginSuppressClickRef 抑制拖动后补发的 click。
-  const clearCompactToolOriginDocumentListeners = useCallback(() => {
-    const cleanup = compactToolOriginDocumentCleanupRef.current;
-    compactToolOriginDocumentCleanupRef.current = null;
-    cleanup?.();
-  }, []);
-
-  const dispatchCompactToolOriginDragMove = useCallback((event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'screenX' | 'screenY'>) => {
-    const state = compactToolOriginDragRef.current;
-    if (!state || state.pointerId !== event.pointerId || !state.moved || state.hostDragEnded) return false;
-    if (state.lastForwardedClientX === event.clientX && state.lastForwardedClientY === event.clientY) {
-      return false;
-    }
-    state.lastForwardedClientX = event.clientX;
-    state.lastForwardedClientY = event.clientY;
-    state.lastForwardedScreenX = event.screenX;
-    state.lastForwardedScreenY = event.screenY;
-    window.dispatchEvent(new CustomEvent('neko:compact-surface-drag-move', {
-      detail: {
-        pointerId: state.pointerId,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        screenX: event.screenX,
-        screenY: event.screenY,
-      },
-    }));
-    return true;
-  }, []);
-
-  const dispatchCompactToolOriginDragEnd = useCallback((
-    event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'screenX' | 'screenY'>,
-    reason?: string,
-  ) => {
-    const state = compactToolOriginDragRef.current;
-    if (!state || state.pointerId !== event.pointerId || !state.moved || state.hostDragEnded) return false;
-    state.hostDragEnded = true;
-    window.dispatchEvent(new CustomEvent('neko:compact-surface-drag-end', {
-      detail: {
-        pointerId: state.pointerId,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        screenX: event.screenX,
-        screenY: event.screenY,
-        reason: reason || 'pointerend',
-      },
-    }));
-    return true;
-  }, []);
-
-  const updateCompactToolOriginDragFromPointer = useCallback((event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'screenX' | 'screenY'>) => {
-    const state = compactToolOriginDragRef.current;
-    if (!state || state.pointerId !== event.pointerId) return;
-    if (state.moved) {
-      dispatchCompactToolOriginDragMove(event);
-      return;
-    }
-    const dx = event.clientX - state.startClientX;
-    const dy = event.clientY - state.startClientY;
-    if (Math.hypot(dx, dy) < COMPACT_INPUT_TOOL_ORIGIN_DRAG_THRESHOLD) return;
-    state.moved = true;
-    state.lastForwardedClientX = event.clientX;
-    state.lastForwardedClientY = event.clientY;
-    state.lastForwardedScreenX = event.screenX;
-    state.lastForwardedScreenY = event.screenY;
-    // 吞掉本次指针序列随后补发的 click，避免拖完误触发 toggle 展开 / 工具按钮。
-    // 一直 armed 到那次 click 被消费（或下次按下清零）——不能用定时器，慢速拖拽
-    // 往往远超任何固定时长，定时器会在 release click 之前清掉、导致拖完圆钮被误开关。
-    compactToolOriginSuppressClickRef.current = true;
-    // 把 surface 拖拽交给宿主，锚点用按下点（而非当前点），同时带上当前点。
-    // Wayland 下宿主优先用 renderer client delta，避免 screenX/screenY 在合成器下不可靠。
-    window.dispatchEvent(new CustomEvent('neko:compact-surface-drag-grab', {
-      detail: {
-        pointerId: state.pointerId,
-        clientX: state.startClientX,
-        clientY: state.startClientY,
-        screenX: state.startScreenX,
-        screenY: state.startScreenY,
-        currentClientX: event.clientX,
-        currentClientY: event.clientY,
-        currentScreenX: event.screenX,
-        currentScreenY: event.screenY,
-      },
-    }));
-  }, [dispatchCompactToolOriginDragMove]);
-
-  const dispatchCompactToolOriginDragPrime = useCallback((event: ReactPointerEvent) => {
-    window.dispatchEvent(new CustomEvent('neko:compact-surface-drag-prime', {
-      detail: {
-        pointerId: event.pointerId,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        screenX: event.screenX,
-        screenY: event.screenY,
-      },
-    }));
-  }, []);
-
-  const dispatchCompactToolOriginDragPrimeEnd = useCallback((pointerId: number) => {
-    window.dispatchEvent(new CustomEvent('neko:compact-surface-drag-prime-end', {
-      detail: { pointerId },
-    }));
-  }, []);
-
-  const finishCompactToolOriginDragFromPointer = useCallback((
-    event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'screenX' | 'screenY'> & { type?: string },
-  ) => {
-    const state = compactToolOriginDragRef.current;
-    if (!state || state.pointerId !== event.pointerId) return;
-    // 松手不一定落回球上（拖出去松、被挡住）：在这里也把条里的球松开，不然一直捏扁、动画也停不下来
-    compactYarnFoldRef.current?.press(false);
-    dispatchCompactToolOriginDragEnd(event, event.type);
-    if (!state.primeEnded) {
-      state.primeEnded = true;
-      dispatchCompactToolOriginDragPrimeEnd(state.pointerId);
-    }
-    const captureTarget = state.captureTarget;
-    compactToolOriginDragRef.current = null;
-    clearCompactToolOriginDocumentListeners();
-    if (captureTarget && typeof captureTarget.releasePointerCapture === 'function') {
-      try {
-        if (captureTarget.hasPointerCapture?.(event.pointerId)) {
-          captureTarget.releasePointerCapture(event.pointerId);
-        }
-      } catch (_) {}
-    }
-    // 无移动 = 点按：toggle 交给自身 onClick；fan 原点已由 onPointerDownCapture 收起。这里不再处理。
-  }, [
-    clearCompactToolOriginDocumentListeners,
-    dispatchCompactToolOriginDragEnd,
-    dispatchCompactToolOriginDragPrimeEnd,
-  ]);
-
-  const cancelCompactToolOriginDrag = useCallback((reason: string) => {
-    // 任务栏上松手（pointerup 到不了窗口）、被新的按下替掉、卸载：条里的球也松开
-    compactYarnFoldRef.current?.press(false);
-    const state = compactToolOriginDragRef.current;
-    if (!state) {
-      clearCompactToolOriginDocumentListeners();
-      return;
-    }
-    const pointerId = state.pointerId;
-    dispatchCompactToolOriginDragEnd({
-      pointerId,
-      clientX: state.lastForwardedClientX ?? state.startClientX,
-      clientY: state.lastForwardedClientY ?? state.startClientY,
-      screenX: state.lastForwardedScreenX ?? state.startScreenX,
-      screenY: state.lastForwardedScreenY ?? state.startScreenY,
-    }, reason);
-    if (!state.primeEnded) {
-      state.primeEnded = true;
-      dispatchCompactToolOriginDragPrimeEnd(pointerId);
-    }
-    const captureTarget = state.captureTarget;
-    compactToolOriginDragRef.current = null;
-    clearCompactToolOriginDocumentListeners();
-    if (captureTarget && typeof captureTarget.releasePointerCapture === 'function') {
-      try {
-        if (captureTarget.hasPointerCapture?.(pointerId)) {
-          captureTarget.releasePointerCapture(pointerId);
-        }
-      } catch (_) {}
-    }
-  }, [
-    clearCompactToolOriginDocumentListeners,
-    dispatchCompactToolOriginDragEnd,
-    dispatchCompactToolOriginDragPrimeEnd,
-  ]);
-
-  const beginCompactToolOriginDrag = useCallback((event: ReactPointerEvent) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    const eventTarget = event.target instanceof Element ? event.target : null;
-    if (eventTarget?.closest('textarea, input, [contenteditable]:not([contenteditable="false"])')) return;
-    // 附件那一行在玻璃里：在缩略图上按下、横着滑是翻看附件（触屏尤其如此），不是拖动聊天条
-    if (eventTarget?.closest('.composer-attachment-viewport')) return;
-    const existing = compactToolOriginDragRef.current;
-    // 毛线球和外壳都会收到同一次按下。任务栏上松手时 pointerup 到不了窗口，
-    // 鼠标 pointerId 仍是上一次的，必须把新的按下当成新拖动，否则第一下会被吞掉。
-    if (existing && existing.pointerId === event.pointerId && existing.nativeEvent === event.nativeEvent) return;
-    if (existing) {
-      cancelCompactToolOriginDrag(existing.pointerId === event.pointerId ? 'lost-pointerup' : 'replaced');
-    } else {
-      clearCompactToolOriginDocumentListeners();
-    }
-    // 每次新的原点按下都清掉可能残留的抑制标志（上一次拖拽若没补发 click 会留下 true），
-    // 保证本次点按/拖拽自洁——抑制只靠「拖动置位 + click 消费 / 下次按下清零」，不再用定时器。
-    compactToolOriginSuppressClickRef.current = false;
-    const captureTarget = event.target instanceof Element
-      ? event.target
-      : (event.currentTarget instanceof Element ? event.currentTarget : null);
-    try {
-      captureTarget?.setPointerCapture?.(event.pointerId);
-    } catch (_) {}
-    dispatchCompactToolOriginDragPrime(event);
-    compactToolOriginDragRef.current = {
-      pointerId: event.pointerId,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      startScreenX: event.screenX,
-      startScreenY: event.screenY,
-      moved: false,
-      captureTarget,
-      nativeEvent: event.nativeEvent,
-    };
-    const pointerId = event.pointerId;
-    const handleDocumentPointerMove = (nativeEvent: PointerEvent) => {
-      if (nativeEvent.pointerId !== pointerId) return;
-      updateCompactToolOriginDragFromPointer(nativeEvent);
-    };
-    const handleDocumentPointerEnd = (nativeEvent: PointerEvent) => {
-      if (nativeEvent.pointerId !== pointerId) return;
-      finishCompactToolOriginDragFromPointer(nativeEvent);
-    };
-    document.addEventListener('pointermove', handleDocumentPointerMove, true);
-    document.addEventListener('pointerup', handleDocumentPointerEnd, true);
-    document.addEventListener('pointercancel', handleDocumentPointerEnd, true);
-    compactToolOriginDocumentCleanupRef.current = () => {
-      document.removeEventListener('pointermove', handleDocumentPointerMove, true);
-      document.removeEventListener('pointerup', handleDocumentPointerEnd, true);
-      document.removeEventListener('pointercancel', handleDocumentPointerEnd, true);
-    };
-  }, [
-    cancelCompactToolOriginDrag,
-    clearCompactToolOriginDocumentListeners,
-    dispatchCompactToolOriginDragPrime,
-    finishCompactToolOriginDragFromPointer,
-    updateCompactToolOriginDragFromPointer,
-  ]);
-
-  const updateCompactToolOriginDrag = useCallback((event: ReactPointerEvent) => {
-    updateCompactToolOriginDragFromPointer(event.nativeEvent);
-  }, [updateCompactToolOriginDragFromPointer]);
-
-  const endCompactToolOriginDrag = useCallback((event: ReactPointerEvent) => {
-    finishCompactToolOriginDragFromPointer(event.nativeEvent);
-  }, [finishCompactToolOriginDragFromPointer]);
-
-  const suppressCompactToolOriginClickAfterDrag = useCallback((event: ReactMouseEvent) => {
-    if (!compactToolOriginSuppressClickRef.current) return;
-    compactToolOriginSuppressClickRef.current = false;
-    event.preventDefault();
-    event.stopPropagation();
-  }, []);
-
-  useEffect(() => () => {
-    cancelCompactToolOriginDrag('unmount');
-  }, [cancelCompactToolOriginDrag]);
+  const {
+    compactToolOriginDragRef,
+    compactToolOriginSuppressClickRef,
+    beginCompactToolOriginDrag,
+    updateCompactToolOriginDrag,
+    endCompactToolOriginDrag,
+    suppressCompactToolOriginClickAfterDrag,
+  } = useCompactSurfaceDrag(compactYarnFoldRef);
 
   const audioMessageActiveRef = useRef(audioMessageActive);
   useLayoutEffect(() => {
@@ -3708,7 +2305,6 @@ function CompactChatApp({
   }
 
   // ── 防误触（见 compactPointerGuard.ts）─────────────────────────────────
-  const compactSpeechRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!isCompactSurface) return undefined;
     const inRect = (element: Element | null | undefined, x: number, y: number) => {
