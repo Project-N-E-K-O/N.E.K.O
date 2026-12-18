@@ -468,9 +468,16 @@ def register_default_core_worker(core_api_type: str, worker: DefaultCoreWorker) 
     _DEFAULT_CORE_WORKERS[core_api_type] = worker
 
 
+def _default_core_entry(core_api_type: object) -> DefaultCoreWorker | None:
+    # Malformed JSON arrays and objects never matched the legacy string comparisons.
+    if not isinstance(core_api_type, str) or not core_api_type:
+        return None
+    return _DEFAULT_CORE_WORKERS.get(core_api_type)
+
+
 def accepts_unstored_voice(ctx: DispatchContext, core_api_type: str | None) -> bool:
     """Only an explicit match can divert an untracked clone from legacy synthesis."""
-    entry = _DEFAULT_CORE_WORKERS.get(core_api_type) if core_api_type else None
+    entry = _default_core_entry(core_api_type)
     return bool(entry and entry.accepts_unstored_voice and entry.accepts_unstored_voice(ctx))
 
 
@@ -484,7 +491,7 @@ def resolve_default_core_worker(
 
     Exclusions apply to configured providers alone, but may affect key ownership.
     """
-    entry = _DEFAULT_CORE_WORKERS.get(core_api_type) if core_api_type else None
+    entry = _default_core_entry(core_api_type)
     if entry is None:
         return None
     override = entry.resolve_key(ctx, fallback) if entry.resolve_key else None
