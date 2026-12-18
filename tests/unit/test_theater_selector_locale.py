@@ -319,6 +319,49 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_SWITCH_DURING_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
+  // 保存期间切了猫娘：切换发出的读取被保存作废，保存收尾必须再读一次，否则下拉仍列着切换前的角色，
+  // 新的当前角色要刷新页面才能选。
+  const isRead = request => /\/cast\/options$/.test(request.url) && request.options.method !== 'POST';
+  const isSave = request => /\/cast\/options$/.test(request.url) && request.options.method === 'POST';
+  async function settle(predicate, status, data) {
+    for (let i = 0; i < 8 && !requests.some(predicate); i += 1) await tick();
+    const index = requests.findIndex(predicate);
+    assert.ok(index >= 0, '缺少预期的请求');
+    const [request] = requests.splice(index, 1);
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  // 切换发出的读取在保存期间返回：作废，不得按它改写列表。
+  await settle(isRead, 200, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await settle(isSave, 200, { ok: true, enabled: true, character_id: 'cast_c' });
+  // 保存收尾先按新绑定重载剧本：把沿途的非选项请求都应掉，直到补读出现。
+  for (let i = 0; i < 20; i += 1) {
+    if (requests.some(isRead)) break;
+    const index = requests.findIndex(request => !/\/cast\/options$/.test(request.url));
+    if (index < 0) { await tick(); continue; }
+    const [request] = requests.splice(index, 1);
+    request.resolve({ status: 200, ok: true, json: async () => ({ ok: true, session: null, stories: [], archives: [] }) });
+    await tick();
+  }
+  assert.ok(requests.some(isRead), '保存期间切了角色后必须再读一次选项');
+  await settle(isRead, 200, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_a', name: '测试猫娘' },
+  ] });
+  assert.match(element('#theater-cast-select').textContent, /测试猫娘/, '补读必须把新的可登台角色列出来');
+  assert.equal(element('#theater-cast-select').value, 'cast_c', '补读带回的绑定应落到下拉框');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_ACTIVE_SCENARIO = "async function run() {\n" + _CAST_LOADING.replace(
     "{ ok: true, session: null }",
     "{ ok: true, session: { session_id: 'session_a', status: 'active', revision: 3 } }",
@@ -576,6 +619,10 @@ def test_selector_reloads_an_empty_list_for_the_remembered_cast_character():
 
 def test_selector_ignores_a_cast_options_read_that_lands_during_the_save():
     _run_node(_OPTIONS_HARNESS + _CAST_READ_DURING_SAVE_SCENARIO)
+
+
+def test_selector_rereads_the_cast_options_when_the_character_switched_during_a_save():
+    _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_DURING_SAVE_SCENARIO)
 
 
 def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():

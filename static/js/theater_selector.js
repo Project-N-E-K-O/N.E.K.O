@@ -234,6 +234,9 @@
     var castOptionsAppliedSeq = 0;
     // 保存进行中发起的读取同样作废：它们可能在写入落盘前完成，带回来的仍是旧值。
     var castSaveInFlight = false;
+    // 保存期间有读取被作废（例如同时在另一处切了角色）：哪怕选项早已落到页面，保存收尾也要再读一次，
+    // 否则下拉框仍列着切换前的角色，新的当前角色要刷新页面才能选。
+    var castOptionsRereadPending = false;
     // 选项是否已落到页面；保存早于首次读取返回时，保存结束后补读一次，否则下拉只剩“跟随当前角色”。
     var castOptionsLoaded = false;
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
@@ -247,11 +250,17 @@
         var requestCharacterEpoch = characterEpoch;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
-        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) return false;
+        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) {
+            // 结果被作废：保存期间丢掉的这份可能是切角色之前的状态，保存收尾要按服务端再读一次。
+            if (castSaveInFlight) castOptionsRereadPending = true;
+            return false;
+        }
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
         // 只有成功的读取才占位：后发的那次读失败时，先发那次的结果仍可采用，页面不会停在旧值。
         if (readSeq < castOptionsAppliedSeq) return false;
         castOptionsAppliedSeq = readSeq;
+        // 落地的结果是在当前角色世代、当前保存世代发出的，列表已经是最新，不必再补读。
+        castOptionsRereadPending = false;
         // 服务端已把不再可登台的记忆角色归为未选定，这里直接采用。
         var rememberedId = String(result.character_id || '');
         var bindingChanged = state.castEnabled !== result.enabled || rememberedId !== state.castCharacterId;
@@ -308,10 +317,13 @@
             if ((!failed && state.castCharacterId !== previousCharacterId) || (failed && bindingRestored)) {
                 await reloadStoriesForCharacter();
             }
-            // 首次读取若在保存期间作废，这里补读一次，否则下拉框没有已安装角色可选。
+            // 首次读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
+            // 这里再读一次，否则下拉框没有已安装角色可选，或仍列着切换前的角色。
             // 补读带回的可能是服务端记住的另一个角色：绑定变了就按新绑定再重载一次，
             // 否则下拉显示新角色、列表与进度仍停在旧角色上，开始演绎时发出去的还是旧绑定。
-            if (!castOptionsLoaded && await loadCastOptions()) await reloadStoriesForCharacter();
+            var reread = !castOptionsLoaded || castOptionsRereadPending;
+            castOptionsRereadPending = false;
+            if (reread && await loadCastOptions()) await reloadStoriesForCharacter();
         } finally {
             // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
             if (failed) setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
