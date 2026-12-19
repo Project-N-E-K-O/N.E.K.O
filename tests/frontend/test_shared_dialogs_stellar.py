@@ -841,6 +841,29 @@ def test_autostart_prompt_drops_its_sticker_before_its_buttons_in_a_low_window(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("size", [(1280, 461), (761, 461), (760, 641), (360, 641), (359, 711), (300, 711)])
+def test_autostart_prompt_fits_under_its_sticker_just_above_the_give_way_lines(page: Page, size: tuple[int, int]) -> None:
+    """The heights where the sticker gives way were measured from the tallest card among the eight languages.
+    One pixel above them the sticker still shows, and the card has to fit: longer copy moves the lines."""
+    _mount(page, "/home_host")
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    for name in sorted(path.stem for path in (ROOT / "static/locales").glob("*.json")):
+        page.evaluate("(lang) => { document.documentElement.lang = lang; }", name)
+        _show_autostart_prompt(page, _locale(name))
+        state = page.evaluate(
+            """() => {
+                const dialog = document.querySelector('.modal-dialog-autostart-retention');
+                const card = dialog.getBoundingClientRect(); const peek = dialog.querySelector('.autostart-retention-peek');
+                const last = dialog.querySelector('.modal-btn-link').getBoundingClientRect();
+                return { sticker: getComputedStyle(peek).display !== 'none' && peek.getBoundingClientRect().top >= 0,
+                         inWindow: card.bottom <= window.innerHeight, lastInCard: last.bottom <= card.bottom };
+            }"""
+        )
+        assert state == {"sticker": True, "inWindow": True, "lastInCard": True}, (name, size)
+        _close_all(page)
+
+
+@pytest.mark.frontend
 def test_hidden_still_hides_library_buttons(page: Page) -> None:
     """The library gives buttons a display of their own; ``hidden`` has to win over it.
 
