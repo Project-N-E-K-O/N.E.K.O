@@ -438,6 +438,11 @@
             await reloadStoriesForCharacter(retryManualSelectionEpoch);
             return;
         }
+        // 设置重读成功但绑定未变时，冲突后仍未知的会话状态需要重新读取当前剧本进度才能解锁。
+        if (state.sessionStatusUnknown && state.storyId && !((selectedStory() || {}).memory_only)) {
+            await selectStory(state.storyId);
+            return;
+        }
         renderActions();
     }
     function castSaveOutcomeMatches(enabled, characterId) {
@@ -567,24 +572,31 @@
             if (outcome === 'uncertain') {
                 // 保存请求结果不明：保持忙碌并补读一次设置。只有服务端读到的值与本次提交一致
                 // 才算确认；不一致可能是写入仍在等待角色锁，继续核对而不是提示保存失败。
-                var appliedBefore = castOptionsAppliedSeq;
-                await loadCastOptions();
-                var verified = castOptionsAppliedSeq !== appliedBefore
-                    && castSaveOutcomeMatches(submittedEnabled, submittedCharacterId);
-                if (!verified) {
-                    // 补读失败或读到的仍是旧值：不恢复旧控件、不按乐观绑定读取，保留“结果未确认”直到核对成功，
-                    // 或由玩家明确退出核对并按服务端刚读回的有效设置重载。
-                    verified = await verifyCastSaveOutcomeAfterReadFailure(
-                        submittedEnabled,
-                        submittedCharacterId
-                    );
-                    if (!verified) return;
-                    if (verified === 'reloaded') bindingRestored = true;
-                }
-                failed = state.castEnabled !== submittedEnabled
-                    || String(state.castCharacterId || '') !== submittedCharacterId;
-                if (failed && verified === 'reloaded') {
-                    failureText = t('theater.castSaveOutcomeReset', '登台角色设置未确认，已重新读取服务端设置。');
+                // 首次补读前就标记待核实，避免期间切角色时按尚未确认的乐观绑定先请求列表。
+                var pendingVerification = { enabled: submittedEnabled, characterId: submittedCharacterId };
+                castSaveVerification = pendingVerification;
+                try {
+                    var appliedBefore = castOptionsAppliedSeq;
+                    await loadCastOptions();
+                    var verified = castOptionsAppliedSeq !== appliedBefore
+                        && castSaveOutcomeMatches(submittedEnabled, submittedCharacterId);
+                    if (!verified) {
+                        // 补读失败或读到的仍是旧值：不恢复旧控件、不按乐观绑定读取，保留“结果未确认”直到核对成功，
+                        // 或由玩家明确退出核对并按服务端刚读回的有效设置重载。
+                        verified = await verifyCastSaveOutcomeAfterReadFailure(
+                            submittedEnabled,
+                            submittedCharacterId
+                        );
+                        if (!verified) return;
+                        if (verified === 'reloaded') bindingRestored = true;
+                    }
+                    failed = state.castEnabled !== submittedEnabled
+                        || String(state.castCharacterId || '') !== submittedCharacterId;
+                    if (failed && verified === 'reloaded') {
+                        failureText = t('theater.castSaveOutcomeReset', '登台角色设置未确认，已重新读取服务端设置。');
+                    }
+                } finally {
+                    if (castSaveVerification === pendingVerification) castSaveVerification = null;
                 }
             } else {
                 if (outcome === 'rejected') {
@@ -1235,7 +1247,10 @@
                     if (castOutcome && castOutcome.ok && (castOutcome.bindingChanged || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed)) {
                         // 绑定变化后的列表重载与旧选剧请求是否过期无关：玩家在等待期间若切到仅保留记忆的剧本
                         // （不会请求 /session/active 再触发恢复），也须按当前选择重载列表，不能把页面留在旧绑定上锁死。
-                        await reloadStoriesForCharacter(selectionCurrent ? conflictManualSelectionEpoch : manualSelectionEpoch);
+                        // 当前世代已有在途列表请求（如导入）时由它自行按新绑定重读并保留选择目标，避免覆盖其目标。
+                        if (!hasStoriesRequestInFlightForCurrentEpoch()) {
+                            await reloadStoriesForCharacter(selectionCurrent ? conflictManualSelectionEpoch : manualSelectionEpoch);
+                        }
                         return false;
                     }
                     if (!selectionCurrent) return false;
@@ -2022,6 +2037,7 @@
                         // 旧档已经发布成功；较新演绎的核对失败不能当成“全部记下”，也不能丢掉较重查入口。
                         while (true) {
                             var publishedActive = null;
+                            var publishedSelectionEpoch = storySelectionEpoch;
                             try {
                                 publishedActive = await requestJson(api.active + '?story_id=' + encodeURIComponent(receipt.story_id) + castQuery('&'));
                             } catch (_) {
@@ -2029,6 +2045,9 @@
                             }
                             if (state.pendingEnd !== receipt) return;
                             if (clearStalePublishedPrompt()) return;
+                            // 核对期间若发生了新的选剧读取（包括再次选择同一剧本），旧快照不得覆盖当前会话或解除较新的未知锁；
+                            // 但旧档本身已发布成功，仍走正常收尾结算。
+                            if (publishedSelectionEpoch !== storySelectionEpoch) break;
                             if (publishedActive && publishedActive._status === 404) {
                                 // 同一绑定与剧本下已没有活动会话，旧档发布即可收尾。
                                 break;
