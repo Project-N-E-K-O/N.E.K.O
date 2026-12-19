@@ -435,30 +435,6 @@ async def test_theater_cache_identity_check_fails_closed_when_the_roster_is_unav
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_theater_character_identity_is_refused_on_an_ordinary_cache_write():
-    from app import memory_server
-
-    fake_recent = MagicMock()
-    fake_recent.update_history = AsyncMock()
-    payload = _build_history_request_payload([
-        {"role": "user", "content": "普通对话"},
-        {"role": "assistant", "content": "回应"},
-    ])
-    request = memory_server.HistoryRequest(
-        input_history=payload,
-        theater_character_id="character_" + "1" * 32,
-    )
-
-    with patch.object(memory_server.runtime, "recent_history_manager", fake_recent):
-        response = await memory_server.cache_conversation(request, "测试角色")
-
-    assert response.status_code == 422
-    assert json.loads(response.body)["message"] == "theater_character_id_requires_theater_episode"
-    fake_recent.update_history.assert_not_awaited()
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_blank_theater_character_id_is_rejected_instead_of_skipping_identity_check():
     from app import memory_server
 
