@@ -411,9 +411,9 @@ def _build_callback_instruction(
 
     ``own_turn`` says the turn answers nothing but these callbacks. There an
     active event a plugin pushed on its own (``plugin_push``) uses
-    PLUGIN_PUSH_ACTIVE ("say it; use a tool only if the message asks for
-    something to be done"), or, when the whole batch was declared speech-only,
-    PLUGIN_SPEECH_ONLY_ACTIVE plus a closing line. Both limit tool use, so a
+    PLUGIN_PUSH_ACTIVE ("do what it asks for with a tool; plain news is
+    just said"), or, when the whole batch was declared speech-only,
+    PLUGIN_SPEECH_ONLY_ACTIVE plus a closing line. Both steer tool use, so a
     batch that rides along with the user's message must not set it: the limit
     would hold back what the user asked for. Neither does a voice inject, which
     stays in the provider's conversation and would limit later turns too.
