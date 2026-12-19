@@ -325,6 +325,19 @@ describe("the runtime's own errors", () => {
     await vi.advanceTimersByTimeAsync(50)
     expect((await caught).message).toBe('Hosted surface request timed out')
   })
+
+  it('reach the host log in English, next to the text the host shows', async () => {
+    install('ja')
+    answer = () => null
+    const posted = vi.spyOn(window.parent, 'postMessage')
+    ui.render(ui.h(ui.RefreshButton), root)
+    fireEvent.click(root.querySelector('button')!)
+    await vi.advanceTimersByTimeAsync(30_000)
+    const payloads = posted.mock.calls.map(([message]) => message).filter((message) => message.type === 'neko-hosted-surface-error')
+    expect(payloads).toEqual([expect.objectContaining({
+      payload: expect.objectContaining({ message: 'Hosted surface request timed out', displayMessage: ja.requestTimedOut }),
+    })])
+  })
 })
 
 describe('words handed to a panel', () => {

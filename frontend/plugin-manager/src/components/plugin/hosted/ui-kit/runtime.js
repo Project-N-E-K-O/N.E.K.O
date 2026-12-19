@@ -22,12 +22,15 @@ function withErrorText(error, name, params) {
   __errorTexts.set(error, uiText(name, params));
   return error;
 }
-function formatErrorMessage(error) {
-  if (!error) return uiText('unknownError');
+function rawErrorMessage(error) {
+  if (!error) return 'Unknown error';
   if (typeof error === 'string') return error;
-  if (__errorTexts.has(error)) return __errorTexts.get(error);
   if (error.message) return String(error.message);
   return String(error);
+}
+function formatErrorMessage(error) {
+  if (!error) return uiText('unknownError');
+  return __errorTexts.get(error) || rawErrorMessage(error);
 }
 function createHostedBridgeError(data) {
   const payload = data && typeof data === 'object' ? data : {};
@@ -61,9 +64,12 @@ function hostedSurfaceMeta(extra) {
   };
 }
 function hostedErrorPayload(scope, error, details, fatal) {
-  const message = formatErrorMessage(error);
+  const message = rawErrorMessage(error);
+  const displayMessage = formatErrorMessage(error);
   const payload = {
     message,
+    // For the host to show; its log keeps `message`, which is the same in every language.
+    ...(displayMessage !== message ? { displayMessage } : {}),
     scope: scope || 'runtime',
     fatal: !!fatal,
     details: details || {},
