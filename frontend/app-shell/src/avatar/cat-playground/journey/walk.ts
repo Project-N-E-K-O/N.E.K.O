@@ -1118,7 +1118,7 @@ export function _canScheduleNekoIdleCat1PairMove(button?: any, state?: any) {
     if (chatTarget) {
         if (!chatRect || chatRect.width <= 0 || chatRect.height <= 0) return false;
         const target = _getNekoIdleCat1Target(container, chatRect, {
-            compactTopEdgeBlocked: !!(state && state.compactTopEdgeRearmRequired)
+            compactTopEdgeBlocked: !!state.compactTopEdgeRearmRequired
         });
         if (!target || target.distance > profile.target.exitDistancePx) return false;
     }
