@@ -29,7 +29,7 @@
             <span class="who">{{ who({ role: hit.role, tool: hit.tool, failed: false }) }}</span>
             <time v-if="hit.time" class="muted">{{ clockTime(hit.time, true) }}</time>
             <span class="grow" />
-            <el-button size="small" :loading="opening === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
+            <el-button size="small" :disabled="searching" :loading="openingHit === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
               {{ shownHit === hit.at ? t('power.transcript.hitClose') : t('power.transcript.hitOpen') }}
             </el-button>
           </header>
@@ -78,7 +78,7 @@
         </details>
         <el-button
           v-if="entry.cut || entry.calls.some(call => call.cut)"
-          size="small" :loading="opening === entry.at" :data-whole="entry.at" @click="open(entry)"
+          size="small" :disabled="loading || searching" :loading="openingEntries.has(entry.at)" :data-whole="entry.at" @click="open(entry)"
         >{{ t('power.transcript.whole') }}</el-button>
       </article>
       </template>
@@ -103,7 +103,8 @@ const entries = ref<TranscriptEntry[]>([])
 const before = ref<number | null>(null)
 const loaded = ref(false)
 const loading = ref(false)
-const opening = ref<number | null>(null)
+const openingEntries = ref(new Set<number>())
+const openingHit = ref<number | null>(null)
 const unreadable = ref('')
 const error = ref('')
 let turn = 0
@@ -114,9 +115,21 @@ const searching = ref(false)
 const found = ref<TranscriptSearch | null>(null)
 const shownHit = ref<number | null>(null)
 const hitEntry = ref<TranscriptEntry | null>(null)
-let searchTurn = 0
-// Which place was asked to be opened whole last: an answer for an earlier one is not shown.
-let hitTurn = 0
+let openTurn = 0
+
+function cancelOpening() {
+  ++openTurn
+  openingEntries.value.clear()
+  openingHit.value = null
+}
+
+// Both operations replace the view. A page and a search can be in flight together.
+function beginView(kind: 'page' | 'search') {
+  cancelOpening()
+  loading.value = kind === 'page'
+  searching.value = kind === 'search'
+  return ++turn
+}
 
 function who(entry: Pick<TranscriptEntry, 'role' | 'tool' | 'failed'>): string {
   if (entry.role === 'tool_result') {
@@ -138,8 +151,7 @@ function showUnavailable(page: Pick<TranscriptPage, 'readable' | 'reason'>): boo
 }
 
 async function read(from: number | null): Promise<void> {
-  const mine = ++turn
-  loading.value = true
+  const mine = beginView('page')
   try {
     const page = await getTranscript(props.sessionId, { before: from })
     if (mine !== turn) return
@@ -164,50 +176,49 @@ const earlier = () => (before.value === null ? Promise.resolve() : read(before.v
 
 /** Read one entry whole and put it in the place of the cut one. */
 async function open(entry: TranscriptEntry) {
-  // Asked of this familiar: places are counted in each conversation from its own beginning, so
-  // an answer that comes after another familiar was opened has a place there too, and is not its.
-  const session = props.sessionId
-  opening.value = entry.at
+  if (loading.value || searching.value || openingEntries.value.has(entry.at)) return
+  const view = turn
+  const mine = ++openTurn
+  openingEntries.value.add(entry.at)
   try {
-    const page = await getTranscript(session, { at: entry.at })
-    if (session !== props.sessionId || showUnavailable(page)) return
-    const whole = page.entries[0]
-    if (whole) entries.value = entries.value.map(item => (item.at === entry.at ? whole : item))
-    error.value = ''
+    const page = await getTranscript(props.sessionId, { at: entry.at })
+    if (view !== turn) return
+    // Distinct entries can finish independently. Only the latest may change pane-wide state.
+    if (mine === openTurn) {
+      if (showUnavailable(page)) return
+      error.value = ''
+    }
+    const whole = page.readable && page.entries[0]
+    if (whole) entries.value = entries.value.map(item => (item === entry ? whole : item))
   } catch (failure) {
-    if (session === props.sessionId) error.value = describeConsoleError(failure, t, te)
+    if (mine === openTurn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (session === props.sessionId) opening.value = null
+    if (view === turn) openingEntries.value.delete(entry.at)
   }
 }
 
 async function search() {
   const words = query.value.trim()
   if (!words) return
-  // Another search, or another familiar (which ends this one), makes what this one finds stale;
-  // so does it what was asked to be opened of what was found before.
-  const mine = ++searchTurn
-  ++hitTurn
-  opening.value = null
-  searching.value = true
+  const mine = beginView('search')
   try {
     const answer = await searchTranscript(props.sessionId, words)
-    if (mine !== searchTurn || showUnavailable(answer)) return
+    if (mine !== turn || showUnavailable(answer)) return
     found.value = answer
     shownHit.value = null
     hitEntry.value = null
     error.value = ''
   } catch (failure) {
-    if (mine === searchTurn) error.value = describeConsoleError(failure, t, te)
+    if (mine === turn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === searchTurn) searching.value = false
+    if (mine === turn) searching.value = false
   }
 }
 
 function endSearch() {
-  ++searchTurn
-  ++hitTurn
-  opening.value = null
+  // Clearing typed text alone must not cancel a page that is still loading.
+  if (searching.value) ++turn
+  if (searching.value || found.value) cancelOpening()
   searching.value = false
   found.value = null
   shownHit.value = null
@@ -217,24 +228,26 @@ function endSearch() {
 
 /** Show one place found whole, where it was said; asked again, fold it back to its line. */
 async function openHit(at: number) {
+  if (searching.value) return
   if (shownHit.value === at) {
+    cancelOpening()
     shownHit.value = null
     hitEntry.value = null
     return
   }
   // Another familiar ends the search, and what it found with it.
-  const mine = ++hitTurn
-  opening.value = at
+  const mine = ++openTurn
+  openingHit.value = at
   try {
     const page = await getTranscript(props.sessionId, { at })
-    if (mine !== hitTurn || showUnavailable(page)) return
+    if (mine !== openTurn || showUnavailable(page)) return
     hitEntry.value = page.entries[0] ?? null
     shownHit.value = hitEntry.value ? at : null
     error.value = ''
   } catch (failure) {
-    if (mine === hitTurn) error.value = describeConsoleError(failure, t, te)
+    if (mine === openTurn) error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === hitTurn) opening.value = null
+    if (mine === openTurn) openingHit.value = null
   }
 }
 
@@ -244,7 +257,6 @@ watch(() => props.sessionId, () => {
   entries.value = []
   before.value = null
   loaded.value = false
-  opening.value = null
   unreadable.value = ''
   error.value = ''
   void latest()
