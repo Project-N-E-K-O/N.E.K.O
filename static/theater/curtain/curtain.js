@@ -77,6 +77,8 @@
       'align-items:center;justify-content:center;font:600 18px/1 system-ui,sans-serif;color:#fff;cursor:pointer;pointer-events:auto;',
       'background:rgba(18,18,22,.55);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.22);user-select:none;}',
       'body.neko-gal-curtain-on #neko-gal-curtain-x,body.neko-gal-curtain-on #neko-gal-sources-btn{display:flex;}',
+      // dark-mode.css dims every class containing "-icon" at night; these two are white on black in both themes.
+      '#neko-gal-curtain-x .nk-icon,#neko-gal-sources-btn .nk-icon{filter:none;}',
       // Next to the close button: a small panel to switch picture / music generation during a show.
       '#neko-gal-sources-btn{right:72px;}',
       '#neko-gal-sources{position:fixed;right:22px;top:72px;z-index:2147483000;display:none;min-width:230px;padding:8px 14px;border-radius:12px;',
