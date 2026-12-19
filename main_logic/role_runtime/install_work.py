@@ -15,7 +15,7 @@ from main_logic.work_session import WorkSession
 
 from . import work_note
 from .runtime import SessionScope
-from .work_feedback import Feedback, direct_request
+from .work_feedback import Feedback
 from .work_music import listening
 
 
@@ -68,7 +68,6 @@ class _WorkInput:
     generation: int
     desk_revision: int
     started: float
-    local_quiet: bool
 
     def current(self, desk: WorkDesk) -> bool:
         return (not desk._closed and self.desk_revision == desk.revision
@@ -88,14 +87,8 @@ def capture_feedback(owner) -> Callable[[dict], bool] | None:
         desk._work_input = None
         if not target.current(desk):
             return False
-        # The same turn's reader may extend an immediate stop, never reinterpret it.
-        if target.local_quiet and not (
-            type(decision) is dict and decision.get("source") == "request"
-            and decision.get("initiative") == "quiet" and "length" not in decision
-        ):
-            return False
         if not desk._feedback.apply(
-            decision, target.started, desk.clock(), extend_only=target.local_quiet,
+            decision, target.started, desk.clock(),
             manual_level=desk.quiet or desk._pace is not None, manual_length=desk.length != "default",
         ):
             return False
@@ -124,7 +117,6 @@ class WorkDesk:
         self._pending_session = None
         self._closed = False
         self._last_command = None
-        self._immediate_revision = None
         self._work_input: _WorkInput | None = None
         self._withdraw = None
         self._deadline = self._alert_interval = None
@@ -267,10 +259,6 @@ class WorkDesk:
                 and (self._pending is None or self._pending.done())
                 and work_note._active(self) is None and not self.timer.timer_in_use())
 
-    def handled_immediately(self, turn) -> bool:
-        """Tell the shared reader that this direct stop/resume was already handled."""
-        return turn.owner is self.owner and turn.revision == self._immediate_revision and turn.current()
-
     def select(self, mode: str, *, invited=False):
         if self._closed or not self.owner.current():
             return
@@ -328,20 +316,6 @@ class WorkDesk:
         self._change()
         return state
 
-    def _prepare_input(self, turn):
-        now = self.clock()
-        direct = direct_request(turn.text) if self.mode == "leisure" else None
-        if direct:
-            self._immediate_revision = turn.revision
-            if self._feedback.apply({"source": "request", "initiative": direct}, now, now):
-                self.revision += 1
-            if direct == "resume":
-                return
-        self._work_input = _WorkInput(
-            SessionScope(self.owner), turn.revision, self.owner.reload_generation,
-            self.revision, now, direct == "quiet",
-        )
-
     def input_for(self, turn):
         target = self._work_input
         if (target is not None and turn.owner is self.owner and turn.revision == target.input_revision
@@ -352,8 +326,7 @@ class WorkDesk:
     def prepare(self, turn):
         if not turn.current() or self._closed:
             return None
-        # Only explicit commands execute synchronously. Every other utterance
-        # reaches the shared reader, including ones with no local lexical match.
+        # Only explicit text commands execute synchronously.
         command = turn.text.lstrip().startswith("/neko ")
         intent = desk_intent.parse(turn.text) if command and turn.source == "text" else None
         request = None
@@ -361,7 +334,14 @@ class WorkDesk:
             self._last_command = turn.revision
             self._work_input = None
             if not command:
-                self._prepare_input(turn)
+                self._work_input = _WorkInput(
+                    SessionScope(self.owner), turn.revision, self.owner.reload_generation,
+                    self.revision, self.clock(),
+                )
+            elif intent in ("quiet", "resume") and self.mode == "leisure":
+                now = self.clock()
+                if self._feedback.apply({"source": "request", "initiative": intent}, now, now):
+                    self.revision += 1
             elif intent in desk_intent.MODE_INTENTS:
                 game = intent in desk_intent.GAME_INTENTS
                 self.select("game" if game else intent, invited=game and intent != "game")

@@ -24,7 +24,7 @@ def scene(monkeypatch):
                             read=lambda: SimpleNamespace(phase="seated", remaining_s=None))
     desk = SimpleNamespace(mode="work", timer=timer, revision=1, quiet=False, _work_input=None,
                            can_leave_work=lambda: timer.bookmark is None,
-                           handled_immediately=lambda turn: False, input_for=lambda turn: object())
+                           input_for=lambda turn: object())
     draft = SimpleNamespace(kind="cover", goal=SimpleNamespace(stage=2, target=3, pending=True),
                             complete=False, budget=SimpleNamespace(minutes=10))
     studio = SimpleNamespace(desk=desk, _closed=False, shown_cover=lambda turn: None,

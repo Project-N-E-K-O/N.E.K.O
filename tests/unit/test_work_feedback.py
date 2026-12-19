@@ -47,9 +47,9 @@ def test_leisure_holds_optional_openings_only(leisure):
     assert work.read()["initiative"] == "active"
     _request(owner, "不要更频繁", initiative="steady")
     assert work.read()["initiative"] == "steady"
-    _say(owner, "先别打扰我")
+    _say(owner, "/neko quiet")
     assert not Opportunity.capture(owner.manager).allowed()
-    _say(owner, "可以主动找我了")
+    _say(owner, "/neko resume")
     assert Opportunity.capture(owner.manager).allowed()
     owner.manager._master_emotion = SimpleNamespace(latest=SimpleNamespace(
         valence=-0.94, arousal=0.72, confidence=0.97))
@@ -74,21 +74,21 @@ def test_declining_more_openings_cannot_raise_a_quiet_level(leisure, cause):
     work.control("initiative", "active")
     _request(owner, "不要更频繁", initiative="steady")
     assert work.read()["initiative"] == "active"
-    _say(owner, "先别打扰我")
+    _say(owner, "/neko quiet")
     assert work.read()["initiative"] == "quiet"
 
 
 @pytest.mark.parametrize("resume", [False, True])
 def test_declining_more_openings_preserves_an_existing_quiet_window(leisure, resume):
     owner, work, now = leisure
-    _say(owner, "先别打扰我")
+    _say(owner, "/neko quiet")
     now[0] = 2
     _request(owner, "不要更频繁", initiative="steady")
     now[0] = 3
     assert work.read()["initiative"] == "quiet"
     assert not Opportunity.capture(owner.manager).allowed()
     if resume:
-        _say(owner, "可以主动找我了")
+        _say(owner, "/neko resume")
         assert Opportunity.capture(owner.manager).allowed()
         return
 
@@ -241,17 +241,17 @@ def test_invalid_receipts_are_atomic_and_consumed(leisure, decision):
 
 
 @pytest.mark.asyncio
-async def test_voice_stop_does_not_wait_for_a_reader_and_can_be_extended(leisure):
+async def test_voice_stop_needs_a_decision_and_cannot_override_an_explicit_stop(leisure):
     owner, work, now = leisure
     owner.manager.session = SimpleNamespace()
     expression.capture_voice_input(owner.manager)("先别出声。")
     await asyncio.sleep(0)  # Original call_soon for accepted transcripts.
-    assert work.read()["initiative"] == "quiet"
+    assert work.read()["initiative"] == "steady"
     assert capture_feedback(owner)({"source": "request", "initiative": "quiet", "duration_s": 120})
     now[0] = 100
     assert work.read()["initiative"] == "quiet"
-    _say(owner, "先别打扰我")
-    assert not capture_feedback(owner)({"source": "request", "initiative": "active"})
+    _say(owner, "/neko quiet")
+    assert capture_feedback(owner) is None
     _say(owner, "晚点去散步")
     assert not capture_feedback(owner)({"source": "context", "initiative": "active"})
     assert work.read()["initiative"] == "quiet"

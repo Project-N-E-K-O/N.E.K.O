@@ -216,12 +216,41 @@ async def test_leisure_never_discards_a_live_timer_or_bookmark(workspace, held):
 
 
 @pytest.mark.asyncio
-async def test_direct_stop_is_consumed_before_another_offer(workspace):
+@pytest.mark.parametrize("source", ["text", "voice"])
+@pytest.mark.parametrize("stop, resume", [
+    ("先别打扰我", "可以主动找我了"),
+    ("please stay quiet for now!", "You can talk to me again."),
+    ("等我忙完手上这点再说", "回来啦，你刚想说什么？"),
+])
+async def test_semantic_pace_changes_wait_for_the_same_decision(workspace, source, stop, resume):
     owner, desk, _ = workspace
     _say(owner, "/neko leisure")
-    assert _offer(owner, "先别打扰我", "voice") is None
+    pause = _offer(owner, stop, source)
+    assert "work_feedback" in pause.options
+    assert desk.read()["initiative"] == "steady"
+    assert await pause.apply("work_feedback", {"initiative": "quiet"}, "request")
+    again = _offer(owner, resume, source)
     assert desk.read()["initiative"] == "quiet"
-    assert _offer(owner, "可以主动找我了") is None
+    assert await again.apply("work_feedback", {"initiative": "resume"}, "request")
+    assert desk.read()["initiative"] == "steady"
+
+
+@pytest.mark.asyncio
+async def test_explicit_pace_commands_are_local_text_only_and_keep_manual_silence(workspace):
+    owner, desk, _ = workspace
+    _say(owner, "/neko leisure")
+    for line, source in (("/neko quiet", "voice"), ("/neko quiet?", "text"), ("“/neko quiet”", "text")):
+        _offer(owner, line, source)
+        assert desk.read()["initiative"] == "steady"
+    assert _offer(owner, "/neko quiet") is None
+    assert desk.read()["initiative"] == "quiet"
+    assert _offer(owner, "/neko resume") is None
+    assert desk.read()["initiative"] == "steady"
+    desk.control("quiet", True)
+    _say(owner, "/neko quiet")
+    _say(owner, "/neko resume")
+    assert desk.read()["initiative"] == "quiet"
+    desk.control("quiet", False)
     assert desk.read()["initiative"] == "steady"
 
 
@@ -325,13 +354,33 @@ async def test_new_explicit_quiet_request_can_shorten_a_prior_one(workspace):
 
 
 @pytest.mark.asyncio
-async def test_same_turn_reading_cannot_shorten_a_direct_stop(workspace):
+async def test_explicit_stop_cannot_be_reinterpreted_by_the_same_turn(workspace):
     owner, desk, now = workspace
     _say(owner, "/neko leisure")
-    _say(owner, "先别打扰我")
-    apply = install_work.capture_feedback(owner)
-    assert not apply({"source": "request", "initiative": "quiet", "duration_s": 1})
+    _say(owner, "/neko quiet")
+    assert install_work.capture_feedback(owner) is None
     now[0] += 89
     assert desk.read()["initiative"] == "quiet"
     now[0] += 1
     assert desk.read()["initiative"] == "steady"
+
+
+@pytest.mark.asyncio
+async def test_timer_focus_uses_the_interval_identity_and_not_ticks_or_passive_work_mode(workspace):
+    owner, desk, now = workspace
+    _say(owner, "/neko work")
+    first = _offer(owner, "hello")
+    assert not first.focus and first.event is None
+    await first.apply("work_timer", {"operation": "focus", "duration_s": 180}, "request")
+    live = _offer(owner, "hello")
+    assert live.focus and live.event == ("timer", desk.timer.interval().revision)
+    now[0] += 5
+    assert _offer(owner, "hello").event == live.event
+    desk.control("pause")
+    paused = _offer(owner, "hello")
+    assert paused.focus and paused.event is None
+    desk.control("resume")
+    assert _offer(owner, "hello").event != live.event
+    now[0] += 200
+    stopped = _offer(owner, "hello")
+    assert not stopped.focus and stopped.event is None
