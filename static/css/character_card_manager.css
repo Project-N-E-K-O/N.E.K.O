@@ -698,6 +698,55 @@ body.nk-standalone-page.character-card-manager-page {
   --nk-sticker-rest: calc(.62 + var(--nk-sticker-day-mix) * .04);
 }
 
+/* 空相片（empty-photo.js）。晴窗是调淡的平涂，星辉是细线；--ep-day 晴窗 1、星辉 0，和贴纸用同一个量分，别的配色跟着自己建在哪一边走。
+   每个颜色写成 color-mix(晴窗的 , 星辉的)，都从样式库的变量来 */
+.empty-photo {
+  --ep-day: clamp(0, calc(var(--nk-refract-opacity, 0) / .78), 1);
+  --ep-on-day: calc(var(--ep-day) * 100%);
+  --ep-paper: var(--nk-surface-solid);
+  --ep-line: color-mix(in srgb, var(--nk-icon) calc(100% - var(--ep-day) * 68%), var(--ep-paper));
+  --ep-accent: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 88%, var(--ep-paper)) var(--ep-on-day), var(--nk-lit-a));
+  display: block;
+  width: min(150px, 100%);
+  pointer-events: none;
+}
+
+.empty-photo > svg { display: block; width: 100%; height: auto; overflow: visible; stroke-linecap: round; stroke-linejoin: round; }
+
+.ep-paper { fill: color-mix(in srgb, var(--nk-icon) calc(8% - var(--ep-day) * 8%), var(--ep-paper)); stroke: color-mix(in srgb, var(--nk-line-strong) calc(80% - var(--ep-day) * 42%), var(--ep-paper)); stroke-width: 1.2; }
+.ep-shadow { fill: color-mix(in srgb, var(--nk-pink) calc(24% + var(--ep-day) * 22%), var(--ep-paper)); }
+.ep-sky-top { stop-color: color-mix(in srgb, var(--nk-lit-a) calc(var(--ep-day) * 17%), var(--ep-paper)); }
+.ep-sky-mid { stop-color: color-mix(in srgb, var(--nk-lit-a) calc(var(--ep-day) * 8%), var(--ep-paper)); }
+.ep-sky-low { stop-color: color-mix(in srgb, var(--nk-pink) calc(16% + var(--ep-day) * 6%), var(--ep-paper)); }
+
+.ep-hair-top { stop-color: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-a) 44%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 10%, var(--ep-paper))); }
+.ep-hair-low { stop-color: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-b) 64%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 8%, var(--ep-paper))); }
+.ep-hair, .ep-hair-back { fill: var(--ep-hair); stroke: color-mix(in srgb, transparent var(--ep-on-day), var(--nk-icon)); stroke-width: 1; }
+.ep-hair-back { filter: brightness(.965); }
+.ep-strand, .ep-shine { fill: none; stroke: color-mix(in srgb, var(--ep-paper) var(--ep-on-day), var(--nk-icon)); }
+.ep-strand { stroke-opacity: .45; stroke-width: .85; }
+.ep-shine { stroke-opacity: calc(.16 + var(--ep-day) * .64); stroke-width: 2.6; }
+
+.ep-skin { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 4%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 18%, var(--ep-paper))); }
+.ep-neck { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 12%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 14%, var(--ep-paper))); }
+.ep-skin, .ep-neck { stroke: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-b) 40%, var(--ep-paper)) var(--ep-on-day), var(--nk-icon)); stroke-width: .8; }
+.ep-cloth { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-a) 12%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 14%, var(--ep-paper))); stroke: var(--ep-line); stroke-width: .9; }
+.ep-bow { fill: color-mix(in srgb, var(--nk-icon) calc(22% - var(--ep-day) * 22%), var(--ep-paper)); stroke: var(--ep-line); stroke-width: .9; }
+.ep-fold { fill: none; stroke: var(--ep-line); stroke-width: .8; }
+.ep-ear { fill: color-mix(in srgb, var(--nk-pink) 34%, var(--ep-paper)); }
+
+.ep-eye, .ep-lash { fill: none; stroke: color-mix(in srgb, color-mix(in srgb, var(--nk-icon) 82%, var(--ep-paper)) var(--ep-on-day), var(--nk-ink)); }
+.ep-eye { stroke-width: 1.5; }
+.ep-lash { stroke-width: 1.1; }
+.ep-mouth { fill: none; stroke: color-mix(in srgb, var(--nk-pink) 86%, var(--nk-ink)); stroke-width: 1.2; }
+.ep-blush { fill: var(--nk-pink); opacity: .45; }
+.ep-rose { fill: color-mix(in srgb, var(--nk-pink) 74%, var(--ep-paper)); }
+.ep-rose-line { fill: none; stroke: var(--ep-paper); stroke-width: .8; }
+.ep-clip { fill: none; stroke: var(--ep-accent); stroke-width: 1.7; }
+.ep-star { fill: var(--ep-accent); }
+.ep-star-far { fill: color-mix(in srgb, var(--nk-lit-a) calc(70% - var(--ep-day) * 12%), var(--ep-paper)); }
+.ep-rule { fill: none; stroke: color-mix(in srgb, var(--nk-line-strong) 42%, var(--ep-paper)); stroke-width: 1.2; }
+
 .card-header-row {
   display: flex;
   align-items: center;
@@ -1237,6 +1286,15 @@ body.nk-standalone-page.character-card-manager-page {
 .catgirl-panel-card-image:focus-within .catgirl-panel-card-actions {
   opacity: 1;
   transform: translateY(0);
+}
+
+/* 两颗按钮出来时正好盖在「暂未设置卡面」上，字先让开 */
+.catgirl-panel-card-image .card-avatar-placeholder > [data-i18n] {
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.catgirl-panel-card-image:is(:hover, :focus-within) .card-avatar-placeholder > [data-i18n] {
+  opacity: 0;
 }
 
 .catgirl-panel-card-action.nk-btn {

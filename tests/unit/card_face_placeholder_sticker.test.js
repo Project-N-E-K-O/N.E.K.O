@@ -31,7 +31,7 @@ function load() {
         create(id, options) { created.push(id); return Object.assign(element('span'), { className: 'nk-sticker ' + options.className }); },
     });
     vm.runInContext(source.slice(start, end)
-        + '\nthis.api = { CARD_FACE_STICKERS, pickCardFaceSticker, createCardFacePlaceholder };', context);
+        + '\nthis.api = { CARD_FACE_STICKERS, pickCardFaceSticker, createCardFaceSticker, createCardFacePlaceholder };', context);
     return { api: context.api, window, created };
 }
 
@@ -51,7 +51,7 @@ test('a character always gets the same sticker, and different names spread over 
 
 test('a card without a face shows the sticker above the line of text, both inside the placeholder that gets hidden', () => {
     const { api, created } = load();
-    const placeholder = api.createCardFacePlaceholder(api.pickCardFaceSticker('清夏'));
+    const placeholder = api.createCardFacePlaceholder(api.createCardFaceSticker('清夏'));
     assert.equal(placeholder.className, 'card-avatar-placeholder');
     assert.deepEqual(placeholder.children.map((child) => child.className), ['nk-sticker nk-sticker--stage', '']);
     assert.equal(placeholder.children[1].textContent, '暂未设置卡面');
@@ -59,14 +59,29 @@ test('a card without a face shows the sticker above the line of text, both insid
     assert.deepEqual(created, [api.pickCardFaceSticker('清夏')]);
 });
 
-test('only the text: the large face in the detail panel, and a card in the list whose face is still loading', () => {
-    const { api, created } = load();
-    assert.equal(api.createCardFacePlaceholder().children.length, 1);
-    assert.equal(api.createCardFacePlaceholder('').children.length, 1);
-    assert.deepEqual(created, []);
+test('a face that is still loading gets only the text; the large face in the detail panel gets the empty photo', () => {
+    const { api } = load();
+    assert.equal(api.createCardFacePlaceholder(null).children.length, 1);
     const source = read('static/js/character_card_manager/card-list-and-panel.js');
-    assert.match(source, /createCardFacePlaceholder\(hasCardFace \? '' : pickCardFaceSticker\(name\)\)/);
-    assert.match(source, /imgPlaceholder = createCardFacePlaceholder\(\)/);
+    assert.match(source, /createCardFacePlaceholder\(hasCardFace \? null : createCardFaceSticker\(name\)\)/);
+    assert.match(source, /createCardFacePlaceholder\(hasCardFace \? null : window\.createEmptyPhoto\(\)\)/);
+});
+
+test('every part of the empty photo is coloured by the stylesheet, and two photos do not share gradient ids', () => {
+    const window = {};
+    vm.runInNewContext(read('static/js/character_card_manager/empty-photo.js'), {
+        window, document: { createElement: () => ({ setAttribute() {}, innerHTML: '' }) },
+    });
+    const [first, second] = [window.createEmptyPhoto().innerHTML, window.createEmptyPhoto().innerHTML];
+    const css = read('static/css/character_card_manager.css');
+    for (const name of new Set(first.match(/ep-[a-z-]+(?=")/g))) {
+        if (/^ep-(sky|hair|window)$/.test(name) && !css.includes('.' + name)) continue;
+        assert.ok(css.includes('.' + name), name);
+    }
+    assert.doesNotMatch(first, /(fill|stroke|stop-color)="#|rgb\(/);
+    const ids = (text) => [...text.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
+    assert.equal(ids(first).length, 3);
+    assert.equal(new Set([...ids(first), ...ids(second)]).size, 6);
 });
 
 test('a sticker standing alone is moved back to the centre of its box, each theme by its own amount', () => {

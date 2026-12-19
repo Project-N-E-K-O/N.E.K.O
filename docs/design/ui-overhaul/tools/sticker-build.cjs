@@ -85,14 +85,17 @@ function render(data) {
     throw new Error('细线版和剪纸版的款式对不上：' + ids.join(',') + ' / ' + cutIds.join(','));
   }
   const centers = JSON.parse(fs.readFileSync(CENTERS, 'utf8'));
-  const missing = ids.filter(function (id) { return !centers[id]; });
-  if (missing.length) throw new Error('这几款没量过摆正要挪多少，先跑 sticker-center.cjs：' + missing.join(','));
-  const centerSrc = ids.map(function (id) { return '        ' + lit(id) + ': ' + lit([].concat(centers[id].day, centers[id].night)); }).join(',\n');
+  // 新加的款式还没量过：先按不挪生成（量的脚本要从生成的文件里取它来画），--check 会拦着不让漏量
+  const unmeasured = ids.filter(function (id) { return !centers[id]; });
+  const centerSrc = ids.map(function (id) {
+    const c = centers[id] || { day: [0, 0], night: [0, 0] };
+    return '        ' + lit(id) + ': ' + lit([].concat(c.day, c.night));
+  }).join(',\n');
   const lineSrc = data.line.map(function (s) { return '        ' + specBlock(s, 8); }).join(',\n');
   const cutSrc = cutIds.map(function (id) { return '        ' + lit(id) + ': ' + specBlock(data.cut[id], 8); }).join(',\n');
   const builtinSrc = Object.keys(data.builtin).map(function (k) { return '        ' + lit(k) + ': ' + lit(data.builtin[k]); }).join(',\n');
 
-  return `/**
+  const text = `/**
  * 贴纸（插件管理页卡片角上那 30 款）：原生页面用的版本。
  *
  * ⚠ 这个文件是生成的，别手改。
@@ -253,12 +256,17 @@ ${centerSrc}
     };
 })();
 `;
+  return { text: text, unmeasured: unmeasured };
 }
 
 function main() {
-  const out = render(loadData());
+  const built = render(loadData());
+  const out = built.text;
+  const todo = built.unmeasured.length
+    ? '这几款还没量过摆正要挪多少：' + built.unmeasured.join(',') + '。跑 sticker-center.cjs 量，再跑一次这个脚本' : '';
   const check = process.argv.includes('--check');
   if (check) {
+    if (todo) { console.error(todo); process.exit(1); }
     const cur = fs.existsSync(OUT) ? fs.readFileSync(OUT, 'utf8') : '';
     if (cur !== out) {
       console.error('static/neko-stickers.js 和生成结果不一致：重新跑 node docs/design/ui-overhaul/tools/sticker-build.cjs');
@@ -269,6 +277,7 @@ function main() {
   }
   fs.writeFileSync(OUT, out);
   console.log('写好了 ' + path.relative(ROOT, OUT) + '（' + Buffer.byteLength(out) + ' 字节）');
+  if (todo) console.log(todo);
 }
 
 main();

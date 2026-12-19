@@ -341,8 +341,8 @@ function appendPinnedCharacterWindowButton(container, name, listView) {
     container.appendChild(button);
 }
 
-// 列表里没设卡面的卡：「暂未设置卡面」上面放一张贴纸顶替空着的卡面。点开以后左边的大卡面不放，只有字。
-// 哪一款按角色名定，同一个角色每次都是同一款；只从「她的小物」里挑，手柄、相机、闹钟这类工具不拿来代表一个角色。
+// 没设卡面的卡，「暂未设置卡面」上面放一幅画顶替空着的卡面：列表里是一张贴纸，点开以后左边的大卡面是空相片（empty-photo.js）。
+// 贴纸哪一款按角色名定，同一个角色每次都是同一款；只从「她的小物」里挑，手柄、相机、闹钟这类工具不拿来代表一个角色。
 const CARD_FACE_STICKERS = ['daimao', 'cat-bell', 'yarn-ball', 'sleepy-cat', 'cat-teacup', 'ears-hoops', 'heart-wings', 'crystal-wand',
     'cloud-moon', 'crescent-lantern', 'sakura-blossom', 'ribbon', 'four-leaf-clover', 'strawberry-cake', 'hairpin', 'tail-star'];
 
@@ -354,14 +354,16 @@ function pickCardFaceSticker(name) {
     return CARD_FACE_STICKERS[hash % CARD_FACE_STICKERS.length];
 }
 
-// 贴纸和字都在同一个占位里，卡面图加载出来时藏掉占位，贴纸跟着藏。
-// 已经有卡面、图正在加载的卡不给贴纸，不然每次打开都会先闪一下。
-function createCardFacePlaceholder(stickerId) {
+function createCardFaceSticker(name) {
+    return window.NekoStickers ? window.NekoStickers.create(pickCardFaceSticker(name), { className: 'nk-sticker--stage' }) : null;
+}
+
+// 画和字都在同一个占位里，卡面图加载出来时藏掉占位，画跟着藏。
+// 已经有卡面、图正在加载的不给画，不然每次打开都会先闪一下。
+function createCardFacePlaceholder(art) {
     const placeholder = document.createElement('span');
     placeholder.className = 'card-avatar-placeholder';
-    if (stickerId && window.NekoStickers) {
-        placeholder.appendChild(window.NekoStickers.create(stickerId, { className: 'nk-sticker--stage' }));
-    }
+    if (art) placeholder.appendChild(art);
     const text = document.createElement('span');
     text.dataset.i18n = 'steam.noCardImage';
     const translated = window.t && window.t('steam.noCardImage');
@@ -418,7 +420,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         const avatar = document.createElement('div');
         avatar.className = 'card-avatar';
         const hasCardFace = !!(window._cardFaceNames && window._cardFaceNames.has(name));
-        const placeholderSpan = createCardFacePlaceholder(hasCardFace ? '' : pickCardFaceSticker(name));
+        const placeholderSpan = createCardFacePlaceholder(hasCardFace ? null : createCardFaceSticker(name));
         avatar.appendChild(placeholderSpan);
 
         // 加载已有的卡面图片（仅在服务器侧确实存在时才请求，避免 404 噪声）
@@ -695,7 +697,8 @@ function openCatgirlPanel(card, originEl) {
 
     const cardImage = document.createElement('div');
     cardImage.className = 'catgirl-panel-card-image';
-    const imgPlaceholder = createCardFacePlaceholder();
+    const hasCardFace = !!(name && window._cardFaceNames && window._cardFaceNames.has(name));
+    const imgPlaceholder = createCardFacePlaceholder(hasCardFace ? null : window.createEmptyPhoto());
     cardImage.appendChild(imgPlaceholder);
 
     const cardActionOverlay = document.createElement('div');
@@ -715,7 +718,7 @@ function openCatgirlPanel(card, originEl) {
     cardImage.appendChild(cardActionOverlay);
 
     // 加载已有的卡面图片（仅在服务器侧确实存在时才请求，避免 404 噪声）
-    if (name && window._cardFaceNames && window._cardFaceNames.has(name)) {
+    if (hasCardFace) {
         const cardFaceUrl = `/api/characters/catgirl/${encodeURIComponent(name)}/card-face`;
         const img = document.createElement('img');
         img.className = 'card-face-img';
