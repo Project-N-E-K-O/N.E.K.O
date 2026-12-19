@@ -122,7 +122,12 @@ def _load_character_profile(
     if not name:
         return unavailable()
     try:
-        characters = config_manager.load_characters()
+        if require_card:
+            # Strict mode must fail when the live card file cannot be read; the default
+            # loader may return a stale process-cache copy instead of surfacing the error.
+            characters = config_manager.load_characters(require_authoritative=True)
+        else:
+            characters = config_manager.load_characters()
     except Exception as exc:
         if require_card:
             raise CharacterProfileReadError("character_profile_read_failed") from exc

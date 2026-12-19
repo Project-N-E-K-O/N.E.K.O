@@ -32,6 +32,7 @@
     var characterEpoch = 0;
     var modalResolve = null;
     var modalPersistent = false;
+    var modalEscapeDisabled = false;
     var modalReturnFocus = null;
     var modalClosing = false;
     var modalCloseToken = 0;
@@ -236,6 +237,9 @@
     var castOptionsAppliedSeq = 0;
     // 保存进行中发起的读取同样作废：它们可能在写入落盘前完成，带回来的仍是旧值。
     var castSaveInFlight = false;
+    // 保存结果待核实时独立于弹窗保留：弹窗被角色切换收起也不能中止核对，切换后要在新世代先核对确认绑定再重载。
+    var castSaveVerification = null;
+    var castCharacterReloadDeferred = false;
     // 保存期间有读取被作废（例如同时在另一处切了角色）：哪怕选项早已落到页面，保存收尾也要再读一次，
     // 否则下拉框仍列着切换前的角色，新的当前角色要刷新页面才能选。
     var castOptionsRereadPending = false;
@@ -287,26 +291,66 @@
         renderCast();
         return bindingChanged;
     }
-    // 保存结果不明且补读也失败时保持忙碌并反复提供重试核对；核对成功前不恢复依赖绑定的操作。
-    async function verifyCastSaveOutcomeAfterReadFailure() {
-        while (true) {
-            setModalBusy(false);
-            var retry = await showModal({
-                title: t('theater.castSaveOutcomeUnknownTitle', '无法确认登台角色设置'),
-                body: t('theater.castSaveOutcomeUnknown', '暂时无法确认登台角色设置是否已保存，请重试核对。'),
-                confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
-                singleAction: true,
-                persistent: true
-            });
-            if (!retry) return false;
-            setModalBusy(true);
-            $('theater-modal-body').textContent = t('theater.castSaveChecking', '正在核对登台角色设置...');
-            var appliedBefore = castOptionsAppliedSeq;
-            await loadCastOptions();
-            if (castOptionsAppliedSeq !== appliedBefore) {
-                if (modalPersistent && !$('theater-modal').hidden) hideModal();
-                return true;
+    function castSaveOutcomeMatches(enabled, characterId) {
+        return state.castEnabled === enabled
+            && String(state.castCharacterId || '') === String(characterId || '');
+    }
+    // 保存结果不明且补读无法确认时，保持忙碌并反复提供重试核对；核对成功前不恢复依赖绑定的操作。
+    // 只有与本次提交值一致的读取才能结束核对：角色锁后的旧设置读取不能把仍在落盘的保存判成失败。
+    async function verifyCastSaveOutcomeAfterReadFailure(submittedEnabled, submittedCharacterId) {
+        var verification = { enabled: submittedEnabled, characterId: submittedCharacterId };
+        castSaveVerification = verification;
+        try {
+            var epochAtLastWait = characterEpoch;
+            while (true) {
+                if (epochAtLastWait !== characterEpoch) {
+                    // 角色切换或弹窗被外部收起时，待核实状态不依赖弹窗；在新世代先补读一次。
+                    // 弹窗已收起时不要锁隐藏弹窗的按钮，否则下次打开会残留停用状态。
+                    if (!$('theater-modal').hidden) setModalBusy(true);
+                    var switchedAppliedBefore = castOptionsAppliedSeq;
+                    var switchedReadEpoch = characterEpoch;
+                    await loadCastOptions();
+                    if (
+                        castOptionsAppliedSeq !== switchedAppliedBefore
+                        && castSaveOutcomeMatches(submittedEnabled, submittedCharacterId)
+                    ) {
+                        if (modalPersistent && !$('theater-modal').hidden) hideModal();
+                        return true;
+                    }
+                    epochAtLastWait = switchedReadEpoch;
+                    continue;
+                }
+                setModalBusy(false);
+                var waitEpoch = characterEpoch;
+                var retry = await showModal({
+                    title: t('theater.castSaveOutcomeUnknownTitle', '无法确认登台角色设置'),
+                    body: t('theater.castSaveOutcomeUnknown', '暂时无法确认登台角色设置是否已保存，请重试核对。'),
+                    confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
+                    singleAction: true,
+                    persistent: true,
+                    escapeDisabled: true
+                });
+                if (characterEpoch !== waitEpoch) {
+                    epochAtLastWait = waitEpoch;
+                    continue;
+                }
+                if (!retry) continue;
+                setModalBusy(true);
+                $('theater-modal-body').textContent = t('theater.castSaveChecking', '正在核对登台角色设置...');
+                var appliedBefore = castOptionsAppliedSeq;
+                var readEpoch = characterEpoch;
+                await loadCastOptions();
+                if (
+                    castOptionsAppliedSeq !== appliedBefore
+                    && castSaveOutcomeMatches(submittedEnabled, submittedCharacterId)
+                ) {
+                    if (modalPersistent && !$('theater-modal').hidden) hideModal();
+                    return true;
+                }
+                epochAtLastWait = readEpoch;
             }
+        } finally {
+            if (castSaveVerification === verification) castSaveVerification = null;
         }
     }
     // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；按服务端确认的绑定与已加载列表重载。
@@ -322,6 +366,7 @@
         renderCast();
         castOptionsEpoch += 1;
         castSaveInFlight = true;
+        castCharacterReloadDeferred = false;
         // 保存开始时还挂着的读取带回来的都是保存前的值，它们可能晚于保存收尾才返回，
         // 那时作废分支里的「保存中」条件已不成立，只能在这里先记下补读需求。
         if (castOptionsReadsInFlight > 0) castOptionsRereadPending = true;
@@ -347,13 +392,18 @@
         var bindingRestored = (submittedEnabled ? submittedCharacterId : '') !== (previousEnabled ? previousCharacterId : '');
         try {
             if (outcome === 'uncertain') {
-                // 保存请求结果不明：保持忙碌并补读一次设置，按服务端确认值决定回退还是重载。
+                // 保存请求结果不明：保持忙碌并补读一次设置。只有服务端读到的值与本次提交一致
+                // 才算确认；不一致可能是写入仍在等待角色锁，继续核对而不是提示保存失败。
                 var appliedBefore = castOptionsAppliedSeq;
                 await loadCastOptions();
-                var verified = castOptionsAppliedSeq !== appliedBefore;
+                var verified = castOptionsAppliedSeq !== appliedBefore
+                    && castSaveOutcomeMatches(submittedEnabled, submittedCharacterId);
                 if (!verified) {
-                    // 补读也失败：不恢复旧控件、不按乐观绑定读取，保留“结果未确认”直到核对成功。
-                    verified = await verifyCastSaveOutcomeAfterReadFailure();
+                    // 补读失败或读到的仍是旧值：不恢复旧控件、不按乐观绑定读取，保留“结果未确认”直到核对成功。
+                    verified = await verifyCastSaveOutcomeAfterReadFailure(
+                        submittedEnabled,
+                        submittedCharacterId
+                    );
                     if (!verified) return;
                 }
                 failed = state.castEnabled !== submittedEnabled
@@ -373,8 +423,11 @@
             }
             // 保存/核对后的重载依据是服务端确认的绑定与页面已加载或仍在途的列表绑定；
             // 即使下拉回退到原角色，只要列表或进度曾按乐观绑定发出，就必须作废并按确认角色重读。
+            // 核对期间角色切换被暂缓的重载也要在确认后补上，确保先核对再按确认绑定重载。
+            var reloadForDeferredCharacter = castCharacterReloadDeferred;
+            castCharacterReloadDeferred = false;
             // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
-            if (bindingRestored || storiesNeedReloadForConfirmedCharacter()) {
+            if (reloadForDeferredCharacter || bindingRestored || storiesNeedReloadForConfirmedCharacter()) {
                 await reloadStoriesForCharacter();
             }
             // 首次读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
@@ -387,6 +440,7 @@
                 if (bindingChanged || storiesNeedReloadForConfirmedCharacter()) await reloadStoriesForCharacter();
             }
         } finally {
+            castCharacterReloadDeferred = false;
             // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
             if (failed) setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
             setBusy(false);
@@ -1094,6 +1148,7 @@
         confirm.classList.add('nk-btn--primary');
         confirm.classList.remove('nk-btn--danger');
         modalPersistent = options.persistent === true;
+        modalEscapeDisabled = options.escapeDisabled === true;
         modalCloseToken += 1;
         modalClosing = false;
         modalResolve = resolve;
@@ -1173,6 +1228,7 @@
         modalClosing = false;
         $('theater-modal').hidden = true;
         modalPersistent = false;
+        modalEscapeDisabled = false;
         setModalBusy(false);
         restoreModalFocus();
         if (resolve) resolve(false);
@@ -1626,6 +1682,18 @@
             }
             return false;
         }
+        function promptScopeMatches() {
+            return promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId;
+        }
+        function clearStalePublishedPrompt() {
+            if (promptScopeMatches()) return false;
+            if (state.pendingEnd === receipt) {
+                if (promptModalOwned()) hideModal();
+                state.pendingEnd = null;
+                renderActions();
+            }
+            return true;
+        }
         async function readArchiveOutcome() {
             var active;
             try {
@@ -1688,6 +1756,7 @@
                         publishResult = { ok: false };
                     }
                     if (state.pendingEnd !== receipt) return;
+                    if (clearStalePublishedPrompt()) return;
                     if (!publishResult || publishResult.ok !== true || publishResult.archive_public_pending === true) {
                         // 补发仍失败或服务端仍报告待发布：释放本地回执和选角控件，不循环补发；
                         // 下次重新打开剧本时 /session/active 会再次带回可补发状态。
@@ -1709,7 +1778,7 @@
                                 publishedActive = null;
                             }
                             if (state.pendingEnd !== receipt) return;
-                            if (promptCharacterEpoch !== characterEpoch || state.storyId !== promptStoryId) return;
+                            if (clearStalePublishedPrompt()) return;
                             if (publishedActive && publishedActive._status === 404) {
                                 // 同一绑定与剧本下已没有活动会话，旧档发布即可收尾。
                                 break;
@@ -1743,12 +1812,20 @@
                                 persistent: true
                             }, promptModalHooks());
                             if (stalePromptModal()) return;
+                            if (clearStalePublishedPrompt()) return;
                             if (!recheckNewer) {
                                 state.pendingEnd = null;
                                 renderActions();
                                 hideModal();
-                                if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                                    setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
+                                if (promptScopeMatches()) {
+                                    // 旧档已发布成功，即使稍后核对也刷新一次已发布的档案列表；
+                                    // 较新演绎仍保持“尚未核实”，不能当作已保存。
+                                    try {
+                                        await loadMemoryArchives(receipt.story_id, promptCharacterEpoch);
+                                    } catch (_) {}
+                                    if (promptScopeMatches()) {
+                                        setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
+                                    }
                                 }
                                 return;
                             }
@@ -2041,6 +2118,13 @@
             if (state.busy) pendingEndSelection = state.pendingEnd;
             else selectPendingEnd(state.pendingEnd);
         } else if (message.action === 'catgirl_switched') {
+            if (castSaveVerification) {
+                // 结果待核实时先作废旧角色视图并保留核实状态；新世代核对出确认绑定后再重载，
+                // 不能用尚未确认的乐观绑定先请求列表。
+                castCharacterReloadDeferred = true;
+                invalidateCharacterView();
+                return;
+            }
             // 清除旧角色详情和确认框，并让所有已经发出的同 story_id 请求失效后重新读取当前角色。
             // 先递增角色世代再读登台选项：读取必须落在新世代上，否则会被自己的过期检查丢掉；
             // 登台角色是否仍可登台取决于当前角色，若记忆角色因此失效，再按新绑定重读一次。
@@ -2050,8 +2134,7 @@
             }).catch(function () {});
         }
     }
-    // 页面绑定的角色变化后（切换猫娘或改选登台角色），让所有已经发出的同 story_id 请求失效，再按新角色重新读取列表、进度与档案。
-    async function reloadStoriesForCharacter() {
+    function invalidateCharacterView() {
         characterEpoch += 1;
         state.characterId = '';
         state.pendingEnd = null;
@@ -2066,8 +2149,12 @@
         pendingLocaleDetailRender = false;
         setDetailLeaving($('theater-detail-content'), false);
         renderDetail();
+        return characterEpoch;
+    }
+    // 页面绑定的角色变化后（切换猫娘或改选登台角色），让所有已经发出的同 story_id 请求失效，再按新角色重新读取列表、进度与档案。
+    async function reloadStoriesForCharacter() {
+        var switchCharacterEpoch = invalidateCharacterView();
         var selectedStoryId = state.storyId;
-        var switchCharacterEpoch = characterEpoch;
         try {
             await loadStories(selectedStoryId, switchCharacterEpoch);
         } catch (_) {
@@ -2082,7 +2169,11 @@
         $('theater-modal-confirm').addEventListener('click', function () { closeModal(true, this); });
         document.addEventListener('keydown', function (event) {
             if ($('theater-modal').hidden) return;
-            if (event.key === 'Escape') { event.preventDefault(); closeModal(false); return; }
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                if (!modalEscapeDisabled) closeModal(false);
+                return;
+            }
             if (event.key !== 'Tab') return;
             var buttons = [$('theater-modal-cancel'), $('theater-modal-confirm')].filter(function (node) { return !node.disabled && !node.hidden; });
             if (!buttons.length) return;

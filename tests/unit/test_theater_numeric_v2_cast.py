@@ -400,24 +400,35 @@ def test_a_bound_character_card_read_failure_stops_before_generation(tmp_path, m
 
     manager, client = _cast_client(tmp_path, monkeypatch)
     original = manager.load_characters
+    calls: list[bool] = []
 
     def load_characters(*, require_authoritative=False):
-        if not require_authoritative:
+        calls.append(require_authoritative)
+        if require_authoritative:
             raise OSError("character card file temporarily unreadable")
-        return original(require_authoritative=require_authoritative)
+        # Default loaders may serve a process-cache copy when characters.json is unreadable;
+        # strict bound-actor reads must not accept that stale copy as a live card.
+        return original(require_authoritative=False)
 
-    manager.load_characters = load_characters
     with client:
         _enable_casting(client, True, _CAST_ID)
+        manager.load_characters = load_characters
         actor = NumericV2Actor(manager, catgirl_name="新猫娘", character_id=_CAST_ID)
-        # The binding still resolves by immutable id, but the card read for the persona fails.
-        assert actor._current_catgirl_name() == "新猫娘"
+        monkeypatch.setattr(actor, "_name_for_character_id", lambda: "新猫娘")
         with pytest.raises(NumericV2ActorUnavailableError, match="numeric_v2_actor_character_unavailable"):
             actor._character_profile()
+        assert True in calls, "有角色 ID 的角色卡读取必须走 authoritative 读取"
         with pytest.raises(CharacterProfileReadError, match="character_profile_read_failed"):
             _load_character_profile(manager, "新猫娘", require_card=True)
-        # An explicitly requested best-effort lookup and a legacy actor without an id keep their
-        # existing empty-persona fallback instead of turning a transient read failure into a 503.
+        # An explicitly requested best-effort lookup keeps the legacy empty-persona fallback.
+        assert _load_character_profile(manager, "新猫娘") == ""
+        for error_type in (OSError, ValueError, FileNotFoundError):
+            def failing_load_characters(*, require_authoritative=False, error_type=error_type):
+                raise error_type("character card file temporarily unreadable")
+
+            manager.load_characters = failing_load_characters
+            with pytest.raises(CharacterProfileReadError, match="character_profile_read_failed"):
+                _load_character_profile(manager, "新猫娘", require_card=True)
         assert _load_character_profile(manager, "新猫娘") == ""
         assert NumericV2Actor(manager, catgirl_name="新猫娘")._character_profile() == ""
 
@@ -3002,7 +3013,7 @@ def test_skipping_current_session_without_retractions_rechecks_current_character
         drained = await draining(config_manager, store, binding, **kwargs)
         # No retraction was sent, so nothing settled memory; by the final lock the
         # receipt's character is no longer current (and casting stays off).
-        assert kwargs.get("on_dispatch") is not None
+        assert "on_dispatch" not in kwargs
         manager.current_name = "新猫娘"
         return drained
 
@@ -3093,6 +3104,71 @@ def test_failed_queued_retraction_does_not_widen_the_skip_finish_admission(tmp_p
     assert any(url.endswith("/theater/retract") for url in posted), posted
     assert _receipt_of(tmp_path, ended)["status"] == "pending"
     assert len(store.pending_retract_intents(character_id=_CURRENT_ID)) == 1
+
+
+def test_confirmed_queued_retraction_from_another_story_does_not_widen_skip_admission(
+    tmp_path, monkeypatch
+):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(unquote(url))
+        if "/theater/retract" in url:
+            # This queued retraction belongs to another story/session. Even though memory
+            # confirms it, switching to another character must still be checked for this skip.
+            manager.current_name = "新猫娘"
+            return SimpleNamespace(
+                status_code=200,
+                is_success=True,
+                content=b"{}",
+                json=lambda: {"ok": True},
+            )
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        assert client.post(
+            f"{_BASE}/session/start",
+            json={"story_id": _STORY_ID, "session_id": "cast_session"},
+        ).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        store = numeric_theater_router._archive_store(manager)
+        queued_receipt = {
+            "receipt_id": "theater_end_" + "b" * 40,
+            "story_id": "other_story",
+            "session_id": "other_session",
+            "character_id": _CURRENT_ID,
+            "catgirl_name": "测试猫娘",
+            "pending_retractions": [
+                {
+                    "archive_request_id": "theater_archive_other_story",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 1,
+                },
+            ],
+        }
+        assert store.queue_retractions(queued_receipt) == 1
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 409, skipped.text
+    assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
+    assert any(url.endswith("/theater/retract") for url in posted), posted
+    assert _receipt_of(tmp_path, ended)["status"] == "pending"
+    assert store.pending_retract_intents(character_id=_CURRENT_ID) == []
 
 
 def test_receipt_repair_for_an_ended_session_rechecks_character_admission(tmp_path, monkeypatch):

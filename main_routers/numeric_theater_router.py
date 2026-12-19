@@ -2890,17 +2890,17 @@ async def skip_numeric_session_archive(request: Request):
                 retraction_dispatched = bool(retract or carried)
                 if not retraction_dispatched:
                     _require_casting_still_on(config_manager, cast_admitted)
-                    dispatched = [False]
+                    # Queue cleanup is independent from this receipt: even a confirmed queued
+                    # retraction belongs to another (deleted) story/session and must not relax
+                    # the final current_receipt() admission check for this skip.
                     if await _drain_queued_retractions(
                         config_manager,
                         store,
                         binding,
                         cast_authorized=cast_admitted,
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
-                        on_dispatch=lambda: dispatched.__setitem__(0, True),
                     ) is None:
                         return _error("numeric_end_receipt_character_mismatch", 409)
-                    retraction_dispatched = dispatched[0]
                 else:
                     await _assert_numeric_writable(config_manager, "memory")
                     # The memory service is addressed by character name and this round trip stays
@@ -3192,7 +3192,6 @@ async def _drain_queued_retractions(
     *,
     cast_authorized: bool,
     guard: Callable[[], None] | None = None,
-    on_dispatch: Callable[[], None] | None = None,
 ) -> dict[str, str] | None:
     """Retract memory writes of end receipts that were deleted without a successor.
 
@@ -3215,9 +3214,7 @@ async def _drain_queued_retractions(
     rename that landed while waiting never reaches memory under the old name.
     ``guard`` re-authorizes a cast Session before every queued request,
     including the retry after a rename, so an intent whose authorization was
-    revoked mid-wait is left queued instead of being sent. ``on_dispatch`` is
-    called only after the memory service confirms a queued retraction, so a
-    best-effort failure cannot relax the caller's final admission check.
+    revoked mid-wait is left queued instead of being sent.
     """
 
     try:
@@ -3265,10 +3262,6 @@ async def _drain_queued_retractions(
                     intent.get("archive_request_id"),
                 )
                 break
-            if outcome == "ok" and on_dispatch is not None:
-                # Best-effort queue retractions do not block skip/finish when they fail;
-                # only a remotely confirmed retraction may relax the final admission check.
-                on_dispatch()
             # The memory service is keyed by name, so a summary renamed away from this name can
             # answer a fresh retraction with a zero-delete success. Ask where the character is now
             # before the intent is marked done: retract again under the new name, and leave the
