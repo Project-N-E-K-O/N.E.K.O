@@ -349,6 +349,7 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
             continue
 
         raw_candidates: dict[str, set[str]] = {}
+        star_imported: frozenset[str] = frozenset()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -369,8 +370,7 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                 for alias in node.names:
                     if alias.name == "*":
                         if level == 0 and mod in {"asyncio", "asyncio.subprocess"}:
-                            for func in _ASYNCIO_SUBPROCESS_FUNCS:
-                                raw_candidates.setdefault(func, set()).add(f"{mod}.{func}")
+                            star_imported = _ASYNCIO_SUBPROCESS_FUNCS
                         continue
                     bound = alias.asname or alias.name
                     if level == 0 and mod:
@@ -379,14 +379,12 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                             raw_candidates.setdefault(bound, set()).add(target)
                         if target.split(".", 1)[0] in _NATIVE_LOADER_MODULES:
                             _add("native_loader", rel_posix, node.lineno, target)
+                        if target in _ASYNCIO_SUBPROCESS_TARGETS:
+                            # The import is enough: another file may call it through this one.
+                            _add("asyncio_subprocess", rel_posix, node.lineno, target)
 
         alias_candidates: dict[str, tuple[str, ...]] = {
             bound: tuple(sorted(targets)) for bound, targets in raw_candidates.items()
-        }
-        subprocess_names = {
-            bound
-            for bound, targets in raw_candidates.items()
-            if targets & _ASYNCIO_SUBPROCESS_TARGETS
         }
         expansion_count = 0
         expansion_limit_hit = False
@@ -424,9 +422,9 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                         for chain in _bounded_chains(target.value):
                             if chain in {"os.environ", "sys.modules", "sys.path"}:
                                 _add("global_state_mutation", rel_posix, node.lineno, f"del {chain}[]")
-            elif (isinstance(node, ast.Attribute) and node.attr in _ASYNCIO_SUBPROCESS_FUNCS) or (
-                isinstance(node, ast.Name) and node.id in subprocess_names
-            ):
+            elif isinstance(node, ast.Name) and node.id in star_imported:
+                _add("asyncio_subprocess", rel_posix, node.lineno, node.id)
+            elif isinstance(node, ast.Attribute) and node.attr in _ASYNCIO_SUBPROCESS_FUNCS:
                 # Any reference counts, not only a call: the function may be
                 # passed to a helper that calls it.
                 for chain in _bounded_chains(node):

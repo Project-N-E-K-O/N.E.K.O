@@ -130,6 +130,8 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     saved_hosts = dict(state.plugin_hosts)
     saved_handlers = dict(state.event_handlers)
     saved_frozen = set(state.get_frozen_plugins())
+    saved_records = state.runtime_registry.list_records()
+    saved_frozen_states = dict(state._frozen_states)
     saved_lifecycle_queue = state._lifecycle_queue
     with state._bus_store_lock:
         saved_lifecycle_store = list(state._lifecycle_store)
@@ -151,6 +153,8 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         state.runtime_registry.clear_all(clear_lazy_state=True)
         state.plugins.update(saved_plugins)
         state.plugin_hosts.update(saved_hosts)
+        state.runtime_registry._records.update(saved_records)
+        state._frozen_states.update(saved_frozen_states)
         state.event_handlers.clear()
         state.event_handlers.update(saved_handlers)
         state._lifecycle_queue = saved_lifecycle_queue
