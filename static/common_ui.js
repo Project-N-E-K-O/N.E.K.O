@@ -58,16 +58,7 @@ window.toggleScreenShare = function () {
     if (blockNekoShortcutDuringTutorial('toggleScreenShare')) return;
     // 屏幕共享浮动按钮槽位已被社交按钮顶替；可见入口并入语音控制按钮。
     // 当前共享状态以 SessionControlStore 为准（无 store 的隔离环境安全降级为 false）。
-    const sessionControl = window.nekoSessionControl;
-    let isActive = false;
-    if (sessionControl) {
-        if (typeof sessionControl.isScreenSharing === 'function') {
-            isActive = Boolean(sessionControl.isScreenSharing());
-        } else if (typeof sessionControl.getState === 'function') {
-            const controlState = sessionControl.getState();
-            isActive = Boolean(controlState && (controlState.screenSharing || (controlState.screen && controlState.screen.active)));
-        }
-    }
+    const isActive = window.nekoReadSessionScreenSharing?.() ?? false;
     const isStartPending = typeof window.isScreenSharingStartPending === 'function'
         && window.isScreenSharingStartPending();
     const isActiveOrPending = isActive || isStartPending;

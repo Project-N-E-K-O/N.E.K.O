@@ -13,18 +13,6 @@ import { AvatarButtonMixin, _removeFloatingButtonsElement, setNekoIdleCatAudioEn
 export function initMethodsStateAndCleanup(): void {
     Object.assign(AvatarButtonMixin.methods, {
         stateAndCleanup(ManagerPrototype?: any, prefix?: any, _options?: any) {
-            const readSessionScreenSharing = () => {
-                const sessionControl: any = window.nekoSessionControl;
-                if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
-                    return Boolean(sessionControl.isScreenSharing());
-                }
-                if (sessionControl && typeof sessionControl.getState === 'function') {
-                    const state = sessionControl.getState();
-                    return Boolean(state && (state.screenSharing || (state.screen && state.screen.active)));
-                }
-                return false;
-            };
-
             const getVoiceSessionQuickControlsRail = (btnWrapper?: any) => {
                 if (btnWrapper._nekoVoiceSessionQuickControlsRail) {
                     return btnWrapper._nekoVoiceSessionQuickControlsRail;
@@ -304,7 +292,7 @@ export function initMethodsStateAndCleanup(): void {
                     setVoiceSessionQuickButtonVisible(screenShareBtn, visible, 45);
                 };
 
-                const currentScreenShareState = () => readSessionScreenSharing();
+                const currentScreenShareState = () => window.nekoReadSessionScreenSharing?.() ?? false;
 
                 const updateScreenShareState = (active?: any) => {
                     screenShareActive = Boolean(active);
@@ -510,7 +498,7 @@ export function initMethodsStateAndCleanup(): void {
                 // 桌面快捷按钮与移动端完整按钮都以 SessionControlStore 为真实状态，
                 // 避免重建按钮后保留乐观状态。
                 if (this._floatingButtons.screen || this._floatingButtons['screen-share-quick']) {
-                    this.setButtonActive('screen', readSessionScreenSharing());
+                    this.setButtonActive('screen', window.nekoReadSessionScreenSharing?.() ?? false);
                 }
             };
 

@@ -36,7 +36,11 @@ function makeFakeElement(id = '', initialDisplay = 'none') {
         height: '',
         cssText: '',
         setProperty(k, v) { styleProps.set(k, v); this[k] = v; },
-        removeProperty(k) { styleProps.delete(k); delete this[k]; },
+        removeProperty(k) {
+            styleProps.delete(k);
+            if (k === 'pointer-events') this.pointerEvents = '';
+            else delete this[k];
+        },
         getPropertyValue(k) { return styleProps.get(k) || ''; },
         getPropertyPriority() { return ''; },
     }, {
@@ -112,6 +116,7 @@ function makeFakeDocument() {
     const docListeners = new Map();
     const doc = {
         body,
+        head: makeFakeElement('head'),
         title: '',
         hidden: false,
         visibilityState: 'visible',
@@ -346,6 +351,185 @@ function createHostVm(scripts, winExtra = {}, sandboxExtra = {}) {
     }
     return { win, doc, ctx, sandbox, cleanup };
 }
+
+function createReloadHarness(t, kind) {
+    const oldKind = kind === 'live2d' ? 'vrm' : 'live2d';
+    const next = {
+        success: true, model_type: kind === 'mmd' ? 'live3d' : kind,
+        live3d_sub_type: kind === 'mmd' ? 'mmd' : '', model_path: '/next-' + kind,
+        lighting: { outlineWidthScale: 1 },
+    };
+    const { win, doc, ctx, cleanup } = createHostVm(['static/avatar/avatar-runtime-host.js'], {
+        lanlan_config: { lanlan_name: 'Neko', model_type: oldKind, lighting: { original: true } },
+        appState: { isSwitchingCatgirl: false, _switchAttemptCounter: 1 },
+        cubism4Model: '/old-live2d', vrmModel: '/old-vrm',
+        fetch: async (url) => ({
+            ok: true,
+            json: async () => url.includes('page_config') ? next
+                : url.endsWith('mmd_settings') ? { success: true, settings: { physics: { enabled: false } } } : {},
+        }),
+    });
+    t.after(cleanup);
+    const host = win.AvatarRuntimeHost;
+    const refs = {}, calls = {}, loads = [], toasts = [], globalReads = [];
+    for (const type of host.AVATAR_KINDS) {
+        const ref = refs[type] = { current: {
+            _activeLoadToken: 0,
+            currentModel: { url: '/old-' + type },
+            pixi_app: {}, getCurrentModel() { return this.currentModel; },
+            async initThreeJS() {}, async loadUserPreferences() { return []; },
+            async loadModel(url, options) {
+                this._activeLoadToken++;
+                loads.push({ type, url, options });
+                this.currentModel = { url };
+                return this.currentModel;
+            },
+            applySettings(settings) { this.settings = settings; },
+        } };
+        const entry = makeSimpleHostAdapter(type, ref);
+        calls[type] = entry.calls;
+        host.registerAdapter(entry.adapter);
+        Object.defineProperty(win, type + 'Manager', {
+            get() { globalReads.push(type); return null; }, configurable: true,
+        });
+    }
+    host.markActive(oldKind);
+    win.showStatusToast = message => toasts.push(message);
+    win.loadPNGTuberAvatar = async (config, { resultTarget }) => {
+        loads.push({ type: 'pngtuber', url: config.idle_image });
+        host.markActive('pngtuber');
+        Object.assign(resultTarget, { mounted: true, hostToken: host.getSwitchToken() });
+    };
+    const rt = {};
+    runMigratedPartInContext('static/app/app-interpage/bootstrap-resources-and-model-reload.js', ctx, {
+        repoRoot: REPO_ROOT,
+    }).initBootstrapResourcesAndModelReload(rt);
+    return { win, doc, ctx, rt, host, oldKind, next, refs, calls, loads, toasts, globalReads };
+}
+
+for (const kind of ['live2d', 'vrm', 'mmd', 'pngtuber']) {
+    test('interpage reload, hide and resume use registered ' + kind + ' without reading detached globals', async t => {
+        const { win, rt, host, refs, calls, oldKind, loads, toasts, globalReads } = createReloadHarness(t, kind);
+        assert.equal(await rt.handleModelReload('Neko', { skipIdleRestore: true, throwOnError: true }), true);
+        assert.equal(host.getActiveKind(), kind);
+        assert.equal(host.getLatestRequestedKind(), kind);
+        assert.deepEqual(loads.map(entry => [entry.type, entry.url]), [[kind, '/next-' + kind]]);
+        assert.deepEqual(calls[oldKind].unmount, ['switch']);
+        assert.deepEqual(calls[kind].unmount, []);
+        assert.equal(calls[kind].resume, 1);
+        if (kind === 'mmd') {
+            assert.equal(refs.mmd.current.enablePhysics, false);
+            assert.equal(refs.mmd.current.settings.physics.enabled, false);
+            assert.equal(loads[0].options.ownsLoad(), true);
+        }
+        rt.handleHideMainUI();
+        assert.equal(calls[kind].pause, 1);
+        rt.handleShowMainUI();
+        assert.equal(calls[kind].resume, 2);
+        assert.equal(toasts.length, 1);
+        assert.equal(win._modelReloadInFlight, false);
+        assert.deepEqual(globalReads, []);
+    });
+}
+
+for (const kind of ['live2d', 'vrm', 'mmd']) {
+    test('interpage drops a retired ' + kind + ' manager before committing or touching its replacement', async t => {
+        const { win, rt, refs, calls, host, toasts } = createReloadHarness(t, kind);
+        let release;
+        refs[kind].current.loadModel = () => new Promise(resolve => { release = resolve; });
+        const op = rt.handleModelReload('Neko', { skipIdleRestore: true, throwOnError: true });
+        await new Promise(resolve => setImmediate(resolve));
+        const replacement = { currentModel: { url: '/winner' } };
+        refs[kind].current = replacement;
+        win.lanlan_config.model_type = 'pngtuber';
+        release({ url: '/stale' });
+        assert.equal(await op, false);
+        assert.equal(win.lanlan_config.model_type, 'pngtuber');
+        assert.equal(refs[kind].current, replacement);
+        assert.equal(host.getSwitchToken(), 1);
+        assert.deepEqual(toasts, []);
+        assert.equal(calls[kind].resume, 0);
+        assert.ok(Object.values(calls).every(record => record.unmount.length === 0));
+    });
+
+    test('interpage restores the previous runtime if ' + kind + ' fails before commit', async t => {
+        const { win, rt, refs, calls, host, oldKind, toasts } = createReloadHarness(t, kind);
+        refs[kind].current.loadModel = async () => { throw new Error('fixture failure'); };
+        await assert.rejects(rt.handleModelReload('Neko', { throwOnError: true }), /fixture failure/);
+        assert.equal(host.getActiveKind(), oldKind);
+        assert.equal(win.lanlan_config.model_type, oldKind);
+        assert.equal(win.lanlan_config.lighting.original, true);
+        assert.equal(win.cubism4Model, '/old-live2d');
+        assert.equal(win.vrmModel, '/old-vrm');
+        assert.equal(win._modelReloadInFlight, false);
+        assert.deepEqual(calls[oldKind].unmount, []);
+        assert.equal(calls[oldKind].resume, 1);
+        assert.equal(toasts.length, 1);
+    });
+}
+
+test('a new host activation while unloading cannot be overwritten by an older reload', async t => {
+    const { win, rt, host, toasts, calls } = createReloadHarness(t, 'vrm');
+    host.getAdapter('live2d').unmount = async () => {
+        await Promise.resolve();
+        win.lanlan_config.model_type = 'pngtuber';
+        host.markActive('pngtuber');
+    };
+    assert.equal(await rt.handleModelReload('Neko', { throwOnError: true }), false);
+    assert.equal(host.getActiveKind(), 'pngtuber');
+    assert.equal(win.lanlan_config.model_type, 'pngtuber');
+    assert.deepEqual(calls.pngtuber.unmount, []);
+    assert.deepEqual(toasts, []);
+});
+
+test('interpage manager globals are limited to bootstrapping and legacy adapter lookup', () => {
+    const source = readMigratedPartSource('static/app/app-interpage/bootstrap-resources-and-model-reload.js', {
+        repoRoot: REPO_ROOT, transpile: false,
+    });
+    const start = source.indexOf('function getAvatarRuntime(');
+    const end = source.indexOf('function setAvatarRendering(', start);
+    assert.ok(start >= 0 && end > start);
+    const consumers = source.slice(0, start) + source.slice(end);
+    const bootstrap = 'window.live2dManager = new window.Live2DManager();';
+    assert.doesNotMatch(consumers.replace(bootstrap, ''), /window\.(?:live2d|vrm|mmd|pngtuber)Manager\b/);
+});
+
+test('a later load on the same manager wins even if the old promise resolves successfully', async t => {
+    const { rt, refs, calls, toasts } = createReloadHarness(t, 'vrm');
+    const manager = refs.vrm.current;
+    let finish;
+    manager.loadModel = () => {
+        manager._activeLoadToken++;
+        return new Promise(resolve => { finish = resolve; });
+    };
+    const reload = rt.handleModelReload('Neko');
+    await new Promise(resolve => setImmediate(resolve));
+    manager._activeLoadToken++;
+    manager.currentModel = { url: '/newer' };
+    finish({ url: '/superseded' });
+    assert.equal(await reload, false);
+    assert.deepEqual(calls.live2d.unmount, []);
+    assert.equal(manager.currentModel.url, '/newer');
+    assert.equal(calls.vrm.resume, 0);
+    assert.deepEqual(toasts, []);
+});
+
+test('an adapter cleanup failure cannot roll back a successfully loaded model to a retired one', async t => {
+    const { host, rt, win } = createReloadHarness(t, 'mmd');
+    host.getAdapter('live2d').unmount = () => { throw new Error('retired renderer'); };
+    assert.equal(await rt.handleModelReload('Neko', { throwOnError: true }), true);
+    assert.equal(host.getActiveKind(), 'mmd');
+    assert.equal(win.lanlan_config.live3d_sub_type, 'mmd');
+});
+
+test('temporary reloads keep the previous renderer mounted for a later restore', async t => {
+    const { rt, host, calls, next, win } = createReloadHarness(t, 'live2d');
+    assert.equal(await rt.handleModelReload('Neko', { temporaryConfig: next, skipIdleRestore: true }), true);
+    assert.equal(host.getActiveKind(), 'live2d');
+    assert.equal(win.__nekoTemporaryAvatarOverrideActive, true);
+    assert.deepEqual(calls.vrm.unmount, []);
+    assert.equal(calls.vrm.pause, 1);
+});
 
 test('1. Issue #4960 Item 1: app-character.js routes 4-runtime switch commits via AvatarRuntimeHost and preserves LoadSuperseded rollback + #4975 snapshot', async () => {
     const toasts = [];
@@ -2508,7 +2692,7 @@ test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards
         assert.equal(win.lanlan_config.model_type, 'live3d');
         assert.equal(win.lanlan_config.live3d_sub_type, 'vrm');
         assert.equal(vrmCanvas.style.visibility, 'visible', 'canvas visibility must be restored after MMD');
-        assert.equal(vrmCanvas.style.pointerEvents, 'auto', 'canvas pointerEvents must be restored after MMD');
+        assert.equal(vrmCanvas.style.pointerEvents, '', 'canvas input must return to its CSS default after MMD');
         assert.equal(vrmMgr.setupButtonsCalls, 1, 'missing VRM floating buttons must be created after config sync');
 
         // (6) Model Manager hides main UI -> steady-state visibilitychange check must NOT unhide or resumeRendering!

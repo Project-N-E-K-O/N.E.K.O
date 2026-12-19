@@ -186,7 +186,7 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.page.route('**/*', self.route)
         self.page.goto('http://neko.test/static/social-hub-preview.html')
-        self.page.wait_for_function('window.nekoSocialHub && !nekoSocialHub._state.loading')
+        self.wait_for_preview('window.nekoSocialHub && !nekoSocialHub._state.loading')
         self.page.locator('#preview-btn-social').click()
         expect(self.page.locator(PANEL)).to_be_visible()
 
@@ -220,11 +220,20 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
                           body=asset.read_bytes() if asset.is_file() else b'',
                           content_type=(mimetypes.guess_type(asset.name)[0] or 'application/octet-stream') + '; charset=utf-8')
 
+    def wait_for_preview(self, condition):
+        # Playwright's wait_for_function uses string eval inside the page.
+        # Keep script-src 'self' enforced and evaluate through the driver.
+        deadline = time.monotonic() + 10
+        while not self.page.evaluate(condition):
+            if time.monotonic() >= deadline:
+                self.fail(f"Preview condition timed out: {condition}")
+            self.page.wait_for_timeout(25)
+
     def complete_refresh(self, body=BODY):
-        self.page.wait_for_function('nekoSocialHub._state.loading')
+        self.wait_for_preview('nekoSocialHub._state.loading')
         self.assertTrue(self.pending)
         self.pending.pop(0).fulfill(json=body)
-        self.page.wait_for_function('!nekoSocialHub._state.loading')
+        self.wait_for_preview('!nekoSocialHub._state.loading')
 
     def open_menu(self):
         self.page.locator(TOGGLE).click()
@@ -250,7 +259,7 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
             return AvatarPopupUI.isRectOverlappedByVisibleOverlay(r);
         }'''))
         self.page.locator('[data-neko-focus-key="presence-invisible"]').click()
-        self.page.wait_for_function('!nekoSocialHub._state.presenceSaving')
+        self.wait_for_preview('!nekoSocialHub._state.presenceSaving')
         self.assertEqual(self.presence_updates, ['invisible'])
         expect(self.page.locator(PANEL)).to_be_visible()
         expect(self.page.locator(TOGGLE)).to_be_focused()
@@ -269,7 +278,7 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.complete_refresh()
         expect(self.page.locator('[data-neko-focus-key="presence-invisible"]')).to_be_focused()
         self.assert_options_hit_test()
-        self.page.wait_for_function('''() => {
+        self.wait_for_preview('''() => {
             const m=document.querySelector('.neko-social-hub-presence-menu').getBoundingClientRect();
             const a=document.querySelector('.neko-social-hub-presence-picker').getBoundingClientRect();
             return Math.abs(m.top-a.bottom-6)<2 || Math.abs(a.top-m.bottom-6)<2;
@@ -327,7 +336,7 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
                 self.page.locator('#preview-btn-social').evaluate("e=>{e.style.top='90vh';e.style.left='80vw'}")
                 self.page.evaluate("window.dispatchEvent(new Event('resize'))")
                 self.open_menu()
-                self.page.wait_for_function('''() => {
+                self.wait_for_preview('''() => {
                     const r=document.querySelector('.neko-social-hub-presence-menu').getBoundingClientRect();
                     return r.left>=11 && r.top>=11 && r.right<=innerWidth-11 && r.bottom<=innerHeight-11;
                 }''')

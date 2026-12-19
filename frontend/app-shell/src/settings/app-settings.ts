@@ -2064,19 +2064,7 @@ export function init(): void {
     }
 
     function isManualScreenShareActive() {
-        try {
-            const sessionControl = window.nekoSessionControl;
-            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
-                return Boolean(sessionControl.isScreenSharing());
-            }
-            if (sessionControl && typeof sessionControl.getState === 'function') {
-                const state = sessionControl.getState();
-                return Boolean(state && (state.screenSharing || (state.screen && state.screen.active)));
-            }
-            return false;
-        } catch (_) {
-            return false;
-        }
+        return window.nekoReadSessionScreenSharing?.() ?? false;
     }
 
     // Whether a server-merge snapshot's value for `key` (the key is in

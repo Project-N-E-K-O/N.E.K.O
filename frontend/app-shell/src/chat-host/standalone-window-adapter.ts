@@ -20,7 +20,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { getChatHostContext, resolveChatHostContext } from './context';
+import { getChatHostContext, resolveChatHostContext, type ChatHostContext } from './context';
 
 // NEKO-PC full collapse lands at 88x88; keep 2px DWM/DPI rounding margin.
 // Must not reuse BALL + 4 (87), otherwise reload misidentifies a real 88px ball
@@ -34,7 +34,7 @@ const MIN_H_GALGAME_ATTACHMENTS = 495;
 export interface StandaloneWindowAdapterConfig {
     window?: any;
     document?: any;
-    parts?: Record<string, any>;
+    parts?: ChatHostContext;
     surfaceProtocol?: any;
     shellStateMachine?: any;
     legacyDesktopShim?: any;
@@ -67,7 +67,7 @@ export function createStandaloneWindowAdapter(
     const opts = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
     const targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    const I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
+    const I = resolveChatHostContext(targetWindow, opts.parts);
     let initialized = false;
     let destroyed = false;
 
