@@ -57,7 +57,7 @@ class DiaryPlugin(NekoPluginBase):
 - [ローカル HTTP サービス](./static-ui#local-http-service)を持っている。
 - `os.environ`、`sys.path`、`sys.modules`、`sys.stdout`、作業ディレクトリ、シグナルハンドラーなど、プロセス全体の状態を変更している。読むだけなら問題ありません。
 - `exec`、`eval`、`compile`（`re.compile` は除く）、`__import__` を使っている。または、文字列で直接書かれていない名前を `importlib.import_module` に渡している。
-- `asyncio.create_subprocess_exec` か `asyncio.create_subprocess_shell` を使っている。
+- `asyncio.create_subprocess_exec` か `asyncio.create_subprocess_shell`、またはイベントループの同じ働きのメソッドを使っている。`from asyncio import *` と書いた場合も当てはまります。
 - ソースコードを検査できない。構文エラーがある、Python ファイルが 200 個を超える、1 MiB を超えるファイルがある、のいずれかの場合です。
 
 構文エラーを除けば、どれも間違いではありません。メモリを多めに使うだけです。ファイルやコードが原因でこうなるときは、`neko-plugin check` が[教えてくれます](./cli-reference#advisory-and-runtime-hints)。ユーザーも、**プラグイン > ランタイム**で好きなプラグインを専用プロセスに切り替えられます。

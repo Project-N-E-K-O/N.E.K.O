@@ -40,7 +40,8 @@ A plugin always gets its own process when one of these is true:
   directory, or signal handlers.
 - It uses `exec`, `eval`, `compile`, or `__import__`, or calls
   `importlib.import_module` with a name that is not a literal string.
-- It uses `asyncio.create_subprocess_exec` or `asyncio.create_subprocess_shell`.
+- It uses `asyncio.create_subprocess_exec` or `asyncio.create_subprocess_shell`,
+  the same methods of an event loop, or `from asyncio import *`.
 - Its source cannot be scanned: a syntax error, over 200 Python files, or a file
   over 1 MiB.
 

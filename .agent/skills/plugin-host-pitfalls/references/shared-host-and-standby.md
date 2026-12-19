@@ -40,8 +40,8 @@
 `lazy_activation_service.py`，完全 opt-in（`[plugin_runtime].activation = "on_demand"`，或用户在运行时页面改）。
 
 - 资格由 `is_lazy_standby_eligible` 判定。会主动找上门的能力一律排除：`@llm_tool`、`@custom_event`、`reply_tail.register`、Hosted UI 面板、`[plugin.service]`、适配器、工作台项目。入口没有带 `properties` 的静态参数结构也排除。
-- 已经在睡的插件升级后不再符合资格时，仍算待命、照样能被调用唤醒，直到定时巡检（默认 10 秒）把它启动；只试一次，失败不重试。
-- 唤醒点只有四处：`trigger_service`（`/runs`）、`dispatch_service`（跨插件调用）、依赖它的插件启动（`lifecycle_service`）、`wake_at` 到期。**Hosted UI 的 context 和 action 不会唤醒**，所以带面板的插件必须排除；想放开，先给 `ui_query_service` 加唤醒。
+- 已经在睡的插件升级后不再符合资格时，仍算待命（`is_standby_for_meta` 比 `is_lazy_standby_eligible` 宽），照样能被调用唤醒，直到定时巡检把它启动；只试一次，失败不重试。源码或调度设置一时读不出来时不启动，等下一次巡检。
+- 唤醒点只有五处：`trigger_service`（`/runs`）、`dispatch_service`（跨插件调用）、依赖它的插件启动（`lifecycle_service`）、`wake_at` 到期、巡检发现它不再符合待命资格（`_start_outgrown_plugin`，默认 10 秒一次）。**Hosted UI 的 context 和 action 不会唤醒**，所以带面板的插件必须排除；想放开，先给 `ui_query_service` 加唤醒。
 - `can_freeze` 在冻结前会被问两次，所以作者那边的约定是「不许有副作用」。出错、超时、返回值类型不对都算否决。
 - 冻结会停掉这个插件，照常跑 `shutdown`。独立进程随之退出；共享进程里只卸载它自己，没有别的插件了才停进程，所以进程级的状态不一定清掉。恢复是一次完整的新启动；只有真的恢复了保存的状态才跑 `unfreeze`。
 - `wake_at` 只在 N.E.K.O 运行期间有效，不唤醒操作系统，也不叫醒用户手动停掉的插件。

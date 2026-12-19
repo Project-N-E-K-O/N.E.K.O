@@ -57,7 +57,7 @@ A plugin always gets its own process if one of these is true:
 - It has a [local HTTP service](./static-ui#local-http-service).
 - It changes process-wide state: `os.environ`, `sys.path`, `sys.modules`, `sys.stdout`, the working directory, or signal handlers. Reading them is fine.
 - It uses `exec`, `eval`, `compile` (not `re.compile`) or `__import__`, or calls `importlib.import_module` with a name that is not written out as a string.
-- It uses `asyncio.create_subprocess_exec` or `asyncio.create_subprocess_shell`.
+- It uses `asyncio.create_subprocess_exec` or `asyncio.create_subprocess_shell`, the same methods of an event loop, or `from asyncio import *`.
 - Its source cannot be checked: a syntax error, more than 200 Python files, or a file over 1 MiB.
 
 Apart from a syntax error, nothing here is wrong. It only costs more memory. `neko-plugin check` [tells you](./cli-reference#advisory-and-runtime-hints) when your files or your code cause it. The user can also give any plugin its own process under **Plugins > Runtime**.

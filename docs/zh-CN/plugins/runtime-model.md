@@ -57,7 +57,7 @@ class DiaryPlugin(NekoPluginBase):
 - 有[本地 HTTP 服务](./static-ui#local-http-service)。
 - 改动了整个进程共用的状态：`os.environ`、`sys.path`、`sys.modules`、`sys.stdout`、工作目录或信号处理函数。只读不改没关系。
 - 用了 `exec`、`eval`、`compile`（`re.compile` 不算）或 `__import__`，或者调用 `importlib.import_module` 时，模块名不是直接写出来的字符串。
-- 用了 `asyncio.create_subprocess_exec` 或 `asyncio.create_subprocess_shell`。
+- 用了 `asyncio.create_subprocess_exec` 或 `asyncio.create_subprocess_shell`、事件循环上的同类方法，或者写了 `from asyncio import *`。
 - 源码没法检查：有语法错误、Python 文件超过 200 个，或者有文件超过 1 MiB。
 
 除了语法错误，这些都不算毛病，只是会多占些内存。如果是你的文件或代码造成的，`neko-plugin check` [会告诉你](./cli-reference#advisory-and-runtime-hints)。用户也可以在**插件 > 运行与租户**里给任何插件单独分一个进程。
