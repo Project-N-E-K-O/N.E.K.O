@@ -60,7 +60,13 @@ def _value(prefix: str, literal: str, found: list[str]) -> str:
     body = literal[quotes:-quotes]
     prefix = prefix.lower()
     if "f" in prefix:
-        _collect_strings(body, found)  # its expressions may hold literals of their own
+        # Its expressions may hold literals of their own. Each is read from its own brace on:
+        # a quote or # in the text before it would otherwise pass for code. Reading on past
+        # its end, or from a doubled brace, only adds text.
+        for brace in re.finditer(r"\{", body):
+            rest = body[brace.end():]
+            if "'" in rest or '"' in rest:
+                _collect_strings(rest, found)
     if "\\" in body and "r" not in prefix:
         body = _ESCAPE.sub(_decoded, body)
     return body

@@ -81,6 +81,9 @@ def test_every_word_of_a_syntax_tree_is_in_the_text():
     [
         "x = 'some_' 'word\u0323'\n",  # NFKC would compose the d and the dot below into one letter
         "x = f\"{g('some_' 'word')}\"\n",
+        "x = f\"# {g('some_' 'word')}\"\n",
+        "x = f\"it's {a} {{ {g('some_' 'word')}\"\n",
+        "x = f\"\"\"# {f'it {g(\"some_\" \"word\")}'}\"\"\"\n",
         "x = \"\"\"some_\"\"\" 'word'\n",
         "x = '' 'some_' '' \"word\" ''\n",
         "x = '#' + 'some_' 'word'\n",
