@@ -416,6 +416,10 @@
     'jukebox-window-css': '/static/css/jukebox_window.css',
     'jukebox-manager-css': '/static/css/jukebox_manager.css'
   };
+  var DRESS_PATHS = {
+    'neko-stickers-script': '/static/neko-stickers.js',
+    'jukebox-dress-script': '/static/jukebox/jukebox-dress.js'
+  };
   var TOAST_ID = 'neko-jukebox-loader-toast';
   var REQUIRED_CONTROL_API_VERSION = 3;
   var currentScript = document.currentScript;
@@ -770,14 +774,15 @@
       link.href = STYLE_PATHS[id] + assetQuery;
       document.head.appendChild(link);
     });
-    // 外壳的整理（提示收成一条、正在播放那一块）。排在各分片前面执行；没加载到也不耽误点歌
-    if (document.head && !document.getElementById('jukebox-dress-script')) {
-      var dress = document.createElement('script');
-      dress.id = 'jukebox-dress-script';
-      dress.src = '/static/jukebox/jukebox-dress.js' + assetQuery;
-      dress.async = false;
-      document.head.appendChild(dress);
-    }
+    // 封套上的贴纸，和外壳的整理（提示收成一条、正在播放那一块）。排在各分片前面执行；没加载到也不耽误点歌
+    Object.keys(DRESS_PATHS).forEach(function(id) {
+      if (!document.head || document.getElementById(id)) return;
+      var script = document.createElement('script');
+      script.id = id;
+      script.src = DRESS_PATHS[id] + assetQuery;
+      script.async = false;
+      document.head.appendChild(script);
+    });
   }
 
   function loadJukeboxScript() {

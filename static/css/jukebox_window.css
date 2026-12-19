@@ -1329,6 +1329,117 @@ html :is(body, div).nk-jukebox-window .jukebox-volume-input:focus {
   box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 
+/* ---------- 7.1 封套和唱片（.has-sleeve，放得下才有；由 jukebox-dress.js 按面板大小加） ----------
+   左边一张唱片封套，上面是这首歌的贴纸封面，唱片垫在后面，开始播放时滑出来、播放中一直转；右边从上到下是歌名、进度条、按钮。
+   放不下时这些都不出现，照上面一栏三行的排法，封面还是那颗点亮的小方块。 */
+html :is(body, div).nk-jukebox-window :is(.jukebox-record, .jukebox-sleeve) { display: none; }
+
+html :is(body, div).nk-jukebox-window .jukebox-controls-row.has-sleeve {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  column-gap: 54px;
+  row-gap: 10px;
+  align-items: center;
+  padding: var(--nk-s-4);
+}
+
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-now-strip { display: contents; }
+
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-now-cover {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1 / span 3;
+  display: block;
+  width: 104px;
+  height: 104px;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-now-copy { grid-column: 2; grid-row: 1; gap: 2px; }
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-progress { grid-column: 2; grid-row: 2; }
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-playback-controls { grid-column: 2; grid-row: 3; }
+
+/* 放不下时截断加省略号，鼠标移上去自己滚着露出后半截（neko-ui.js 的「悬停滚动」整页自动管） */
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-now-title {
+  font: var(--nk-fw-title) var(--nk-fs-xl)/1.3 var(--nk-font-display);
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+}
+
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-now-artist {
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink-2);
+}
+
+/* 封套：一张带一点主色的纸 */
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-sleeve {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: linear-gradient(var(--nk-primary-soft), var(--nk-primary-soft)), var(--nk-surface-solid);
+  box-shadow: var(--nk-card-shadow);
+}
+
+/* 往左上让一点，给右下角的圆记号留地方 */
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-sleeve > .nk-sticker {
+  --nk-sticker-w: 76px;
+  --nk-sticker-rest: calc(.82 + var(--nk-sticker-day-mix) * .12);
+  translate: -6px -7px;
+}
+
+/* 点亮的小方块缩成封套右下角的一颗圆记号，三根音柱照旧 */
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-now-eq {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  box-sizing: border-box;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 6px 0;
+  border-radius: 50%;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+/* 唱片：平时从封套后面露一小截，播放时滚小半圈滑出来，停下时滚回去（晴窗慢慢滑，星辉一下到位，用的是两个主题自己的时长） */
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-record {
+  position: absolute;
+  left: 0;
+  top: 6px;
+  z-index: 0;
+  display: block;
+  width: 92px;
+  height: 92px;
+  translate: 32px 0;
+  rotate: -150deg;
+  transition: translate calc(var(--nk-t-slow) * 1.3) var(--nk-ease), rotate calc(var(--nk-t-slow) * 1.3) var(--nk-ease);
+}
+
+html :is(body, div).nk-jukebox-window .has-sleeve.is-playing .jukebox-record { translate: 50px 0; rotate: 0deg; }
+
+/* 播放中一直转（总纲 3.5「正在播放」的例外）。暂停时停在原来的角度，不跳回去 */
+html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-record-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 1;
+  animation: jukebox-record-spin 6s linear infinite paused;
+}
+
+html :is(body, div).nk-jukebox-window .has-sleeve.is-playing .jukebox-record-art { animation-play-state: running; }
+
+@keyframes jukebox-record-spin { to { rotate: 360deg; } }
+
 /* ---------- 8. APlayer 遗留硬编码色全面覆盖 ---------- */
 html :is(body, div).nk-jukebox-window .aplayer {
   margin: 0;
@@ -1552,10 +1663,13 @@ html :is(body, div).nk-jukebox-window .jukebox-resize-handle:hover {
   html :is(body, div).nk-jukebox-window .jukebox-header::after,
   html :is(body, div).nk-jukebox-window .jukebox-header h3::before,
   html :is(body, div).nk-jukebox-window .jukebox-controls-row.is-playing .jukebox-now-eq-bar,
+  html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-record-art,
   html :is(body, div).nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked td.song-index::before,
   :is(body, div).nk-jukebox-window .jukebox-loading-spinner {
     animation: none !important;
   }
+
+  html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-record { transition: none; }
 }
 
 @media (forced-colors: active) {
