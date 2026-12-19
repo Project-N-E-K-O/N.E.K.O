@@ -78,4 +78,4 @@ async def test_delete_route_uses_manager_and_keeps_key_semantics_internal():
         response = await delete_platform_cookies("weibo")
 
     delete.assert_called_once_with("weibo")
-    assert response == {"success": True, "message": "✅ Weibo 凭证已删除"}
+    assert response == {"success": True, "message": "Weibo 凭证已删除"}

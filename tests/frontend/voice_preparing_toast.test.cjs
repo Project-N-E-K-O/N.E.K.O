@@ -20,6 +20,7 @@ function createElement(tagName) {
     innerHTML: '',
     appendChild(child) { this.childNodes.push(child); return child; },
     setAttribute() {},
+    removeAttribute() {},
     addEventListener() {},
   };
 }

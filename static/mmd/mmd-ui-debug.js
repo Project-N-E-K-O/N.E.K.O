@@ -388,7 +388,7 @@ function buildMMDDebugPanel() {
     title.className = 'mmd-debug-title';
     const titleText = document.createElement('span');
     titleText.className = 'mmd-debug-title-text';
-    titleText.textContent = '🎨 渲染调试';
+    titleText.textContent = '渲染调试';
     const closeBtn = document.createElement('span');
     // 关闭：登记表的 x（16px，居中）；没有登记表时退回字符
     if (window.NekoIcons) {

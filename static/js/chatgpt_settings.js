@@ -81,7 +81,7 @@
         for (const entry of data.accounts) {
             const option = document.createElement('option');
             option.value = entry.id;
-            option.textContent = `${entry.email || 'ChatGPT'} · ${entry.id.slice(-8)}${entry.id === data.active ? ' ✓' : ''}`;
+            option.textContent = `${entry.email || 'ChatGPT'} · ${entry.id.slice(-8)}${entry.id === data.active ? ` · ${t('activeMark', 'in use')}` : ''}`;
             account.appendChild(option);
         }
         if (!data.accounts.length) {

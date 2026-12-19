@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { i18n } from './i18n';
 import MessageBlockView, { isGuideMessage } from './MessageBlockView';
 import MessageReactions from './MessageReactions';
+import { NekoIcon } from './NekoIcon';
 import TopicHintBubble, { isTopicHintMessage } from './TopicHintBubble';
 import {
   isStickerOnlyMessage,
@@ -126,7 +127,7 @@ export default function MessageBubble({
           <div className="message-meta">
             {showMeta ? <span className="message-author">{message.author}</span> : null}
             {showMeta ? <span className="message-time">{message.time}</span> : null}
-            {showFailed ? <span className="message-delivery message-delivery-failed">{failedStatusLabel}</span> : null}
+            {showFailed ? <span className="message-delivery message-delivery-failed"><NekoIcon name="warning" className="nk-icon--xs" />{failedStatusLabel}</span> : null}
           </div>
         ) : null}
         <div className={bubbleClassName}>

@@ -29,7 +29,7 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    const LOCALE_VERSION = '2026-12-19-locale-icon-symbols';
+    const LOCALE_VERSION = '2026-12-19-status-text-without-icons';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1063,6 +1063,7 @@
         window.updatePageTexts = updatePageTexts;
         window.updateLive2DDynamicTexts = updateLive2DDynamicTexts;
         window.translateStatusMessage = translateStatusMessage;
+        window.statusMessageKind = statusMessageKind;
 
         // 监听语言变化（用于更新文本）
         i18next.on('languageChanged', (lng) => {
@@ -1374,6 +1375,42 @@
                     text.indexOf('incorect api key') !== -1
                 )
             );
+    }
+
+    // 哪些状态码算出错、哪些算提醒：提示条左边那颗记号按这个挑（showStatusToast 的 kind）。
+    // 没列的（正在刷新、切换角色这类平常话）不给种类，用默认的肉垫。
+    const STATUS_KIND_BY_CODE = {
+        error: [
+            'API_ARREARS', 'API_QUOTA_TIME', 'API_ACCESS_DENIED', 'API_RATE_LIMIT', 'API_RATE_LIMIT_SESSION',
+            'API_KEY_REJECTED', 'API_1008_FALLBACK', 'API_UNKNOWN_ERROR', 'AGENT_QUOTA_EXCEEDED',
+            'CONNECTION_REFUSED', 'CONNECTION_CLOSED_ABNORMAL', 'CONNECTION_TIMEOUT', 'RESPONSE_TIMEOUT',
+            'SESSION_START_CRITICAL', 'SESSION_START_FAILED', 'INTERNAL_UPDATE_FAILED', 'SERVER_ERROR',
+            'ERROR_1011_MIC_CHECK', 'ERROR_1007_ARREARS', 'LLM_CONNECTION_FAILED', 'LLM_CONNECTION_EXHAUSTED',
+            'LLM_NO_RESPONSE', 'TEXT_GEN_ERROR', 'TEXT_GEN_ERROR_AFTER_PARTIAL', 'TTS_CONNECTION_FAILED',
+            'MEMORY_SERVER_NOT_RUNNING', 'MEMORY_SERVER_CRASHED', 'MEMORY_WRITE_FAILED'
+        ],
+        warn: [
+            'API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL', 'API_IDLE_TIMEOUT', 'IMAGE_BLOCKED',
+            'TURN_IMAGES_TRIMMED', 'SERVER_BUSY_THROTTLE', 'UPSTREAM_SERVER_BUSY', 'ASR_INGRESS_BACKPRESSURE',
+            'ASR_MULTIMODAL_TURN_FAILED', 'LEGACY_VISION_DEPRECATED', 'CHAT_MODEL_IMAGE_UNSUPPORTED',
+            'CHAT_MODEL_IMAGE_SKIPPED', 'NO_USER_MESSAGE', 'LLM_RETRY', 'LLM_UPSTREAM_ERROR',
+            'TTS_RECONNECTING', 'TTS_WATERMARK_DETECTED', 'MEMORY_SERVER_COOLDOWN', 'MEMORY_WRITE_PENDING',
+            'MEMORY_WRITE_UNKNOWN', 'MEMORY_SUMMARY_CONFIG_ERROR', 'MEMORY_SUMMARY_FAILED_REPEATEDLY',
+            'MEMORY_SUMMARY_HARD_CAP_TRIMMED'
+        ]
+    };
+
+    /**
+     * @param {string|object} message 和 translateStatusMessage 收的是同一个东西：{code, details} 或它的 JSON 字符串
+     * @returns {'error'|'warn'|undefined}
+     */
+    function statusMessageKind(message) {
+        let payload = message;
+        if (typeof payload === 'string') {
+            try { payload = JSON.parse(payload); } catch (e) { return undefined; }
+        }
+        const code = payload && typeof payload === 'object' ? payload.code : '';
+        return Object.keys(STATUS_KIND_BY_CODE).find((kind) => STATUS_KIND_BY_CODE[kind].includes(code));
     }
 
     function translateStatusMessage(message) {

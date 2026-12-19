@@ -1055,10 +1055,10 @@ function _companionApplyActions(state, actions) {
         if (cb) cb.style.display = '';
     }
     const parts = [];
-    if (updatedTags.length) parts.push('✎ ' + updatedTags.join(', '));
-    if (createdTags.length) parts.push('+ ' + createdTags.join(', '));
-    if (removedTags.length) parts.push('🗑 ' + removedTags.join(', '));
-    if (skippedTags.length) parts.push('⤬ ' + skippedTags.join(', ') +
+    if (updatedTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedChanged', '修改') + ' ' + updatedTags.join(', '));
+    if (createdTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedAdded', '新增') + ' ' + createdTags.join(', '));
+    if (removedTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedRemoved', '删除') + ' ' + removedTags.join(', '));
+    if (skippedTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedLeft', '没动') + ' ' + skippedTags.join(', ') +
         '（' + _cardAssistT('character.aiCompanionSkipped', '未匹配/已保留') + '）');
     if (!parts.length) return '';
     return _cardAssistT('character.aiCompanionAppliedPrefix', '已应用：') + parts.join('  ·  ');
