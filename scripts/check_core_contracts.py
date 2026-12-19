@@ -190,6 +190,7 @@ OWNER_SUBMODULES = {
     "game_speech_audio_cache",
     "multimodal_turn",
     "notices",
+    "push_scope",
     "session_records",
     "tts_records",
     # Producer control is owned by the ASR bridge, outside the mixin MRO.
