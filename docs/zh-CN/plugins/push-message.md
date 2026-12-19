@@ -65,6 +65,25 @@ if not result["submitted"]:
 | `"read"`  | ✅ | ❌ 不打断 | 下次用户开口时 AI 自然提及 |
 | `"blind"` | ❌ | ❌ | AI 看不到 |
 
+### 只要角色开口说：`speech_only`
+
+`respond` 默认允许角色使用工具，因为有些推送就是要她做事（到点的提醒、写日记的邀请）。如果这条推送只需要她说句话（赛况播报、弹幕、到账提示），就在 `metadata` 里声明：
+
+```python
+self.push_message(
+    visibility=[],
+    ai_behavior="respond",
+    parts=[{"type": "text", "text": "{MASTER_NAME} 击毁了一辆 T-34"}],
+    metadata={"speech_only": True},
+)
+```
+
+- 宿主会提示角色这一轮只开口说话。模型仍然发起的工具调用不会执行，也不会写进对话历史。
+- 只认布尔值 `True`。宿主不会根据推送文字猜测你的意图，没声明就照常可以用工具。
+- 需要角色调用工具的推送不要声明，包括你自己用 `@llm_tool` 注册的工具。
+- 同一轮合并了几条推送时，只要有一条没声明，这一轮就照常可以用工具。
+- 目前只在文字对话、且推送单独触发回复时生效。语音对话、`ai_behavior="read"`，以及随用户下一句话一起送出的推送，会忽略这个声明。旧版宿主也会忽略它。
+
 ### `parts` 类型
 
 每个 part 是个 dict，必须有 `type` discriminator：

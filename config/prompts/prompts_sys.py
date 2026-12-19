@@ -430,6 +430,46 @@ SYSTEM_NOTIFICATION_EVENT_ACTIVE = {
     'pt': '======[Aviso do sistema] Nova mensagem de {source}. Faça {name} primeiro responder a {master} de forma breve e natural conforme o conteúdo, depois retome a conversa normal.======\n',
 }
 
+# event + active, pushed by a plugin on its own (push_message). Saying the message
+# needs no tool; a tool is for something the message itself asks to be done, such
+# as a due reminder or a diary invitation. With EVENT_ACTIVE above, models kept
+# handing plain commentary to a task agent.
+SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE = {
+    'zh': '======[系统通知] 来自{source}的新消息，请{name}直接用自然、简洁的口吻把内容说给{master}听。说给{master}听就是直接开口，不用派任务；只有消息里写明要去做的事，才用对应的工具======\n',
+    'zh-TW': '======[系統通知] 來自{source}的新訊息，請{name}直接用自然、簡潔的口吻把內容說給{master}聽。說給{master}聽就是直接開口，不用派任務；只有訊息裡寫明要去做的事，才用對應的工具======\n',
+    'en': '======[System Notice] New message from {source}. {name}, tell {master} about it directly, in a natural and brief tone. Telling {master} just means speaking, with no task to hand out; use a matching tool only for something the message says to do.======\n',
+    'ja': '======[システム通知] {source}からの新しいメッセージ。{name}は自然で簡潔な口調で、内容をそのまま{master}に話してください。{master}に話すのは口で伝えるだけでよく、タスクを任せる必要はありません。メッセージに「やること」がはっきり書かれているときだけ、対応するツールを使ってください。======\n',
+    'ko': '======[시스템 알림] {source}의 새 메시지. {name}은 자연스럽고 간결한 어조로 내용을 {master}에게 바로 말해 주세요. {master}에게 말하는 것은 그냥 말로 하면 되며 작업을 맡길 필요가 없습니다. 메시지에 해야 할 일이 분명히 적혀 있을 때만 해당 도구를 사용하세요.======\n',
+    'ru': '======[Системное уведомление] Новое сообщение от {source}. {name}, расскажите об этом {master} напрямую, естественно и кратко. Рассказать {master} значит просто сказать вслух, поручать задачу не нужно; подходящий инструмент используйте, только если в сообщении прямо написано, что нужно сделать.======\n',
+    'es': '======[Aviso del sistema] Nuevo mensaje de {source}. {name}, cuéntaselo directamente a {master} con un tono natural y breve. Contárselo a {master} es simplemente hablar, sin encargar ninguna tarea; usa la herramienta correspondiente solo para algo que el mensaje indique que hay que hacer.======\n',
+    'pt': '======[Aviso do sistema] Nova mensagem de {source}. {name}, conte isso diretamente a {master} em um tom natural e breve. Contar a {master} é simplesmente falar, sem encarregar nenhuma tarefa; use a ferramenta correspondente apenas para algo que a mensagem diga que precisa ser feito.======\n',
+}
+
+# Same, when the plugin declared the push speech-only (metadata["speech_only"]).
+# The host drops any tool call of that turn, so the wording leaves no room for one.
+SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE = {
+    'zh': '======[系统通知] 来自{source}的新消息，请{name}直接用自然、简洁的口吻把内容说给{master}听。这一轮只开口说话，说完就结束======\n',
+    'zh-TW': '======[系統通知] 來自{source}的新訊息，請{name}直接用自然、簡潔的口吻把內容說給{master}聽。這一輪只開口說話，說完就結束======\n',
+    'en': '======[System Notice] New message from {source}. {name}, tell {master} about it directly, in a natural and brief tone. This turn is only for speaking and ends once you have said it.======\n',
+    'ja': '======[システム通知] {source}からの新しいメッセージ。{name}は自然で簡潔な口調で、内容をそのまま{master}に話してください。このターンは話すだけで、言い終えたら終わりです。======\n',
+    'ko': '======[시스템 알림] {source}의 새 메시지. {name}은 자연스럽고 간결한 어조로 내용을 {master}에게 바로 말해 주세요. 이번 차례에는 말만 하고, 말을 마치면 끝입니다.======\n',
+    'ru': '======[Системное уведомление] Новое сообщение от {source}. {name}, расскажите об этом {master} напрямую, естественно и кратко. В этот раз нужно только сказать это вслух, и на этом ход закончен.======\n',
+    'es': '======[Aviso del sistema] Nuevo mensaje de {source}. {name}, cuéntaselo directamente a {master} con un tono natural y breve. Este turno es solo para hablar y termina en cuanto lo digas.======\n',
+    'pt': '======[Aviso do sistema] Nova mensagem de {source}. {name}, conte isso diretamente a {master} em um tom natural e breve. Este turno é só para falar e termina assim que você disser.======\n',
+}
+
+# Last line of a speech-only turn, after the messages themselves.
+SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL = {
+    'zh': '（这一次只写要说出口的那句话，不要调用工具。）',
+    'zh-TW': '（這一次只寫要說出口的那句話，不要呼叫工具。）',
+    'en': '(This time, write only the words to say out loud and do not call any tool.)',
+    'ja': '（今回は口に出す言葉だけを書き、ツールは呼び出さないでください。）',
+    'ko': '(이번에는 입 밖으로 낼 말만 쓰고, 도구는 호출하지 마세요.)',
+    'ru': '(На этот раз напишите только те слова, которые нужно произнести, и не вызывайте инструменты.)',
+    'es': '(Esta vez escribe solo lo que vas a decir en voz alta y no llames a ninguna herramienta.)',
+    'pt': '(Desta vez, escreva apenas o que vai dizer em voz alta e não chame nenhuma ferramenta.)',
+}
+
 # event + passive: passive event streams with push_message ai_behavior="read",
 # entering context only for natural incorporation on the user's next turn.
 SYSTEM_NOTIFICATION_EVENT_PASSIVE = {

@@ -77,6 +77,7 @@ from .callback_render import (
     _build_callback_instruction,
     _select_callbacks_within_token_budget,
     call_select_callbacks_within_token_budget,
+    callbacks_are_speech_only,
 )
 from .task_outcome import ManagerTaskOutcomeHost, TaskOutcomeCoordinator
 from .proactive_context import ProactiveContextAssembler
@@ -2111,6 +2112,7 @@ class ProactiveMixin:
                 master_name=self.master_name,
                 passive=False,
                 spoken=ProactiveMixin._is_spoken_callback_delivery(self),
+                own_turn=True,
             )
             ack_resolved = False
             # Whether visible text came out. A callback whose tool call ran
@@ -2195,6 +2197,7 @@ class ProactiveMixin:
                         on_committed=lambda: _resolve_text_delivery_ack(True),
                         on_committed_text=_mark_text_committed,
                         **({"allow_tools": False, "_before_request": _report_can_send} if speech_only else {}),
+                        **({"drop_tool_calls": True} if callbacks_are_speech_only(active_callbacks) else {}),
                     )
                 except asyncio.CancelledError:
                     # If prompt_ephemeral already acknowledged delivery before

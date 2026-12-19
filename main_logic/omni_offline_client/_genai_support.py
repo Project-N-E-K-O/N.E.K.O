@@ -148,6 +148,7 @@ class _GenaiMixin:
         tool_image_slots = overrides.pop("_tool_image_slots", None)
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
+        dropped_tool_calls = overrides.pop("_dropped_tool_calls", None)
         tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
         proposal = getattr(_instruction, "proposal", None)
         # Loop rounds this attempt completed, read by an OpenAI fallback: it
@@ -495,6 +496,12 @@ class _GenaiMixin:
                     getattr(self, "_last_prompt_tokens", None),
                 )
 
+            if dropped_tool_calls is not None and saw_tool_call_fragment:
+                self._drop_tool_calls(
+                    [name for _id, name, _args, _raw, _extra in collected_tool_calls],
+                    dropped_tool_calls,
+                )
+                return
             if saw_tool_call_fragment and self._has_tool_handler():
                 # Ordering invariant, symmetric with OpenAI _tools.py's finalize/yield-tail-before-notify:
                 # emit every leak-filter-held pretool fragment before
