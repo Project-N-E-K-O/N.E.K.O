@@ -15,9 +15,8 @@
     <script src="/static/dist/app-shell/neko-terminal-boot.iife.js?v={{ static_asset_version }}"></script>
     <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-readonly-lock,app-terminal-control"></script>
     <!-- 会话控制单一状态源（与 index.html 同序加载，独立运行） -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="session-control-store"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-all"></script>
     <!-- 终端输入保护生效后，再加载主窗口的其余域。 -->
     <script src="/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
@@ -361,6 +360,36 @@
             --neko-full-collapsed-min-height: 0px;
         }
     </style>
+    <!-- 桌面宿主接管切换和折叠时的尺寸。独立窗口用原生边界，同窗毛线球仍由网页布局。 -->
+    <style id="neko-native-chat-shell-v2">
+        @layer neko-native-chat {
+            :where(html[data-neko-surface-mode="compact"]) {
+                --neko-native-shell-inset: 20px;
+            }
+            :where(html[data-neko-surface-mode="full"]) {
+                --neko-native-shell-inset: 30px;
+            }
+            :where(html:is([data-neko-surface-mode="compact"], [data-neko-surface-mode="full"]) #react-chat-window-shell.neko-e-collapsed) {
+                --neko-native-shell-inset: 0 auto auto 0;
+                --neko-native-shell-width: 100%;
+                --neko-native-shell-height: 100%;
+            }
+            :where(html[data-neko-surface-mode="compact"] #react-chat-window-shell.neko-e-collapsed.neko-e-wayland-self-ball-carrier) {
+                --neko-native-shell-width: 100vw;
+                --neko-native-shell-height: 100vh;
+            }
+            :where(html:is([data-neko-surface-mode="compact"], [data-neko-surface-mode="full"]) body:has(#react-chat-window-shell.neko-e-collapsed)) {
+                --neko-full-collapsed-min-height: 0px;
+            }
+        }
+        /* 客户端先挂载哪张表都可以。收起后不再采用网页的居中定位或上次保存的尺寸。 */
+        :where(html:is([data-neko-surface-mode="compact"], [data-neko-surface-mode="full"])) #react-chat-window-shell:is(.neko-e-collapsed, .neko-e-animating:where(.is-collapsing, .is-expanding)) {
+            inset: var(--neko-native-shell-inset);
+            width: var(--neko-native-shell-width, auto);
+            height: var(--neko-native-shell-height, auto);
+            transform: none;
+        }
+    </style>
 </head>
 <body class="electron-chat-window subtitle-web-host nk-dialogs"
       data-chat-host-kind="{{ initial_chat_host_kind|default('compact', true) }}"
@@ -492,11 +521,9 @@
     </div>
 
     <!-- 跳过：Live2D/VRM/Three.js、common_ui.js(DOM拖拽不兼容)、touch-config、tutorial -->
-    <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cross-window-bus,cross-window-chat-mirror"></script>
+    <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-listening-context.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-recommendations"></script>
+    <script src="/static/avatar/avatar-listening-context.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/feedback-upgrade-notice.js?v={{ static_asset_version }}" defer></script>
     <!-- 点歌台门面：这一页也会收到 jukebox_control。多窗口分发下它会让位给主窗口，
          但网页端单独开 /chat 时它就是唯一的收件人，没有门面就只能把 AI 发来的
@@ -507,18 +534,14 @@
     <!-- 不加载 common_ui.js：它的 DOM 拖拽/resize 和独立窗口不兼容 -->
     <script src="/static/achievement_manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/agent_ui_v2.js?v={{ static_asset_version }}"></script>
-    <script src="/static/ogg-opus-decoder-wrapper.js?v={{ static_asset_version }}"></script>
+    <script src="/static/ogg-opus-decoder-wrapper.js?v={{ static_asset_version }}" data-shell-dependency></script>
 
     <!-- app 模块（与 index.html 完全相同的加载顺序）-->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="desktop-capture-provider,app-settings-store"></script>
-    <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-prompt-shared,app-state,app-cat-mind,app-cat-mind-debug,ui,app-chat-text-utils,app-music-dispatch,app-chat-avatar-image,app-chat-avatar-state,app-chat-avatar-editor,app-chat-avatar,app-audio-playback,app-widget-interaction,app-spatial-audio"></script>
-    <script src="/static/js/microphone-input.js?v={{ static_asset_version }}"></script>
+    <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <link rel="stylesheet" href="/static/css/voice-session-readiness.css?v={{ static_asset_version }}">
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-voice-readiness"></script>
+    <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
-    <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-audio-capture,app-capture-mask,app-screen,app-crop"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/tutorial/core/guide-helpers.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/scoped-resources.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/bridge-command-bus.js?v={{ static_asset_version }}"></script>
@@ -528,42 +551,30 @@
     <script src="/static/tutorial/core/script-normalizer.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
-    <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage,app-proactive,app-settings,app-nekopower-ask"></script>
+    <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
-    <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-plugin-views,app-agent,app-character"></script>
+    <script src="/static/common-ui-hud.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- Match index.html: install the adapter before app.js opens the WebSocket. -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-adapter,app-reply-tail,websocket,game-route-sync"></script>
     <script src="/static/visit/display-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/vrm/motion/bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-telemetry,app-buttons"></script>
-    <script src="/static/avatar/avatar-drop-parser.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app"></script>
+    <script src="/static/vrm/motion/bridge.js?v={{ static_asset_version }}" data-shell-dependency></script>
+    <script src="/static/avatar/avatar-drop-parser.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <script src="/static/subtitle/subtitle.js?v={{ static_asset_version }}"></script>
 
     <!-- React Chat（与 index.html 相同的 bundle + 初始化器）-->
     <!-- Local-mutation CSRF helper：mini-game invite respond endpoint 等本地
          mutation 共用 window.nekoLocalMutationSecurity 拿 X-CSRF-Token；必须
          在 app-react-chat-window 之前加载，与 index.html 同序。 -->
-    <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cat-resource-registry"></script>
+    <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- 毛线球的线头曲线与聊天宿主核心层（TypeScript app-shell 域 chat-host-core） -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-core"></script>
-    <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}" data-shell-dependency></script>
     <!-- 聊天宿主渲染面与桌面兼容层（TypeScript app-shell 域 chat-host-surface） -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-surface"></script>
     <!-- 本地猫聊和串门先于串门人设面板安装，随后才连接宿主 API。 -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-features,visit-persona-panel,chat-host-api"></script>
     <!-- 小剧场本体与选择页共用同一份消息和请求协议。 -->
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
     <!-- Theater curtain, theater side: nothing runs until this window's theater starts a show. -->
-    <script src="/static/theater/curtain/loader.js?v={{ static_asset_version }}" data-gal-role="theater"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-theater-runtime"></script>
-    <script src="/static/js/theater_market.js?v={{ static_asset_version }}"></script>
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-export,app-chat-sync"></script>
+    <script src="/static/theater/curtain/loader.js?v={{ static_asset_version }}" data-gal-role="theater" data-shell-dependency></script>
+    <script src="/static/js/theater_market.js?v={{ static_asset_version }}" data-shell-dependency></script>
     <!-- Independent chat windows surface the same retained persona choices. -->
-    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-character-profile-sync"></script>
 
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
     {% include 'templates/_click_guide_scripts.html' %}

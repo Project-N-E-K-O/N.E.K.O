@@ -8,6 +8,7 @@
  * window.__NEKO_APP_SHELL__.initDomain('ui').
  */
 
+import { getShellAssetVersion } from '../runtime-registry';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 export interface UiAppState {
@@ -341,15 +342,7 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             ? rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL
             : rt.NEKO_GOODBYE_IDLE_APPEARANCE_CAT;
     }
-    rt.NEKO_MODEL_CAT_TRANSITION_VERSION = (() => {
-        try {
-            const currentScript = document.currentScript as HTMLScriptElement | null;
-            if (currentScript && currentScript.src) {
-                return new URL(currentScript.src, window.location.href).searchParams.get('v') || '';
-            }
-        } catch (_) {}
-        return '';
-    })();
+    rt.NEKO_MODEL_CAT_TRANSITION_VERSION = getShellAssetVersion();
     rt.nekoModelCatTransitionToken = 0;
     rt.nekoModelCatTransitionActive = null;
     rt.nekoGoodbyeIdleAppearance = rt.normalizeNekoGoodbyeIdleAppearance(window.__nekoGoodbyeIdleAppearance);

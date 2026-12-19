@@ -14,6 +14,25 @@ import { APP_SHELL_ENTRIES, REPO_ROOT } from './build.mjs';
 const SHELL = 'frontend/app-shell/';
 const DIST = 'static/dist/app-shell/';
 const PREVIEW = 'static/minimized-chat-message-preview.html';
+const staticPreviews = new Map([
+  [PREVIEW, DIST + 'init.js'],
+  ['static/social-hub-preview.html', 'static/social-hub-preview.js'],
+  ['static/tutorial/visual/petal-transition-preview.html', 'static/tutorial/visual/petal-transition-preview.js'],
+]);
+
+// Count direct template tags. Shared Jinja includes are covered separately by
+// test_app_shell_ratchet.py. Each main page arms its scheduler exactly once.
+const hostLimits = new Map([
+  ['templates/index.html', { external: 149, inline: 8, plan: 'pet-all' }],
+  ['templates/chat.html', { external: 43, inline: 3, plan: 'chat-all' }],
+]);
+const globalProviders = new Map([
+  ['appState', 'app-state'], ['appConst', 'app-state'], ['appUtils', 'app-state'],
+  ['nekoCrossWindowBus', 'cross-window-bus'], ['YuiGuideCommon', '@guide'],
+  ['_createNekoIdleDragSampleSession', 'avatar-ui-buttons-base'],
+  ['_recordNekoIdleDragSample', 'avatar-ui-buttons-base'],
+  ['_getNekoIdleDragReleaseVelocity', 'avatar-ui-buttons-base'],
+]);
 const VM_OPTIONS = { timeout: 3000, displayErrors: false };
 const REGISTRY = '__NEKO_APP_SHELL__';
 const anchors = new Map([
@@ -21,6 +40,10 @@ const anchors = new Map([
   ['static/react/neko-chat/neko-chat-window.iife.js', '@react'],
   ['static/tutorial/yui-guide/common.js', '@guide'],
   ['static/js/theater_transport.js', '@theater'],
+  ['static/js/microphone-input.js', '@microphone'],
+  ['static/visit/native-cat-bridge.js', '@visit-bridge'],
+  ['static/visit/cat-world.js', '@visit-world'],
+  ['static/theater/curtain/loader.js', '@curtain'],
 ]);
 
 // #4990 order, normalized to init calls. Script grouping is intentionally free.
@@ -31,11 +54,12 @@ const transport = 'cross-window-bus cross-window-chat-mirror app-recommendations
 const state = 'app-state app-cat-mind app-cat-mind-debug';
 const messages = 'ui app-chat-text-utils app-music-dispatch app-chat-avatar-image app-chat-avatar-state app-chat-avatar-editor app-chat-avatar';
 const adapter = 'app-chat-adapter app-reply-tail';
-const capture = 'app-widget-interaction app-spatial-audio app-voice-readiness app-audio-capture app-capture-mask app-screen';
+const capture = 'app-widget-interaction app-spatial-audio @microphone app-voice-readiness app-audio-capture app-capture-mask app-screen';
 const handoff = 'app-crop @guide interpage app-proactive app-settings';
 const plugin = 'app-plugin-views app-agent app-character';
 const socket = 'websocket game-route-sync app-telemetry app-buttons';
-const surface = 'chat-host-core @react chat-host-surface chat-host-features visit-persona-panel chat-host-api @theater app-theater-runtime app-chat-export app-chat-sync app-character-profile-sync';
+const surface = 'chat-host-core @react chat-host-surface chat-host-features';
+const finish = 'visit-persona-panel chat-host-api @theater @curtain app-theater-runtime app-chat-export app-chat-sync app-character-profile-sync';
 
 export const pageOrder = {
   'templates/index.html': `${start} @pet-shell app-storage-location desktop-capture-provider app-settings-store app-settings-desktop-keys
@@ -43,10 +67,10 @@ export const pageOrder = {
     ${state} app-desktop-window-sensing avatar-ui-buttons-desktop-window ${messages} ${adapter}
     app-audio-playback app-muted-lipsync ${capture} app-activity-signal ${handoff} ${plugin} ${socket}
     app-game-voice-control app-prompt-shared app-autostart-provider app-context-prompt app-autostart-prompt
-    app ${surface} @guide-core app-auto-goodbye app-widget-mode`,
+    app ${surface} @visit-bridge @visit-world ${finish} @guide-core app-auto-goodbye app-widget-mode`,
   'templates/chat.html': `${start} @chat-shell ${transport} desktop-capture-provider app-settings-store app-prompt-shared
     ${state} ${messages} app-audio-playback ${capture} ${handoff} app-nekopower-ask ${plugin} ${adapter}
-    ${socket} app cat-resource-registry ${surface}`,
+    ${socket} app cat-resource-registry ${surface} ${finish}`,
   'templates/drawing_guess.html': 'app-state app-audio-playback avatar-ui-buttons-base',
   'templates/character_card_manager.html': 'avatar-ui-buttons-base app-character-profile-sync app-chat-sync',
   'templates/agenthud.html': 'app-nekopower-ask app-prompt-shared @react app-plugin-views',
@@ -195,98 +219,229 @@ async function checkBundles(root, read, entries, domains) {
   return bundles;
 }
 
-function checkPage(page, html, bundles, used, initialized) {
-  const fragment = JSDOM.fragment(html.replace(/\{#[\s\S]*?#\}/g, ''));
+function checkPreview(page, html, fragment, scripts, base) {
+  const entry = staticPreviews.get(page);
+  assert.ok(!html.includes('{{') && !html.includes('{%'), `${page}: preview must be static`);
+  const policy = fragment.querySelector('meta[http-equiv="Content-Security-Policy" i]');
+  assert.ok(policy && policy.parentElement === fragment.head && fragment.querySelector('meta[http-equiv="Content-Security-Policy" i], script') === policy,
+    `${page}: preview CSP must precede scripts`);
+  const directives = policy.content.split(';').map(s => s.trim().replace(/\s+/g, ' '));
+  assert.deepEqual(directives.filter(s => /^script-src\b/i.test(s)), ["script-src 'self'"], `${page}: preview script CSP`);
+  for (const tag of fragment.querySelectorAll('*')) {
+    assert.ok(!tag.getAttributeNames().some(attr => /^on/i.test(attr)), `${page}: inline event handler`);
+  }
+  for (const tag of scripts) {
+    const src = tag.getAttribute('src');
+    assert.ok(!tag.matches('[async],[defer],[nomodule]') && /^(?:text\/javascript|application\/javascript|)$/i.test(tag.type),
+      `${page}: preview scripts must load synchronously`);
+    assert.ok(src && new URL(src, base).origin === new URL(base).origin && !tag.textContent.trim(),
+      `${page}: preview requires external scripts from self`);
+  }
+  const last = scripts.at(-1);
+  assert.ok(last && new URL(last.getAttribute('src'), base).pathname === '/' + entry,
+    `${page}: missing preview entry ${entry}`);
+}
+
+function isSynchronous(tag) {
+  return !tag.matches('[async],[defer],[nomodule]') && /^(?:text\/javascript|application\/javascript|)$/i.test(tag.type);
+}
+
+function hostSlots(page, scripts, plans, base) {
+  const limit = hostLimits.get(page);
+  if (!limit) return null;
+  const external = scripts.filter(tag => tag.hasAttribute('src'));
+  const activators = scripts.filter(tag => tag.hasAttribute('data-init-domain'));
+  assert.ok(external.length <= limit.external, `${page}: external script count exceeds ${limit.external}`);
+  assert.ok(scripts.length - external.length <= limit.inline, `${page}: inline script count exceeds ${limit.inline}`);
+  assert.equal(activators.length, 1, `${page}: activation count`);
+  const [start] = activators;
+  assert.equal(start.dataset.initDomain, limit.plan, `${page}: wrong startup plan`);
+  const plan = plans?.[limit.plan];
+  assert.ok(Array.isArray(plan) && plan.length > 1 && plan[0]?.after === null, `${page}: missing initial phase`);
+  const slots = new Map();
+  let previous = -1;
+  for (const [index, { after, domains }] of plan.entries()) {
+    assert.ok(Array.isArray(domains) && domains.length && domains.every(name =>
+      typeof name === 'string' && name && name.trim() === name), `${page}: empty init`);
+    let tag = start;
+    if (index) {
+      assert.ok(typeof after === 'string' && after.startsWith('/static/') && new URL(after, base).pathname === after,
+        `${page}: invalid dependency path ${after}`);
+      const matches = external.filter(script => {
+        const url = new URL(script.getAttribute('src'), base);
+        return url.origin === base.origin && url.pathname === after;
+      });
+      assert.equal(matches.length, 1, `${page}: missing or duplicate script ${after}`);
+      tag = matches[0];
+      assert.ok(tag.hasAttribute('data-shell-dependency'), `${page}: unmarked dependency ${after}`);
+    }
+    assert.ok(isSynchronous(tag), `${page}: must load synchronously ${after || 'init.js'}`);
+    const position = scripts.indexOf(tag);
+    assert.ok(position > previous, `${page}: dependency order ${after}`);
+    previous = position;
+    slots.set(tag, domains);
+  }
+  for (const tag of scripts) {
+    if (tag.hasAttribute('data-shell-dependency')) {
+      assert.ok(tag !== start && slots.has(tag), `${page}: unexpected dependency marker ${tag.src}`);
+    }
+  }
+  return slots;
+}
+
+function checkPage(page, html, bundles, used, initialized, domains, plans) {
+  const source = html.replace(/\{#[\s\S]*?#\}/g, '');
+  const base = new URL('https://local.invalid/' + (page.startsWith('static/') ? page : ''));
+  // Keep real tag URLs for host events. Fragment parsing also drops head/body
+  // elements and would hide an inline body.onload in a preview.
+  const dom = hostLimits.has(page) || staticPreviews.has(page) ? new JSDOM(source, { url: base.href }) : null;
+  const fragment = dom?.window.document ?? JSDOM.fragment(source);
   const scripts = Array.from(fragment.querySelectorAll('script'));
-  const base = 'https://local.invalid/' + (page.startsWith('static/') ? page : '');
   const expected = pageOrder[page]?.split(/\s+/) ?? [];
   const available = new Set();
   const loaded = new Set();
   const order = [];
-  // A single window per page exposes one-shot schedulers and bundles that
-  // accidentally replace a registry installed by an earlier script.
-  const host = { document: {} };
+  const errors = [];
+  const host = { document: dom?.window.document ?? {}, URL };
+  Object.defineProperty(host.document, 'currentScript', { writable: true, value: null });
   host.window = host;
   const context = createContext(host);
-  if (page === PREVIEW) assert.equal(scripts.length, 2, `${page}: standalone CSP preview`);
+  dom?.window.addEventListener('error', event => {
+    if (event.error) {
+      event.preventDefault();
+      errors.push(event.error);
+    }
+  });
 
-  for (const tag of scripts) {
+  // Keep one registry throughout a page. Only intercept domain execution,
+  // leaving registrations and the built scheduler's captured events intact.
+  function observeRegistry() {
+    const registry = host[REGISTRY];
+    host[REGISTRY] = { ...registry, initDomain(name) {
+      assert.ok(registry.hasDomain(name), `${page}: ${name} not registered before init`);
+      assert.ok(!order.includes(name), `${page}: duplicate init ${name}`);
+      for (const global of domains[name].requiresGlobals) {
+        const provider = globalProviders.get(global);
+        assert.ok(provider && order.includes(provider), `${page}: ${name} needs ${global} before activation`);
+      }
+      order.push(name);
+      initialized.add(name);
+      return true;
+    } };
+  }
+  function observe(names, run) {
+    const before = order.length;
+    run();
+    if (errors.length) throw errors[0];
+    assert.deepEqual(order.slice(before), names, `${page}: init.js dispatch ${names.join(', ')}`);
+  }
+
+  function runScript(tag, src, slots) {
     const url = tag.getAttribute('src') ?? '';
-    const src = decodeURIComponent(new URL(url, base).pathname).slice(1);
-    assert.ok(!/^static\/app(?:\/|$)/i.test(src) && !/url_for\([^)]*['"]\/?app\//.test(url), `${page}: classic script ${url}`);
     const anchor = anchors.get(src);
     if (anchor && expected.includes(anchor)) order.push(anchor);
-    else if (!src.startsWith(DIST) && !tag.hasAttribute('data-init-domain')) continue;
-    assert.ok(!tag.matches('[async],[defer],[nomodule]') && /^(?:text\/javascript|application\/javascript|)$/i.test(tag.type),
-      `${page}: must load synchronously ${url}`);
+    else if (!src.startsWith(DIST) && !tag.hasAttribute('data-init-domain')) return;
+    assert.ok(isSynchronous(tag), `${page}: must load synchronously ${url}`);
     if (anchor) {
       assert.ok(!tag.hasAttribute('data-init-domain'), `${page}: expected init.js`);
-      continue;
+      return;
     }
     const bundle = bundles.get(src);
     assert.ok(bundle && url.startsWith('/' + DIST), `${page}: unknown entry ${url}`);
     used.add(src);
-    host.document.currentScript = tag;
-    const registry = host[REGISTRY];
     const requested = tag.getAttribute('data-init-domain');
-    if (bundle.id !== 'init') {
-      assert.equal(requested, null, `${page}: expected init.js for ${requested}`);
-      assert.ok(!loaded.has(src), `${page}: duplicate script ${src}`);
-      loaded.add(src);
-      bundle.script.runInContext(context, VM_OPTIONS);
-      if (registry) assert.equal(host[REGISTRY], registry, `${page}: registry replaced by ${src}`);
-      if (['guide-core', 'terminal-boot', 'pet-shell', 'chat-shell'].includes(bundle.id)) order.push('@' + bundle.id);
-      for (const name of bundle.names) {
-        assert.ok(!available.has(name), `${page}: duplicate provider for ${name}`);
-        available.add(name);
-      }
-      if (available.size) {
-        assert.deepEqual(new Set(host[REGISTRY].listRegisteredDomains()), available, `${page}: registrations after ${src}`);
-      }
-      continue;
+    if (bundle.id === 'init') {
+      const names = slots ? slots.get(tag) : requested?.split(',').map(s => s.trim());
+      assert.ok(names?.every(Boolean), `${page}: empty init`);
+      assert.ok(host[REGISTRY], `${page}: not registered before init`);
+      observe(names, () => bundle.script.runInContext(context, VM_OPTIONS));
+      return;
     }
-
-    // Use the built scheduler with document.currentScript. Observe dispatch,
-    // without starting audio, websocket or any browser-dependent feature.
-    const names = requested?.split(',').map(s => s.trim());
-    assert.ok(names?.every(Boolean), `${page}: empty init`);
-    const calls = [];
-    host[REGISTRY] = { ...registry, initDomain(name) {
-      assert.ok(registry?.hasDomain(name), `${page}: ${name} not registered before init`);
-      assert.ok(!order.includes(name), `${page}: duplicate init ${name}`);
-      order.push(name);
-      calls.push(name);
-      initialized.add(name);
-      return true;
-    } };
+    assert.equal(requested, null, `${page}: expected init.js for ${requested}`);
+    assert.ok(!loaded.has(src), `${page}: duplicate script ${src}`);
+    loaded.add(src);
+    const registry = host[REGISTRY];
     bundle.script.runInContext(context, VM_OPTIONS);
-    host[REGISTRY] = registry;
-    assert.deepEqual(calls, names, `${page}: init.js dispatch ${requested}`);
+    if (registry) assert.equal(host[REGISTRY], registry, `${page}: registry replaced by ${src}`);
+    else if (host[REGISTRY]) observeRegistry();
+    if (['guide-core', 'terminal-boot', 'pet-shell', 'chat-shell'].includes(bundle.id)) order.push('@' + bundle.id);
+    for (const name of bundle.names) {
+      assert.ok(!available.has(name), `${page}: duplicate provider for ${name}`);
+      available.add(name);
+    }
+    if (available.size) {
+      assert.deepEqual(new Set(host[REGISTRY].listRegisteredDomains()), available, `${page}: registrations after ${src}`);
+    }
   }
-  assert.deepEqual(order, expected, `${page}: domain order`);
-  // The small avatar entry also registers the optional shared resource registry.
-  if (available.has('avatar-ui-buttons-base') && !expected.includes('cat-resource-registry')) {
-    available.delete('cat-resource-registry');
+
+  try {
+    if (page === PREVIEW) assert.equal(scripts.length, 2, `${page}: standalone CSP preview`);
+    if (staticPreviews.has(page)) checkPreview(page, html, fragment, scripts, base);
+    const slots = hostSlots(page, scripts, plans, base);
+    for (const tag of scripts) {
+      const url = tag.getAttribute('src') ?? '';
+      const src = decodeURIComponent(new URL(url, base).pathname).slice(1);
+      assert.ok(!/^static\/app(?:\/|$)/i.test(src) && !/url_for\([^)]*['"]\/?app\//.test(url), `${page}: classic script ${url}`);
+      host.document.currentScript = tag;
+      runScript(tag, src, slots);
+      host.document.currentScript = null;
+      if (!slots || !url) continue;
+      const dependency = tag.hasAttribute('data-shell-dependency');
+      if (dependency) {
+        // A dynamic copy must not consume the next parser slot.
+        const copy = tag.cloneNode();
+        copy.removeAttribute('data-shell-dependency');
+        tag.after(copy);
+        observe([], () => copy.dispatchEvent(new dom.window.Event('load')));
+        copy.remove();
+      }
+      observe(dependency ? slots.get(tag) : [], () => tag.dispatchEvent(new dom.window.Event('load')));
+    }
+    if (slots) observe([], () => host.document.dispatchEvent(new dom.window.Event('DOMContentLoaded')));
+    assert.deepEqual(order, expected, `${page}: domain order`);
+    // Small avatar entries can optionally register the shared resource registry.
+    if (available.has('avatar-ui-buttons-base') && !expected.includes('cat-resource-registry')) {
+      available.delete('cat-resource-registry');
+    }
+    assert.deepEqual(available, new Set(expected.filter(name => !name.startsWith('@'))), `${page}: wrong bundle`);
+  } finally {
+    dom?.window.close();
   }
-  assert.deepEqual(available, new Set(expected.filter(name => !name.startsWith('@'))), `${page}: wrong bundle`);
+}
+
+// Cover classic scripts, templates and workspace sources, including files that
+// don't currently appear in a bundle. Tests intentionally name the old globals.
+function checkBrowserSources(root, read, pages, dir) {
+  for (const item of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+    const file = dir + '/' + item.name;
+    if (item.isDirectory()) {
+      if (!['node_modules', 'dist', 'coverage', '__tests__'].includes(item.name)) {
+        checkBrowserSources(root, read, pages, file);
+      }
+    } else if (item.isFile() && !/\.(?:test|spec)\./i.test(item.name)) {
+      if (/\.html?$/i.test(item.name)) pages.add(file);
+      if (!/\.(?:html?|[cm]?[jt]sx?|vue)$/i.test(item.name)) continue;
+      const code = read(file);
+      assert.ok(!/\b__app\w*Parts\b/.test(code), `${file}: legacy app Parts global`);
+      assert.ok(!/(?:\.src\s*=|\.setAttribute\(\s*['"]src['"]\s*,)\s*['"`]\/static\/app\//i.test(code),
+        `${file}: dynamic classic script`);
+    }
+  }
 }
 
 export async function checkEntrypoints(root = REPO_ROOT, entries = APP_SHELL_ENTRIES) {
   assert.ok(!fs.existsSync(path.join(root, 'static/app')), 'physical static/app has returned');
   const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-  const { files, domains } = JSON.parse(read(SHELL + 'domain-sources.json'));
+  const { files, domains, hostPlans } = JSON.parse(read(SHELL + 'domain-sources.json'));
   checkFiles(root, files);
   checkRoutes(read);
   const bundles = await checkBundles(root, read, entries, domains);
   const used = new Set();
   const initialized = new Set();
-  const pages = new Set(Object.keys(pageOrder));
-  for (const dir of ['templates', 'static']) {
-    for (const file of fs.readdirSync(path.join(root, dir), { recursive: true })) {
-      if (/\.html?$/i.test(file)) pages.add(dir + '/' + file.replaceAll('\\', '/'));
-    }
-  }
-  for (const page of pages) checkPage(page, read(page), bundles, used, initialized);
+  const pages = new Set([...Object.keys(pageOrder), ...staticPreviews.keys()]);
+  for (const entry of staticPreviews.values()) assert.ok(read(entry).trim(), `empty preview script ${entry}`);
+  for (const dir of ['templates', 'static', 'frontend']) checkBrowserSources(root, read, pages, dir);
+  for (const page of pages) checkPage(page, read(page), bundles, used, initialized, domains, hostPlans);
   assert.deepEqual(used, new Set(bundles.keys()), 'unused HTML bundles');
   assert.deepEqual(initialized, new Set(Object.keys(domains)), 'domains never initialized');
   return `[app-shell] checked ${pages.size} pages, ${entries.length} entries and ${initialized.size} domains`;

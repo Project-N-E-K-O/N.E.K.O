@@ -1,0 +1,51 @@
+"""Exercise the actual page templates, including shared guide and optional theme scripts."""
+
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from tests.support.shell_template import expand_init_domains
+
+
+ROOT = Path(__file__).resolve().parents[2]
+INIT = "/static/dist/app-shell/init.js?v=slot-test"
+
+
+class _Scripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tags = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.tags.append(dict(attrs))
+
+
+@pytest.mark.parametrize("template,host,limit", [("index.html", "pet-all", 158), ("chat.html", "chat-all", 52)])
+@pytest.mark.parametrize("with_theme", [False, True])
+def test_rendered_shell_script_budget_and_sync_boundaries(template, host, limit, with_theme):
+    # Include the nine guide scripts emitted by a Jinja loop. Theme packages add
+    # exactly one optional script. The raw template guard cannot see either.
+    env = Environment(loader=FileSystemLoader(ROOT), autoescape=select_autoescape(["html"]))
+    html = env.get_template(f"templates/{template}").render(
+        static_asset_version="slot-test",
+        react_chat_asset_version="react-test",
+        vrm_defaults={},
+        request=object(),
+        theme_packages_available=lambda _: with_theme,
+    )
+    parser = _Scripts()
+    parser.feed(html)
+    parser.close()
+    sources = [tag.get("src", "") for tag in parser.tags]
+    assert sum(bool(src) for src in sources) <= limit + int(with_theme)
+    assert sum(src.startswith("/static/js/theme-packages.js?") for src in sources) == int(with_theme)
+    assert all(not src.startswith("/static/app/") for src in sources)
+    entries = [tag for tag in parser.tags if "data-init-domain" in tag]
+    assert [entry["data-init-domain"] for entry in entries] == [host]
+    assert entries[0].get("src") == INIT
+    assert sum(src.split("?", 1)[0] == INIT.split("?", 1)[0] for src in sources) == 1
+    # The rendered page must still carry each real blocking dependency.
+    assert 'data-init-domain="websocket"' in expand_init_domains(html)

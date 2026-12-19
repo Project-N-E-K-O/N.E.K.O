@@ -334,7 +334,7 @@ def test_cat_world_relay_http_and_assets_form_one_bounded_pipeline():
 
 
 def test_cat_scene_visible_runner_is_loaded_after_chat_api_and_uses_group_resources():
-    index = _read(ROOT / "templates" / "index.html")
+    index = expand_init_domains(_read(ROOT / "templates" / "index.html"))
     assert "/static/css/visit-cat-scene.css" in index
     assert index.index("/static/visit/display-relay.js") < index.index(
         'data-init-domain="chat-host-features"'

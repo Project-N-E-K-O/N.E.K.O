@@ -17,6 +17,7 @@ function normalizeRelPath(inputPath) {
 
 const AVATAR_LEGACY_PREFIX = 'static/avatar/avatar-ui-buttons/';
 const SHARED_SUPPORT_TS_PATHS = [
+  'frontend/app-shell/src/runtime-registry.ts',
   'frontend/app-shell/src/avatar/floating-controls/constants.ts',
   'frontend/app-shell/src/avatar/floating-controls/state.ts',
 ];
