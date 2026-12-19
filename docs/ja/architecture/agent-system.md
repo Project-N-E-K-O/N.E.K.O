@@ -11,11 +11,11 @@
 ```text
 Main Server                                   Agent Server (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ NekoPower host (nekopower/host/)  │
+│ LLMSessionManager         │  ASGI / HTTP    │ NekoPower host (nekopower/host/)  │
 │  tools: dispatch_task     │ ──────────────> │  ├─ task brain                   │
 │         query_tasks       │ <── receipt ─── │  │   ledger · decision model     │
 │ cross_server.py           │                 │  ├─ task agent manager           │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ capability gateway           │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ capability gateway           │
 │ pending_agent_callbacks   │ ─ turn check ─> │  └─ permissions                  │
 │                           │ <── reports ─── │ embedded plugin service (:48916) │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -186,7 +186,7 @@ task agent のツール一覧に載るゲートウェイのツールは、どの
 
 ## 会話への報告
 
-報告はすべて、まず台帳の outbox に書き、その後 ZeroMQ で Main Server へ送ります。送信に失敗すると 1 秒後に再試行し、以後は間隔を倍にして最長 5 分まで延ばします。前のプロセスが送れなかった報告は、ホストが次に使われたときに送ります。
+報告はすべて、まず台帳の outbox に書き、その後 イベントブリッジを通して Main Server へ送ります。送信に失敗すると 1 秒後に再試行し、以後は間隔を倍にして最長 5 分まで延ばします。前のプロセスが送れなかった報告は、ホストが次に使われたときに送ります。
 
 | outbox の種類 | 意味 | 送信時のイベント |
 |---|---|---|
@@ -218,7 +218,7 @@ Main Server は報告を該当する `LLMSessionManager` のキューに入れ�
 
 ## トランスポート
 
-制御と照会は HTTP（`127.0.0.1:48915`）で行い、組み込みのプラグインサービスは `127.0.0.1:48916` で待ち受けます。イベントは同期 ZeroMQ socket とバックグラウンドの受信スレッドで扱うため、Windows Proactor イベントループでも動作します。
+[単一プロセス](/ja/architecture/three-servers)では通常、内部リクエストは ASGI に直接渡し、イベントは共有ループ上で配信します。複数プロセスでは制御と照会に HTTP（`127.0.0.1:48915`）、イベントには下表の ZeroMQ ソケットを使います。同期受信はバックグラウンドスレッドで行い、Windows Proactor イベントループでも動作します。組み込みのプラグインサービスは引き続き `127.0.0.1:48916` で HTTP を受け付けます。
 
 | 既定アドレス | パターン | 方向 | 用途 |
 |---|---|---|---|
@@ -256,7 +256,7 @@ Manager と Agent Server は構築時にすべてオフです。ただし最初�
 |---|---|
 | タスクツールとハンドラー | `main_logic/core/tool_calling.py`、`config/prompts/prompts_task_tools.py` |
 | ターン終了時のターン後チェックの送信 | `main_logic/cross_server.py` |
-| ZeroMQ ブリッジと ACK/再試行 | `main_logic/agent_event_bus.py` |
+| イベント ブリッジと ACK/再試行 | `main_logic/agent_event_bus.py` |
 | dispatch、query、ターン後チェック | `nekopower/host/task_brain.py` |
 | プラグインの選択と判断モデル | `nekopower/host/selection.py`、`decision.py` |
 | 台帳、outbox、報告、成長 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |

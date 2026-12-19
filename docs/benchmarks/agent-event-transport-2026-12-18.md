@@ -1,6 +1,8 @@
 # Merged event transport measurements, 2026-12-18
 
-Keep ZeroMQ as the default. The opt-in path saved about 0.35–0.38 ms at the median in a Windows microbenchmark. Large requests had worse tail latency in both runs. These measurements do not establish a user-visible improvement to voice or task completion time.
+> Historical baseline. See the [next measurement](./merged-service-transport-2026-12-19) for the updated defaults, full turn checks and Memory workloads.
+
+These measurements led to keeping ZeroMQ as the default on December 18. The opt-in path saved about 0.35–0.38 ms at the median in a Windows microbenchmark. Large requests had worse tail latency in both runs. These measurements do not establish a user-visible improvement to voice or task completion time.
 
 ## Reproduction
 
@@ -29,8 +31,8 @@ A shorter run of four pairs and 300 samples per pair also showed the 65,536-byte
 
 ## Scope
 
-Set `NEKO_AGENT_EVENT_TRANSPORT=inprocess` before starting the merged launcher to exercise this path. Use `zmq` or unset the variable to restore the default. Standalone servers keep ZeroMQ regardless of the setting. Mode selection is shared for the life of the merged run.
+At the measured revision, `NEKO_AGENT_EVENT_TRANSPORT=inprocess` enabled direct delivery in the merged launcher. Setting `zmq` or leaving the variable unset selected ZeroMQ. Standalone servers always used ZeroMQ. Mode selection was shared for the life of the merged run.
 
-Only Main → Agent reliable requests and Agent → Main replies use local delivery. Session broadcasts and frame copies still use PUB/SUB. The plugin service can continue sending through Main's PULL socket. The benchmark excludes those independent lanes, connection setup, model latency, memory usage and concurrent request bursts.
+Only Main → Agent reliable requests and Agent → Main replies used local delivery. Session broadcasts and frame copies used PUB/SUB. The plugin service continued sending through Main's PULL socket. The benchmark excludes those independent lanes, connection setup, model latency, memory usage and concurrent request bursts.
 
 A local send succeeds when the target service admits the event into its task set. Normal Uvicorn shutdown drains accepted work. Its existing grace timeout and forced cancellation still apply. An ACK remains a separate application-level signal.
