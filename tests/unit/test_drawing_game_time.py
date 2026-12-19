@@ -174,12 +174,70 @@ async def test_expired_judgment_keeps_only_the_live_round_clocks(round_chat, mon
 async def test_no_competing_consumer_for_original_game_controls(round_chat, word, expected):
     r = round_chat
     r.classify.return_value = {"intent": "chat", "confidence": 1}
+    if expected == "hint":
+        game._generate_persona_game_line.return_value = ("Try the ears.", "hint")
     result = await r.send(word, 1, True)
     assert result["kind"] == expected
     assert result.get("correct") is (expected == "guess")
     r.manager.render_chat_blocks.assert_not_awaited()
     r.generic.assert_not_awaited()
     r.reasoner.assert_awaited_once()
+
+
+@pytest.mark.parametrize("voice", [False, True])
+@pytest.mark.parametrize(
+    "selection", ["game_time", "review_follow", "chat", "hint", "expired", "untrusted", "weak", "off", "give_up"],
+)
+async def test_clock_and_clue_can_share_the_original_game_reply(round_chat, monkeypatch, selection, voice):
+    from main_routers.game_router._drawing_guess_models import _generate_persona_game_line
+    from tests.unit.test_drawing_guess_router import _install_fake_character_llm
+
+    r = round_chat
+    if selection == "review_follow":
+        await r.send("/neko time", 1, voice)
+        r.manager.render_chat_blocks.reset_mock()
+    if selection == "off":
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "0")
+    monkeypatch.setattr(game, "_generate_persona_game_line", _generate_persona_game_line)
+    calls = []
+
+    def on_response(_result):
+        calls.append(True)
+        if selection == "expired":
+            r.session["phase"] = "word_picking"
+
+    answer = "先看左右两边。" if selection != "untrusted" else "答案是猫。"
+    choice = {"expired": "game_time", "untrusted": "hint", "weak": "game_time", "off": "game_time"}.get(
+        selection, selection,
+    )
+    reply = {"intent": choice, "confidence": .4 if selection == "weak" else .96, "line": answer}
+    _install_fake_character_llm(monkeypatch, json.dumps(reply), on_response=on_response)
+    result = await r.send("刚才那个提示先放放，休息时间还来得及吗？", 2, voice)
+    assert len(calls) == 1
+    r.classify.assert_not_awaited()
+    r.ordinary.assert_not_awaited()
+    r.reasoner.assert_awaited_once()
+    cards = r.manager.render_chat_blocks
+    if selection in {"game_time", "review_follow"}:
+        if voice:
+            message = result["message"]
+            assert result["source"] == "game_time"
+            cards.assert_not_awaited()
+        else:
+            cards.assert_awaited_once()
+            message = cards.await_args.args[0][0]["text"]
+        assert message == "Stop early\nSame phase\nUpper bound"
+    else:
+        cards.assert_not_awaited()
+        if voice:
+            if selection == "expired":
+                assert not result["handled"] and not result["message"]
+            elif selection in {"untrusted", "weak", "give_up"}:
+                assert result["message"] != answer and "猫" not in result["message"]
+            else:
+                assert result["kind"] == ("chat" if selection == "chat" else "hint")
+                assert result["message"] == answer
+    assert r.session["phase"] == ("word_picking" if selection == "expired" else "user_guessing")
 
 
 async def test_unrelated_game_chat_preserves_the_original_voice_route(round_chat, monkeypatch):

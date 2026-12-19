@@ -187,9 +187,10 @@ async def _handle_drawing_guess_input_payload_locked(
     input_intent: dict[str, Any] | None = None
     command = {"/neko time": "game_time", "/neko advice": "review_follow"}.get(text.casefold())
     clock = clock_fn(session, text, voice=data.get("input_kind") == "user-voice", command=command)
+    quick_help = _is_hint_request(text)
     if command and clock:
         input_intent = {"intent": command, "confidence": 1.0}
-    elif guessed_word is None and not _is_hint_request(text):
+    elif guessed_word is None and not quick_help:
         lanlan_name = str(session.get("lanlan_name") or data.get("lanlan_name") or "")
         input_intent = await classify_intent_fn(
             session=session,
@@ -206,15 +207,18 @@ async def _handle_drawing_guess_input_payload_locked(
         ):
             guessed_word = extract_classifier_guess_fn(text, input_intent.get("guess_text"))
 
-    if (
-        clock and input_intent and input_intent.get("intent") in {"game_time", "review_follow"}
-        and float(input_intent.get("confidence") or 0.0) >= 0.8
-    ):
-        line = clock(input_intent["intent"])
+    def time_reply(action):
+        line = clock(action)
         return {
             "ok": True, "handled": bool(line), "kind": "chat", "source": "game_time",
             "message": line or "", "state": public_state_fn(session, locale),
         }
+
+    if (
+        clock and input_intent and input_intent.get("intent") in {"game_time", "review_follow"}
+        and float(input_intent.get("confidence") or 0.0) >= 0.8
+    ):
+        return time_reply(input_intent["intent"])
 
     if guessed_word is not None:
         _append_game_chat(session, "user", text, kind="user_guess")
@@ -340,27 +344,44 @@ async def _handle_drawing_guess_input_payload_locked(
         result["message_source"] = line_source
         _append_game_chat(session, "assistant", line, kind="guess_result")
         return result
-    if _is_hint_request(text) or (
+    if quick_help or (
         input_intent
         and input_intent.get("intent") == "hint"
         and float(input_intent.get("confidence") or 0.0) >= 0.45
     ):
-        _append_game_chat(session, "user", text, kind="hint_request")
-        answer_label = _word_public(word, locale)["label"]
+        # A clue word only opens a possible help request. When a live
+        # comparison is available, use this same call to choose the reply.
+        timed_help = bool(clock and quick_help)
         hint_details = {
-            "character_private_answer_label": answer_label,
-            "generate_hint_from_answer": True,
-            "do_not_use_fixed_hint_template": True,
+            "character_private_answer_label": _word_public(word, locale)["label"],
             "allow_answer_reveal": False,
         }
+        if timed_help:
+            hint_details["user_text"] = text
+        else:
+            _append_game_chat(session, "user", text, kind="hint_request")
+            hint_details.update(generate_hint_from_answer=True, do_not_use_fixed_hint_template=True)
         line, line_source = await game_line_fn(
             session=session,
             locale=locale,
             lanlan_name=str(session.get("lanlan_name") or data.get("lanlan_name") or ""),
-            event="hint_request",
+            event="user_guess_question" if timed_help else "hint_request",
             fallback=_localized_line(locale, "chat_fallback"),
             details=hint_details,
         )
+        if timed_help:
+            if line_source in ("game_time", "review_follow"):
+                return time_reply(line_source)
+            if line_source != "hint":
+                _append_game_chat(session, "user", text, kind="chat")
+                _append_game_chat(session, "assistant", line, kind="chat_reply")
+                return {
+                    "ok": True, "handled": True, "kind": "chat", "message": line,
+                    "source": "persona_model" if line_source == "chat" else line_source,
+                    "state": public_state_fn(session, locale),
+                }
+            _append_game_chat(session, "user", text, kind="hint_request")
+            line_source = "persona_model"
         _append_game_chat(session, "assistant", line, kind="hint")
         return {
             "ok": True,
