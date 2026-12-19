@@ -8,6 +8,7 @@ from tests.node_harness import run_node_script
 from tests.static_app_parts import read_path_or_parts
 from tests.support.websocket_source_harness import SOCKET_SOURCE_HELPER
 from tests.support.shell_template import expand_init_domains
+from tests.unit.avatar_ui_buttons_source import avatar_function_source
 
 
 
@@ -413,10 +414,7 @@ def test_cat_mind_runners_report_results_without_legacy_entries():
 def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_ownership():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
-    adapter_block = source.split("function _runNekoCatMindActionRequest(request?: any)", 1)[1].split(
-        "function _isNekoCatMindAudioActionActive",
-        1,
-    )[0]
+    adapter_block = avatar_function_source(source, "_runNekoCatMindActionRequest")
     assert "_dryRunNekoCatMindActionProvider(actionId" in adapter_block
     assert "_isNekoCatMindEnabled()" not in adapter_block
     assert "_acknowledgeNekoCatMindActionRequest(request, 'rejected'" in adapter_block
@@ -435,36 +433,21 @@ def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_own
     assert source.count(request_listener) == 1
     assert "_runNekoCatMindActionRequest(event && event.detail);" in source
 
-    result_block = source.split("function _dispatchNekoCatMindActionResult", 1)[1].split(
-        "function _reportNekoCatMindStateActionResult",
-        1,
-    )[0]
+    result_block = avatar_function_source(source, "_dispatchNekoCatMindActionResult")
     assert "requestId: detail.requestId || ''" in result_block
-    report_block = source.split("function _reportNekoCatMindStateActionResult", 1)[1].split(
-        "function _isNekoCatMindStateActionRunCurrent",
-        1,
-    )[0]
+    report_block = avatar_function_source(source, "_reportNekoCatMindStateActionResult")
     assert "requestId: detail.requestId || state.catMindRequestId" in report_block
 
-    pair_move_finish_block = source.split("function _finishNekoIdleCat1PairMove(button?: any)", 1)[1].split(
-        "function _stepNekoIdleCat1PairMove",
-        1,
-    )[0]
+    pair_move_finish_block = avatar_function_source(source, "_finishNekoIdleCat1PairMove")
     assert "_NEKO_CAT_MIND_ACTION_RESULTS.DONE" in pair_move_finish_block
     assert "restored: true" in pair_move_finish_block
     assert pair_move_finish_block.index("_setNekoIdleReturnArtSource(") < pair_move_finish_block.index(
         "_reportNekoCatMindStateActionResult("
     )
 
-    cancel_pair_move_block = source.split("function _cancelNekoIdleCat1PairMove(state?: any, options: any = {})", 1)[1].split(
-        "function _interruptNekoIdleCat1PairMoveForRetarget",
-        1,
-    )[0]
+    cancel_pair_move_block = avatar_function_source(source, "_cancelNekoIdleCat1PairMove")
     assert "options.reason || 'cat1-small-move-cancelled'" in cancel_pair_move_block
-    cancel_journey_block = source.split("function _cancelNekoIdleReturnSubactionState(state?: any, options: any = {})", 1)[1].split(
-        "function _cancelNekoIdleCat1Journey",
-        1,
-    )[0]
+    cancel_journey_block = avatar_function_source(source, "_cancelNekoIdleReturnSubactionState")
     assert "_cancelNekoIdleCat1PairMove(state, { reason: options.reason });" in cancel_journey_block
 
 
@@ -481,29 +464,25 @@ def test_cat_mind_phase3_removes_legacy_action_dispatchers():
     ):
         assert removed_legacy_entry not in source
 
-    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button?: any, event?: any)", 1)[1].split(
-        "function _showNekoIdleThoughtBubbleForSound",
-        1,
-    )[0]
+    click_block = avatar_function_source(source, "_handleNekoIdleThoughtBubbleClick")
     assert "_popNekoIdleThoughtBubble(button" in click_block
     assert "_playNekoIdleCat1EatAction(button)" not in click_block
 
-    walk_finish_block = source.split("function _finishNekoIdleCat1Walk", 1)[1].split(
-        "function _finishNekoIdleCat1CompactTopEdgeWalk",
-        1,
-    )[0]
+    walk_finish_block = avatar_function_source(source, "_finishNekoIdleCat1Walk")
     assert "_dispatchNekoCatIdleObservationSource(_NEKO_CAT_IDLE_OBSERVATION_TYPES.CAT1_WALK_DONE_NEAR_CHAT" in walk_finish_block
     assert "CAT1_PLAY_YARN_WAKEUP" not in walk_finish_block
     assert "Math.random() < _NEKO_IDLE_CAT1_WALK_FINISH_PLAY_PROBABILITY" in walk_finish_block
-    assert "_playNekoIdleCat1PlayAction(button, {" in walk_finish_block
+    assert "journeyActions.playYarn(button, {" in walk_finish_block
+    assert "journeyActions.stretch(button, {" in walk_finish_block
     assert "source: 'cat1-journey-local'" in walk_finish_block
     assert "CAT1_LOCAL_PLAY_DONE" in walk_finish_block
     assert "CAT1_LOCAL_PLAY_CANCELLED" in walk_finish_block
 
-    pair_move_block = source.split("function _startNekoIdleCat1PairMove(button?: any, ..._extraArgs: any[])", 1)[1].split(
-        "function _refreshNekoIdleCat1Observer",
-        1,
-    )[0]
+    wiring = avatar_function_source(source, "initAvatarUiButtonsBaseDomain")
+    assert "playYarn: _playNekoIdleCat1PlayAction," in wiring
+    assert "stretch: _playNekoIdleCat1StretchAction," in wiring
+
+    pair_move_block = avatar_function_source(source, "_startNekoIdleCat1PairMove")
     assert "if (!isCatMindRun) return false;" in pair_move_block
     assert "_playNekoIdleCat1PlayAction(button)" not in pair_move_block
 
@@ -603,6 +582,7 @@ def test_cat1_walk_finish_resolves_one_local_tail_per_approach():
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
         const {{
+          bindAvatarCallbacks,
           readAvatarPartSource,
           extractFunctionSource,
         }} = require(path.join({json.dumps(str(PROJECT_ROOT))}, 'tests', 'frontend', '_avatar_base_vm_helper.cjs'));
@@ -637,6 +617,7 @@ def test_cat1_walk_finish_resolves_one_local_tail_per_approach():
           _setNekoIdleCat1Classes: () => {{}},
         }};
         vm.createContext(context);
+        bindAvatarCallbacks(context);
         vm.runInContext(finishSource, context);
         const button = {{}};
         function reset(value, canPlay) {{
