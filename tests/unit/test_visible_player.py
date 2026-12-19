@@ -332,13 +332,73 @@ async def test_never_retry_a_caption_first_seen_while_the_user_spoke(player):
     assert p.budget.attempts == 1
 
 
-async def test_no_random_sampling_of_unrelated_lines(player):
+@pytest.mark.parametrize("setup,ending,transition", [
+    ("窗外下雨", "桌边放着一本书", "end"),
+    ("我不饿", "再来两碗", "end"),
+    ("我不饿", "再来两碗。", "punctuated"),
+    ("我不饿", "再来两碗", "edited"),
+    ("我不饿", "再来两碗", "third"),
+])
+async def test_short_exchange_gets_one_paced_opportunity(player, monkeypatch, setup, ending, transition):
     p = player
-    p.send(0, {**p.a, "text": "窗外下雨"}, "resume")
-    p.send(0.5, {**p.b, "text": "桌边放着一本书"})
-    p.send(1)
+
+    async def abstain(**kw):
+        assert kw["before_request"]()
+        p.calls.append(kw["lines"])
+        kw["job"]["caption_outcome"] = "abstained"
+
+    monkeypatch.setattr(caption_reader, "review", abstain)
+    expected = (setup, ending)
+    p.send(0, dict(p.a, text=setup), "resume")
+    p.send(.5, dict(p.b, text="再来一碗" if transition == "edited" else ending))
     await asyncio.sleep(0)
-    assert not p.calls and not p.budget.attempts and p.host.read() is None
+    p.send(.75, dict(p.b, text=ending))
+    await asyncio.sleep(0)
+    assert p.calls == ([expected] if transition == "punctuated" else [])
+    if transition == "third":
+        # A new line took the place of the gap. Do not queue the old pair.
+        expected += ("顺便打包",)
+        p.send(1, dict(key="3", start=1, end=1.5, text=expected[-1]))
+        await asyncio.sleep(0)
+        p.send(1.5)
+    else:
+        p.send(1)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert p.calls == [expected] and not p.budget.available(context=True)
+    p.send(1.625 if transition == "third" else 1.125)
+    await asyncio.sleep(0)
+    assert p.budget.attempts == p.budget.abstained == 1
+    assert p.host.read() is None and not p.budget.presented
+
+
+@pytest.mark.parametrize("boundary", [
+    "no_end", "early", "interrupted", "expired", "paced", "repeated", "uncitable",
+])
+async def test_normal_end_cannot_restore_ineligible_short_exchanges(player, boundary):
+    p = player
+    p.release.set()
+    if boundary == "paced":
+        assert p.budget.spend(context=True)
+    ending = {"repeated": "我不饿", "uncitable": "嗯"}.get(boundary, "再来两碗")
+    p.send(0, dict(p.a, text="我不饿"), "resume")
+    p.send(.5, dict(p.b, text=ending))
+    await asyncio.sleep(0)
+    if boundary == "interrupted":
+        p.host.interrupt()
+    if boundary == "early":
+        p.send(.75)
+        assert p.host.closed
+    elif boundary != "no_end":
+        p.send(1)
+        if boundary == "expired":
+            # Playback moves on before a prepared request can be dispatched.
+            for pos in (1.5, 2, 2.25):
+                p.send(pos)
+            assert not p.host.closed
+    await asyncio.sleep(0)
+    assert not p.calls and p.budget.attempts == int(boundary == "paced")
+    assert not p.host.read()
 
 
 @pytest.mark.parametrize("first", ["他说这回只吃一碗", "这回只吃一碗？"])

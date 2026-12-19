@@ -52,7 +52,7 @@ def _citable(text: str) -> bool:
 
 def _candidate(
     lines: tuple[Cue, ...], *, continuation: bool = False,
-) -> Literal["highlight", "context"] | None:
+) -> Literal["highlight", "context", "deferred"] | None:
     """Text clues can promote an exchange. The reader decides whether it pays off."""
     previous, now = lines[-2].text, lines[-1].text
     if lines[-1].end_s is not None:
@@ -79,7 +79,9 @@ def _candidate(
     paced = (len(lines) >= 3 or lines[-1].start_s - lines[-2].start_s >= 1
              or (previous_end is not None and lines[-1].start_s > previous_end)
              or (bool(ending) and not trailing))
-    fallback = "context" if paced else None
+    # Brief adjacent cues may still be rolling. Their actual end is also
+    # a pacing signal, even if the track never supplies punctuation.
+    fallback = "context" if paced else "deferred"
     if lines[-1].end_s is not None and trailing and sentence_end(previous) == "question":
         return fallback
     if (lines[-1].end_s is not None and len(lines) >= 3 and suspended_answer(previous)
@@ -240,7 +242,8 @@ class _Draft:
     confirm_after: float | None = None
     # A replacement normally needs another visible sample. Only a cancelled,
     # unspent context can yield its opportunity to a highlight at the actual end.
-    on_end: Literal["all", "highlight", "none"] = "all"
+    # A deferred pair needs a confirmed end before its first ordinary review.
+    on_end: Literal["all", "highlight", "none", "deferred"] = "all"
 
 
 @dataclass(slots=True, eq=False, repr=False)
@@ -393,7 +396,7 @@ class CaptionActivity:
     def offer(
         self, result: Cue, *, until_s: float,
         previous: Cue | None = None, replacement_at: float | None = None,
-        highlight_only: bool = False,
+        ended: bool = False,
     ) -> asyncio.Task | None:
         """Offer a stable cue once. A trusted turn boundary can flag an implicit callback."""
         draft, self._draft = self._draft, None
@@ -441,15 +444,18 @@ class CaptionActivity:
         )
         repeat = identical and silent == (previous, activity_stamp(self._manager))
         kind = None if repeat else _candidate(lines, continuation=continuation)
-        if highlight_only and kind != "highlight":
+        if ended and draft is not None and draft.on_end == "highlight" and kind != "highlight":
             return None
-        if kind is None or (kind == "context" and not self._budget.available(context=True)):
+        if ended and kind == "deferred":
+            kind = "context"
+        if kind in (None, "deferred") or (kind == "context" and not self._budget.available(context=True)):
             # A live native cue may grow from a fragment into a payoff.
             # Only a purely local miss can be reconsidered. No deferred
             # work on busy, blocked, already dispatched or expired turns.
             if result.end_s is not None and self._budget.available() and self._welcome():
                 stamp = activity_stamp(self._manager)
-                self._draft = _Draft(result, stamp, continuation)
+                defer = kind == "deferred" and self._budget.available(context=True)
+                self._draft = _Draft(result, stamp, continuation, on_end="deferred" if defer else "all")
                 self._silent = (result, stamp)
                 if identical:
                     self._media.mark_continuation(self._owner, result)
@@ -549,7 +555,7 @@ class CaptionActivity:
                 if evidence is not item.evidence:
                     self._reaction = replace(item, evidence=evidence)
         draft = self._draft
-        if draft is None or draft.confirm_after is None:
+        if draft is None or (draft.confirm_after is None and not (ended and draft.on_end == "deferred")):
             return
         if cue is not draft.cue or draft.stamp != activity_stamp(self._manager) or not self._welcome():
             self.withdraw()
@@ -559,8 +565,8 @@ class CaptionActivity:
             return
         # Only _finished frees the old slot. Reclassify the latest text once
         # the player confirms it, never from a cancellation callback.
-        if position > draft.confirm_after and self._task is None:
-            self.offer(cue, until_s=until_s, highlight_only=ended and draft.on_end == "highlight")
+        if self._task is None and (draft.confirm_after is None or position > draft.confirm_after):
+            self.offer(cue, until_s=until_s, ended=ended)
 
     def withdraw(self) -> None:
         """Cancel obsolete work. Only _finished may release the shared slot."""
