@@ -378,6 +378,7 @@ async def test_semantic_request_uses_live_report_even_without_local_projection(r
     offer, turn = _decision(owner, "倒个水回来，给我报一下现在是第几分钟")
     assert view.prepare(turn) is None
     assert offer.options.keys() == {"viewing_position"}
+    assert offer.focus and offer.event is None
     assert _decision(other, turn.text)[0] is None
     assert await offer.apply("viewing_position", {}, "context") is None
     assert await offer.apply("viewing_position", {"position": 12}, "request") is None
@@ -418,6 +419,7 @@ async def test_displayed_comment_has_one_consumer_and_is_absent_from_offer(roles
     assert "原来还有备用仓" not in str(offer)
     assert "单独的胃" not in str(offer)
     assert list(offer.options) == ["viewing_replay"]
+    assert offer.focus and offer.event == (owner.component("viewing").selection, turn.revision - 1)
     read = owner.component("viewing").prepare(turn)
     if fast:
         assert activity(read)["last_displayed_video_quip"] == "原来还有备用仓！"
@@ -427,6 +429,16 @@ async def test_displayed_comment_has_one_consumer_and_is_absent_from_offer(roles
     assert card == (None if fast else "“原来还有备用仓！”")
     assert await offer.apply("viewing_replay", {}, "request") is None
     assert _decision(owner, turn.text)[0] is None
+
+
+def test_expired_receipt_does_not_offer_a_fresh_interaction(roles):
+    owner, _ = roles
+    view = owner.component("viewing")
+    view._clock = lambda: 1.0
+    _, shown = offered(owner)
+    assert shown()
+    view._clock = lambda: 17.0
+    assert _decision(owner, "…")[0] is None
 
 
 def test_explicit_replay_only_reads_a_receipted_comment(roles):

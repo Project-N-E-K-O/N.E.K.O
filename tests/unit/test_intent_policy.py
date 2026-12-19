@@ -19,14 +19,14 @@ def scene(monkeypatch):
     monkeypatch.setenv("NEKO_DELIBERATION", "1")
     monkeypatch.setattr(settings, "browser_extension", lambda: "a" * 32)
     note = SimpleNamespace(body="book-private-99", dismissed=False, reminder=None, on_stuck=True,
-                           current=lambda desk: True, last_hint=None)
+                           stuck_id="reservation-1", current=lambda desk: True, last_hint=None)
     timer = SimpleNamespace(bookmark=note, interval=lambda: None,
                             read=lambda: SimpleNamespace(phase="seated", remaining_s=None))
     desk = SimpleNamespace(mode="work", timer=timer, revision=1, quiet=False, _work_input=None,
                            can_leave_work=lambda: timer.bookmark is None,
-                           handled_immediately=lambda turn: False, input_for=lambda turn: object())
-    draft = SimpleNamespace(kind="cover", goal=SimpleNamespace(stage=2, target=3, pending=True),
-                            complete=False, budget=SimpleNamespace(minutes=10))
+                           input_for=lambda turn: object())
+    goal = SimpleNamespace(stage=2, target=3, pending=True, work_id="draft", version=1)
+    draft = SimpleNamespace(kind="cover", goal=goal, complete=False, budget=SimpleNamespace(minutes=10, revision="v1"))
     studio = SimpleNamespace(desk=desk, _closed=False, shown_cover=lambda turn: None,
                              preference_view=lambda: PreferenceView({}, None),
                              last_cover_state=lambda: (None, None), settled_draft=lambda: draft)
@@ -34,10 +34,10 @@ def scene(monkeypatch):
     view = SimpleNamespace(selection=1, reader=lambda *args, **kw: lambda: "seen")
     reviews = SimpleNamespace(input_epoch=object(), resolvers={"appointment": object(), "stage_time": object()},
                               selected=lambda turn: SimpleNamespace(purpose="appointment"), last=object(),
-                              valid=lambda item: True)
+                              valid=lambda item: True, last_question=lambda purpose: None)
     monkeypatch.setattr(intent_review.stage_time, "issue", lambda *args, **kw: object())
-    games = SimpleNamespace(ingress=None, guess=SimpleNamespace(conflict=True),
-                            handbook=SimpleNamespace(target=lambda *args: (1, (), "mark", None, None, "open")))
+    games = SimpleNamespace(ingress=None, guess=SimpleNamespace(conflict=True, scene="round1"),
+                            handbook=SimpleNamespace(shown=None, target=lambda *args: (1, (), "mark", None, None, "open")))
     match = {"game_type": "badminton", "_route_activation_id": "round1", "last_state": {}}
     monkeypatch.setattr(install_game, "_live", lambda _: match or None)
     monkeypatch.setattr(install_game, "_score", lambda *args, **kw: True)

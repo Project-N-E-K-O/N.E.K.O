@@ -455,6 +455,32 @@ async def test_stage_receipt_survives_unavailable_post_commit_snapshot(project, 
 
 
 @pytest.mark.asyncio
+async def test_stage_focus_only_gets_events_from_adoption_or_budget_edits(project, work_clock):
+    owner, life, _ = project
+    await _start(owner)
+
+    def observe():
+        return intent_stage.capture(_say(owner, "…").turn)
+
+    available = observe()
+    assert available.focus and available.event is None
+    await _stage(owner, ADOPT_REQUEST)
+    adopted = observe().event
+    assert adopted and observe().event == adopted
+    await _stage(owner, BUDGET_REQUEST)
+    allocated = observe().event
+    assert allocated and allocated != adopted
+    work_clock.seconds = 90
+    life._timer.cancel()
+    life._save()
+    await _settle(owner)
+    assert life.work.budget.remaining_s == 510
+    assert observe().event == allocated
+    await _stage(owner, CANCEL_REQUEST)
+    assert observe().event is None
+
+
+@pytest.mark.asyncio
 async def test_completed_edit_keeps_receipt_while_another_save_is_running(project, work_clock):
     owner, life, _ = project
     await _start(owner, ADOPT_REQUEST)

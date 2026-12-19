@@ -48,6 +48,7 @@ _COMMANDS = {
     "/neko watch": "watch", "/neko replay": "reaction",
     "/neko game": "game", "/neko game together": "game_together",
     "/neko work": "work", "/neko leisure": "leisure", "/neko desk": "read",
+    "/neko quiet": "quiet", "/neko resume": "resume",
     "/neko focus": "focus", "/neko rest": "rest",
     "/neko timer": "timer", "/neko timer stop": "stop_timer",
 }

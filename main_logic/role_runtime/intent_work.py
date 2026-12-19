@@ -36,7 +36,7 @@ def capture(turn: expression.Turn) -> Offer | None:
         return None
     desk = turn.owner.component("work")
     target = desk.input_for(turn) if desk else None
-    if target is None or desk.handled_immediately(turn):
+    if target is None:
         return None
 
     state = desk.timer.read()
@@ -119,4 +119,8 @@ def capture(turn: expression.Turn) -> Offer | None:
         desk.select(mode)
         return await asyncio.to_thread(_receipt, lang, mode)
 
-    return Offer(options, f"mode={desk.mode or 'default'} timer={phase}", apply, slots=slots)
+    interval = desk.timer.interval() if timed else None
+    return Offer(
+        options, f"mode={desk.mode or 'default'} timer={phase}", apply, slots=slots,
+        focus=timed, event=("timer", interval.revision) if interval else None,
+    )

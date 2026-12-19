@@ -114,12 +114,14 @@ def _output_limit(text, slots, selected):
     return min(1536, max(256, len(_compact(text).encode("utf-8")) + 128))
 
 
-async def _recognize(manager, state, options, slots, selected, language, admit):
+async def _recognize(manager, state, options, slots, selected, language, can_prepare, admit):
     from utils.llm_client import HumanMessage, SystemMessage
     from utils.llm_client.warm_pool import get_warm_chat_llm
     from utils.token_tracker.call_context import llm_call_context
 
     cfg = await manager.aget_model_api_config("recognition")
+    if not can_prepare():
+        return None
     if not cfg or not cfg.get("model") or (not cfg.get("api_key") and cfg.get("provider_type") != "chatgpt"):
         return None
     # This opt-in JSON prompt is independent of the native/rehost rollout.
@@ -165,10 +167,12 @@ async def decide(
     text: str, *, options: dict[str, str], context: str, current: Callable[[], bool],
     ui_language: str | None = None, slots: dict[str, dict[str, str]] | None = None,
     reserve: Callable[[], bool] | None = None,
+    available: Callable[[], bool] | None = None,
 ) -> dict | None:
     """Ask once for a choice, then only if needed for free-form arguments.
 
     The host owns the live role, switch, deadline and per-request admission.
+    Only reserve spends a slot. Check availability before preparing clients.
     A configured client records its usage once. No result commits an action.
     """
     from utils.config_manager import get_config_manager
@@ -177,12 +181,15 @@ async def decide(
     if not valid_inputs(text, options, context, slots):
         return None
 
+    def can_prepare():
+        return current() and (available is None or available())
+
     def admit():
-        return current() and (reserve is None or reserve())
+        return can_prepare() and (reserve is None or reserve())
 
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS) as deadline:
-            if not current():
+            if not can_prepare():
                 return None
             manager = get_config_manager()
             try:
@@ -227,10 +234,13 @@ async def decide(
                 remaining = deadline.when() - asyncio.get_running_loop().time()
                 return remaining >= _MIN_SECOND_REQUEST_SECONDS if tried_native else remaining > 0
 
-            if not current() or not enough_time():
+            def can_recognize():
+                return enough_time() and can_prepare()
+
+            if not can_recognize():
                 return None
             result = await _recognize(
-                manager, state, options, slots, selected, ui_language, lambda: enough_time() and admit(),
+                manager, state, options, slots, selected, ui_language, can_recognize, lambda: enough_time() and admit(),
             )
             return result if current() else None
     except Exception as exc:

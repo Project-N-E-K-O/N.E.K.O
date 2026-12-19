@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -24,18 +23,15 @@ _SAVE = (
 )
 
 
-# Locate the label first. Never span a newline after an empty label, or
-# mistake a file extension, a decimal point or "next Friday" for a field.
-_NEXT = re.compile(
-    r"(?:^|[\n，,。;；]|\.(?=\s)) *(?:接下来|接下來|下一步|next step|next(?= *[:：])|"
-    r"次は|다음 단계|дальше|próximo passo|siguiente paso)"
-    r"(?:[ :：]+|(?=[\u3400-\u9fff]))", re.I,
-)
-_NEXT_END = re.compile(r"[\n。;；!?！？]|\.(?=\s|$)|[,，](?=[^,，;；。\n]{1,40}[:：])")
-_PAIR = re.compile(
-    r"(?:^|[，,；;\n])\s*([^，,；;\n]{1,40}?)(通过|通過|失败|失敗| passed| failed)"
-    r"\s*[，,；;\n]\s*([^，,；;\n]{1,40}?)(通过|通過|失败|失敗| passed| failed)[。.!！]?\s*$", re.I,
-)
+# Explicit, localized field names in a local note. A colon is mandatory.
+_STEP_FIELDS = frozenset({
+    "下一步", "接下来", "接下來", "next step", "next",
+    "次は", "다음 단계", "дальше", "próximo passo", "siguiente paso",
+})
+_ROW_ENDS = str.maketrans({
+    **dict.fromkeys("。;；", "\n"),
+    **{mark: mark + "\n" for mark in "!?！？"},
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,25 +75,26 @@ def valid_text(body: str) -> bool:
 
 
 def _hint(body: str) -> tuple[str, str]:
-    labels = list(_NEXT.finditer(body))
-    if labels:
-        if len(labels) != 1:
-            return "noClue", ""
-        start = labels[0].end()
-        end = _NEXT_END.search(body, start)
-        detail = body[start:end.start() if end else None].strip()
-        if not detail or (end and end[0] in "?？"):
-            return "noClue", ""
-        return "next", detail
-    pair = _PAIR.search(body)
-    if pair:
-        def passed(value):
-            return value.strip().lower() in ("通过", "通過", "passed")
-
-        if (passed(pair[2]) != passed(pair[4])
-                and pair[1].strip().casefold() != pair[3].strip().casefold()
-                and not any(word in body for word in ("没", "未", "不", "沒有", "?", "？", " not "))):
-            return "compare", ""
+    """Read a single labeled value, without interpreting the rest of the note."""
+    steps = []
+    for row in body.translate(_ROW_ENDS).replace(". ", "\n").splitlines():
+        # A comma starts a new field only when followed by a label and colon.
+        # Keep literal commas, file names, drive letters and times inside a value.
+        label_start = 0
+        value_start = None
+        for index, char in enumerate(row):
+            if char in ",，":
+                label_start = index + 1
+            elif char in ":：":
+                if value_start is not None and label_start > value_start:
+                    steps.append(row[value_start:label_start - 1].strip())
+                    value_start = None
+                if row[label_start:index].strip().casefold() in _STEP_FIELDS:
+                    value_start = index + 1
+        if value_start is not None:
+            steps.append(row[value_start:].strip())
+    if len(steps) == 1 and steps[0]:
+        return "next", steps[0]
     return "noClue", ""
 
 
@@ -109,14 +106,19 @@ class Bookmark:
         self.session = getattr(desk.owner.manager, "session", None)
         self._expires = desk.clock() + _LIFETIME
         self._expiry = asyncio.get_running_loop().call_later(_LIFETIME, self.close)
-        self.on_stuck = self.dismissed = False
+        self.stuck_id: str | None = None
+        self.dismissed = False
         self.reminder = None
         self.last_hint = None
+
+    @property
+    def on_stuck(self) -> bool:
+        return self.stuck_id is not None
 
     def close(self):
         self._expiry.cancel()
         self.body = ""
-        self.on_stuck = False
+        self.stuck_id = None
         self.session = self.reminder = None
 
     def current(self, desk):
@@ -127,7 +129,7 @@ class Bookmark:
         if op == "read":
             return "savedText", self.body
         if op in ("cancel", "cancel-stuck", "dismiss"):
-            self.on_stuck = False
+            self.stuck_id = None
             if op == "cancel-stuck":
                 return "stuckCancelled", ""
             self.reminder = None
@@ -153,14 +155,14 @@ class Bookmark:
                 return "stuckUnavailable", ""
             if key != "next":
                 return "needNext", ""
-            self.on_stuck = True
+            # A repeat of the same subscription does not create another opportunity.
+            if not self.on_stuck:
+                self.stuck_id = uuid4().hex
             return ("stuckCooling" if cooling else "stuckReserved"), ""
         if op == "stuck":
-            self.on_stuck = False
+            self.stuck_id = None
         if cooling:
             return "cooldown", ""
-        if op == "next_step" and key != "next":
-            return "noClue", ""
         if key != "noClue":
             self.last_hint = now
         return key, detail

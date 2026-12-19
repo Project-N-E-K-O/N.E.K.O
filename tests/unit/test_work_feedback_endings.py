@@ -3,7 +3,8 @@
 import pytest
 
 from main_logic.companion_feedback import PACE_WINDOW_SECONDS
-from main_logic.role_runtime.work_feedback import Feedback, direct_request
+from main_logic import desk_intent
+from main_logic.role_runtime.work_feedback import Feedback
 
 
 pytestmark = pytest.mark.unit
@@ -16,7 +17,7 @@ pytestmark = pytest.mark.unit
 ])
 def test_reply_length_feedback_is_temporary(line):
     feedback = Feedback()
-    assert direct_request(line) is None
+    assert desk_intent.parse(line) is None
     assert feedback.apply({"source": "request", "length": "brief"}, 0, 0)
     assert feedback.current(0) == (None, "brief")
     assert feedback.current(PACE_WINDOW_SECONDS) == (None, None)
@@ -28,7 +29,7 @@ def test_reply_length_feedback_is_temporary(line):
 ])
 def test_opening_frequency_feedback_does_not_change_length(line):
     feedback = Feedback()
-    assert direct_request(line) is None
+    assert desk_intent.parse(line) is None
     assert feedback.apply({"source": "request", "initiative": "quiet"}, 0, 0)
     assert feedback.current(0) == ("quiet", None)
 
@@ -41,6 +42,6 @@ def test_opening_frequency_feedback_does_not_change_length(line):
 def test_quotes_and_qualified_predicates_do_not_override_a_request(line):
     feedback = Feedback()
     assert feedback.apply({"source": "request", "length": "expanded"}, 0, 0)
-    assert direct_request(line) is None
+    assert desk_intent.parse(line) is None
     assert not feedback.apply(line, 1, 1)
     assert feedback.current(1) == (None, "expanded")

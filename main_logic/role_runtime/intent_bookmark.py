@@ -15,11 +15,12 @@ def _reminders(desk, note):
         choices["remind"] = "at the current focus deadline"
     if note.on_stuck:
         choices["cancel-stuck"] = "withdraw just the one-shot help"
-    elif work_note._hint(note.body)[0] == "next":
-        choices["on-stuck"] = "offer help once when stuck"
+    else:
+        # Local execution explains a missing field without sharing the note.
+        choices["on-stuck"] = "one clue when stuck"
     if note.reminder is not None or note.on_stuck:
         choices["cancel"] = "cancel bookmark reminders only"
-    choices["dismiss"] = "disable all hints for this bookmark"
+    choices["dismiss"] = "disable all bookmark hints"
     return choices
 
 
@@ -42,7 +43,7 @@ def capture(turn: Turn) -> Offer | None:
         return _save_offer(turn.text, desk, current)
 
     options = {
-        "bookmark_read": "Show the saved work bookmark to its owner locally.",
+        "bookmark_read": "Show this bookmark locally.",
         "bookmark_clear": "Delete the current work bookmark on a direct unambiguous instruction only.",
     }
     slots = {}
@@ -60,12 +61,12 @@ def capture(turn: Turn) -> Offer | None:
         for action, choices in (("bookmark_hint", hints), ("bookmark_reminder", reminders)):
             slots[action] = {"operation": " | ".join(f"{op}: {label}" for op, label in choices.items())}
 
-    state = (note.reminder, note.on_stuck, note.dismissed, note.last_hint)
+    state = (note.reminder, note.stuck_id, note.dismissed, note.last_hint)
     used = False
 
     def bound():
         return (current() and desk.timer.bookmark is note and note.current(desk)
-                and state == (note.reminder, note.on_stuck, note.dismissed, note.last_hint))
+                and state == (note.reminder, note.stuck_id, note.dismissed, note.last_hint))
 
     async def apply(action, args, source):
         nonlocal used
@@ -90,7 +91,10 @@ def capture(turn: Turn) -> Offer | None:
         # confirmation. Never second-guess that decision from punctuation.
         await work_note.execute(desk, work_note.Command(op), local=True, current=current)
 
-    return Offer(options, "Current work bookmark saved locally.", apply, slots or None)
+    return Offer(
+        options, "Local work bookmark.", apply, slots or None, focus=True,
+        event=("bookmark", note.stuck_id) if note.on_stuck else None,
+    )
 
 
 def _save_offer(text, desk, current):

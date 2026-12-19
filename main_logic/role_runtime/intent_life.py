@@ -181,4 +181,6 @@ def capture(turn: Turn) -> Offer | None:
                 return receipt
         return None
 
-    return Offer(options, context, apply, slots=slots)
+    # shown_cover requires a delivered card in the immediately preceding turn.
+    event = (turn.revision - 1,) if "life_feedback" in options else None
+    return Offer(options, context, apply, slots=slots, focus=event is not None, event=event)

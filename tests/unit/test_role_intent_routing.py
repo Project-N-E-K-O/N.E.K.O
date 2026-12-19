@@ -101,16 +101,16 @@ async def test_free_form_accepted_input_never_waits_for_a_decision(chat, voice):
         manager.session.stream_text.assert_awaited_once()
 
 
-async def test_explicit_stop_is_final_even_when_the_model_would_invite_a_video(chat):
+async def test_explicit_local_quiet_and_resume_never_ask_for_a_decision(chat):
     owner, offers, apply = chat
     work = owner.component("work")
     work.select("leisure")
     offers["viewing"] = Offer({"viewing_invite": "Invite"}, "", apply)
     intent_decision.decide.return_value = _choice("viewing_invite")
-    await _type(owner, "先别打扰我")
+    await _type(owner, "/neko quiet")
     await _finish(owner)
     assert work.read()["initiative"] == "quiet"
-    await owner.manager.handle_input_transcript("可以主动找我了")
+    await _type(owner, "/neko resume")
     await _finish(owner)
     assert work.read()["initiative"] == "steady"
     intent_decision.decide.assert_not_awaited()
@@ -505,3 +505,170 @@ async def test_browser_replay_cannot_span_an_extra_speech_rotation(chat, monkeyp
     manager.render_chat_blocks.assert_not_awaited()
     assert not decisions or decisions == [(replies[-1], False)]
     assert view._receipt is None
+
+
+async def _abstain(*_, reserve, **kwargs):
+    reserve()
+    return None
+
+
+async def test_staying_in_work_does_not_trigger_a_decision_on_every_message(chat, monkeypatch):
+    from importlib import import_module
+
+    owner, _, _ = chat
+    monkeypatch.setattr(intent_routing, "import_module", import_module)
+    owner.component("work").select("work")
+    owner.manager._master_emotion = None
+    intent_decision.decide.side_effect = _abstain
+    for text in ("The leaves are turning gold", "The lake is almost still", "There goes a bird"):
+        await _type(owner, text)
+        await _finish(owner)
+    assert owner.manager.session.stream_text.await_count == 3
+    intent_decision.decide.assert_awaited_once()
+    assert resources.inference_budget.snapshot()["intent"]["attempts"] == 1
+
+
+async def test_only_this_inputs_emotion_result_can_prompt_another_decision(chat):
+    owner, _, apply = chat
+    manager = owner.manager
+    manager._fire_task = asyncio.create_task
+    intent_decision.decide.side_effect = _abstain
+    high = SimpleNamespace(external_intent=0.99, confidence=1.0)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def analyze(text, **kwargs):
+        if text == "second":
+            started.set()
+            await release.wait()
+            return high
+        return high if text == "fourth" else None
+
+    tracker = SimpleNamespace(latest=high, analyze=AsyncMock(side_effect=analyze))
+    manager._master_emotion = tracker
+    await _type(owner, "first")
+    await _finish(owner)
+    try:
+        await asyncio.wait_for(_type(owner, "second"), 2)
+        await asyncio.wait_for(started.wait(), 2)
+        assert manager.session.stream_text.await_count == 2
+        await _type(owner, "third")
+    finally:
+        release.set()
+    await _finish(owner)
+    await _type(owner, "fourth")
+    await _finish(owner)
+    assert manager.session.stream_text.await_count == tracker.analyze.await_count == 4
+    assert [call.args[0] for call in intent_decision.decide.await_args_list] == ["first", "fourth"]
+    assert resources.inference_budget.snapshot()["intent"]["attempts"] == 2
+    apply.assert_not_awaited()
+
+
+@pytest.mark.parametrize("configured,expected", [(None, 12), ("0", 0), ("2", 2), ("24", 24), ("bad", 0)])
+async def test_intent_requests_share_an_hourly_limit_across_roles(monkeypatch, configured, expected):
+    if configured is None:
+        monkeypatch.delenv("NEKO_INTENT_LIMIT", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_INTENT_LIMIT", configured)
+    now = 0
+    budget = resources.InferenceBudget(clock=lambda: now)
+    for i in range(expected + 1):
+        # Actual admission, including a failed request or parameter extraction,
+        # is charged once. A preflight can never consume the quota.
+        role = f"role-{i % 2}"
+        assert budget.intent_available(role) is (i < expected)
+        with budget.intent_attempt(role, explore=False, continuation=bool(i % 2)) as ok:
+            assert ok is (i < expected)
+    usage = budget.snapshot()
+    assert usage["intent"]["attempts"] == expected
+    assert usage["deliberation"]["attempts"] == 0
+    now = resources.WINDOW_SECONDS
+    assert budget.intent_available("other") is bool(expected)
+
+
+async def test_no_signal_sampling_charges_the_second_call_and_rechecks_after_preflight(monkeypatch):
+    monkeypatch.delenv("NEKO_INTENT_LIMIT", raising=False)
+    now = 0
+    budget = resources.InferenceBudget(clock=lambda: now, max_concurrent=2)
+    assert budget.intent_available("a", explore=True)
+    assert budget.intent_available("b", explore=True)
+
+    def sample(role="a", *, continuation=False):
+        return budget.intent_attempt(role, explore=True, continuation=continuation)
+
+    with sample() as first, sample("b") as competing:
+        assert first and not competing
+    with sample(continuation=True) as extraction:
+        assert extraction
+    now = 899
+    assert not budget.intent_available("b", explore=True)
+    now = 900
+    with sample("b") as following:
+        assert following
+    now = 1800
+    with sample() as fourth:
+        assert fourth
+    assert not budget.intent_available("a", explore=True, continuation=True)
+    now = 2700
+    assert not budget.intent_available("b", explore=True)
+    assert budget.intent_available("b")
+    assert budget.snapshot()["intent"]["attempts"] == 4
+    now = 3600
+    assert budget.intent_available("b", explore=True)
+
+
+async def test_stable_events_do_not_loosen_the_sampling_limit(chat, monkeypatch):
+    owner, offers, apply = chat
+    now = 0
+    monkeypatch.delenv("NEKO_INTENT_LIMIT", raising=False)
+    budget = resources.InferenceBudget(clock=lambda: now)
+    monkeypatch.setattr(resources, "inference_budget", budget)
+    intent_decision.decide.side_effect = _abstain
+    for i in range(60):
+        now = i * 60
+        # The source creates a new offer on every turn, with only two
+        # distinct real-world interactions over the entire hour.
+        offers["game"] = Offer({"game_guide": "Show a guide"}, "", apply, focus=True, event=("round", i // 30))
+        await _type(owner, f"chat {i}")
+        await _finish(owner)
+    assert [call.args[0] for call in intent_decision.decide.await_args_list] == [
+        "chat 0", "chat 1", "chat 16", "chat 30", "chat 31", "chat 46",
+    ]
+    assert budget.snapshot()["intent"]["attempts"] == 6
+    apply.assert_not_awaited()
+
+
+async def test_active_scene_and_follow_up_outrank_background_domains_without_starvation(chat, monkeypatch):
+    owner, offers, apply = chat
+    monkeypatch.delenv("NEKO_INTENT_LIMIT", raising=False)
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    for name in intent_routing._DOMAINS:
+        if name != "work":
+            key = "viewing_replay" if name == "viewing" else f"{name}_read"
+            offers[name] = Offer(
+                {key: "Read the current result"}, "", apply,
+                focus=name != "life", event=("shown", 1) if name == "viewing" else None,
+            )
+    observed = []
+
+    async def choose(*args, options, reserve, **kwargs):
+        assert reserve()
+        observed.append({action.partition("_")[0] for action in options})
+        if len(observed) == 1:
+            return _choice("viewing_replay")
+        return None
+
+    intent_decision.decide.side_effect = choose
+    for i in range(10):
+        runtime.interrupt(owner.manager)
+        if i == 1:
+            offers["stage"] = Offer({"stage_read": "Current draft"}, "", apply, event=("draft", 2))
+        turn, _ = expression.prepare_input(owner, f"request {i}", "text")
+        reading = asyncio.get_running_loop().create_future()
+        reading.set_result(SimpleNamespace(external_intent=1.0))
+        intent_routing.dispatch(turn, emotion_task=reading)
+        await _finish(owner)
+    assert {"work", "viewing"} <= observed[0]
+    assert observed[1] == {"work", "viewing", "stage"}
+    assert all("work" in names and len(names) <= 3 for names in observed)
+    assert set.union(*observed) == set(intent_routing._DOMAINS)
+    apply.assert_awaited_once_with("viewing_replay", {}, "request")

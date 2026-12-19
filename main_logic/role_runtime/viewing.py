@@ -266,7 +266,9 @@ class Viewing:
         if turn.owner is not self.owner or not turn.current():
             return None
         read = self._fact(turn, action)
-        if read is None:
+        # An expired projection cannot trigger a decision. This probe does not
+        # claim the receipt; delivery checks it again against the current turn.
+        if read is None or (card and read() is None):
             return None
 
         from main_logic.omni_offline_client._turn_context import AdviceProjection

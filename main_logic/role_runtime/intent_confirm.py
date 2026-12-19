@@ -95,7 +95,7 @@ class _Inbox:
             self.interrupt()
 
 
-async def ask(turn: Turn, question: str) -> bool:
+async def ask(turn: Turn, question: str, *, on_decline=None) -> bool:
     """Wait in the existing background task. A click is not an execution receipt."""
     owner = turn.owner
     manager = owner.manager
@@ -121,7 +121,7 @@ async def ask(turn: Turn, question: str) -> bool:
             return False
         card.delivered = True
         await asyncio.wait((card.choice,), timeout=remaining)
-        approved = card.choice.done() and card.choice.result() and inbox.pending is card
+        choice = card.choice.result() if card.choice.done() and inbox.pending is card else None
     except Exception:
         # An unsent or expired question cannot grant permission.
         return False
@@ -133,7 +133,11 @@ async def ask(turn: Turn, question: str) -> bool:
         with suppress(Exception):
             async with asyncio.timeout(1):
                 await card.controller.send_json(card.frame(closed=True))
-    return approved and card.same_target()
+    if not card.same_target():
+        return False
+    if choice == "no" and on_decline is not None:
+        on_decline()
+    return choice == "yes"
 
 
 def _waiting(card: _Question, managers) -> bool:
@@ -165,6 +169,8 @@ def answer(task_id: str, payload: dict, managers) -> bool | None:
     plain = all(isinstance(payload.get(k, ""), str) and not payload.get(k, "").strip()
                 for k in ("text", "note"))
     affirmative = choice == "yes" and plain and not extra
-    card.choice.set_result(affirmative)
+    # A declined, delivered question can focus the next input. Cancellation,
+    # timeout and malformed responses are never evidence of an interaction.
+    card.choice.set_result(choice if plain and not extra and choice in ("yes", "no") else None)
     # Never show a qualified or malformed Yes as accepted.
     return affirmative or choice == "no"

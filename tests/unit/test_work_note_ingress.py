@@ -166,7 +166,11 @@ async def test_bookmark_body_stays_local_and_one_shot_is_consumed_once(desk, mon
     assert capture(owner, "刚才做到哪了？") is None
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     assert body in await decide(owner, "刚才做到哪了？", "bookmark_read")
+    pending = capture(owner, "这一句是随口聊天")
+    assert pending.focus and pending.event == ("bookmark", owner.component("work").timer.bookmark.stuck_id)
+    assert capture(owner, "我卡住了").event == pending.event
     assert "比较两份合成图" in await decide(owner, "我卡住了", "bookmark_hint", operation="stuck")
+    assert capture(owner, "我卡住了").event is None
     assert "stuck:" not in capture(owner, "我卡住了").slots["bookmark_hint"]["operation"]
     assert all(body not in str(item) for item in manager.sync_message_queue.messages)
     manager._start_turn_context.assert_not_called()
@@ -736,5 +740,49 @@ async def test_stuck_reminder_waits_for_recognized_difficulty_once(desk, monkeyp
         monkeypatch.setenv("NEKO_INTENT_DECISIONS", "0")
         assert "已取消" in await send(owner, "/neko bookmark cancel-stuck")
         assert not work.timer.bookmark.on_stuck
+    finally:
+        await owner.aclose()
+
+
+async def test_freeform_note_is_not_silently_interpreted_or_shared(desk, monkeypatch):
+    owner, _ = desk
+    manager = owner.manager
+    body = "Synthetic-A passed, synthetic-B failed"
+    try:
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+        assert "已保存" in await send(owner, "记个思路书签：" + body)
+        note = owner.component("work").timer.bookmark
+        assert body not in await send(owner, "/neko bookmark hint")
+        assert note.last_hint is None
+        offer = capture(owner, "要是我卡住了能帮忙提醒一次吗")
+        assert offer.focus and offer.event is None
+        assert "on-stuck" in offer.slots["bookmark_reminder"]["operation"]
+        assert body not in str((offer.options, offer.slots, offer.context))
+        await offer.apply("bookmark_reminder", {"operation": "on-stuck"}, "request")
+        assert "下一步" in manager.render_chat_blocks.await_args.args[0][0]["text"]
+        assert not note.on_stuck
+        assert body in await send(owner, "/neko bookmark read")
+        manager.session.stream_text.assert_not_awaited()
+    finally:
+        await owner.aclose()
+
+
+async def test_only_a_new_stuck_subscription_renews_the_event(desk, monkeypatch):
+    owner, _ = desk
+    try:
+        monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
+        await send(owner, "/neko bookmark save Next step: Compare drafts")
+        assert capture(owner, "Checking drafts").event is None
+        await send(owner, "/neko bookmark on-stuck")
+        active = capture(owner, "Stuck")
+        assert active.event and "Compare drafts" not in str(active.event)
+        await send(owner, "/neko bookmark on-stuck")
+        assert capture(owner, "Checking drafts").event == active.event
+        await send(owner, "/neko bookmark cancel-stuck")
+        assert capture(owner, "Checking drafts").event is None
+        await send(owner, "/neko bookmark on-stuck")
+        renewed = capture(owner, "Checking drafts")
+        assert renewed.event and renewed.event != active.event
+        owner.manager.session.stream_text.assert_not_awaited()
     finally:
         await owner.aclose()

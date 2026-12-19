@@ -21,6 +21,34 @@ def offer(owner, text, source="text"):
     return intent_game.capture(turn)
 
 
+async def test_game_offer_tracks_interactions_not_score_changes_or_heartbeats(chat, match):
+    invitation = offer(chat, "一起玩吧")
+    assert invitation and not invitation.focus and invitation.event is None
+    state = match()
+    live = offer(chat, "加油")
+    assert live.focus and live.event is not None
+    state["last_state"]["score"]["ai"] += 1
+    state["last_heartbeat_at"] = install_game.time.time()
+    assert offer(chat, "加油呀").event == live.event
+    match(activation="next")
+    assert offer(chat, "加油呀").event != live.event
+
+    plugin = match("running-race")
+    fact = {"phase": "playing", "turn": 4, "score": 8, "opponent_score": 7}
+    plugin["last_state"] = {"type": "game_observation", "version": 1, "seq": 8, "fact": fact}
+    race = offer(chat, "跑到哪里了")
+    assert race.focus and race.event is not None
+    plugin["last_state"]["seq"] += 1
+    fact["turn"] += 1
+    assert offer(chat, "这一轮呢").event == race.event
+    fact["phase"] = "finished"
+    settled = offer(chat, "现在呢")
+    assert settled.event and settled.event != race.event
+    plugin["last_state"]["seq"] += 1
+    assert offer(chat, "上一局").event == settled.event
+    await chat.aclose()
+
+
 async def test_live_scores_and_confirmed_results_must_not_cross_phases(chat, match):
     state = match()
     live = offer(chat, "现在几比几")

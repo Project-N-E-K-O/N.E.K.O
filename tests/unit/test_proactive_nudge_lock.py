@@ -118,7 +118,7 @@ async def test_voice_opening_stays_current_until_response_dispatch(monkeypatch, 
 
     async def rotate():
         if change == "feedback":
-            _say(desk.owner, "please stay quiet for now")
+            _say(desk.owner, "/neko quiet")
         elif change == "distress":
             # No new input or revision. The existing opportunity must read the new mood.
             manager._master_emotion = SimpleNamespace(latest=SimpleNamespace(valence=-0.94, confidence=0.97))
