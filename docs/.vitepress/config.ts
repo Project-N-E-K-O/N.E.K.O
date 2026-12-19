@@ -702,6 +702,14 @@ export default defineConfig({
         return state.env.localeIndex === 'ko' ? slug.normalize('NFC') : slug
       },
     },
+    config(md) {
+      // Vue evaluates {{ }} in the page, also inside inline code, where it is text to show.
+      const renderInlineCode = md.renderer.rules.code_inline!
+      md.renderer.rules.code_inline = (tokens, index, ...rest) => {
+        tokens[index].attrSet('v-pre', '')
+        return renderInlineCode(tokens, index, ...rest)
+      }
+    },
   },
   sitemap: {
     hostname: SITE_ORIGIN,
