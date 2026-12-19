@@ -15,6 +15,8 @@ from plugin.server.routes import plugin_ui
 
 pytestmark = pytest.mark.plugin_unit
 
+# Sample files are written with newline="\n" so the bytes on disk match the
+# expected text on Windows too (text mode would turn \n into \r\n).
 _JS_V1 = "console.log('v1');\n"
 _JS_V2 = "console.log('v2 changed');\n"
 
@@ -32,11 +34,11 @@ def plugin_env(tmp_path: Path) -> Iterator[dict[str, object]]:
     static_dir.mkdir(parents=True)
     i18n_dir.mkdir()
     config_path = plugin_dir / "plugin.toml"
-    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
-    (static_dir / "index.html").write_text("<html>index</html>", encoding="utf-8")
-    (static_dir / "main.js").write_text(_JS_V1, encoding="utf-8")
-    (i18n_dir / "en.json").write_text('{"k": "v1"}', encoding="utf-8")
-    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8", newline="\n")
+    (static_dir / "index.html").write_text("<html>index</html>", encoding="utf-8", newline="\n")
+    (static_dir / "main.js").write_text(_JS_V1, encoding="utf-8", newline="\n")
+    (i18n_dir / "en.json").write_text('{"k": "v1"}', encoding="utf-8", newline="\n")
+    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8", newline="\n")
 
     meta: dict[str, object] = {
         "id": "demo",
@@ -112,7 +114,7 @@ def test_changed_file_returns_200_with_new_content(plugin_env) -> None:
     js_path: Path = plugin_env["static_dir"] / "main.js"
     old_etag = client.get("/plugin/demo/ui/main.js").headers["etag"]
 
-    js_path.write_text(_JS_V2, encoding="utf-8")
+    js_path.write_text(_JS_V2, encoding="utf-8", newline="\n")
     _bump_mtime(js_path)
 
     resp = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": old_etag})
@@ -126,7 +128,7 @@ def test_same_size_change_with_new_mtime_returns_200(plugin_env) -> None:
     js_path: Path = plugin_env["static_dir"] / "main.js"
     old_etag = client.get("/plugin/demo/ui/main.js").headers["etag"]
 
-    js_path.write_text(_JS_V1.replace("v1", "v9"), encoding="utf-8")
+    js_path.write_text(_JS_V1.replace("v1", "v9"), encoding="utf-8", newline="\n")
     _bump_mtime(js_path)
 
     resp = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": old_etag})
@@ -244,7 +246,7 @@ def test_i18n_bundle_returns_200_after_change(plugin_env) -> None:
     bundle: Path = plugin_env["i18n_dir"] / "en.json"
     etag = client.get("/plugin/demo/ui-api/i18n/en.json").headers["etag"]
 
-    bundle.write_text('{"k": "v2"}', encoding="utf-8")
+    bundle.write_text('{"k": "v2"}', encoding="utf-8", newline="\n")
     _bump_mtime(bundle)
 
     resp = client.get("/plugin/demo/ui-api/i18n/en.json", headers={"If-None-Match": etag})
