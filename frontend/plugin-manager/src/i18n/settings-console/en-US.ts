@@ -61,6 +61,7 @@ const messages = {
     exempt: 'Plugins without this limit',
     exemptHint: 'She goes ahead with what these push',
     exemptNone: 'None',
+    exemptUnread: 'The list can’t be read right now, so it can’t be changed',
     failed: 'Not saved. Please try again',
   },
   usage: {

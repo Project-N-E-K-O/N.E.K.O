@@ -82,6 +82,15 @@ describe('plugin pushes', () => {
     expect(part(view, ElSelect)['model-value']).toEqual(['chat', 'diary'])
   })
 
+  it('keeps the switch when the host cannot read who is exempt, and offers no list to change', async () => {
+    api.getPushToolScope.mockResolvedValueOnce({ own_tools_only: true, exempt: null })
+    const { root, view } = await mount()
+    expect(part(view, ElSwitch)['model-value']).toBe(true)
+    expect(root.querySelector('[data-testid="pushes-exempt"]')).toBeNull()
+    expect(root.textContent).toContain(words.pushes.exemptUnread)
+    expect(root.textContent).not.toContain(words.pushes.exemptNone)
+  })
+
   it('says so when it is not saved, and goes on showing what the host has', async () => {
     api.changePushToolScope.mockRejectedValueOnce(new Error('no'))
     const { root, view } = await mount()

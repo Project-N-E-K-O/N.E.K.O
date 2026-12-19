@@ -58,6 +58,7 @@ const messages: SettingsMessages = {
     exempt: 'Plugins sem este limite',
     exemptHint: 'Ela faz direto o que eles pedem',
     exemptNone: 'Nenhum',
+    exemptUnread: 'Não dá para ler a lista agora, então não é possível mudá-la',
     failed: 'Não foi salvo. Tente de novo',
   },
   usage: {

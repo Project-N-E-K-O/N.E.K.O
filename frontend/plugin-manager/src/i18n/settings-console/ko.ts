@@ -58,6 +58,7 @@ const messages: SettingsMessages = {
     exempt: '제한하지 않는 플러그인',
     exemptHint: '여기서 온 일은 바로 처리해요',
     exemptNone: '없음',
+    exemptUnread: '지금은 목록을 읽을 수 없어 바꿀 수 없어요',
     failed: '저장하지 못했어요. 다시 시도해 주세요',
   },
   usage: {

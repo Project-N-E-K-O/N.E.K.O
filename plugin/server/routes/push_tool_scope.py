@@ -51,14 +51,12 @@ async def _change_exemptions(add: list[str], remove: list[str]) -> None:
 
 @router.get("/tool-scope")
 async def read_scope() -> dict:
-    try:
-        return await asyncio.to_thread(push_tool_scope)
-    except ServerDomainError as exc:
-        raise_http_from_domain(exc, logger=logger, include_details=True)
+    return await asyncio.to_thread(push_tool_scope)
 
 
 @router.post("/tool-scope", dependencies=[Depends(require_plugin_token_mutation_access)])
 async def change_scope(body: PushToolScopeChange) -> dict:
+    """Not all or nothing: after an error, read what holds. The page sends one change at a time."""
     try:
         if body.add or body.remove:
             with bounded_operation_wait(20.0):
@@ -75,6 +73,7 @@ async def change_scope(body: PushToolScopeChange) -> dict:
         raise HTTPException(500, {"code": "push_tool_scope_write_failed"}) from None
     # It decides what strangers' words may set off: leave a trace of every change.
     logger.warning(
-        "push tool scope set: own_tools_only={} exempt_count={}", scope["own_tools_only"], len(scope["exempt"]),
+        "push tool scope set: own_tools_only={} exempt_count={}",
+        scope["own_tools_only"], None if scope["exempt"] is None else len(scope["exempt"]),
     )
     return scope

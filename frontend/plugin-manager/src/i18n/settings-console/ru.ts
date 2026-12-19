@@ -58,6 +58,7 @@ const messages: SettingsMessages = {
     exempt: 'Плагины без ограничения',
     exemptHint: 'То, о чём они просят, она делает сразу',
     exemptNone: 'Нет',
+    exemptUnread: 'Список сейчас не читается, поэтому изменить его нельзя',
     failed: 'Не сохранено. Попробуйте ещё раз',
   },
   usage: {

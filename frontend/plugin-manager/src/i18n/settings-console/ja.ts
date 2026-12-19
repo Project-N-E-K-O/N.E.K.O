@@ -58,6 +58,7 @@ const messages: SettingsMessages = {
     exempt: '制限しないプラグイン',
     exemptHint: 'ここからのプッシュは、そのまま取りかかります',
     exemptNone: 'なし',
+    exemptUnread: '今は一覧を読み込めないため、変更できません',
     failed: '保存できませんでした。もう一度お試しください',
   },
   usage: {

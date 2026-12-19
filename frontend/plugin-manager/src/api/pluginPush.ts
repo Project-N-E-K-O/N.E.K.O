@@ -5,8 +5,8 @@ import type { ErrorDisplayRequestConfig } from '@/utils/request'
 export interface PushToolScope {
   /** A push only has the pushing plugin's own tools. */
   own_tools_only: boolean
-  /** Ids of the plugins that is not held to. */
-  exempt: string[]
+  /** Ids of the plugins that is not held to; null when the host cannot read them just now. */
+  exempt: string[] | null
 }
 
 // The card says itself what went wrong.

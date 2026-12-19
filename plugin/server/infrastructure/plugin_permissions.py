@@ -139,9 +139,10 @@ KEPT_ON_SOURCE_CHANGE: frozenset[str] = frozenset(
     {LEGACY_DENIED, LEGACY_DENIAL_SUPERSEDED}
 )
 
-# The user's word on whether the plugin's pushes may use every tool (bool; see
-# ``application.plugins.push_tool_scope``). Kept here so that it goes when the
-# grants go; no plugin can ask for it, so it is no permission of the vocabulary.
+# True when the user lets the plugin's pushes use every tool (see
+# ``application.plugins.push_tool_scope``), else absent. Kept here so that it
+# goes when the grants go; no plugin can ask for it, so it is no permission of
+# the vocabulary.
 PUSH_EVERY_TOOL = "push_every_tool"
 
 GRANTS_RESET = "grants_reset"
@@ -722,7 +723,7 @@ class PluginPermissionStore:
             return bool(bound)
 
     def holds_unbound_grant(self, plugin_id: str) -> bool:
-        """Whether the record has no source yet and still grants something."""
+        """Whether the record has no source yet and still grants a permission."""
         with self._lock:
             store = self._ensure_ready()
             record = _compact_permission_record(
@@ -731,7 +732,7 @@ class PluginPermissionStore:
             if not record or PluginSource.from_dict(record.get("source")) is not None:
                 return False
             permissions = record.get("permissions") or {}
-            return record.get(PUSH_EVERY_TOOL) is True or any(
+            return any(
                 isinstance(entry, dict) and entry.get("state") == STATE_GRANTED
                 for entry in permissions.values()
             )
@@ -749,6 +750,10 @@ class PluginPermissionStore:
                 _mark_reset(record, now)
             _drop_for_source_change(record)
             record["source_changed_at"] = now
+        else:
+            # Given while the source was not known (a workbench project has
+            # none): whoever holds the id by now need not be the same plugin.
+            record.pop(PUSH_EVERY_TOOL, None)
         record["source"] = current.to_dict()
         record["updated_at"] = now
         return True
@@ -809,25 +814,31 @@ class PluginPermissionStore:
     def set_push_every_tool(
         self, plugin_id: str, value: bool, *, source: PluginSource | None
     ) -> None:
-        """Record the user's word on the plugin's pushes (``PUSH_EVERY_TOOL``)."""
+        """Give the plugin ``PUSH_EVERY_TOOL``, or take it away."""
         if not plugin_id:
             raise ValueError("plugin_id is required")
         with self._lock:
             store = self._ensure_ready()
 
             def _apply(draft: dict[str, Any]) -> None:
-                record = copy.deepcopy(
-                    self._record_from_snapshot(draft, plugin_id)
-                ) or make_default_permissions_entry()
-                self._apply_source(record, source)
-                record[PUSH_EVERY_TOOL] = value
-                record["updated_at"] = _now()
+                record = copy.deepcopy(self._record_from_snapshot(draft, plugin_id))
+                if value:
+                    record = record or make_default_permissions_entry()
+                    self._apply_source(record, source)
+                    record[PUSH_EVERY_TOOL] = True
+                    record["updated_at"] = _now()
+                elif record is None or record.pop(PUSH_EVERY_TOOL, None) is None:
+                    return
+                # Taking it away leaves ``updated_at``: the record of a plugin
+                # that is gone must not look newer than its removal.
                 self._write_record_into_draft(draft, plugin_id, record)
 
-            self._mutate_store(store, _apply, changed_ids=frozenset({plugin_id}))
+            self._mutate_store(
+                store, _apply, changed_ids=frozenset({plugin_id}), skip_if_unchanged=True
+            )
 
     def push_every_tool_ids(self) -> list[str]:
-        """Plugins with a stored ``PUSH_EVERY_TOOL`` yes, whatever their source is now."""
+        """Plugins whose record has ``PUSH_EVERY_TOOL``, whatever their source is now."""
         with self._lock:
             plugins = self._ensure_ready().snapshot()["plugins"]
         return [

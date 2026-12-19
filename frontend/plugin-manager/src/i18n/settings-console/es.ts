@@ -58,6 +58,7 @@ const messages: SettingsMessages = {
     exempt: 'Complementos sin este límite',
     exemptHint: 'Hace directamente lo que piden',
     exemptNone: 'Ninguno',
+    exemptUnread: 'Ahora no se puede leer la lista, así que no se puede cambiar',
     failed: 'No se guardó. Inténtalo de nuevo',
   },
   usage: {

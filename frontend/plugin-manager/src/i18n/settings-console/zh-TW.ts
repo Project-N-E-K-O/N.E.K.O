@@ -58,6 +58,7 @@ const messages: SettingsMessages = {
     exempt: '不受限制的外掛',
     exemptHint: '它們推來的事，她會直接去辦',
     exemptNone: '沒有',
+    exemptUnread: '名單現在讀不出來，暫時改不了',
     failed: '沒存上，請再試一次',
   },
   usage: {

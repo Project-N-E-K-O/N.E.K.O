@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 import main_logic.omni_offline_client._genai_support as _ofc_genai
 from config.prompts.prompts_sys import (
@@ -29,12 +30,14 @@ from plugin.server.application.plugins import push_tool_scope as setting
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import HostStateStore
 from plugin.server.infrastructure.plugin_permissions import (
+    PUSH_EVERY_TOOL,
     PluginPermissionStore,
     PluginSource,
     forget_permissions_in_draft,
     reset_permissions_for_source_change_in_draft,
 )
 from plugin.server.messaging.proactive_bridge import ProactiveBridge
+from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
 from tests.unit.test_offline_ephemeral_tool_rounds import _seeded, _text_step
 from tests.unit.test_offline_turn_cancellation_e2e import _client, _emitted, _history_shape
 from tests.unit.test_proactive_sm_integration import _make_mgr
@@ -93,7 +96,7 @@ class _Sources(dict):
 
 @pytest.fixture(autouse=True)
 def installed(monkeypatch, tmp_path):
-    """Where each plugin is installed from now; the permission records are real ones on disk."""
+    """Where each plugin is installed from now, also as a directory; the permission records are real ones on disk."""
     sources = _Sources({"memo_reminder": _BUILTIN, "diary": _MARKET, "chat": PluginSource("manual"), "live_chat": _MARKET})
     host = HostStateStore(path=tmp_path / "plugin_host_state.json")
     host.mutate(lambda _draft: None)
@@ -101,6 +104,12 @@ def installed(monkeypatch, tmp_path):
     for module in (permission_service, setting):
         monkeypatch.setattr(module, "permission_store", store)
         monkeypatch.setattr(module, "current_source", sources.get)
+
+    def _config_path(plugin_id):
+        bundled = sources.get(plugin_id) == _BUILTIN
+        return (BUILTIN_PLUGIN_CONFIG_ROOT if bundled else tmp_path) / plugin_id / "plugin.toml"
+
+    monkeypatch.setattr(setting, "get_plugin_config_path", _config_path)
     sources.host = host
     return sources
 
@@ -154,10 +163,41 @@ def test_another_source_under_the_same_id_is_not_exempt(installed, plugin_id, su
     assert setting.every_tool(plugin_id) is (plugin_id == "memo_reminder")
 
 
-def test_the_bundled_default_needs_the_bundled_source(installed):
-    installed["memo_reminder"] = None
+def test_the_bundled_default_needs_the_bundled_copy_and_nothing_else(installed, monkeypatch):
+    # Its install source is not known yet while the first plugins start.
+    monkeypatch.setattr(setting, "current_source", lambda _plugin_id: None)
+    monkeypatch.setattr(permission_service, "current_source", lambda _plugin_id: None)
+    assert setting.every_tool("memo_reminder")
+
+    def _gone(_plugin_id):
+        raise HTTPException(404)
+
+    monkeypatch.setattr(setting, "get_plugin_config_path", _gone)
     assert not setting.every_tool("memo_reminder")
     assert setting.push_tool_scope()["exempt"] == []
+
+
+def test_the_reminders_shipped_here_are_found_as_the_bundled_copy(monkeypatch):
+    """With the real lookup: an id that moved or was renamed would lose its default without a word."""
+    from plugin.server.infrastructure.config_paths import get_plugin_config_path
+
+    monkeypatch.setattr(setting, "get_plugin_config_path", get_plugin_config_path)
+    for plugin_id in setting.BUNDLED_EXEMPT:
+        assert setting.every_tool(plugin_id)
+
+
+def test_a_no_to_the_bundled_reminders_outlives_another_copy_of_them(installed):
+    setting.set_exempt("memo_reminder", False)
+    installed["memo_reminder"] = _MARKET
+    setting.permission_store.sync_source("memo_reminder", _MARKET)
+    setting.set_exempt("memo_reminder", True)  # said of the other copy
+    assert setting.every_tool("memo_reminder")
+    installed.host.mutate(lambda draft: forget_permissions_in_draft(draft, "memo_reminder"))
+    installed["memo_reminder"] = _BUILTIN
+    setting.reset_cache_for_testing()
+    assert not setting.every_tool("memo_reminder")
+    setting.set_exempt("memo_reminder", True)
+    assert setting.every_tool("memo_reminder")
 
 
 @pytest.mark.parametrize("drop", [forget_permissions_in_draft, reset_permissions_for_source_change_in_draft])
@@ -170,43 +210,60 @@ def test_what_drops_the_grants_drops_the_exemption_in_the_same_write(installed, 
     assert setting.push_tool_scope()["exempt"] == ["memo_reminder"]
 
 
-def test_an_exemption_without_a_known_source_is_held_like_a_grant(installed):
-    """A replacement asks this before it takes the id over (``bind_entry_permission_source``)."""
-    installed["chat"] = None
+def test_an_exemption_given_without_a_known_source_ends_with_the_first_known_one(installed):
+    """A workbench project has none, and nothing tells the records when it is removed."""
+    installed["project"] = None
+    setting.set_exempt("project", True)
+    assert setting.every_tool("project")
+    installed["project"] = _MARKET
+    assert not setting.every_tool("project"), "before anything was saved for the new source"
+    setting.permission_store.sync_source("project", _MARKET)
+    installed["project"] = None
+    assert not setting.every_tool("project")
+
+
+def test_taking_it_off_does_not_make_the_record_look_newer(installed):
+    """Grants of a plugin that is gone are dropped by age (``prune_uninstalled_plugin_grants``)."""
     setting.set_exempt("chat", True)
-    assert setting.every_tool("chat")
-    assert setting.permission_store.holds_unbound_grant("chat") is True
+    before = setting.permission_store.read("chat")["updated_at"]
     setting.set_exempt("chat", False)
-    assert setting.permission_store.holds_unbound_grant("chat") is False
+    record = setting.permission_store.read("chat")
+    assert record["updated_at"] == before and PUSH_EVERY_TOOL not in record
 
 
 def test_records_that_cannot_be_read_exempt_nobody(installed):
     setting.set_exempt("diary", True)
     installed.host.path.write_text("{broken", encoding="utf-8")
-    assert not setting.every_tool("diary") and not setting.every_tool("memo_reminder")
-    for act in (setting.push_tool_scope, lambda: setting.set_exempt("chat", True)):
-        with pytest.raises(ServerDomainError):
-            act()
-    setting.set_own_tools_only(False)  # the switch is not kept there
+    assert not setting.every_tool("diary")
+    with pytest.raises(ServerDomainError):
+        setting.set_exempt("chat", True)
+    # The switch is not kept there.
+    assert setting.push_tool_scope() == {"own_tools_only": True, "exempt": None}
+    setting.set_own_tools_only(False)
     assert setting.every_tool("diary")
 
 
-@pytest.mark.parametrize("stored", ["nonsense", {"own_tools_only": "no"}, {}])
+@pytest.mark.parametrize("stored", ["nonsense", {"own_tools_only": "no"}, {"limited": "all"}, {}])
 def test_a_damaged_switch_is_on_and_can_be_set_again(config, stored):
     config.stored = stored
     assert setting.own_tools_only() is True
+    assert setting.every_tool("memo_reminder") is (stored == {} or "limited" not in stored and isinstance(stored, dict))
     setting.set_own_tools_only(False)
     setting.reset_cache_for_testing()
     assert setting.own_tools_only() is False
 
 
 def test_a_switch_that_cannot_be_read_is_on_until_it_can(config):
+    """The user took the reminders off; a failed read must not hand that back, nor a write then lose it."""
+    setting.set_exempt("memo_reminder", False)
     setting.set_own_tools_only(False)
     setting.reset_cache_for_testing()
     config.broken = PermissionError("locked")
-    assert setting.own_tools_only() is True
+    assert setting.own_tools_only() is True and not setting.every_tool("memo_reminder")
+    with pytest.raises(PermissionError):
+        setting.set_own_tools_only(True)
     config.broken = None
-    assert setting.own_tools_only() is False
+    assert setting.push_tool_scope() == {"own_tools_only": False, "exempt": []}
 
 
 def test_a_failed_write_of_the_switch_changes_nothing(config):
@@ -252,8 +309,12 @@ async def test_the_route_reads_and_changes_it_and_refuses_a_change_without_a_tok
         assert (await http.post(url, json={"own_tools_only": False})).status_code == 500
         config.broken = None
         installed.host.path.write_text("{broken", encoding="utf-8")
-        assert (await http.get(url)).status_code >= 500
         assert (await http.post(url, json={"add": ["diary"]})).status_code >= 500
+        # What was saved is not called a failure because of records it is not kept in.
+        for value in (False, True):
+            answer = await http.post(url, json={"own_tools_only": value})
+            assert (answer.status_code, answer.json()) == (200, {"own_tools_only": value, "exempt": None})
+        assert (await http.get(url)).json() == {"own_tools_only": True, "exempt": None}
 
 
 # ── From the push to the callback ───────────────────────────────────────────

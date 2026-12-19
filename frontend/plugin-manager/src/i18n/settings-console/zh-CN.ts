@@ -58,6 +58,7 @@ const messages: SettingsMessages = {
     exempt: '不受限制的插件',
     exemptHint: '它们推来的事，她会直接去办',
     exemptNone: '没有',
+    exemptUnread: '名单现在读不出来，暂时改不了',
     failed: '没存上，请再试一次',
   },
   usage: {

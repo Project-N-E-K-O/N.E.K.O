@@ -11,8 +11,9 @@
           @change="(value: string | number | boolean) => save({ own_tools_only: value === true })"
         />
       </SettingRow>
-      <SettingRow v-if="scope.own_tools_only" :name="w('pushes.exempt')" :hint="w('pushes.exemptHint')">
+      <SettingRow v-if="scope.own_tools_only" :name="w('pushes.exempt')" :hint="scope.exempt ? w('pushes.exemptHint') : w('pushes.exemptUnread')">
         <el-select
+          v-if="scope.exempt"
           :model-value="scope.exempt"
           multiple
           filterable
