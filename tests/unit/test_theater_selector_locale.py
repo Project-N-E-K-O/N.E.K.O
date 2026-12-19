@@ -298,6 +298,16 @@ _CAST_EMPTY_LIST_SCENARIO = r"""async function run() {
   await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
   assert.ok(!requests.some(r => /character_id=cat_a/.test(r.url)), '重读不得再用当前角色');
   assert.equal(element('#theater-inline-feedback').hidden, true, '按登台角色重读不得报错');
+  // 详情区随空列表隐藏，但选角控件不在详情区里，仍保持可见且可用。
+  assert.equal(element('#theater-detail-content').hidden, true, '空列表应隐藏详情区');
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  assert.equal(toggle.hidden, false, '空列表时选角开关仍应可见');
+  assert.equal(toggle.disabled, false, '空列表时选角开关仍应可操作');
+  assert.equal(toggle.checked, true);
+  assert.equal(select.hidden, false, '空列表时登台角色下拉仍应可见');
+  assert.equal(select.disabled, false, '空列表时登台角色下拉仍应可操作');
+  assert.equal(select.value, 'cast_b');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """

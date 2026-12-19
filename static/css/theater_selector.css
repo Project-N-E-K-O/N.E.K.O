@@ -578,14 +578,15 @@ min-height:0}
   gap: 10px;
 }
 
-/* 选角开关：默认只显示开关本身，打开后才在同行露出登台角色下拉 */
+/* 选角开关：默认只显示开关本身，打开后才在同行露出登台角色下拉。
+   它位于左侧剧本库标题区，不随详情区（空剧本列表时隐藏）一起消失。 */
 .theater-cast-field {
   flex: 1 0 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  margin: 0 0 6px;
+  margin: 0;
   color: var(--nk-ink-2);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);

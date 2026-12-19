@@ -1,6 +1,7 @@
 """Verify static frontend contracts after theater moved into N.E.K.O capsules."""  # noqa: DOCSTRING_CJK
 
 import json
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -658,6 +659,72 @@ def test_selector_renders_only_without_market_parameter():
     )
     assert "data-theater-selector-app" in html
     assert "theater-market-connection" not in html
+
+
+_VOID_HTML_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+    "param", "source", "track", "wbr",
+})
+
+
+class _ElementAncestors(HTMLParser):
+    """Collect each element's ancestor attributes to assert template nesting."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, dict[str, str | None]]] = []
+        self.ancestors: dict[str, list[dict[str, str | None]]] = {}
+        self.attributes: dict[str, dict[str, str | None]] = {}
+
+    def _record(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+        attributes = dict(attrs)
+        node_id = attributes.get("id")
+        if node_id:
+            self.ancestors[node_id] = [dict(item) for _tag, item in self.stack]
+            self.attributes[node_id] = attributes
+        if tag in _VOID_HTML_TAGS:
+            return False
+        self.stack.append((tag, attributes))
+        return True
+
+    def handle_starttag(self, tag, attrs):
+        self._record(tag, attrs)
+
+    def handle_startendtag(self, tag, attrs):
+        self._record(tag, attrs)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
+
+
+def test_cast_controls_stay_outside_the_story_dependent_detail_panel():
+    """With no story for the cast character, hiding the detail panel must not hide casting."""
+
+    rendered = Environment(autoescape=True).from_string(_source("templates/theater.html")).render(
+        request=SimpleNamespace(query_params={}), static_asset_version="test",
+    )
+    parser = _ElementAncestors()
+    parser.feed(rendered)
+    cast_ancestors = parser.ancestors["theater-cast-field"]
+    ancestor_ids = [item.get("id") for item in cast_ancestors]
+    ancestor_classes = {
+        name
+        for item in cast_ancestors
+        for name in str(item.get("class") or "").split()
+    }
+    assert "theater-detail-content" not in ancestor_ids
+    assert "theater-empty-state" not in ancestor_ids
+    assert "theater-story-library" in ancestor_classes
+    assert "theater-library-heading" in ancestor_classes
+    assert "hidden" not in parser.attributes["theater-cast-field"]
+    assert "hidden" in parser.attributes["theater-detail-content"]
+    for control_id in ("theater-cast-toggle", "theater-cast-select"):
+        assert "theater-cast-field" in [
+            item.get("id") for item in parser.ancestors[control_id]
+        ]
 
 
 def test_selector_title_bar_has_shared_window_controls():

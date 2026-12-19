@@ -65,6 +65,12 @@
                         <button type="button" class="theater-icon-action nk-btn nk-btn--secondary nk-btn--sm" id="theater-import-btn" data-i18n="theater.importStory">导入剧本</button>
                     </div>
                     <input id="theater-import-input" type="file" accept="application/json,.json" hidden>
+                    <!-- 选角开关默认关闭；打开并选择后，演绎、进度和档案都归属所选角色（#4548）。
+                         放在详情区外：没有任何可选剧本时也要能关闭选角或回到当前角色继续管理记忆。 -->
+                    <div class="theater-cast-field" id="theater-cast-field">
+                        <label class="theater-cast-toggle" for="theater-cast-toggle"><input type="checkbox" id="theater-cast-toggle"><span data-i18n="theater.castToggle">指定登台角色</span></label>
+                        <select id="theater-cast-select" data-i18n-aria="theater.castLabel" aria-label="登台角色" hidden></select>
+                    </div>
                 </div>
                 <div class="theater-story-list" id="theater-story-list" role="listbox" aria-label="选择小剧场故事" data-i18n-aria="theater.storyListAria"></div>
                 <div class="theater-empty-state" id="theater-empty-state" hidden>
@@ -86,11 +92,6 @@
                         </div>
                         <div class="theater-detail-actions" aria-label="剧本操作" data-i18n-aria="theater.storyActionsAria">
                             <p class="theater-session-hint" id="theater-session-hint" role="status" aria-live="polite"></p>
-                            <!-- 选角开关默认关闭；打开并选择后，演绎、进度和档案都归属所选角色（#4548）。 -->
-                            <div class="theater-cast-field" id="theater-cast-field">
-                                <label class="theater-cast-toggle" for="theater-cast-toggle"><input type="checkbox" id="theater-cast-toggle"><span data-i18n="theater.castToggle">指定登台角色</span></label>
-                                <select id="theater-cast-select" data-i18n-aria="theater.castLabel" aria-label="登台角色" hidden></select>
-                            </div>
                             <!-- 演绎统一使用固定预算，旧存档兼容由后端处理。 -->
                             <button type="button" class="theater-primary nk-btn nk-btn--secondary" id="theater-start-btn" data-i18n="theater.start">开始</button>
                             <button type="button" class="theater-primary nk-btn nk-btn--secondary" id="theater-continue-btn" data-i18n="theater.continueSession">继续</button>
