@@ -469,7 +469,8 @@ def test_chat_export_preview_uses_named_windows_and_pin_contract():
     assert window_chrome
     assert "exportPreviewAssetVersion = getCurrentExportAssetVersion()" in script
     assert "function getVersionedExportAssetUrl(path: string)" in script
-    assert "getVersionedExportAssetUrl('/static/css/window_controls.css')" in script
+    assert "'<link rel=\"stylesheet\" href=\"' + getVersionedExportAssetUrl(path) + '\">'" in script
+    assert "buildStylesheetHtml('/static/css/window_controls.css')" in script
     assert "getVersionedExportAssetUrl('/static/js/window_controls.js')" in script
     assert "script.src = getVersionedExportAssetUrl('/static/js/window_controls.js')" in script
     assert 'data-neko-window-control="pin"' in script

@@ -4395,7 +4395,7 @@ async def test_pregame_context_ai_human_message_keeps_watermark(monkeypatch):
     )
 
     human_message = captured["messages"][1]
-    # The closing watermark must end the human message, with the original recent records above it.
+    # The closing line must end the human message, with the original recent records above it.
     assert human_message.content.endswith(PREGAME_CONTEXT_INPUT_WATERMARK)
     assert "昨天一起聊了很久" in human_message.content
 

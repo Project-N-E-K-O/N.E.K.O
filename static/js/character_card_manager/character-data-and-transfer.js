@@ -2100,7 +2100,7 @@ function _showMoliliImportDialog(preview, archiveB64) {
         nameInput.type = 'text';
         nameInput.value = suggestedName;
         nameInput.maxLength = 50;
-        nameInput.className = 'ccm-modal-input nk-input';
+        nameInput.className = 'ccm-modal-input nk-field';
         nameInput.addEventListener('focus', () => { createRadio.checked = true; });
         createLabel.appendChild(nameInput);
 

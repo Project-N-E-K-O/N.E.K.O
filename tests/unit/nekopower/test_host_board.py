@@ -970,7 +970,6 @@ async def test_the_form_of_a_new_session_is_filled_in_by_one_call(host, tmp_path
     ((tier, messages),) = host._decision_llm.calls
     assert tier == TIER_SESSION_DRAFT
     system, user = (message["content"] for message in messages)
-    # What the free tier knows a request of the host by.
     assert system.startswith("You are an agentic automation assessment agent, ")
     # The same words the review is told of a card's lines in, and every preset there is, by the names a model reads.
     from config.prompts import prompts_nekopower_presets as presets

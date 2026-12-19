@@ -102,17 +102,14 @@ export function injectStyle(assets: DashboardGuideHost['assets']) {
       max-width: min(520px, calc(100vw - 180px));
       min-height: 34px;
       box-sizing: border-box;
-      padding: 7px 14px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      border-radius: 8px;
-      background: rgba(19, 28, 40, 0.9);
-      box-shadow:
-        0 12px 32px rgba(12, 18, 26, 0.22),
-        inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      color: #fff8ef;
-      font-size: 13px;
-      font-weight: 700;
-      line-height: 1.3;
+      padding: 7px 16px;
+      border: var(--nk-stroke) solid var(--nk-line-strong);
+      border-radius: var(--nk-r-pill);
+      background: var(--nk-glass-sky);
+      box-shadow: var(--nk-shadow-2);
+      color: var(--nk-ink-sky);
+      font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
+      letter-spacing: var(--nk-track);
       text-align: center;
       overflow-wrap: anywhere;
       pointer-events: none;
@@ -126,7 +123,6 @@ export function injectStyle(assets: DashboardGuideHost['assets']) {
         padding 420ms var(--yui-guide-plugin-control-banner-emphasis-ease),
         font-size 420ms var(--yui-guide-plugin-control-banner-emphasis-ease),
         transform 420ms var(--yui-guide-plugin-control-banner-emphasis-ease);
-      backdrop-filter: blur(10px) saturate(1.08);
     }
 
     #${ROOT_ID} .yui-guide-plugin-control-banner.is-visible {
@@ -151,9 +147,9 @@ export function injectStyle(assets: DashboardGuideHost['assets']) {
       width: 8px;
       height: 8px;
       flex: 0 0 auto;
-      border-radius: 999px;
-      background: #38d6bb;
-      box-shadow: 0 0 0 4px rgba(56, 214, 187, 0.18);
+      border-radius: 50%;
+      background: var(--nk-dot-ok);
+      box-shadow: 0 0 0 4px var(--nk-ok-soft);
     }
 
     #${ROOT_ID} .yui-guide-plugin-backdrop {

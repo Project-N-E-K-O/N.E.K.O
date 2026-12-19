@@ -98,7 +98,7 @@ class Fragment:
         if self.read() is None:
             return None
         # No quotations or page identifiers leave the reading.
-        data = {key: verdict[key] for key in ("setup", "line", "relation")}
+        data = {key: verdict[key] for key in ("setup", "line")}
         self._publish_verdict(data)
         return self.read()
 

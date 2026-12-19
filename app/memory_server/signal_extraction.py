@@ -880,7 +880,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 # convert_to_messages accepts only lists, no JSON decoding (contract since PR #547).
                 # The previous json.dumps hit isinstance(data, list)==False and returned [] directly,
                 # giving messages=[] and an empty _format_conversation output. The Stage-1 prompt
-                # then had no text between ======以下为对话====== and ======以上为对话======, so the LLM correctly
+                # then had no conversation text, so the LLM correctly
                 # returned [], silently skipping all fact extraction and subsequent Stage-2 evidence work.
                 messages = await _unread_messages(name, 'a', convert_to_messages(message_dicts))
                 if not messages:

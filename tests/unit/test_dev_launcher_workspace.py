@@ -237,9 +237,9 @@ def _build_outputs(repo: Path) -> None:
             _write(repo / directory / name, {})
 
 
-def test_distribution_script_installs_once_and_returns_failure(tmp_path):
-    # Run the actual platform wrapper. On Windows a nested batch command can
-    # report an error to the console but lose the exit code after popd.
+@pytest.fixture
+def distribution_build(tmp_path):
+    # Run the actual platform wrapper with prebuilt outputs and a stub npm.
     repo = tmp_path / "source tree"
     _build_outputs(repo)
     for project in FRONTEND_WORKSPACES:
@@ -291,6 +291,13 @@ def test_distribution_script_installs_once_and_returns_failure(tmp_path):
         env["PATH"] = os.pathsep.join([str(repo), os.defpath])
         command = ["bash", str(script)]
 
+    return repo, command, env
+
+
+def test_distribution_script_installs_once_and_returns_failure(tmp_path, distribution_build):
+    # On Windows a nested batch command can report an error to the console
+    # but lose the exit code after popd.
+    repo, command, env = distribution_build
     builds = [
         "run build-only --workspace=frontend/plugin-manager",
         "run build --workspace=frontend/react-neko-chat",
@@ -306,6 +313,26 @@ def test_distribution_script_installs_once_and_returns_failure(tmp_path):
         assert log.read_text(encoding="ascii").splitlines() == expected
         if os.name == "nt":
             assert (repo / "static/yui-origin/expressions/表情.exp3.json").read_bytes() == b"{}"
+
+
+@pytest.mark.parametrize("kind", ["missing", "empty", "directory"])
+def test_distribution_script_rejects_invalid_plugin_output(tmp_path, distribution_build, kind):
+    repo, command, env = distribution_build
+    output = repo / PLUGIN / "dist/index.html"
+    output.unlink()
+    if kind == "empty":
+        output.touch()
+    elif kind == "directory":
+        output.mkdir()
+
+    completed = subprocess.run(
+        [*command, "--deps-ready"], cwd=tmp_path, env=env, capture_output=True, timeout=30
+    )
+    assert completed.returncode != 0, completed
+    assert b"index.html" in completed.stdout + completed.stderr, completed
+    assert (repo / "npm.log").read_text(encoding="ascii").splitlines() == [
+        "run build-only --workspace=frontend/plugin-manager"
+    ]
 
 
 def test_local_build_installs_once_and_validates_outputs(tmp_path, monkeypatch):

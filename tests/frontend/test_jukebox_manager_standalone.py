@@ -286,7 +286,7 @@ def test_jukebox_web_manager_drag_starts_only_from_header(mock_page: Page):
 
 @pytest.mark.frontend
 def test_jukebox_manager_popup_requests_browser_resizable():
-    assert "'width=480,height=600,resizable=yes'" in JUKEBOX_SCRIPT
+    assert "`width=${width},height=${height},resizable=yes`" in JUKEBOX_SCRIPT
 
 
 @pytest.mark.frontend

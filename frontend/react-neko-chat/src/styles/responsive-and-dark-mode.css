@@ -491,23 +491,6 @@
   opacity: 0.85;
 }
 
-[data-theme="dark"] .neko-chat-tooltip {
-  border-color: rgba(166, 214, 246, 0.38);
-  background:
-    linear-gradient(145deg, rgba(31, 47, 65, 0.94), rgba(13, 24, 37, 0.96)),
-    rgba(15, 27, 41, 0.94);
-  color: rgba(244, 250, 255, 0.98);
-  box-shadow:
-    0 9px 24px rgba(7, 18, 31, 0.24),
-    0 2px 7px rgba(7, 18, 31, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
-}
-
-[data-theme="dark"] .neko-chat-tooltip::after {
-  background: rgba(20, 34, 49, 0.98);
-  border-color: rgba(166, 214, 246, 0.34);
-}
-
 [data-theme="dark"] .compact-export-history-scroll {
   scrollbar-width: none;
 }

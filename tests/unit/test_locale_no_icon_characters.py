@@ -20,9 +20,6 @@ LOCALES = Path(__file__).resolve().parents[2] / "static" / "locales"
 PICTOGRAPH = "[\u2190-\u21ff\u2300-\u23ff\u25a0-\u27bf\u2900-\u297f\u2b00-\u2bff\U0001f000-\U0001faff]"
 AT_AN_END = re.compile(rf"^\s*{PICTOGRAPH}|{PICTOGRAPH}\ufe0f?\s*$")
 
-# Plain-text channels that have no place for an icon element yet: the status toast (and the
-# chat line some errors are copied into). Remove an entry once its surface draws the icon.
-STATUS_TOAST_TEXT = ("errors.", "achievement.unlocked", "app.screenRecordingPermissionDenied")
 # Not icons: developer console output, "Lv.3 (up arrow)", and the note she hums at the end of a line.
 NOT_ICONS = ("console.", "agent.taskOutcome.leveledUp", "badminton.mood.happySuffix", "tutorial.yuiGuide.lines.")
 
@@ -44,6 +41,17 @@ def test_translations_do_not_start_or_end_with_an_icon_character(locale):
     found = [
         f"{path}: {text!r}"
         for path, text in _strings(data)
-        if AT_AN_END.search(text) and not path.startswith(STATUS_TOAST_TEXT + NOT_ICONS)
+        if AT_AN_END.search(text) and not path.startswith(NOT_ICONS)
     ]
     assert not found, "icon characters inside translations:\n" + "\n".join(found)
+
+
+def test_every_status_code_with_a_notice_mark_has_a_translation():
+    # The mark in front of the status toast is picked by code (STATUS_KIND_BY_CODE). A code
+    # that was renamed or dropped would silently fall back to the plain paw.
+    bootstrap = (LOCALES.parent / "i18n-i18next.js").read_text(encoding="utf-8")
+    table = bootstrap.split("const STATUS_KIND_BY_CODE = {", 1)[1].split("\n    };", 1)[0]
+    codes = re.findall(r"'([A-Z0-9_]+)'", table)
+    errors = json.loads((LOCALES / "en.json").read_text(encoding="utf-8"))["errors"]
+    assert codes and len(codes) == len(set(codes))
+    assert [code for code in codes if code not in errors] == []

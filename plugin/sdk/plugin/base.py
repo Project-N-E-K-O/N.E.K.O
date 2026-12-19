@@ -459,7 +459,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
             "entry_id": entry_id,
         })
 
-    def register_static_ui(self, directory: str = "static", *, index_file: str = "index.html", cache_control: str = "public, max-age=3600") -> bool:
+    def register_static_ui(self, directory: str = "static", *, index_file: str = "index.html", cache_control: str = "no-cache") -> bool:
         static_dir = self.config_dir / directory
         index_path = static_dir / index_file
         if not static_dir.is_dir() or not index_path.is_file():

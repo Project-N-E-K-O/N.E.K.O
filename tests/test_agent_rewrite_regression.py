@@ -2225,7 +2225,8 @@ def test_tutorial_lifecycle_modules_export_reusable_controllers():
     assert "CSS.escape(value)" in ensure_styles_block
     assert "`#${escapeCssId(this.buttonId)}`" in ensure_styles_block
     assert "${selector}:hover" in ensure_styles_block
-    assert "html[data-theme='dark'] ${selector}" in ensure_styles_block
+    # Colours come from the design tokens, so one rule serves both themes.
+    assert "var(--nk-surface-solid)" in ensure_styles_block
     assert "#neko-tutorial-skip-btn:hover" not in ensure_styles_block
 
     for expected in (

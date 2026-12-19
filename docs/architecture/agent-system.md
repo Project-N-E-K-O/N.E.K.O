@@ -11,11 +11,11 @@ Two terms are used throughout: a **commission** is one thing the character hande
 ```text
 Main Server                                   Agent Server (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ NekoPower host (nekopower/host/)  │
+│ LLMSessionManager         │  ASGI / HTTP    │ NekoPower host (nekopower/host/)  │
 │  tools: dispatch_task     │ ──────────────> │  ├─ task brain                   │
 │         query_tasks       │ <── receipt ─── │  │   ledger · decision model     │
 │ cross_server.py           │                 │  ├─ task agent manager           │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ capability gateway           │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ capability gateway           │
 │ pending_agent_callbacks   │ ─ turn check ─> │  └─ permissions                  │
 │                           │ <── reports ─── │ embedded plugin service (:48916) │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -186,7 +186,7 @@ When a commission begins or stops occupying `keyboard_mouse` or visible `browser
 
 ## Reports back to the conversation
 
-Every report is written to the ledger's outbox first and then sent to the Main Server over ZeroMQ. A failed send is retried after one second, doubling up to five minutes. Reports that an earlier process left unsent go out when the host is next used.
+Every report is written to the ledger's outbox first and then sent to the Main Server through the event bridge. A failed send is retried after one second, doubling up to five minutes. Reports that an earlier process left unsent go out when the host is next used.
 
 | Outbox kind | Meaning | Sent as |
 |---|---|---|
@@ -218,7 +218,7 @@ The check has no authority of its own. A commission is filed only because the ch
 
 ## Transport map
 
-HTTP carries control and queries on `127.0.0.1:48915`; the embedded plugin service listens on `127.0.0.1:48916`. Events use synchronous ZeroMQ sockets on background receive threads, which also works with the Windows Proactor event loop.
+The [merged launcher](/architecture/three-servers) normally delivers internal requests over ASGI and events on the shared loop. In separate processes, control and queries use HTTP on `127.0.0.1:48915` and events use the ZeroMQ sockets below. Background threads handle synchronous receives on Windows Proactor. The embedded plugin service keeps its HTTP listener on `127.0.0.1:48916`.
 
 | Default address | Pattern | Direction | Purpose |
 |---|---|---|---|
@@ -256,7 +256,7 @@ Managers and the Agent Server initialize these switches off. Persisted runtime i
 |---|---|
 | Task tools and their handlers | `main_logic/core/tool_calling.py`, `config/prompts/prompts_task_tools.py` |
 | Turn-end trigger for the turn check | `main_logic/cross_server.py` |
-| ZeroMQ bridge and ACK/retry | `main_logic/agent_event_bus.py` |
+| Event bridge and ACK/retry | `main_logic/agent_event_bus.py` |
 | Dispatch, query, turn check | `nekopower/host/task_brain.py` |
 | Plugin selection and the decision model | `nekopower/host/selection.py`, `decision.py` |
 | Ledger, outbox, reports, growth | `nekopower/host/ledger/`, `outbox.py`, `reports.py`, `growth.py` |

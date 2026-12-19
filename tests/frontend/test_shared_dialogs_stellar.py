@@ -27,6 +27,7 @@ HOME_HEAD = (
     "<link rel='stylesheet' href='/static/css/index.css'>"
     "<link rel='stylesheet' href='/static/css/dark-mode.css'>"
     "<link rel='stylesheet' href='/static/css/neko-ui.css'>"
+    "<link rel='stylesheet' href='/static/css/visit-dialogs.css'>"
     "<script src='/static/neko-ui.js'></script>"
 )
 HOSTS = {
@@ -802,3 +803,38 @@ def test_autostart_prompt_drops_its_sticker_before_its_buttons_in_a_low_window(p
     )
     assert state == {"reachable": [True, True, True], "sticker": "none", "inWindow": True, "message": True}
     _close_all(page)
+
+
+@pytest.mark.frontend
+def test_hidden_still_hides_library_buttons(page: Page) -> None:
+    """The library gives buttons a display of their own; ``hidden`` has to win over it.
+
+    Uses the real retake button: an uploaded picture has nothing to retake, and the
+    cropper says so by setting ``hidden``.
+    """
+    markup = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+    retake = re.search(r'<button[^>]*id="avatar-cropper-retake"[^>]*>', markup).group(0)
+    assert "nk-btn" in retake
+    page.set_content(f"{retake}retake</button><button class='nk-iconbtn'>x</button>")
+    for sheet in ("neko-ui.css", "chat-media-popups.css"):
+        page.add_style_tag(path=str(ROOT / "static/css" / sheet))
+    shown = "() => [...document.querySelectorAll('button')].map((b) => b.checkVisibility())"
+    page.evaluate("() => document.querySelectorAll('button').forEach((b) => { b.hidden = false; })")
+    assert page.evaluate(shown) == [True, True]
+    page.evaluate("() => document.querySelectorAll('button').forEach((b) => { b.hidden = true; })")
+    assert page.evaluate(shown) == [False, False]
+
+
+@pytest.mark.frontend
+def test_popup_close_falls_back_to_one_cross(page: Page) -> None:
+    """An icon placeholder nobody filled gets a cross; a button that already shows one does not get a second."""
+    buttons = "".join(
+        f"<button class='nk-popup__close'>{inner}</button>"
+        for inner in ("<svg class='nk-icon' data-nk-icon='x'></svg>", "×", "<svg class='nk-icon'><path d='M0 0h9'/></svg>")
+    )
+    page.set_content(buttons)
+    page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
+    crosses = page.evaluate(
+        "() => [...document.querySelectorAll('button')].map((b) => getComputedStyle(b, '::before').content)"
+    )
+    assert crosses == ['"×"', "none", "none"]

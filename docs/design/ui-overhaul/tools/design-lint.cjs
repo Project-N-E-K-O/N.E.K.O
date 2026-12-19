@@ -117,8 +117,6 @@ const SCROLLBAR_EXCEPTIONS = [
     match: ['body.nk-standalone-page ::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent'] },
   { file: 'static/css/survey-modal.css', count: 2, why: SCROLLBAR_LEFTOVER,
     match: ['scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent'] },
-  { file: 'static/css/toast_window.css', count: 7, why: SCROLLBAR_LEFTOVER,
-    match: ['.prominent-notice-body::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent', 'scrollbar-gutter: stable'] },
   { file: 'static/css/touch-config.css', count: 4, why: SCROLLBAR_LEFTOVER,
     match: ['scrollbar-width: thin', 'scrollbar-color: var(--tc-line-strong) transparent'] },
   { file: 'static/css/visit_persona_window.css', count: 7, why: SCROLLBAR_LEFTOVER,

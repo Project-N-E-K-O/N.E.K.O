@@ -1167,6 +1167,7 @@ body.nk-standalone-page,
 :root .nk-btn--primary:active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .nk-btn[disabled] { opacity: .45; pointer-events: none; }
 :root .nk-btn--primary.is-just-lit[disabled] { opacity: 1; }
+:root :is(.nk-btn, .nk-iconbtn)[hidden] { display: none; }   /* 上面写了 display，会盖过浏览器自带的 [hidden] */
 :root .nk-btn--sm { height: 32px; padding: 0 14px; font-size: var(--nk-fs-sm); --nk-btn-r: 16px; }
 :root .nk-btn--lg { height: 48px; padding: 0 28px; font-size: var(--nk-fs-lg); --nk-btn-r: 24px; }
 :root .nk-btn--block { display: flex; width: 100%; }
@@ -2091,6 +2092,49 @@ body.nk-standalone-page,
 .nk-scrim { position: fixed; inset: 0; background: var(--nk-scrim); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); z-index: var(--nk-z-dialog); display: grid; place-items: center; }
 .nk-dialog { width: min(480px, calc(100vw - 32px)); padding: var(--nk-s-6); }
 .nk-dialog__actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: var(--nk-s-6); }
+
+/* ---------- 小弹窗 ----------
+   贴着她的小弹窗、提示卡、引导卡片（规矩 5）：整块是晴空，标题旁一颗星，内容放进 .nk-card，一屏只有一颗主按钮。
+     <div class="nk-popup nk-glass--sky" role="dialog">
+       <header class="nk-popup__head"><i class="nk-star nk-star--mark"></i><h2 class="nk-popup__title">标题</h2>
+         <button class="nk-popup__close" type="button">登记表的 x</button></header>
+       <div class="nk-card nk-popup__body">内容</div>
+       <p class="nk-popup__say">一句说明（可以没有）</p>
+       <footer class="nk-popup__foot"><button class="nk-btn nk-btn--ghost">取消</button><button class="nk-btn nk-btn--primary">做这件事</button></footer>
+     </div>
+   位置、宽度、层级由用它的地方写；进场加 nk-surface-enter（上面那一类），离场用 NekoUI.playLeave。
+   --sm 是更小的一档（引导卡片）。主题包的 --nts-modal-* 优先。 */
+.nk-popup {
+  --nk-refract-opacity: var(--nk-menu-refract-opacity, .2);
+  box-sizing: border-box; display: flex; flex-direction: column; min-width: 0; padding: 18px 16px 16px;
+  border: var(--nk-stroke) solid var(--nts-modal-border, var(--nk-line-strong)); border-radius: var(--nts-modal-radius, var(--nk-r-panel));
+  background: var(--nts-modal-bg, var(--nk-glass-sky)); color: var(--nts-modal-text, var(--nk-ink)); box-shadow: var(--nk-shadow-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font); letter-spacing: var(--nk-track); text-align: left;
+}
+.nk-popup:focus, .nk-popup:focus-visible { outline: none; }
+:root :is(.nk-popup, .nk-popup__head, .nk-popup__foot, .nk-popup__row, .nk-popup__close)[hidden] { display: none; }
+.nk-popup--sm { padding: 16px 14px 14px; border-radius: var(--nts-modal-radius, var(--nk-r-popup)); }
+.nk-popup__head { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; padding: 0 4px 14px 8px; }
+.nk-popup--sm > .nk-popup__head { padding: 0 8px 12px 6px; }
+.nk-popup--sm > .nk-popup__body { padding: 14px 16px; }
+.nk-popup__head > .nk-star { width: 18px; height: 18px; }
+.nk-popup__title { flex: 1 1 auto; min-width: 0; margin: 0; color: inherit; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
+.nk-popup__close {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 50%;
+  background: transparent; color: var(--nk-ink-2); cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+.nk-popup__close > .nk-icon { grid-area: 1 / 1; width: 16px; height: 16px; }
+.nk-popup__close:has(> svg:empty)::before { content: "\d7"; grid-area: 1 / 1; font: 400 20px/1 var(--nk-font); }   /* 图标占位没被填上时的后备 */
+.nk-popup__close:hover { background: var(--nk-glass-raise); border-color: var(--nk-line); color: var(--nk-ink); box-shadow: var(--nk-hover-ring); }
+.nk-popup__close:active { transform: scale(var(--nk-press-sm)); }
+:root .nk-popup__close:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; box-shadow: none; }
+.nk-popup__body { box-sizing: border-box; flex: 0 1 auto; min-height: 0; margin: 0; padding: 14px 18px; border-radius: var(--nk-r-card); overflow: hidden auto; overflow-wrap: anywhere; overscroll-behavior: contain; color: var(--nts-modal-text, var(--nk-ink)); }
+.nk-popup__say { margin: 14px 8px 0; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-track); overflow-wrap: anywhere; }
+.nk-popup__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: none; padding: 14px 6px 0; }
+/* 一行「名字……状态」，行与行之间只用细线 */
+.nk-popup__row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 46px; padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent); }
+.nk-popup__row:last-child { border-bottom: 0; }
 
 /* ---------- 共用弹窗（static/common_dialogs.js：showAlert / showConfirm / showPrompt / showDecisionPrompt） ----------
    弹窗的结构和旧样子写在 common_dialogs.js 里，哪个页面都能用；这里把它画成晴窗 / 星辉的样子。

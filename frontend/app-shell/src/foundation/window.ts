@@ -117,7 +117,7 @@ interface FoundationGlobals extends SessionGlobals, GameGlobals, TerminalGlobals
     reactChatWindowHost?: ChatHost;
     showSurveyModal(data: Survey): Promise<{ action: string; answers: Record<string, unknown> } | undefined>;
     showProminentNotice(options: Notice): Promise<unknown>;
-    showStatusToast: ((message: string, ms?: number, options?: { priority?: number }) => void)
+    showStatusToast: ((message: string, ms?: number, options?: { priority?: number; important?: boolean; kind?: 'success' | 'warn' | 'error'; i18nKey?: string }) => void)
         & { __nekoDomStatusToast?: boolean };
     nekoLocalMutationSecurity?: {
         peekCachedToken?(): string | null;

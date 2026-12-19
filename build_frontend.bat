@@ -114,7 +114,8 @@ echo [build_frontend] all production frontend projects built successfully.
 exit /b 0
 
 :check_output
-if exist "%~1\" (
+rem A trailing backslash alone can match a regular file in cmd.exe.
+if exist "%~1\*" (
   echo [build_frontend] expected a file: "%~1"
   exit /b 1
 )

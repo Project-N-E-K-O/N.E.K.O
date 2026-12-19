@@ -172,6 +172,7 @@ export function init(): void {
     // ======================== Ensure DOM ========================
     function ensureOverlay() {
         if (overlay) return;
+        loadStandaloneAssets();
 
         overlay = document.createElement('div');
         overlay.id = 'crop-overlay';
@@ -182,22 +183,22 @@ export function init(): void {
 
         // ---- Top bar ----
         topBar = document.createElement('div');
-        topBar.className = 'crop-topbar';
+        topBar.className = 'crop-topbar nk-glass--sky';
 
         tabScreenshot = document.createElement('button');
-        tabScreenshot.className = 'crop-tab crop-tab-active';
+        tabScreenshot.className = 'crop-tab nk-btn nk-btn--ghost nk-btn--sm crop-tab-active';
         tabScreenshot.type = 'button';
         tabScreenshot.textContent = tr('chat.cropTabScreenshot', '\u622A\u56FE');
         tabScreenshot.addEventListener('click', function () { switchTab('screenshot'); });
 
         tabHideNeko = document.createElement('button');
-        tabHideNeko.className = 'crop-tab';
+        tabHideNeko.className = 'crop-tab nk-btn nk-btn--ghost nk-btn--sm';
         tabHideNeko.type = 'button';
         tabHideNeko.textContent = tr('chat.cropTabHideNeko', '\u9690\u85CFNEKO');
         tabHideNeko.addEventListener('click', function () { switchTab('hideNeko'); });
 
         var tabCancel = document.createElement('button');
-        tabCancel.className = 'crop-tab crop-tab-cancel';
+        tabCancel.className = 'crop-tab nk-btn nk-btn--ghost nk-btn--sm crop-tab-cancel';
         tabCancel.type = 'button';
         tabCancel.textContent = tr('chat.cropTabCancel', '\u53D6\u6D88');
         tabCancel.addEventListener('click', cancelAll);
@@ -243,7 +244,7 @@ export function init(): void {
         workspace.appendChild(selectionBox);
 
         selectionBadge = document.createElement('div');
-        selectionBadge.className = 'crop-selection-badge';
+        selectionBadge.className = 'crop-selection-badge nk-glass--sky';
         selectionBadge.style.display = 'none';
         workspace.appendChild(selectionBadge);
 
@@ -258,7 +259,7 @@ export function init(): void {
         workspace.appendChild(crosshairY);
 
         pointerBadge = document.createElement('div');
-        pointerBadge.className = 'crop-pointer-badge';
+        pointerBadge.className = 'crop-pointer-badge nk-glass--sky';
         pointerBadge.style.display = 'none';
         workspace.appendChild(pointerBadge);
 
@@ -815,7 +816,9 @@ export function init(): void {
         if (selectionBox) selectionBox.classList.remove('crop-selection-box--drawing');
         if (toolBtns && toolBtns.select) {
             for (var k in toolBtns) {
-                if (toolBtns.hasOwnProperty(k)) toolBtns[k].classList.toggle('is-active', k === 'select');
+                if (!toolBtns.hasOwnProperty(k)) continue;
+                toolBtns[k].classList.toggle('is-active', k === 'select');
+                toolBtns[k].setAttribute('aria-pressed', k === 'select' ? 'true' : 'false');
             }
         }
         syncColorWidthActive();
@@ -1016,6 +1019,31 @@ export function init(): void {
             icon + '">' + inner + '</svg>';
     }
 
+    // 工具条上的图标钮：样式库的圆钮，选中的那颗（aria-pressed）点亮
+    var TOOL_BTN = 'crop-tool-btn nk-iconbtn nk-iconbtn--sm';
+
+    // 桌面端的截图浮层是壳拼的一张单独的页，只带 index.css 和本脚本，没有样式库和图标登记表：
+    // 从本脚本的同一个来源把这两样补上，登记表到了再把工具条的图标填进去。首页、聊天窗本来就有，什么都不做。
+    function loadStandaloneAssets() {
+        if (window.NekoIcons) return;
+        var self = document.querySelector<HTMLScriptElement>(
+            'script[src*="/neko-crop-overlay.iife.js"], script[src*="/static/app/app-crop.js"]'
+        );
+        if (!self || !self.src) return;
+        var base = new URL(self.src);
+        var asset = function (path: string) { return new URL(path + base.search, base).href; };
+        var sheet = document.createElement('link');
+        sheet.rel = 'stylesheet';
+        sheet.href = asset('/static/css/neko-ui.css');
+        document.head.appendChild(sheet);
+        var icons = document.createElement('script');
+        icons.src = asset('/static/avatar/avatar-ui-icons.js');
+        icons.addEventListener('load', function () {
+            if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') window.NekoIcons.hydrate(overlay);
+        });
+        document.head.appendChild(icons);
+    }
+
     function divider() {
         var d = document.createElement('span');
         d.className = 'crop-tool-divider';
@@ -1053,7 +1081,7 @@ export function init(): void {
     function ensureToolbar() {
         if (toolbarEl) return;
         var bar = document.createElement('div');
-        bar.className = 'crop-toolbar';
+        bar.className = 'crop-toolbar nk-glass--sky';
         bar.style.display = 'none';
         // 工具栏上的 mousedown 不冒泡到 document，免得被当成绘制/选区操作
         bar.addEventListener('mousedown', function (e) { e.stopPropagation(); });
@@ -1073,7 +1101,7 @@ export function init(): void {
         var toolGrp = document.createElement('div');
         toolGrp.className = 'crop-tool-group';
         TOOLS.forEach(function (t) {
-            var b = makeToolButton('crop-tool-btn', svgIcon(t[0]), t[1], t[2], function () { setTool(t[0]); });
+            var b = makeToolButton(TOOL_BTN, svgIcon(t[0]), t[1], t[2], function () { setTool(t[0]); });
             toolBtns[t[0]] = b;
             toolGrp.appendChild(b);
         });
@@ -1102,7 +1130,7 @@ export function init(): void {
 
         // 线宽 S/M/L
         var wGrp = document.createElement('div');
-        wGrp.className = 'crop-tool-group crop-width-group';
+        wGrp.className = 'crop-tool-group crop-width-group nk-seg';
         var WLABEL = ['S', 'M', 'L'];
         WIDTH_PRESETS.forEach(function (w, i) {
             var b = document.createElement('button') as WidthButton;
@@ -1122,9 +1150,9 @@ export function init(): void {
         // 撤销 / 重做 / 保存
         var actGrp = document.createElement('div');
         actGrp.className = 'crop-tool-group';
-        undoBtn = makeToolButton('crop-tool-btn', svgIcon('undo'), 'chat.cropUndo', '撤销', undo);
-        redoBtn = makeToolButton('crop-tool-btn', svgIcon('redo'), 'chat.cropRedo', '重做', redo);
-        var saveBtn = makeToolButton('crop-tool-btn', svgIcon('save'), 'chat.cropSave', '保存到文件', saveToFile);
+        undoBtn = makeToolButton(TOOL_BTN, svgIcon('undo'), 'chat.cropUndo', '撤销', undo);
+        redoBtn = makeToolButton(TOOL_BTN, svgIcon('redo'), 'chat.cropRedo', '重做', redo);
+        var saveBtn = makeToolButton(TOOL_BTN, svgIcon('save'), 'chat.cropSave', '保存到文件', saveToFile);
         actGrp.appendChild(undoBtn);
         actGrp.appendChild(redoBtn);
         actGrp.appendChild(saveBtn);
@@ -1135,16 +1163,16 @@ export function init(): void {
         // 取消选区 / 贴图 / 确认
         var endGrp = document.createElement('div');
         endGrp.className = 'crop-tool-group';
-        var cancelBtn = makeToolButton('crop-tool-btn crop-tool-cancel', svgIcon('cancel'), 'chat.cropClearSelectionTitle', '取消选区', clearSelection);
+        var cancelBtn = makeToolButton(TOOL_BTN + ' crop-tool-cancel', svgIcon('cancel'), 'chat.cropClearSelectionTitle', '取消选区', clearSelection);
         pinBtn = document.createElement('button');
         pinBtn.type = 'button';
-        pinBtn.className = 'crop-tool-btn crop-tool-pin';
+        pinBtn.className = 'crop-tool-pin nk-btn nk-btn--secondary nk-btn--sm';
         pinBtn.textContent = tr('chat.cropPin', '贴图');
         pinBtn.title = tr('chat.cropPinTitle', '将截图贴到桌面');
         pinBtn.setAttribute('aria-label', pinBtn.title);
         pinBtn.style.display = 'none';
         pinBtn.addEventListener('click', pinCrop);
-        var confirmBtn = makeToolButton('crop-tool-btn crop-tool-confirm', svgIcon('confirm'), 'chat.cropConfirmTitle', '确认截图', confirmCrop);
+        var confirmBtn = makeToolButton(TOOL_BTN + ' crop-tool-confirm', svgIcon('confirm'), 'chat.cropConfirmTitle', '确认截图', confirmCrop);
         endGrp.appendChild(cancelBtn);
         endGrp.appendChild(pinBtn);
         endGrp.appendChild(confirmBtn);
@@ -1156,6 +1184,7 @@ export function init(): void {
 
         toolbarEl = bar;
         toolBtns.select.classList.add('is-active');
+        toolBtns.select.setAttribute('aria-pressed', 'true');
         syncColorWidthActive();
         updateUndoRedoButtons();
     }
@@ -1319,11 +1348,19 @@ export function init(): void {
     function ensureOptionsBar() {
         if (optionsBarEl) return;
         var bar = document.createElement('div');
-        bar.className = 'crop-options-bar';
+        bar.className = 'crop-options-bar nk-glass--sky';
         bar.style.display = 'none';
         bar.addEventListener('mousedown', function (e) { e.stopPropagation(); });
         bar.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
         optionsBarEl = bar;
+    }
+
+    // 滑块走过的一段（和 neko-ui.js 的 updateSliderFill 同一套变量；桌面端的截图浮层里没有那份脚本）
+    function syncSliderFill(input: HTMLInputElement) {
+        var min = Number(input.min), max = Number(input.max);
+        var percent = max > min ? (Number(input.value) - min) / (max - min) * 100 : 0;
+        input.style.setProperty('--p', percent + '%');
+        input.style.setProperty('--p-inv', String(percent > 0.5 ? 100 / percent : 200));
     }
 
     // 标签 + 滑块 + 数值的一行
@@ -1335,13 +1372,15 @@ export function init(): void {
         label.textContent = tr(labelKey, fb);
         var input = document.createElement('input');
         input.type = 'range';
-        input.className = 'crop-opt-slider';
+        input.className = 'crop-opt-slider nk-slider';
         input.min = String(min); input.max = String(max); input.value = String(value);
+        syncSliderFill(input);
         var val = document.createElement('span');
         val.className = 'crop-opt-value';
         val.textContent = String(value);
         input.addEventListener('input', function () {
             val.textContent = input.value;
+            syncSliderFill(input);
             onInput(Number(input.value));
         });
         row.appendChild(label);

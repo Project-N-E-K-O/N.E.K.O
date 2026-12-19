@@ -30,6 +30,12 @@ on:
       - 'launcher.py'
       - 'launcher_core/**'
       - 'utils/merged_runtime.py'
+      - 'utils/http/internal_client.py'
+      - 'utils/http/merged_transport.py'
+      - 'tests/unit/test_internal_merged_transport.py'
+      - 'tests/unit/test_merged_router_clients.py'
+      - 'tests/unit/test_transport_process_modes.py'
+      - 'tests/unit/test_agent_event_snapshot.py'
       - 'main_logic/agent_event_bus.py'
       - 'main_logic/agent_event_transport.py'
       - 'tests/unit/test_merged_runtime.py'
@@ -54,6 +60,12 @@ on:
       - 'launcher.py'
       - 'launcher_core/**'
       - 'utils/merged_runtime.py'
+      - 'utils/http/internal_client.py'
+      - 'utils/http/merged_transport.py'
+      - 'tests/unit/test_internal_merged_transport.py'
+      - 'tests/unit/test_merged_router_clients.py'
+      - 'tests/unit/test_transport_process_modes.py'
+      - 'tests/unit/test_agent_event_snapshot.py'
       - 'main_logic/agent_event_bus.py'
       - 'main_logic/agent_event_transport.py'
       - 'tests/unit/test_merged_runtime.py'
@@ -118,6 +130,10 @@ jobs:
           tests/unit/test_launcher_shutdown_request.py
           tests/unit/test_single_instance_lock.py
           tests/unit/test_merged_runtime.py
+          tests/unit/test_internal_merged_transport.py
+          tests/unit/test_merged_router_clients.py
+          tests/unit/test_transport_process_modes.py
+          tests/unit/test_agent_event_snapshot.py
           tests/unit/test_merged_shutdown_connections.py
           tests/unit/test_agent_event_transport.py
           -q

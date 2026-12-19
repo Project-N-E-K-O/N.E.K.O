@@ -30,6 +30,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from main_logic import cross_server, memory_transport
+from utils.http.merged_transport import pending_requests
 from utils.merged_runtime import bind_merged_runtime
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -37,6 +38,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _opt_in(monkeypatch):
+    monkeypatch.delenv("NEKO_INTERNAL_HTTP_TRANSPORT", raising=False)
     monkeypatch.setenv("NEKO_MEMORY_TRANSPORT", "inprocess")
     # Direct-path tests must not quietly make a real network request.
     monkeypatch.setattr(cross_server, "get_internal_http_client", Mock(side_effect=AssertionError("unexpected HTTP")))
@@ -66,14 +68,26 @@ async def _post(endpoint="cache", *, timeout=2.0):
     return await cross_server._post_memory_server(endpoint, "Lan", [], timeout_s=timeout)
 
 
-@pytest.mark.parametrize("reason", ["default", "http", "typo", "separate", "starting", "stopping", "other_port", "other_route"])
-async def test_http_by_default_or_without_a_matching_ready_service(monkeypatch, reason):
+@pytest.mark.parametrize("mode", [None, "", "auto", "inprocess"])
+async def test_ready_history_prefers_local_delivery(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("NEKO_MEMORY_TRANSPORT")
+    else:
+        monkeypatch.setenv("NEKO_MEMORY_TRANSPORT", mode)
+    with _merged(JSONResponse({"via": "local"})):
+        assert await _post() == (True, "", {"via": "local"})
+
+
+@pytest.mark.parametrize("reason", [
+    "http", "internal_http", "typo", "separate", "starting", "stopping", "other_port", "other_route",
+])
+async def test_http_override_or_without_a_matching_ready_service(monkeypatch, reason):
     client = _http(monkeypatch)
     app = AsyncMock()
-    if reason == "default":
-        monkeypatch.delenv("NEKO_MEMORY_TRANSPORT")
     if reason in {"http", "typo"}:
         monkeypatch.setenv("NEKO_MEMORY_TRANSPORT", reason)
+    if reason == "internal_http":
+        monkeypatch.setenv("NEKO_INTERNAL_HTTP_TRANSPORT", "http")
     if reason == "separate":
         result = await _post()
     else:
@@ -302,7 +316,7 @@ async def test_inflight_request_is_owned_by_server_drain(reason):
                     await request
                     assert completed.is_set()
                 await asyncio.sleep(0)
-                assert not tasks and request not in memory_transport._pending
+                assert not tasks and request not in pending_requests
         finally:
             release.set()
             await asyncio.gather(caller, *tasks, return_exceptions=True)
@@ -330,7 +344,7 @@ async def test_cancel_before_admission_never_writes_even_if_hook_ignores_cancell
                 with pytest.raises(asyncio.CancelledError):
                     await caller
                 await hook_exited.wait()
-                await asyncio.gather(*memory_transport._pending, return_exceptions=True)
+                await asyncio.gather(*pending_requests, return_exceptions=True)
         finally:
             caller.cancel()
             await asyncio.gather(caller, return_exceptions=True)
@@ -450,7 +464,7 @@ async def test_timeout_before_admission_is_safe_to_retry(monkeypatch):
         assert isinstance(result.value, cross_server._MEMORY_PRE_SEND_ERRORS)
         async with asyncio.timeout(2):
             await finished.wait()
-            await asyncio.gather(*memory_transport._pending, return_exceptions=True)
+            await asyncio.gather(*pending_requests, return_exceptions=True)
     app.assert_not_awaited()
     assert not server.server_state.tasks
 
@@ -459,7 +473,7 @@ async def test_expired_budget_never_admits_a_write():
     app = AsyncMock()
     with _merged(app), pytest.raises(httpx.ConnectTimeout):
         await _post(timeout=0)
-    await asyncio.gather(*memory_transport._pending, return_exceptions=True)
+    await asyncio.gather(*pending_requests, return_exceptions=True)
     app.assert_not_awaited()
 
 

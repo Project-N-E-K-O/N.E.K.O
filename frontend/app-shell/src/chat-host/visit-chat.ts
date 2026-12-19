@@ -403,8 +403,11 @@ export function initVisitChat(): void {
     function makeButton(label: string, variant: string | undefined, onClick: () => void) {
         var btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'visit-dialog-btn' + (variant ? ' is-' + variant : '');
-        btn.textContent = label;
+        // 没写种类的是取消、关闭、婉拒：幽灵钮
+        btn.className = 'visit-dialog-btn nk-btn nk-btn--' + (variant || 'ghost');
+        var labelNode = document.createElement('span');
+        labelNode.textContent = label;
+        btn.appendChild(labelNode);
         btn.addEventListener('click', function (event) {
             event.stopPropagation();
             onClick();
@@ -436,7 +439,11 @@ export function initVisitChat(): void {
         var overlay = document.createElement('div');
         overlay.className = 'visit-dialog-overlay';
         var dialog = document.createElement('div');
-        dialog.className = 'visit-dialog';
+        dialog.className = 'visit-dialog nk-popup nk-glass--sky nk-surface-enter';
+        // 进场动画里卡片有一小段位移，停稳以后再量一次命中区
+        dialog.addEventListener('animationend', function (event) {
+            if (event.target === dialog && !handle.closed) refreshCompactGeometry();
+        });
         dialog.setAttribute('role', 'dialog');
         dialog.setAttribute('aria-modal', 'true');
         // 宿主页弹窗在 React 根之外：登记成 Electron 透明窗的原生命中岛（与小剧场弹窗同一套）
@@ -444,18 +451,29 @@ export function initVisitChat(): void {
         dialog.setAttribute('data-compact-geometry-item', 'visitDialog');
         var titleText = spec.title || '';
         if (titleText) {
+            var head = document.createElement('div');
+            head.className = 'nk-popup__head';
+            var star = document.createElement('i');
+            star.className = 'nk-star nk-star--mark';
+            star.setAttribute('aria-hidden', 'true');
+            head.appendChild(star);
             var title = document.createElement('div');
-            title.className = 'visit-dialog-title';
+            title.className = 'visit-dialog-title nk-popup__title';
             title.textContent = titleText;
-            dialog.appendChild(title);
+            head.appendChild(title);
+            dialog.appendChild(head);
         }
         dialog.setAttribute('aria-label', spec.ariaLabel || titleText || '');
         var linesBox = document.createElement('div');
         linesBox.className = 'visit-dialog-lines';
-        dialog.appendChild(linesBox);
-        if (spec.body) dialog.appendChild(spec.body);
+        // 要说的话和表单放在同一张卡片里，太长时只有卡片里滚动
+        var content = document.createElement('div');
+        content.className = 'visit-dialog-content nk-card nk-popup__body';
+        content.appendChild(linesBox);
+        if (spec.body) content.appendChild(spec.body);
+        dialog.appendChild(content);
         var actions = document.createElement('div');
-        actions.className = 'visit-dialog-actions';
+        actions.className = 'visit-dialog-actions nk-popup__foot';
         dialog.appendChild(actions);
         overlay.appendChild(dialog);
 

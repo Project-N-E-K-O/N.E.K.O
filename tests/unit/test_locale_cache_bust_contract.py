@@ -921,6 +921,9 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-18-chat-sync-cloud-delete",
         "2026-12-18-chat-sync-cloud-delete-merge",
         "2026-12-19-publication-icon-merge",
+        "2026-12-19-status-text-without-icons",
+        "2026-12-19-status-text-icons-merge",
+        "2026-12-19-chat-sync-cloud-delete-merge",
     }
 )
 
@@ -933,7 +936,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "ab00251b7ff1b2c13b279407216d33d6e4035492de65fbcbc3789a7d7d2b67db"
+LOCALE_KEY_SIGNATURE = "63e78a11a177c406f46899d474fafe07452cd9c0a9b36eddf79057b2595f6ae3"
 
 
 _BUMP_INSTRUCTIONS = (

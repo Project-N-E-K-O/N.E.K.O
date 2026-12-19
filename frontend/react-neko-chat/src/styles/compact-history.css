@@ -570,6 +570,12 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   font-size: 0.72rem;
 }
 
+.compact-export-history-status:has(> .nk-icon) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
 /* 气泡继承下来的 anywhere 会把时间压成 12:3 / 4 两行；只锁时间，
    作者名和状态（如「发送失败」）仍可换行，180px 最窄面宽下头部不会撑出气泡。 */
 .compact-export-history-time {

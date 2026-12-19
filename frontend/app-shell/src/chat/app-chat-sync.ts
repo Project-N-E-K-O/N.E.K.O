@@ -28,6 +28,7 @@ type ModelStatus = {
     conflict?: boolean;
     failed?: boolean;
 };
+type ChannelRow = { name: string; tone: 'ok' | 'warn' | 'off'; label: string; details: string[] };
 type StatusFlight = { name: string; epoch: number; promise: Promise<boolean> };
 type ChatHost = { getState(): { messages?: Array<{ status?: string; turnId?: string }> } };
 interface SyncHost {
@@ -83,6 +84,8 @@ export function init(): void {
     let dialog: HTMLDialogElement;
     let settingsCharacterName: string | null = null;
     let statusNode: HTMLElement;
+    let statusView: HTMLElement & { _shown?: string };
+    let recoveryFooter: HTMLElement;
     var operationRunning = false;
     var writerRecoveryRequired = false;
     var foregroundWakeRunning = false;
@@ -167,10 +170,55 @@ export function init(): void {
         return result;
     }
 
+    // The whole report stays in the role="status" paragraph, one sentence per line. When it
+    // names channels, the same report is drawn as rows and the paragraph is kept for screen
+    // readers only (chat_sync.css hides it next to a visible view).
+    function showStatus(lines: string[], rows: ChannelRow[] = [], notes: string[] = []) {
+        statusNode.textContent = lines.join('\n');
+        statusView.hidden = !rows.length;
+        const shown = JSON.stringify([rows, notes]);
+        if (!rows.length || statusView._shown === shown) return;
+        statusView._shown = shown;
+        statusView.replaceChildren();
+        const card = document.createElement('div');
+        card.className = 'chat-sync-channels nk-card nk-popup__body';
+        rows.forEach(function (row) {
+            const channel = document.createElement('div');
+            channel.className = 'chat-sync-channel';
+            const line = document.createElement('div');
+            line.className = 'nk-popup__row';
+            const name = document.createElement('span');
+            name.className = 'chat-sync-channel-name';
+            name.textContent = row.name;
+            line.appendChild(name);
+            const state = document.createElement('span');
+            state.className = 'chat-sync-channel-state is-' + row.tone;
+            state.textContent = row.label;
+            line.appendChild(state);
+            channel.appendChild(line);
+            row.details.forEach(function (detail) {
+                const reason = document.createElement('p');
+                reason.className = 'chat-sync-channel-detail';
+                reason.textContent = detail;
+                channel.appendChild(reason);
+            });
+            card.appendChild(channel);
+        });
+        statusView.appendChild(card);
+        if (notes.length) {
+            const say = document.createElement('p');
+            say.className = 'chat-sync-notes nk-popup__say';
+            say.textContent = notes.join('\n');
+            statusView.appendChild(say);
+        }
+    }
+
     function updateControls() {
         const recover = dialog.querySelector<HTMLButtonElement>('[data-sync-action="recover"]')!;
         recover.disabled = operationRunning || !writerRecoveryRequired || !activeUid;
         recover.setAttribute('aria-busy', String(operationRunning));
+        // Nothing to recover: the action and its explanation leave with the footer.
+        recoveryFooter.hidden = !writerRecoveryRequired && !operationRunning;
     }
 
     function currentSettings(name: string, epoch: number) {
@@ -214,7 +262,7 @@ export function init(): void {
         var diagnostics = binding && binding.localMemoryDiagnostics || [];
         var isNotice = function (code: string) { return Object.prototype.hasOwnProperty.call(notices, code); };
         const channels = binding && binding.channelStatus;
-        const lines: string[] = [], channelErrors = new Set<string | undefined>(), assignedDiagnostics = new Set<string>();
+        const rows: ChannelRow[] = [], lines: string[] = [], notes: string[] = [], channelErrors = new Set<string | undefined>(), assignedDiagnostics = new Set<string>();
         if (channels && binding && role) {
             [['pull', 'channelRecent'], ['long_term', 'channelLongTerm'], ['profile', 'channelProfile'], ['model', 'channelModel']]
                 .forEach(function (entry) {
@@ -240,32 +288,28 @@ export function init(): void {
                         : !binding.enabled ? (role.syncEnabled || role.syncPending ? 'channelWaiting' : 'channelDisabled')
                         : localErrors.length || needsModelChoice ? 'channelError' : pendingWork ? 'channelWaiting'
                         : channel.status === 'success' && channel.lastSuccessAt != null ? 'channelSuccess' : 'channelWaiting';
-                    lines.push(text('channelStatus', {channel: text(entry[1]), status: text(label)}));
-                    if (label === 'channelError') {
-                        Array.from(new Set(localErrors)).forEach(function (code) { lines.push(describeError(code)); });
-                    }
-                    if (incomingPending && label === 'channelWaiting') lines.push(describeError('long_term_memory_incoming_pending'));
+                    const details: string[] = label === 'channelError' ? Array.from(new Set(localErrors)).map(describeError) : [];
+                    if (incomingPending && label === 'channelWaiting') details.push(describeError('long_term_memory_incoming_pending'));
+                    rows.push({ name: text(entry[1]), label: text(label), details: details,
+                        tone: label === 'channelSuccess' ? 'ok' : label === 'channelError' || label === 'channelPaused' ? 'warn' : 'off' });
+                    lines.push(text('channelStatus', {channel: text(entry[1]), status: text(label)}), ...details);
                 });
         }
         var errors = [role && role.syncSetupError, role && role.syncSetupDiagnostic,
             binding && !channelErrors.has(binding.lastSyncError) && binding.lastSyncError,
             !channels && modelReadError && modelReadError.message]
             .concat(diagnostics.filter(function (code) { return !isNotice(code) && !assignedDiagnostics.has(code); })).filter(Boolean);
-        if (errors.length) lines.push(Array.from(new Set(errors)).map(describeError).join('\n'));
-        if (recoveryNotice) lines.push(recoveryNotice);
-        else if (writerRecoveryRequired || !errors.length) lines.push(text(writerRecoveryRequired ? 'writerRecoveryRequired' : 'recoveryNotRequired'));
-        if (actionError) lines.push(actionError);
-        statusNode.textContent = lines.join('\n');
-        Array.from(new Set(diagnostics.filter(isNotice))).forEach(function (code) {
-            statusNode.textContent += '\n' + text(notices[code]);
-        });
-        if (binding) {
-            if (binding.pendingOriginals || binding.pendingDeletions) {
-                statusNode.textContent += '\n' + text('pending', {
-                    originals: binding.pendingOriginals || 0, deletions: binding.pendingDeletions || 0
-                });
-            }
+        notes.push(...Array.from(new Set(errors)).map(describeError));
+        if (recoveryNotice) notes.push(recoveryNotice);
+        else if (writerRecoveryRequired) notes.push(text('writerRecoveryRequired'));
+        // Rows without a problem say this already; only the text report spells it out.
+        if (!notes.length) lines.push(text('recoveryNotRequired'));
+        if (actionError) notes.push(actionError);
+        Array.from(new Set(diagnostics.filter(isNotice))).forEach(function (code) { notes.push(text(notices[code])); });
+        if (binding && (binding.pendingOriginals || binding.pendingDeletions)) {
+            notes.push(text('pending', { originals: binding.pendingOriginals || 0, deletions: binding.pendingDeletions || 0 }));
         }
+        showStatus(lines.concat(notes), rows, notes);
         updateControls();
         if (modelPanel) {
             // Preserve focus and listeners when a background read finds the same choices.
@@ -278,7 +322,7 @@ export function init(): void {
                 function modelButton(key: string, action: 'local' | 'cloud' | 'retry') {
                     var button = document.createElement('button');
                     button.type = 'button';
-                    button.className = 'chat-sync-button' + (action === 'local' ? ' chat-sync-secondary' : '');
+                    button.className = 'chat-sync-button nk-btn nk-btn--' + (action === 'local' ? 'secondary' : 'primary');
                     button.textContent = syncHost.t('cloudModel.' + key);
                     button.addEventListener('click', async function () {
                         if (!currentSettings(name, epoch) || activeUid !== modelUid || modelActionRunning) return;
@@ -289,14 +333,14 @@ export function init(): void {
                             await api('/characters/' + modelUid + '/model-sync-action', 'POST', { action: action });
                             if (currentSettings(name, epoch) && activeUid === modelUid) {
                                 await refreshStatus(true).catch(function (error) {
-                                    if (currentSettings(name, epoch) && activeUid === modelUid) statusNode.textContent = describeError(error);
+                                    if (currentSettings(name, epoch) && activeUid === modelUid) showStatus([describeError(error)]);
                                 });
                             }
                         }
                         catch (error) {
                             if (currentSettings(name, epoch) && activeUid === modelUid) {
                                 actionError = describeError(error);
-                                statusNode.textContent = actionError;
+                                showStatus([actionError]);
                             }
                         }
                         finally { button.disabled = false; modelActionRunning = false; }
@@ -305,7 +349,7 @@ export function init(): void {
                 }
                 if (modelStatus.conflict) {
                     var description = document.createElement('p'); description.textContent = syncHost.t('cloudModel.conflict'); modelPanel.appendChild(description);
-                    modelButton('useCloud', 'cloud'); modelButton('keepLocal', 'local');
+                    modelButton('keepLocal', 'local'); modelButton('useCloud', 'cloud');
                 } else if (modelStatus.failed) {
                     var failure = document.createElement('p'); failure.textContent = syncHost.t('cloudModel.failed'); modelPanel.appendChild(failure);
                     modelButton('retry', 'retry');
@@ -324,7 +368,7 @@ export function init(): void {
         if (!dialog || !dialog.open || document.visibilityState === 'hidden' || operationRunning || modelActionRunning) return;
         var name = characterName(), epoch = settingsEpoch;
         return refreshStatus().catch(function (error) {
-            if (currentSettings(name, epoch)) statusNode.textContent = [actionError, describeError(error)].filter(Boolean).join('\n');
+            if (currentSettings(name, epoch)) showStatus([actionError, describeError(error)].filter(Boolean));
         });
     }
 
@@ -341,23 +385,24 @@ export function init(): void {
         try {
             if (!await refreshStatus() || !currentSettings(requestedName, epoch)
                     || activeUid !== requestedUid || !writerRecoveryRequired) return;
-            statusNode.textContent = text('working');
+            showStatus([text('working')]);
             var path = '/characters/' + requestedUid;
             var recovered = await api<{ deletions: { count: number } }>(path + '/recovery/preview', 'POST');
             if (!currentSettings(requestedName, epoch) || activeUid !== requestedUid) return;
             var statusReadError = null;
             await refreshStatus(true).catch(function (error) { statusReadError = error; });
             if (!currentSettings(requestedName, epoch) || activeUid !== requestedUid) return;
-            statusNode.textContent = text('recoveryChecked');
+            var outcome = [text('recoveryChecked')];
             // Earlier local deletions that never reached the cloud stay local only.
             var kept = recovered.deletions.count;
-            if (kept) statusNode.textContent += '\n' + text('recoveryCloudCopiesKept', { count: kept });
-            recoveryNotice = statusNode.textContent;
-            if (statusReadError) statusNode.textContent += '\n' + describeError(statusReadError);
+            if (kept) outcome.push(text('recoveryCloudCopiesKept', { count: kept }));
+            recoveryNotice = outcome.join('\n');
+            if (statusReadError) outcome.push(describeError(statusReadError));
+            showStatus(outcome);
         } catch (error) {
             if (currentSettings(requestedName, epoch) && activeUid === requestedUid) {
                 actionError = describeError(error);
-                statusNode.textContent = actionError;
+                showStatus([actionError]);
             }
         } finally {
             operationRunning = false;
@@ -368,55 +413,35 @@ export function init(): void {
     function buildDialog() {
         dialog = document.createElement('dialog');
         dialog.id = 'chat-sync-dialog';
+        dialog.className = 'nk-popup nk-glass--sky nk-surface-enter';
         dialog.setAttribute('aria-labelledby', 'chat-sync-title');
         var header = document.createElement('div');
-        header.className = 'chat-sync-dialog-header';
-        // Icons are registry placeholders, filled at the end of this function; a registry
-        // that loads later fills every placeholder already in the document by itself.
-        var icon = document.createElement('span');
-        icon.className = 'chat-sync-dialog-mark';
-        icon.innerHTML = '<svg class="nk-icon nk-icon--lg" data-nk-icon="gear" data-nk-entry aria-hidden="true"></svg>';
-        header.appendChild(icon);
+        header.className = 'chat-sync-dialog-header nk-popup__head';
+        var star = document.createElement('i');
+        star.className = 'nk-star nk-star--mark';
+        star.setAttribute('aria-hidden', 'true');
+        header.appendChild(star);
         var title = document.createElement('h2');
         title.id = 'chat-sync-title';
+        title.className = 'nk-popup__title';
         title.textContent = text('title');
         header.appendChild(title);
         var close = document.createElement('button');
         close.type = 'button';
-        close.className = 'chat-sync-close';
+        close.className = 'chat-sync-close nk-popup__close';
         close.setAttribute('aria-label', text('close'));
+        // Icons are registry placeholders, filled at the end of this function; a registry
+        // that loads later fills every placeholder already in the document by itself.
         close.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
         close.addEventListener('click', function () { dialog.close(); });
         header.appendChild(close);
         dialog.appendChild(header);
-        var row = document.createElement('div');
-        row.className = 'chat-sync-recovery-row';
-        var recover = document.createElement('button');
-        recover.type = 'button';
-        recover.className = 'chat-sync-recover';
-        recover.dataset.syncAction = 'recover';
-        recover.textContent = text('recoverWriter');
-        recover.disabled = true;
-        recover.setAttribute('aria-describedby', 'chat-sync-recovery-tooltip');
-        recover.addEventListener('click', recoverSync);
-        row.appendChild(recover);
-        var help = document.createElement('span');
-        help.className = 'chat-sync-help';
-        var helpButton = document.createElement('button');
-        helpButton.type = 'button';
-        helpButton.className = 'chat-sync-help-button';
-        // The button draws its own circle, so the glyph is the bare question mark.
-        helpButton.innerHTML = '<svg class="nk-icon nk-icon--sm nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg>';
-        helpButton.setAttribute('aria-label', text('recoverWriterHelp'));
-        helpButton.setAttribute('aria-describedby', 'chat-sync-recovery-tooltip');
-        help.appendChild(helpButton);
-        var tooltip = document.createElement('span');
-        tooltip.id = 'chat-sync-recovery-tooltip';
-        tooltip.setAttribute('role', 'tooltip');
-        tooltip.textContent = text('recoverWriterTooltip');
-        help.appendChild(tooltip);
-        row.appendChild(help);
-        dialog.appendChild(row);
+        statusView = document.createElement('div');
+        statusView.className = 'chat-sync-view';
+        // Drawn for the eye; the paragraph right after it carries the same report as text.
+        statusView.setAttribute('aria-hidden', 'true');
+        statusView.hidden = true;
+        dialog.appendChild(statusView);
         statusNode = document.createElement('p');
         statusNode.className = 'chat-sync-status';
         statusNode.setAttribute('role', 'status');
@@ -425,6 +450,37 @@ export function init(): void {
         modelPanel.className = 'chat-sync-model';
         modelPanel.dataset.syncModel = '';
         dialog.appendChild(modelPanel);
+        recoveryFooter = document.createElement('div');
+        recoveryFooter.className = 'chat-sync-recovery-row nk-popup__foot';
+        recoveryFooter.hidden = true;
+        var help = document.createElement('span');
+        help.className = 'chat-sync-help';
+        var helpButton = document.createElement('button');
+        helpButton.type = 'button';
+        helpButton.className = 'chat-sync-help-button';
+        helpButton.setAttribute('aria-label', text('recoverWriterHelp'));
+        helpButton.setAttribute('aria-describedby', 'chat-sync-recovery-tooltip');
+        helpButton.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="help" aria-hidden="true"></svg>';
+        var helpLabel = document.createElement('span');
+        helpLabel.textContent = text('recoverWriterHelp');
+        helpButton.appendChild(helpLabel);
+        help.appendChild(helpButton);
+        var tooltip = document.createElement('span');
+        tooltip.id = 'chat-sync-recovery-tooltip';
+        tooltip.setAttribute('role', 'tooltip');
+        tooltip.textContent = text('recoverWriterTooltip');
+        help.appendChild(tooltip);
+        recoveryFooter.appendChild(help);
+        var recover = document.createElement('button');
+        recover.type = 'button';
+        recover.className = 'chat-sync-recover nk-btn nk-btn--primary';
+        recover.dataset.syncAction = 'recover';
+        recover.textContent = text('recoverWriter');
+        recover.disabled = true;
+        recover.setAttribute('aria-describedby', 'chat-sync-recovery-tooltip');
+        recover.addEventListener('click', recoverSync);
+        recoveryFooter.appendChild(recover);
+        dialog.appendChild(recoveryFooter);
         dialog.addEventListener('close', function () {
             settingsCharacterName = null; settingsEpoch++; stopSettingsRefresh();
         });
@@ -440,11 +496,12 @@ export function init(): void {
             settingsCharacterName = name || null;
             if (!dialog) buildDialog();
             dialog.showModal();
-            statusNode.textContent = text('working');
+            showStatus([text('working')]);
             dialog.querySelector<HTMLButtonElement>('[data-sync-action="recover"]')!.disabled = true;
+            recoveryFooter.hidden = true;
             startSettingsRefresh();
             try { await refreshStatus(); } catch (error) {
-                if (dialog.open && settingsEpoch === epoch) statusNode.textContent = describeError(error);
+                if (dialog.open && settingsEpoch === epoch) showStatus([describeError(error)]);
             }
         },
         describeError: describeError,

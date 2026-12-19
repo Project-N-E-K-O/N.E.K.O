@@ -46,9 +46,6 @@ GETTERS = {
     "ai_aware": get_fact_extraction_ai_aware_prompt,
 }
 
-# The conversation watermark stays Simplified in every locale — it is a fixed
-# literal the runtime matches on, not user-facing copy. See
-# docs/contributing/developer-notes.md "Prompt watermark".
 WATERMARK_OPEN = "======以下为对话======"
 WATERMARK_CLOSE = "======以上为对话======"
 
@@ -110,7 +107,7 @@ def test_simplified_variants_still_resolve_to_simplified(name, code):
 
 @pytest.mark.parametrize("name", sorted(TABLES))
 def test_watermark_stays_simplified_in_every_locale(name):
-    """Including zh-TW: the watermark is a matched literal, not translated copy."""
+    """Including zh-TW."""
     for locale, text in TABLES[name].items():
         assert WATERMARK_OPEN in text, f"{name}/{locale} lost the opening watermark"
         assert WATERMARK_CLOSE in text, f"{name}/{locale} lost the closing watermark"

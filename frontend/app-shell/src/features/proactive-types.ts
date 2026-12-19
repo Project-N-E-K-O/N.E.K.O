@@ -316,7 +316,7 @@ interface BrowserServices extends Partial<PublicScheduler>, Partial<Pick<ScreenA
     maybeClearSourceOnNotFound?(result: DesktopFrame | null, reason: string): void;
     isScreenSharingStartPending?(): boolean;
     unlockAchievement?(id: string): Promise<unknown>;
-    showStatusToast?(message: string, durationMs: number): void;
+    showStatusToast?(message: string, durationMs: number, options?: { kind?: 'success' | 'warn' | 'error' }): void;
     t?(key: string): string;
     addEventListener(type: 'neko:home-tutorial-features-suppressed' | 'neko:click-guide-active' | 'neko:home-tutorial-lock-changed',
         callback: (event: CustomEvent<{ active?: boolean; source?: string; locked?: boolean }>) => void): void;

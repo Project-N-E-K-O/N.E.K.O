@@ -29,7 +29,7 @@
   -> LLM call with output budget + timeout
 ```
 
-裁剪优先删除低价值、可重新获取的材料；不能删除安全、水印或当前任务必需的 system contract。用户输入也要有 API 层总大小限制，不能以“用户自担风险”为由允许无界输入。
+裁剪优先删除低价值、可重新获取的材料；不能删除安全或当前任务必需的 system contract。用户输入也要有 API 层总大小限制，不能以“用户自担风险”为由允许无界输入。
 
 ## Theater
 

@@ -1,168 +1,160 @@
-/* Shared by the character editor and the transparent chat host. */
+/* 聊天同步（首页、聊天窗）和角色资料同步（首页、聊天窗、角色卡管理页）的三个弹窗。
+   样子用样式库的小弹窗零件（neko-ui.css 的 .nk-popup），这里只写位置、宽度和它们自己的几行。
+   这份样式由 index.css、character_card_manager.css 在最前面引入，排在 neko-ui.css 和 dark-mode.css 之前，
+   所以要压过它们的几条都带上弹窗的 id。 */
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) {
-    box-sizing: border-box;
+    /* .nk-glass--sky 会把定位改成 relative，原生弹窗要靠 fixed 居中 */
+    position: fixed;
+    inset: 0;
     width: min(440px, calc(100vw - 32px));
     max-width: none;
-    padding: 24px;
-    border: 1px solid rgba(64, 197, 241, 0.5);
-    border-radius: 22px;
-    background: linear-gradient(145deg, #ffffff, #f0faff);
-    color: #39768f;
-    box-shadow: 0 16px 48px rgba(24, 112, 153, 0.2);
-    font-family: 'Comic Neue', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
-    pointer-events: auto;
+    height: fit-content;
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    /* dark-mode.css 给 .neko-dialog 写了旧的夜间底色 */
+    border-color: var(--nts-modal-border, var(--nk-line-strong));
+    background: var(--nts-modal-bg, var(--nk-glass-sky));
+    color: var(--nts-modal-text, var(--nk-ink-sky));
+    box-shadow: var(--nk-shadow-2);
     overflow: visible;
+    pointer-events: auto;
 }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt)::backdrop { background: rgba(30, 73, 96, 0.24); }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) button { font-family: inherit; pointer-events: auto; cursor: pointer; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-dialog-header { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-dialog-mark { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; }
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt):not([open]) { display: none; }
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt)::backdrop { background: var(--nts-overlay-bg, var(--nk-scrim)); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) [hidden] { display: none; }
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) button { pointer-events: auto; }
 /* dark-mode.css dims every class that contains "-icon" at night. It is loaded on the home and chat pages
    but not in the character manager; without this the same dialog would differ between them. */
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .nk-icon { filter: none; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) h2 { flex: 1; margin: 0; color: #219fcf; font-size: 20px; font-weight: 700; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close {
-    display: grid;
-    place-items: center;
-    width: 30px;
-    height: 30px;
-    flex-shrink: 0;
-    padding: 6px;
-    border: 0;
-    border-radius: 50%;
-    background: #e8f6fc;
-    color: inherit;
-}
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close:hover { background: #d5effb; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-recovery-row { display: flex; align-items: center; gap: 12px; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-recover {
-    flex: 1;
-    min-width: 0;
-    min-height: 46px;
-    padding: 12px 18px;
-    border: 1px solid #0877bd;
-    border-radius: 14px;
-    background: linear-gradient(135deg, #137ca6, #0877bd);
-    color: #fff;
-    box-shadow: 0 4px 12px rgba(38, 178, 231, 0.2);
-    font-size: 15px;
-    font-weight: 700;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-}
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-recover:hover:enabled { background: linear-gradient(135deg, #0b7099, #066cac); }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-recover:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-status { margin: 16px 0 0; color: #648499; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-line; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-status:empty { margin: 0; }
-#character-profile-sync-dialog {
-    width: min(760px, calc(100vw - 32px));
-    max-height: calc(100dvh - 32px);
-    overflow: auto;
-}
-#character-profile-sync-prompt { max-height: calc(100dvh - 32px); overflow: auto; }
-#chat-sync-dialog { max-height: calc(100dvh - 32px); overflow: auto; }
-#character-profile-sync-dialog .chat-sync-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-#character-profile-sync-dialog .chat-sync-version { min-width: 0; }
-#character-profile-sync-dialog h3 { margin: 0 0 10px; color: #39768f; font-size: 14px; }
-#character-profile-sync-dialog .chat-sync-profile-preview {
-    max-height: 30vh;
-    margin: 0 0 16px;
-    padding: 16px;
-    overflow: auto;
-    border: 1px solid #c9e8f6;
-    border-radius: 14px;
-    background: #f2faff;
-    color: #39768f;
-    font: inherit;
-    font-size: 14px;
-    line-height: 1.8;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-#character-profile-sync-dialog .chat-sync-role-list { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
-#character-profile-sync-dialog .chat-sync-role-list:empty { display: none; }
-#character-profile-sync-dialog [data-profile-preview] { margin-top: 20px; }
-#character-profile-sync-dialog .chat-sync-preview-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 10px;
-    margin-top: 24px;
-}
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-button {
-    min-height: 42px;
+/* 字按钮只定最小高度：八种语言里有很长的 */
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .nk-btn {
+    height: auto;
+    min-height: 40px;
     max-width: 100%;
-    padding: 10px 18px;
-    border: 1px solid #0877bd;
-    border-radius: 14px;
-    background: linear-gradient(135deg, #137ca6, #0877bd);
-    color: #fff;
-    font-size: 14px;
-    font-weight: 700;
-    line-height: 1.5;
+    padding-block: 9px;
+    line-height: 1.3;
+    white-space: normal;
     overflow-wrap: anywhere;
 }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-button:hover:enabled { background: linear-gradient(135deg, #0b7099, #066cac); }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary { background: #edf8fe; border-color: #b6dfee; color: #39768f; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary:hover:enabled { background: #dff3fc; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger { background: #fff1f2; border-color: #f4b4bc; color: #b42334; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger:hover:enabled { background: #ffe0e4; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-button:disabled { opacity: 0.45; cursor: default; }
-#chat-sync-dialog .chat-sync-model { display: flex; flex-wrap: wrap; gap: 10px; }
-#chat-sync-dialog .chat-sync-model p { flex-basis: 100%; margin: 20px 0 0; color: #648499; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-@media (max-width: 600px) {
-    #character-profile-sync-dialog .chat-sync-versions { grid-template-columns: minmax(0, 1fr); }
-    #character-profile-sync-dialog .chat-sync-actions .chat-sync-button { flex: 1 1 100%; }
+
+/* 一段话的状态（正在处理、出错、没有分项可看时）：和分项的卡片同一种底 */
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-status {
+    flex: 0 1 auto;
+    min-height: 0;
+    margin: 0;
+    padding: 14px 18px;
+    border-radius: var(--nk-r-card);
+    background: var(--nk-card);
+    box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+    color: var(--nts-modal-text, var(--nk-ink-ice));
+    font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
+    letter-spacing: var(--nk-track);
+    overflow: hidden auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+    white-space: pre-line;
 }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help { position: relative; display: inline-flex; flex: 0 0 auto; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help-button {
-    display: grid;
-    place-items: center;
-    width: 25px;
-    height: 25px;
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-status:empty { display: none; }
+
+/* ---------- 聊天同步 ---------- */
+/* 分项：名字在左，状态点和状态在右；哪一项有问题，原因写在那一行下面 */
+#chat-sync-dialog .chat-sync-view:not([hidden]) { display: flex; flex-direction: column; min-height: 0; }
+/* 分项画出来的时候，上面那段话只留给读屏 */
+#chat-sync-dialog .chat-sync-view:not([hidden]) + .chat-sync-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
     padding: 0;
-    border: 1.5px solid rgba(39, 184, 234, 0.65);
-    border-radius: 50%;
-    background: #effaff;
-    color: #1d9fcf;
-    cursor: help;
+    clip-path: inset(50%);
+    overflow: hidden;
 }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help-button:hover { background: #dff6ff; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) button:focus-visible { outline: 2px solid #087fae; outline-offset: 3px; }
+#chat-sync-dialog .chat-sync-channels { padding-block: 2px; }
+#chat-sync-dialog .chat-sync-channel + .chat-sync-channel { border-top: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent); }
+#chat-sync-dialog .chat-sync-channel > .nk-popup__row { border-bottom: 0; }
+#chat-sync-dialog .chat-sync-channel-name { min-width: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
+#chat-sync-dialog .chat-sync-channel-state { display: inline-flex; align-items: center; gap: 10px; flex: none; max-width: 60%; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+#chat-sync-dialog .chat-sync-channel-state::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-dot-off); }
+#chat-sync-dialog .chat-sync-channel-state.is-ok::before { background: var(--nk-dot-ok); }
+#chat-sync-dialog .chat-sync-channel-state.is-warn::before { background: var(--nk-dot-warn); }
+#chat-sync-dialog .chat-sync-channel-detail { margin: -4px 0 12px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-track); overflow-wrap: anywhere; }
+/* 窗口矮、说明又长时，分项和说明各自缩短、各自滚，底下的按钮一直露着 */
+#chat-sync-dialog .chat-sync-notes { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; white-space: pre-line; }
+/* 模型的两份选一份 */
+#chat-sync-dialog .chat-sync-model:not(:empty) { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: none; padding: 14px 6px 0; }
+#chat-sync-dialog .chat-sync-model p { flex-basis: 100%; margin: 0 2px 4px; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-track); overflow-wrap: anywhere; }
+/* 底栏：左边「什么时候要核验」的说明，右边是唯一的主按钮 */
+#chat-sync-dialog .chat-sync-recovery-row { justify-content: space-between; }
+#chat-sync-dialog .chat-sync-recover { margin-left: auto; }
+#chat-sync-dialog .chat-sync-help { position: relative; display: inline-flex; min-width: 0; }
+#chat-sync-dialog .chat-sync-help-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: var(--nk-r-pill);
+    background: none;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-align: left;
+    cursor: help;
+    transition: color var(--nk-t-fast) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease);
+}
+#chat-sync-dialog .chat-sync-help-button:hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
+#chat-sync-dialog .chat-sync-help-button:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; box-shadow: none; }
 #chat-sync-recovery-tooltip {
     position: absolute;
     z-index: 1;
-    top: calc(100% + 10px);
-    right: 0;
+    bottom: calc(100% + 10px);
+    left: 0;
     box-sizing: border-box;
-    width: min(300px, calc(100vw - 72px));
+    width: min(300px, calc(100vw - 80px));
     padding: 12px 14px;
-    border: 1px solid rgba(64, 197, 241, 0.4);
-    border-radius: 14px;
-    background: #fff;
-    color: #39768f;
-    box-shadow: 0 10px 28px rgba(22, 113, 151, 0.18);
-    font-size: 13px;
-    line-height: 1.7;
+    border: var(--nk-stroke) solid var(--nk-line-strong);
+    border-radius: var(--nk-r-ctl);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink-ice);
+    box-shadow: var(--nk-shadow-2);
+    font: var(--nk-type-hint);
+    line-height: 1.6;
+    letter-spacing: var(--nk-track);
     overflow-wrap: anywhere;
     visibility: hidden;
     pointer-events: none;
 }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help:hover #chat-sync-recovery-tooltip,
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help:focus-within #chat-sync-recovery-tooltip { visibility: visible; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) { background: linear-gradient(145deg, #243b4c, #1d303f); border-color: #3b687d; color: #d5eaf5; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) h2 { color: #91dcf6; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-status { color: #abc4d0; }
-[data-theme="dark"] #character-profile-sync-dialog h3 { color: #b9dce9; }
-[data-theme="dark"] #character-profile-sync-dialog .chat-sync-profile-preview { background: #1b303f; border-color: #3b687d; color: #d5eaf5; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary { background: #2b4a5c; border-color: #48778c; color: #d5eaf5; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-secondary:hover:enabled { background: #355b70; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger { background: #4c262d; border-color: #8c4552; color: #ffd4da; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger:hover:enabled { background: #5e2e37; }
-[data-theme="dark"] #chat-sync-dialog .chat-sync-model p { color: #abc4d0; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close { background: #355063; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close:hover { background: #42637a; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help-button { background: #2b4a5c; color: #a3e7ff; border-color: #68bedc; }
-[data-theme="dark"] #chat-sync-recovery-tooltip { background: #243e4e; color: #d5eaf5; border-color: #48778c; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) button:focus-visible { outline-color: #8edcff; }
+#chat-sync-dialog .chat-sync-help:hover #chat-sync-recovery-tooltip,
+#chat-sync-dialog .chat-sync-help:focus-within #chat-sync-recovery-tooltip { visibility: visible; }
+
+/* ---------- 角色资料同步 ---------- */
+#character-profile-sync-dialog { width: min(760px, calc(100vw - 32px)); overflow: hidden auto; }
+#character-profile-sync-dialog:not(:has(.chat-sync-versions, [data-profile-preview])) { width: min(440px, calc(100vw - 32px)); }
+#character-profile-sync-dialog .chat-sync-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; flex: none; }
+#character-profile-sync-dialog .chat-sync-version { min-width: 0; }
+#character-profile-sync-dialog h3 { margin: 0 8px 8px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+#character-profile-sync-dialog .chat-sync-profile-preview {
+    box-sizing: border-box;
+    max-height: 34vh;
+    margin: 0;
+    padding: 14px 18px;
+    color: var(--nk-ink);
+    font: var(--nk-fw-text) var(--nk-fs-md)/1.75 var(--nk-font);
+    letter-spacing: var(--nk-track);
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#character-profile-sync-dialog .chat-sync-versions + .chat-sync-status { flex: none; margin-top: 12px; }
+#character-profile-sync-dialog .chat-sync-role-list { display: flex; flex-wrap: wrap; gap: 8px; flex: none; box-sizing: border-box; padding: 14px 18px; }
+#character-profile-sync-dialog .chat-sync-status:not(:empty) + .chat-sync-role-list { margin-top: 12px; }
+#character-profile-sync-dialog .chat-sync-role-list:empty { display: none; }
+#character-profile-sync-dialog [data-profile-preview] { flex: none; margin-top: 12px; }
+#character-profile-sync-dialog .chat-sync-preview-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+#character-profile-sync-dialog [data-profile-preview] .chat-sync-status + *,
+#character-profile-sync-dialog [data-profile-preview] .chat-sync-preview-actions + .chat-sync-status { margin-top: 10px; }
+@media (max-width: 600px) {
+    #character-profile-sync-dialog .chat-sync-versions { grid-template-columns: minmax(0, 1fr); }
+    #character-profile-sync-dialog .chat-sync-versions .chat-sync-profile-preview { max-height: 24vh; }
+}

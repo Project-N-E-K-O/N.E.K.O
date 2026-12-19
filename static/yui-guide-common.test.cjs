@@ -3541,6 +3541,7 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
     const yuiGuideCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'yui-guide.css'), 'utf8');
     const tutorialStylesCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'tutorial-styles.css'), 'utf8');
     const indexCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'index.css'), 'utf8');
+    const noticesCss = fs.readFileSync(path.join(repoRoot, 'static', 'css', 'neko-notices.css'), 'utf8');
     const getRuleBody = (source, selector) => {
         const selectorIndex = source.indexOf(selector);
         assert.notEqual(selectorIndex, -1, `missing CSS rule for ${selector}`);
@@ -3551,9 +3552,8 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         return source.slice(blockStart + 1, blockEnd);
     };
     const yuiSkipRule = getRuleBody(yuiGuideCss, '#neko-tutorial-skip-btn');
-    const tutorialSkipRule = getRuleBody(tutorialStylesCss, '#neko-tutorial-skip-btn');
     const pageSkipRule = getRuleBody(tutorialStylesCss, '.neko-page-tutorial-skip-btn');
-    const statusToastRule = getRuleBody(indexCss, '#status-toast');
+    const statusToastRule = getRuleBody(noticesCss, '#status-toast {');
 
     assert.match(yuiGuideCss, /html\.neko-niri-pet-physical-crop \.yui-guide-overlay \{/);
     assert.match(yuiGuideCss, /calc\(var\(--neko-niri-pet-crop-offset-x, 0\) \* 1px\)/);
@@ -3567,14 +3567,8 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         yuiSkipRule,
         /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
     );
-    assert.match(
-        tutorialSkipRule,
-        /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
-    );
-    assert.match(
-        tutorialSkipRule,
-        /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
-    );
+    // skip-controller.js writes this button's look itself. A second copy here outranked it in the dark theme.
+    assert.equal(tutorialStylesCss.includes('#neko-tutorial-skip-btn'), false);
     assert.match(
         pageSkipRule,
         /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
@@ -3592,10 +3586,9 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         /top: calc\(20px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/
     );
     assert.doesNotMatch(yuiSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
-    assert.doesNotMatch(tutorialSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
     assert.doesNotMatch(pageSkipRule, /top: 18px;/);
     assert.doesNotMatch(statusToastRule, /top: 20px;/);
-    assert.match(indexCss, /top: calc\(10px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/);
+    assert.match(noticesCss, /top: calc\(10px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/);
 });
 
 test('day6 chat cursor handoff clears external ownership without hiding the PC cursor', () => {

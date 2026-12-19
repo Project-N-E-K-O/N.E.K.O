@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from main_logic.media_session import Cue, MediaSession, Playback
+from main_logic.media_session import MediaSession, Playback
 
 from .caption_activity import CaptionActivity, Reaction, ReadingBudget
 
@@ -42,7 +42,6 @@ class VisiblePlayer:
         self._owner: Playback | None = None
         self._reader: CaptionActivity | None = None
         self._seq = 0
-        self._edit_position: float | None = None
         self._native_rate: float | None = None
         self._closed = False
 
@@ -72,7 +71,6 @@ class VisiblePlayer:
 
     def close(self) -> None:
         self._closed = True
-        self._edit_position = None
         if self._reader is not None:
             self._reader.close()
             self._reader = None
@@ -81,7 +79,6 @@ class VisiblePlayer:
             self._owner = None
 
     def _pause(self) -> None:
-        self._edit_position = None
         if self._reader is not None:
             # Rotate the playback first: closing the reader then cancels its
             # task without erasing this video's actual presentation receipts.
@@ -128,7 +125,6 @@ class VisiblePlayer:
         self._reader.observe_input()
         previous = self._media.read(self._owner)
         if cue is None:
-            self._reader.recheck_native(None, pos)
             if previous and not self._media.end(self._owner, previous[-1]):
                 # The line vanished before its declared end. It may have been
                 # withdrawn or replaced. It cannot authorize a later reaction.
@@ -137,10 +133,13 @@ class VisiblePlayer:
                 # Changing speed in a native gap clears every extension
                 # ticket, including lines awaiting a display receipt.
                 self._native_rate = None
-                self._edit_position = None
                 self._reader.withdraw()
             elif previous:
-                self._confirm_edit(previous[-1], pos, rate)
+                last = previous[-1]
+                # The last cue has actually ended. Use its original deadline
+                # even when cleanup covered the entire visible interval.
+                until_s = last.end_s + _AFTER_REVEAL_S * rate
+                self._reader.recheck_native(last, pos, until_s, ended=True)
             return
         if type(cue) is not dict or cue.keys() != {"key", "text", "start", "end"} or cue["end"] is None:
             self.close()
@@ -162,38 +161,21 @@ class VisiblePlayer:
         if previous:
             if previous[-1].key == shown.key:
                 earlier = previous[-1]
+                until_s = shown.end_s + _AFTER_REVEAL_S * rate
                 if shown is earlier:
-                    self._reader.recheck_native(shown, pos, shown.end_s + _AFTER_REVEAL_S * rate)
-                    self._confirm_edit(shown, pos, rate)
-                elif not self._reader.editable(shown):
-                    # A version change retires even an already prepared
-                    # verdict. Never spend again on that same native cue.
-                    self._edit_position = None
-                    self._reader.withdraw()
-                elif shown.text != earlier.text or self._edit_position is not None:
-                    self._edit_position = pos
+                    self._reader.recheck_native(shown, pos, until_s)
+                else:
+                    self._reader.revise_native(earlier, shown, pos, until_s)
                 return
             if shown.start_s < previous[-1].end_s:
                 # A replacement object can represent the very same words
                 # being corrected. Never treat the old words as a setup.
                 self.close()
                 return
-        self._edit_position = None
         self._reader.offer(
             shown, until_s=shown.end_s + _AFTER_REVEAL_S * rate,
             previous=previous[-1] if previous else None, replacement_at=replacement_at,
         )
-
-    def _confirm_edit(self, shown: Cue, pos: float, rate: float) -> None:
-        # One advancing observation of the same version (or its actual end)
-        # coalesces rolling corrections. Keep the original reveal deadline.
-        if self._edit_position is None or pos <= self._edit_position:
-            return
-        self._edit_position = None
-        if self._reader.editable(shown):
-            self._reader.offer(shown, until_s=shown.end_s + _AFTER_REVEAL_S * rate)
-        else:
-            self._reader.withdraw()
 
     @property
     def prepared(self) -> bool:

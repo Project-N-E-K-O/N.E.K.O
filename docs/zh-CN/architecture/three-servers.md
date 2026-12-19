@@ -2,6 +2,33 @@
 
 独立开发启动命令分别是 `uv run python -m app.main_server`、`uv run python -m app.memory_server` 和 `uv run python -m app.agent_server`。每条命令执行对应 package 的 `__main__.py`；FastAPI app 与实现保留在 package 内。
 
+## 传输方式
+
+启动器通常在打包版中合并运行三个服务（`NEKO_MERGED=1`），从源码启动时分进程运行（`NEKO_MERGED=0`）。需要复用已有服务时，启动器可能转为多进程。多进程下，内部请求走本机 HTTP，Agent 事件走 ZeroMQ。
+
+**合并模式默认直连**。三个服务全部通过健康检查后，只有进程、所属事件循环和启动器代次都匹配，才允许在进程内投递。以下是共享事件循环上的典型路径。
+
+```text
+Main  → Memory   ASGI    /cache, /settle, /new_dialog/{lanlan_name}
+Main  → Agent    ASGI    /nekopower/dispatch, /nekopower/query
+Agent → Main     ASGI    /internal/agent/side_answer
+Main  ↔ Agent    事件    会话广播、轮次检查、ACK 与汇报
+```
+
+内部异步客户端向已登记的 `127.0.0.1` 服务端口发送普通 HTTP 请求时，仍执行签名钩子，直接进入目标 ASGI 应用的中间件和路由。应用接收后，即使等待超时，传输层也不会再用 HTTP 重发。流式请求、`/health`、`/shutdown` 和当前启动器未绑定的服务（包括 `:48916` 的插件服务）仍走网络。
+
+需要回退时，在启动前设置对应的环境变量。
+
+| 设置 | 影响 |
+|---|---|
+| `NEKO_AGENT_EVENT_TRANSPORT=zmq` | Main 与 Agent 之间的事件改走 ZeroMQ。 |
+| `NEKO_INTERNAL_HTTP_TRANSPORT=http` | 所有受管内部请求都走 HTTP，包括发往 Memory 的请求。 |
+| `NEKO_MEMORY_TRANSPORT=http` | 仅对发往 Memory 的请求关闭直连。 |
+
+这三个传输变量未设置、留空或取值为 `auto`、`inprocess` 时，均允许在满足条件后直连。其他取值让对应通道走网络。全局 HTTP 设置优先于 Memory 设置。
+
+[长消息和记忆读写实测](/benchmarks/merged-service-transport-2026-12-19)记录了具体场景、样本量和测量限制。
+
 ## 主服务器（`app/main_server/`，端口 48911）
 
 `app/main_server/__main__.py` 配置 Uvicorn，并运行由 `app/main_server/__init__.py` 与 `web_app.py` 组装的 FastAPI `app`。`character_runtime.py` 拥有逐角色 runtime slot。
@@ -14,7 +41,7 @@
 2. 按需导入 cloud-save 状态；运行时数据发生变化时要求记忆服务器重新加载；
 3. 加载角色数据，为每个角色创建或保留 `LLMSessionManager`、WebSocket lock、queue 与 sync connector task；
 4. 初始化 Steam/Workshop 集成和动态静态资源 mount；
-5. 启动主服务器侧 Agent ZeroMQ bridge、后台 warmup、游戏清理与 token tracking；
+5. 启动主服务器侧 Agent 事件桥、后台 warmup、游戏清理与 token tracking；
 6. 在 `127.0.0.1:48911` 暴露组装后的 router 与 WebSocket endpoint。
 
 如果存储选择被阻断，服务器会保持 limited mode，直到浏览器释放启动 barrier。因此启动并不是固定的 import 清单。
@@ -66,7 +93,7 @@
 
 `app/agent_server/__main__.py` 在 `127.0.0.1:48915` 启动 package 的 Tool Server FastAPI app。实现拆分在 `api_runtime.py`、`api_routes.py`、`capabilities.py`、`results.py`、`plugin_host.py`、`nekopower_mount.py` 和 `nekopower_builtins.py`。负责记录和执行任务的喵能力（NekoPower）宿主在 `nekopower/host/`。
 
-Agent 启动时，进程会初始化 capability state（只看本地条件，不向 agent 模型发请求）和 Agent 侧 ZeroMQ bridge，并登记喵能力宿主。登记不创建任何东西：宿主的台账、agent runtime 和能力网关都等到第一次用到时才创建。`plugin_host.py` 在独立线程中启动 `127.0.0.1:48916` 的内嵌 user-plugin FastAPI listener。即使 listener 与 Agent 同进程，user-plugin 执行仍受 feature flag 与 plugin lifecycle gate 控制。
+Agent 启动时，进程会初始化 capability state（只看本地条件，不向 agent 模型发请求）和 Agent 侧事件桥，并登记喵能力宿主。登记不创建任何东西：宿主的台账、agent runtime 和能力网关都等到第一次用到时才创建。`plugin_host.py` 在独立线程中启动 `127.0.0.1:48916` 的内嵌 user-plugin FastAPI listener。即使 listener 与 Agent 同进程，user-plugin 执行仍受 feature flag 与 plugin lifecycle gate 控制。
 
 ### HTTP ownership
 
@@ -77,24 +104,26 @@ Agent 启动时，进程会初始化 capability state（只看本地条件，不
 
 ### ZeroMQ ownership
 
+下表适用于多进程模式或显式设置 `NEKO_AGENT_EVENT_TRANSPORT=zmq` 的情况。Agent 连接对应的 SUB/PULL/PUSH socket，事件桥使用后台线程接收同步 socket 的消息。
+
 | 默认地址 | 模式 | Bind owner | 方向 | 用途 |
 |---|---|---|---|---|
 | `tcp://127.0.0.1:48961` | PUB / SUB | Main | Main → Agent | Session 与 lifecycle 事件 |
 | `tcp://127.0.0.1:48963` | PUSH / PULL | Main | Main → Agent | 可靠 `turn_check_request` 队列 |
 | `tcp://127.0.0.1:48962` | PUSH / PULL | Main（`PULL`） | Agent → Main | ACK、状态、任务更新与汇报 |
 
-Agent 连接对应的 SUB/PULL/PUSH 镜像 socket。Bridge 使用后台接收线程包装同步 ZeroMQ socket。Agent → Main 投递没有 HTTP fallback；关于任务的汇报留在宿主的 outbox 里重试，直到 bridge 收下为止。
+直连时，Main 将同一份会话广播向本地 Agent 投递一次，同时通过 `:48961` 的 PUB 向外部订阅者发布一次。本地 Agent 不再订阅该端口。任意一路投递失败都不会在另一路补发。Main 不绑定 `:48963`，保留 `:48962` 的 PULL 接收插件消息。
 
-上表列出默认传输方式。启动合并进程前设置 `NEKO_AGENT_EVENT_TRANSPORT=inprocess`，三个服务全部通过健康检查后，可靠的轮次检查和 Agent 回传就会走共享事件循环。这条路径保留 JSON 快照、ACK 重试和目标服务关停时的在途任务等待机制，不绑定 `:48963`。会话广播仍使用 `:48961` 的 PUB/SUB，插件仍可向 `:48962` 的 PULL 发送消息。取消设置或设为 `zmq` 可恢复默认。独立进程始终使用 ZeroMQ。
+两种模式都保留事件快照、轮次检查的 ACK 和重试机制。目标服务关停时会等待已接收的本地任务。任务汇报在事件桥接收前一直保留在宿主的 outbox 中。事件不通过 HTTP 补发。
 
 ### 任务执行路径
 
-1. 主对话模型调用 `dispatch_task` 工具。`main_logic/core/tool_calling.py` 把这句话 POST 到 `:48915` 的 `/nekopower/dispatch`，再把回执交还给模型。
+1. 主对话模型调用 `dispatch_task` 工具。`main_logic/core/tool_calling.py` 把这句话 POST 到 Tool Server 的 `/nekopower/dispatch`，再把回执交还给模型。
 2. 任务大脑（`nekopower/host/task_brain.py`）在台账里登记一件委托。第一轮在本地完成，大约一秒内给出回执；第二轮在后台进行。
 3. 决策模型选出插件入口，经插件服务的 `/runs` 协议直达调用。选不中，或者要分多步，就把委托交给 task agent（界面上叫「使魔」）。
 4. task agent 跑在 agent runtime（`nekopower/runtime/`）里，经能力网关使用插件入口、MCP 工具、键鼠和浏览器。
-5. 每次状态变化都作为 `task_update` 发出。结果、提问和更正先写进 outbox，再通过 `:48962` 发送；Main bridge 更新浏览器，并把模型可见的汇报排入匹配的 `LLMSessionManager`。
-6. 用户发起的一轮结束、而这一轮没有调用会动手的工具时，`main_logic/cross_server.py` 通过 `:48963` 发出 `turn_check_request`；主 bridge 等待 ACK，超时后重试一次。
+5. 每次状态变化都作为 `task_update` 发出。结果、提问和更正先写进 outbox，再通过 Agent 事件桥发送。Main bridge 更新浏览器，并把模型可见的汇报排入匹配的 `LLMSessionManager`。
+6. 用户发起的一轮结束、而这一轮没有调用会动手的工具时，`main_logic/cross_server.py` 向 Agent 事件桥发出 `turn_check_request`。主服务器等待 ACK，超时后重试一次。
 
 叫停时先把台账里的状态写成 `cancelled`，再取消插件的 Run 或关掉 task agent 的会话，所以迟到的输出盖不掉已叫停的委托。插件返回 deferred 结果时，委托保持 `working`，直到 completion endpoint 被调用，或超时后标为失败。
 
