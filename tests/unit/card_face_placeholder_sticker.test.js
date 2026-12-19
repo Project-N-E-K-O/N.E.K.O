@@ -51,7 +51,7 @@ test('a character always gets the same sticker, and different names spread over 
 
 test('a card without a face shows the sticker above the line of text, both inside the placeholder that gets hidden', () => {
     const { api, created } = load();
-    const placeholder = api.createCardFacePlaceholder('清夏', false);
+    const placeholder = api.createCardFacePlaceholder(api.pickCardFaceSticker('清夏'));
     assert.equal(placeholder.className, 'card-avatar-placeholder');
     assert.deepEqual(placeholder.children.map((child) => child.className), ['nk-sticker nk-sticker--stage', '']);
     assert.equal(placeholder.children[1].textContent, '暂未设置卡面');
@@ -59,9 +59,12 @@ test('a card without a face shows the sticker above the line of text, both insid
     assert.deepEqual(created, [api.pickCardFaceSticker('清夏')]);
 });
 
-test('only the text: a new card that has no name yet, and a card whose face is still loading', () => {
+test('only the text: the large face in the detail panel, and a card in the list whose face is still loading', () => {
     const { api, created } = load();
-    assert.equal(api.createCardFacePlaceholder('', false).children.length, 1);
-    assert.equal(api.createCardFacePlaceholder('小葵', true).children.length, 1);
+    assert.equal(api.createCardFacePlaceholder().children.length, 1);
+    assert.equal(api.createCardFacePlaceholder('').children.length, 1);
     assert.deepEqual(created, []);
+    const source = read('static/js/character_card_manager/card-list-and-panel.js');
+    assert.match(source, /createCardFacePlaceholder\(hasCardFace \? '' : pickCardFaceSticker\(name\)\)/);
+    assert.match(source, /imgPlaceholder = createCardFacePlaceholder\(\)/);
 });

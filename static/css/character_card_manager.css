@@ -694,7 +694,7 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .card-avatar-placeholder > .nk-sticker {
-  --nk-sticker-w: min(112px, 100%);
+  --nk-sticker-w: 112px;
   --nk-sticker-rest: calc(.62 + var(--nk-sticker-day-mix) * .04);
 }
 
