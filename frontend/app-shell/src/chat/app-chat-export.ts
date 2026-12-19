@@ -141,7 +141,7 @@ export function init(): void {
         isCopying: boolean;
         previewModal: PreviewModal | null;
         previewWindow: PreviewWindow | null;
-        childWindows: Window[];
+        childWindows: Array<{ win: Window; imageUrl: string }>;
         previewEscHandler: ((event: KeyboardEvent) => void) | null;
         previewCache: Map<string, PreviewCacheEntry>;
         previewCurrentCacheKey: string;
@@ -2780,7 +2780,9 @@ export function init(): void {
         }).join('|');
         var imageStyleId = currentFormatId === 'image' ? getCurrentImageExportStyle().id : '';
         var imageFormatId = currentFormatId === 'image' ? getCurrentImageExportFormat().id : '';
-        return [currentFormatId, imageStyleId, imageFormatId, locale, theme, signature].join('::');
+        // Markdown 成品里写着配色；图片只分日夜
+        var palette = currentFormatId === 'markdown' ? getPreviewPalette() : '';
+        return [currentFormatId, imageStyleId, imageFormatId, locale, theme, palette, signature].join('::');
     }
 
     function revokePreviewPayload(payload: PreviewPayload) {
@@ -2809,6 +2811,7 @@ export function init(): void {
         }
         if (cached && cached.promise) return cached.promise;
 
+        const building: PreviewCacheEntry = {};
         const buildPromise = (async function (): Promise<PreviewResult> {
             var exportData = await buildExportDocument(entries, targetFormatId);
             let payload: PreviewPayload;
@@ -2825,18 +2828,17 @@ export function init(): void {
                     previewDocument: buildMarkdownPreviewDocument(exportData.content)
                 };
             }
-            state.previewCache.set(cacheKey, { payload: payload });
+            // 等图片的时候缓存可能已经清过（换了日夜）：那这份就不是这个键该有的内容，不写回去
+            if (state.previewCache.get(cacheKey) === building) state.previewCache.set(cacheKey, { payload: payload });
             return { cacheKey, ...payload, fromCache: false };
         })();
 
-        state.previewCache.set(cacheKey, { promise: buildPromise });
+        building.promise = buildPromise;
+        state.previewCache.set(cacheKey, building);
         try {
             return await buildPromise;
         } catch (error) {
-            var current = state.previewCache.get(cacheKey);
-            if (current && current.promise === buildPromise) {
-                state.previewCache.delete(cacheKey);
-            }
+            if (state.previewCache.get(cacheKey) === building) state.previewCache.delete(cacheKey);
             throw error;
         }
     }
@@ -3169,15 +3171,24 @@ export function init(): void {
                 applyPreviewThemeToDocument(getPreviewModalDocument(state.previewModal));
             }
         } catch (_) {}
-        state.childWindows = state.childWindows.filter(function (child) { return !child.closed; });
+        dropChildWindows(function (child) { return child.win.closed; });
         state.childWindows.forEach(function (child) {
-            try { applyPreviewThemeToDocument(child.document); } catch (_) {}
+            try { applyPreviewThemeToDocument(child.win.document); } catch (_) {}
         });
     }
 
-    function rememberChildWindow(child: Window) {
-        state.childWindows = state.childWindows.filter(function (known) { return !known.closed && known !== child; });
-        state.childWindows.push(child);
+    function dropChildWindows(gone: (child: { win: Window; imageUrl: string }) => boolean) {
+        state.childWindows = state.childWindows.filter(function (child) {
+            if (!gone(child)) return true;
+            if (child.imageUrl) URL.revokeObjectURL(child.imageUrl);
+            return false;
+        });
+    }
+
+    // imageUrl 是这个窗口自己的图片地址（缓存清掉也不失效），窗口关了或者换了内容才释放
+    function rememberChildWindow(win: Window, imageUrl: string) {
+        dropChildWindows(function (child) { return child.win.closed || child.win === win; });
+        state.childWindows.push({ win: win, imageUrl: imageUrl });
     }
 
     function detachPreviewHandlers(modal: PreviewModal | null) {
@@ -3911,8 +3922,7 @@ export function init(): void {
             var previewTitle = translateLabel('chat.exportPreviewTitle', 'Export Preview');
             var chromeHtml = buildWindowChromeHtml(previewTitle);
             if (payload.previewKind === 'image') {
-                var imgUrl = payload.previewUrl;
-                if (!isSafeUrl(imgUrl)) {
+                if (!isSafeUrl(payload.previewUrl)) {
                     showToast('chat.previewOpenFailed', 'The preview URL uses an unsupported protocol.', 4000);
                     return;
                 }
@@ -3921,6 +3931,8 @@ export function init(): void {
                     showToast('chat.previewOpenBlocked', 'Unable to open a new preview window.', 4000);
                     return;
                 }
+                // 窗口用自己的一份地址：预览那份会跟着缓存一起释放
+                var imgUrl = URL.createObjectURL(payload.exportData.previewBlob);
                 imgWin.document.write('<!DOCTYPE html><html' + getPreviewThemeAttributesHtml() + '><head><title>'
                     + escapeHtml(previewTitle)
                     + '</title>' + buildChildWindowAssetsHtml()
@@ -3928,7 +3940,7 @@ export function init(): void {
                     + chromeHtml
                     + '<img src="' + escapeHtml(imgUrl) + '"/></body></html>');
                 imgWin.document.close();
-                rememberChildWindow(imgWin);
+                rememberChildWindow(imgWin, imgUrl);
                 return;
             }
             var doc = payload.previewDocument;
@@ -3945,7 +3957,7 @@ export function init(): void {
             }
             win.document.write(doc);
             win.document.close();
-            rememberChildWindow(win);
+            rememberChildWindow(win, '');
         } catch (error) {
             logExportError('handleOpenWindowClick', error);
             showToast('chat.previewOpenFailed', 'Failed to open the preview window.', 4000);
@@ -4015,14 +4027,18 @@ export function init(): void {
             schedulePreviewRender();
         });
 
-        // 只换配色、不换日夜时发的是 neko-palette-changed；缓存的成品里也写着配色，一并作废
-        ['neko-theme-changed', 'neko-palette-changed'].forEach(function (name) {
-            window.addEventListener(name, function () {
-                syncPreviewWindowTheme();
-                clearPreviewCache();
-                if (!state.previewModal || state.previewModal.panel.hidden) return;
-                schedulePreviewRender();
-            });
+        // 只换配色、不换日夜时发的是 neko-palette-changed；缓存按配色分开存，不用清
+        window.addEventListener('neko-palette-changed', function () {
+            syncPreviewWindowTheme();
+            if (!state.previewModal || state.previewModal.panel.hidden) return;
+            schedulePreviewRender();
+        });
+
+        window.addEventListener('neko-theme-changed', function () {
+            syncPreviewWindowTheme();
+            if (!state.previewModal || state.previewModal.panel.hidden) return;
+            clearPreviewCache();
+            schedulePreviewRender();
         });
     }
 
