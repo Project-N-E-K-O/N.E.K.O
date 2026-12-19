@@ -41,6 +41,7 @@ import asyncio
 from pathlib import Path
 from fastapi.responses import JSONResponse
 from ..shared_state import get_config_manager, get_initialize_character_data
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import MaintenanceModeError, is_write_fence_active
 from utils.file_utils import read_json_async
@@ -451,7 +452,7 @@ async def sync_workshop_character_cards(
                                         )
                                         if blocked_result is not None:
                                             return blocked_result
-                                        face_created = await asyncio.to_thread(
+                                        face_created = await to_thread_through_cancellation(
                                             _ensure_workshop_card_face_from_preview,
                                             config_mgr,
                                             chara_name,
@@ -465,7 +466,7 @@ async def sync_workshop_character_cards(
                                             )
                                             if blocked_result is not None:
                                                 return blocked_result
-                                            meta_created = await asyncio.to_thread(
+                                            meta_created = await to_thread_through_cancellation(
                                                 _ensure_workshop_card_face_meta,
                                                 config_mgr,
                                                 chara_name,
@@ -762,7 +763,7 @@ async def sync_workshop_character_cards(
                             )
                             continue
                         try:
-                            face_created = await asyncio.to_thread(
+                            face_created = await to_thread_through_cancellation(
                                 _ensure_workshop_card_face_from_preview,
                                 config_mgr,
                                 added_name,
@@ -782,7 +783,7 @@ async def sync_workshop_character_cards(
                                         added_name,
                                     )
                                     continue
-                                await asyncio.to_thread(
+                                await to_thread_through_cancellation(
                                     _ensure_workshop_card_face_meta,
                                     config_mgr,
                                     added_name,
