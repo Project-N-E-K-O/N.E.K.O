@@ -1682,9 +1682,13 @@ def _group_failure_key(rows: list[dict]) -> str:
 
 async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
     """Execute one resumable cleanup pass using per-character serialization and restore epochs."""
+    from services.chat_sync.writer import WriterBusy
     from .long_term_sync import begin_maintenance_capture
 
-    capture_domain = await begin_maintenance_capture(name)
+    try:
+        capture_domain = await begin_maintenance_capture(name)
+    except WriterBusy:
+        return None  # Retry the whole pass next idle round, before changing its ledger.
     directory = _directory(name)
 
     async with _get_cleanup_alock(name):

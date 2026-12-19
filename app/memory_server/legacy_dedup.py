@@ -286,8 +286,13 @@ async def run(name, *, still_idle=lambda: True):
     Returns the finished marker, or None while there is nothing to do or the
     run waits for a later idle round.
     """
+    from services.chat_sync.writer import WriterBusy
     from .long_term_sync import begin_maintenance_capture
-    capture_domain = await begin_maintenance_capture(name)
+
+    try:
+        capture_domain = await begin_maintenance_capture(name)
+    except WriterBusy:
+        return None  # Retry the whole pass next idle round, before changing its ledger.
     directory = _directory(name)
     # The sync state can run to megabytes: read it off the event loop.
     done = await asyncio.to_thread(

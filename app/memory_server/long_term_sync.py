@@ -660,11 +660,14 @@ def _maintenance_domain(name) -> str | None:
 
 
 async def begin_maintenance_capture(name) -> str | None:
-    """Pin the grant before reading a ledger, checking confirmation or restoring rows."""
+    """Pin the grant before reading a ledger, checking confirmation or restoring rows.
+
+    Propagate WriterBusy so callers can retry before changing local state.
+    """
     from .extraction_handoff import ExtractionDeferred
     try:
         return await asyncio.to_thread(_maintenance_domain, name)
-    except (WriterBusy, OSError, ValueError, sqlite3.Error, ExtractionDeferred):
+    except (OSError, ValueError, sqlite3.Error, ExtractionDeferred):
         # Continue local maintenance offline. Neither a failed lookup nor a
         # disabled binding can authorize a capture after a subsequent enable.
         return None
@@ -730,7 +733,10 @@ async def aqueue_capture_after_extraction(name, *, expected_domain=_CURRENT_GRAN
         # Only a standalone request starts here. A maintenance operation that
         # already read local data must carry the domain it saw at entry.
         if expected_domain is _CURRENT_GRANT:
-            expected_domain = await begin_maintenance_capture(name)
+            try:
+                expected_domain = await begin_maintenance_capture(name)
+            except WriterBusy:
+                return  # A standalone wake-up has no ledger or grant to retry.
         if expected_domain is not None:
             uid = await _complete_file_commit(_touch_owed_mark, name, expected_domain)
             if uid is not None:

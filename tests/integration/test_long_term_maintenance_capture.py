@@ -3,11 +3,14 @@
 import asyncio
 import json
 import threading
+from unittest.mock import AsyncMock
 
+from filelock import FileLock
 import pytest
 
-from memory import extraction_progress, organizer
-from memory.long_term_sync import read_views
+from memory import cold_store, extraction_progress, organizer
+from memory.long_term_sync import export_document, read_views
+from services.chat_sync.writer import WriterBusy
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
 from tests.integration.test_long_term_capture_handoff import MID, NAME, window  # noqa: F401
 from tests.unit import test_chat_sync_runtime as service
@@ -122,6 +125,72 @@ async def test_restore_does_not_mark_a_grant_enabled_during_local_repair(window,
     assert w.native._binding(UID)['generation'] != w.binding['generation']
     assert not w.owed.exists()
     assert NAME not in w.native._extraction_captures
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['dedup', 'game'])
+@pytest.mark.parametrize('action', ['idle', 'restore'])
+@pytest.mark.parametrize('lock', ['thread', 'file'])
+async def test_busy_maintenance_defers_before_mutation_and_retries(window, monkeypatch, kind, action, lock):
+    """Leave local state untouched during contention so a retry can publish it."""
+    w = window
+    restoring = action == 'restore'
+    runner, ledger = _completed_run(w, kind, monkeypatch, published=restoring)
+    writer = w.runtime.writer
+    epoch = writer.epoch()
+    if restoring:
+        monkeypatch.setattr(w.native.runtime, 'experience_store', None)
+        monkeypatch.setattr(w.native.runtime.reflection_engine, '_aload_reflections_full', AsyncMock(return_value=[]), raising=False)
+        cold_store.append(str(w.directory), [{
+            'id': 'archived', 'entity': 'master', 'text': 'Synthetic archived fact.', 'importance': 7,
+            'created_at': '2026-04-19T10:00:00', 'arbitration_archived_at': '2026-04-20T00:00:00',
+            'arbitration_reason': ledger.ARCHIVE_REASON,
+        }])
+        # A subsequent version check cannot detect a restore of already-confirmed cleanup.
+        document = export_document(read_views(w.directory), 3000)
+        base = {'revision': 1, 'document': document, 'nativeEntries': document['entries']}
+        w.adapter.write_local(w.binding, epoch, base=base, pending=None, sent=[])
+    files = [w.directory / item for item in (ledger.MARKER, 'facts.json', 'long_term_portable.json')]
+    before = [path.read_bytes() for path in files]
+    loop = asyncio.get_running_loop()
+    entered, proceed = asyncio.Event(), threading.Event()
+
+    def contend():
+        with writer.locked() if lock == 'thread' else FileLock(str(writer.path) + '.lock', timeout=2):
+            loop.call_soon_threadsafe(entered.set)
+            assert proceed.wait(15)
+
+    other = asyncio.create_task(asyncio.to_thread(contend))
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            if restoring:
+                with pytest.raises(WriterBusy):
+                    await runner.restore(NAME)
+            else:
+                assert await runner.run(NAME) is None
+            await w.native.aqueue_capture_after_extraction(NAME)
+            assert [path.read_bytes() for path in files] == before
+            assert not w.owed.exists() and NAME not in w.native._extraction_captures
+    finally:
+        proceed.set()
+        await other
+    assert writer.epoch() == epoch
+
+    if restoring:
+        result = await runner.restore(NAME)
+        assert (result if kind == 'dedup' else result['restored']) == 1
+    else:
+        await runner.run(NAME)
+    assert w.adapter.capture_owed(w.binding, epoch)
+    await w.native.close()
+    assert await w.native.resume_owed_capture(NAME)
+    await asyncio.wait_for(w.native._capture_tasks[NAME], 10)
+    pending = local_state(w)['pending']['document']
+    assert pending['maintenance'][ledger.MAINTENANCE_KEY] == ledger.VERSION
+    if restoring:
+        assert sum(row['text'] == 'Synthetic archived fact.' for row in pending['entries']) == 1
+    assert not w.owed.exists()
 
 
 @pytest.mark.asyncio
