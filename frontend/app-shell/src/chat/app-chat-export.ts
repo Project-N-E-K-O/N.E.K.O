@@ -4002,6 +4002,9 @@ export function init(): void {
             schedulePreviewRender();
         });
 
+        // 只换配色、不换日夜时发的是这一条；成品的内容只分日夜，跟着换的是窗口
+        window.addEventListener('neko-palette-changed', function () { syncPreviewWindowTheme(); });
+
         window.addEventListener('neko-theme-changed', function () {
             syncPreviewWindowTheme();
             if (!state.previewModal || state.previewModal.panel.hidden) return;

@@ -68,7 +68,7 @@
     clip-path: inset(50%);
     overflow: hidden;
 }
-#chat-sync-dialog .chat-sync-channels { min-height: 88px; padding-block: 2px; }
+#chat-sync-dialog .chat-sync-channels { padding-block: 2px; }
 #chat-sync-dialog .chat-sync-channel + .chat-sync-channel { border-top: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent); }
 #chat-sync-dialog .chat-sync-channel > .nk-popup__row { border-bottom: 0; }
 #chat-sync-dialog .chat-sync-channel-name { min-width: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }

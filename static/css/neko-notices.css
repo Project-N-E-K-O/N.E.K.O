@@ -207,6 +207,18 @@
 
 #status-toast.show #status-toast-close { pointer-events: auto; }
 :root #status-toast-close > svg { display: block; width: 16px; height: 16px; filter: none; pointer-events: none; }
+/* 登记表没加载到时钮里没有图标，用两条斜线补一个叉 */
+#status-toast-close:not(:has(> svg))::before,
+#status-toast-close:not(:has(> svg))::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 1.5px;
+  border-radius: var(--nk-r-pill);
+  background: currentColor;
+  rotate: 45deg;
+}
+#status-toast-close:not(:has(> svg))::after { rotate: -45deg; }
 #status-toast-close:hover {
   background: var(--nk-glass-raise);
   border-color: var(--nk-line);
@@ -483,6 +495,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .neko-notice-mark[data-kind="busy"] > svg.nk-icon { animation: none; }
   #status-toast,
   #status-toast-text,
   #status-toast-close,

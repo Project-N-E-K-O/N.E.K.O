@@ -1407,8 +1407,10 @@
     function statusMessageKind(message) {
         let payload = message;
         if (typeof payload === 'string') {
-            try { payload = JSON.parse(payload); } catch (e) { return undefined; }
+            try { payload = JSON.parse(payload); } catch (e) { /* 旧式的纯文字，往下只认密钥被拒 */ }
         }
+        // 和 translateStatusMessage 同一个判断：话翻成了「密钥无效」，记号就得是出错
+        if (looksLikeApiKeyRejected(payload)) return 'error';
         const code = payload && typeof payload === 'object' ? payload.code : '';
         return Object.keys(STATUS_KIND_BY_CODE).find((kind) => STATUS_KIND_BY_CODE[kind].includes(code));
     }

@@ -269,3 +269,9 @@ body.chat-export-child-image {
     background: var(--nk-bg);
 }
 .chat-export-child-image > img { display: block; max-width: 100%; max-height: calc(100vh - 76px); }
+
+/* 子窗口里的 Markdown 成品：样式库整页不让选字，正文要能拖选复制 */
+.preview-wrap {
+    -webkit-user-select: text;
+    user-select: text;
+}

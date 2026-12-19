@@ -1026,7 +1026,9 @@ export function init(): void {
     // 从本脚本的同一个来源把这两样补上，登记表到了再把工具条的图标填进去。首页、聊天窗本来就有，什么都不做。
     function loadStandaloneAssets() {
         if (window.NekoIcons) return;
-        var self = document.querySelector<HTMLScriptElement>('script[src*="/neko-crop-overlay.iife.js"]');
+        var self = document.querySelector<HTMLScriptElement>(
+            'script[src*="/neko-crop-overlay.iife.js"], script[src*="/static/app/app-crop.js"]'
+        );
         if (!self || !self.src) return;
         var base = new URL(self.src);
         var asset = function (path: string) { return new URL(path + base.search, base).href; };
