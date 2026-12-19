@@ -98,12 +98,14 @@
     const MAX_REACH = catGeometry(MAX_LINE, 78).width;
 
     /* ---------- 分行、分页 ---------- */
+    // 旧浏览器没有 Intl.Segmenter 时怎么认一个字：国旗两个一组；音标、变体、肤色跟着前一个；零宽连接符把前后连成一个
+    const ONE_CHARACTER = '\\p{RI}{2}|[\\s\\S](?:\\p{M}|\\p{EMod}|\\u200d[\\s\\S])*';
     let wordSplitter = null;
     function splitWords(text) {
         if (!wordSplitter && typeof Intl !== 'undefined' && Intl.Segmenter) {
             wordSplitter = new Intl.Segmenter(undefined, { granularity: 'word' });
         }
-        if (!wordSplitter) return text.match(/[A-Za-z0-9'’-]+\s*|[\s\S]/gu) || [];
+        if (!wordSplitter) return text.match(new RegExp(`[A-Za-z0-9'’-]+(?!\\p{M})\\s*|${ONE_CHARACTER}`, 'gu')) || [];
         const words = [];
         for (const part of wordSplitter.segment(text)) {
             // 标点、空格跟着前一个词走，不落到行首
@@ -119,7 +121,8 @@
         if (!graphemeSplitter && typeof Intl !== 'undefined' && Intl.Segmenter) {
             graphemeSplitter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
         }
-        return graphemeSplitter ? Array.from(graphemeSplitter.segment(text), (part) => part.segment) : Array.from(text);
+        if (!graphemeSplitter) return text.match(new RegExp(ONE_CHARACTER, 'gu')) || [];
+        return Array.from(graphemeSplitter.segment(text), (part) => part.segment);
     }
 
     /**

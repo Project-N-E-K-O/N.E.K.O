@@ -372,10 +372,14 @@ test('words that arrive after a pause are written one by one, not all at once', 
     assert.ok(page.said().length <= 5, page.said());
 });
 
-test('a character made of several code units shows up whole', async (t) => {
+test('a character made of several code units shows up whole, also where the browser cannot tell characters apart', async (t) => {
+  for (const segmenter of [true, false]) {
     const page = await ready(t);
+    if (!segmenter) page.w.eval('Intl.Segmenter = undefined');
     const family = '👨‍👩‍👧';
-    const text = `猫🐱${family}👍🏽好`;
+    const flag = '🇯🇵';
+    const accented = 'e\u0301';
+    const text = `猫🐱${family}👍🏽${flag}❤️${accented}好`;
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
     page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
     page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text });
@@ -385,12 +389,15 @@ test('a character made of several code units shows up whole', async (t) => {
         await page.clock.run(50);
         if (page.visible()) seen.add(page.said());
     }
-    const whole = ['', '猫', '猫🐱', `猫🐱${family}`, `猫🐱${family}👍🏽`, text];
+    const whole = ['猫', '🐱', family, '👍🏽', flag, '❤️', accented, '好'].reduce((all, ch) => all.concat(all.at(-1) + ch), ['']);
     assert.deepEqual([...seen].filter((said) => !whole.includes(said)), []);
     assert.ok(seen.has(text));
     // A string too long for a row is cut between characters as well.
     const rows = Array.from(page.w.NekoSpeechWords.wrapLines(family.repeat(5), (s) => s.length <= 19));
     assert.ok(rows.every((row) => row.length % family.length === 0), JSON.stringify(rows));
+    const mixed = `cafe\u0301 ${flag}${flag} ok👍🏽`;
+    assert.equal(Array.from(page.w.NekoSpeechWords.wrapLines(mixed, (s) => s.length <= 6)).join(''), mixed);
+  }
 });
 
 test('a reply taken back while its bubble is closing sends no star to the ball', async (t) => {
