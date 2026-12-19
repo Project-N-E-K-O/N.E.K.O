@@ -258,4 +258,4 @@ uv run neko-plugin setup-repo hello_world --upgrade-github-actions
 
 `.github`、`.vscode` 和 `.gitignore` 可以放在仓库最外层，GitHub 在那里能找到。本地的 `precheck` 仍然会说插件文件夹里缺少它们。
 
-还有一个可选的输入项 `package-name`，用来给安装包换个文件名。把它紧接着写在 `plugin-id`、`plugin-directory` 下面，直接写值，不要加引号、注释或 `${{ }}` 表达式。插件有自己的仓库时也能用：`publish` 会从 `release.yml` 里读出这个名字。
+还有一个可选的输入项 `package-name`，用来给安装包换个文件名。把它紧接着写在 `plugin-id`、`plugin-directory` 下面，直接写值，不要加引号和注释，也不要用工作流表达式。插件有自己的仓库时也能用：`publish` 会从 `release.yml` 里读出这个名字。

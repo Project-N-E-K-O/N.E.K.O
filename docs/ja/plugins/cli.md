@@ -258,4 +258,4 @@ uv run neko-plugin setup-repo hello_world --upgrade-github-actions
 
 `.github`、`.vscode`、`.gitignore` は、リポジトリのいちばん上の階層に置いてかまいません。GitHub はそこから読み取ります。ただし、手元の `precheck` では、プラグインフォルダーに足りないという報告が出続けます。
 
-省略できる入力がもう一つあります。`package-name` は、パッケージのファイル名を変えるものです。`plugin-id` と `plugin-directory` のすぐ下に、引用符、コメント、`${{ }}` の式を使わず、値をそのまま書いてください。専用のリポジトリがあるプラグインでも使えます。`publish` は `release.yml` からこの名前を読み取ります。
+省略できる入力がもう一つあります。`package-name` は、パッケージのファイル名を変えるものです。`plugin-id` と `plugin-directory` のすぐ下に、引用符、コメント、ワークフローの式を使わず、値をそのまま書いてください。専用のリポジトリがあるプラグインでも使えます。`publish` は `release.yml` からこの名前を読み取ります。
