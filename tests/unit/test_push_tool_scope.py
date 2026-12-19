@@ -319,6 +319,36 @@ async def test_a_round_is_never_saved_without_geminis_signature(provider, names,
     assert all(call.get("extra_content") for call in saved) and len(saved) == len(ran_then)
 
 
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_looking_something_up_does_not_stand_in_for_saying_it(provider):
+    """Nothing reached the user from a memory recall and a dropped call."""
+    client, manager, ran = _session(provider)
+    client.script = [_calls(provider, "recall_memory"), _calls(provider, "dispatch_task"), _text_step(provider, "有人找你。")]
+    assert await manager._deliver_agent_callbacks_text([_cb("live_chat")]) is True
+    assert ran == ["recall_memory"]
+    assert _emitted(client) == ["有人找你。"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("tool", ["diary_write", "recall_memory"])
+async def test_a_turn_that_ran_a_tool_finishes_though_a_newer_push_came(provider, tool):
+    client, manager, ran = _session(provider)
+    callback = {**_cb(), "coalesce_key": "line"}
+    manager.enqueue_agent_callback(callback)
+    manager.pending_agent_callbacks = []
+    run = client.on_tool_call
+
+    async def newer_push_meanwhile(call):
+        manager.enqueue_agent_callback({**_cb(), "coalesce_key": "line"})
+        return await run(call)
+
+    client.on_tool_call = newer_push_meanwhile
+    client.script = [_calls(provider, tool), _text_step(provider, "写好啦。")]
+    assert await manager._deliver_agent_callbacks_text([callback]) is True
+    assert ran == [tool]
+    assert _emitted(client) == ["写好啦。"]
+
+
 async def test_an_exempt_plugin_may_have_work_done():
     client, manager, ran = _session("openai")
     client.script = [_calls("openai", "dispatch_task"), _text_step("openai", "去办啦。")]

@@ -30,8 +30,9 @@ from typing import Any
 
 from main_logic import public_knowledge
 
-# Built-in tools that only look something up, for any push turn.
-_LOOKUP_TOOLS = ("recall_memory", public_knowledge.TOOL_NAME)
+# Built-in tools that only look something up, for any push turn. Running one
+# alone does nothing about the push: she still has to say something.
+LOOKUP_TOOLS = ("recall_memory", public_knowledge.TOOL_NAME)
 
 # What the prompt has to say about tools (``callback_render``).
 OPEN = "open"
@@ -74,7 +75,7 @@ def push_scope(callbacks: list, tool_registry: Any) -> PushScope:
 
     def may_call(name: str) -> bool:
         source = source_of(name)
-        return source in sources or (name in _LOOKUP_TOOLS and source == "builtin")
+        return source in sources or (name in LOOKUP_TOOLS and source == "builtin")
 
     has_own = tool_registry is not None and any(
         str((tool.metadata or {}).get("source") or "") in sources for tool in tool_registry.all()

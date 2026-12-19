@@ -644,6 +644,7 @@ class _LifecycleMixin:
         persist_response: bool = True,
         allow_tools: bool = True,
         may_call: Optional[Callable[[str], bool]] = None,
+        lookup_tools: tuple = (),
         on_committed: Optional[Callable[[], None]] = None,
         on_committed_text: Optional[Callable[[str], None]] = None,
         response_done_callback: Optional[Callable[[], Awaitable[None]]] = None,
@@ -693,7 +694,8 @@ class _LifecycleMixin:
         makes is neither run nor saved: no result is sent back, and later turns
         have no call to imitate. A reply that held such calls and no speech is
         asked for once more; if none comes then either, the turn still counts
-        as delivered.
+        as delivered. It is not asked for again once a tool ran, as that is what
+        came of the turn, except for ``lookup_tools``, which only fetch.
 
         Returns True if any user-visible text was generated, False if aborted
         or only nonverbal directives were emitted.
@@ -977,6 +979,13 @@ class _LifecycleMixin:
         _dropped_tool_calls: list = []
         _asked_again_for_speech = False
 
+        def _acted() -> bool:
+            """Whether a tool ran that did more than look something up."""
+            return any(
+                call["function"]["name"] not in lookup_tools
+                for round_ in _turn_tool_rounds for call in round_.get("tool_calls") or ()
+            )
+
         # A non-user reply never begins over another reply that is live,
         # guard-paused or waiting on its completion: it would displace (cut)
         # it, and the displaced turn's close would carry this reply's avatar
@@ -1096,6 +1105,7 @@ class _LifecycleMixin:
                 emitted_any = False  # Whether this attempt already emitted frontend text.
                 delivered_delta_chunks = []
                 _dropped_tool_calls.clear()
+                rounds_before = len(_turn_tool_rounds)
 
                 # close() alone sets self.llm to None. If it occurs during retry sleep after
                 # APIConnectionError (mode switch / disconnection / session circuit breaking),
@@ -1122,7 +1132,13 @@ class _LifecycleMixin:
                         _instruction=_ephemeral_msg,
                         _allow_tools=allow_tools,
                         **({"_call_gate": (may_call, _dropped_tool_calls)} if may_call is not None else {}),
-                        **({"_before_request": _before_request} if _before_request is not None else {}),
+                        **({
+                            # Before the attempt, not between its tool rounds, and
+                            # not any more once a tool acted.
+                            "_before_request": lambda: (
+                                len(_turn_tool_rounds) > rounds_before or _acted() or _before_request()
+                            ),
+                        } if _before_request is not None else {}),
                         _tool_rounds=_turn_tool_rounds,
                         # Like stream_text, survive across attempts and release centrally in finally
                         # below.
@@ -1244,8 +1260,7 @@ class _LifecycleMixin:
                         break
                     if (
                         _dropped_tool_calls
-                        # A tool of its own that ran already delivered the push.
-                        and not _turn_tool_rounds
+                        and not _acted()
                         and not emitted_any
                         and observation_completed
                         and not _asked_again_for_speech
