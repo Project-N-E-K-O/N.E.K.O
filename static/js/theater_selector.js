@@ -998,7 +998,7 @@
     var storyArchiveScopeEpoch = 0;
     var lastMemoryArchivesRequest = null;
     // selectStory 的首次详情档案读取失败会留下可清除的档案列表错误；之后的补读或收藏刷新成功时，
-    // 只在错误仍对应当前详情且反馈未被其他消息替换时清除，不误清进度读取错误。
+    // 只在错误仍对应当前详情、进度状态已确认且反馈未被其他消息替换时清除，不误清进度读取错误。
     var archiveListError = null;
     async function loadMemoryArchives(storyId, expectedCharacterEpoch, requestSource) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
@@ -1045,6 +1045,7 @@
             renderMemoryArchives();
         }
         if (archiveListError && archiveListError.storyId === storyId
+            && !state.sessionStatusUnknown
             && archiveListError.characterEpoch === loadCharacterEpoch
             && archiveListError.archiveScopeEpoch === archiveScopeEpoch
             && archiveListError.feedbackEpoch === feedbackEpoch
@@ -1057,6 +1058,8 @@
         return true;
     }
     function showArchiveListLoadError() {
+        // 进度状态仍未知时，进度错误是阻塞主因；档案列表错误不得覆盖它或解除未知状态锁。
+        if (state.sessionStatusUnknown) return;
         setStatus('theater.failed', '出错了');
         setFeedback(t('theater.memoryArchivesLoadFailed', '档案列表读取失败，请重试。'), true);
         archiveListError = {
@@ -1421,7 +1424,14 @@
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     state.archives = [];
                     renderMemoryArchives();
-                    showArchiveListLoadError();
+                    if (sessionStatusUnknown) {
+                        // 进度读取失败时，未知状态是阻塞主因；档案列表错误不能覆盖进度错误，
+                        // 后续旧回执的静默档案补读也不得把状态改回“就绪”。
+                        setStatus('theater.failed', '出错了');
+                        setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    } else {
+                        showArchiveListLoadError();
+                    }
                     // 待处理回执（尤其是 written 后只缺冷档发布）与档案列表是独立链路；
                     // 列表读取失败不能阻止补发或把选角控件留在停用状态。
                     if (state.pendingEnd && state.pendingEnd.story_id === storyId) maybePromptMemory().catch(function () {

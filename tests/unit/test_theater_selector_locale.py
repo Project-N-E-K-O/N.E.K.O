@@ -2803,6 +2803,110 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_OLD_ARCHIVE_STALE_VERIFY_BOTH_FAILURES_KEEP_PROGRESS_ERROR_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 30; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6 },
+    end_receipt_id: 'receipt_old',
+    end_receipt_revision: 5,
+    archive_status: 'written',
+    archive_public_pending: true,
+    archive_request_id: 'archive_old',
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+
+  const archive = await waitFor(/\/session\/archive$/);
+  archive.resolve({ status: 200, ok: true, json: async () => ({ ok: true }) });
+  await settle();
+  const staleVerify = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+
+  // 旧档核对仍在途时，玩家再次选择同一剧本；新进度与档案列表同时返回 503。
+  const card = element('#theater-story-list').children[0];
+  card.listeners.click();
+  const freshActive = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(freshActive, 503, { ok: false, reason: 'numeric_session_unavailable' });
+  const freshArchives = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(freshArchives, 503, { ok: false, reason: 'archives_unavailable' });
+  await settle();
+  assert.match(element('#theater-inline-feedback').textContent, /演绎进度读取失败/,
+    '进度与档案同时失败时，应显示进度读取错误，不能被档案列表错误覆盖');
+  assert.equal(element('#theater-cast-toggle').disabled, true,
+    '进度读取失败后选角开关应保持未知锁（场景前提）');
+  assert.equal(element('#theater-cast-select').disabled, true,
+    '进度读取失败后选角下拉应保持未知锁（场景前提）');
+
+  // 旧核对随后返回旧快照：静默补读档案成功也不能把进度错误清掉或把状态改回就绪。
+  staleVerify.resolve({ status: 200, ok: true, json: async () => ({
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  }) });
+  await settle();
+  const silentRefresh = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(silentRefresh, 200, { ok: true, archives: [
+    { session_id: 'session_old', revision: 6, episode_status: 'completed', pinned: false },
+  ] });
+  await settle();
+  const rows = element('#theater-memory-list').children;
+  assert.equal(rows.length, 1, '旧档静默补读成功后应显示档案行');
+  assert.equal(element('#theater-cast-toggle').disabled, true,
+    '旧档补读成功不得解除较新的进度未知锁');
+  assert.equal(element('#theater-cast-select').disabled, true,
+    '旧档补读成功不得解除较新的进度未知锁');
+  assert.equal(element('#theater-inline-feedback').hidden, false,
+    '旧档补读成功不得隐藏较新的进度读取错误');
+  assert.match(element('#theater-inline-feedback').textContent, /演绎进度读取失败/,
+    '旧档补读成功不得清除进度读取错误');
+  assert.doesNotMatch(element('#theater-inline-feedback').textContent, /本次演绎已记下/,
+    '进度未知时不得显示保存成功提示');
+  assert.equal(element('#theater-selector-status').textContent, '出错了',
+    '档案补读成功不得把仍未知的进度状态改回就绪');
+
+  // 重新选择并成功读取进度后，未知锁与错误提示都应恢复。
+  const cardAgain = element('#theater-story-list').children[0];
+  cardAgain.listeners.click();
+  const recoveredActive = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(recoveredActive, 404, { ok: false, reason: 'numeric_session_not_found' });
+  const recoveredArchives = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(recoveredArchives, 200, { ok: true, archives: [] });
+  await settle();
+  assert.equal(element('#theater-cast-toggle').disabled, false, '成功读取进度后选角开关应解锁');
+  assert.equal(element('#theater-cast-select').disabled, false, '成功读取进度后选角下拉应解锁');
+  assert.equal(element('#theater-inline-feedback').hidden, true, '成功读取进度与档案后错误提示应清除');
+  assert.equal(element('#theater-selector-status').textContent, '就绪', '成功读取进度后状态应恢复就绪');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _OLD_ARCHIVE_STALE_VERIFY_KEEPS_ARCHIVE_REQUEST_AFTER_START_SCENARIO = r"""async function run() {
   async function waitFor(pattern) {
     for (let i = 0; i < 30; i += 1) {
@@ -3088,6 +3192,10 @@ def test_selector_shows_import_feedback_in_empty_library_after_list_failure():
 
 def test_selector_old_archive_stale_verify_rereads_failed_current_archive_request():
     _run_node(_OPTIONS_HARNESS + _OLD_ARCHIVE_STALE_VERIFY_REREADS_FAILED_CURRENT_ARCHIVE_SCENARIO)
+
+
+def test_selector_old_archive_stale_verify_both_failures_keep_progress_error_and_unknown_lock():
+    _run_node(_OPTIONS_HARNESS + _OLD_ARCHIVE_STALE_VERIFY_BOTH_FAILURES_KEEP_PROGRESS_ERROR_SCENARIO)
 
 
 def test_selector_old_archive_stale_verify_keeps_current_archive_request_after_start():
