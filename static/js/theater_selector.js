@@ -348,7 +348,9 @@
             if (staleDuringRead()) return staleOutcome();
             if (!switchResult || !switchResult.ok || typeof switchResult.enabled !== 'boolean') {
                 if (readSeq < castOptionsAppliedSeq) return { ok: false, stale: true, bindingChanged: false };
-                if (!castOptionsLoaded) {
+                // 保存打开选角后的补读即使开关状态此前已确认过（castOptionsLoaded 为 true），
+                // 只要候选名册尚未加载，也必须保留已确认绑定并显示错误与重试入口。
+                if (!castOptionsLoaded || (state.castEnabled && !castRosterLoaded)) {
                     castOptionsReadFailed = true;
                     renderActions();
                 }

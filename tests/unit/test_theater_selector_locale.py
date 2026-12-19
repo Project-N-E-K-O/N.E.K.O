@@ -195,6 +195,56 @@ _CAST_OFF_ROSTER_FAILURE_SCENARIO = r"""async function run() {
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
 
+_CAST_ENABLE_REREAD_FAILURE_RETRY_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  const error = element('#theater-cast-error');
+  const retry = element('#theater-cast-retry-btn');
+  const start = element('#theater-start-btn');
+  // 初始开关关闭：状态已确认，但名册尚未加载。
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  assert.equal(toggle.disabled, false, '初始关闭状态确认后开关可用');
+  // 打开选角并保存成功；保存收尾会补读开关状态与候选名册。
+  toggle.checked = true;
+  toggle.listeners.change.call(toggle);
+  for (let i = 0; i < 8 && !requests.some(r => r.url.endsWith('/cast/options') && r.options.method === 'POST'); i += 1) await tick();
+  const saveIndex = requests.findIndex(r => r.url.endsWith('/cast/options') && r.options.method === 'POST');
+  assert.ok(saveIndex >= 0, '应当发出保存请求');
+  const [save] = requests.splice(saveIndex, 1);
+  save.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: true, character_id: '' }) });
+  // 补读开关状态失败：保留刚确认的打开绑定，但名册仍未加载，必须显示错误和重试入口。
+  await respond(/\/cast\/state$/, { ok: false, reason: 'numeric_cast_state_unavailable' });
+  assert.equal(toggle.checked, true, '补读失败不得回滚已确认的开关状态');
+  assert.equal(toggle.disabled, false, '补读失败仍保留已确认绑定，开关保持可用');
+  assert.equal(select.disabled, true, '名册未加载时下拉保持停用');
+  assert.equal(error.hidden, false, '补读失败应显示错误');
+  assert.equal(retry.hidden, false, '补读失败应显示重试按钮');
+  assert.equal(start.disabled, false, '已确认绑定保留，开演入口不受补读失败影响');
+  // 玩家点击重试：重新读取开关状态和候选名册并恢复下拉。
+  retry.listeners.click();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: '' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: '', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(error.hidden, true, '重试成功后隐藏错误');
+  assert.equal(retry.hidden, true, '重试成功后隐藏重试按钮');
+  assert.equal(select.disabled, false, '重试成功后下拉恢复可用');
+  assert.equal(select.value, '');
+  assert.match(select.textContent, /新猫娘/, '重试成功后应列出候选角色');
+  assert.equal(toggle.checked, true, '重试后保持已确认的打开状态');
+  assert.equal(start.disabled, false, '重试后开演入口仍可用');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_ROSTER_FAILURE_KEEPS_ACTIONS_SCENARIO = r"""async function run() {
   docListeners.DOMContentLoaded();
   window.HTMLElement = FakeElement;
@@ -856,3 +906,7 @@ def test_selector_keeps_baseline_entries_usable_when_casting_is_off_and_the_rost
 
 def test_selector_keeps_baseline_entries_usable_when_the_roster_fails_while_casting_is_on():
     _run_node(_OPTIONS_HARNESS + _CAST_ROSTER_FAILURE_KEEPS_ACTIONS_SCENARIO)
+
+
+def test_selector_offers_retry_when_the_post_enable_reread_fails():
+    _run_node(_OPTIONS_HARNESS + _CAST_ENABLE_REREAD_FAILURE_RETRY_SCENARIO)
