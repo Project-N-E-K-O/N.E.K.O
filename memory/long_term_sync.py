@@ -2407,6 +2407,35 @@ class DesktopLongTermAdapter:
         """Present while saved memory changes still wait for a snapshot to be captured."""
         return self.directory / f'{uid}.capture-owed'
 
+    @staticmethod
+    def capture_domain(binding, epoch):
+        """A capture intent is local to one installation and one grant generation."""
+        fields = ('service_url', 'owner_id', 'character_uid', 'binding_id', 'generation')
+        return 'v1:' + hashlib.sha256(canonical([*(binding[key] for key in fields), *epoch])).hexdigest()
+
+    def capture_owed(self, binding, epoch):
+        """Call under the writer lock, after verifying the current UID, grant and epoch."""
+        path = self.owed_path(binding['character_uid'])
+        if not path.is_file():
+            return False
+        # Existing clients left an empty sentinel. It allows a non-forced comparison
+        # of the current views only, never reuse of an older snapshot or operation.
+        return path.read_bytes() in (b'', self.capture_domain(binding, epoch).encode('ascii'))
+
+    def mark_capture_owed(self, binding, epoch):
+        """Durably stage a local comparison before advancing extraction progress."""
+        from utils.file_utils import atomic_write_text
+        path = self.owed_path(binding['character_uid'])
+        marker = self.capture_domain(binding, epoch)
+        if path.is_file() and path.read_bytes() == marker.encode('ascii'):
+            return
+        atomic_write_text(path, marker, strict_dir_sync=True)
+
+    def settle_capture(self, binding, epoch):
+        """The writer lock serializes the covered snapshot and subsequent registrations."""
+        if self.capture_owed(binding, epoch):
+            self.owed_path(binding['character_uid']).unlink(missing_ok=True)
+
     def _evidence_trimmed_path(self, uid):
         return self.directory / f'{uid}.evidence-trimmed.json'
 

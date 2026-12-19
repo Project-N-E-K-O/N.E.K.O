@@ -680,6 +680,7 @@ async def alabel_star_map_clusters(
     config_manager=None,
     force: bool = True,
     now: datetime | None = None,
+    commit=None,
 ) -> dict[str, Any]:
     """Generate and persist theme labels and motifs for Star Map clusters via summary tier.
 
@@ -795,6 +796,14 @@ async def alabel_star_map_clusters(
 
     prompt = template.replace("{CLUSTERS}", clusters_block)
 
+    async def persist(operation, *args, **kwargs):
+        # The periodic caller guards only the disk transaction. A model
+        # response can outlive the character for which it was requested.
+        async def write():
+            return await asyncio.to_thread(operation, *args, **kwargs)
+
+        return await write() if commit is None else await commit(write)
+
     try:
         fresh = await _arequest_cluster_labels(cm, prompt, pending)
     except StarMapLabelModelNotConfigured:
@@ -806,7 +815,7 @@ async def alabel_star_map_clusters(
         # background hook does not retry it every day. The manual button
         # (force=True) ignores the mark.
         try:
-            await asyncio.to_thread(_record_label_failure_sync, char_dir, now_dt)
+            await persist(_record_label_failure_sync, char_dir, now_dt)
         except Exception as mark_exc:
             logger.debug("[StarMap] failed to record label failure for %s: %s", character_name, mark_exc)
         raise
@@ -831,12 +840,15 @@ async def alabel_star_map_clusters(
         "labels": labels,
         "clusters": [name for _, name in sorted(names.items())],
     }
-    # The background run carries over names it read before the model call; if the
-    # user refreshed all names meanwhile, theirs stay.
-    saved = await asyncio.to_thread(
+    # The publication guard can retire this work before it reaches disk.
+    # For the same publication the cache itself rejects an older background
+    # result if a manual refresh has already published new names.
+    saved = await persist(
         _write_label_cache_sync, char_dir, cache_payload, based_on=None if force else existing_cache,
     )
-    if not saved:
+    if saved is None:
+        return {"skipped": True, "reason": "publication_changed", "labels": {}}
+    if saved is False:
         return {"skipped": True, "reason": "superseded", "labels": {}}
 
     refreshed = await abuild_star_map(character_name, memory_dir=memory_dir, now=now_dt)

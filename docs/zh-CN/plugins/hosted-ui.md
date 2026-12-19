@@ -513,11 +513,11 @@ scripts/check-hosted-ui.sh
 常用单项：
 
 ```bash
-# 只跑前端相关检查。
-cd frontend/plugin-manager
-npm run check-hosted-tsx -- plugin/plugins/my_plugin
-npm run test:hosted
-npm run test:hosted:e2e
+# 在仓库根目录执行。首次检出或锁文件变更时安装一次依赖。
+npm ci
+npm run check-hosted-tsx --workspace=frontend/plugin-manager -- plugin/plugins/my_plugin
+npm run test:hosted --workspace=frontend/plugin-manager
+npm run test:hosted:e2e --workspace=frontend/plugin-manager
 ```
 
 `check-hosted-tsx` 检查 TSX 语法和类型。hosted 测试覆盖 runtime、iframe 执行、i18n 覆盖和 MCP Adapter 面板 fixture。

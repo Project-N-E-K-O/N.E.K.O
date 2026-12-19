@@ -22,9 +22,14 @@ N.E.K.O/
 ├── services/                 # Domain services: chat sync, theater runtime, public knowledge (services/knowledge, Memory Server)
 ├── utils/
 │   └── config_manager/       # Writable config/storage package
+├── package.json              # npm workspaces and application scripts
+├── package-lock.json         # Frontend dependency lock
 ├── frontend/
+│   ├── app-shell/            # Browser and desktop page entry points
 │   ├── react-neko-chat/      # Shared React chat implementation
-│   └── plugin-manager/       # Vue plugin-manager UI
+│   ├── plugin-manager/       # Vue plugin-manager UI
+│   ├── shared-contracts/     # Shared frontend contracts
+│   └── shared-yui-guide/     # Shared tutorial logic
 ├── static/                   # Runtime assets and eight JSON locales
 ├── templates/                # Main/chat/subtitle/settings/feature pages
 ├── docker/                   # Dockerfiles, Compose, entrypoint

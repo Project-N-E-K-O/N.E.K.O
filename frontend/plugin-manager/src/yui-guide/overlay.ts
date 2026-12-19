@@ -1,5 +1,5 @@
-import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '../../../shared-yui-guide/geometry'
-import { clamp } from '../../../shared-yui-guide/narration'
+import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '@neko/shared-yui-guide/geometry'
+import { clamp } from '@neko/shared-yui-guide/narration'
 import { injectStyle, ROOT_ID } from './styles'
 import type { DashboardGuideHost } from './host'
 

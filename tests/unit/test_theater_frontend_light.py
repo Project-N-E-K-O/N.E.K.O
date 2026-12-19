@@ -215,7 +215,7 @@ def test_capsule_runtime_projects_narration_display_kind_from_performance_phase(
     assert "if (sceneNarration) blocks.push" in runtime
     assert "sceneNarration === LEGACY_EMPTY_TRANSITION_BRIDGE" in runtime
     schema = _source("frontend/react-neko-chat/src/message-schema.ts")
-    history = _source("frontend/react-neko-chat/src/compact/CompactInlineExportHistory.tsx")
+    history = _source("frontend/react-neko-chat/src/compact/history/CompactInlineExportHistory.tsx")
 
     assert "function narrationDisplayKind(phase: string)" in runtime
     assert "phase === 'ordinary' || phase === 'source_response'" in runtime
@@ -231,7 +231,7 @@ def test_capsule_runtime_streams_ordinary_performance_into_one_history_bubble():
 
     runtime = _source("static/app/app-theater-runtime.js")
     schema = _source("frontend/react-neko-chat/src/message-schema.ts")
-    history = _source("frontend/react-neko-chat/src/compact/CompactInlineExportHistory.tsx")
+    history = _source("frontend/react-neko-chat/src/compact/history/CompactInlineExportHistory.tsx")
     caption = _source("frontend/react-neko-chat/src/compact/useCompactCaption.ts")
 
     assert "function performanceHistoryGroups(performance: PerformanceRecord | undefined, fallbackPhase: string)" in runtime

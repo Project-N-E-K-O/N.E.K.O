@@ -28,6 +28,7 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 import asyncio
 import logging
 import threading
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -107,6 +108,7 @@ CLOUDSAVE_ERROR_I18N_KEYS = {
     "CLOUD_CHARACTER_NOT_FOUND": "cloudsave.error.cloudCharacterNotFound",
     "CLOUDSAVE_CHARACTER_NOT_FOUND": "cloudsave.error.cloudCharacterNotFound",
     "LOCAL_CHARACTER_EXISTS": "cloudsave.error.localCharacterExists",
+    "LOCAL_CHARACTER_CHANGED": "cloudsave.error.localCharacterChanged",
     "VISIT_DATA_BUSY": "cloudsave.error.visitDataBusy",
     "VISIT_DATA_AMBIGUOUS": "cloudsave.error.visitDataAmbiguous",
     "CLOUD_CHARACTER_EXISTS": "cloudsave.error.cloudCharacterExists",
@@ -304,26 +306,35 @@ def _cloudsave_error_response(
     return JSONResponse(payload, status_code=status_code)
 
 
+def _session_in_use(mgr) -> bool:
+    return bool(getattr(mgr, "is_active", False) or getattr(mgr, "is_starting", False))
+
+
 def _active_session_block_reason(character_name: str) -> str:
-    session_manager = get_session_manager()
-    mgr = session_manager.get(character_name)
-    if mgr is None or not getattr(mgr, "is_active", False):
+    if not _session_in_use(get_session_manager().get(character_name)):
         return ""
     return "This character has an active session. Stop the session before downloading."
 
 
 async def _force_terminate_session(character_name: str) -> tuple[bool, str]:
-    session_manager = get_session_manager()
-    mgr = session_manager.get(character_name)
-    if mgr is None or not getattr(mgr, "is_active", False):
+    slot = get_role_state().get(character_name)
+    mgr = slot.session_manager if slot is not None else None
+    if not _session_in_use(mgr):
         return True, ""
+    if getattr(mgr, "is_starting", False):
+        return False, "The character is starting a session. Please try again later."
 
     try:
         await mgr.disconnected_by_server()
-        role_state = get_role_state()
-        rs = role_state.get(character_name)
-        if rs is not None:
-            rs.session_manager = None
+        # The disconnect can yield to a reconnect or an entire manager swap.
+        # A stale disconnect must never detach the new owner or authorize its overwrite.
+        if (
+            get_role_state().get(character_name) is not slot
+            or slot.session_manager is not mgr
+            or _session_in_use(mgr)
+        ):
+            return False, "Session changed during disconnect. Please try again later."
+        slot.session_manager = None
         return True, ""
     except Exception as exc:
         logger.warning("强制终止角色 %s 会话失败: %s", character_name, exc)
@@ -378,9 +389,21 @@ async def _visit_name_refusal(config_manager, name: str):
     )
 
 
-def _local_character_exists(config_manager, character_name: str) -> bool:
-    characters_payload = config_manager.load_characters()
-    return character_name in (characters_payload.get("猫娘") or {})
+async def _local_character_identity(config_manager, character_name: str) -> tuple[bool, str | None, int]:
+    """Capture the publication protected by the character configuration lock."""
+    from utils.config_manager import get_character_uid
+    from utils.recent_file import capture_recent_generation
+
+    characters = (await config_manager.aload_characters()).get("猫娘") or {}
+    character = characters.get(character_name)
+    # The uid can be reused by an in-place cloud restore. The local recent
+    # generation also changes when a published name is reused or overwritten.
+    path = Path(config_manager.memory_dir) / character_name / "recent.json"
+    return (
+        character_name in characters,
+        get_character_uid(character) if isinstance(character, dict) else None,
+        capture_recent_generation(path)[1],
+    )
 
 
 def _operation_error_status_code(exc: CloudsaveOperationError, *, action: str) -> int:
@@ -388,6 +411,7 @@ def _operation_error_status_code(exc: CloudsaveOperationError, *, action: str) -
         return 404
     if exc.code in {
         "LOCAL_CHARACTER_EXISTS",
+        "LOCAL_CHARACTER_CHANGED",
         "CLOUD_CHARACTER_EXISTS",
         "CLOUDSAVE_WRITE_FENCE_ACTIVE",
         "CLOUDSAVE_DELETE_QUOTA_EXCEEDED",
@@ -724,26 +748,26 @@ async def post_cloudsave_character_download(name: str, request: Request):
             raise asyncio.CancelledError
         return False
 
-    local_exists = _local_character_exists(config_manager, name)
-    if local_exists and not overwrite:
-        cloud_detail = build_cloudsave_character_detail(config_manager, name)
-        if cloud_detail is None:
+    # Check before ending sessions or releasing handles, then recheck under
+    # the same lock right before applying the import.
+    async with _character_config_lock():
+        admitted = await _local_character_identity(config_manager, name)
+        local_exists = admitted[0]
+        if local_exists and not overwrite:
+            cloud_detail = await asyncio.to_thread(build_cloudsave_character_detail, config_manager, name)
+            if cloud_detail is None:
+                return _cloudsave_error_response(
+                    "CLOUD_CHARACTER_NOT_FOUND",
+                    f"cloud character not found: {name}",
+                    status_code=404,
+                    character_name=name,
+                )
             return _cloudsave_error_response(
-                "CLOUD_CHARACTER_NOT_FOUND",
-                f"cloud character not found: {name}",
-                status_code=404,
+                "LOCAL_CHARACTER_EXISTS",
+                f"local character already exists: {name}",
+                status_code=409,
                 character_name=name,
             )
-        return _cloudsave_error_response(
-            "LOCAL_CHARACTER_EXISTS",
-            f"local character already exists: {name}",
-            status_code=409,
-            character_name=name,
-        )
-
-    # Check before irreversible steps such as forcibly ending sessions / releasing handles: a visit marker reserving the name
-    # still causes 409 below, so do not disconnect the user first. Recheck under lock before publishing.
-    async with _character_config_lock():
         visit_refusal = await _visit_name_refusal(config_manager, name)
     if visit_refusal is not None:
         return visit_refusal
@@ -803,18 +827,28 @@ async def post_cloudsave_character_download(name: str, request: Request):
                 # and commit the name between evaluation and publication, after which this path recreates it.
                 async with _character_config_lock():
                     visit_refusal = await _visit_name_refusal(config_manager, name)
-                    if visit_refusal is None:
-                        result, import_cancelled = await _await_thread_call_to_completion(
-                            import_cloudsave_character_unit,
-                            config_manager,
-                            name,
-                            overwrite=overwrite,
-                            backup_before_overwrite=backup_before_overwrite,
-                            retain_recent_locks=True,
-                            use_cloud_apply_fence=False,
+                    if visit_refusal is not None:
+                        return visit_refusal
+                    if await _local_character_identity(config_manager, name) != admitted:
+                        return _cloudsave_error_response(
+                            "LOCAL_CHARACTER_CHANGED",
+                            "The local character changed. Refresh and try the download again.",
+                            status_code=409,
+                            character_name=name,
                         )
-                if visit_refusal is not None:
-                    return visit_refusal
+                    if reason := _active_session_block_reason(name):
+                        return _cloudsave_error_response(
+                            "ACTIVE_SESSION_BLOCKED", reason, status_code=409, character_name=name,
+                        )
+                    result, import_cancelled = await _await_thread_call_to_completion(
+                        import_cloudsave_character_unit,
+                        config_manager,
+                        name,
+                        overwrite=overwrite,
+                        backup_before_overwrite=backup_before_overwrite,
+                        retain_recent_locks=True,
+                        use_cloud_apply_fence=False,
+                    )
                 reload_error_response, completion_cancelled = (
                     await await_completion_with_cancel(
                         _complete_cloudsave_character_download(

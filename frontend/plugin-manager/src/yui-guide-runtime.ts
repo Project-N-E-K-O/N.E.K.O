@@ -6,7 +6,7 @@ import clickGhostCursorUrl from '../../../static/assets/tutorial/ghost-cursor/cl
 import { i18n, getLocale } from './i18n'
 import router from './router'
 import { acquireSidebarGuideReveal } from './composables/useSidebarRuntimeState'
-import { GUIDE_EVENTS } from '../../shared-yui-guide/protocol'
+import { GUIDE_EVENTS } from '@neko/shared-yui-guide/protocol'
 import { wait } from './yui-guide/audio'
 import type { StartPayload } from './yui-guide/host'
 import { PluginDashboardLocalTutorialRunner, type StartPluginDashboardTutorialOptions } from './yui-guide/local'
@@ -15,7 +15,7 @@ import { DashboardGuideSession } from './yui-guide/session'
 export type {
   GuideStepMotion as PluginDashboardLocalTutorialMotion,
   GuideStep as PluginDashboardLocalTutorialStep,
-} from '../../shared-yui-guide/steps'
+} from '@neko/shared-yui-guide/steps'
 
 const {
   PLUGIN_DASHBOARD_HANDOFF_EVENT: START_EVENT,

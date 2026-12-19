@@ -1,14 +1,14 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
-import type { CompactPointerGuard } from '../compactPointerGuard';
+import type { CompactPointerGuard } from './compactPointerGuard';
 import {
   COMPACT_SPEECH_MAX_ROWS,
   COMPACT_SURFACE_LINE_HEIGHT,
   getNextCompactSpeechPosition,
   type CompactSpeechPosition,
-} from '../compactSurfaceLayout';
+} from './layout/compactSurfaceLayout';
 import type { CompactCaption } from './useCompactCaption';
 import type { SpeechRevealTicker } from './useSpeechRevealTicker';
-import type { useCompactSurfaceResize } from './useCompactSurfaceResize';
+import type { useCompactSurfaceResize } from './layout/useCompactSurfaceResize';
 import type { CompactSendFeedback } from './useCompactSendFeedback';
 
 // 她说完以后，上沿那行小字再留 3 秒

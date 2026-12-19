@@ -29,6 +29,32 @@ class StartOperation:
     previous_session: object = None
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class SessionIdentity:
+    """A hot swap can replace a client without a new start, and a reconnect can reuse it."""
+
+    session: object | None
+    generation: int | None
+    connection_generation: int | None
+
+    @classmethod
+    def capture(cls, manager, session=None) -> SessionIdentity:
+        if session is None:
+            session = getattr(manager, "session", None)
+        return cls(
+            session,
+            getattr(manager, "_session_generation", None),
+            getattr(session, "_connection_generation", None),
+        )
+
+    def is_current(self, manager, *, pending: bool = False) -> bool:
+        return (
+            self.session is getattr(manager, "pending_session" if pending else "session", None)
+            and self.generation == getattr(manager, "_session_generation", None)
+            and self.connection_generation == getattr(self.session, "_connection_generation", None)
+        )
+
+
 @dataclass(eq=False)
 class ConnectionRecord:
     session: object

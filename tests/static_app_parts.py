@@ -342,7 +342,7 @@ def _assert_browser_injectable_bundle(bundle: Path, label: str) -> None:
     )
     assert bundle.is_file() and bundle.stat().st_size > 0, (
         f"Built app-shell bundle missing or empty for {label}: {bundle}. "
-        "Run 'cd frontend/app-shell && npm ci && npm run build' before running browser tests."
+        "Run 'npm ci && npm run build --workspace frontend/app-shell' before running browser tests."
     )
 
 

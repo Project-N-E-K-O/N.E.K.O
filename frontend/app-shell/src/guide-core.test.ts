@@ -3,8 +3,8 @@ import {
   GUIDE_EVENTS, createInterruptShakeMotion, getInterruptShakePoint, trackInterruptShakeMotion,
   estimateSpeechDurationMs, narrationResumeOffsetMs, normalizeGuideLocale,
 } from './entries/guide-core'
-import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '../../shared-yui-guide/geometry'
-import { blockGuideInteraction, setGuideCaptureListeners } from '../../shared-yui-guide/interaction'
+import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '@neko/shared-yui-guide/geometry'
+import { blockGuideInteraction, setGuideCaptureListeners } from '@neko/shared-yui-guide/interaction'
 
 describe('shared Yui guide behavior', () => {
   it('keeps desktop, opener and child notifications distinct', () => {

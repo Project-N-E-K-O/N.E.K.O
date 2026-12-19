@@ -1,6 +1,6 @@
 import { buildAvatarToolSelectionStatePayload } from '../src/avatar-tools/protocol';
-import { buildLocalAvatarToolDefinition } from '../src/avatar-tools/localTools';
-import { AVAILABLE_COMPACT_AVATAR_TOOLS } from '../src/avatarTools';
+import { buildLocalAvatarToolDefinition } from '../src/avatar-tools/local/localTools';
+import { AVAILABLE_COMPACT_AVATAR_TOOLS } from '../src/avatar-tools/selection';
 
 const localToolId = 'local-12345678-1234-4123-8123-123456789abc' as const;
 const localDefaultUrl = `/user_avatar_tools/${localToolId}/default.png?v=cross-repo`;

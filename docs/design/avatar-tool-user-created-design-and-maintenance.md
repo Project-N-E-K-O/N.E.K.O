@@ -490,26 +490,28 @@ Host 只做静态 wire 校验和现有 dispatch/cooldown/ack 生命周期，不�
 - `main_routers/avatar_tool_router.py`：列表、详情、multipart mutation API 和错误映射。
 - `app/main_server/web_app.py`：私有目录初始化和安全静态资源挂载。
 - `utils/config_manager/storage_roots.py`、`utils/storage/migration.py`、`utils/cloudsave_runtime/`、`main_routers/storage_location_router.py`：存储根、迁移、写围栏和诊断。
-- `frontend/react-neko-chat/src/AvatarToolItemManager.tsx`：道具库、三槽、Compact/Full 创建修改入口，以及管理条目与可装备条目的边界。
-- `frontend/react-neko-chat/src/AvatarToolCreatePage.tsx`：创建/修改共用表单。
-- `frontend/react-neko-chat/src/AvatarToolEditorWorkspace.tsx`、`AvatarToolPresetPicker.tsx`：通用流程画布与数据驱动的预设菜单／只读参考卡；预设 UI 不拥有草稿生成或运行语义。
-- `frontend/react-neko-chat/src/avatar-tools/avatarToolInteractionEditorModel.ts`、`avatarToolEdgeRouter.ts`：普通 v3 草稿／v2 转换共用生成器、编辑校验和通用连线路由。
+- `frontend/react-neko-chat/src/avatar-tools/manager/AvatarToolItemManager.tsx`：道具库、三槽、Compact/Full 创建修改入口，以及管理条目与可装备条目的边界。
+- `frontend/react-neko-chat/src/avatar-tools/editor/AvatarToolCreatePage.tsx`：创建/修改共用表单。
+- `frontend/react-neko-chat/src/avatar-tools/editor/AvatarToolEditorWorkspace.tsx`、`AvatarToolPresetPicker.tsx`：通用流程画布与数据驱动的预设菜单／只读参考卡；预设 UI 不拥有草稿生成或运行语义。
+- `frontend/react-neko-chat/src/avatar-tools/editor/avatarToolInteractionEditorModel.ts`、`avatarToolEdgeRouter.ts`：普通 v3 草稿／v2 转换共用生成器、编辑校验和通用连线路由。
 - `frontend/react-neko-chat/src/avatar-tools/useAvatarToolSlotReconciliation.ts`：按当前 surface 精确确认并清理已删除的本地槽位。
-- `frontend/react-neko-chat/src/avatar-tools/localTools.ts`：v2/v3 公开/详情 DTO、v3 manifest API client 和两版本 runtime definition builder。
+- `frontend/react-neko-chat/src/avatar-tools/local/localTools.ts`：v2/v3 公开/详情 DTO、v3 manifest API client 和两版本 runtime definition builder。
 - `frontend/react-neko-chat/src/avatar-tools/customGraphRuntime.ts`：Web 的 v3 图状态与计时核心。
 - `frontend/react-neko-chat/src/avatar-tools/useLocalAvatarToolCatalog.ts`：动态目录请求、请求代次和 snapshot 校准。
 - `frontend/react-neko-chat/src/avatar-tools/catalog.ts`、`registry.ts`、`profileInterpreter.ts`、`runtime.ts`、`presentation.tsx`、`desktopContract.ts`、`protocol.ts`：通用定义、执行、表现和桌面投影。
-- `frontend/react-neko-chat/src/App.tsx`、`FullChatSurface.tsx`、`avatarTools.ts`：Compact/Full 页面接线、槽位和菜单投影。
+- `frontend/react-neko-chat/src/App.tsx`、`FullChatSurface.tsx`、`avatar-tools/selection.ts`：Compact/Full 页面接线、槽位和菜单投影。
 - `static/app/app-buttons.js`：Host 本地互动 wire 校验和派发。
 - `config/prompts/avatar_interaction_contract.py`、`config/prompts/prompts_avatar_interaction.py`、`main_logic/core/greeting.py`、`main_logic/cross_server.py`：Python 复验、提示词、ack 和 memory。
 - `static/locales/*.json`：八语言用户可见文案。
 
 ### N.E.K.O-PC
 
+以下路径对应按职责拆分后的桌面仓。[PC #693 的预加载目录](https://github.com/Project-N-E-K-O/N.E.K.O.-PC/tree/6cd61734a019d6525e7e5cadab20697908af1156/src/preload/bridges) 直接存放同名桥接文件。主仓跨仓测试通过 `tests/helpers/desktop-preload.cjs` 区分两种布局，运行时仍由各自的桌面入口加载对应模块。
+
 - `src/desktop-avatar-tools/contract.js`：v1/v2/v3 descriptor 严格 consumer。
 - `src/desktop-avatar-tools/custom-graph-runtime.js`：PC 的 v3 图状态与计时核心。
 - `src/desktop-avatar-tools/runtime.js`、`interaction-output.js`：桌面输入、帧、声音、效果和 Host payload。
 - `src/desktop-avatar-tools/surface-lifecycle.js`：descriptor ownership、handoff 和 renderer guard。
-- `src/preload/bridges/chat-avatar-tool-bridge.js`：Full/Compact descriptor 发布、ID/资源版本校验和刷新。
-- `src/preload/bridges/pet-avatar-tool-adapter.js`：Pet pointer、模型 bounds、桌面 runtime 和 interaction IPC 适配。
-- `src/window-manager.js`：Full 独立 `persist:neko-full-chat` partition。
+- `src/preload/bridges/chat/chat-avatar-tool-bridge.js`：Full/Compact descriptor 发布、ID/资源版本校验和刷新。
+- `src/preload/bridges/pet/pet-avatar-tool-adapter.js`：Pet pointer、模型 bounds、桌面 runtime 和 interaction IPC 适配。
+- `src/window-manager/full-chat-window-factory.js` 为 Full 创建独立的 `persist:neko-full-chat` 分区。

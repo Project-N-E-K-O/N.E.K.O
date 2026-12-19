@@ -74,7 +74,7 @@ if (pacing && typeof pacing.requestPacedFrame === 'function') {
 }
 ```
 
-静止挂机时真正每帧醒来的常驻循环应该只有渲染本身。其它 rAF 用法要么是一次性的延后，要么有会话期门控（只在说话、拖拽、气泡显示期间跑）。「轮询一个没有变更事件可订阅的连续状态」是唯一正当的常驻理由，这种也要在静止时降频。React 侧的例子：`frontend/react-neko-chat/src/useFocusGlow.ts` 在数值衰减到地板后停掉 rAF，下次有新值再启动——否则会每帧重写同一个 CSS 变量。
+静止挂机时真正每帧醒来的常驻循环应该只有渲染本身。其它 rAF 用法要么是一次性的延后，要么有会话期门控（只在说话、拖拽、气泡显示期间跑）。「轮询一个没有变更事件可订阅的连续状态」是唯一正当的常驻理由，这种也要在静止时降频。React 的 `frontend/react-neko-chat/src/ui/useFocusGlow.ts` 只在衰减或呼吸效果需要更新时用 `setTimeout` 调度下一次绘制，最高每秒 30 次。
 
 ## 排查入口
 

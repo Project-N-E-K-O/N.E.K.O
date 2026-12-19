@@ -24,7 +24,19 @@ ARG HTTP_PROXY
 ARG HTTPS_PROXY
 WORKDIR /src
 
-# Copy frontend source code from local build context
+# Keep the install layer reusable when only application sources change.
+# npm must see every workspace manifest at its final path before linking.
+COPY package.json /src/package.json
+COPY package-lock.json /src/package-lock.json
+COPY frontend/app-shell/package.json /src/frontend/app-shell/package.json
+COPY frontend/react-neko-chat/package.json /src/frontend/react-neko-chat/package.json
+COPY frontend/plugin-manager/package.json /src/frontend/plugin-manager/package.json
+COPY frontend/shared-contracts/package.json /src/frontend/shared-contracts/package.json
+COPY frontend/shared-yui-guide/package.json /src/frontend/shared-yui-guide/package.json
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --include=dev --include=optional --ignore-scripts --prefer-offline --no-audit --no-fund
+
+# Copy source after installation. Host node_modules and outputs are excluded.
 COPY frontend/shared/plugin-motifs /src/frontend/shared/plugin-motifs
 COPY frontend/shared-contracts /src/frontend/shared-contracts
 COPY frontend/shared-yui-guide /src/frontend/shared-yui-guide
@@ -53,14 +65,17 @@ COPY static/locales /src/static/locales
 COPY static/neko-ui.js /src/static/neko-ui.js
 COPY static/plugin-ui-sdk /src/static/plugin-ui-sdk
 
-WORKDIR /src/frontend/plugin-manager
-RUN npm ci && npm run build-only
-
-WORKDIR /src/frontend/react-neko-chat
-RUN npm ci && npm run build
-
-WORKDIR /src/frontend/app-shell
-RUN npm ci && npm run build
+# Only dependency installation needs network access. Check the entry files
+# consumed by the runtime so a stale host build cannot mask a missing output.
+RUN --network=none npm run build-only --workspace frontend/plugin-manager && \
+    npm run build --workspace frontend/react-neko-chat && \
+    npm run build --workspace frontend/app-shell && \
+    test -s frontend/plugin-manager/dist/index.html && \
+    test -s static/react/neko-chat/neko-chat-window.iife.js && \
+    test -s static/react/neko-chat/neko-chat-window.css && \
+    test -s static/dist/app-shell/neko-pet-shell.iife.js && \
+    test -s static/dist/app-shell/neko-chat-shell.iife.js && \
+    test -s static/dist/app-shell/init.js
 
 # --- Stage 2: Runtime ---
 FROM debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75

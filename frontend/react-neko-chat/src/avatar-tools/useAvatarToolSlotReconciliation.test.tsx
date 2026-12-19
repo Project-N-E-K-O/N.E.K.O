@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import type { AvatarToolItem } from '../avatarTools';
+import type { AvatarToolItem } from './selection';
 import {
   MISSING_SLOT_REPROBE_INTERVAL_MS,
   useAvatarToolSlotReconciliation,

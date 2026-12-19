@@ -7,12 +7,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import {
-    AvatarButtonMixin,
-    _removeFloatingButtonsElement,
-    isNekoIdleCatAudioEnabled,
-    setNekoIdleCatAudioEnabled,
-} from './core';
+import { isNekoIdleCatAudioEnabled } from './cat-resources';
+import { AvatarButtonMixin, _removeFloatingButtonsElement, setNekoIdleCatAudioEnabled } from './core';
 
 export function initMethodsStateAndCleanup(): void {
     Object.assign(AvatarButtonMixin.methods, {

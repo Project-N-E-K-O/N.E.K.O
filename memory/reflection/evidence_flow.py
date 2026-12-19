@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 import json
 
@@ -67,6 +68,7 @@ class EvidenceFlowMixin:
 
     async def aapply_signal(
         self, lanlan_name: str, reflection_id: str, delta: dict, source: str,
+        *, commit=None,
     ) -> bool:
         """Mutate one reflection's evidence via EVT_REFLECTION_EVIDENCE_UPDATED.
 
@@ -77,13 +79,14 @@ class EvidenceFlowMixin:
         at a stale id; signals are best-effort).
         """
         from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
+        from memory.evidence import signal_target_lock
         if self._event_log is None:
             raise RuntimeError(
                 "[Reflection.aapply_signal] event_log 未注入；"
                 "ReflectionEngine() 构造时须传入 event_log"
             )
 
-        async with self._get_alock(lanlan_name):
+        async with signal_target_lock(self._get_alock(lanlan_name), defer_if_busy=commit is not None):
             reflections_full = await self._aload_reflections_full(lanlan_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
@@ -148,11 +151,13 @@ class EvidenceFlowMixin:
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,
+                **({'commit': commit} if commit is not None else {}),
             )
             return True
 
     async def aincrement_sub_zero(
         self, lanlan_name: str, reflection_id: str, now: datetime,
+        *, view_current: Callable[[], Awaitable[bool]] | None = None,
     ) -> int | None:
         """Increment one reflection's `sub_zero_days` via EVT_REFLECTION_EVIDENCE_UPDATED.
 
@@ -172,6 +177,8 @@ class EvidenceFlowMixin:
             )
 
         async with self._get_alock(lanlan_name):
+            if view_current is not None and not await view_current():
+                return None
             reflections_full = await self._aload_reflections_full(lanlan_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
@@ -231,7 +238,9 @@ class EvidenceFlowMixin:
             )
             return new_count
 
-    async def aarchive_reflection(self, lanlan_name: str, reflection_id: str) -> bool:
+    async def aarchive_reflection(
+        self, lanlan_name: str, reflection_id: str, *, view_current: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
         """Move one reflection from main view to a sharded archive file.
 
         RFC §3.5.6: archiving reuses the ``EVT_REFLECTION_STATE_CHANGED`` event
@@ -263,6 +272,8 @@ class EvidenceFlowMixin:
             )
 
         async with self._get_alock(lanlan_name):
+            if view_current is not None and not await view_current():
+                return False
             reflections_full = await self._aload_reflections_full(lanlan_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
@@ -407,8 +418,11 @@ class EvidenceFlowMixin:
         `merged` entries. Needed for aapply_signal + score-driven promote
         paths — we need to reach any non-active reflection by id as well."""
         from memory.long_term_sync import require_consistent_views, consistent_view_read
-        require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
-        path = self._reflections_path(name)
+        # The sweep can read outside a write lease. Do not recreate a retired
+        # character directory merely to check whether the file exists.
+        directory = os.path.join(self._config_manager.memory_dir, name)
+        require_consistent_views(directory)
+        path = os.path.join(directory, "reflections.json")
         if not await asyncio.to_thread(os.path.exists, path):
             return []
         try:
