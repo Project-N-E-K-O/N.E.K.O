@@ -40,6 +40,7 @@ from plugin.logging_config import get_logger
 from plugin.server.application.plugins.ui_query_service import PluginUiQueryService
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
+from plugin.server.infrastructure.http_conditional import conditional_response
 from plugin.server.infrastructure.mutation_auth import PluginPageMutationGuardedRoute
 
 router = APIRouter(tags=["plugin-ui"])
@@ -408,7 +409,7 @@ async def plugin_ui_api_locale(plugin_id: str) -> JSONResponse:
 
 
 @router.get("/plugin/{plugin_id}/ui-api/i18n/{locale}.json")
-async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str) -> Response:
+async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str, request: Request) -> Response:
     """Serve translation bundles from `i18n/<locale>.json` under the plugin root.
 
     Generic endpoint independent of `register_static_ui()`; only an `i18n/` directory
@@ -416,6 +417,7 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str) -> Response:
     making an HTTP request for each until fallback succeeds. Therefore:
       - Use `_I18N_BUNDLE_CACHE` (by file mtime) to avoid repeated disk reads;
       - Add `max-age=300` to 200 responses for browser cache sharing across iframes;
+      - Answer `If-None-Match` revalidation with 304 (weak ETag from mtime + size);
       - Regex-allowlist locale to block path traversal.
     """
     if not _I18N_LOCALE_PATTERN.match(locale):
@@ -448,9 +450,18 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str) -> Response:
         raise HTTPException(status_code=404, detail=f"Locale bundle '{locale}' not found")
 
     try:
-        mtime = bundle_file.stat().st_mtime
+        bundle_stat = bundle_file.stat()
     except OSError:
         raise HTTPException(status_code=404, detail=f"Locale bundle '{locale}' not readable")
+    mtime = bundle_stat.st_mtime
+    headers = {
+        "Cache-Control": "public, max-age=300",
+        "ETag": f'W/"{bundle_stat.st_mtime_ns:x}-{bundle_stat.st_size:x}"',
+    }
+    # Revalidate before touching the bundle bytes; a match needs no body.
+    not_modified = conditional_response(request, Response(headers=headers))
+    if not_modified.status_code == 304:
+        return not_modified
 
     payload = _get_cached_i18n_bundle(bundle_file, mtime)
     if payload is None:
@@ -463,10 +474,7 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str) -> Response:
     return Response(
         content=payload,
         media_type="application/json; charset=utf-8",
-        headers={
-            "Cache-Control": "public, max-age=300",
-            "ETag": f'W/"{plugin_id}-{locale}-{int(mtime)}"',
-        },
+        headers=headers,
     )
 
 
@@ -584,7 +592,7 @@ async def plugin_ui_push(plugin_id: str, request: Request):
 
 
 @router.get("/plugin/{plugin_id}/ui/{file_path:path}")
-async def plugin_ui_file(plugin_id: str, file_path: str):
+async def plugin_ui_file(plugin_id: str, file_path: str, request: Request):
     """Get plugin UI static files."""
     if not file_path:
         # Redirect to index.
@@ -632,20 +640,34 @@ async def plugin_ui_file(plugin_id: str, file_path: str):
         ui_config = await _get_static_ui_config(plugin_id)
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
-    cache_control = "public, max-age=3600"
+    # Default to revalidating every use; with conditional GET below an unchanged
+    # file costs a bodiless 304, and an updated plugin is picked up immediately.
+    cache_control = "no-cache"
     if ui_config is not None:
         cache_control_obj = ui_config.get("cache_control")
         if isinstance(cache_control_obj, str) and cache_control_obj:
             cache_control = cache_control_obj
-    
-    return FileResponse(
+
+    try:
+        file_stat = target_file.stat()
+    except OSError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"File not found: {file_path}"
+        )
+
+    # Passing stat_result makes Starlette fill ETag / Last-Modified up front
+    # (same mtime+size validators as before) so they can be compared here.
+    response = FileResponse(
         str(target_file),
         media_type=mime_type,
         headers={
             "Cache-Control": cache_control,
             "X-Frame-Options": "SAMEORIGIN",
         },
+        stat_result=file_stat,
     )
+    return conditional_response(request, response)
 
 
 @router.get("/plugin/{plugin_id}/ui-info")

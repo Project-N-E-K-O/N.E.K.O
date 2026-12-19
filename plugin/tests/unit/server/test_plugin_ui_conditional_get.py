@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from email.utils import formatdate
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from plugin.core.state import state
+from plugin.server.infrastructure.http_conditional import is_not_modified
+from plugin.server.routes import plugin_ui
+
+pytestmark = pytest.mark.plugin_unit
+
+_JS_V1 = "console.log('v1');\n"
+_JS_V2 = "console.log('v2 changed');\n"
+
+
+def _bump_mtime(path: Path, seconds: int = 10) -> None:
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + seconds * 1_000_000_000))
+
+
+@pytest.fixture
+def plugin_env(tmp_path: Path) -> Iterator[dict[str, object]]:
+    plugin_dir = tmp_path / "demo_plugin"
+    static_dir = plugin_dir / "static"
+    i18n_dir = plugin_dir / "i18n"
+    static_dir.mkdir(parents=True)
+    i18n_dir.mkdir()
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+    (static_dir / "index.html").write_text("<html>index</html>", encoding="utf-8")
+    (static_dir / "main.js").write_text(_JS_V1, encoding="utf-8")
+    (i18n_dir / "en.json").write_text('{"k": "v1"}', encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+    meta: dict[str, object] = {
+        "id": "demo",
+        "config_path": str(config_path),
+        "static_ui_config": {
+            "enabled": True,
+            "directory": str(static_dir),
+            "index_file": "index.html",
+        },
+    }
+
+    app = FastAPI()
+    app.include_router(plugin_ui.router)
+
+    plugins_backup = dict(state.plugins)
+    with plugin_ui._I18N_BUNDLE_CACHE_LOCK:
+        cache_backup = list(plugin_ui._I18N_BUNDLE_CACHE.items())
+        plugin_ui._I18N_BUNDLE_CACHE.clear()
+    try:
+        with state.acquire_plugins_write_lock():
+            state.plugins.clear()
+            state.plugins["demo"] = meta
+        with TestClient(app) as client:
+            yield {"client": client, "meta": meta, "static_dir": static_dir, "i18n_dir": i18n_dir}
+    finally:
+        with plugin_ui._I18N_BUNDLE_CACHE_LOCK:
+            plugin_ui._I18N_BUNDLE_CACHE.clear()
+            for key, value in cache_backup:
+                plugin_ui._I18N_BUNDLE_CACHE[key] = value
+        with state.acquire_plugins_write_lock():
+            state.plugins.clear()
+            state.plugins.update(plugins_backup)
+
+
+def _set_cache_control(env: dict[str, object], value: str) -> None:
+    meta = env["meta"]
+    assert isinstance(meta, dict)
+    with state.acquire_plugins_write_lock():
+        meta["static_ui_config"]["cache_control"] = value
+        state.plugins["demo"] = meta
+        state.invalidate_snapshot_cache("plugins")
+
+
+# ---- static UI files -------------------------------------------------------
+
+
+def test_first_request_returns_200_with_validators_and_no_cache(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    resp = client.get("/plugin/demo/ui/main.js")
+    assert resp.status_code == 200
+    assert resp.text == _JS_V1
+    assert resp.headers["etag"].startswith('"')
+    assert resp.headers["last-modified"]
+    assert resp.headers["cache-control"] == "no-cache"
+    assert resp.headers["x-frame-options"] == "SAMEORIGIN"
+
+
+def test_matching_if_none_match_returns_bodiless_304(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    etag = client.get("/plugin/demo/ui/main.js").headers["etag"]
+
+    resp = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": etag})
+    assert resp.status_code == 304
+    assert resp.content == b""
+    assert resp.headers["etag"] == etag
+    assert resp.headers["cache-control"] == "no-cache"
+    assert resp.headers["x-frame-options"] == "SAMEORIGIN"
+    assert "content-type" not in resp.headers
+
+
+def test_changed_file_returns_200_with_new_content(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    js_path: Path = plugin_env["static_dir"] / "main.js"
+    old_etag = client.get("/plugin/demo/ui/main.js").headers["etag"]
+
+    js_path.write_text(_JS_V2, encoding="utf-8")
+    _bump_mtime(js_path)
+
+    resp = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": old_etag})
+    assert resp.status_code == 200
+    assert resp.text == _JS_V2
+    assert resp.headers["etag"] != old_etag
+
+
+def test_same_size_change_with_new_mtime_returns_200(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    js_path: Path = plugin_env["static_dir"] / "main.js"
+    old_etag = client.get("/plugin/demo/ui/main.js").headers["etag"]
+
+    js_path.write_text(_JS_V1.replace("v1", "v9"), encoding="utf-8")
+    _bump_mtime(js_path)
+
+    resp = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": old_etag})
+    assert resp.status_code == 200
+    assert "v9" in resp.text
+
+
+def test_non_matching_if_none_match_returns_200(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    resp = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": '"not-the-etag"'})
+    assert resp.status_code == 200
+    assert resp.text == _JS_V1
+
+
+def test_if_none_match_list_weak_and_star(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    etag = client.get("/plugin/demo/ui/main.js").headers["etag"]
+
+    for header in (
+        f'"other", {etag}, "another"',
+        f"W/{etag}",
+        f'"other",W/{etag}',
+        "*",
+    ):
+        resp = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": header})
+        assert resp.status_code == 304, header
+        assert resp.content == b""
+
+
+def test_if_modified_since(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    js_path: Path = plugin_env["static_dir"] / "main.js"
+    last_modified = client.get("/plugin/demo/ui/main.js").headers["last-modified"]
+
+    resp = client.get("/plugin/demo/ui/main.js", headers={"If-Modified-Since": last_modified})
+    assert resp.status_code == 304
+    assert resp.content == b""
+
+    older = formatdate(js_path.stat().st_mtime - 3600, usegmt=True)
+    resp = client.get("/plugin/demo/ui/main.js", headers={"If-Modified-Since": older})
+    assert resp.status_code == 200
+    assert resp.text == _JS_V1
+
+    resp = client.get("/plugin/demo/ui/main.js", headers={"If-Modified-Since": "not a date"})
+    assert resp.status_code == 200
+
+
+def test_if_none_match_takes_precedence_over_if_modified_since(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    last_modified = client.get("/plugin/demo/ui/main.js").headers["last-modified"]
+
+    resp = client.get(
+        "/plugin/demo/ui/main.js",
+        headers={"If-None-Match": '"stale"', "If-Modified-Since": last_modified},
+    )
+    assert resp.status_code == 200
+    assert resp.text == _JS_V1
+
+
+def test_explicit_plugin_cache_control_is_kept(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    _set_cache_control(plugin_env, "public, max-age=3600")
+
+    resp = client.get("/plugin/demo/ui/main.js")
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"] == "public, max-age=3600"
+
+    not_modified = client.get("/plugin/demo/ui/main.js", headers={"If-None-Match": resp.headers["etag"]})
+    assert not_modified.status_code == 304
+    assert not_modified.headers["cache-control"] == "public, max-age=3600"
+
+
+def test_index_stays_no_store(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    resp = client.get("/plugin/demo/ui/")
+    assert resp.status_code == 200
+    assert "index" in resp.text
+    assert resp.headers["cache-control"].startswith("no-store")
+
+
+def test_path_traversal_still_rejected_with_conditional_headers(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    resp = client.get(
+        "/plugin/demo/ui/..%2F..%2Fsecret.txt",
+        headers={"If-None-Match": "*", "If-Modified-Since": formatdate(usegmt=True)},
+    )
+    assert resp.status_code == 403
+    assert "TOP_SECRET" not in resp.text
+
+    missing = client.get("/plugin/demo/ui/missing.js", headers={"If-None-Match": "*"})
+    assert missing.status_code == 404
+
+
+# ---- i18n bundles ------------------------------------------------------------
+
+
+def test_i18n_bundle_returns_304_for_matching_etag(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    first = client.get("/plugin/demo/ui-api/i18n/en.json")
+    assert first.status_code == 200
+    assert first.json() == {"k": "v1"}
+    etag = first.headers["etag"]
+    assert etag.startswith('W/"')
+    assert first.headers["cache-control"] == "public, max-age=300"
+
+    resp = client.get("/plugin/demo/ui-api/i18n/en.json", headers={"If-None-Match": etag})
+    assert resp.status_code == 304
+    assert resp.content == b""
+    assert resp.headers["etag"] == etag
+    assert resp.headers["cache-control"] == "public, max-age=300"
+
+
+def test_i18n_bundle_returns_200_after_change(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    bundle: Path = plugin_env["i18n_dir"] / "en.json"
+    etag = client.get("/plugin/demo/ui-api/i18n/en.json").headers["etag"]
+
+    bundle.write_text('{"k": "v2"}', encoding="utf-8")
+    _bump_mtime(bundle)
+
+    resp = client.get("/plugin/demo/ui-api/i18n/en.json", headers={"If-None-Match": etag})
+    assert resp.status_code == 200
+    assert resp.json() == {"k": "v2"}
+    assert resp.headers["etag"] != etag
+
+
+# ---- helper ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("request_headers", "expected"),
+    [
+        ({}, False),
+        ({"if-none-match": '"abc"'}, True),
+        ({"if-none-match": 'W/"abc"'}, True),
+        ({"if-none-match": '"x", "abc"'}, True),
+        ({"if-none-match": '"x", "y"'}, False),
+        ({"if-none-match": "*"}, True),
+        ({"if-none-match": ""}, False),
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 GMT"}, True),
+        ({"if-modified-since": "Sun, 31 Dec 2023 23:59:59 GMT"}, False),
+        ({"if-modified-since": "garbage"}, False),
+        ({"if-none-match": '"x"', "if-modified-since": "Mon, 01 Jan 2024 00:00:00 GMT"}, False),
+    ],
+)
+def test_is_not_modified(request_headers: dict[str, str], expected: bool) -> None:
+    response_headers = {"etag": '"abc"', "last-modified": "Mon, 01 Jan 2024 00:00:00 GMT"}
+    assert is_not_modified(request_headers, response_headers) is expected
+
+
+def test_is_not_modified_weak_current_etag() -> None:
+    assert is_not_modified({"if-none-match": '"abc"'}, {"etag": 'W/"abc"'}) is True
+    assert is_not_modified({"if-none-match": 'W/"abc"'}, {"etag": 'W/"abc"'}) is True
+    assert is_not_modified({"if-none-match": 'W/"abd"'}, {"etag": 'W/"abc"'}) is False

@@ -219,6 +219,8 @@ handler 必须是 `async def` 函数：注册时只检查是否可调用，但�
 self.register_static_ui("static")  # 提供 <plugin_dir>/static/index.html 服务
 ```
 
+宿主对 `index.html` 一律返回 `no-store`。其他文件默认 `cache_control="no-cache"`：浏览器每次使用前都会向宿主确认，文件没变时宿主回 `304 Not Modified`（ETag / Last-Modified 由文件修改时间和大小生成），插件更新后下次打开即生效。显式传入的 `cache_control` 原样下发。
+
 #### `include_router(router, *, prefix) -> None`
 
 挂载一个 `PluginRouter`，用于组织大型或按功能拆分的普通 Plugin。
