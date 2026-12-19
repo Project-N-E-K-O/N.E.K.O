@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      # HomeCognition.vue and custom.css import these shared app assets.
+      - 'static/assets/ui/yui-lean.png'
+      - 'static/assets/ui/refract-day.webp'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
