@@ -68,3 +68,15 @@ test('only the text: the large face in the detail panel, and a card in the list 
     assert.match(source, /createCardFacePlaceholder\(hasCardFace \? '' : pickCardFaceSticker\(name\)\)/);
     assert.match(source, /imgPlaceholder = createCardFacePlaceholder\(\)/);
 });
+
+test('a sticker standing alone is moved back to the centre of its box, each theme by its own amount', () => {
+    // The drawings were composed for a card's top-right corner and sit to the right in their box.
+    const context = { window: {} };
+    vm.createContext(context);
+    vm.runInContext(read('static/neko-stickers.js'), context);
+    for (const id of context.window.NekoStickers.ids) {
+        const offsets = [...context.window.NekoStickers.markup(id).matchAll(/--nk-sticker-center: (-?[\d.]+)% (-?[\d.]+)%/g)];
+        assert.equal(offsets.length, 2, id);
+    }
+    assert.match(read('static/css/neko-ui.css'), /\.nk-sticker--stage > \.nk-sticker__svg \{ translate: var\(--nk-sticker-center, none\); \}/);
+});
