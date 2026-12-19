@@ -2346,6 +2346,10 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                     "context_type": event_metadata.get("context_type") or "",
                     CALLBACK_EXPIRES_AT_KEY: expires_at_monotonic,
                     "plugin_push": plugin_push,
+                    # Limited unless the plugin server says otherwise.
+                    "own_tools_only": (
+                        plugin_push and event.get("every_tool") is not True
+                    ),
                     "drop_tool_calls": (
                         plugin_push and event.get("speech_only") is True
                     ),

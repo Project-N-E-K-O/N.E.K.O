@@ -167,6 +167,9 @@ class ToolCall:
     # Host-only ownership, never encoded into model arguments/history.
     reply_owner: Any = field(default=None, repr=False)
     host_reply: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    # Host-only: whether the turn may use the tool that holds a name now. Asked
+    # by ``ToolRegistry.execute``, as the name can change hands before that.
+    may_run: Optional[Callable[[str], bool]] = field(default=None, repr=False)
 
 
 @dataclass
@@ -738,6 +741,9 @@ class ToolRegistry:
         tool_token = _safe_log_token(call.name)
         call_id_token = _safe_log_token(call.call_id)
         tool = self._tools.get(call.name)
+        if tool is not None and call.may_run is not None and not call.may_run(call.name):
+            # The one this turn may use is gone, and another took its name.
+            tool = None
         if tool is None:
             msg = f"tool '{call.name}' is not registered"
             logger.warning("ToolRegistry.execute: %s", msg)

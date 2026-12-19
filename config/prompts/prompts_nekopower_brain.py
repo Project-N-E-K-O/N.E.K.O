@@ -1025,6 +1025,11 @@ TURN_CHECK_SCOPES = ("settings", "external", "builtin", "both")
 
 # The user message of the turn check: the two sentences it compares.
 TURN_CHECK_INPUT_TEMPLATE = "USER: {user_text}\nREPLY: {reply_text}"
+# Put before it when she had said something the user's sentence may answer. With
+# only "go ahead" / "on it" to read, the task came out as "open something".
+TURN_CHECK_BEFORE_TEMPLATE = (
+    "HER PREVIOUS LINE (context only: use it to tell what the user means, never judge it): {before_text}\n"
+)
 
 # What she is told after a turn check. ``can_do`` / ``no_record`` /
 # ``still_under_way`` / ``not_done`` / ``promised_failed`` wake her so she can
