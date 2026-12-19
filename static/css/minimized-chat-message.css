@@ -239,6 +239,7 @@
     border-radius: 50%;
     background: var(--nk-glass-raise);
     color: var(--nk-icon);
+    font: 600 16px/1 var(--nk-font-num, var(--nk-font));   /* 登记表没加载时的字符 */
 }
 
 .neko-minimized-task-mark > svg {

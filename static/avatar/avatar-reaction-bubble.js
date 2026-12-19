@@ -492,7 +492,7 @@
     // 桌面端聊天在别的页面里，它有没有收成球、球在屏幕哪里，由那一页报过来；网页直接看本页的聊天窗
     const chatWindow = { known: false, available: true, minimized: false, screenRect: null };
     // 这一轮到目前为止的字，聊天条展开着时也记着：说到一半收成球，头边能从一半接着写
-    const spoken = { turnId: null, segments: [], ended: false };
+    const spoken = { turnId: null, segments: [], ended: false, at: 0, silent: false, voiced: false, cancelled: false };
 
     function isFaceEnabled() {
         return window.avatarReactionBubbleEnabled === true || S.avatarReactionBubbleEnabled === true;
@@ -579,7 +579,10 @@
                 words.settle(turnId);
             }
             if (fromMiddle) {
-                words.catchUp();
+                if (spoken.silent) {
+                    words.markSilent(turnId);
+                }
+                words.catchUp(now() - spoken.at);
             }
         }
         announceWords('speaking', turnId);
@@ -674,9 +677,13 @@
             return;
         }
         if (spoken.turnId !== turnId) {
-            spoken.turnId = turnId;
-            spoken.segments = [];
-            spoken.ended = false;
+            Object.assign(spoken, {
+                turnId: turnId, segments: [], ended: false, at: now(), silent: false, voiced: false, cancelled: false
+            });
+        }
+        // 切回角色、恢复聊天时补发的旧话，已经说完了：不再冒出来
+        if (detail.__replay === true && detail.isTurnEnded === true) {
+            spoken.cancelled = true;
         }
         var id = detail.segmentId === undefined || detail.segmentId === null ? '' : String(detail.segmentId);
         var known = spoken.segments.find(function (segment) { return segment.id === id; });
@@ -687,23 +694,43 @@
         }
         if (isWriting()) {
             words.setText(turnId, id, text);
+        } else if (detail.__replay !== true) {
+            resumeSilentWords();
         }
     }
 
+    // 气泡没露面，这一轮还能不能在头边接着写
+    function canResumeWords() {
+        return !state.visible && !!spoken.turnId && spoken.segments.length > 0 && !spoken.cancelled
+            && wordsDoneTurnId !== spoken.turnId && !isGoodbyeActive() && shouldWriteWords();
+    }
+
+    // 没有声音的一轮：按走字的速度算她现在「说」到第几个字。还没走完就接着写，走完了就不再冒出来
+    function resumeSilentWords() {
+        if (!canResumeWords() || spoken.voiced) {
+            return;
+        }
+        var length = spoken.segments.reduce(function (sum, segment) { return sum + segment.text.length; }, 0);
+        if (spoken.ended && now() - spoken.at > window.NekoSpeechWords.silentDuration(length, spoken.silent)) {
+            return;
+        }
+        showThinking(spoken.turnId, true);
+    }
+
     function handlePlaybackState(detail) {
+        var speaking = !!detail && detail.active === true && !!spoken.turnId
+            && [detail.playbackTurnId, detail.turnId].map(normalizeTurnId).indexOf(spoken.turnId) >= 0;
+        if (speaking) {
+            spoken.voiced = true;
+        }
         if (isWriting()) {
             words.setPlayback(detail);
             return;
         }
         // 气泡已经收了，她还在说，这时聊天条收成了球：剩下的话接着写在头边
-        if (state.visible || !detail || detail.active !== true || !spoken.turnId || !spoken.segments.length) {
-            return;
+        if (speaking && canResumeWords()) {
+            showThinking(spoken.turnId, true);
         }
-        var ids = [detail.playbackTurnId, detail.turnId].map(normalizeTurnId);
-        if (ids.indexOf(spoken.turnId) < 0 || wordsDoneTurnId === spoken.turnId || isGoodbyeActive() || !shouldWriteWords()) {
-            return;
-        }
-        showThinking(spoken.turnId, true);
     }
 
     // PNGTuber 只有一张图，没有头的位置：按图的上面一截估。只给写字的气泡用，平常的表情气泡照旧不在它身上出现
@@ -3032,6 +3059,9 @@
         logBubbleLifecycle('handleSpeechCancel:enter', {
             detailTurnId: turnId
         });
+        if (turnId && spoken.turnId === turnId) {
+            spoken.cancelled = true;
+        }
         if (!turnId || state.turnId !== turnId || !state.visible) {
             logBubbleLifecycle('handleSpeechCancel:skip', {
                 detailTurnId: turnId
@@ -3055,7 +3085,29 @@
         chatWindow.available = detail.available !== false;
         chatWindow.minimized = chatWindow.available && detail.minimized === true;
         chatWindow.screenRect = detail.screenRect || null;
+        handleChatFolded();
+    }
+
+    // 聊天条收成了球或者展开了：露着面的换地方写；没露面的，没有声音的那一轮接着写（有声音的由播放进度来接）
+    function handleChatFolded() {
         syncWordsRoute();
+        resumeSilentWords();
+    }
+
+    // 网页里聊天窗就在本页，收没收起看它的类名
+    function watchChatShell() {
+        var shell = document.getElementById('react-chat-window-shell');
+        if (window.__NEKO_MULTI_WINDOW__ === true || !shell || typeof MutationObserver !== 'function') {
+            return;
+        }
+        var folded = isChatFolded();
+        new MutationObserver(function () {
+            var next = isChatFolded();
+            if (next !== folded) {
+                folded = next;
+                handleChatFolded();
+            }
+        }).observe(shell, { attributes: true, attributeFilter: ['class'] });
     }
 
     function handleResize() {
@@ -3116,13 +3168,18 @@
             handlePlaybackState(event.detail || null);
         });
         window.addEventListener('neko-assistant-speech-unavailable', function (event) {
+            var silentTurnId = normalizeTurnId(event.detail && event.detail.turnId);
+            if (!silentTurnId || silentTurnId === spoken.turnId) {
+                spoken.silent = true;
+            }
             if (isWriting()) {
-                words.markSilent(normalizeTurnId(event.detail && event.detail.turnId));
+                words.markSilent(silentTurnId);
             }
         });
         window.addEventListener('neko:idle-chat-minimized-state', function (event) {
             handleChatWindowState(event.detail || {});
         });
+        watchChatShell();
         window.addEventListener('resize', handleResize);
         window.addEventListener('vrm-model-loaded', handleModelLoaded);
         window.addEventListener('mmd-model-loaded', handleModelLoaded);

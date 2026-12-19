@@ -144,6 +144,9 @@ export function initMinimizedMessageView(): void {
                     : status === 'cancelled' ? 'x' : '';
             if (glyph && window.NekoIcons && typeof window.NekoIcons.create === 'function') {
                 mark.appendChild(window.NekoIcons.create(glyph, { className: 'nk-icon--bold' }));
+            } else if (glyph) {
+                // Linux 的预览窗口只加载两个脚本，没有图标登记表：退回字符
+                mark.textContent = glyph === 'question' ? '?' : glyph === 'exclaim' ? '!' : '×';
             }
             return mark;
         }

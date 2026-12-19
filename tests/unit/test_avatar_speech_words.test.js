@@ -59,11 +59,15 @@ function load(t, { folded = true, face, text, desktop = false } = {}) {
     Object.defineProperty(w.HTMLElement.prototype, 'scrollWidth', { get() { return isPage(this) ? 17 * Math.max(...[...this.children].map((line) => line.textContent.length)) : 0; } });
     Object.defineProperty(w.HTMLElement.prototype, 'offsetHeight', { get() { return isPage(this) ? 26 * this.children.length : 0; } });
     const announced = [];
-    w.addEventListener('neko-head-words', (event) => announced.push([event.detail.phase, event.detail.turnId]));
+    const heartbeats = [];
+    w.addEventListener('neko-head-words', (event) => {
+        announced.push([event.detail.phase, event.detail.turnId]);
+        if (event.detail.phase === 'speaking') heartbeats.push(now);
+    });
     w.eval(read('static/avatar/avatar-speech-words.js'));
     w.eval(read('static/avatar/avatar-reaction-bubble.js'));
     const page = {
-        w, clock, announced,
+        w, clock, announced, heartbeats,
         fire: (name, detail) => w.dispatchEvent(new w.CustomEvent(name, { detail })),
         bubble: () => w.document.getElementById('avatar-reaction-bubble'),
         visible: () => page.bubble().classList.contains('is-visible'),
@@ -258,6 +262,60 @@ test('folding the chat half way carries on from where her voice is', async (t) =
     await page.clock.run(200);
     assert.equal(page.writing(), false);
     assert.deepEqual(page.announced.at(-1), ['end', 't1']);
+});
+
+test('a reply without a voice carries on beside her head when the chat folds, also with the mood bubble off', async (t) => {
+    const reply = async (runBeforeFold, { ended = true } = {}) => {
+        const page = await ready(t, { folded: false, face: false });
+        page.fire('neko-assistant-turn-start', { turnId: 't1' });
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        if (ended) page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        await page.clock.run(runBeforeFold);
+        assert.equal(page.visible(), false);
+        page.fold(true);
+        await page.clock.run(200);
+        return page;
+    };
+    const page = await reply(6000);
+    assert.equal(page.writing(), true);
+    const at = LONG.indexOf(page.said().slice(0, 6));
+    assert.ok(at > 20 && at < 60, `${at}: ${page.said()}`);
+    await page.clock.run(40000);
+    assert.equal(page.visible(), false);
+
+    // Folding the chat long after the reply is over brings nothing back.
+    assert.equal((await reply(LONG.length * 125 + 2000)).writing(), false);
+
+    // More of the same reply arriving after the fold starts the writing too.
+    const streaming = await ready(t, { folded: false, face: false });
+    streaming.fire('neko-assistant-turn-start', { turnId: 't1' });
+    streaming.fold(true);
+    await streaming.clock.run(100);
+    assert.equal(streaming.writing(), false);
+    streaming.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    assert.equal(streaming.writing(), true);
+});
+
+test('an old reply put back by switching characters does not reappear beside her head', async (t) => {
+    const page = await ready(t, { folded: false, face: false });
+    page.fire('neko-compact-caption-update', { turnId: 'old', segmentId: 's1', text: TWO, __replay: true, isEnded: true, isTurnEnded: true });
+    page.fold(true);
+    await page.clock.run(500);
+    assert.equal(page.writing(), false);
+});
+
+test('a short reply spoken slowly keeps telling the chat page she is still speaking', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    page.speak('t1', 20);
+    await page.clock.run(18000);
+    const gaps = page.heartbeats.map((at, i, all) => (i ? at - all[i - 1] : 0)).concat(page.clock.now - page.heartbeats.at(-1));
+    // The chat page gives up after 8 s of silence (minimized-message-preview.ts).
+    assert.ok(Math.max(...gaps) <= 2000, gaps.join(' '));
+    assert.equal(page.visible(), true);
 });
 
 test('on the desktop the chat page says whether it is folded; until it does, nothing is written', async (t) => {

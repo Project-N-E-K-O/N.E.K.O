@@ -305,11 +305,14 @@ def test_helpers_have_a_card_of_their_own_between_her_words_and_the_ball(page: P
             const inside = [...row.querySelectorAll('button')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= card.left && r.right <= card.right; });
             const read = (name) => row.querySelector('.neko-minimized-task-' + name)?.textContent;
             return { inside, headline: read('headline'), detail: read('detail'), mark: row.querySelector('.neko-minimized-task-mark').dataset.status,
+                     glyph: row.querySelector('.neko-minimized-task-mark').textContent,
                      reply: !!row.querySelector('[data-preview-action="focus_chat"]') };
         })"""
     )
     assert [row["mark"] for row in rows] == ["running", "waiting_user", "completed"]
     assert all(row["inside"] for row in rows), rows
+    # Neither page here loads the icon registry (the Linux preview window may not): the mark falls back to a character.
+    assert rows[1]["glyph"] == "?", rows
     # Who and what on the first line, what she is asked on the second, in full rather than after a cut-off title.
     assert rows[1]["headline"] == "猫爪 · 把书架上的旧书列成清单"
     assert rows[1]["detail"] == "想问你杂志算不算"

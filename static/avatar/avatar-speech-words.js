@@ -385,7 +385,6 @@
                 st.textHeight = height;
                 applyGeometry();
             }
-            if (options.onProgress) options.onProgress();
         }
 
         function renderPage(count) {
@@ -453,6 +452,8 @@
             const now = Date.now();
             const seconds = Math.min(0.5, (now - st.lastTick) / 1000);
             st.lastTick = now;
+            // 每一拍都报，不等翻页：一句短话也可能说上十来秒
+            if (options.onProgress) options.onProgress();
             layout();
             if (st.total > 0 && now >= st.holdUntil) {
                 const rate = speed(now);
@@ -558,12 +559,16 @@
                     schedule();
                 }
             },
-            /** 中途才轮到头边来写（聊天条刚收成球）：从声音说到的地方接着。 */
-            catchUp() {
+            /** 中途才轮到头边来写（聊天条刚收成球）：从声音说到的地方接着；没有声音的，按走字的速度算已经走到哪儿。elapsed：字到了多久。 */
+            catchUp(elapsed) {
                 const playback = playbackNow();
-                if (!playback || !(playback.duration > 0.05)) return;
                 layout();
-                const share = Math.max(0, Math.min(1, (playback.time - playback.start) / playback.duration));
+                if (!st.total) return;
+                const walked = Math.max(0, (Number(elapsed) || 0) - (st.silent ? 0 : TIMING.noSpeechDelayMs)) / 1000 * TIMING.maxCharsPerSecond;
+                const share = playback && playback.duration > 0.05
+                    ? Math.max(0, Math.min(1, (playback.time - playback.start) / playback.duration))
+                    : Math.min(1, walked / st.total);
+                if (!playback && share > 0) st.silent = true;
                 st.shown = Math.min(st.total, Math.floor(st.total * share));
                 st.pageAt = st.pages.reduce((at, page, i) => (page.start <= st.shown ? i : at), 0) - 1;
                 if (st.pages.length) showPage(st.pageAt + 1);
@@ -644,5 +649,10 @@
         return star.animate(starFrames, timing).finished.catch(() => {}).then(() => svg.remove());
     }
 
-    window.NekoSpeechWords = Object.freeze({ create, flyStar, paginate, wrapLines, TIMING, MAX_ROWS, SHARED_ROWS });
+    /** 一轮没有声音的话，从字到了算起，多久走完（毫秒）。 */
+    function silentDuration(length, silent) {
+        return (silent ? 0 : TIMING.noSpeechDelayMs) + length / TIMING.maxCharsPerSecond * 1000;
+    }
+
+    window.NekoSpeechWords = Object.freeze({ create, flyStar, paginate, wrapLines, silentDuration, TIMING, MAX_ROWS, SHARED_ROWS });
 })();
