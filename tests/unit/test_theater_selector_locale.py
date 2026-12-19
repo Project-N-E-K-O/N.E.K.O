@@ -1658,6 +1658,82 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_SESSION_UNKNOWN_CLEARS_AFTER_START_AND_END_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 12; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 8; i += 1) await tick();
+  }
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  const start = element('#theater-start-btn');
+  await settle();
+
+  // 先让 /session/active 读取失败，进入“会话状态未知”锁定。
+  element('#theater-story-list').children[0].listeners.click();
+  const failedActive = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(failedActive, 503, { ok: false, reason: 'numeric_session_unavailable' });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  assert.equal(toggle.disabled, true, '会话状态未知时选角开关应锁定（场景前提）');
+  assert.equal(toggle.checked, true, '被拦截的开关操作不得改变已确认状态（场景前提）');
+
+  // 开始入口成功确认活动会话：应清除未知标志，而不是让标志永久残留。
+  start.listeners.click();
+  const startActive = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(startActive, 200, { ok: true, session: null });
+  const started = await waitFor(/\/session\/start\?claim_activity=false$/);
+  assert.equal(started.options.method, 'POST');
+  await resolveRequest(started, 200, { ok: true, session: {
+    session_id: 'session_live', status: 'active', revision: 0, lifecycle_revision: 0, continuation_allowed: true,
+  }, token_usage: null });
+  await settle();
+  assert.equal(element('#theater-end-btn').hidden, false, '开始成功后应显示结束入口');
+  assert.equal(toggle.disabled, true, '活动会话期间选角开关保持锁定（场景前提）');
+
+  // 结束入口成功确认已结束会话后，选角控件必须解锁，不能残留“会话状态未知”。
+  element('#theater-end-btn').listeners.click();
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '结束确认框应弹出');
+  element('#theater-modal-confirm').listeners.click();
+  const ended = await waitFor(/\/session\/end$/);
+  assert.equal(ended.options.method, 'POST');
+  await resolveRequest(ended, 200, { ok: true, session: {
+    session_id: 'session_live', status: 'ended', ended_reason: 'completed', revision: 1, lifecycle_revision: 1,
+  }, end_receipt_id: '', archive_status: 'skipped' });
+  await settle();
+  assert.equal(toggle.disabled, false, '成功确认结束会话后应清除会话状态未知锁定');
+  assert.equal(select.disabled, false, '成功确认结束会话后选角下拉应解锁');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_IMPORT_LIST_IN_FLIGHT_SURVIVES_INIT_BINDING_RECOVERY_SCENARIO = r"""async function run() {
   async function waitFor(pattern) {
     for (let i = 0; i < 12; i += 1) {
@@ -1846,6 +1922,10 @@ def test_selector_reloads_confirmed_cast_binding_after_session_active_conflict()
 
 def test_selector_shows_cast_retry_when_conflict_binding_reload_fails():
     _run_node(_OPTIONS_HARNESS + _CAST_CONFLICT_READ_FAILURE_KEEPS_RETRY_SCENARIO)
+
+
+def test_selector_clears_unknown_session_state_after_confirmed_start_and_end():
+    _run_node(_OPTIONS_HARNESS + _CAST_SESSION_UNKNOWN_CLEARS_AFTER_START_AND_END_SCENARIO)
 
 
 def test_selector_leaves_an_in_flight_imported_list_to_rebind_instead_of_init_recovery():

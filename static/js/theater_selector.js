@@ -198,6 +198,11 @@
             && state.session
             && String(state.session.session_id || '') === sessionId;
     }
+    // 调用方先核对角色/剧本作用域，再采用服务端确认的 Session 结果；成功后解除“会话状态未知”锁定。
+    function adoptConfirmedSession(session) {
+        state.session = session;
+        state.sessionStatusUnknown = false;
+    }
     // 玩家主动退出的记录允许继续或重新开始；剧情自然结局只能重新开始。
     // 选角开关与登台角色下拉：开关状态只来自服务端，下拉只列可登台的已安装角色。
     function renderCast() {
@@ -1050,14 +1055,14 @@
             ) return;
             if (!active.ok && active._status !== 404) return;
             if (active._status === 404 || !active.session) {
-                state.session = null;
+                adoptConfirmedSession(null);
                 if (state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
                     state.pendingEnd = null;
                 }
                 renderActions();
                 return;
             }
-            state.session = active.session;
+            adoptConfirmedSession(active.session);
             var existingArchiveRequestId = (
                 state.pendingEnd
                 && state.pendingEnd.end_receipt_id === active.end_receipt_id
@@ -1597,7 +1602,7 @@
             if (startCharacterEpoch !== characterEpoch || startStoryId !== state.storyId || startSelectionEpoch !== storySelectionEpoch) return;
             if (!active.ok && active.reason !== 'numeric_session_not_found') throw new Error(active.reason || 'active_session_failed');
             if (active.session && active.session.status === 'active') {
-                state.session = active.session;
+                adoptConfirmedSession(active.session);
                 renderActions();
                 await launchSnapshot(active, 'continue', startStoryId, flashDone);
                 return;
@@ -1627,7 +1632,7 @@
             }});
             if (startCharacterEpoch !== characterEpoch || startStoryId !== state.storyId || startSelectionEpoch !== storySelectionEpoch) return;
             if (!result.ok) throw new Error(result.reason || 'start_failed');
-            state.session = result.session;
+            adoptConfirmedSession(result.session);
             renderActions();
             await launchSnapshot(result, replaceExisting ? 'restart' : (result.resumed ? 'continue' : 'start'), startStoryId, flashDone);
         } catch (_) {
@@ -1671,7 +1676,7 @@
                 : await requestJson('/api/theater-numeric/session/' + encodeURIComponent(state.session.session_id) + '?claim_activity=false&story_id=' + encodeURIComponent(continueStoryId));
             if (continueCharacterEpoch !== characterEpoch || continueStoryId !== state.storyId || continueSelectionEpoch !== storySelectionEpoch) return;
             if (!result.ok) throw new Error(result.reason || 'restore_failed');
-            state.session = result.session;
+            adoptConfirmedSession(result.session);
             renderActions();
             await launchSnapshot(result, 'continue', continueStoryId, flashDone);
         } catch (_) {
@@ -1720,7 +1725,7 @@
             endResponseReceived = true;
             if (targetCharacterEpoch !== characterEpoch || !selectedSessionMatches(targetStoryId, targetSessionId)) return;
             if (!result.ok || !result.session) throw new Error(result.reason || 'end_failed');
-            state.session = result.session;
+            adoptConfirmedSession(result.session);
             state.pendingEnd = result.end_receipt_id && result.archive_status !== 'skipped' && (result.archive_status !== 'written' || result.archive_public_pending === true) ? {
                 story_id: targetStoryId,
                 session_id: result.session.session_id,
@@ -2027,7 +2032,7 @@
                             }
                             if (publishedActive && publishedActive.ok === true && publishedActive.session) {
                                 if (String(publishedActive.session.session_id || '') === String(receipt.session_id || '')) {
-                                    state.session = publishedActive.session;
+                                    adoptConfirmedSession(publishedActive.session);
                                     var newerReceipt = pendingReceiptFromActive(publishedActive, receipt.story_id, '');
                                     if (
                                         newerReceipt

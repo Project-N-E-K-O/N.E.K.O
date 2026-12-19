@@ -362,6 +362,35 @@ def test_selector_binds_session_start_to_displayed_character():
     assert "character_id: startCharacterId" in start
 
 
+def test_selector_clears_unknown_session_state_on_confirmed_session_adoption():
+    """Successful start/continue/end confirmations must clear the unknown-session lock."""
+
+    selector = _source("static/js/theater_selector.js")
+    helper = selector[
+        selector.index("function adoptConfirmedSession("):
+        selector.index("// 玩家主动退出", selector.index("function adoptConfirmedSession("))
+    ]
+    start = selector[
+        selector.index("async function startSession("):
+        selector.index("async function continueSession(")
+    ]
+    continue_block = selector[
+        selector.index("async function continueSession("):
+        selector.index("async function endSession(")
+    ]
+    end = selector[
+        selector.index("async function endSession("):
+        selector.index("async function beginSession(")
+    ]
+
+    assert "state.session = session;" in helper
+    assert "state.sessionStatusUnknown = false;" in helper
+    assert start.count("adoptConfirmedSession(active.session);") == 1
+    assert start.count("adoptConfirmedSession(result.session);") == 1
+    assert continue_block.count("adoptConfirmedSession(result.session);") == 1
+    assert end.count("adoptConfirmedSession(result.session);") == 1
+
+
 def test_selector_shows_preparing_status_before_opening_request():
     selector = _source("static/js/theater_selector.js")
     start = selector[
