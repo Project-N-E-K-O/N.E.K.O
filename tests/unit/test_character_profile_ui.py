@@ -1110,7 +1110,7 @@ def test_cloud_delete_browser_flow_in_light_and_dark_themes(theme, width):
                     return {ok: false, json: async () => ({detail: 'unexpected'})};
                 };
             }""", labels)
-            page.add_script_tag(path=str(SCRIPT))
+            _install_profile_sync(page)
             page.evaluate("window.nekoCharacterProfileSync.cloudImport()")
             modal = page.locator("#character-profile-sync-dialog")
             modal.wait_for(state="visible")
@@ -1126,6 +1126,7 @@ def test_cloud_delete_browser_flow_in_light_and_dark_themes(theme, width):
             del_btn.click()
             prompt = page.locator("#character-profile-sync-prompt")
             prompt.wait_for(state="visible")
+            assert "一并删除本机上的这个角色" in prompt.inner_text()
             prompt.get_by_role("button", name=labels["chatSync"]["cloudDeleteConfirmAction"], exact=True).click()
             prompt.wait_for(state="detached")
             page.wait_for_function("window.deletedRequests.length === 1")

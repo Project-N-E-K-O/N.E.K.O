@@ -842,12 +842,23 @@ async def test_mismatched_account_does_not_consume_tombstone_six_hour_budget(tmp
         assert await runtime.on_character_deleted(UID) is True
         service.profile_requests.clear()
 
-        # Account B is logged in: owner mismatch skips GET and must NOT consume A's 6-hour due_at.
+        # Account B is logged in: owner mismatch skips GET, fences session B against 30s polling,
+        # and must NOT consume A's 6-hour due_at.
         service.requests.clear()
         service.owner = OTHER_OWNER
         session["snapshot"]["access_token"] = "other-owner-token"
         await runtime.reconcile_deleted_characters()
+        identity_gets = [req for req in service.requests if req.url.path.endswith("/identity")]
         profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
+        assert len(identity_gets) == 1
+        assert len(profile_gets) == 0
+
+        # Advancing 30s while still on account B must NOT re-poll identity or profile.
+        runtime.test_clock[0] += 30_000
+        await runtime.reconcile_deleted_characters()
+        identity_gets = [req for req in service.requests if req.url.path.endswith("/identity")]
+        profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
+        assert len(identity_gets) == 1
         assert len(profile_gets) == 0
 
         # Switching back to account A within 6 hours runs A's first check immediately.
@@ -862,6 +873,93 @@ async def test_mismatched_account_does_not_consume_tombstone_six_hour_budget(tmp
         await runtime.reconcile_deleted_characters()
         profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
         assert len(profile_gets) == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_orphan_reconcile_throttles_on_outage_and_local_cleanup_failure_and_stops_on_quarantine(tmp_path, config, monkeypatch):
+    """Outages and local cleanup errors still enforce the 6h cadence, and WriterQuarantined sends no remote requests."""
+    from services.chat_sync import runtime as runtime_mod
+    from services.chat_sync.writer import WriterQuarantined
+
+    service = CloudDeleteService()
+    runtime, _, _session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID) is True
+        service.requests.clear()
+
+        # Case 1: Service outage (503) still persists the 6-hour interval at claim time.
+        service.profile_status = 503
+        await runtime.reconcile_deleted_characters()
+        first_count = len(service.requests)
+        assert first_count > 0
+        runtime.test_clock[0] += 30_000
+        await runtime.reconcile_deleted_characters()
+        assert len(service.requests) == first_count
+
+        # Case 2: Local queue cleanup failure on an untombstoned orphan still uses the 6h cadence when cloud returns 200.
+        runtime.test_clock[0] += ORPHAN_RETIREMENT_INTERVAL_MS + 1_000
+        with closing(runtime.state._connect()) as conn, conn:
+            conn.execute("UPDATE sync_bindings SET local_deleted_at=NULL WHERE character_uid=?", (UID,))
+        service.profile_status = 200
+        service.requests.clear()
+        real_store_connection = runtime_mod.store_connection
+
+        def fail_originals(path):
+            if str(path).endswith("originals.sqlite3"):
+                raise sqlite3.OperationalError("synthetic queue open error")
+            return real_store_connection(path)
+
+        monkeypatch.setattr(runtime_mod, "store_connection", fail_originals)
+        await runtime.reconcile_deleted_characters()
+        profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
+        assert len(profile_gets) == 1
+        runtime.test_clock[0] += 30_000
+        await runtime.reconcile_deleted_characters()
+        profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
+        assert len(profile_gets) == 1
+
+        # Case 3: WriterQuarantined aborts reconciliation without issuing any remote HTTP requests.
+        runtime.test_clock[0] += ORPHAN_RETIREMENT_INTERVAL_MS + 1_000
+        service.requests.clear()
+        monkeypatch.setattr(
+            runtime, "_tombstone_local_deleted_binding",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(WriterQuarantined()),
+        )
+        await runtime.reconcile_deleted_characters()
+        assert service.requests == []
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_profile_approve_cannot_repopulate_outbox_after_local_delete_and_sibling_corrupt_allows_choice(tmp_path, config):
+    """Profile approve rejects tombstoned bindings, and a corrupt sibling does not block toggling a healthy role."""
+    runtime, _service, _session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        local = await runtime.profiles.local(UID)
+
+        # Corrupting an unrelated sibling entry must not prevent toggling sync on the healthy Synthetic role.
+        config.data["猫娘"]["CorruptSibling"] = None
+        await runtime.save_character_sync_choice(UID, "Synthetic", False)
+        assert runtime.state.binding(UID)["enabled"] == 0
+        config.data["猫娘"].pop("CorruptSibling")
+
+        # Once locally deleted & tombstoned, profile approve is rejected and leaves profile_outbox empty.
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID) is True
+        with pytest.raises(ValueError, match="chat_sync_not_bound"):
+            await runtime.profiles.approve(UID, local["local_hash"], local["head_revision"])
+        with closing(store_connection(runtime.state.path.parent / "profiles.sqlite3")) as conn:
+            assert conn.execute("SELECT count(*) FROM profile_outbox WHERE domain=?", (DOMAIN.key(),)).fetchone()[0] == 0
     finally:
         await runtime.close()
 

@@ -30,7 +30,7 @@ class LocalProfileExportError(ValueError):
     """Invalid local card bytes can be corrected without reauthorizing the grant."""
 
 
-async def aload_authoritative_characters(config) -> dict:
+async def aload_authoritative_characters(config, *, allow_corrupt_entries: bool = False) -> dict:
     """Load persisted character config authoritatively without falling back to default roles."""
     aload = getattr(config, "aload_characters", None)
     if not callable(aload):
@@ -71,7 +71,7 @@ async def aload_authoritative_characters(config) -> dict:
         raise
     if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
         raise ValueError("character_config_not_authoritative")
-    if any(not isinstance(raw, dict) for raw in characters["猫娘"].values()):
+    if not allow_corrupt_entries and any(not isinstance(raw, dict) for raw in characters["猫娘"].values()):
         raise ValueError("character_config_not_authoritative")
     return characters
 
@@ -462,9 +462,11 @@ class DesktopProfileAdapter:
             return None
         raise ValueError("chat_sync_character_not_found")
 
-    async def has_local_character(self, uid) -> bool:
+    async def has_local_character(self, uid, *, allow_corrupt_siblings: bool = False) -> bool:
         """Return whether a saved local character currently carries this durable UID."""
-        characters = await aload_authoritative_characters(self.config)
+        characters = await aload_authoritative_characters(
+            self.config, allow_corrupt_entries=allow_corrupt_siblings,
+        )
         return any(
             isinstance(raw, dict) and get_character_uid(raw) == uid
             for raw in characters["猫娘"].values()
@@ -762,10 +764,23 @@ class DesktopProfileSync:
 
     async def approve(self, uid, local_hash, revision, *, resolve=False):
         """Durably accept explicit consent even offline; the worker sends it later."""
-        state = await self.local(uid)
-        if state["local_hash"] != local_hash:
-            raise ValueError("character_profile_changed")
-        operation_id = await asyncio.to_thread(self.store.approve, state["domain"], local_hash, revision, resolve=resolve)
+        from utils.asyncio_executor import to_thread_through_cancellation
+        from utils.character_memory import character_config_mutation_lock
+        async with character_config_mutation_lock:
+            binding = await asyncio.to_thread(self.runtime.state.binding, uid)
+            if not binding or binding.get("local_deleted_at") is not None:
+                raise ValueError("chat_sync_not_bound")
+            state = await self.local(uid)
+            if state["local_hash"] != local_hash:
+                raise ValueError("character_profile_changed")
+            def commit():
+                with self.runtime._commit_lock, self.runtime.writer.locked():
+                    if self.runtime._closing:
+                        raise ValueError("chat_sync_closing")
+                    if self.runtime.state.binding(uid) != binding:
+                        raise ValueError("chat_sync_binding_changed")
+                    return self.store.approve(state["domain"], local_hash, revision, resolve=resolve)
+            operation_id = await to_thread_through_cancellation(commit)
         self.runtime.wake_scheduler()
         return {"operationId": operation_id, "pending": True}
 

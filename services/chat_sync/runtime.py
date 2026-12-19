@@ -1217,6 +1217,7 @@ class DesktopChatSyncRuntime:
         """Accept only the pinned owner's explicit retirement, even for paused/noncurrent roles."""
         if self.profiles.adapter is None:
             return
+        from services.chat_sync.writer import WriterQuarantined
         from utils.character_memory import character_config_mutation_lock
         # Hold character_config_mutation_lock only for the local orphan decision and
         # tombstoning phase; release it before any remote HTTP request or adapter.delete.
@@ -1237,13 +1238,17 @@ class DesktopChatSyncRuntime:
                                     expected_binding=binding,
                                     skip_if_unfinished_import=True,
                                 )
+                            except WriterQuarantined:
+                                return
                             except (ValueError, OSError, sqlite3.Error):
                                 # Do not let a local orphan queue cleanup failure block
-                                # independent remote 410 retirement reconciliation.
+                                # independent remote 410 retirement reconciliation, and
+                                # still throttle this missing local role at the 6h cadence.
                                 refreshed = await asyncio.to_thread(self.state.binding, uid)
                                 if refreshed is None:
                                     continue
                                 binding = refreshed
+                                orphan_tombstone = True
                             else:
                                 if updated is None:
                                     continue
@@ -1255,28 +1260,46 @@ class DesktopChatSyncRuntime:
                     orphan_tombstone = True
                 reconciled_bindings.append((binding, orphan_tombstone))
 
+        resolved_identities: dict[str, tuple[str, str, str]] = {}
         for binding, orphan_tombstone in reconciled_bindings:
             uid = binding["character_uid"]
             domain = ChatDomain(binding["owner_id"], uid).key()
             presence = await self.session_presence_provider()
             try:
                 epoch = await asyncio.to_thread(self.writer.epoch)
+                previous_due_at = (
+                    await asyncio.to_thread(self.scheduler.due_at, domain, "retirement")
+                    if orphan_tombstone else 0
+                )
+                due_interval_ms = ORPHAN_RETIREMENT_INTERVAL_MS if orphan_tombstone else None
                 if not await asyncio.to_thread(
                     self.scheduler.claim, domain, "retirement", binding["generation"], presence,
-                    check_due=orphan_tombstone,
+                    due_interval_ms=due_interval_ms,
                 ):
                     continue
-                token, fingerprint = await self._session()
-                if await self._identity(token) != binding["owner_id"]:
-                    await asyncio.to_thread(self.scheduler.success, domain, "retirement")
+                cached = resolved_identities.get(presence) if presence else None
+                if cached is not None:
+                    token, fingerprint, session_owner = cached
+                    await self._same_session(fingerprint)
+                else:
+                    token, fingerprint = await self._session()
+                    session_owner = await self._identity(token)
+                    if presence:
+                        resolved_identities[presence] = (token, fingerprint, session_owner)
+                if session_owner != binding["owner_id"]:
+                    if orphan_tombstone:
+                        await asyncio.to_thread(
+                            self.scheduler.block_mismatched_session,
+                            domain, "retirement", binding["generation"], presence,
+                            previous_due_at=previous_due_at,
+                        )
+                    else:
+                        await asyncio.to_thread(self.scheduler.success, domain, "retirement")
                     continue
                 await self._same_session(fingerprint)
                 try:
                     await self._request("GET", f"/prototype/chat-sync/characters/{uid}/profile?metadataOnly=true", token)
-                    await asyncio.to_thread(
-                        self.scheduler.success, domain, "retirement",
-                        due_interval_ms=ORPHAN_RETIREMENT_INTERVAL_MS if orphan_tombstone else None,
-                    )
+                    await asyncio.to_thread(self.scheduler.success, domain, "retirement")
                     continue
                 except ChatSyncServiceError as error:
                     if not error.character_deleted:
@@ -1695,6 +1718,7 @@ class DesktopChatSyncRuntime:
 
     async def _request_new_role_sync_locked(self, character_uid, display_name, *, include_history=True):
         """Persist card consent while holding character_config_mutation_lock."""
+        from utils.asyncio_executor import to_thread_through_cancellation
         binding = await asyncio.to_thread(self.state.binding, character_uid)
         if self.profiles.adapter is None:
             raise ValueError("character_profile_unavailable")
@@ -1708,7 +1732,7 @@ class DesktopChatSyncRuntime:
                 self._queue_sync_choice(character_uid, display_name, profile, binding, epoch,
                                         include_history=include_history)
                 self.state.save_choice(character_uid, True)
-        await asyncio.to_thread(commit)
+        await to_thread_through_cancellation(commit)
         self.wake_scheduler()
         return {"pending": True, "enabled": False}
 
@@ -1722,6 +1746,7 @@ class DesktopChatSyncRuntime:
 
     async def save_character_sync_choice(self, uid, name, enabled, *, include_history=True):
         """A card save is explicit consent; no login or cloud request blocks local saving."""
+        from utils.asyncio_executor import to_thread_through_cancellation
         from utils.character_memory import character_config_mutation_lock
         async with character_config_mutation_lock:
             epoch = await asyncio.to_thread(self.writer.epoch)
@@ -1729,7 +1754,7 @@ class DesktopChatSyncRuntime:
             if enabled and (not binding or not binding["binding_id"] or not binding["enabled"]):
                 return await self._request_new_role_sync_locked(uid, name, include_history=include_history)
             if self.profiles.adapter is not None and hasattr(self.profiles.adapter, "has_local_character"):
-                if not await self.profiles.adapter.has_local_character(uid):
+                if not await self.profiles.adapter.has_local_character(uid, allow_corrupt_siblings=True):
                     raise ValueError("chat_sync_character_not_found")
             candidate = await self.profiles.local(uid) if enabled and binding and binding["binding_id"] else None
             def commit():
@@ -1755,7 +1780,7 @@ class DesktopChatSyncRuntime:
                         from services.chat_sync.profile_protocol import encode_character_profile
                         pending["canonical"] = encode_character_profile(candidate["local"]).decode("utf-8")
                         self.state.queue_new_role(uid, pending)
-            await asyncio.to_thread(commit)
+            await to_thread_through_cancellation(commit)
         self.wake_scheduler()
         return {"pending": enabled, "enabled": enabled}
 
