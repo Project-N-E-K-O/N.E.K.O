@@ -331,6 +331,9 @@
     var castRosterReadFailed = false;
     // 开关状态读取失败（尚未确认绑定）、候选名册读取失败或剧本列表读取失败时显示页内重试。
     var castOptionsReadFailed = false;
+    // 只有服务端明确返回 500 numeric_cast_state_unavailable 才证明开关配置不可读；
+    // 断线、其他状态码或无效响应不能用来假定当前角色路径仍然安全。
+    var castStateUnreadableConfirmed = false;
     var castOptionsRetryInFlight = false;
     var storiesReadFailed = false;
     var storiesRetryInFlight = false;
@@ -373,12 +376,25 @@
     function bindingReady() {
         return (
             castOptionsLoaded
-            || (castStateReadFailed && !castOptionsRetryInFlight && currentCharacterPathConfirmed === true)
+            || (castStateReadFailed && castStateUnreadableConfirmed && !castOptionsRetryInFlight && currentCharacterPathConfirmed === true)
         )
             && Boolean(state.characterId)
             && storiesPublishedCastId !== null
             && String(storiesPublishedCastId) === String(state.castCharacterId || '')
             && !storiesNeedReloadForConfirmedCharacter();
+    }
+    // 绑定恢复可用后，补处理此前因绑定未确认而被拦下的结束回执。
+    function promptPendingMemoryIfReady() {
+        if (
+            bindingReady()
+            && !state.busy
+            && state.pendingEnd
+            && String(state.pendingEnd.story_id || '') === String(state.storyId || '')
+        ) {
+            maybePromptMemory().catch(function () {
+                setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+            });
+        }
     }
     // 返回结构区分状态确认（含绑定是否变化）与失败/作废；读取失败时保留重试入口，不清除未确认的页面绑定。
     async function loadCastOptions() {
@@ -390,6 +406,7 @@
         // 新的读取在途时先撤销旧的“明确不可读”确认，读取完成前不得用当前角色兜底放行绑定操作。
         var hadCastStateReadFailure = castStateReadFailed;
         castStateReadFailed = false;
+        castStateUnreadableConfirmed = false;
         if (hadCastStateReadFailure) renderActions();
         // 保存期间发出的读取一定会被作废（保存开始和结束各递增一次保存世代），无论它早于还是晚于
         // 保存收尾返回，保存收尾都得按服务端再读一次；在发起时就记下，晚返回的那次才不会被漏掉。
@@ -405,6 +422,7 @@
         function applyCastResult(enabled, characterId, characters, rosterReady, rosterFailed) {
             castOptionsAppliedSeq = readSeq;
             castStateReadFailed = false;
+            castStateUnreadableConfirmed = false;
             // 落地的结果是在当前角色世代、当前保存世代发出的，列表已经是最新，不必再补读。
             castOptionsRereadPending = false;
             castOptionsReadFailed = rosterFailed;
@@ -419,11 +437,7 @@
             castRosterReadFailed = rosterFailed;
             renderActions();
             // 绑定刚确认时补发此前因绑定未就绪而保留的归档询问。
-            if (bindingReady() && !state.busy && state.pendingEnd && state.pendingEnd.story_id === state.storyId) {
-                maybePromptMemory().catch(function () {
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
-                });
-            }
+            promptPendingMemoryIfReady();
             return { ok: true, bindingChanged: bindingChanged, rosterReady: rosterReady, rosterFailed: rosterFailed };
         }
         try {
@@ -437,9 +451,19 @@
                 // 只要候选名册尚未加载，也必须保留已确认绑定并显示错误与重试入口。
                 if (!castOptionsLoaded || (state.castEnabled && !castRosterLoaded)) {
                     castOptionsReadFailed = true;
-                    if (!castOptionsLoaded) castStateReadFailed = true;
+                    if (!castOptionsLoaded) {
+                        castStateReadFailed = true;
+                        castStateUnreadableConfirmed = Boolean(
+                            switchResult
+                            && switchResult.ok === false
+                            && switchResult._status === 500
+                            && switchResult.reason === 'numeric_cast_state_unavailable'
+                        );
+                    }
                     renderActions();
                 }
+                // 明确失败且服务端已确认当前角色路径时，bindingReady() 会恢复；此时补处理此前被拦下的回执。
+                promptPendingMemoryIfReady();
                 return { ok: false, stale: false, bindingChanged: false };
             }
             if (!switchResult.enabled) {
@@ -480,6 +504,8 @@
         }
         if (!outcome || !outcome.ok) {
             renderActions();
+            // 手动重试在途时 bindingReady() 不会走失败兜底；退出重试后若兜底已恢复，需补处理此前被拦下的回执。
+            promptPendingMemoryIfReady();
             return;
         }
         if (outcome.bindingChanged || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
@@ -675,6 +701,7 @@
                         castRosterReadFailed = false;
                         castOptionsReadFailed = false;
                         castStateReadFailed = false;
+                        castStateUnreadableConfirmed = false;
                     }
                     renderCast();
                 }
@@ -1023,6 +1050,9 @@
     var memoryArchivesRequestEpoch = 0;
     var storyArchiveScopeEpoch = 0;
     var lastMemoryArchivesRequest = null;
+    // 选剧读取确认旧会话已替换/不存在时清理的旧回执；若旧回执核对仍在途，
+    // 用它区分“被选剧清理”与“被其他流程改写”，让核对流程仍能收尾并交接档案刷新。
+    var pendingReceiptClearedBySelection = null;
     // selectStory 的首次详情档案读取失败会留下可清除的档案列表错误；之后的补读或收藏刷新成功时，
     // 只在错误仍对应当前详情、进度状态已确认且反馈未被其他消息替换时清除，不误清进度读取错误。
     var archiveListError = null;
@@ -1402,10 +1432,22 @@
                 var sessionStatusUnknown = !result.ok && result._status !== 404;
                 var prevPendingEnd = state.pendingEnd;
                 var prevWasCandidate = Boolean(prevPendingEnd && prevPendingEnd.candidate === true);
+                var prevPendingForStory = Boolean(
+                    prevPendingEnd && String(prevPendingEnd.story_id || '') === String(storyId || '')
+                );
+                var canClearPendingForSelection = prevPendingForStory;
                 var nextPendingEnd = prevPendingEnd;
                 var loadWarning = false;
                 if (result.ok && result.session) {
                     nextSession = result.session;
+                    // /active 明确返回了另一个会话：旧回执属于已被替换的会话，不能继续锁住新会话的选角控件。
+                    // 只清理当前所选剧本对应的回执，避免切换剧本时丢掉其他剧本的待处理回执。
+                    if (
+                        canClearPendingForSelection
+                        && String(prevPendingEnd.session_id || '') !== String(result.session.session_id || '')
+                    ) {
+                        nextPendingEnd = null;
+                    }
                     if (result.session.status === 'ended' && result.end_receipt_id) {
                         var fallbackArchiveRequestId = prevPendingEnd && prevPendingEnd.end_receipt_id === result.end_receipt_id
                             ? prevPendingEnd.archive_request_id : '';
@@ -1417,16 +1459,22 @@
                             nextPendingEnd = activePendingReceipt || null;
                         } else if (activePendingReceipt) {
                             nextPendingEnd = activePendingReceipt;
-                        } else if (nextPendingEnd && nextPendingEnd.end_receipt_id === result.end_receipt_id) {
-                            // 同一 revision 已记录或已跳过时不重复询问；继续产生新 revision 后会收到新回执。
+                        } else if (nextPendingEnd && canClearPendingForSelection) {
+                            // /active 确认当前结束回执已记录、已跳过或已被更新的回执取代，旧回执不再适用。
                             nextPendingEnd = null;
                         }
-                    } else if (prevWasCandidate) {
+                    } else if (prevWasCandidate || (canClearPendingForSelection && result.session.status !== 'ended')) {
+                        // /active 已确认不是可处理回执的已结束会话（例如另一窗口已重新开演），旧回执不再适用。
                         nextPendingEnd = null;
                     }
                 }
+                else if (result.ok) {
+                    // /active 明确确认当前绑定与该剧本已没有活动会话，旧会话已不存在。
+                    if (prevWasCandidate || canClearPendingForSelection) nextPendingEnd = null;
+                }
                 else if (result._status === 404) {
-                    if (prevWasCandidate) nextPendingEnd = null;
+                    // 404 同样明确确认旧会话不存在；只清理当前剧本对应的回执。
+                    if (prevWasCandidate || canClearPendingForSelection) nextPendingEnd = null;
                 } else loadWarning = true;
                 // Session 就绪且旧详情淡出完成后立即补齐按钮条并同步地址栏；若详情已提前展示，仅平滑更新动作区而不整栏重刷。
                 await leaveDone;
@@ -1435,7 +1483,11 @@
                 state.sessionStatusUnknown = sessionStatusUnknown;
                 var loadedSessionId = state.session ? String(state.session.session_id || '') : '';
                 state.sessionLoading = false;
+                var clearedOldReceiptForSelection = Boolean(
+                    prevPendingEnd && prevPendingForStory && !prevWasCandidate && nextPendingEnd === null
+                );
                 if (state.pendingEnd === prevPendingEnd) state.pendingEnd = nextPendingEnd;
+                if (clearedOldReceiptForSelection) pendingReceiptClearedBySelection = prevPendingEnd;
                 memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 setDetailLeaving(detailEl, false);
@@ -2105,6 +2157,23 @@
             }
             return true;
         }
+        function receiptClearedForSelectionHandoff() {
+            return state.pendingEnd == null && pendingReceiptClearedBySelection === receipt;
+        }
+        async function awaitHandedOffArchiveRequest(handedOffRequest) {
+            if (!handedOffRequest || !handedOffRequest.promise) return;
+            try {
+                await handedOffRequest.promise;
+            } catch (_) {
+                // 交接时请求仍在途；若它随后失败，旧档发布已确认，必须补读一次避免列表停留在发布前。
+                if (!promptScopeMatches()) return;
+                try {
+                    await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
+                } catch (_) {
+                    if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
+                }
+            }
+        }
         async function readArchiveOutcome() {
             var active;
             try {
@@ -2238,7 +2307,7 @@
                             } catch (_) {
                                 publishedActive = null;
                             }
-                            if (state.pendingEnd !== receipt) return;
+                            if (state.pendingEnd !== receipt && !receiptClearedForSelectionHandoff()) return;
                             if (clearStalePublishedPrompt()) return;
                             // 核对期间若发生了新的选剧读取（包括再次选择同一剧本），旧快照不得覆盖当前会话或解除较新的未知锁；
                             // 旧档本身已发布成功，仍清理旧回执并刷新档案，但不能用保存成功提示覆盖较新的读取错误。
@@ -2299,7 +2368,7 @@
                             setModalBusy(true);
                             $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
                         }
-                        if (state.pendingEnd !== receipt) return;
+                        if (state.pendingEnd !== receipt && !receiptClearedForSelectionHandoff()) return;
                         if (promptModalOwned()) hideModal();
                         if (publishedSelectionStale) {
                             // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表按需静默刷新。
@@ -2318,7 +2387,10 @@
                                     && lastMemoryArchivesRequest.archiveScopeEpoch === storyArchiveScopeEpoch
                                     && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
                                 );
-                                if (!currentSelectionArchiveRequested) {
+                                if (currentSelectionArchiveRequested) {
+                                    // 交接给仍在途的选剧档案请求；它随后失败时必须补读已发布的旧档。
+                                    await awaitHandedOffArchiveRequest(lastMemoryArchivesRequest);
+                                } else {
                                     var pinRefreshRequest = lastMemoryArchivesRequest;
                                     var pinRefreshTracked = Boolean(
                                         pinRefreshRequest
@@ -2390,7 +2462,10 @@
                                             && handedOffArchiveRequest.requestEpoch === memoryArchivesRequestEpoch
                                             && state.storyId === receipt.story_id
                                         );
-                                        if (!handedOffValidRequest) {
+                                        if (handedOffValidRequest) {
+                                            // 等待最后仍有效的在手请求；它随后失败时补读，不能只把列表留在错误状态。
+                                            await awaitHandedOffArchiveRequest(handedOffArchiveRequest);
+                                        } else {
                                             try {
                                                 await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
                                             } catch (_) {
