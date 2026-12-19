@@ -167,7 +167,12 @@ export function init(): void {
     let activeCaptureCardVisible = false;
     // A startup IPC thumbnail has no request ID. Keep manual crop feedback
     // tied to this popup, role and model even after its source request settles.
-    let manualPreview: { token: number; modelRevision: number; identity: AvatarScope } | null = null;
+    let manualPreview: {
+        token: number;
+        modelRevision: number;
+        identity: AvatarScope;
+        sourceRequested: boolean;
+    } | null = null;
     let cachedPreview: AvatarPreview | null = null;
     let cachedCharacterReference: AvatarSummary & { modelRevision: number } | null = null;
     let pendingCharacterReference: Promise<string> | null = null;
@@ -1647,9 +1652,8 @@ export function init(): void {
         let cacheKey = getCurrentModelCacheKey();
         let captureIdentity = getFollowerPreviewIdentity(cacheKey);
         const captureRevision = cardDropModelRevision;
-        manualPreview = manualCrop && showCard && captureIdentity && window.__NEKO_MULTI_WINDOW__ &&
-            window.appInterpage?.nekoBroadcastChannel && !window.avatarPortrait?.capture
-            ? { token, modelRevision: captureRevision, identity: captureIdentity } : null;
+        manualPreview = manualCrop && showCard && captureIdentity && window.__NEKO_MULTI_WINDOW__ && !window.avatarPortrait?.capture
+            ? { token, modelRevision: captureRevision, identity: captureIdentity, sourceRequested: true } : null;
         const previewAtCaptureStart = cachedPreview;
         const prevCachedPreview = previewAtCaptureStart ? Object.assign({}, previewAtCaptureStart) : null;
         if (showCard) {
@@ -1727,6 +1731,11 @@ export function init(): void {
                     throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));
                 }
                 if (manualPreview?.token === token) manualPreview.identity = captureIdentity;
+            }
+            if (manualPreview?.token === token) {
+                // Legacy shells can only return thumbnails. Keep showing those
+                // replies in arrival order without clearing the crop warning.
+                manualPreview.sourceRequested = !!window.appInterpage?.nekoBroadcastChannel;
             }
             const result = await captureAvatarPreview({ includeSourceDataUrl: manualCrop });
             if (token !== activeCaptureToken) return;
@@ -2425,7 +2434,8 @@ export function init(): void {
     mod.setExternalAvatar = function setExternalAvatar(dataUrl, modelType, options) {
         // Uncorrelated thumbnails may fill an empty preview but cannot replace a
         // manual result. Committed owner updates above have their own scope check.
-        if (dataUrl && !options?.isCurrentIdentity && manualPreviewOwnsPopup() && hasUsableCachedPreview()) return;
+        if (dataUrl && !options?.isCurrentIdentity && manualPreview?.sourceRequested &&
+            manualPreviewOwnsPopup() && hasUsableCachedPreview()) return;
         applyExternalAvatar(dataUrl, modelType, options);
     };
 

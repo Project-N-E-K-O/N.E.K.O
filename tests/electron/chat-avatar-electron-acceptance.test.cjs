@@ -236,6 +236,43 @@ async function verifyManualCrop(pet, chats, previewChannel) {
   }
 }
 
+async function verifyThumbnailOnlyChat(chat, route, previewChannel) {
+  // Older shells expose the preview IPC but no cross-window source channel.
+  // Keep the actual Pet, IPC router and preload active for this compatibility path.
+  await until(chat, '__manualCrop.popup.hidden', route + ' crop popup closed');
+  await evaluate(chat, '__manualCrop.channel = appInterpage.nekoBroadcastChannel; appInterpage.nekoBroadcastChannel = null');
+  try {
+    // The production router selects the visible full window, otherwise compact.
+    if (chat === windows.fullChat) {
+      chat.setSkipTaskbar(true);
+      chat.setFocusable(false);
+      chat.setOpacity(0);
+      chat.showInactive();
+    }
+    await evaluate(chat, 'document.getElementById("avatarPreviewButton").click()');
+    await until(chat, '!__manualCrop.popup.hidden && !__manualCrop.refresh.disabled', route + ' thumbnail popup');
+    await evaluate(chat, '__manualCrop.refreshSource()');
+    await until(chat, '__manualCrop.thumbnails === 1 && !__manualCrop.refresh.disabled && __manualCrop.image.naturalWidth === 320',
+      route + ' real Pet thumbnail');
+    const first = await evaluate(chat, '__manualCrop.snapshot()');
+    assert.deepEqual(first, {
+      replies: [], thumbnails: 1, cropping: false, note: 'chat.avatarPreviewCropSourceUnavailable',
+      preserved: false, saved: false, errors: '',
+    }, route + ' must explain the lack of a full source');
+    chat.webContents.send(previewChannel, {
+      dataUrl: await evaluate(chat, '__manualCrop.original'), modelType: 'live2d',
+    });
+    await until(chat, '__manualCrop.thumbnails === 2 && __manualCrop.image.naturalWidth === 48',
+      route + ' delayed second thumbnail');
+    assert.deepEqual(await evaluate(chat, '__manualCrop.snapshot()'), { ...first, thumbnails: 2, preserved: true },
+      route + ' must still explain that a thumbnail cannot be cropped');
+    evidence.push(route + ' legacy IPC accepts a second thumbnail without removing the manual crop warning');
+  } finally {
+    await evaluate(chat, 'appChatAvatar.hidePopup(); appInterpage.nekoBroadcastChannel = __manualCrop.channel; void 0');
+    if (chat === windows.fullChat) chat.hide();
+  }
+}
+
 async function choose(win, width, height) {
   await evaluate(win, '(async()=>{ appChatAvatar.showPopup(document.getElementById("avatarPreviewButton")); const canvas=document.createElement("canvas");canvas.width='+width+';canvas.height='+height+';const ctx=canvas.getContext("2d");ctx.fillStyle="#d43256";ctx.fillRect(canvas.width/4,canvas.height/4,canvas.width/2,canvas.height/2);const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));const file=new File([blob],"transparent.png",{type:"image/png"}); const input=document.getElementById("chat-avatar-file-input");const dt=new DataTransfer();dt.items.add(file);input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true})); })()');
   await until(win, 'document.getElementById("chat-avatar-preview-popup").classList.contains("is-cropping")', 'crop opens');
@@ -290,6 +327,9 @@ app.whenReady().then(async()=>{
     if (manualCrop) {
       await verifyManualCrop(pet, [[compact, '/chat'], [full, '/chat_full']], CHAT_ACTION_CHANNELS.AVATAR_PREVIEW_RESULT);
       assert.equal(previewRequests.length, 2, 'manual capture must not initiate a thumbnail request');
+      await verifyThumbnailOnlyChat(compact, '/chat', CHAT_ACTION_CHANNELS.AVATAR_PREVIEW_RESULT);
+      await verifyThumbnailOnlyChat(full, '/chat_full', CHAT_ACTION_CHANNELS.AVATAR_PREVIEW_RESULT);
+      assert.deepEqual(previewRequests.slice(2), [compact.webContents.id, full.webContents.id]);
       return await finishAcceptance();
     }
     const web = await makeWindow('web',null,'persist:neko-avatar-web-acceptance');

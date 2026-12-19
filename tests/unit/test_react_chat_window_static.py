@@ -675,10 +675,7 @@ def test_minimized_restore_uses_previous_real_surface_mode():
         )
     )
     assert "compactChatState: 'default'," in source
-    assert re.search(
-        r"return (?:\(COMPACT_CHAT_STATES as readonly string\[\]\)|COMPACT_CHAT_STATES)\.indexOf\(mode\) >= 0 \? mode : 'default';",
-        source,
-    )
+    assert "return COMPACT_CHAT_STATES.find(candidate => candidate === mode) ?? 'default';" in source
     assert "state.compactChatState = 'default';" in source
 
     next_mode_block = source.split("function getNextChatSurfaceMode(mode)", 1)[1].split(

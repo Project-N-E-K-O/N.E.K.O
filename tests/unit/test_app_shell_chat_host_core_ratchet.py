@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -126,6 +127,43 @@ def _strip_named_function_block(source: str, fn_name: str) -> str:
 
 def test_legacy_host_directory_was_removed():
     assert not LEGACY_CHAT_HOST_DIR.exists()
+
+
+def test_private_host_context_does_not_publish_the_legacy_parts_bag():
+    """Cover production callers outside both chat shells, including inline scripts."""
+    skipped_dirs = {"node_modules", "dist", "build", "target", "vendor", "tests", "test", "__pycache__"}
+    source_extensions = {".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".vue", ".py"}
+    for directory, dirs, filenames in os.walk(REPO_ROOT):
+        dirs[:] = [name for name in dirs if not name.startswith(".") and name not in skipped_dirs]
+        for name in filenames:
+            path = Path(directory) / name
+            if path.suffix not in source_extensions or ".test." in name or ".spec." in name:
+                continue
+            assert b"__appReactChatWindowParts" not in path.read_bytes(), path.relative_to(REPO_ROOT)
+
+
+def test_private_host_context_keeps_checked_domain_bindings():
+    """Catch installer casts that could bypass the compile-time contract tests."""
+    typed_boundaries = {
+        "context.ts", "host-contracts.ts", "layout-contracts.ts", "message-contracts.ts",
+        "bootstrap-02-shell-state-machine.ts", "bootstrap-03-launch-coordinator.ts",
+    }
+    for path in TS_CHAT_HOST_DIR.glob("*.ts"):
+        if path.name.endswith(".test.ts"):
+            continue
+        source = _strip_ts_comments(path.read_text(encoding="utf-8"))
+        if path.name in typed_boundaries:
+            assert not re.search(r"\bany\b|\[\s*\w+\s*:\s*string\s*\]\s*:", source), path
+        assert not re.search(
+            r"\bas\s+(?:ChatHost(?:Bindings|Context|CoreParts)|ApiHost|MessageHost|LocalChatHost|VisitChatContext)\b"
+            r"|\bI\s*:\s*(?:any\b|Record\s*<)"
+            r"|\bI\s*=\s*(?:get|resolve)ChatHostContext\([^;\n]*\)\s+as\b"
+            r"|\bnew\s+Proxy\s*\(",
+            source,
+        ), path
+    bootstrap = (TS_CHAT_HOST_DIR / "bootstrap-state-and-geometry.ts").read_text(encoding="utf-8")
+    core_parts = bootstrap.split("export interface ChatHostCoreParts {", 1)[1].split("\n}", 1)[0]
+    assert not re.search(r"\bany\b|\[\s*\w+\s*:\s*string\s*\]", _strip_ts_comments(core_parts))
 
 
 def test_new_chat_host_ts_modules_are_strictly_erasable_and_uphold_host_invariants():

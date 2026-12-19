@@ -817,8 +817,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function clearElectronIdleDockState() {
         I.electronIdleDockDesired = false;
-        requireHostFields(I, 'electronIdleDockGeneration');
-        I.electronIdleDockGeneration += 1;
+        I.electronIdleDockGeneration = (I.electronIdleDockGeneration ?? 0) + 1;
         I.electronIdleDockActive = false;
         I.electronIdleDockTriggeredCollapse = false;
         I.electronIdleDockSavedBounds = null;
@@ -829,8 +828,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         I.electronIdleDockDeferredByHostDrag = false;
         clearElectronIdleDockRetry();
         clearElectronIdleDockPositionFrame();
-        requireHostFields(I, 'electronIdleDockPositionSeq');
-        I.electronIdleDockPositionSeq += 1;
+        I.electronIdleDockPositionSeq = (I.electronIdleDockPositionSeq ?? 0) + 1;
     }
 
     function isElectronIdleDockPositionCurrent(positionSeq: any) {
@@ -858,8 +856,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
 
     function setElectronIdleDockTargetRect(targetRect: any) {
         I.electronIdleDockLastScreenRect = targetRect;
-        requireHostFields(I, 'electronIdleDockPositionSeq');
-        I.electronIdleDockPositionSeq += 1;
+        I.electronIdleDockPositionSeq = (I.electronIdleDockPositionSeq ?? 0) + 1;
     }
 
     function scheduleElectronIdleDockPosition() {
@@ -1044,8 +1041,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (!bridge || !targetRect) return;
         if (!I.electronIdleDockDesired) {
             I.electronIdleDockDesired = true;
-            requireHostFields(I, 'electronIdleDockGeneration');
-            I.electronIdleDockGeneration += 1;
+            I.electronIdleDockGeneration = (I.electronIdleDockGeneration ?? 0) + 1;
         }
         var generation = requireBinding(I, 'electronIdleDockGeneration');
         setElectronIdleDockTargetRect(targetRect);
@@ -1352,7 +1348,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             I.idleDockMinimizeObserver = observer;
             I.idleDockMinimizeObserver.observe(shell, { attributes: true, attributeFilter: ['class'] });
 
-            requireBinding(I, 'setChatSurfaceMode')('minimized', { owner: 'idle-dock' });
+            requireHostFields(I, 'setChatSurfaceMode');
+            I.setChatSurfaceMode('minimized', { owner: 'idle-dock' });
             scheduleIdleDockMinimizeFallback(shell);
         }
     }
@@ -1385,7 +1382,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
                     shell.style.left = parkedRestore.position.left + 'px';
                     shell.style.top = parkedRestore.position.top + 'px';
                 }
-                requireBinding(I, 'setChatSurfaceMode')(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode));
+                requireHostFields(I, 'setChatSurfaceMode');
+                I.setChatSurfaceMode(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode));
             }
             return;
         }
@@ -1434,7 +1432,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         }
 
         if (wasActive && triggered && isSurfaceMinimized()) {
-            requireBinding(I, 'setChatSurfaceMode')(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode));
+            requireHostFields(I, 'setChatSurfaceMode');
+            I.setChatSurfaceMode(requireBinding(I, 'coerceChatSurfaceModeForHost')(I.lastRestorableChatSurfaceMode));
         }
     }
 
@@ -2518,7 +2517,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             return;
         }
         playgroundEntryMinimizeRejected = false;
-        requireBinding(I, 'setChatSurfaceMode')('minimized');
+        requireHostFields(I, 'setChatSurfaceMode');
+        I.setChatSurfaceMode('minimized');
         if (I.isMinimizeTransitioning && I.pendingChatSurfaceMode
             && I.pendingChatSurfaceMode.mode === 'minimized') {
             I.pendingChatSurfaceMode.playgroundEntry = true;
@@ -2587,12 +2587,14 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
             return;
         }
         if (requireBinding(I, 'getCurrentChatSurfaceMode')() === 'minimized') {
-            requireBinding(I, 'setChatSurfaceMode')(restoreMode);
+            requireHostFields(I, 'setChatSurfaceMode');
+            I.setChatSurfaceMode(restoreMode);
         }
     }
 
     I.cycleChatSurfaceMode = function cycleChatSurfaceMode() {
-        return requireBinding(I, 'setChatSurfaceMode')(requireBinding(I, 'getNextChatSurfaceMode')(requireBinding(I, 'getCurrentChatSurfaceMode')()));
+        requireHostFields(I, 'setChatSurfaceMode');
+        return I.setChatSurfaceMode(requireBinding(I, 'getNextChatSurfaceMode')(requireBinding(I, 'getCurrentChatSurfaceMode')()));
     }
 
     function flushPendingChatSurfaceModeIfNeeded() {
@@ -2604,7 +2606,8 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         if (targetMode === requireBinding(I, 'getCurrentChatSurfaceMode')()) {
             return;
         }
-        requireBinding(I, 'setChatSurfaceMode')(targetMode, pendingSurfaceMode.transitionOptions);
+        requireHostFields(I, 'setChatSurfaceMode');
+        I.setChatSurfaceMode(targetMode, pendingSurfaceMode.transitionOptions);
     }
 
     function setMinimized(nextMinimized: any, ...args: any[]): void;
