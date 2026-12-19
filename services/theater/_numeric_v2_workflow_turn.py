@@ -174,7 +174,15 @@ async def _execute_numeric_v2_turn_impl(
         "committed_ending_review_skips": 0,
     })
     evaluator = _wf.NumericV2MetricEvaluator(config_manager)
-    actor = _wf.NumericV2Actor(config_manager)
+    # The Session stores the name it started with; resolve by character_id first so a
+    # renamed character keeps reading its own card instead of a name that no longer exists.
+    resolved_binding = (generation_context[0] if generation_context is not None
+                         else ensure_current_binding(current.session))
+    actor = _wf.NumericV2Actor(
+        config_manager,
+        catgirl_name=str(resolved_binding.get("catgirl_name") or ""),
+        character_id=str(resolved_binding.get("character_id") or ""),
+    )
     discovered_completion_facts: dict[str, CompletionFactBatch] = {}
     source_completion_reviews: dict[str, tuple[CompletionFactBatch, tuple[int, ...]]] = {}
     actor_draft_provenance: dict[str, dict[str, Any]] = {}
@@ -217,7 +225,7 @@ async def _execute_numeric_v2_turn_impl(
     program_invitation_performance: str | None = None
     # Freeze actual persona input before narrative resampling; recommendations degrade internally, but final narrative must use same character generation.
     generation_binding, generation_profile = (generation_context if generation_context is not None else
-        (ensure_current_binding(current.session), actor._character_profile()))
+        (resolved_binding, actor._character_profile()))
     verified_suggestion = runtime.engine.is_displayed_suggestion(
         current.session, turn.message, input_source=turn.input_source,
     )

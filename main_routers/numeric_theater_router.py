@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, nullcontext
 import functools
 import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 from urllib.parse import quote
 from weakref import WeakValueDictionary
 
@@ -34,6 +35,12 @@ from services.theater.numeric_v2_budget import (
 )
 from services.theater.numeric_v2_cast import NumericV2CastProjection
 from services.theater.numeric_v2_identity import (
+    numeric_v2_cast_binding,
+    numeric_v2_cast_choices,
+    numeric_v2_cast_enabled,
+    numeric_v2_cast_options_path,
+    numeric_v2_cast_switch,
+    numeric_v2_cast_view,
     numeric_v2_catgirl_binding,
     numeric_v2_character_ids,
 )
@@ -87,8 +94,10 @@ from utils.cloudsave_runtime import (
     MaintenanceModeError,
     assert_cloudsave_writable,
     cloudsave_writable_transaction,
+    maintenance_error_payload,
 )
 from utils.character_memory import character_config_mutation_lock
+from utils.file_utils import atomic_write_json
 from utils.takeover_lease import (
     LeasePhase,
     TakeoverConflictError,
@@ -577,6 +586,10 @@ async def _create_receipt_for_existing_ended_session(
         current = await runtime.restore_session(str(session.session_id))
         if current is None or current.session.status != "ended":
             raise NumericV2SessionNotFoundError("numeric_session_not_found")
+        # A terminal turn releases the character lock before its receipt is repaired;
+        # the player may switch characters or close casting during that gap. Do not
+        # publish a staged cold archive for a character that is no longer admitted.
+        _ensure_current_catgirl(current.session, config_manager)
         return await _create_ended_receipt(config_manager, current.session)
 
 
@@ -595,10 +608,40 @@ async def _runtime_for_story(config_manager: Any, story_id: str) -> NumericV2Run
     return NumericV2Runtime(engine, root, write_transaction=_numeric_write_transaction(config_manager, root))
 
 
-def _current_catgirl_binding(config_manager: Any) -> dict[str, str]:
-    """Sessions bind only to the server's current neko; clients cannot forge personas."""  # noqa: DOCSTRING_CJK
+def _resolve_catgirl_binding(
+    config_manager: Any,
+    character_id: str | None = None,
+) -> tuple[dict[str, str], bool]:
+    """Resolve the binding and report whether it took the current-character path.
 
-    return numeric_v2_catgirl_binding(config_manager)
+    The current-character path does not depend on the casting switch, so callers can expose it
+    even when the switch file is unreadable. Other characters require the casting switch and are
+    always reported as non-current.
+    """  # noqa: DOCSTRING_CJK
+
+    current_binding = numeric_v2_catgirl_binding(config_manager)
+    if character_id is None or character_id == current_binding["character_id"]:
+        return current_binding, True
+    if not numeric_v2_cast_enabled(config_manager):
+        raise ValueError("catgirl_changed_requires_new_session")
+    try:
+        return numeric_v2_cast_binding(config_manager, character_id), False
+    except ValueError as exc:
+        raise ValueError("catgirl_changed_requires_new_session") from exc
+
+
+def _current_catgirl_binding(
+    config_manager: Any,
+    character_id: str | None = None,
+) -> dict[str, str]:
+    """Sessions bind only to the server's current neko; clients cannot forge personas.
+
+    ``character_id`` names the character a request or Session is bound to. ``None`` means the
+    current character. Any other character is accepted only while the casting switch is on and
+    that character is installed; the binding is then built server-side from the installed card.
+    """  # noqa: DOCSTRING_CJK
+
+    return _resolve_catgirl_binding(config_manager, character_id)[0]
 
 
 def _surface_player_name(binding: Mapping[str, str], *, known: bool) -> str:
@@ -620,15 +663,113 @@ def _participants(binding: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def _ensure_current_catgirl(session: Any, config_manager: Any) -> dict[str, str]:
-    """Validate ownership only through immutable character IDs, allowing renames/card updates."""  # noqa: DOCSTRING_CJK
+def _cast_binding_error(exc: ValueError):
+    """Answer 409 for a character that cannot be bound; every other ValueError keeps its handling."""
 
-    current_binding = _current_catgirl_binding(config_manager)
-    if str(session.catgirl_binding.get("character_id") or "") != str(
-        current_binding.get("character_id") or ""
-    ):
-        raise ValueError("catgirl_changed_requires_new_session")
-    return current_binding
+    if str(exc) != "catgirl_changed_requires_new_session":
+        raise exc
+    return _domain_value_error(exc, 409)
+
+
+def _ensure_current_catgirl(session: Any, config_manager: Any) -> dict[str, str]:
+    """Validate ownership only through immutable character IDs, allowing renames/card updates.
+
+    A Session cast to another installed character stays reachable only while the casting switch
+    is on and that character remains installed; otherwise it requires a new Session, exactly like
+    a Session whose character was switched.
+    """  # noqa: DOCSTRING_CJK
+
+    return _current_catgirl_binding(
+        config_manager,
+        str(session.catgirl_binding.get("character_id") or ""),
+    )
+
+
+def _resolved_retraction_binding(
+    config_manager: Any,
+    receipt: Mapping[str, Any],
+) -> dict[str, str] | None:
+    """Name the receipt's character answers to right now, so a rename mid-retraction is followed.
+
+    The only question here is what this immutable id is called now, so it is resolved among the
+    installed characters instead of through ``_current_catgirl_binding``: that entry point also
+    answers "may this character open a Session", and a Session that has already ended must still
+    be archived or skipped under the name its character owns after the user switched to another
+    character with casting off. Returns ``None`` once the character is really gone: the name the
+    retraction used may already belong to someone else, so callers must not keep addressing
+    memory with it. Only an unavailable character means gone; an unreadable roster or transient
+    card read error propagates so callers can report a retryable storage failure instead of
+    telling the player to start a new Session.
+    """  # noqa: DOCSTRING_CJK
+
+    try:
+        current = numeric_v2_catgirl_binding(config_manager)
+    except ValueError:
+        current = None
+    if current is not None and current["character_id"] == str(receipt.get("character_id") or ""):
+        # The current character's own card already proved itself at admission. Asking the whole
+        # roster again would let an unrelated broken card block an archive that used to succeed.
+        return current
+    try:
+        return numeric_v2_cast_binding(config_manager, str(receipt.get("character_id") or ""))
+    except ValueError as exc:
+        if str(exc) in {"theater_cast_character_unavailable", "current_catgirl_unavailable"}:
+            return None
+        raise
+
+
+def _refreshed_retraction_binding(
+    config_manager: Any,
+    binding: Mapping[str, str],
+) -> dict[str, str] | None:
+    """Resolve a retraction binding's character by id again right before a by-name request.
+
+    Callers resolve their binding before waiting on locks or round trips, so a rename that
+    lands while waiting must not reach memory under the old name. A binding without a
+    character id has nothing to resolve and is returned unchanged.
+    """
+
+    character_id = str(binding.get("character_id") or "")
+    if not character_id:
+        return dict(binding)
+    return _resolved_retraction_binding(config_manager, {"character_id": character_id})
+
+
+class _CastingRevokedError(Exception):
+    """Casting was switched off while a cast character's memory requests were in flight."""
+
+
+def _admitted_through_casting(config_manager: Any, binding: Mapping[str, str]) -> bool:
+    """Tell a cast admission apart from the current character's own, switch-independent access.
+
+    A Session of the character that is current *at admission* keeps its right to be archived or
+    skipped after the user switches to another character with casting off; a Session admitted
+    only because casting was on loses that admission as soon as the switch goes off.
+    """  # noqa: DOCSTRING_CJK
+
+    try:
+        return binding["character_id"] != numeric_v2_catgirl_binding(config_manager)["character_id"]
+    except (KeyError, ValueError):
+        # An unreadable current identity is the safer cast case: it adds a switch check, never
+        # removes one.
+        return True
+
+
+def _retraction_cast_authorized(
+    config_manager: Any,
+    binding: Mapping[str, str],
+    cast_authorized: bool,
+) -> bool:
+    """Re-check the identity fields for every by-name retraction request."""  # noqa: DOCSTRING_CJK
+
+    return cast_authorized or _admitted_through_casting(config_manager, binding)
+
+
+def _require_casting_still_on(config_manager: Any, cast_admitted: bool) -> None:
+    """Stop issuing by-name memory requests for a cast character once casting is switched off."""
+
+    if cast_admitted and not numeric_v2_cast_enabled(config_manager):
+        raise _CastingRevokedError
 
 
 async def _json_object(request: Request) -> dict[str, Any]:
@@ -657,8 +798,10 @@ async def _bounded_json_object(request: Request, maximum_bytes: int) -> dict[str
     return payload if isinstance(payload, dict) else {}
 
 
-def _error(reason: str, status_code: int) -> JSONResponse:
-    return JSONResponse({"ok": False, "reason": reason}, status_code=status_code)
+def _error(reason: str, status_code: int, **extra: Any) -> JSONResponse:
+    payload = {"ok": False, "reason": reason}
+    payload.update(extra)
+    return JSONResponse(payload, status_code=status_code)
 
 
 def _package_error(exc: Exception) -> JSONResponse:
@@ -762,6 +905,62 @@ def _public_session(session: Any) -> dict[str, Any]:
     }
 
 
+async def _archive_public_pending(
+    config_manager: Any,
+    end_receipt: Mapping[str, Any] | None,
+) -> bool:
+    """Report a written summary whose cold archive is still staged for publication."""  # noqa: DOCSTRING_CJK
+
+    if not end_receipt or str(end_receipt.get("status") or "") != "written":
+        return False
+    store = _archive_store(config_manager)
+    try:
+        return bool(await asyncio.to_thread(
+            store.has_pending_public_archive,
+            end_receipt,
+        ))
+    except (NumericV2ArchiveError, NumericV2StoreError, OSError):
+        # The summary is already durable; an unreadable pointer cannot prove the
+        # cold archive finished publishing, so keep the page conservative.
+        logger.warning("Numeric v2 cannot check the staged public archive", exc_info=True)
+        return True
+
+
+async def _written_archive_error_fields(
+    store: NumericV2ArchiveStore,
+    receipt: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Mark any failure after the receipt became written so the page never offers skip again."""  # noqa: DOCSTRING_CJK
+
+    try:
+        public_pending = bool(await asyncio.to_thread(
+            store.has_pending_public_archive,
+            receipt,
+        ))
+    except Exception:
+        public_pending = True
+    return {"archive_status": "written", "archive_public_pending": public_pending}
+
+
+async def _reload_archive_receipt(
+    store: NumericV2ArchiveStore,
+    receipt: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    """Read the receipt from disk so error handling trusts a durable write over a stale snapshot.
+
+    Returns the old snapshot when the read itself fails, but returns ``None`` when the receipt is
+    confirmed absent (for example after another window forgot the character).
+    """  # noqa: DOCSTRING_CJK
+
+    receipt_id = str(receipt.get("receipt_id") or "")
+    if not receipt_id:
+        return receipt
+    try:
+        return await store.aload(receipt_id)
+    except (NumericV2ArchiveError, NumericV2StoreError, OSError):
+        return receipt
+
+
 async def _numeric_payload(
     runtime: NumericV2Runtime,
     stored: Any,
@@ -769,6 +968,7 @@ async def _numeric_payload(
     end_receipt: Mapping[str, Any] | None = None,
     display_binding: Mapping[str, str] | None = None,
     story_projection_compatible: bool = True,
+    archive_public_pending: bool = False,
 ) -> dict[str, Any]:
     binding = display_binding or stored.session.catgirl_binding
     if not story_projection_compatible:
@@ -783,8 +983,10 @@ async def _numeric_payload(
         }
         if end_receipt:
             payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
+            payload["end_receipt_revision"] = int(end_receipt.get("revision") or 0)
             payload["archive_status"] = str(end_receipt.get("status") or "pending")
             payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
+            payload["archive_public_pending"] = bool(archive_public_pending)
         return payload
 
     latest = stored.session.performance_history[-1] if stored.session.performance_history else stored.session.opening_performance
@@ -810,8 +1012,10 @@ async def _numeric_payload(
     }
     if end_receipt:
         payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
+        payload["end_receipt_revision"] = int(end_receipt.get("revision") or 0)
         payload["archive_status"] = str(end_receipt.get("status") or "pending")
         payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
+        payload["archive_public_pending"] = bool(archive_public_pending)
     return payload
 
 
@@ -844,40 +1048,140 @@ def _list_story_summaries(
     return stories
 
 
+@router.get("/cast/state")
+async def get_numeric_cast_state():
+    """Expose only the casting switch so an off switch never reads the character roster."""
+
+    try:
+        config_manager = get_config_manager()
+        switch = await asyncio.to_thread(numeric_v2_cast_switch, config_manager, strict=True)
+        return {
+            "ok": True,
+            "enabled": switch["enabled"],
+            "character_id": switch["character_id"],
+        }
+    except MaintenanceModeError:
+        raise
+    except Exception:
+        return _error("numeric_cast_state_unavailable", 500)
+
+
+@router.get("/cast/options")
+async def get_numeric_cast_options():
+    """Expose the casting switch and the installed characters a user may cast."""
+
+    try:
+        config_manager = get_config_manager()
+        # The switch is read once without touching the roster; only an enabled switch reads one
+        # candidate snapshot. The remembered id is validated against the same candidate list the
+        # response returns: a character deleted between two reads would otherwise be confirmed
+        # beside a dropdown that cannot display it. This is a read-only projection, so it needs
+        # one roster snapshot rather than the global character lock. Unreadable or malformed
+        # switch files fail instead of being reported as a confirmed off switch, so a failed read
+        # after /cast/state cannot replace the already confirmed binding.
+        view = await asyncio.to_thread(numeric_v2_cast_view, config_manager, strict=True)
+        return {
+            "ok": True,
+            "enabled": view["enabled"],
+            "character_id": view["character_id"],
+            "characters": view["characters"],
+        }
+    except MaintenanceModeError:
+        raise
+    except Exception:
+        return _error("numeric_cast_options_unavailable", 500)
+
+
+@router.post("/cast/options")
+async def update_numeric_cast_options(request: Request):
+    """Switch casting on or off and remember the chosen character; the file is replaced atomically so it is never left half-written."""
+
+    payload = await _json_object(request)
+    validation_error = _validate_local_mutation_request(
+        request, payload=payload, error_defaults={"ok": False, "reason": "csrf_validation_failed"},
+    )
+    if validation_error is not None:
+        return validation_error
+    if not isinstance(payload.get("enabled"), bool):
+        return _error("numeric_cast_options_invalid", 400)
+    character_id = payload.get("character_id", "")
+    if not isinstance(character_id, str):
+        return _error("numeric_cast_options_invalid", 400)
+    config_manager = get_config_manager()
+    enabled = payload["enabled"]
+    character_id = character_id.strip() if enabled else ""
+    try:
+        numeric_root = _numeric_root(config_manager)
+        await _assert_numeric_writable(config_manager, "cast_options")
+        # The switch shares the character lock with the start route's final binding check and
+        # commit, so turning casting off can never slip between that check and the Session write.
+        async with character_config_mutation_lock:
+            # A remembered character must be one that can actually be cast, so a stale id never
+            # becomes a binding. Checking inside the lock keeps a character removal (which holds it)
+            # from landing after the check: the page would confirm an id the next read filters out.
+            if character_id and character_id not in {
+                choice["character_id"]
+                for choice in await asyncio.to_thread(numeric_v2_cast_choices, config_manager)
+            }:
+                return _error("numeric_cast_options_invalid", 400)
+            await run_storage_mutation(
+                _numeric_write_transaction(config_manager, numeric_root),
+                atomic_write_json,
+                numeric_v2_cast_options_path(config_manager),
+                {"cast_enabled": enabled, "cast_character_id": character_id},
+            )
+    except MaintenanceModeError:
+        raise
+    except OSError:
+        return _error("numeric_cast_options_save_failed", 500)
+    return {"ok": True, "enabled": enabled, "character_id": character_id}
+
+
 @router.get("/stories")
-async def list_numeric_stories():
+async def list_numeric_stories(character_id: str = ""):
     try:
         config_manager = get_config_manager()
         registry = await _registry(config_manager)
-        binding = _current_catgirl_binding(config_manager)
+        binding, current_character = _resolve_catgirl_binding(config_manager, character_id or None)
         stories = await asyncio.to_thread(_list_story_summaries, registry, binding)
         return {
             "ok": True,
             "stories": stories,
             # Bind destructive operations to the character displayed on the selection page, not merely the global character when requests arrive.
             "character_id": binding["character_id"],
+            # Confirm that this list was served through the current-character path, independently of reading the cast switch.
+            "current_character": current_character,
         }
     except MaintenanceModeError:
         raise
+    except ValueError as exc:
+        if str(exc) != "catgirl_changed_requires_new_session":
+            return _error("numeric_story_list_failed", 500)
+        return _domain_value_error(exc, 409)
     except Exception:
         return _error("numeric_story_list_failed", 500)
 
 
 @router.get("/memory/stories")
-async def list_numeric_memory_stories():
+async def list_numeric_memory_stories(character_id: str = ""):
     """List deleted packages' public summaries and unfinished forget operations."""
     from config import MEMORY_SERVER_PORT
     from utils.internal_http_client import get_internal_http_client
 
     config_manager = get_config_manager()
-    # Snapshot identity and local forget intents under the lock only. The memory
-    # service can wait on its per-character settle lock during /settle compression;
-    # holding the global character lock across that request would stall ordinary
-    # character switching and saving for the whole timeout.
-    async with character_config_mutation_lock:
-        binding = _current_catgirl_binding(config_manager)
-        store = _archive_store(config_manager)
-        pending_ids = await asyncio.to_thread(store.pending_forget_story_ids, binding["character_id"])
+    try:
+        # Snapshot identity and local forget intents under the lock only. The memory
+        # service can wait on its per-character settle lock during /settle compression;
+        # holding the global character lock across that request would stall ordinary
+        # character switching and saving for the whole timeout.
+        async with character_config_mutation_lock:
+            binding = _current_catgirl_binding(config_manager, character_id or None)
+            store = _archive_store(config_manager)
+            pending_ids = await asyncio.to_thread(store.pending_forget_story_ids, binding["character_id"])
+    except MaintenanceModeError:
+        raise
+    except ValueError as exc:
+        return _cast_binding_error(exc)
     available = True
     try:
         response = await get_internal_http_client().get(
@@ -893,6 +1197,22 @@ async def list_numeric_memory_stories():
         # even while the memory service is unavailable.
         available = False
         stories = {}
+    # The memory service is addressed by name and this read runs outside the lock, so the
+    # character can be renamed meanwhile and a successor can take the old name before the
+    # read lands. The answer then carries another character's summaries under this id, and
+    # the page only checks the id, so drop it instead of handing them over. The local forget
+    # list below reads by character id only, so it stays available while the memory service
+    # is down even if the character was renamed or switched in the meantime.
+    if available:
+        try:
+            async with character_config_mutation_lock:
+                after = _current_catgirl_binding(config_manager, binding["character_id"])
+        except MaintenanceModeError:
+            raise
+        except ValueError as exc:
+            return _cast_binding_error(exc)
+        if after["catgirl_name"] != binding["catgirl_name"]:
+            return _error("catgirl_changed_requires_new_session", 409)
     for story_id in pending_ids:
         stories.setdefault(story_id, {"story_id": story_id, "title": story_id, "memory_summaries": []})
         stories[story_id]["forget_pending"] = True
@@ -1078,9 +1398,11 @@ async def _start_numeric_session(request: Request):
         runtime = await _runtime_for_story(config_manager, story_id)
         # Snapshot character/recovery slots under the standard lock order; restore existing progress without wasting opening generation.
         async with character_config_mutation_lock, runtime.story_session_guard():
-            binding = _current_catgirl_binding(config_manager)
-            if binding["character_id"] != expected_character_id:
-                raise ValueError("catgirl_changed_requires_new_session")
+            binding = _current_catgirl_binding(config_manager, expected_character_id)
+            # Record how this opening was admitted: an ordinary opening follows the current
+            # character and must not turn into a cast opening if the current character switches
+            # while the model call runs.
+            started_through_casting = _admitted_through_casting(config_manager, binding)
             existing, compatible = await _restore_selected_session(runtime, binding)
             if existing is not None:
                 _ensure_current_catgirl(existing.session, config_manager)
@@ -1117,7 +1439,15 @@ async def _start_numeric_session(request: Request):
             )
             if current_engine.compiled.package_hash != runtime.engine.compiled.package_hash:
                 raise NumericV2PackageError("numeric_story_changed_during_start")
-            if _current_catgirl_binding(config_manager) != binding:
+            # Re-resolve the bound character: an ordinary opening still requires its character
+            # to be the current one (switching A to B with casting on must not silently submit
+            # A's ordinary opening as a cast opening), while an explicit cast opening keeps
+            # checking its selected character id and the casting switch.
+            if started_through_casting:
+                current_binding = _current_catgirl_binding(config_manager, binding["character_id"])
+            else:
+                current_binding = _current_catgirl_binding(config_manager)
+            if current_binding != binding:
                 raise ValueError("catgirl_changed_requires_new_session")
             existing, compatible = await _restore_selected_session(runtime, binding)
             if existing is not None:
@@ -1140,33 +1470,71 @@ async def _start_numeric_session(request: Request):
                 previous_receipt = await archive_store.aload_for_session(
                     existing.session.session_id
                 )
-                needs_legacy_archive = (
+                pending_written_archive = (
                     previous_receipt is not None
-                    and previous_receipt.get("status") == "written"
-                ) or await asyncio.to_thread(
-                    archive_store.has_written_receipt_for_session,
-                    existing.session.session_id,
-                )
-                if needs_legacy_archive:
-                    previous_public = (await _numeric_payload(
-                        runtime,
-                        existing,
-                        display_binding=binding,
-                        story_projection_compatible=compatible,
-                    ))
-                    # Support preupgrade Sessions already written to memory but lacking cold archives;
-                    # never delete old recovery slots if cold-archive persistence fails.
-                    await archive_store.awrite_public_archive(
-                        title=str(runtime.engine.story["meta"]["title"]),
-                        session=existing.session,
-                        ending=(previous_public["scene"] or {}).get("ending"),
+                    and await asyncio.to_thread(
+                        archive_store.has_pending_public_archive,
+                        previous_receipt,
                     )
+                )
+                if pending_written_archive:
+                    # Publish the written receipt's own staged copy before replacing the Session;
+                    # rewriting it from the newer Session snapshot would disagree with the summary
+                    # already stored in memory. A failure keeps the old Session, receipt and staged
+                    # copy intact and aborts the replacement.
+                    await archive_store.acommit_staged_public_archive(previous_receipt)
+                else:
+                    written_receipt = (
+                        previous_receipt
+                        if previous_receipt is not None
+                        and previous_receipt.get("status") == "written"
+                        else None
+                    )
+                    needs_legacy_archive = written_receipt is not None or await asyncio.to_thread(
+                        archive_store.has_written_receipt_for_session,
+                        existing.session.session_id,
+                    )
+                    if needs_legacy_archive:
+                        legacy_story_id = (
+                            str(written_receipt.get("story_id") or "")
+                            if written_receipt is not None
+                            else str(existing.session.story_package_id or "")
+                        )
+                        legacy_revision = (
+                            written_receipt.get("revision")
+                            if written_receipt is not None
+                            else getattr(existing.session, "revision", None)
+                        )
+                        # A retry after a failed Session replacement must not rewrite a cold archive
+                        # that an earlier restart already published from the receipt's staged copy.
+                        if await asyncio.to_thread(
+                            archive_store.has_valid_public_archive,
+                            session_id=existing.session.session_id,
+                            story_id=legacy_story_id,
+                            revision=legacy_revision,
+                        ):
+                            needs_legacy_archive = False
+                    if needs_legacy_archive:
+                        previous_public = (await _numeric_payload(
+                            runtime,
+                            existing,
+                            display_binding=binding,
+                            story_projection_compatible=compatible,
+                        ))
+                        # Support preupgrade Sessions already written to memory but lacking cold archives;
+                        # never delete old recovery slots if cold-archive persistence fails.
+                        await archive_store.awrite_public_archive(
+                            title=str(runtime.engine.story["meta"]["title"]),
+                            session=existing.session,
+                            ending=(previous_public["scene"] or {}).get("ending"),
+                        )
                 stored = await runtime.replace_active_session(
                     previous_session_id=existing.session.session_id,
                     session_id=session_id,
                     catgirl_binding=binding,
                     opening_performance=opening,
                     actor_budget_profile=actor_budget_profile,
+                    cast_admitted=started_through_casting,
                 )
                 # The new Session atomically owns the recovery slot; old Session receipts have no valid consumers.
                 try:
@@ -1188,6 +1556,7 @@ async def _start_numeric_session(request: Request):
                     catgirl_binding=binding,
                     opening_performance=opening,
                     actor_budget_profile=actor_budget_profile,
+                    cast_admitted=started_through_casting,
                 )
             trace_event("opening.committed", state=trace_state(stored.session),
                         performance=stored.session.opening_performance)
@@ -1209,13 +1578,13 @@ async def _start_numeric_session(request: Request):
 
 
 @router.get("/session/active")
-async def get_active_numeric_session(story_id: str):
+async def get_active_numeric_session(story_id: str, character_id: str = ""):
     config_manager = get_config_manager()
     try:
         runtime = await _runtime_for_story(config_manager, str(story_id or "").strip())
         # Recovery, identity revalidation, and receipt repair share character-then-story locks, preventing orphan receipts after deletion.
         async with character_config_mutation_lock, runtime.story_session_guard():
-            binding = _current_catgirl_binding(config_manager)
+            binding = _current_catgirl_binding(config_manager, character_id or None)
             stored, compatible = await _restore_selected_session(runtime, binding)
             if stored is None:
                 return _error("numeric_session_not_found", 404)
@@ -1225,6 +1594,7 @@ async def get_active_numeric_session(story_id: str):
                 if stored.session.status == "ended"
                 else None
             )
+            archive_public_pending = await _archive_public_pending(config_manager, receipt)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except NumericV2StoreError as exc:
@@ -1240,6 +1610,7 @@ async def get_active_numeric_session(story_id: str):
             end_receipt=receipt,
             display_binding=binding,
             story_projection_compatible=compatible,
+            archive_public_pending=archive_public_pending,
         )),
     }
 
@@ -1265,6 +1636,7 @@ async def get_numeric_session(request: Request, session_id: str, story_id: str, 
                 if stored.session.status == "ended"
                 else None
             )
+            archive_public_pending = await _archive_public_pending(config_manager, receipt)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except NumericV2StoreError as exc:
@@ -1278,6 +1650,7 @@ async def get_numeric_session(request: Request, session_id: str, story_id: str, 
             stored,
             end_receipt=receipt,
             display_binding=binding,
+            archive_public_pending=archive_public_pending,
         )),
     }
 
@@ -1366,6 +1739,7 @@ async def _submit_numeric_input_once(
                     current,
                     end_receipt=replay_receipt,
                     display_binding=current_binding,
+                    archive_public_pending=await _archive_public_pending(config_manager, replay_receipt),
                 )),
             }
         forget_scope = (
@@ -1464,6 +1838,7 @@ async def _submit_numeric_input_once(
             stored,
             end_receipt=end_receipt,
             display_binding=current_binding,
+            archive_public_pending=await _archive_public_pending(config_manager, end_receipt),
         )),
     }
 
@@ -1543,6 +1918,7 @@ async def end_numeric_session(request: Request):
                 config_manager,
                 stored.session,
             )
+            archive_public_pending = await _archive_public_pending(config_manager, receipt)
         if idempotent_replay:
             return {
                 "ok": True,
@@ -1553,6 +1929,7 @@ async def end_numeric_session(request: Request):
                     end_receipt=receipt,
                     display_binding=current_binding,
                     story_projection_compatible=story_projection_compatible,
+                    archive_public_pending=archive_public_pending,
                 )),
             }
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
@@ -1573,6 +1950,7 @@ async def end_numeric_session(request: Request):
             end_receipt=receipt,
             display_binding=current_binding,
             story_projection_compatible=story_projection_compatible,
+            archive_public_pending=archive_public_pending,
         )),
     }
 
@@ -2000,18 +2378,25 @@ async def speak_numeric_block(request: Request):
                     ]
                 if latest_performance != performance:
                     return _error("numeric_speak_block_not_found", 404)
-                result = await speak_committed_line(
-                    dialogue_text,
-                    session_id=session_id,
-                    state_revision=revision,
-                    # TTS uses the current name resolved from character_id; renamed characters have no voice config under old names.
-                    lanlan_name=str(current_binding.get("catgirl_name") or ""),
-                    resolve_current_catgirl=lambda: _current_catgirl_binding(config_manager)["catgirl_name"],
-                    get_session_manager=get_session_manager,
-                    metadata_kind="theater_numeric_v2_dialogue_block",
-                    request_id=playback_request_id,
-                    interrupt_audio=block_index == first_dialogue_index,
-                )
+                if latest.session.cast_admitted:
+                    # Cast Sessions are read at the player's own pace from the opening admission,
+                    # even after another window makes the cast character the current one.
+                    result = {"ok": True, "skipped": "character_changed"}
+                else:
+                    result = await speak_committed_line(
+                        dialogue_text,
+                        session_id=session_id,
+                        state_revision=revision,
+                        # TTS uses the current name resolved from character_id; renamed characters have no voice config under old names.
+                        lanlan_name=str(current_binding.get("catgirl_name") or ""),
+                        # Report the page's current character, not the Session's binding. An ordinary Session
+                        # compares that name with lanlan_name above and falls back when the viewed character changed.
+                        resolve_current_catgirl=lambda: _current_catgirl_binding(config_manager)["catgirl_name"],
+                        get_session_manager=get_session_manager,
+                        metadata_kind="theater_numeric_v2_dialogue_block",
+                        request_id=playback_request_id,
+                        interrupt_audio=block_index == first_dialogue_index,
+                    )
             response = {
                 "ok": True,
                 "block_index": block_index,
@@ -2078,11 +2463,71 @@ async def archive_numeric_session(request: Request):
             if await asyncio.to_thread(store.pending_forget, receipt["story_id"], receipt.get("character_id", "")):
                 return _error("numeric_theater_memory_forget_pending", 409)
             if receipt.get("status") == "written":
-                # A prior process may stop between atomic written-receipt and Session-watermark writes;
-                # repair the watermark before returning idempotent success, preventing duplicate old-turn archival after continuation.
-                await _assert_numeric_writable(config_manager, "archives")
-                await store.areconcile_written_receipt(receipt)
-                return {"ok": True, "status": "already_written"}
+                receipt_id = str(receipt.get("receipt_id") or "")
+                public_pending = False
+                try:
+                    if await asyncio.to_thread(store.has_pending_public_archive, receipt):
+                        # Publishing a cold archive and a story forget share the memory-operation,
+                        # character-lifecycle and story locks. Re-read under all three so a forget
+                        # or a newer receipt that landed after the first read is observed before any
+                        # public archive is written.
+                        async with _memory_operation_lock(config_manager, receipt["story_id"]):
+                            async with (
+                                character_config_mutation_lock,
+                                numeric_v2_story_session_guard(
+                                    _numeric_root(config_manager), receipt["story_id"],
+                                ),
+                            ):
+                                receipt = await _validated_receipt(store, payload)
+                                if await asyncio.to_thread(
+                                    store.pending_forget,
+                                    receipt["story_id"],
+                                    receipt.get("character_id", ""),
+                                ):
+                                    return _error("numeric_theater_memory_forget_pending", 409)
+                                if receipt.get("status") != "written":
+                                    return _error("numeric_archive_state_changed", 409)
+                                # A written receipt's summary is already durable, but publishing its
+                                # staged cold archive is a new disclosure of that character's
+                                # performance. Re-check the receipt character's admission just like
+                                # the ordinary archive path; a refusal keeps the receipt and staged
+                                # copy for when casting is re-enabled or the character is current.
+                                try:
+                                    _current_catgirl_binding(
+                                        config_manager,
+                                        str(receipt.get("character_id") or "") or None,
+                                    )
+                                except ValueError as exc:
+                                    if str(exc) != "catgirl_changed_requires_new_session":
+                                        raise
+                                    return _error(
+                                        "catgirl_changed_requires_new_session",
+                                        409,
+                                        **(await _written_archive_error_fields(store, receipt)),
+                                    )
+                                await _assert_numeric_writable(config_manager, "archives")
+                                if await asyncio.to_thread(
+                                    store.has_pending_public_archive,
+                                    receipt,
+                                ):
+                                    commit_result = await store.acommit_staged_public_archive(receipt)
+                                    public_pending = getattr(commit_result, "status", "complete") == "pending"
+                                await store.areconcile_written_receipt(receipt)
+                    else:
+                        # A prior process may stop between atomic written-receipt and Session-watermark writes;
+                        # repair the watermark before returning idempotent success, preventing duplicate old-turn archival after continuation.
+                        await _assert_numeric_writable(config_manager, "archives")
+                        await store.areconcile_written_receipt(receipt)
+                except MaintenanceModeError as exc:
+                    payload = maintenance_error_payload(exc)
+                    payload.update(await _written_archive_error_fields(store, receipt))
+                    return JSONResponse(payload, status_code=409)
+                return {
+                    "ok": True,
+                    "status": "already_written",
+                    "archive_status": "written",
+                    "archive_public_pending": public_pending,
+                }
             if receipt.get("status") == "skipped":
                 return _error("numeric_archive_already_skipped", 409)
             expected_request_id = str(receipt.get("archive_request_id") or "")
@@ -2104,9 +2549,17 @@ async def archive_numeric_session(request: Request):
                         compatible = False
                     if stored is None:
                         return _error("numeric_session_not_found", 404)
-                    current_binding = _ensure_current_catgirl(stored.session, config_manager)
+                    try:
+                        current_binding = _ensure_current_catgirl(stored.session, config_manager)
+                    except ValueError as exc:
+                        # A character conflict is not a memory service failure: no request has been
+                        # sent yet, so answer 409 like the other routes and let the client re-read.
+                        return _cast_binding_error(exc)
                     if receipt.get("character_id") != current_binding.get("character_id"):
                         return _error("numeric_end_receipt_character_mismatch", 409)
+                    # Remember how this request was admitted: a cast Session loses that admission
+                    # when the switch goes off, while the current character's own Session does not.
+                    cast_admitted = _admitted_through_casting(config_manager, current_binding)
                     if stored.session.status != "ended" or stored.session.revision != receipt["revision"]:
                         return _error("numeric_archive_session_not_ended", 409)
                     public = (await _numeric_payload(
@@ -2159,20 +2612,95 @@ async def archive_numeric_session(request: Request):
                         session=stored.session,
                         ending=(public["scene"] or {}).get("ending"),
                     )
-                    memory_url = (
-                        f"http://127.0.0.1:{MEMORY_SERVER_PORT}/cache/"
-                        f"{quote(current_binding['catgirl_name'], safe='')}"
-                    )
                 # The durable "writing" receipt and staged archive make this request
                 # retryable, so the memory round trip runs without the global
                 # character lock (it may wait behind /settle compression).
-                await _drain_queued_retractions(config_manager, store, current_binding)
                 # A replaced receipt's timed-out write covers a prefix of this range;
-                # take it back first so the wider summary is not stored twice.
-                if not await _retract_carried_episodes(current_binding, receipt):
+                # take it back first so the wider summary is not stored twice. This
+                # retraction runs without the character lock, so a rename can land while it
+                # is in flight: retract again under the name the character has now rather
+                # than treat a zero-delete against the old name as already handled. Queued
+                # retractions are addressed by name too and drain under the same name.
+                retraction_binding = current_binding
+                for _ in range(3):
+                    # The drain hands back the name its character answers to right now, so the
+                    # carried attempts below are not sent to a name a rename already left. A cast
+                    # Session is re-authorized before every round trip: the switch may go off
+                    # mid-wait.
+                    _require_casting_still_on(config_manager, cast_admitted)
+                    drained = await _drain_queued_retractions(
+                        config_manager,
+                        store,
+                        retraction_binding,
+                        cast_authorized=cast_admitted,
+                        guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
+                    )
+                    if drained is None:
+                        reset_done = await _reset_writing_archive_receipt(
+                            config_manager, store, receipt
+                        )
+                        receipt = None
+                        if not reset_done:
+                            return _error("numeric_archive_memory_failed", 502)
+                        return _error("catgirl_changed_requires_new_session", 409)
+                    retraction_binding = drained
+                    _require_casting_still_on(config_manager, cast_admitted)
+                    carried = await _retract_carried_episodes(
+                        config_manager,
+                        retraction_binding,
+                        receipt,
+                        cast_authorized=cast_admitted,
+                        guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
+                    )
+                    if carried is False:
+                        await _reset_writing_archive_receipt(config_manager, store, receipt)
+                        receipt = None
+                        return _error("numeric_archive_memory_failed", 502)
+                    if carried is None:
+                        # The character answers to no name now: its old name may already belong to
+                        # someone else, so the remaining attempts and the write stay unsent. Keep
+                        # the receipt retryable; if it cannot be returned to pending, report that
+                        # instead of a retryable conflict.
+                        reset_done = await _reset_writing_archive_receipt(
+                            config_manager, store, receipt
+                        )
+                        receipt = None
+                        if not reset_done:
+                            return _error("numeric_archive_memory_failed", 502)
+                        return _error("catgirl_changed_requires_new_session", 409)
+                    retraction_binding = carried
+                    renamed = _resolved_retraction_binding(config_manager, receipt)
+                    if renamed is None:
+                        # The character answers to no name now (removed, or the switch turned off
+                        # after a rename): its old name may already belong to someone else, so the
+                        # summary must not be written under it. Keep the receipt retryable; if it
+                        # cannot be returned to pending, report that instead of a retryable
+                        # conflict.
+                        reset_done = await _reset_writing_archive_receipt(
+                            config_manager, store, receipt
+                        )
+                        receipt = None
+                        if not reset_done:
+                            return _error("numeric_archive_memory_failed", 502)
+                        return _error("catgirl_changed_requires_new_session", 409)
+                    if renamed["catgirl_name"] == retraction_binding["catgirl_name"]:
+                        break
+                    retraction_binding = renamed
+                else:
+                    # The name kept changing under the retraction; resetting the receipt makes
+                    # the retry start over instead of overwriting a summary it could not take back.
                     await _reset_writing_archive_receipt(config_manager, store, receipt)
                     receipt = None
                     return _error("numeric_archive_memory_failed", 502)
+                # Write under the name the character answers to now: a rename detected while the
+                # carried attempts were retracted would otherwise store the summary in the old
+                # namespace, which a successor may already have taken over. A cast Session may
+                # not complete its write after the casting switch went off either.
+                _require_casting_still_on(config_manager, cast_admitted)
+                memory_url = (
+                    f"http://127.0.0.1:{MEMORY_SERVER_PORT}/cache/"
+                    f"{quote(retraction_binding['catgirl_name'], safe='')}"
+                )
                 response = await get_internal_http_client().post(
                     memory_url,
                     # Memory services share the same stable key for unknown responses/cross-process retries; theater-only deduplication is insufficient.
@@ -2185,11 +2713,19 @@ async def archive_numeric_session(request: Request):
                         # A forget completed later issues a new marker, so this
                         # write is dropped even when it lands after that forget.
                         "theater_forget_marker": forget_marker or None,
+                        # The name below is only a route; the receiver verifies it
+                        # still belongs to this id before writing into its memory.
+                        **_theater_character_identity_fields(
+                            retraction_binding, cast_authorized=cast_admitted,
+                        ),
                     },
                     timeout=8.0,
                 )
                 data = response.json() if response.content else {}
+                if not isinstance(data, dict):
+                    data = {}
                 memory_written = response.is_success and data.get("status") not in {"error", "retracted"}
+                identity_mismatch = _theater_identity_mismatch_refusal(response, data)
                 async with character_config_mutation_lock, runtime.story_session_guard():
                     # Character rename/delete may have run meanwhile: rename rewrites
                     # the receipt's display name, delete removes the receipt. Commit
@@ -2203,25 +2739,150 @@ async def archive_numeric_session(request: Request):
                         receipt = None
                         return _error("numeric_archive_state_changed", 409)
                     receipt = current
+                    if identity_mismatch:
+                        # The memory service refused before writing because the bound name no
+                        # longer belongs to the authorized character id. Return the retryable
+                        # role conflict the client contract expects; if the receipt cannot be
+                        # reset to pending, answer with the storage failure instead.
+                        try:
+                            receipt = await store.aupdate(current, status="pending")
+                        except (NumericV2ArchiveError, NumericV2StoreError):
+                            return _error("numeric_archive_memory_failed", 502)
+                        return _error("catgirl_changed_requires_new_session", 409)
                     if not memory_written:
                         receipt = await store.aupdate(current, status="pending")
                         return _error("numeric_archive_memory_failed", 502)
-                    await store.acommit_staged_public_archive(current)
+                    # The switch was checked right before this request was sent, and switching it
+                    # off only stops *further* requests: a write the memory service has already
+                    # confirmed is settled here. Reporting it as a refusal would leave the summary
+                    # in memory while the receipt goes back to pending, and with the switch off a
+                    # cast character's skip cannot retract it.
+                    # Persist the written receipt before publishing and deleting the staged copy:
+                    # if this update fails, the staged archive still exists so choosing "skip"
+                    # retracts the summary; the cold archive commit remains retryable from the
+                    # written-receipt branch on the next archive request.
                     receipt = await store.aupdate(
                         current,
                         status="written",
                         archive_request_id=archive_request_id,
                     )
-                    return {"ok": True, "status": "written", "count": data.get("count")}
+                    # A confirmed hot-memory write does not depend on the switch staying on,
+                    # but publishing the cold archive is a new disclosure of that character's
+                    # performance. Apply the same admission rule as the written-receipt retry
+                    # branch: re-check under the locks and keep the written receipt plus staged
+                    # copy for when casting is re-enabled or the character is current again.
+                    try:
+                        _current_catgirl_binding(
+                            config_manager,
+                            str(receipt.get("character_id") or "") or None,
+                        )
+                    except ValueError as exc:
+                        if str(exc) != "catgirl_changed_requires_new_session":
+                            raise
+                        return _error(
+                            "catgirl_changed_requires_new_session",
+                            409,
+                            **(await _written_archive_error_fields(store, receipt)),
+                        )
+                    try:
+                        commit_result = await store.acommit_staged_public_archive(receipt)
+                    except MaintenanceModeError as exc:
+                        logger.warning(
+                            "Numeric v2 cold archive publish blocked by maintenance mode: %s",
+                            receipt.get("receipt_id"),
+                            exc_info=True,
+                        )
+                        payload = maintenance_error_payload(exc)
+                        payload.update(await _written_archive_error_fields(store, receipt))
+                        return JSONResponse(payload, status_code=409)
+                    except (NumericV2ArchiveError, NumericV2StoreError, OSError):
+                        # The memory write is already durable and the receipt says written. Report
+                        # that explicitly so the page can continue with a cold-archive publish
+                        # instead of offering save/skip against a receipt that is no longer pending.
+                        logger.warning(
+                            "Numeric v2 cold archive publish failed after the memory write: %s",
+                            receipt.get("receipt_id"),
+                            exc_info=True,
+                        )
+                        return _error(
+                            "numeric_archive_memory_failed",
+                            502,
+                            **(await _written_archive_error_fields(store, receipt)),
+                        )
+                    return {
+                        "ok": True,
+                        "status": "written",
+                        "count": data.get("count"),
+                        "archive_status": "written",
+                        "archive_public_pending": getattr(commit_result, "status", "complete") == "pending",
+                    }
         except NumericV2ArchiveError as exc:
+            if store is not None and receipt is not None:
+                current = await _reload_archive_receipt(store, receipt)
+                if current is None:
+                    return _error("numeric_end_receipt_not_found", 409)
+                if current.get("status") == "written":
+                    logger.warning(
+                        "Numeric v2 archive retry failed after the memory write: %s",
+                        current.get("receipt_id"),
+                        exc_info=True,
+                    )
+                    return _error(
+                        "numeric_archive_memory_failed",
+                        502,
+                        **(await _written_archive_error_fields(store, current)),
+                    )
             return _domain_value_error(exc, 409)
         except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
             return _package_error(exc)
-        except MaintenanceModeError:
+        except MaintenanceModeError as exc:
+            if store is not None and receipt is not None:
+                current = await _reload_archive_receipt(store, receipt)
+                if current is None:
+                    return _error("numeric_end_receipt_not_found", 409)
+                if current.get("status") == "written":
+                    payload = maintenance_error_payload(exc)
+                    payload.update(await _written_archive_error_fields(store, current))
+                    return JSONResponse(payload, status_code=409)
             raise
+        except _CastingRevokedError:
+            # Casting was switched off mid-flight. Nothing is committed locally, and the receipt
+            # stays retryable with the same archive_request_id. A receipt that could not be
+            # returned to pending still says "writing", so report the storage failure instead of
+            # a retryable conflict.
+            if store is not None and receipt is not None:
+                receipt = await _reload_archive_receipt(store, receipt)
+                if receipt is None:
+                    return _error("numeric_end_receipt_not_found", 409)
+            if store is not None and receipt is not None and receipt.get("status") == "writing":
+                if not await _reset_writing_archive_receipt(config_manager, store, receipt):
+                    return _error("numeric_archive_memory_failed", 502)
+            if store is not None and receipt is not None and receipt.get("status") == "written":
+                return _error(
+                    "catgirl_changed_requires_new_session",
+                    409,
+                    **(await _written_archive_error_fields(store, receipt)),
+                )
+            return _error("catgirl_changed_requires_new_session", 409)
         except Exception:
+            if store is not None and receipt is not None:
+                receipt = await _reload_archive_receipt(store, receipt)
+                if receipt is None:
+                    return _error("numeric_end_receipt_not_found", 409)
             if store is not None and receipt is not None and receipt.get("status") == "writing":
                 await _reset_writing_archive_receipt(config_manager, store, receipt)
+                return _error("numeric_archive_memory_failed", 502)
+            if store is not None and receipt is not None and receipt.get("status") == "written":
+                logger.warning(
+                    "Unexpected numeric v2 archive failure after the memory write: %s",
+                    receipt.get("receipt_id"),
+                    exc_info=True,
+                )
+                return _error(
+                    "numeric_archive_memory_failed",
+                    502,
+                    **(await _written_archive_error_fields(store, receipt)),
+                )
             return _error("numeric_archive_memory_failed", 502)
 
 
@@ -2229,8 +2890,13 @@ async def _reset_writing_archive_receipt(
     config_manager: Any,
     store: NumericV2ArchiveStore,
     receipt: Mapping[str, Any],
-) -> None:
-    """Return a failed archive to pending from a fresh read under the lifecycle locks."""
+) -> bool:
+    """Return a failed archive to pending from a fresh read under the lifecycle locks.
+
+    Returns False when the storage rejects or fails the rewrite and the receipt may still say
+    "writing". A maintenance-mode write fence is not caught here: it keeps propagating so the
+    app answers with its maintenance response, exactly like every other archive write.
+    """
 
     try:
         async with character_config_mutation_lock, numeric_v2_story_session_guard(
@@ -2241,7 +2907,8 @@ async def _reset_writing_archive_receipt(
             if current is not None and current.get("status") == "writing":
                 await store.aupdate(current, status="pending")
     except (NumericV2ArchiveError, NumericV2StoreError):
-        pass
+        return False
+    return True
 
 
 @router.post("/session/archive/skip")
@@ -2269,9 +2936,29 @@ async def skip_numeric_session_archive(request: Request):
 
             async def current_receipt() -> tuple[dict[str, Any] | None, JSONResponse | None, dict[str, str]]:
                 receipt = await _validated_receipt(store, payload)
-                binding = _current_catgirl_binding(config_manager)
+                # The receipt belongs to the character its Session was bound to, which may be a cast one.
+                try:
+                    binding = _current_catgirl_binding(
+                        config_manager,
+                        str(receipt.get("character_id") or "") or None,
+                    )
+                except ValueError:
+                    # A character that is no longer current or castable keeps the mismatch answer.
+                    binding = _current_catgirl_binding(config_manager)
                 if receipt.get("character_id") != binding["character_id"]:
                     return None, _error("numeric_end_receipt_character_mismatch", 409), binding
+                if receipt.get("status") == "written":
+                    return None, _error("numeric_archive_already_written", 409), binding
+                return receipt, None, binding
+
+            async def receipt_for_finish() -> tuple[dict[str, Any] | None, JSONResponse | None, dict[str, str] | None]:
+                # The retraction already settled the memory side. Finish by character id, not
+                # by "is this still current or castable": a current character switched to
+                # another one with casting off during the round trip must still be skippable.
+                receipt = await _validated_receipt(store, payload)
+                binding = _resolved_retraction_binding(config_manager, receipt)
+                if binding is None:
+                    return None, _error("numeric_end_receipt_character_mismatch", 409), None
                 if receipt.get("status") == "written":
                     return None, _error("numeric_archive_already_written", 409), binding
                 return receipt, None, binding
@@ -2286,6 +2973,9 @@ async def skip_numeric_session_archive(request: Request):
                     receipt, rejected, binding = await current_receipt()
                     if rejected is not None:
                         return rejected
+                    # Only a Session admitted through casting is revoked by the switch going off;
+                    # the current character's own Session keeps its skip/archive rights.
+                    cast_admitted = _admitted_through_casting(config_manager, binding)
                     # A staged copy means an earlier archive attempt already sent (or
                     # was about to send) the summary, and the memory service may have
                     # committed it even though this server timed out. A pending story
@@ -2306,20 +2996,121 @@ async def skip_numeric_session_archive(request: Request):
                         if forget_pending
                         else NumericV2ArchiveStore.pending_retractions(receipt)
                     )
-                await _drain_queued_retractions(config_manager, store, binding)
-                if retract or carried:
+                retraction_dispatched = bool(retract or carried)
+                if not retraction_dispatched:
+                    _require_casting_still_on(config_manager, cast_admitted)
+                    # Queue cleanup is independent from this receipt: even a confirmed queued
+                    # retraction belongs to another (deleted) story/session and must not relax
+                    # the final current_receipt() admission check for this skip.
+                    if await _drain_queued_retractions(
+                        config_manager,
+                        store,
+                        binding,
+                        cast_authorized=cast_admitted,
+                        guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
+                    ) is None:
+                        return _error("numeric_end_receipt_character_mismatch", 409)
+                else:
                     await _assert_numeric_writable(config_manager, "memory")
-                    if not await _retract_carried_episodes(binding, receipt) or (
-                        retract and not await _retract_archived_episode(binding, receipt)
-                    ):
-                        # Nothing changed locally: the receipt keeps its status and
-                        # staged copy, so retrying skip (or choosing to remember) is safe.
+                    # The memory service is addressed by character name and this round trip stays
+                    # out of the character lock, so a rename can land between resolving the name
+                    # and the retraction. Retract again under the name the character has now rather
+                    # than report a refused summary as skipped while it is still recallable under
+                    # the new name; the retraction is fenced by request id and attempt, so
+                    # repeating it is idempotent.
+                    retraction_binding = binding
+                    for _ in range(3):
+                        # Queued retractions left by deleted receipts are addressed by name as well,
+                        # so they drain under the same name and are retried after a rename; the name
+                        # the queue settled on is the one the receipt's own attempts must use.
+                        # Re-authorize before each round trip: switching casting off revokes a cast
+                        # Session's admission, and the final conflict cannot undo a sent retraction.
+                        _require_casting_still_on(config_manager, cast_admitted)
+                        drained = await _drain_queued_retractions(
+                            config_manager,
+                            store,
+                            retraction_binding,
+                            cast_authorized=cast_admitted,
+                            guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
+                        )
+                        if drained is None:
+                            # The character answers to no name now: neither the queue nor the
+                            # receipt's attempts may be addressed under the old one.
+                            return _error("numeric_end_receipt_character_mismatch", 409)
+                        retraction_binding = drained
+                        _require_casting_still_on(config_manager, cast_admitted)
+                        carried = await _retract_carried_episodes(
+                            config_manager,
+                            retraction_binding,
+                            receipt,
+                            cast_authorized=cast_admitted,
+                            guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
+                        )
+                        if carried is False:
+                            # Nothing changed locally: the receipt keeps its status and
+                            # staged copy, so retrying skip (or choosing to remember) is safe.
+                            return _error("numeric_archive_memory_failed", 502)
+                        if carried is None:
+                            # The character answers to no name now: neither this receipt nor the
+                            # remaining attempts may be addressed under a name that may belong to
+                            # someone else; the receipt stays pending for a retry.
+                            return _error("numeric_end_receipt_character_mismatch", 409)
+                        retraction_binding = carried
+                        _require_casting_still_on(config_manager, cast_admitted)
+                        if retract:
+                            # Resolve the name again right before the staged archive's own
+                            # retraction: the carried attempts above may have waited while the
+                            # character was renamed.
+                            refreshed = _refreshed_retraction_binding(config_manager, retraction_binding)
+                            if refreshed is None:
+                                # Same reason as above: do not address memory under a name that
+                                # may already belong to someone else; the receipt stays pending.
+                                return _error("numeric_end_receipt_character_mismatch", 409)
+                            retraction_binding = refreshed
+                            outcome = await _retract_archived_episode(
+                                retraction_binding,
+                                receipt,
+                                cast_authorized=_retraction_cast_authorized(
+                                    config_manager, retraction_binding, cast_admitted
+                                ),
+                            )
+                            if outcome == "failed":
+                                return _error("numeric_archive_memory_failed", 502)
+                            if outcome == "identity_mismatch":
+                                renamed_after_conflict = _resolved_retraction_binding(
+                                    config_manager, receipt
+                                )
+                                if renamed_after_conflict is None:
+                                    return _error("numeric_end_receipt_character_mismatch", 409)
+                                if (
+                                    renamed_after_conflict["catgirl_name"]
+                                    == retraction_binding["catgirl_name"]
+                                ):
+                                    return _error("numeric_archive_memory_failed", 502)
+                        renamed = _resolved_retraction_binding(config_manager, receipt)
+                        if renamed is None:
+                            # The character answers to no name now, so neither the receipt nor
+                            # the retraction can be finished under a name that may be someone
+                            # else's: keep the receipt pending and report the conflict.
+                            return _error("numeric_end_receipt_character_mismatch", 409)
+                        if renamed["catgirl_name"] == retraction_binding["catgirl_name"]:
+                            break
+                        retraction_binding = renamed
+                    else:
+                        # The name kept changing under the retraction; the receipt stays pending so
+                        # a retry can take it back once the character settles.
                         return _error("numeric_archive_memory_failed", 502)
                 async with character_config_mutation_lock, numeric_v2_story_session_guard(
                     _numeric_root(config_manager),
                     story_id,
                 ):
-                    receipt, rejected, _binding = await current_receipt()
+                    _require_casting_still_on(config_manager, cast_admitted)
+                    if retraction_dispatched:
+                        receipt, rejected, _binding = await receipt_for_finish()
+                    else:
+                        # No remote retraction was issued, so this is still an ordinary skip:
+                        # re-check that the receipt's character is current or castable now.
+                        receipt, rejected, _binding = await current_receipt()
                     if rejected is not None:
                         return rejected
                     await _assert_numeric_writable(config_manager, "end_receipts")
@@ -2332,6 +3123,14 @@ async def skip_numeric_session_archive(request: Request):
             return _package_error(exc)
         except NumericV2ArchiveError as exc:
             return _domain_value_error(exc, 409)
+        except _CastingRevokedError:
+            # The receipt keeps its status and staged copy, so the skip stays retryable and the
+            # summary can still be taken back once casting is on again.
+            return _error("numeric_end_receipt_character_mismatch", 409)
+        except ValueError:
+            # A transient character roster/card read failure is retryable storage trouble, not
+            # a role conflict telling the player to start a new Session.
+            return _error("numeric_archive_memory_failed", 502)
 
 
 def _receipt_archive_attempt(receipt: Mapping[str, Any]) -> int:
@@ -2343,11 +3142,46 @@ def _receipt_archive_attempt(receipt: Mapping[str, Any]) -> int:
     return 0
 
 
+def _theater_character_identity_fields(
+    binding: Mapping[str, Any],
+    *,
+    cast_authorized: bool,
+) -> dict[str, str]:
+    """Carry the character id only for requests the casting switch expanded access to.
+
+    The current character's own archive, skip and forget paths already existed before
+    casting; they must not gain a new authoritative-roster read as a completion
+    condition. Cast targets keep the receiver-side ownership check.
+    """
+
+    if not cast_authorized:
+        return {}
+    character_id = str(binding.get("character_id") or "").strip()
+    return {"theater_character_id": character_id} if character_id else {}
+
+
+def _theater_identity_mismatch_refusal(response: Any, data: Mapping[str, Any]) -> bool:
+    """Recognize the memory service's 409 refusal when a name changed owners mid-request."""
+
+    return getattr(response, "status_code", None) == 409 and (
+        data.get("error_code") == "theater_character_identity_mismatch"
+        or data.get("detail") == "theater_character_identity_mismatch"
+        or data.get("message") == "theater_character_identity_mismatch"
+    )
+
+
 async def _retract_archived_episode(
     binding: Mapping[str, str],
     receipt: Mapping[str, Any],
-) -> bool:
-    """Ask the memory service to drop the capsule this receipt's archive may have written."""
+    *,
+    cast_authorized: bool,
+) -> Literal["ok", "identity_mismatch", "failed"]:
+    """Ask the memory service to drop the capsule this receipt's archive may have written.
+
+    Returns ``"identity_mismatch"`` separately from a generic failure: the receiver refused
+    the name because it no longer belongs to the carried character id, so callers may follow
+    a rename they can still resolve and authorize instead of reporting a service failure.
+    """
 
     from config import MEMORY_SERVER_PORT
     from utils.internal_http_client import get_internal_http_client
@@ -2367,48 +3201,129 @@ async def _retract_archived_episode(
                 # archive of this receipt uses a higher attempt number and still lands.
                 "archive_request_id": str(receipt.get("archive_request_id") or ""),
                 "archive_attempt": _receipt_archive_attempt(receipt),
+                **_theater_character_identity_fields(binding, cast_authorized=cast_authorized),
             },
             timeout=8.0,
         )
         data = response.json() if response.content else {}
     except Exception:
-        return False
-    return bool(response.is_success and data.get("ok") is True)
+        return "failed"
+    if not isinstance(data, dict):
+        data = {}
+    if response.is_success and data.get("ok") is True:
+        return "ok"
+    if _theater_identity_mismatch_refusal(response, data):
+        return "identity_mismatch"
+    return "failed"
 
 
 async def _retract_carried_episodes(
+    config_manager: Any,
     binding: Mapping[str, str],
     receipt: Mapping[str, Any],
-) -> bool:
+    *,
+    cast_authorized: bool,
+    guard: Callable[[], None] | None = None,
+) -> dict[str, str] | Literal[False] | None:
     """Retract every attempt a replaced end receipt handed over to this one.
 
     The memory service keys the tombstone on request id and attempt and removes
     the capsule by through-revision, so repeating this after a partial failure
-    is idempotent.
+    is idempotent. ``guard`` re-authorizes a cast Session between attempts, so a
+    switch turned off mid-wait stops the remaining requests instead of only
+    failing the response afterwards. The character is resolved by id again
+    right before every attempt: a rename that lands while an earlier attempt
+    waits must not send the next one under the old name.
+
+    After every successful attempt the character is resolved by id again too.
+    The memory service is keyed by name, so a capsule renamed away from the
+    name this request used can answer with a zero-delete success while the
+    capsule itself still exists in the new namespace; retry the same attempt
+    (bounded) under the new name before moving on to the next attempt. An
+    identity-mismatch refusal follows the same rename check: a name already
+    owned by a successor retries under the name the character resolves to now.
+
+    Returns the binding the last attempt used, ``False`` when the memory
+    service refused an attempt, or ``None`` once the character no longer
+    resolves (or keeps being renamed past the retry bound): its old name may
+    belong to someone else, so nothing further may be addressed with it.
     """
 
+    settled: Mapping[str, str] = binding
     for entry in NumericV2ArchiveStore.pending_retractions(receipt):
-        if not await _retract_archived_episode(binding, {
+        payload = {
             "story_id": receipt.get("story_id"),
             "session_id": receipt.get("session_id"),
             **entry,
-        }):
-            return False
-    return True
+        }
+        for _ in range(3):
+            if guard is not None:
+                guard()
+            refreshed = _refreshed_retraction_binding(config_manager, settled)
+            if refreshed is None:
+                return None
+            settled = refreshed
+            outcome = await _retract_archived_episode(
+                settled,
+                payload,
+                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
+            )
+            if outcome == "failed":
+                return False
+            renamed = None
+            if str(settled.get("character_id") or ""):
+                renamed = _resolved_retraction_binding(
+                    config_manager, {"character_id": settled["character_id"]}
+                )
+                if renamed is None:
+                    return None
+            if outcome == "identity_mismatch":
+                if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                    return False
+                settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+                continue
+            if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                break
+            settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+        else:
+            logger.warning(
+                "Numeric v2 stops retracting carried attempts while the character keeps being renamed: %s",
+                entry.get("archive_request_id"),
+            )
+            return None
+    return dict(settled)
 
 
 async def _drain_queued_retractions(
     config_manager: Any,
     store: NumericV2ArchiveStore,
     binding: Mapping[str, str],
-) -> None:
+    *,
+    cast_authorized: bool,
+    guard: Callable[[], None] | None = None,
+) -> dict[str, str] | None:
     """Retract memory writes of end receipts that were deleted without a successor.
 
     Restart replacement and startup cleanup queue them (``retract_intents``)
     instead of calling the memory service, which may be down then. Every
     archive, skip and forget of the character drains its queue here. Best
-    effort: a failed retraction stays queued for the next such request and does
-    not block the unrelated request that found it.
+    effort: a queued retraction the memory service refuses or times out stays
+    queued for the next such request and does not block the unrelated request
+    that found it. Returning ``None`` is different and does block the caller:
+    the character no longer resolves (or keeps being renamed past the retry
+    bound), so neither the queue nor the caller may keep addressing memory
+    under a stale name.
+
+    Returns the character's binding as resolved right here, so the caller's own
+    by-name retraction follows a rename this drain discovered, or ``None`` once
+    the character no longer resolves: its old name may belong to someone else,
+    so neither the rest of the queue nor the caller may keep addressing it. The
+    binding is resolved by character id again after the queue read (also when
+    the queue is empty or unreadable) and before every queued request, so a
+    rename that landed while waiting never reaches memory under the old name.
+    ``guard`` re-authorizes a cast Session before every queued request,
+    including the retry after a rename, so an intent whose authorization was
+    revoked mid-wait is left queued instead of being sent.
     """
 
     try:
@@ -2417,54 +3332,179 @@ async def _drain_queued_retractions(
             character_id=str(binding.get("character_id") or ""),
             legacy_catgirl_name=str(binding.get("catgirl_name") or ""),
         )
-        if not intents:
-            return
-        await _assert_numeric_writable(config_manager, "memory")
+        if intents:
+            await _assert_numeric_writable(config_manager, "memory")
     except (NumericV2ArchiveError, MaintenanceModeError, OSError):
         logger.warning("Numeric v2 cannot read queued memory retractions", exc_info=True)
-        return
+        return _refreshed_retraction_binding(config_manager, binding)
+    # Reading the queue is a round trip outside the character lock, and the caller's binding
+    # may be older still: resolve the character's current name by id before anything is sent,
+    # and never hand the stale binding back as if it had been re-verified.
+    settled = _refreshed_retraction_binding(config_manager, binding)
+    if settled is None:
+        logger.warning("Numeric v2 keeps queued retractions while their character has no name")
+        return None
+    if not intents:
+        return settled
     for intent in intents:
-        if not await _retract_archived_episode(binding, intent):
+        for _ in range(3):
+            if guard is not None:
+                guard()
+            # A rename that landed while the queue was read, or while an earlier intent was
+            # being retried, must not reach memory under the old name: resolve again per request.
+            refreshed = _refreshed_retraction_binding(config_manager, settled)
+            if refreshed is None:
+                logger.warning(
+                    "Numeric v2 keeps a queued retraction while its character has no name: %s",
+                    intent.get("archive_request_id"),
+                )
+                return None
+            settled = refreshed
+            outcome = await _retract_archived_episode(
+                settled,
+                intent,
+                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
+            )
+            if outcome == "failed":
+                logger.warning(
+                    "Numeric v2 queued memory retraction failed; kept for retry: %s",
+                    intent.get("archive_request_id"),
+                )
+                break
+            # The memory service is keyed by name, so a summary renamed away from this name can
+            # answer a fresh retraction with a zero-delete success. Ask where the character is now
+            # before the intent is marked done: retract again under the new name, and leave the
+            # whole queue alone while the character resolves to no name at all. The answer is
+            # re-checked after *every* request, including a retried one and an identity-mismatch
+            # refusal from a name already handed to a successor, so an intent is never completed
+            # under a name the character has already left again.
+            renamed = None
+            if str(settled.get("character_id") or ""):
+                renamed = _resolved_retraction_binding(
+                    config_manager, {"character_id": settled["character_id"]}
+                )
+                if renamed is None:
+                    logger.warning(
+                        "Numeric v2 keeps a queued retraction while its character has no name: %s",
+                        intent.get("archive_request_id"),
+                    )
+                    return None
+            if renamed is not None and renamed["catgirl_name"] != settled["catgirl_name"]:
+                settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+                continue
+            if outcome == "identity_mismatch":
+                logger.warning(
+                    "Numeric v2 queued memory retraction hit an unresolved identity conflict; "
+                    "kept for retry: %s",
+                    intent.get("archive_request_id"),
+                )
+                break
+            try:
+                await store.mutate(store.complete_retract_intent, intent)
+            except (
+                NumericV2ArchiveError,
+                MaintenanceModeError,
+                OSError,
+                NumericV2StoreRevisionConflictError,
+            ):
+                # Retracting again later is idempotent.
+                logger.warning("Numeric v2 cannot drop a completed retraction", exc_info=True)
+            break
+        else:
+            # The name changed again after every retry. Leave the intent queued and stop the queue
+            # rather than confirming a retraction under a name that is already stale.
             logger.warning(
-                "Numeric v2 queued memory retraction failed; kept for retry: %s",
+                "Numeric v2 keeps a queued retraction while its character keeps being renamed: %s",
                 intent.get("archive_request_id"),
             )
-            continue
-        try:
-            await store.mutate(store.complete_retract_intent, intent)
-        except (NumericV2ArchiveError, MaintenanceModeError, OSError, NumericV2StoreRevisionConflictError):
-            # Retracting again later is idempotent.
-            logger.warning("Numeric v2 cannot drop a completed retraction", exc_info=True)
+            return None
+    # The last attempt may have waited (and failed, or been completed against local storage)
+    # after its pre-request resolution: hand back the name the character answers to now, without
+    # turning a queued failure into a caller failure.
+    return _refreshed_retraction_binding(config_manager, settled)
 
 
 async def _retract_forgotten_attempts(
+    config_manager: Any,
     binding: Mapping[str, str],
     obligations: list[Mapping[str, Any]],
+    *,
+    cast_authorized: bool,
 ) -> None:
     """Best-effort retract of the unresolved archive attempts a forget deletes.
 
     The story forget itself leaves a story-level tombstone on the memory server;
     this per-request fence is a second line of defence. Failures only log: the
     forget still proceeds, and nothing is lost by retrying the forget later.
+    Each attempt is sent under the character's name resolved by id right before
+    it; once the character resolves to no name the remaining attempts are left
+    to the tombstone and the caller's identity check. After a successful
+    attempt the character is resolved by id again, and a rename that landed
+    while that request waited retries the same attempt (bounded) under the new
+    name so a zero-delete success against the old name cannot leave its capsule
+    behind when the attempt itself is already done.
     """
 
+    settled: Mapping[str, str] = binding
     for obligation in obligations:
-        if not await _retract_archived_episode(binding, obligation):
+        for _ in range(3):
+            refreshed = _refreshed_retraction_binding(config_manager, settled)
+            if refreshed is None:
+                logger.warning(
+                    "Numeric v2 forget stops retracting attempts while its character has no name"
+                )
+                return
+            settled = refreshed
+            outcome = await _retract_archived_episode(
+                settled,
+                obligation,
+                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
+            )
+            if outcome == "failed":
+                logger.warning(
+                    "Numeric v2 forget could not retract an in-flight archive attempt: %s",
+                    obligation.get("archive_request_id"),
+                )
+                break
+            renamed = None
+            if str(settled.get("character_id") or ""):
+                renamed = _resolved_retraction_binding(
+                    config_manager, {"character_id": settled["character_id"]}
+                )
+                if renamed is None:
+                    logger.warning(
+                        "Numeric v2 forget stops retracting attempts while its character has no name"
+                    )
+                    return
+            if outcome == "identity_mismatch":
+                if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                    logger.warning(
+                        "Numeric v2 forget leaves an attempt with an unresolved identity conflict "
+                        "to the story tombstone: %s",
+                        obligation.get("archive_request_id"),
+                    )
+                    break
+                settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+                continue
+            if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                break
+            settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+        else:
             logger.warning(
-                "Numeric v2 forget could not retract an in-flight archive attempt: %s",
+                "Numeric v2 forget leaves an attempt to the story tombstone while its character keeps being renamed: %s",
                 obligation.get("archive_request_id"),
             )
 
 
 @router.get("/memory/archives")
-async def list_numeric_memory_archives(story_id: str):
-    """List the current neko's cold-archive summaries for a script."""  # noqa: DOCSTRING_CJK
+async def list_numeric_memory_archives(story_id: str, character_id: str = ""):
+    """List the bound neko's cold-archive summaries for a script."""  # noqa: DOCSTRING_CJK
 
     config_manager = get_config_manager()
     normalized_story_id = str(story_id or "").strip()
     try:
         await _runtime_for_story(config_manager, normalized_story_id)
-        binding = _current_catgirl_binding(config_manager)
+        binding = _current_catgirl_binding(config_manager, character_id or None)
         archives = await asyncio.to_thread(
             _archive_store(config_manager).list_public_archives,
             story_id=normalized_story_id,
@@ -2484,11 +3524,13 @@ async def list_numeric_memory_archives(story_id: str):
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
         return _error(str(exc), 500)
+    except ValueError as exc:
+        return _cast_binding_error(exc)
 
 
 @router.get("/memory/archive")
-async def get_numeric_memory_archive(story_id: str, session_id: str):
-    """Read one complete public enactment the current neko may access."""  # noqa: DOCSTRING_CJK
+async def get_numeric_memory_archive(story_id: str, session_id: str, character_id: str = ""):
+    """Read one complete public enactment the bound neko may access."""  # noqa: DOCSTRING_CJK  # noqa: DOCSTRING_CJK
 
     normalized_story_id = str(story_id or "").strip()
     normalized_session_id = str(session_id or "").strip()
@@ -2499,7 +3541,7 @@ async def get_numeric_memory_archive(story_id: str, session_id: str):
         runtime = await _runtime_for_story(config_manager, normalized_story_id)
         # Serialize reads with character rename/deletion and script deletion, preventing files moving/disappearing immediately after identity checks.
         async with character_config_mutation_lock, runtime.story_session_guard():
-            binding = _current_catgirl_binding(config_manager)
+            binding = _current_catgirl_binding(config_manager, character_id or None)
             archive = await asyncio.to_thread(
                 _archive_store(config_manager).load_public_archive,
                 story_id=normalized_story_id,
@@ -2512,6 +3554,8 @@ async def get_numeric_memory_archive(story_id: str, session_id: str):
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
         return _error(str(exc), 404)
+    except ValueError as exc:
+        return _cast_binding_error(exc)
 
 
 @router.post("/memory/archive/pin")
@@ -2534,7 +3578,7 @@ async def pin_numeric_memory_archive(request: Request):
         # Pinning rewrites character-owned cold archives; match archival/forgetting/character-deletion lock order.
         async with character_config_mutation_lock, runtime.story_session_guard():
             await _assert_numeric_writable(config_manager, "public_archives")
-            binding = _current_catgirl_binding(config_manager)
+            binding = _current_catgirl_binding(config_manager, str(payload.get("character_id") or "") or None)
             archive_store = _archive_store(config_manager)
             result = await archive_store.mutate(
                 archive_store.set_public_archive_pinned,
@@ -2549,6 +3593,8 @@ async def pin_numeric_memory_archive(request: Request):
         return _package_error(exc)
     except NumericV2ArchiveError as exc:
         return _error(str(exc), 404)
+    except ValueError as exc:
+        return _cast_binding_error(exc)
 
 
 @router.post("/memory/forget")
@@ -2581,104 +3627,226 @@ async def forget_numeric_story_memory(request: Request):
         from utils.internal_http_client import get_internal_http_client
 
         # Forgetting writes character memory and serializes with renaming; independent story locks do not require package existence.
-        async with _memory_operation_lock(config_manager, story_id):
-            async with character_config_mutation_lock, numeric_v2_story_session_guard(
-                _numeric_root(config_manager),
-                story_id,
-            ):
-                binding = _current_catgirl_binding(config_manager)
-                if binding["character_id"] != expected_character_id:
-                    return _error("catgirl_changed_requires_refresh", 409)
-                await _assert_numeric_writable(config_manager, "memory")
-                archive_store = _archive_store(config_manager)
-                archive_scope = {
-                    "story_id": story_id,
-                    "character_id": binding["character_id"],
-                    "legacy_catgirl_name": binding["catgirl_name"],
-                }
-                session_id = await runtime.store.get_story_session_id(story_id, binding["character_id"]) if runtime else ""
-                stored = await runtime.restore_session_for_lifecycle(session_id) if session_id else None
-                if stored is not None:
-                    _ensure_current_catgirl(stored.session, config_manager)
-                pending = await archive_store.mutate(
-                    archive_store.prepare_forget, **archive_scope,
-                    session=stored.session if stored is not None else None,
-                )
-                # Archive writes of this story that timed out may still land; the
-                # memory server's story tombstone drops them, and retracting each
-                # known attempt as well also fences them by request id.
-                in_flight = await asyncio.to_thread(
-                    archive_store.forget_retraction_obligations, pending,
-                )
-                if runtime is not None and pending["session_id"]:
-                    target = await runtime.restore_session_for_lifecycle(pending["session_id"])
-                    if target is not None:
-                        _ensure_current_catgirl(target.session, config_manager)
-                        # The frozen boundary survives retries; later turns are not forgotten.
-                        stored = await runtime.store.forget_history_through_current_revision(
-                            target.session.session_id, through_revision=pending["through_revision"],
-                        )
-            await _drain_queued_retractions(config_manager, archive_store, binding)
-            await _retract_forgotten_attempts(binding, in_flight)
-            # The durable intent above makes every later step retryable, so the
-            # memory round trip runs without the global character lock (the memory
-            # service may wait behind /settle compression for this character).
-            response = await get_internal_http_client().post(
-                f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/"
-                f"{quote(binding['catgirl_name'], safe='')}/theater/forget",
-                json={"story_id": story_id},
-                timeout=8.0,
+        # The memory call below is addressed by name, so a rename that lands while it is in flight can
+        # hand the old name to another character. A cast target is exactly the case this route newly
+        # allows, so it holds the character lock across the whole flow; the current character keeps
+        # the released-lock path (the memory service may wait behind its /settle compression).
+        # Choosing that path is only a fast read, so the body re-checks it against the binding it will
+        # actually send: a request that turns out to target a non-current character must not run unlocked.
+        def _still_the_current_character(binding: Mapping[str, str]) -> bool:
+            """Answer whether the character still answers to the name this request resolved.
+
+            A rename keeps the character ID, so an ID-only check would let this by-name forget
+            delete another character's memory of the story once a successor took the old name.
+            """
+
+            try:
+                current = numeric_v2_catgirl_binding(config_manager)
+            except Exception:
+                return False
+            return (
+                current["character_id"] == binding["character_id"]
+                and current["catgirl_name"] == binding["catgirl_name"]
             )
-            data = response.json() if response.content else {}
-            forget_marker = data.get("forget_marker")
-            if (
-                not response.is_success
-                or data.get("ok") is not True
-                or not isinstance(forget_marker, str)
-                or not forget_marker.strip()
-            ):
-                return _error("numeric_theater_memory_forget_failed", 502)
-            async with character_config_mutation_lock, numeric_v2_story_session_guard(
-                _numeric_root(config_manager),
-                story_id,
-            ):
-                # Character deletion removes this intent together with the scoped files;
-                # finish only while the exact intent this request prepared is still live.
-                if await asyncio.to_thread(
-                    archive_store.pending_forget, story_id, binding["character_id"],
-                ) != pending:
-                    return _error("catgirl_changed_requires_refresh", 409)
-                await _assert_numeric_writable(config_manager, "memory")
-                # From now on the memory service stores this story's archives only
-                # when they carry this forget's marker. Persist it before the intent
-                # is completed (archiving stays blocked until then); if this process
-                # dies first, the retried forget issues and adopts a fresh marker.
-                await archive_store.mutate(
-                    archive_store.record_forget_marker,
+
+        async def _forget_story_memory(*, character_lock_held: bool):
+            # Admission and every local mutation (reading the Session, writing the forget
+            # intent, trimming local history) run under the character lock for both paths,
+            # in character-lock -> story-lock order. A character deletion therefore either
+            # completes first (and this request is refused before minting an intent) or waits
+            # and sees the intent in its collected manifest. Only the current-character path
+            # releases the character lock before the potentially slow memory-service calls;
+            # a cast target keeps it across the remote round trips.
+            character_lock = character_config_mutation_lock
+            character_lock_active = False
+            await character_lock.__aenter__()
+            character_lock_active = True
+            try:
+                async with numeric_v2_story_session_guard(
+                    _numeric_root(config_manager),
                     story_id,
-                    binding["character_id"],
-                    forget_marker,
+                ):
+                    try:
+                        binding = _current_catgirl_binding(config_manager, expected_character_id)
+                    except ValueError as exc:
+                        if str(exc) != "catgirl_changed_requires_new_session":
+                            raise
+                        return _error("catgirl_changed_requires_refresh", 409)
+                    if not character_lock_held and not _still_the_current_character(binding):
+                        # The current character switched while this request waited for the story lock;
+                        # with casting on the by-id check above accepts the new non-current target, so
+                        # refuse here and let the client retry through the held-lock path.
+                        return _error("catgirl_changed_requires_refresh", 409)
+                    # Decide from the binding actually admitted under the lock, not from the lock
+                    # choice made before waiting: a request classified as a cast target while A was
+                    # current may acquire the lock after B became current and must then follow the
+                    # current-character path without a receiver-side roster requirement.
+                    cast_admitted = _admitted_through_casting(config_manager, binding)
+                    await _assert_numeric_writable(config_manager, "memory")
+                    archive_store = _archive_store(config_manager)
+                    archive_scope = {
+                        "story_id": story_id,
+                        "character_id": binding["character_id"],
+                        "legacy_catgirl_name": binding["catgirl_name"],
+                    }
+                    session_id = await runtime.store.get_story_session_id(story_id, binding["character_id"]) if runtime else ""
+                    stored = await runtime.restore_session_for_lifecycle(session_id) if session_id else None
+                    if stored is not None:
+                        _ensure_current_catgirl(stored.session, config_manager)
+                    pending = await archive_store.mutate(
+                        archive_store.prepare_forget, **archive_scope,
+                        session=stored.session if stored is not None else None,
+                    )
+                    # Archive writes of this story that timed out may still land; the
+                    # memory server's story tombstone drops them, and retracting each
+                    # known attempt as well also fences them by request id.
+                    in_flight = await asyncio.to_thread(
+                        archive_store.forget_retraction_obligations, pending,
+                    )
+                    if runtime is not None and pending["session_id"]:
+                        target = await runtime.restore_session_for_lifecycle(pending["session_id"])
+                        if target is not None:
+                            _ensure_current_catgirl(target.session, config_manager)
+                            # The frozen boundary survives retries; later turns are not forgotten.
+                            stored = await runtime.store.forget_history_through_current_revision(
+                                target.session.session_id, through_revision=pending["through_revision"],
+                            )
+                if character_lock_active and not cast_admitted:
+                    # The admitted binding is the current character: release the global
+                    # character lock before the network round trips so other tabs can switch
+                    # or save while the memory service settles.
+                    await character_lock.__aexit__(None, None, None)
+                    character_lock_active = False
+                    character_lock_held = False
+                elif character_lock_active:
+                    # A non-current cast target keeps the character lock across the request.
+                    character_lock_held = True
+                # Retractions carry the name the queue settled on: the drain itself may have found the
+                # character renamed, and the old name may already belong to a successor.
+                retraction_binding = await _drain_queued_retractions(
+                    config_manager,
+                    archive_store,
+                    binding,
+                    cast_authorized=cast_admitted,
                 )
-                if stored is not None and runtime is not None:
-                    # The session may have ended while the lock was released.
-                    stored = await runtime.restore_session_for_lifecycle(stored.session.session_id)
-                await archive_store.mutate(archive_store.delete_forget_files, pending)
-                removed_archives = len(pending["archive_files"])
-                removed_receipts = len(pending["receipt_files"])
-                if (stored is not None and stored.session.status == "ended"
-                        and stored.session.ended_reason != "cancelled_start"):
-                    # Retain one latest do-not-write receipt to prevent the selection page immediately asking again.
-                    skipped = await archive_store.acreate_or_get(stored.session)
-                    await archive_store.aupdate(skipped, status="skipped")
-                # Removing the intent is the last step; every preceding operation is retryable.
-                await archive_store.mutate(archive_store.complete_forget, story_id, binding["character_id"])
-        return {
-            "ok": True,
-            "removed_recent": int(data.get("removed_recent") or 0),
-            "removed_time_index": int(data.get("removed_time_index") or 0),
-            "removed_archives": removed_archives,
-            "removed_receipts": removed_receipts,
-        }
+                if retraction_binding is None:
+                    # No name to address now; the durable intent keeps the forget retryable.
+                    return _error("catgirl_changed_requires_refresh", 409)
+                # Resolve the character by id before retractions and again before the forget request:
+                # a rename keeps the id, so the bound name can move while this unlocked round trip
+                # waits and an old name may then belong to a successor. Switching the current
+                # character away does not by itself revoke this already admitted request: while the
+                # id still resolves to an installed character, address that character's current name;
+                # a removed character returns None and leaves the durable intent retryable with 409.
+                if not character_lock_held:
+                    refreshed = _refreshed_retraction_binding(config_manager, retraction_binding)
+                    if refreshed is None:
+                        return _error("catgirl_changed_requires_refresh", 409)
+                    retraction_binding = refreshed
+                    binding = refreshed
+                    if _admitted_through_casting(config_manager, binding):
+                        # The unlocked path was chosen while this was the current character. If the
+                        # user switched characters during the drain/round trip, address the same
+                        # character id through the cast roster check instead of a bare by-name write.
+                        cast_admitted = True
+                await _retract_forgotten_attempts(
+                    config_manager,
+                    retraction_binding,
+                    in_flight,
+                    cast_authorized=cast_admitted,
+                )
+                # The durable intent above makes every later step retryable. The current
+                # character's round trip runs without the global character lock (the memory
+                # service may wait behind /settle compression for it); a cast target holds it.
+                if not character_lock_held:
+                    refreshed = _refreshed_retraction_binding(config_manager, retraction_binding)
+                    if refreshed is None:
+                        # Re-checked right before the by-name request; the retractions above may
+                        # have waited, so the character can have been renamed or removed. A rename
+                        # is followed by id; only an unresolvable character blocks the request.
+                        return _error("catgirl_changed_requires_refresh", 409)
+                    retraction_binding = refreshed
+                    binding = refreshed
+                    if _admitted_through_casting(config_manager, binding):
+                        cast_admitted = True
+                response = await get_internal_http_client().post(
+                    f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/"
+                    f"{quote(retraction_binding['catgirl_name'], safe='')}/theater/forget",
+                    json={
+                        "story_id": story_id,
+                        **_theater_character_identity_fields(
+                            retraction_binding, cast_authorized=cast_admitted,
+                        ),
+                    },
+                    timeout=8.0,
+                )
+                data = response.json() if response.content else {}
+                if not isinstance(data, dict):
+                    data = {}
+                if _theater_identity_mismatch_refusal(response, data):
+                    return _error("catgirl_changed_requires_refresh", 409)
+                forget_marker = data.get("forget_marker")
+                if (
+                    not response.is_success
+                    or data.get("ok") is not True
+                    or not isinstance(forget_marker, str)
+                    or not forget_marker.strip()
+                ):
+                    return _error("numeric_theater_memory_forget_failed", 502)
+                async with (nullcontext() if character_lock_held else character_config_mutation_lock), numeric_v2_story_session_guard(
+                    _numeric_root(config_manager),
+                    story_id,
+                ):
+                    # Character deletion removes this intent together with the scoped files;
+                    # finish only while the exact intent this request prepared is still live.
+                    if await asyncio.to_thread(
+                        archive_store.pending_forget, story_id, binding["character_id"],
+                    ) != pending:
+                        return _error("catgirl_changed_requires_refresh", 409)
+                    await _assert_numeric_writable(config_manager, "memory")
+                    # From now on the memory service stores this story's archives only
+                    # when they carry this forget's marker. Persist it before the intent
+                    # is completed (archiving stays blocked until then); if this process
+                    # dies first, the retried forget issues and adopts a fresh marker.
+                    await archive_store.mutate(
+                        archive_store.record_forget_marker,
+                        story_id,
+                        binding["character_id"],
+                        forget_marker,
+                    )
+                    if stored is not None and runtime is not None:
+                        # The session may have ended while the lock was released.
+                        stored = await runtime.restore_session_for_lifecycle(stored.session.session_id)
+                    await archive_store.mutate(archive_store.delete_forget_files, pending)
+                    removed_archives = len(pending["archive_files"])
+                    removed_receipts = len(pending["receipt_files"])
+                    if (stored is not None and stored.session.status == "ended"
+                            and stored.session.ended_reason != "cancelled_start"):
+                        # Retain one latest do-not-write receipt to prevent the selection page immediately asking again.
+                        skipped = await archive_store.acreate_or_get(stored.session)
+                        await archive_store.aupdate(skipped, status="skipped")
+                    # Removing the intent is the last step; every preceding operation is retryable.
+                    await archive_store.mutate(archive_store.complete_forget, story_id, binding["character_id"])
+                return {
+                    "ok": True,
+                    "removed_recent": int(data.get("removed_recent") or 0),
+                    "removed_time_index": int(data.get("removed_time_index") or 0),
+                    "removed_archives": removed_archives,
+                    "removed_receipts": removed_receipts,
+                }
+            finally:
+                if character_lock_active and character_lock is not None:
+                    await character_lock.__aexit__(None, None, None)
+
+        async with _memory_operation_lock(config_manager, story_id):
+            try:
+                # Classify next to the wait it guards: a read taken seconds earlier could describe a
+                # character that is no longer current by the time the lock is granted.
+                cast_target = expected_character_id != numeric_v2_catgirl_binding(config_manager)["character_id"]
+            except Exception:
+                # Unreadable character config: take the safer path and let the by-id check report it.
+                cast_target = True
+            return await _forget_story_memory(character_lock_held=cast_target)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except MaintenanceModeError:

@@ -578,6 +578,55 @@ min-height:0}
   gap: 10px;
 }
 
+/* 选角开关：默认只显示开关本身，打开后才在同行露出登台角色下拉。
+   它位于左侧剧本库标题区，不随详情区（空剧本列表时隐藏）一起消失。 */
+.theater-cast-field {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.theater-cast-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.theater-cast-toggle input {
+  margin: 0;
+  accent-color: var(--nk-primary);
+  cursor: pointer;
+}
+
+.theater-cast-field select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  background: var(--nk-surface-2);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+}
+
+.theater-cast-error {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--nk-danger);
+}
+
 .theater-session-hint {
   flex: 1 0 100%;
   margin: 0 0 4px;
@@ -722,6 +771,14 @@ min-height:0}
 .theater-inline-feedback[data-tone="error"] {
   color: var(--nk-danger);
   background: var(--nk-danger-soft);
+}
+
+/* 反馈栏位于详情正文之外，空剧本库隐藏详情内容时也保持可见；宽屏下与详情正文对齐。 */
+.theater-story-detail > .theater-inline-feedback {
+  max-width: 740px;
+  width: calc(100% - var(--nk-s-8) - var(--nk-s-8));
+  margin-top: var(--nk-s-5);
+  margin-inline: auto;
 }
 
 /* 统一剧目设定书页卡：前情提要与双角色对照合在一张完整 .nk-card 内，告别割裂碎盒 */

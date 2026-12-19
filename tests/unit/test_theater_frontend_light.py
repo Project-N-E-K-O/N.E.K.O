@@ -1,6 +1,7 @@
 """Verify static frontend contracts after theater moved into N.E.K.O capsules."""  # noqa: DOCSTRING_CJK
 
 import json
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -192,11 +193,11 @@ def test_selector_does_not_publish_stale_story_after_archive_load():
     active_catch = script.index("} catch (_) {", active_await)
     active_failure = script.index("setStatus('theater.failed', '出错了');", active_catch)
     archive_await = script.index(
-        "await loadMemoryArchives(storyId, selectionCharacterEpoch, selectionEpoch);",
+        "await loadMemoryArchives(storyId, selectionCharacterEpoch, 'selection');",
         selection,
     )
     archive_catch = script.index("} catch (_) {", archive_await)
-    archive_failure = script.index("setStatus('theater.failed', '出错了');", archive_catch)
+    archive_failure = script.index("showArchiveListLoadError();", archive_catch)
     recheck = script.index(
         "if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;",
         archive_await,
@@ -311,9 +312,10 @@ def test_theater_character_switch_invalidates_restore_and_selector_requests():
     assert "characterEpoch += 1;" in selector[selector_switch:]
     assert "state.characterId = '';" in selector[selector_switch:]
     assert "state.session = null;" in selector[selector_switch:]
-    assert "loadStories(selectedStoryId, switchCharacterEpoch)" in selector[selector_switch:]
+    assert "loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch)" in selector[selector_switch:]
+    assert "manualSelectionEpochAtStart === undefined" in selector[selector_switch:]
     stories_start = selector.index("async function loadStories(")
-    stories_response = selector.index("var result = await requestJson(api.stories);", stories_start)
+    stories_response = selector.index("var result = await requestJson(api.stories + castQuery('?'));", stories_start)
     stories_guard = selector.index("storiesCharacterEpoch !== characterEpoch", stories_response)
     stories_publish = selector.index("state.stories = result.stories;", stories_guard)
     character_publish = selector.index("state.characterId = String(result.character_id || '');", stories_publish)
@@ -358,6 +360,35 @@ def test_selector_binds_session_start_to_displayed_character():
     assert "!state.characterId" in start
     assert "var startCharacterId = state.characterId;" in start
     assert "character_id: startCharacterId" in start
+
+
+def test_selector_clears_unknown_session_state_on_confirmed_session_adoption():
+    """Successful start/continue/end confirmations must clear the unknown-session lock."""
+
+    selector = _source("static/js/theater_selector.js")
+    helper = selector[
+        selector.index("function adoptConfirmedSession("):
+        selector.index("// 玩家主动退出", selector.index("function adoptConfirmedSession("))
+    ]
+    start = selector[
+        selector.index("async function startSession("):
+        selector.index("async function continueSession(")
+    ]
+    continue_block = selector[
+        selector.index("async function continueSession("):
+        selector.index("async function endSession(")
+    ]
+    end = selector[
+        selector.index("async function endSession("):
+        selector.index("async function beginSession(")
+    ]
+
+    assert "state.session = session;" in helper
+    assert "state.sessionStatusUnknown = false;" in helper
+    assert start.count("adoptConfirmedSession(active.session);") == 1
+    assert start.count("adoptConfirmedSession(result.session);") == 1
+    assert continue_block.count("adoptConfirmedSession(result.session);") == 1
+    assert end.count("adoptConfirmedSession(result.session);") == 1
 
 
 def test_selector_shows_preparing_status_before_opening_request():
@@ -660,6 +691,105 @@ def test_selector_renders_only_without_market_parameter():
     )
     assert "data-theater-selector-app" in html
     assert "theater-market-connection" not in html
+
+
+_VOID_HTML_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+    "param", "source", "track", "wbr",
+})
+
+
+class _ElementAncestors(HTMLParser):
+    """Collect each element's ancestor attributes to assert template nesting."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, dict[str, str | None]]] = []
+        self.ancestors: dict[str, list[dict[str, str | None]]] = {}
+        self.attributes: dict[str, dict[str, str | None]] = {}
+
+    def _record(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+        attributes = dict(attrs)
+        node_id = attributes.get("id")
+        if node_id:
+            self.ancestors[node_id] = [dict(item) for _tag, item in self.stack]
+            self.attributes[node_id] = attributes
+        if tag in _VOID_HTML_TAGS:
+            return False
+        self.stack.append((tag, attributes))
+        return True
+
+    def handle_starttag(self, tag, attrs):
+        self._record(tag, attrs)
+
+    def handle_startendtag(self, tag, attrs):
+        self._record(tag, attrs)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
+
+
+def test_cast_controls_stay_outside_the_story_dependent_detail_panel():
+    """With no story for the cast character, hiding the detail panel must not hide casting."""
+
+    rendered = Environment(autoescape=True).from_string(_source("templates/theater.html")).render(
+        request=SimpleNamespace(query_params={}), static_asset_version="test",
+    )
+    parser = _ElementAncestors()
+    parser.feed(rendered)
+    cast_ancestors = parser.ancestors["theater-cast-field"]
+    ancestor_ids = [item.get("id") for item in cast_ancestors]
+    ancestor_classes = {
+        name
+        for item in cast_ancestors
+        for name in str(item.get("class") or "").split()
+    }
+    assert "theater-detail-content" not in ancestor_ids
+    assert "theater-empty-state" not in ancestor_ids
+    assert "theater-story-library" in ancestor_classes
+    assert "theater-library-heading" in ancestor_classes
+    assert "hidden" not in parser.attributes["theater-cast-field"]
+    assert "hidden" in parser.attributes["theater-detail-content"]
+    assert "hidden" not in parser.attributes["theater-cast-toggle"]
+    assert "disabled" in parser.attributes["theater-cast-toggle"]
+    assert "hidden" in parser.attributes["theater-cast-select"]
+    assert "disabled" in parser.attributes["theater-cast-select"]
+    assert "hidden" in parser.attributes["theater-cast-error"]
+    assert "hidden" in parser.attributes["theater-cast-retry-btn"]
+    for control_id in ("theater-cast-toggle", "theater-cast-select"):
+        ancestors = parser.ancestors[control_id]
+        assert "theater-cast-field" in [
+            item.get("id") for item in ancestors
+        ]
+        # A hidden checkbox or wrapping label would leave both controls reachable in the tree yet invisible.
+        assert all("hidden" not in item for item in ancestors), control_id
+
+
+def test_inline_feedback_stays_outside_the_story_dependent_detail_panel():
+    """With no story selected, import feedback must stay visible instead of hiding inside the detail panel."""
+
+    rendered = Environment(autoescape=True).from_string(_source("templates/theater.html")).render(
+        request=SimpleNamespace(query_params={}), static_asset_version="test",
+    )
+    parser = _ElementAncestors()
+    parser.feed(rendered)
+    feedback_ancestors = parser.ancestors["theater-inline-feedback"]
+    ancestor_ids = [item.get("id") for item in feedback_ancestors]
+    ancestor_classes = {
+        name
+        for item in feedback_ancestors
+        for name in str(item.get("class") or "").split()
+    }
+    assert "theater-detail-content" not in ancestor_ids
+    assert "theater-detail-placeholder" not in ancestor_ids
+    assert "theater-empty-state" not in ancestor_ids
+    assert "theater-story-detail" in ancestor_classes
+    assert all("hidden" not in item for item in feedback_ancestors)
+    assert "hidden" in parser.attributes["theater-inline-feedback"]
+    assert "hidden" in parser.attributes["theater-detail-content"]
 
 
 def test_selector_title_bar_has_shared_window_controls():
