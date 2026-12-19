@@ -245,9 +245,11 @@ async def test_topic_research_request_carries_pair(monkeypatch: pytest.MonkeyPat
         sent.update(kwargs)
 
     class _Provider:
-        def __init__(self, *args: Any, **kwargs: Any) -> None: ...
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            return None
 
-        async def aclose(self) -> None: ...
+        async def aclose(self) -> None:
+            return None
 
     monkeypatch.setattr(topic_agent, "memory_model", _config)
     monkeypatch.setattr(topic_agent, "run_research", _run)
