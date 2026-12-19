@@ -784,6 +784,7 @@ async def publish_turn_check_reliably(
     settings_write_generation: Optional[int] = None,
     user_turn_serial: Optional[int] = None,
     builtin_toolkit: bool = True,
+    before_text: str = "",
 ) -> bool:
     """Reliably ask the agent process to check a finished turn: event_id + ack, with short retries.
 
@@ -804,10 +805,13 @@ async def publish_turn_check_reliably(
     ``get_global_language()`` only derives NEKO_LANGUAGE / Steam / system locale,
     which is wrong whenever the UI language differs. Omitted (``None``) → the
     agent falls back to its process-global value.
+
+    ``before_text`` is what she had said right before the user's sentence.
     """
     event_id = uuid.uuid4().hex
     event: Dict[str, Any] = {
         "event_type": "turn_check_request",
+        **({"before_text": before_text} if before_text else {}),
         "event_id": event_id,
         "lanlan_name": lanlan_name,
         "user_text": user_text,

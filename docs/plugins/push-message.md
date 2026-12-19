@@ -65,9 +65,19 @@ Results never expose internal transport names and never echo the message body or
 | `"read"`  | ✅ | ❌ no interruption | The AI mentions it naturally on the next user turn |
 | `"blind"` | ❌ | ❌ | The AI never sees it |
 
+### Which tools a push may use
+
+A push is not the user's request. In a turn that a push starts by itself, the character can by default only use the tools **your own plugin** registered with `@llm_tool`, plus two built-in ones that only look things up (memory recall and the knowledge base). A push cannot make her send a familiar, change settings, or call another plugin's tool; such a call, if the model makes it anyway, is not run and is not written to the conversation history.
+
+- When a push wants something done by her, she tells the user who wants what, and waits for the user's word.
+- To use another plugin, call its entry from your code with [`self.plugins.call_entry(...)`](./sdk-reference). Do not rely on the character to pass it on.
+- The user can exempt single plugins, or switch the limit off, under Settings · Common settings · Plugin pushes in the plugin manager. The bundled memo reminder is exempt by default. A plugin cannot ask for an exemption, so do not build a feature on having one.
+- When several pushes are answered in one turn, each pushing plugin's own tools work. If one of them comes from an exempt plugin or from the host, that turn is not limited.
+- Replies produced directly by a realtime voice model, `ai_behavior="read"`, and pushes delivered together with the user's next message are not limited.
+
 ### Speech only: `speech_only`
 
-By default a `respond` push lets the character use tools, because some pushes ask for action (a due reminder, an invitation to write a diary entry). If a push only needs a spoken line (match commentary, live chat, a payment notice), declare it in `metadata`:
+By default a `respond` push lets the character use your own tools, because some pushes ask for action (an invitation to write a diary entry). If a push only needs a spoken line (match commentary, live chat, a payment notice), declare it in `metadata`:
 
 ```python
 self.push_message(
@@ -79,10 +89,10 @@ self.push_message(
 ```
 
 - The host tells the character that this turn is only for speaking. A tool call the model makes anyway is not run and is not written to the conversation history.
-- Only the boolean `True` counts. The host never guesses your intent from the text; without the declaration, tools stay available.
-- Declare it when you forward other people's words (live chat, group messages, donation notes). Without it, the host only tells the character not to carry out their requests, which does not guarantee that the model will not act. Calls are never run only when every push answered in that turn declares it.
+- Only the boolean `True` counts. The host never guesses your intent from the text; without the declaration, the tools described in the previous section stay available.
+- Declare it when you forward other people's words (live chat, group messages, donation notes). Without it, she may still call your own tools because of what they said. Calls are never run only when every push answered in that turn declares it.
 - Do not declare it on a push that needs a tool call, including tools you registered with `@llm_tool`.
-- When several pushes are answered in one turn, tools stay available if any of them has no declaration.
+- When several pushes are answered in one turn, the tools described in the previous section stay available if any of them has no declaration.
 - It applies when the push triggers the reply by itself and a text model writes that reply, including after a voice conversation has switched to the vision model. Replies produced directly by a realtime voice model, `ai_behavior="read"`, and pushes delivered together with the user's next message ignore it. Older hosts ignore it too.
 
 ### `parts` types

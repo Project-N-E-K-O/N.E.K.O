@@ -23,6 +23,7 @@ from config.prompts.prompts_sys import (
     SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL,
 )
 from main_logic.core.callback_render import _build_callback_instruction
+from main_logic.core.push_scope import push_scope
 from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
 from plugin.server.messaging.proactive_bridge import ProactiveBridge
 from tests.unit.test_offline_ephemeral_tool_rounds import (
@@ -118,8 +119,8 @@ def _sentence(template, lang):
 @pytest.mark.parametrize("lang", _LANGS)
 def test_each_kind_of_push_gets_its_own_wording(lang):
     tail = SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL[lang]
-    push = _build([_cb()], lang, own_turn=True)
-    speech = _build([_cb(speech_only=True)], lang, own_turn=True)
+    push = _build([_cb()], lang, tool_scope="open")
+    speech = _build([_cb(speech_only=True)], lang, tool_scope="speech_only")
 
     assert _sentence(SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE, lang) in push
     assert tail not in push
@@ -131,7 +132,8 @@ def test_each_kind_of_push_gets_its_own_wording(lang):
 
 
 def test_one_undeclared_push_keeps_tools_for_the_whole_turn():
-    mixed = _build([_cb(speech_only=True), _cb(text="该写日记了")], own_turn=True)
+    batch = [_cb(speech_only=True), _cb(text="该写日记了")]
+    mixed = _build(batch, tool_scope=push_scope(batch, None).kind)
     assert _sentence(SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE, "zh") in mixed
     assert _sentence(SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE, "zh") not in mixed
     assert SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL["zh"] not in mixed
@@ -152,7 +154,7 @@ def test_the_closing_line_survives_a_message_over_the_budget():
     from utils.tokenize import count_tokens
 
     long_batch = [_cb(speech_only=True, text="击毁一辆坦克。" * 400) for _ in range(6)]
-    rendered = _build(long_batch, own_turn=True)
+    rendered = _build(long_batch, tool_scope="speech_only")
     assert rendered.endswith(SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL["zh"])
     assert count_tokens(rendered) <= AGENT_CALLBACK_TOTAL_MAX_TOKENS + 2
 
@@ -216,7 +218,7 @@ async def test_calls_twice_without_speech_end_the_turn_undelivered(provider):
     client.script = [_round_step(provider, "c1")]
     client._publish_conversation_turn = AsyncMock()
     client._fire_bus_task = lambda coro: coro.close()
-    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is False
+    assert await client.prompt_ephemeral("======播报======", may_call=lambda _name: False) is False
     assert len(client.requests) == 2
     # The provider did receive the instruction: plugins reading the bus see it, once.
     assert [c.args[0] for c in client._publish_conversation_turn.call_args_list] == ["======播报======"]
@@ -250,7 +252,7 @@ async def test_text_held_by_the_leak_filter_is_still_spoken(provider):
     """``default_`` may open a call marker, so the filter holds it back."""
     client = _seeded(_client(provider, handler=_recording_handler([])))
     client.script = [_round_step(provider, "c1", text="好的 default_")]
-    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is True
+    assert await client.prompt_ephemeral("======播报======", may_call=lambda _name: False) is True
     assert "".join(_emitted(client)) == "好的 default_"
     assert _history_shape(client) == [*_SEEDED, ("ai", "好的 default_", None)]
 
@@ -258,7 +260,7 @@ async def test_text_held_by_the_leak_filter_is_still_spoken(provider):
 async def test_a_directive_already_sent_is_not_asked_for_again():
     client = _seeded(_client(handler=_recording_handler([])))
     client.script = [_round_step("openai", "c1", text="[play_music:x]")]
-    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is False
+    assert await client.prompt_ephemeral("======播报======", may_call=lambda _name: False) is False
     assert len(client.requests) == 1
 
 

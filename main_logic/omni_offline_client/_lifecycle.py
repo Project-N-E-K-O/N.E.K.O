@@ -643,7 +643,7 @@ class _LifecycleMixin:
         completion_mode: str = "proactive",
         persist_response: bool = True,
         allow_tools: bool = True,
-        drop_tool_calls: bool = False,
+        may_call: Optional[Callable[[str], bool]] = None,
         on_committed: Optional[Callable[[], None]] = None,
         on_committed_text: Optional[Callable[[str], None]] = None,
         response_done_callback: Optional[Callable[[], Awaitable[None]]] = None,
@@ -687,12 +687,12 @@ class _LifecycleMixin:
           Called at the same commit boundary with the sanitized visible text
           (nonverbal directives removed). Callback failures never fail the turn.
 
-        ``drop_tool_calls`` is for a turn that only asks for speech. The request
-        still declares the tools, so the prompt cache stays valid (which
-        ``allow_tools=False`` gives up), but a call the model makes anyway is
-        neither run nor saved: no result is sent back, and later turns have no
-        call to imitate. A reply that held calls and no speech is asked for
-        once more.
+        ``may_call`` limits the turn to the tools it answers True for, by name.
+        The request still declares every tool, so the prompt cache stays valid
+        (which ``allow_tools=False`` gives up), but any other call the model
+        makes is neither run nor saved: no result is sent back, and later turns
+        have no call to imitate. A reply that held such calls and no speech is
+        asked for once more.
 
         Returns True if any user-visible text was generated, False if aborted
         or only nonverbal directives were emitted.
@@ -972,8 +972,8 @@ class _LifecycleMixin:
         # last sentinel reported (see stream_text).
         _turn_tool_rounds: list = []
         segment_round = None
-        # Names of the calls a ``drop_tool_calls`` turn discarded, per attempt.
-        _dropped_tool_calls: Optional[list] = [] if drop_tool_calls else None
+        # Names of the calls ``may_call`` turned away, per attempt.
+        _dropped_tool_calls: list = []
         _asked_again_for_speech = False
 
         # A non-user reply never begins over another reply that is live,
@@ -1094,8 +1094,7 @@ class _LifecycleMixin:
                 prefix_checked = not bool(self._prefix_buffer_size)
                 emitted_any = False  # Whether this attempt already emitted frontend text.
                 delivered_delta_chunks = []
-                if _dropped_tool_calls is not None:
-                    _dropped_tool_calls.clear()
+                _dropped_tool_calls.clear()
 
                 # close() alone sets self.llm to None. If it occurs during retry sleep after
                 # APIConnectionError (mode switch / disconnection / session circuit breaking),
@@ -1121,7 +1120,7 @@ class _LifecycleMixin:
                         _turn_messages,
                         _instruction=_ephemeral_msg,
                         _allow_tools=allow_tools,
-                        **({"_dropped_tool_calls": _dropped_tool_calls} if drop_tool_calls else {}),
+                        **({"_call_gate": (may_call, _dropped_tool_calls)} if may_call is not None else {}),
                         **({"_before_request": _before_request} if _before_request is not None else {}),
                         _tool_rounds=_turn_tool_rounds,
                         # Like stream_text, survive across attempts and release centrally in finally
@@ -1244,6 +1243,8 @@ class _LifecycleMixin:
                         break
                     if (
                         _dropped_tool_calls
+                        # A tool of its own that ran already delivered the push.
+                        and not _turn_tool_rounds
                         and not emitted_any
                         and observation_completed
                         and not _asked_again_for_speech
