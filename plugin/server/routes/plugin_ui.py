@@ -40,6 +40,7 @@ from plugin.logging_config import get_logger
 from plugin.server.application.plugins.ui_query_service import PluginUiQueryService
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
+from plugin.server.infrastructure.http_conditional import conditional_response
 from plugin.server.infrastructure.mutation_auth import PluginPageMutationGuardedRoute
 
 router = APIRouter(tags=["plugin-ui"])
@@ -51,26 +52,56 @@ logger = get_logger("server.routes.plugin_ui")
 plugin_ui_query_service = PluginUiQueryService()
 
 _I18N_LOCALE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_\-]{0,15}$")
-# (mtime, payload) keyed by absolute file path. Bundles are typically <100KB
-# and only change when the plugin author edits a translation file, so we keep
-# the parsed bytes in a bounded LRU cache and revalidate via mtime on each hit.
+# (version, payload) keyed by absolute file path, where version is
+# (st_mtime_ns, st_size) -- the same fingerprint as the bundle's ETag, so a
+# 200 body and a later 304 always refer to the same bytes. Bundles are
+# typically <100KB and only change when the plugin author edits a translation
+# file, so we keep them in a bounded LRU cache and revalidate on each hit.
 _I18N_BUNDLE_CACHE_MAXSIZE = 64
 _I18N_BUNDLE_CACHE_LOCK = threading.Lock()
-_I18N_BUNDLE_CACHE: OrderedDict[Path, tuple[float, bytes]] = OrderedDict()
+_I18N_BUNDLE_CACHE: OrderedDict[Path, tuple[tuple[int, int], bytes]] = OrderedDict()
 
 
-def _get_cached_i18n_bundle(bundle_file: Path, mtime: float) -> bytes | None:
+def _get_cached_i18n_bundle(bundle_file: Path, version: tuple[int, int]) -> bytes | None:
     with _I18N_BUNDLE_CACHE_LOCK:
         cached = _I18N_BUNDLE_CACHE.get(bundle_file)
-        if cached is not None and cached[0] == mtime:
+        if cached is not None and cached[0] == version:
             _I18N_BUNDLE_CACHE.move_to_end(bundle_file)
             return cached[1]
     return None
 
 
-def _put_cached_i18n_bundle(bundle_file: Path, mtime: float, payload: bytes) -> None:
+_I18N_STABLE_READ_ATTEMPTS = 3
+
+
+def _read_stable_i18n_bundle(
+    bundle_file: Path, version: tuple[int, int], locale: str
+) -> tuple[bytes, tuple[int, int] | None]:
+    """Read a bundle and confirm its fingerprint did not change across the read.
+
+    Returns (payload, version) and caches the payload when the stat taken after
+    the read matches the one before it (retrying with the newer fingerprint
+    otherwise). If the file keeps changing, returns the last bytes with None so
+    the caller does not pair them with a fingerprint they may not match.
+    """
+    payload = b""
+    for _ in range(_I18N_STABLE_READ_ATTEMPTS):
+        try:
+            payload = bundle_file.read_bytes()
+            after = bundle_file.stat()
+        except OSError:
+            raise HTTPException(status_code=500, detail=f"Failed to read locale bundle '{locale}'")
+        after_version = (after.st_mtime_ns, after.st_size)
+        if after_version == version:
+            _put_cached_i18n_bundle(bundle_file, version, payload)
+            return payload, version
+        version = after_version
+    return payload, None
+
+
+def _put_cached_i18n_bundle(bundle_file: Path, version: tuple[int, int], payload: bytes) -> None:
     with _I18N_BUNDLE_CACHE_LOCK:
-        _I18N_BUNDLE_CACHE[bundle_file] = (mtime, payload)
+        _I18N_BUNDLE_CACHE[bundle_file] = (version, payload)
         _I18N_BUNDLE_CACHE.move_to_end(bundle_file)
         while len(_I18N_BUNDLE_CACHE) > _I18N_BUNDLE_CACHE_MAXSIZE:
             _I18N_BUNDLE_CACHE.popitem(last=False)
@@ -408,14 +439,15 @@ async def plugin_ui_api_locale(plugin_id: str) -> JSONResponse:
 
 
 @router.get("/plugin/{plugin_id}/ui-api/i18n/{locale}.json")
-async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str) -> Response:
+async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str, request: Request) -> Response:
     """Serve translation bundles from `i18n/<locale>.json` under the plugin root.
 
     Generic endpoint independent of `register_static_ui()`; only an `i18n/` directory
     is needed. i18n.js usually tries several locales in `_localeCandidates` order,
     making an HTTP request for each until fallback succeeds. Therefore:
-      - Use `_I18N_BUNDLE_CACHE` (by file mtime) to avoid repeated disk reads;
+      - Use `_I18N_BUNDLE_CACHE` (by file mtime + size) to avoid repeated disk reads;
       - Add `max-age=300` to 200 responses for browser cache sharing across iframes;
+      - Answer `If-None-Match` revalidation with 304 (weak ETag from mtime + size);
       - Regex-allowlist locale to block path traversal.
     """
     if not _I18N_LOCALE_PATTERN.match(locale):
@@ -448,25 +480,32 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str) -> Response:
         raise HTTPException(status_code=404, detail=f"Locale bundle '{locale}' not found")
 
     try:
-        mtime = bundle_file.stat().st_mtime
+        bundle_stat = bundle_file.stat()
     except OSError:
         raise HTTPException(status_code=404, detail=f"Locale bundle '{locale}' not readable")
+    version = (bundle_stat.st_mtime_ns, bundle_stat.st_size)
+    headers = {
+        "Cache-Control": "public, max-age=300",
+        "ETag": f'W/"{version[0]:x}-{version[1]:x}"',
+    }
+    # Revalidate before touching the bundle bytes; a match needs no body.
+    not_modified = conditional_response(request, Response(headers=headers))
+    if not_modified.status_code == 304:
+        return not_modified
 
-    payload = _get_cached_i18n_bundle(bundle_file, mtime)
+    payload = _get_cached_i18n_bundle(bundle_file, version)
     if payload is None:
-        try:
-            payload = bundle_file.read_bytes()
-        except OSError:
-            raise HTTPException(status_code=500, detail=f"Failed to read locale bundle '{locale}'")
-        _put_cached_i18n_bundle(bundle_file, mtime, payload)
+        payload, stable_version = _read_stable_i18n_bundle(bundle_file, version, locale)
+        if stable_version is None:
+            # The file kept changing while being read: no validator, no caching.
+            headers = {"Cache-Control": "no-store"}
+        else:
+            headers["ETag"] = f'W/"{stable_version[0]:x}-{stable_version[1]:x}"'
 
     return Response(
         content=payload,
         media_type="application/json; charset=utf-8",
-        headers={
-            "Cache-Control": "public, max-age=300",
-            "ETag": f'W/"{plugin_id}-{locale}-{int(mtime)}"',
-        },
+        headers=headers,
     )
 
 
@@ -584,7 +623,7 @@ async def plugin_ui_push(plugin_id: str, request: Request):
 
 
 @router.get("/plugin/{plugin_id}/ui/{file_path:path}")
-async def plugin_ui_file(plugin_id: str, file_path: str):
+async def plugin_ui_file(plugin_id: str, file_path: str, request: Request):
     """Get plugin UI static files."""
     if not file_path:
         # Redirect to index.
@@ -632,20 +671,41 @@ async def plugin_ui_file(plugin_id: str, file_path: str):
         ui_config = await _get_static_ui_config(plugin_id)
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
-    cache_control = "public, max-age=3600"
+    # Default to revalidating every use; with conditional GET below an unchanged
+    # file costs a bodiless 304, and an updated plugin is picked up immediately.
+    cache_control = "no-cache"
     if ui_config is not None:
         cache_control_obj = ui_config.get("cache_control")
         if isinstance(cache_control_obj, str) and cache_control_obj:
             cache_control = cache_control_obj
-    
-    return FileResponse(
+
+    try:
+        file_stat = target_file.stat()
+    except OSError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"File not found: {file_path}"
+        )
+
+    response_headers = {
+        "Cache-Control": cache_control,
+        "X-Frame-Options": "SAMEORIGIN",
+    }
+    # Passing stat_result makes Starlette fill ETag / Last-Modified up front
+    # (same mtime+size validators as before) so they can be compared here.
+    probe = FileResponse(
         str(target_file),
         media_type=mime_type,
-        headers={
-            "Cache-Control": cache_control,
-            "X-Frame-Options": "SAMEORIGIN",
-        },
+        headers=response_headers,
+        stat_result=file_stat,
     )
+    not_modified = conditional_response(request, probe)
+    if not_modified is not probe:
+        return not_modified
+    # For a full body, let FileResponse stat the file itself when sending, so
+    # Content-Length / ETag come from the same snapshot as the bytes it streams
+    # (the probe's early stat could be stale if the file was just replaced).
+    return FileResponse(str(target_file), media_type=mime_type, headers=response_headers)
 
 
 @router.get("/plugin/{plugin_id}/ui-info")
