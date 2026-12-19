@@ -635,3 +635,32 @@ async def test_live_reliable_callbacks_and_images_handoff_before_sending(monkeyp
         assert sock.sent[-1]["type"] == "session.thinking.append"
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_caption_pause_while_pcm_continues_keeps_one_user_input(monkeypatch):
+    client, _ = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        now = [0.0]
+        live.dialogue.clock = lambda: now[0]
+        await live.handle(caption("请查一下"))
+        now[0] = 0.81
+        await client.stream_audio(b"\x00\x10" * 512)
+        await live.dialogue.settle()
+        client.on_input_transcript.assert_not_called()
+        now[0] = 1.2
+        await live.handle(caption("还剩多久？", 980))
+        now[0] = 2.1
+        client._last_local_loud_time = 0
+        await live.dialogue.settle()
+        client.on_input_transcript.assert_awaited_once_with("请查一下还剩多久？")
+        # Background sound alone cannot indefinitely suppress a completed input.
+        await live.handle(caption("下一句", 3100))
+        for _ in range(5):
+            now[0] += 0.81
+            await client.stream_audio(b"\x00\x10" * 512)
+            await live.dialogue.settle()
+        assert client.on_input_transcript.await_count == 2
+    finally:
+        await client.close()

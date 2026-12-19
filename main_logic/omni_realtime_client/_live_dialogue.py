@@ -57,6 +57,7 @@ class LiveDialogue:
     """
 
     QUIET_S = 0.8
+    MAX_AUDIO_EXTENSION_S = 2.0
 
     def __init__(self, client, current, *, clock=time.monotonic):
         self.client = client
@@ -68,6 +69,7 @@ class LiveDialogue:
         self.input_ready = asyncio.Event()
         self.advice = None
         self.input_deadline = None
+        self.input_limit = 0.0
         self.deadline = None
         self.play_until = 0.0
         self.has_audio = False
@@ -97,6 +99,7 @@ class LiveDialogue:
             self.input_ready.clear()
             self.advice = None
             self.input_deadline = self.clock() + self.QUIET_S
+            self.input_limit = self.input_deadline + self.MAX_AUDIO_EXTENSION_S
             if not self.user.parts:
                 self.muted = False
                 self.client.note_user_turn_started()
@@ -193,6 +196,15 @@ class LiveDialogue:
             and self.clock() >= self.input_deadline
             and self.current()
         ):
+            # Transcripts may arrive in bursts during continuous speech.
+            # Reuse the existing PCM activity signal. Bound the extension so
+            # background noise cannot hold the transcript open indefinitely.
+            now = self.clock()
+            age = time.time() - self.client._last_local_loud_time
+            if 0 <= age < self.QUIET_S and now < self.input_limit:
+                self.input_deadline = min(self.input_limit, now + self.QUIET_S - age)
+                self.deadline = max(self.deadline or 0.0, self.input_deadline)
+                return
             await self.commit_input()
         await self.flush_captions()
         if self.deadline is None or self.clock() < self.deadline or not self.current():
