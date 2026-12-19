@@ -196,7 +196,13 @@ async def release_memory_server_character(
     workshop_character_uid: str | None = None,
 ) -> bool:
     from urllib.parse import quote
+    from utils.config_manager import is_valid_character_uid
     from utils.internal_http_client import get_internal_http_client
+
+    # Older Memory servers may ignore the Workshop UID but still acquire a
+    # hold. Never send a claim that cannot be reconciled after a restart.
+    if workshop_character_uid is not None and not is_valid_character_uid(workshop_character_uid):
+        return False
 
     try:
         claim_token = derived_task_claim_token or create_derived_task_claim_token()

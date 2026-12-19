@@ -21,6 +21,7 @@ Split out of the former monolithic ``main_routers/workshop_router.py``.
 
 from ._shared import logger, router
 from .meta import _write_deleted_character_tombstone
+from .memory_release_intent import ReleaseIntent, begin_release, recover_pending_releases, recover_release
 from .ugc import _ITEM_STATE_SUBSCRIBED
 
 import os
@@ -64,11 +65,11 @@ _released_derived_task_resume_tasks: dict[Hashable, asyncio.Task[None]] = {}
 
 def _schedule_memory_retry(
     key: Hashable, recover: Callable[[], Awaitable[None]],
-) -> None:
+) -> asyncio.Task[None]:
     """Retry one failed Workshop publication or withdrawal until settled."""
     existing = _released_derived_task_resume_tasks.get(key)
     if existing is not None and not existing.done():
-        return
+        return existing
 
     async def _retry() -> None:
         delay = _RESUME_RETRY_INITIAL_DELAY_SECONDS
@@ -90,6 +91,12 @@ def _schedule_memory_retry(
             _released_derived_task_resume_tasks.pop(key, None)
 
     task.add_done_callback(_discard)
+    return task
+
+
+def schedule_workshop_claim_recovery(config_mgr) -> asyncio.Task[None]:
+    """A new Main may have no Steam session or subscribed cards left to scan."""
+    return _schedule_memory_retry(("recover", id(config_mgr)), lambda: recover_pending_releases(config_mgr))
 
 
 def _schedule_released_derived_task_resume_retry(
@@ -159,6 +166,7 @@ async def _resume_released_derived_tasks(
     *,
     schedule_retry: bool = True,
     uncertain_deletions: tuple[str, ...] = (),
+    intent: ReleaseIntent | None = None,
 ) -> bool:
     """Reload and withdraw our uncommitted claims, preserving committed holds."""
     try:
@@ -190,7 +198,9 @@ async def _resume_released_derived_tasks(
             raise RuntimeError("notify_memory_server_reload returned False")
         return True
     except Exception as exc:
-        if schedule_retry:
+        if schedule_retry and intent is not None and released_claims:
+            _schedule_memory_retry(("withdraw", intent.path), lambda: recover_release(config_mgr, intent.path))
+        elif schedule_retry:
             _schedule_released_derived_task_resume_retry(
                 config_mgr,
                 released_claims,
@@ -218,7 +228,7 @@ async def _release_workshop_character_handles(
     """Attempt releases while retaining every client-owned claim token."""
     claim_sink.update({
         name: create_claim_token()
-        for name in candidate_names
+        for name in candidate_names if name not in claim_sink
     })
 
     async def _release_one(name: str) -> tuple[str, bool, str | None]:
@@ -454,6 +464,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
     """
     steamworks = get_steamworks()
     claims_to_resume: dict[str, str] = {}
+    release_intent = None
     uncertain_deletions: tuple[str, ...] = ()
     reload_pending = False
     retain_local = False
@@ -650,13 +661,27 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                     name, workshop_character_uid=confirmed_uids[name] or "", **kwargs,
                 )
 
-            release_results = await _release_workshop_character_handles(
-                confirmed_names,
-                item_id_int,
-                release_workshop_role,
-                create_derived_task_claim_token,
-                claims_to_resume,
-            )
+            prepared = {name: create_derived_task_claim_token() for name in confirmed_names}
+            try:
+                release_intent, cancelled = await _await_thread_call_to_completion(
+                    begin_release, config_mgr, confirmed_uids, prepared,
+                )
+            except Exception as exc:
+                # No durable withdrawal means no safe release. Steam can still
+                # unsubscribe while all local roles and memories stay intact.
+                logger.warning("工坊退订恢复记录写入失败，保留本地角色和记忆: %s", type(exc).__name__)
+                release_results = []
+            else:
+                if cancelled:
+                    raise asyncio.CancelledError
+                claims_to_resume.update(prepared)
+                release_results = await _release_workshop_character_handles(
+                    confirmed_names,
+                    item_id_int,
+                    release_workshop_role,
+                    create_derived_task_claim_token,
+                    claims_to_resume,
+                )
 
             acknowledged = {name for name, ok, _ in release_results if ok}
             release_warnings = [name for name in confirmed_names if name not in acknowledged]
@@ -1448,21 +1473,28 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 character_config_mutation_lock.release()
             _end_reservation(reserved_names)
         finally:
-            if reload_pending or claims_to_resume:
-                try:
+            try:
+                if reload_pending or claims_to_resume:
                     await _finish_resume_preserving_cancellation(
                         _resume_released_derived_tasks(
                             config_mgr,
                             claims_to_resume,
                             item_id_int,
                             uncertain_deletions=uncertain_deletions,
+                            intent=release_intent,
                         )
                     )
-                except Exception:
-                    # A retained role or committed deletion cannot be rolled
-                    # back here. The registered retry only reloads and resumes.
-                    if not retain_local and not reload_pending:
-                        raise
+                    claims_to_resume.clear()
+            except Exception:
+                # The registered retry only reloads and resumes.
+                if not retain_local and not reload_pending:
+                    raise
+            finally:
+                if release_intent is not None:
+                    try:
+                        await await_retirement(asyncio.to_thread(release_intent.finish, not claims_to_resume))
+                    except OSError as exc:
+                        logger.warning("工坊退订恢复记录清理失败: %s", type(exc).__name__)
 
 
 def _end_reservation(names: list[str]) -> None:
