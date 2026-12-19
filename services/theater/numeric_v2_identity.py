@@ -16,15 +16,7 @@ from .llm_context import _load_player_address
 from .paths import theater_root
 
 
-def numeric_v2_character_ids(config_manager: Any) -> dict[str, str]:
-    """Return a stable identity index of currently installed neko character cards."""  # noqa: DOCSTRING_CJK
-
-    # This index authorizes destructive storage audit. Chat's fallback profiles
-    # and IDs that failed to persist cannot prove that a saved character is gone.
-    try:
-        characters = config_manager.load_characters(require_authoritative=True)
-    except (OSError, ValueError) as exc:
-        raise ValueError("numeric_character_config_unavailable") from exc
+def _numeric_v2_character_ids_from_characters(characters: Any) -> dict[str, str]:
     catgirls = characters.get("猫娘") if isinstance(characters, dict) else None
     if not isinstance(catgirls, dict):
         raise ValueError("numeric_character_config_unavailable")
@@ -43,15 +35,23 @@ def numeric_v2_character_ids(config_manager: Any) -> dict[str, str]:
     return result
 
 
-def numeric_v2_catgirl_binding(
+def numeric_v2_character_ids(config_manager: Any) -> dict[str, str]:
+    """Return a stable identity index of currently installed neko character cards."""  # noqa: DOCSTRING_CJK
+
+    # This index authorizes destructive storage audit. Chat's fallback profiles
+    # and IDs that failed to persist cannot prove that a saved character is gone.
+    try:
+        characters = config_manager.load_characters(require_authoritative=True)
+    except (OSError, ValueError) as exc:
+        raise ValueError("numeric_character_config_unavailable") from exc
+    return _numeric_v2_character_ids_from_characters(characters)
+
+
+def _numeric_v2_binding_from_characters(
     config_manager: Any,
+    characters: Any,
     catgirl_name: str | None = None,
 ) -> dict[str, str]:
-    try:
-        reader = getattr(config_manager, "load_character_binding_snapshot", None)
-        characters = reader(catgirl_name) if reader else config_manager.load_characters(require_authoritative=True)
-    except (OSError, ValueError, MaintenanceModeError) as exc:
-        raise ValueError("current_catgirl_identity_unavailable") from exc
     selected_name = str(
         catgirl_name
         or (characters.get("当前猫娘") if isinstance(characters, dict) else "")
@@ -91,6 +91,18 @@ def numeric_v2_catgirl_binding(
     }
 
 
+def numeric_v2_catgirl_binding(
+    config_manager: Any,
+    catgirl_name: str | None = None,
+) -> dict[str, str]:
+    try:
+        reader = getattr(config_manager, "load_character_binding_snapshot", None)
+        characters = reader(catgirl_name) if reader else config_manager.load_characters(require_authoritative=True)
+    except (OSError, ValueError, MaintenanceModeError) as exc:
+        raise ValueError("current_catgirl_identity_unavailable") from exc
+    return _numeric_v2_binding_from_characters(config_manager, characters, catgirl_name)
+
+
 def numeric_v2_cast_options_path(config_manager: Any) -> Path:
     """Locate the casting switch next to the other Numeric v2 storage."""
 
@@ -108,12 +120,19 @@ def numeric_v2_cast_enabled(config_manager: Any) -> bool:
 
 
 def numeric_v2_cast_choices(config_manager: Any) -> list[dict[str, str]]:
-    """List installed characters other than the current one; names only, never card content."""
+    """List installed characters other than the current one; names only, never card content."""  # noqa: DOCSTRING_CJK
 
-    current = numeric_v2_catgirl_binding(config_manager)
+    try:
+        # One authoritative snapshot supplies both the current character and the roster, so a
+        # concurrent switch cannot leave the list filtering the old current character out of a
+        # roster that already names the new one.
+        characters = config_manager.load_characters(require_authoritative=True)
+    except (OSError, ValueError, MaintenanceModeError) as exc:
+        raise ValueError("current_catgirl_identity_unavailable") from exc
+    current = _numeric_v2_binding_from_characters(config_manager, characters)
     choices = [
         {"character_id": character_id, "name": name}
-        for name, character_id in numeric_v2_character_ids(config_manager).items()
+        for name, character_id in _numeric_v2_character_ids_from_characters(characters).items()
         if character_id != current["character_id"]
     ]
     return sorted(choices, key=lambda choice: choice["name"])

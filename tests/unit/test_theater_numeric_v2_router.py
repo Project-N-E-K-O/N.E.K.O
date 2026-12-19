@@ -5887,6 +5887,189 @@ def test_commit_staged_propagates_oserror_reading_public_archive(tmp_path, monke
     assert not list(store.public_archive_quarantine_root.glob("*.json"))
 
 
+def test_commit_staged_quarantines_a_same_revision_public_archive_without_schema(tmp_path):
+    """A same-revision file that is not a valid public archive is moved aside and republished."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_missing_schema",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    session = SimpleNamespace(
+        story_package_id="story_missing_schema",
+        session_id="session_missing_schema",
+        revision=1,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="替身档案", session=session, ending=None)
+    store.update(receipt, status="written")
+    public_path = store._public_archive_path(session.session_id)
+    public_path.parent.mkdir(parents=True, exist_ok=True)
+    broken_payload = {
+        "session_id": session.session_id,
+        "story_id": session.story_package_id,
+        "revision": 1,
+    }
+    public_path.write_text(json.dumps(broken_payload), encoding="utf-8")
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "complete"
+    published = store._read(public_path)
+    assert store._valid_public_archive_payload(published)
+    assert published["revision"] == 1
+    assert "开场。" in published["opening"]["performance"]
+    assert not store.has_staged_public_archive(receipt["receipt_id"])
+    quarantined = list(store.public_archive_quarantine_root.glob("*.json"))
+    assert len(quarantined) == 1
+    assert json.loads(quarantined[0].read_text(encoding="utf-8")) == broken_payload
+
+
+def test_commit_staged_keeps_staged_copy_when_directory_scan_is_denied(tmp_path, monkeypatch):
+    """A directory enumeration failure is an incomplete scan, not an empty public archive root."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_scan_denied",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    session = SimpleNamespace(
+        story_package_id="story_scan_denied",
+        session_id="session_scan_denied",
+        revision=1,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="替身档案", session=session, ending=None)
+    store.update(receipt, status="written")
+    store.public_archive_root.mkdir(parents=True, exist_ok=True)
+    original_scandir = numeric_v2_archive.os.scandir
+
+    def denied(path):
+        if Path(path) == store.public_archive_root:
+            raise PermissionError("public archive directory denied")
+        return original_scandir(path)
+
+    monkeypatch.setattr(numeric_v2_archive.os, "scandir", denied)
+    archives, scan_complete = store._scan_public_archives()
+    assert archives == []
+    assert scan_complete is False
+    with pytest.raises(PermissionError):
+        store._scan_public_archives(raise_on_io_error=True)
+
+    result = store.commit_staged_public_archive(receipt)
+    assert result.status == "pending"
+    assert store.has_staged_public_archive(receipt["receipt_id"])
+    assert store._public_archive_path(session.session_id).is_file()
+
+    monkeypatch.setattr(numeric_v2_archive.os, "scandir", original_scandir)
+    retried = store.commit_staged_public_archive(receipt)
+    assert retried.status == "complete"
+    assert not store.has_staged_public_archive(receipt["receipt_id"])
+
+
+def test_resumed_session_takeover_waits_for_an_incomplete_retention_scan(tmp_path):
+    """An incomplete scan keeps the old pointer, receipt and staged copy instead of creating a successor."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_takeover_scan",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int, opening: str):
+        return SimpleNamespace(
+            story_package_id="story_takeover_scan",
+            session_id="session_takeover_scan",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": opening},
+            performance_history=(),
+        )
+
+    first = session(1, "旧版本开场。")
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(receipt=first_receipt, title="替身档案", session=first, ending=None)
+    store.update(first_receipt, status="written")
+    store.commit_staged_public_archive(first_receipt)
+
+    second = session(2, "待补发版本开场。")
+    second_receipt = store.create_or_get(second)
+    store.stage_public_archive(receipt=second_receipt, title="替身档案", session=second, ending=None)
+    store.update(second_receipt, status="written")
+    unreadable_path = store._public_archive_path("session_unreadable_retention")
+    unreadable_path.write_text("{not valid json", encoding="utf-8")
+
+    third = session(3, "新版本开场。")
+    retryable = store.create_or_get(third)
+
+    assert retryable["receipt_id"] == second_receipt["receipt_id"]
+    assert retryable["revision"] == 2
+    assert store.has_staged_public_archive(second_receipt["receipt_id"])
+    assert store._read(store._session_path(third.session_id))["receipt_id"] == second_receipt["receipt_id"]
+    assert store._read(store._public_archive_path(third.session_id))["revision"] == 2
+    assert store.load_for_session(third.session_id)["revision"] == 2
+
+    store._write(unreadable_path, {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "another_story",
+        "session_id": "session_unreadable_retention",
+        "character_id": binding["character_id"],
+    })
+    third_receipt = store.create_or_get(third)
+    assert third_receipt["revision"] == 3
+    assert not store.has_staged_public_archive(second_receipt["receipt_id"])
+    assert store.load_for_session(third.session_id)["receipt_id"] == third_receipt["receipt_id"]
+
+
+def test_a_superseded_written_receipt_is_not_reported_as_pending_publication(tmp_path):
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_superseded_pending",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_superseded_pending",
+            session_id="session_superseded_pending",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=(),
+        )
+
+    first = session(1)
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(receipt=first_receipt, title="旧档案", session=first, ending=None)
+    store.update(first_receipt, status="written")
+    store.commit_staged_public_archive(first_receipt)
+    second = session(2)
+    second_receipt = store.create_or_get(second)
+    store.stage_public_archive(receipt=second_receipt, title="新档案", session=second, ending=None)
+    store.update(second_receipt, status="written")
+    store.commit_staged_public_archive(second_receipt)
+    # A legacy leftover staged copy for the older receipt must not be reported or published.
+    store._write(store._staged_archive_path(first_receipt["receipt_id"]), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": second.story_package_id,
+        "session_id": second.session_id,
+        "character_id": binding["character_id"],
+        "revision": 1,
+    })
+    assert store.has_pending_public_archive(first_receipt) is False
+    assert store.commit_staged_public_archive(first_receipt).status == "superseded"
+
+
 def test_failed_public_archive_prune_keeps_the_staged_copy_for_retry(tmp_path, monkeypatch):
     store = NumericV2ArchiveStore(tmp_path)
     binding = {

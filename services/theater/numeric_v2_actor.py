@@ -275,6 +275,10 @@ class NumericV2Actor:
     def _character_profile(self) -> str:
         """Read the bound character's server-side persona summaries only; accept no client character names."""  # noqa: DOCSTRING_CJK
 
+        if self.character_id:
+            # A confirmed character may legitimately have no persona fields; a binding id that
+            # cannot resolve must stop generation instead of posing as an empty persona.
+            return _load_character_profile(self.config_manager, self._name_for_character_id())
         try:
             name = self._persona_catgirl_name()
         except NumericV2ActorUnavailableError:
@@ -285,9 +289,7 @@ class NumericV2Actor:
 
     def _current_catgirl_name(self) -> str:
         if self.character_id:
-            resolved = self._name_for_character_id()
-            if resolved:
-                return resolved
+            return self._name_for_character_id()
         if self.catgirl_name:
             return self.catgirl_name
         try:
@@ -300,7 +302,7 @@ class NumericV2Actor:
 
         if self.character_id:
             # Reading by the turn-start name would hand the request whoever reuses that name now, so a
-            # binding that stopped resolving yields no persona instead of falling back by name.
+            # binding that stopped resolving fails generation instead of falling back by name.
             return self._name_for_character_id()
         if self.catgirl_name:
             return self.catgirl_name
@@ -317,10 +319,10 @@ class NumericV2Actor:
             if str(current.get("character_id") or "") == self.character_id:
                 return str(current.get("catgirl_name") or "")
             return str(numeric_v2_cast_binding(self.config_manager, self.character_id)["catgirl_name"])
-        except Exception:
-            # Binding gone (switch off, character removed, config unreadable). Persona reads stay empty
-            # rather than falling back by name; the caller's own binding check reports the conflict.
-            return ""
+        except Exception as exc:
+            # An unresolvable bound id is a retryable generation failure; falling back by name
+            # would hand the turn to whoever now owns that display name.
+            raise NumericV2ActorUnavailableError("numeric_v2_actor_character_unavailable") from exc
 
     async def _ensure_suggestions(
         self,

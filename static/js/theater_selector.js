@@ -202,9 +202,11 @@
         var toggle = $('theater-cast-toggle');
         var select = $('theater-cast-select');
         if (!toggle || !select) return;
-        // 舞台上正在演一场，或还有结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
-        // 因此这两个控件只在空闲时可用。
-        var locked = Boolean(state.busy) || Boolean(state.pendingEnd)
+        // 舞台上正在演一场，或还有服务端确认过的结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
+        // 因此控件只在空闲时可用。跨窗口通知带来的候选回执尚未经 /session/active 确认，不锁控件；
+        // 选择剧本时只读取并核对，不会用候选内容改写服务端回执。
+        var locked = Boolean(state.busy)
+            || (Boolean(state.pendingEnd) && state.pendingEnd.candidate !== true)
             || Boolean(state.session && state.session.status !== 'ended');
         toggle.disabled = locked;
         select.disabled = locked;
@@ -278,7 +280,7 @@
         renderCast();
         return bindingChanged;
     }
-    // 先按用户操作更新界面，保存失败再回退；绑定角色变化后在恢复控件前重新读取剧本、进度和档案。
+    // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；绑定角色变化后在恢复控件前重新读取剧本、进度和档案。
     async function saveCastOptions(enabled, characterId) {
         if (state.busy) return;
         var previousEnabled = state.castEnabled;
@@ -295,45 +297,67 @@
         // 那时作废分支里的「保存中」条件已不成立，只能在这里先记下补读需求。
         if (castOptionsReadsInFlight > 0) castOptionsRereadPending = true;
         setBusy(true); setFeedback('');
-        var failed = false;
+        // 只有服务端明确确认提交值、明确拒绝，或响应无法判断三种结果；无法判断时不能先回退，
+        // 否则玩家会看到旧值，可能据此再次操作，而服务端其实已经保存了新值。
+        var outcome = 'uncertain';
         try {
             var result = await requestJson(api.castOptions, { method: 'POST', body: {
                 enabled: submittedEnabled,
                 character_id: submittedCharacterId
             } });
-            if (!result || !result.ok || result.enabled !== submittedEnabled
-                || String(result.character_id || '') !== submittedCharacterId) {
-                throw new Error((result && result.reason) || 'cast_options_failed');
-            }
+            if (result && result.ok === false) outcome = 'rejected';
+            else if (result && result.ok === true && result.enabled === submittedEnabled
+                && String(result.character_id || '') === submittedCharacterId) outcome = 'confirmed';
         } catch (_) {
-            failed = true;
-            state.castEnabled = previousEnabled;
-            state.castCharacterId = previousCharacterId;
-            renderCast();
+            outcome = 'uncertain';
         }
         // 保存期间发出的读取也可能早于这次写入，同样作废。
         castOptionsEpoch += 1;
         castSaveInFlight = false;
-        if (!failed) {
-            // 服务端已确认：把提交值写回页面，保存期间被作废的读取不会留下旧值。
-            state.castEnabled = submittedEnabled;
-            state.castCharacterId = submittedCharacterId;
-            renderCast();
-        }
-        // 回退后页面仍绑定原角色：乐观值曾改变绑定时，按乐观值发出的列表请求全部作废并按原角色重读。
+        var failed = false;
         var bindingRestored = (submittedEnabled ? submittedCharacterId : '') !== (previousEnabled ? previousCharacterId : '');
         try {
-            // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
-            if ((!failed && state.castCharacterId !== previousCharacterId) || (failed && bindingRestored)) {
-                await reloadStoriesForCharacter();
+            if (outcome === 'uncertain') {
+                // 保存请求结果不明：保持忙碌并补读一次设置，按服务端确认值决定回退还是重载。
+                var appliedBefore = castOptionsAppliedSeq;
+                await loadCastOptions();
+                var verified = castOptionsAppliedSeq !== appliedBefore;
+                if (verified) {
+                    failed = state.castEnabled !== submittedEnabled
+                        || String(state.castCharacterId || '') !== submittedCharacterId;
+                    if (state.castCharacterId !== previousCharacterId) await reloadStoriesForCharacter();
+                } else {
+                    failed = true;
+                    state.castEnabled = previousEnabled;
+                    state.castCharacterId = previousCharacterId;
+                    renderCast();
+                    if (bindingRestored) await reloadStoriesForCharacter();
+                }
+            } else {
+                if (outcome === 'rejected') {
+                    failed = true;
+                    state.castEnabled = previousEnabled;
+                    state.castCharacterId = previousCharacterId;
+                    renderCast();
+                } else {
+                    // 服务端已确认：把提交值写回页面，保存期间被作废的读取不会留下旧值。
+                    state.castEnabled = submittedEnabled;
+                    state.castCharacterId = submittedCharacterId;
+                    renderCast();
+                }
+                // 回退后页面仍绑定原角色：乐观值曾改变绑定时，按乐观值发出的列表请求全部作废并按原角色重读。
+                // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
+                if ((outcome === 'confirmed' && state.castCharacterId !== previousCharacterId) || (failed && bindingRestored)) {
+                    await reloadStoriesForCharacter();
+                }
+                // 首次读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
+                // 这里再读一次，否则下拉框没有已安装角色可选，或仍列着切换前的角色。
+                // 补读带回的可能是服务端记住的另一个角色：绑定变了就按新绑定再重载一次，
+                // 否则下拉显示新角色、列表与进度仍停在旧角色上，开始演绎时发出去的还是旧绑定。
+                var reread = !castOptionsLoaded || castOptionsRereadPending;
+                castOptionsRereadPending = false;
+                if (reread && await loadCastOptions()) await reloadStoriesForCharacter();
             }
-            // 首次读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
-            // 这里再读一次，否则下拉框没有已安装角色可选，或仍列着切换前的角色。
-            // 补读带回的可能是服务端记住的另一个角色：绑定变了就按新绑定再重载一次，
-            // 否则下拉显示新角色、列表与进度仍停在旧角色上，开始演绎时发出去的还是旧绑定。
-            var reread = !castOptionsLoaded || castOptionsRereadPending;
-            castOptionsRereadPending = false;
-            if (reread && await loadCastOptions()) await reloadStoriesForCharacter();
         } finally {
             // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
             if (failed) setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
@@ -696,9 +720,25 @@
             pendingStorySelection = null;
         }
     }
+    function pendingReceiptFromActive(active, storyId, fallbackArchiveRequestId) {
+        if (!active || active.ok !== true || !active.session || active.session.status !== 'ended' || !active.end_receipt_id) return null;
+        var status = active.archive_status;
+        if (status !== 'pending' && status !== 'writing' && !(status === 'written' && active.archive_public_pending === true)) return null;
+        var activeRevision = active.end_receipt_revision != null ? active.end_receipt_revision : active.session.revision;
+        return {
+            story_id: storyId,
+            session_id: active.session.session_id,
+            revision: activeRevision,
+            end_receipt_id: active.end_receipt_id,
+            archive_request_id: active.archive_request_id || fallbackArchiveRequestId || '',
+            public_pending: status === 'written' && active.archive_public_pending === true,
+            archive_status: status,
+            verify_only: status === 'writing'
+        };
+    }
     function canPromptPendingMemory(expectedCharacterEpoch, expectedStoryId, expectedSessionId) {
         var receipt = state.pendingEnd;
-        if (!receipt || state.busy || state.memoryPromptActive) return false;
+        if (!receipt || receipt.candidate === true || state.busy || state.memoryPromptActive) return false;
         if (expectedCharacterEpoch !== characterEpoch || state.storyId !== expectedStoryId) return false;
         if (String(receipt.story_id || '') !== expectedStoryId) return false;
         if (!state.session || state.session.status !== 'ended') return false;
@@ -745,29 +785,14 @@
                 return;
             }
             state.session = active.session;
-            if (
-                active.session.status === 'ended'
-                && active.end_receipt_id
-                && (
-                    active.archive_status === 'pending'
-                    || active.archive_status === 'writing'
-                    || (active.archive_status === 'written' && active.archive_public_pending === true)
-                )
-            ) {
-                var existingArchiveRequestId = (
-                    state.pendingEnd
-                    && state.pendingEnd.end_receipt_id === active.end_receipt_id
-                    && state.pendingEnd.archive_request_id
-                ) ? state.pendingEnd.archive_request_id : '';
-                var activeReceiptRevision = active.end_receipt_revision != null ? active.end_receipt_revision : active.session.revision;
-                state.pendingEnd = {
-                    story_id: expectedStoryId,
-                    session_id: active.session.session_id,
-                    revision: activeReceiptRevision,
-                    end_receipt_id: active.end_receipt_id,
-                    archive_request_id: active.archive_request_id || existingArchiveRequestId,
-                    public_pending: active.archive_status === 'written' && active.archive_public_pending === true
-                };
+            var existingArchiveRequestId = (
+                state.pendingEnd
+                && state.pendingEnd.end_receipt_id === active.end_receipt_id
+                && state.pendingEnd.archive_request_id
+            ) ? state.pendingEnd.archive_request_id : '';
+            var reverifiedReceipt = pendingReceiptFromActive(active, expectedStoryId, existingArchiveRequestId);
+            if (reverifiedReceipt) {
+                state.pendingEnd = reverifiedReceipt;
             } else if (state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
                 state.pendingEnd = null;
             }
@@ -917,38 +942,32 @@
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;
                 var nextSession = null;
                 var prevPendingEnd = state.pendingEnd;
+                var prevWasCandidate = Boolean(prevPendingEnd && prevPendingEnd.candidate === true);
                 var nextPendingEnd = prevPendingEnd;
                 var loadWarning = false;
                 if (result.ok && result.session) {
                     nextSession = result.session;
                     if (result.session.status === 'ended' && result.end_receipt_id) {
-                        var resultReceiptRevision = result.end_receipt_revision != null ? result.end_receipt_revision : result.session.revision;
-                        if (result.archive_status === 'pending' || result.archive_status === 'writing') {
-                            nextPendingEnd = {
-                                story_id: storyId,
-                                session_id: result.session.session_id,
-                                revision: resultReceiptRevision,
-                                end_receipt_id: result.end_receipt_id,
-                                archive_request_id: result.archive_request_id || '',
-                                public_pending: false
-                            };
-                        } else if (result.archive_status === 'written' && result.archive_public_pending === true) {
-                            // 摘要已经写入，只缺本地冷档发布：刷新后按同一回执补发，不重发摘要也不再询问。
-                            nextPendingEnd = {
-                                story_id: storyId,
-                                session_id: result.session.session_id,
-                                revision: resultReceiptRevision,
-                                end_receipt_id: result.end_receipt_id,
-                                archive_request_id: result.archive_request_id || '',
-                                public_pending: true
-                            };
+                        var fallbackArchiveRequestId = prevPendingEnd && prevPendingEnd.end_receipt_id === result.end_receipt_id
+                            ? prevPendingEnd.archive_request_id : '';
+                        var activePendingReceipt = pendingReceiptFromActive(result, storyId, fallbackArchiveRequestId);
+                        if (prevWasCandidate) {
+                            // 跨窗口候选只在 /session/active 返回同一回执且仍待处理时转为正式回执；
+                            // 已完成、已跳过、不存在或回执不同都清除候选，既不锁控件也不改服务端状态。
+                            nextPendingEnd = prevPendingEnd.end_receipt_id === result.end_receipt_id ? activePendingReceipt : null;
+                        } else if (activePendingReceipt) {
+                            nextPendingEnd = activePendingReceipt;
                         } else if (nextPendingEnd && nextPendingEnd.end_receipt_id === result.end_receipt_id) {
                             // 同一 revision 已记录或已跳过时不重复询问；继续产生新 revision 后会收到新回执。
                             nextPendingEnd = null;
                         }
+                    } else if (prevWasCandidate) {
+                        nextPendingEnd = null;
                     }
                 }
-                else if (result._status !== 404) loadWarning = true;
+                else if (result._status === 404) {
+                    if (prevWasCandidate) nextPendingEnd = null;
+                } else loadWarning = true;
                 // Session 就绪且旧详情淡出完成后立即补齐按钮条并同步地址栏；若详情已提前展示，仅平滑更新动作区而不整栏重刷。
                 await leaveDone;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
@@ -1025,7 +1044,7 @@
         }
     }
     // 页面只保留一个模态框实例；所有请求串行展示，避免异步回执覆盖尚未选择的确认框。
-    function presentModal(options, resolve) {
+    function presentModal(options, resolve, onPresent) {
         var modal = $('theater-modal');
         if (modal.hidden) {
             modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1052,20 +1071,34 @@
         modal.hidden = false;
         // 初始焦点放在弹窗容器，避免第一个按钮在弹出瞬间出现误导性的选中描边；Tab 后仍保留按钮焦点环。
         modal.querySelector('.theater-modal').focus();
+        if (typeof onPresent === 'function') onPresent(modalCloseToken);
     }
     function drainModalQueue() {
         if (modalResolve || modalPersistent || modalClosing || !modalQueue.length) return;
         var request = modalQueue.shift();
-        presentModal(request.options, request.resolve);
+        presentModal(request.options, request.resolve, request.onPresent);
     }
-    function showModal(options) {
+    function showModal(options, hooks) {
+        var callbacks = hooks || {};
         return new Promise(function (resolve) {
+            var presentedToken = 0;
+            function settle(value) {
+                // 只有真的展示过的弹窗，其 resolve 才代表当前弹窗易主；排队时被取消的请求没有所有权。
+                var token = presentedToken ? modalCloseToken : 0;
+                var visible = presentedToken !== 0 && !$('theater-modal').hidden;
+                if (typeof callbacks.onSettle === 'function') callbacks.onSettle(value, token, visible);
+                resolve(value);
+            }
+            function onPresent(token) {
+                presentedToken = token;
+                if (typeof callbacks.onPresent === 'function') callbacks.onPresent(token);
+            }
             // 归档失败后的重试继续占用当前弹窗，不让排队中的普通确认插入其中。
             if (modalPersistent && !modalResolve && options.persistent === true) {
-                presentModal(options, resolve);
+                presentModal(options, settle, onPresent);
                 return;
             }
-            modalQueue.push({ options: options, resolve: resolve });
+            modalQueue.push({ options: options, resolve: settle, onPresent: onPresent });
             drainModalQueue();
         });
     }
@@ -1379,7 +1412,9 @@
                 revision: result.end_receipt_revision != null ? result.end_receipt_revision : result.session.revision,
                 end_receipt_id: result.end_receipt_id || '',
                 archive_request_id: result.archive_request_id || '',
-                public_pending: result.archive_status === 'written' && result.archive_public_pending === true
+                public_pending: result.archive_status === 'written' && result.archive_public_pending === true,
+                archive_status: result.archive_status,
+                verify_only: result.archive_status === 'writing'
             } : null;
             postMessage({ action: 'theater:external-end', story_id: targetStoryId, session_id: result.session.session_id });
             renderDetail();
@@ -1535,15 +1570,33 @@
     // 记忆询问只消费服务端结束回执，不接收浏览器自行拼接的演绎正文。
     async function maybePromptMemory() {
         var receipt = state.pendingEnd;
-        if (state.memoryPromptActive || !receipt || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
+        if (state.memoryPromptActive || !receipt || receipt.candidate === true || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
         // 同一次结束归档的重试必须复用稳定 ID；旧回执没有服务端 ID 时只在首次询问生成一次。
         if (!receipt.archive_request_id) receipt.archive_request_id = createId('theater_archive_');
         state.memoryPromptActive = true;
         var archiveFailed = false;
-        var verifyOnly = false;
-        // 完成提示属于弹出询问时的角色与剧本：处理期间切换了页面绑定，这条提示不能盖掉新页面的反馈。
         var promptCharacterEpoch = characterEpoch;
         var promptStoryId = state.storyId;
+        // 重新打开仍处于 writing 的回执时直接进入核对，不重新提供会与写入冲突的“暂不记录”。
+        var verifyOnly = receipt.verify_only === true || receipt.archive_status === 'writing';
+        // 记录本次询问弹窗的归属令牌：异步回执返回时若弹窗已被新的确认框替换，旧流程不得关闭或恢复它。
+        var promptModalOwner = 0;
+        function promptModalHooks() {
+            return {
+                onPresent: function (token) { promptModalOwner = token; },
+                onSettle: function (value, token, visible) { promptModalOwner = visible ? token : 0; }
+            };
+        }
+        function promptModalOwned() {
+            return promptModalOwner !== 0 && modalCloseToken === promptModalOwner && $('theater-modal').hidden !== true;
+        }
+        function stalePromptModal() {
+            if (state.pendingEnd !== receipt || !promptModalOwned()) {
+                if (promptModalOwned()) hideModal();
+                return true;
+            }
+            return false;
+        }
         async function readArchiveOutcome() {
             var active;
             try {
@@ -1577,7 +1630,7 @@
         async function finishDecidedReceipt(showSaved) {
             if (state.pendingEnd === receipt) state.pendingEnd = null;
             renderActions();
-            hideModal();
+            if (promptModalOwned()) hideModal();
             if (showSaved) {
                 await loadMemoryArchives(receipt.story_id);
                 if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
@@ -1606,15 +1659,48 @@
                         publishResult = { ok: false };
                     }
                     if (state.pendingEnd !== receipt) return;
-                    state.pendingEnd = null;
-                    renderActions();
-                    if (!publishResult.ok) {
-                        // 不锁住选角控件：下次重新打开剧本时 /session/active 会再次带回可补发状态。
+                    if (!publishResult || publishResult.ok !== true || publishResult.archive_public_pending === true) {
+                        // 补发仍失败或服务端仍报告待发布：释放本地回执和选角控件，不循环补发；
+                        // 下次重新打开剧本时 /session/active 会再次带回可补发状态。
+                        state.pendingEnd = null;
+                        renderActions();
                         if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
                             setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
                         }
                         return;
                     }
+                    if (Number(receipt.revision || 0) < Number((state.session || {}).revision || 0)) {
+                        // 补发期间会话可能又结束了一次：确认当前服务端回执，若确有更新的待处理回执则交回串行流程继续询问。
+                        var publishedActive = null;
+                        try {
+                            publishedActive = await requestJson(api.active + '?story_id=' + encodeURIComponent(receipt.story_id) + castQuery('&'));
+                        } catch (_) {
+                            publishedActive = null;
+                        }
+                        if (state.pendingEnd !== receipt) return;
+                        if (
+                            promptCharacterEpoch === characterEpoch
+                            && state.storyId === promptStoryId
+                            && publishedActive && publishedActive.ok === true && publishedActive.session
+                            && String(publishedActive.session.session_id || '') === String(receipt.session_id || '')
+                        ) {
+                            state.session = publishedActive.session;
+                            var newerReceipt = pendingReceiptFromActive(publishedActive, receipt.story_id, '');
+                            if (
+                                newerReceipt
+                                && (
+                                    String(newerReceipt.end_receipt_id || '') !== String(receipt.end_receipt_id || '')
+                                    || Number(newerReceipt.revision || 0) > Number(receipt.revision || 0)
+                                )
+                            ) {
+                                state.pendingEnd = newerReceipt;
+                                renderActions();
+                                return;
+                            }
+                        }
+                    }
+                    state.pendingEnd = null;
+                    renderActions();
                     await loadMemoryArchives(receipt.story_id);
                     if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
                         setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
@@ -1630,11 +1716,8 @@
                         cancelLabel: t('theater.memoryCheckLater', '稍后核对'),
                         confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
                         persistent: true
-                    });
-                    if (state.pendingEnd !== receipt) {
-                        hideModal();
-                        break;
-                    }
+                    }, promptModalHooks());
+                    if (stalePromptModal()) break;
                     if (!retryCheck) {
                         if (state.pendingEnd === receipt) state.pendingEnd = null;
                         renderActions();
@@ -1644,11 +1727,12 @@
                     setModalBusy(true);
                     $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
                     var verifiedOutcome = await readArchiveOutcome();
-                    setModalBusy(false);
-                    if (state.pendingEnd !== receipt) {
-                        hideModal();
-                        break;
+                    if (state.pendingEnd !== receipt || !promptModalOwned()) {
+                        // 旧回执核对期间若已换成新弹窗，不得恢复其按钮或收起它。
+                        if (promptModalOwned()) hideModal();
+                        return;
                     }
+                    setModalBusy(false);
                     if (verifiedOutcome === 'written-pending') {
                         receipt.public_pending = true;
                         hideModal();
@@ -1676,12 +1760,16 @@
                     body: t('theater.rememberPerformanceRetentionBody', '猫娘的日常记忆只保留公开摘要，这份摘要也会作为你们的共同经历长期保留，以后聊天时她可能会想起；完整公开演绎保存在小剧场档案中。隐藏数值与路线条件不会写入。选择暂不记录则不会写入；之后忘记该剧本时，这些内容会一并清除。'),
                     cancelLabel: t('theater.skipMemory', '暂不记录'), confirmLabel: t('theater.saveMemory', '记下本次演绎'),
                     persistent: true, keepError: archiveFailed
-                });
-                if (state.pendingEnd !== receipt) {
+                }, promptModalHooks());
+                if (stalePromptModal()) {
                     // 角色切换等程序化关闭不等于玩家选择“暂不记录”，不得发送 skip 请求。
-                    hideModal();
                     break;
                 }
+                if (state.pendingEnd !== receipt) {
+                    if (promptModalOwned()) hideModal();
+                    break;
+                }
+                if (!promptModalOwned()) break;
                 var body = { story_id: receipt.story_id, session_id: receipt.session_id, revision: receipt.revision, end_receipt_id: receipt.end_receipt_id };
                 setModalBusy(true);
                 $('theater-modal-body').textContent = remember
@@ -1696,11 +1784,11 @@
                 } catch (_) {
                     result = { ok: false };
                 }
-                setModalBusy(false);
-                if (state.pendingEnd !== receipt) {
-                    hideModal();
+                if (state.pendingEnd !== receipt || !promptModalOwned()) {
+                    if (promptModalOwned()) hideModal();
                     break;
                 }
+                setModalBusy(false);
                 if (!result || !result.ok) {
                     if (remember && result && result.archive_status === 'written') {
                         // 摘要已经确认写入，只缺冷档发布时继续补发；没有待发布副本则直接按已完成处理，
@@ -1718,11 +1806,11 @@
                         $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
                         setModalBusy(true);
                         var skipOutcome = await readArchiveOutcome();
-                        setModalBusy(false);
-                        if (state.pendingEnd !== receipt) {
-                            hideModal();
-                            break;
+                        if (state.pendingEnd !== receipt || !promptModalOwned()) {
+                            if (promptModalOwned()) hideModal();
+                            return;
                         }
+                        setModalBusy(false);
                         if (skipOutcome === 'written-pending') {
                             receipt.public_pending = true;
                             hideModal();
@@ -1744,11 +1832,11 @@
                         $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
                         setModalBusy(true);
                         var outcome = await readArchiveOutcome();
-                        setModalBusy(false);
-                        if (state.pendingEnd !== receipt) {
-                            hideModal();
-                            break;
+                        if (state.pendingEnd !== receipt || !promptModalOwned()) {
+                            if (promptModalOwned()) hideModal();
+                            return;
                         }
+                        setModalBusy(false);
                         if (outcome === 'written-pending') {
                             receipt.public_pending = true;
                             hideModal();
@@ -1775,6 +1863,17 @@
                     $('theater-modal-error').hidden = false;
                     $('theater-modal-error').textContent = t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。');
                     continue;
+                }
+                if (remember && result && result.archive_public_pending === true) {
+                    // 摘要已写入但仍缺冷档发布：本次保存不算完成，不显示“已记下”也不在同一流程里循环补发；
+                    // 释放回执，重新打开剧本后由 /session/active 带回补发状态。
+                    if (state.pendingEnd === receipt) state.pendingEnd = null;
+                    renderActions();
+                    hideModal();
+                    if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
+                        setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
+                    }
+                    return;
                 }
                 if (state.pendingEnd === receipt) state.pendingEnd = null;
                 // 回执已消费：解除选角控件的停用状态，不能等到下一次别的重绘。
@@ -1873,8 +1972,9 @@
             // BroadcastChannel、opener 或重复 ready 都可能重送同一事实；按服务端稳定回执 ID 去重。
             if (state.pendingEnd && state.pendingEnd.end_receipt_id === message.end_receipt_id) return;
             state.pendingEnd = message;
-            if (state.busy) pendingEndSelection = message;
-            else selectPendingEnd(message);
+            state.pendingEnd = Object.assign({}, state.pendingEnd, { candidate: true });
+            if (state.busy) pendingEndSelection = state.pendingEnd;
+            else selectPendingEnd(state.pendingEnd);
         } else if (message.action === 'catgirl_switched') {
             // 清除旧角色详情和确认框，并让所有已经发出的同 story_id 请求失效后重新读取当前角色。
             // 先递增角色世代再读登台选项：读取必须落在新世代上，否则会被自己的过期检查丢掉；

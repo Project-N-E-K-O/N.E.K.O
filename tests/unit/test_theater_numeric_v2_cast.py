@@ -354,6 +354,8 @@ def test_other_persona_is_readable_only_for_a_cast_character(tmp_path, monkeypat
 
 
 def test_a_bound_character_that_stopped_resolving_reads_no_persona(tmp_path, monkeypatch):
+    from services.theater.numeric_v2_actor import NumericV2ActorUnavailableError
+
     manager, client = _cast_client(tmp_path, monkeypatch)
     with client:
         _enable_casting(client, True, _CAST_ID)
@@ -366,9 +368,42 @@ def test_a_bound_character_that_stopped_resolving_reads_no_persona(tmp_path, mon
         actor = NumericV2Actor(
             manager, catgirl_name="新猫娘", character_id="character_" + "3" * 32
         )
-        assert actor._character_profile() == ""
-        # The display name still falls back to the turn-start name; only the persona read refuses.
+        with pytest.raises(NumericV2ActorUnavailableError, match="numeric_v2_actor_character_unavailable"):
+            actor._character_profile()
+        # Generation must stop instead of resuming under the turn-start name that now names the successor.
+        with pytest.raises(NumericV2ActorUnavailableError, match="numeric_v2_actor_character_unavailable"):
+            actor._current_catgirl_name()
+
+
+def test_a_resolved_bound_character_without_persona_fields_keeps_the_empty_persona(tmp_path, monkeypatch):
+    from services.theater.numeric_v2_actor import NumericV2Actor
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    original = manager.load_characters
+
+    def load_characters(*, require_authoritative=False):
+        characters = original(require_authoritative=require_authoritative)
+        characters["猫娘"][manager.cast_name] = _cast_card(manager.cast_name, _CAST_ID, "")
+        return characters
+
+    manager.load_characters = load_characters
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        actor = NumericV2Actor(manager, catgirl_name="新猫娘", character_id=_CAST_ID)
         assert actor._current_catgirl_name() == "新猫娘"
+        assert actor._character_profile() == ""
+
+
+def test_an_actor_without_a_binding_id_keeps_the_legacy_name_lookup(tmp_path, monkeypatch):
+    from services.theater.numeric_v2_actor import NumericV2Actor
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        # No binding id: the explicit name stays a best-effort lookup and never turns into a hard failure.
+        assert "活泼而坦率" in NumericV2Actor(manager, catgirl_name="新猫娘")._character_profile()
+        assert NumericV2Actor(manager, catgirl_name="不存在的猫娘")._character_profile() == ""
+        assert "安静而认真" in NumericV2Actor(manager)._character_profile()
 
 
 def test_cast_switch_reads_a_corrupt_options_file_as_off(tmp_path, monkeypatch):
@@ -399,6 +434,33 @@ def test_cast_binding_is_located_by_character_id_not_by_name(tmp_path, monkeypat
     ]
     assert numeric_theater_router._current_catgirl_binding(manager, None)["character_id"] == _CURRENT_ID
     assert numeric_theater_router._current_catgirl_binding(manager, _CURRENT_ID)["character_id"] == _CURRENT_ID
+
+
+def test_cast_choices_read_the_current_character_and_roster_from_one_snapshot(tmp_path, monkeypatch):
+    manager, _ = _cast_client(tmp_path, monkeypatch)
+    original = manager.load_characters
+    calls: list[bool] = []
+
+    def switching_snapshot(*, require_authoritative=False):
+        calls.append(require_authoritative)
+        characters = original(require_authoritative=require_authoritative)
+        # Reading twice would see the switch to cast_b between the two reads: the second
+        # snapshot alone would filter cast_b out and hand the page an empty dropdown.
+        characters["当前猫娘"] = "测试猫娘" if len(calls) == 1 else "新猫娘"
+        return characters
+
+    monkeypatch.setattr(manager, "load_characters", switching_snapshot)
+    assert numeric_v2_identity.numeric_v2_cast_choices(manager) == [
+        {"character_id": _CAST_ID, "name": "新猫娘"},
+    ]
+    assert calls == [True]
+
+    def unavailable(*, require_authoritative=False):
+        raise OSError("characters unreadable")
+
+    monkeypatch.setattr(manager, "load_characters", unavailable)
+    with pytest.raises(ValueError, match="current_catgirl_identity_unavailable"):
+        numeric_v2_identity.numeric_v2_cast_choices(manager)
 
 
 def test_forget_holds_the_character_lock_only_for_a_cast_target(tmp_path, monkeypatch):
@@ -1432,16 +1494,16 @@ def test_cast_options_validate_the_remembered_character_against_the_returned_can
         def shrinking(*, require_authoritative=False):
             reads.append(1)
             characters = loading(require_authoritative=require_authoritative)
-            if len(reads) > 2:
-                # B is deleted after the first snapshot: one binding read plus one roster read.
+            if len(reads) > 1:
+                # B is deleted after the first snapshot: a second roster read would drop it.
                 characters["猫娘"] = {"测试猫娘": characters["猫娘"]["测试猫娘"]}
             return characters
 
         monkeypatch.setattr(manager, "load_characters", shrinking)
         listed = client.get(f"{_BASE}/cast/options")
 
-    # A second snapshot would confirm B beside a dropdown that no longer contains it.
-    assert len(reads) == 2, reads
+    # One snapshot supplies both the confirmed id and the dropdown candidates.
+    assert len(reads) == 1, reads
     assert listed.json() == {
         "ok": True,
         "enabled": True,
@@ -2683,9 +2745,12 @@ def test_forget_decides_cast_authorization_from_the_binding_admitted_under_the_l
 ):
     manager, client = _cast_client(tmp_path, monkeypatch)
     payloads: list[dict] = []
+    lock_state_during_post: list[bool] = []
+    original_character_lock = numeric_theater_router.character_config_mutation_lock
 
     async def post(url, **kwargs):
         payloads.append(kwargs["json"])
+        lock_state_during_post.append(original_character_lock.locked())
         return SimpleNamespace(
             status_code=200,
             is_success=True,
@@ -2720,6 +2785,9 @@ def test_forget_decides_cast_authorization_from_the_binding_admitted_under_the_l
     assert forgotten.status_code == 200, forgotten.text
     assert len(payloads) == 1, payloads
     assert "theater_character_id" not in payloads[0]
+    # By admission B is the current character, so the global character lock is released
+    # before the memory round trip instead of blocking other tabs for the whole request.
+    assert lock_state_during_post == [False]
 
 
 def test_skipping_finishes_by_identity_when_current_switches_during_retraction(
@@ -2883,3 +2951,160 @@ def test_skipping_cast_session_without_retractions_rechecks_the_switch_before_fi
     assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
     assert posted == []
     assert _receipt_of(tmp_path, ended)["status"] == "pending"
+
+
+def test_skipping_current_session_without_retractions_rechecks_current_character_before_finish(
+    tmp_path, monkeypatch
+):
+    """With no retraction sent, skipping is still an ordinary mutation that needs current admission."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(url)
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    draining = numeric_theater_router._drain_queued_retractions
+
+    async def switch_character_during_drain(config_manager, store, binding, **kwargs):
+        drained = await draining(config_manager, store, binding, **kwargs)
+        # No retraction was sent, so nothing settled memory; by the final lock the
+        # receipt's character is no longer current (and casting stays off).
+        assert kwargs.get("on_dispatch") is not None
+        manager.current_name = "新猫娘"
+        return drained
+
+    monkeypatch.setattr(numeric_theater_router, "_drain_queued_retractions", switch_character_during_drain)
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        started = client.post(
+            f"{_BASE}/session/start",
+            json={"story_id": _STORY_ID, "session_id": "cast_session", "character_id": _CURRENT_ID},
+        )
+        assert started.status_code == 200, started.text
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 409, skipped.text
+    assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
+    assert posted == []
+    assert _receipt_of(tmp_path, ended)["status"] == "pending"
+
+
+def test_written_archive_retry_requires_the_cast_character_to_remain_admitted(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    original_commit = numeric_theater_router.NumericV2ArchiveStore.acommit_staged_public_archive
+    commit_calls = 0
+
+    async def fail_first_commit(self, receipt):
+        nonlocal commit_calls
+        commit_calls += 1
+        if commit_calls == 1:
+            raise OSError("cold archive publish failed")
+        return await original_commit(self, receipt)
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    monkeypatch.setattr(
+        numeric_theater_router.NumericV2ArchiveStore,
+        "acommit_staged_public_archive",
+        fail_first_commit,
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_retry_commit_revoked").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        first = client.post(f"{_BASE}/session/archive", json=body)
+        assert first.status_code == 502, first.text
+        assert first.json()["archive_public_pending"] is True
+        store = numeric_theater_router._archive_store(manager)
+        assert store.has_staged_public_archive(ended["end_receipt_id"])
+        # Closing the casting switch stops the cast character from being published, but keeps
+        # the written summary, the pending flag and the staged copy retryable.
+        _enable_casting(client, False)
+        retried = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert retried.status_code == 409, retried.text
+    assert retried.json()["reason"] == "catgirl_changed_requires_new_session"
+    assert retried.json()["archive_status"] == "written"
+    assert retried.json()["archive_public_pending"] is True
+    assert commit_calls == 1
+    assert _receipt_of(tmp_path, ended)["status"] == "written"
+    assert store.has_staged_public_archive(ended["end_receipt_id"])
+    assert not store._public_archive_path("cast_session").is_file()
+
+
+def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_path, monkeypatch):
+    _manager, client = _cast_client(tmp_path, monkeypatch)
+    responses = iter([
+        SimpleNamespace(
+            status_code=409,
+            is_success=False,
+            content=b"{}",
+            json=lambda: {"error_code": "theater_character_identity_mismatch"},
+        ),
+        SimpleNamespace(
+            status_code=500,
+            is_success=False,
+            content=b"{}",
+            json=lambda: {"error": "service down"},
+        ),
+    ])
+
+    async def post(url, **kwargs):
+        return next(responses)
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    with client:
+        conflict = client.post(
+            f"{_BASE}/memory/forget",
+            json={"story_id": _STORY_ID, "character_id": _CURRENT_ID},
+        )
+        failed = client.post(
+            f"{_BASE}/memory/forget",
+            json={"story_id": _STORY_ID, "character_id": _CURRENT_ID},
+        )
+
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["reason"] == "catgirl_changed_requires_refresh"
+    # A genuine memory-service failure is still reported as a service failure.
+    assert failed.status_code == 502, failed.text
+    assert failed.json()["reason"] == "numeric_theater_memory_forget_failed"

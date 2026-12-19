@@ -64,6 +64,15 @@ class _PruneResult(int):
         return result
 
 
+class _CommitResult(int):
+    """Removed archive count carrying whether publication is complete, pending or superseded."""  # noqa: DOCSTRING_CJK
+
+    def __new__(cls, removed: int, *, status: str) -> "_CommitResult":
+        result = super().__new__(cls, removed)
+        result.status = str(status)
+        return result
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -633,15 +642,16 @@ class NumericV2ArchiveStore:
                 if (
                     existing is not None
                     and existing.get("status") == "written"
-                    and self.has_staged_public_archive(previous_receipt_id)
+                    and self.has_pending_public_archive(existing)
                 ):
                     # A successor receipt taking over the Session pointer must not orphan the
                     # previous written receipt's still-staged cold archive. Finish publishing it
-                    # while the pointer still names that receipt; if publishing fails, keep the
-                    # old pointer and staged copy intact and return the old retryable receipt so
-                    # reads of the real ended Session are not blocked by the cold-archive error.
+                    # while the pointer still names that receipt; if publishing fails or its
+                    # retention scan stays incomplete, keep the old pointer and staged copy intact
+                    # and return the old retryable receipt so reads of the real ended Session are
+                    # not blocked by the cold-archive error.
                     try:
-                        self.commit_staged_public_archive(existing)
+                        commit_result = self.commit_staged_public_archive(existing)
                     except (NumericV2ArchiveError, OSError):
                         logger.warning(
                             "Numeric v2 keeps a written receipt pending publication before successor takeover: %s",
@@ -649,6 +659,18 @@ class NumericV2ArchiveStore:
                             exc_info=True,
                         )
                         return existing
+                    commit_status = getattr(commit_result, "status", "complete")
+                    if commit_status == "pending":
+                        return existing
+                    if commit_status == "superseded":
+                        latest_pointer = self._read(session_path) or {}
+                        latest_receipt_id = str(latest_pointer.get("receipt_id") or "")
+                        if latest_receipt_id and latest_receipt_id != previous_receipt_id:
+                            latest = self.load(latest_receipt_id)
+                            if latest is not None:
+                                return latest
+                            pointer = latest_pointer
+                            previous_receipt_id = latest_receipt_id
             archived_through_revision = -1
             if pointer is not None:
                 raw_archived_revision = pointer.get("archived_through_revision")
@@ -887,7 +909,18 @@ class NumericV2ArchiveStore:
         })
         self._write(self._staged_archive_path(receipt_id), archive)
 
-    def commit_staged_public_archive(self, receipt: Mapping[str, Any]) -> int:
+    def _quarantine_public_archive(self, public_path: Path) -> None:
+        quarantine_root = self.public_archive_quarantine_root
+        quarantine_root.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(
+                public_path,
+                quarantine_root / quarantined_file_name("invalid", public_path.name),
+            )
+        except FileNotFoundError:
+            pass
+
+    def commit_staged_public_archive(self, receipt: Mapping[str, Any]) -> _CommitResult:
         """After memory-service success, atomically publish the pending archive and enforce retention."""  # noqa: DOCSTRING_CJK
 
         receipt_id = str(receipt.get("receipt_id") or "")
@@ -904,7 +937,7 @@ class NumericV2ArchiveStore:
             # A resumed Session produced a newer receipt while this older written receipt kept its
             # staged copy for pre-upgrade compatibility. Its retry must not overwrite the newer
             # cold archive (or publish an obsolete version before that archive exists).
-            return 0
+            return _CommitResult(0, status="superseded")
         public_path = self._public_archive_path(session_id)
         try:
             existing = self._read(public_path)
@@ -914,15 +947,12 @@ class NumericV2ArchiveStore:
             # Unparseable JSON no longer blocks publishing the staged copy: move the broken
             # file aside (never delete it) and treat the slot as empty. Transient OS errors
             # propagate so the route reports the cold archive as still pending for retry.
-            quarantine_root = self.public_archive_quarantine_root
-            quarantine_root.mkdir(parents=True, exist_ok=True)
-            try:
-                os.replace(
-                    public_path,
-                    quarantine_root / quarantined_file_name("invalid", public_path.name),
-                )
-            except FileNotFoundError:
-                pass
+            self._quarantine_public_archive(public_path)
+            existing = None
+        if existing is not None and not self._valid_public_archive_payload(existing):
+            # The listing and detail paths refuse this payload, so retaining it as a same-version
+            # archive would publish nothing readable. Move it aside and publish the staged copy.
+            self._quarantine_public_archive(public_path)
             existing = None
         if (
             existing is not None
@@ -956,7 +986,8 @@ class NumericV2ArchiveStore:
                 staged_path.unlink()
             except FileNotFoundError:
                 pass
-        return int(removed)
+            return _CommitResult(int(removed), status="complete")
+        return _CommitResult(int(removed), status="pending")
 
     def has_staged_public_archive(self, receipt_id: str) -> bool:
         """True once an archive attempt staged its copy, i.e. a memory write may exist.
@@ -966,6 +997,18 @@ class NumericV2ArchiveStore:
         """
 
         return self._staged_archive_path(receipt_id).is_file()
+
+    def has_pending_public_archive(self, receipt: Mapping[str, Any]) -> bool:
+        """True when a written receipt still owns a staged copy that needs publishing."""
+
+        if str(receipt.get("status") or "") != "written":
+            return False
+        receipt_id = str(receipt.get("receipt_id") or "")
+        if not receipt_id or not self.has_staged_public_archive(receipt_id):
+            return False
+        pointer = self._read(self._session_path(str(receipt.get("session_id") or ""))) or {}
+        pointed_receipt_id = str(pointer.get("receipt_id") or "")
+        return not pointed_receipt_id or pointed_receipt_id == receipt_id
 
     def discard_staged_public_archive(self, receipt_id: str) -> None:
         try:
@@ -1007,11 +1050,22 @@ class NumericV2ArchiveStore:
         normalized_story_id = str(story_id or "").strip()
         normalized_character_id = str(character_id or "").strip()
         normalized_legacy_name = str(legacy_catgirl_name or "").strip()
-        if not self.public_archive_root.is_dir():
-            return [], True
         archives: list[dict[str, Any]] = []
         scan_complete = True
-        for path in self.public_archive_root.glob("*.json"):
+        try:
+            with os.scandir(self.public_archive_root) as entries:
+                paths = [
+                    Path(entry.path)
+                    for entry in entries
+                    if entry.name.endswith(".json")
+                ]
+        except FileNotFoundError:
+            return [], True
+        except OSError:
+            if raise_on_io_error:
+                raise
+            return [], False
+        for path in paths:
             try:
                 payload = self._read(path)
                 modified_ns = path.stat().st_mtime_ns
