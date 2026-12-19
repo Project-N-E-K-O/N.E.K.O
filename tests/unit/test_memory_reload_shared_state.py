@@ -228,6 +228,59 @@ async def test_reload_preserves_gate_locks_caches_and_prefers_test_replaced_shar
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["plain", "publish", "publish_failed_rebuild"])
+async def test_explicit_publication_cannot_reuse_an_old_archive_view(monkeypatch, tmp_path, mode):
+    from app.memory_server import outbox_infra, review, routes
+    from utils.file_utils import atomic_write_json
+
+    _patch_reload_surroundings(monkeypatch)
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(routes, "_held_new_dialog_locales", {})
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {})
+    monkeypatch.setattr(review, "resume_character_derived_task_admission", AsyncMock())
+    monkeypatch.setattr(runtime, "_store_state_container", MemoryStoreStateContainer())
+    cm = runtime._config_manager
+    cm.memory_dir = str(tmp_path)
+    old_facts = FactStore(time_indexed_memory=None)
+    old_persona = PersonaManager()
+    monkeypatch.setattr(runtime, "fact_store", old_facts)
+    monkeypatch.setattr(runtime, "persona_manager", old_persona)
+    old_facts._facts["Neko"] = [{"id": "old"}]
+    old_persona._personas["Neko"] = {"master": {"facts": [{"id": "old"}]}}
+    old_facts._facts["Other"] = keep_facts = [{"id": "keep"}]
+    old_persona._personas["Other"] = keep_persona = {"master": {"facts": [{"id": "keep"}]}}
+    persist = old_facts._get_persist_alock("Neko")
+    persona_lock = old_persona._get_alock("Neko")
+    directory = tmp_path / "Neko"
+    await asyncio.to_thread(directory.mkdir)
+    await asyncio.to_thread(atomic_write_json, directory / "facts.json", [{"id": "fresh"}])
+    await asyncio.to_thread(
+        atomic_write_json, directory / "persona.json", {"master": {"facts": [{"id": "fresh"}]}},
+    )
+    if mode == "publish_failed_rebuild":
+        def unavailable():
+            raise RuntimeError("rebuild failed after publication")
+
+        monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", unavailable)
+    ok = await runtime.reload_memory_components(
+        resume_derived_task_names={"Neko"} if mode != "plain" else None,
+    )
+    assert ok == (mode != "publish_failed_rebuild")
+    facts, persona = runtime.fact_store, runtime.persona_manager
+    facts._config_manager = persona._config_manager = cm
+    assert facts._get_persist_alock("Neko") is persist
+    assert persona._get_alock("Neko") is persona_lock
+    assert facts._facts["Other"] is keep_facts
+    assert persona._personas["Other"] is keep_persona
+    current_facts = await facts.aload_facts("Neko")
+    current_persona = await persona.apeek_persona("Neko")
+    expected = "old" if mode == "plain" else "fresh"
+    assert (current_facts[0]["id"], current_persona["master"]["facts"][0]["id"]) == (expected, expected)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_reload_falls_back_to_container_when_old_is_none_or_mock_or_bare(monkeypatch):
     """None, MagicMock, or __new__-constructed old components fall back to _store_state_container."""
     _patch_reload_surroundings(monkeypatch)

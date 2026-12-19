@@ -44,7 +44,7 @@ STATIC_INDEX_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "js" / "
 REACT_CHAT_APP_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "App.tsx"
 COMPACT_SOURCE_DIR = REACT_CHAT_APP_PATH.parent / "compact"
 REACT_CHAT_AVATAR_TOOL_MANAGER_PATH = (
-    Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "AvatarToolItemManager.tsx"
+    REACT_CHAT_APP_PATH.parent / "avatar-tools" / "manager" / "AvatarToolItemManager.tsx"
 )
 REACT_CHAT_FULL_SURFACE_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "FullChatSurface.tsx"
 REACT_CHAT_MESSAGE_SCHEMA_PATH = (
@@ -57,8 +57,27 @@ SUBTITLE_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "templates" / "su
 PAGES_ROUTER_PATH = Path(__file__).resolve().parents[2] / "main_routers" / "pages_router.py"
 MAIN_SERVER_PATH = Path(__file__).resolve().parents[2] / "app" / "main_server" / "__init__.py"
 COMPACT_EXPORT_HISTORY_PANEL_PATH = (
-    Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "CompactExportHistoryPanel.tsx"
+    COMPACT_SOURCE_DIR / "history" / "CompactExportHistoryPanel.tsx"
 )
+
+
+def test_react_chat_source_root_contains_only_entry_points_and_shared_contracts():
+    # This guard must run on backend-only checkouts without installing npm packages.
+    root = REACT_CHAT_APP_PATH.parent
+    sources = {
+        path.name
+        for path in root.iterdir()
+        if path.is_file() and path.suffix in {".ts", ".tsx", ".js", ".jsx", ".css"}
+    }
+    assert sources == {
+        "App.tsx", "App.test.tsx", "FullChatSurface.tsx",
+        "main.tsx", "export.ts", "export.test.ts",
+        "mount.tsx", "mount-malformed-message.test.tsx",
+        "mount-plugin-content.tsx", "mount-plugin-content.test.tsx",
+        "chat-store.ts", "chat-store.test.ts", "useChatStore.ts",
+        "message-schema.ts", "message-schema.test.ts",
+        "i18n.ts", "i18n.test.ts", "styles.css", "vite-env.d.ts",
+    }
 
 
 def css_block(styles: str, selector: str, next_selector: str) -> str:
@@ -268,7 +287,7 @@ def test_choice_prompt_sources_have_distinct_accessibility_labels():
         assert "<MiniGameInvitePrompt" in source
         assert "choicePrompt.source === 'new_user_icebreaker'" in choice_prompt_block
         assert "chat.newUserIcebreakerOptionsAriaLabel" in choice_prompt_block
-    invitation_source = (REACT_CHAT_APP_PATH.parent / 'MiniGameInvitePrompt.tsx').read_text(encoding='utf-8')
+    invitation_source = (REACT_CHAT_APP_PATH.parent / 'messages' / 'invitations' / 'MiniGameInvitePrompt.tsx').read_text(encoding='utf-8')
     assert "chat.miniGameInviteOptionsAriaLabel" in invitation_source
     assert "chat.newUserIcebreakerOptionsAriaLabel" not in invitation_source
 
@@ -725,7 +744,7 @@ def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
 
 def test_home_tutorial_events_lock_chat_buttons_and_collapse_compact_input():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    react_source = (COMPACT_SOURCE_DIR / "CompactInlineExportHistory.tsx").read_text(encoding="utf-8")
+    react_source = (COMPACT_SOURCE_DIR / "history" / "CompactInlineExportHistory.tsx").read_text(encoding="utf-8")
 
     interaction_lock_block = script.split("function setHomeTutorialInteractionLocked(locked, reason)", 1)[1].split(
         "function setHomeTutorialInputLocked(locked, reason)",
@@ -926,8 +945,8 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     styles = read_chat_styles()
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
-    desktop_source = (COMPACT_SOURCE_DIR / "desktop-layout.ts").read_text(encoding="utf-8")
-    resize_source = (COMPACT_SOURCE_DIR / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
+    desktop_source = (COMPACT_SOURCE_DIR / "layout" / "desktop-layout.ts").read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "layout" / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
 
     metrics_block = script.split("function getCompactSurfaceMetrics()", 1)[1].split(
         "function clampCompactSurfacePosition(left, top, metrics)",
@@ -1020,7 +1039,7 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
     constants = (COMPACT_SOURCE_DIR / "constants.ts").read_text(encoding="utf-8")
-    resize_source = (COMPACT_SOURCE_DIR / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "layout" / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
 
     mobile_compact_block = css_block(
         styles,
@@ -1184,8 +1203,8 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hit_regions():
     styles = read_chat_styles()
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
-    growth_source = (COMPACT_SOURCE_DIR / "useCompactGeometryAndGrowth.ts").read_text(encoding="utf-8")
-    hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
+    growth_source = (COMPACT_SOURCE_DIR / "layout" / "useCompactGeometryAndGrowth.ts").read_text(encoding="utf-8")
+    hangers_source = (COMPACT_SOURCE_DIR / "toolbar" / "CompactToolHangers.tsx").read_text(encoding="utf-8")
     geometry_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
     # 按钮挂在聊天条外面：跟着条走的绝对定位，不是挂在视口上的浮层，也不把玻璃撑高
@@ -1196,7 +1215,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
     assert "height: var(--compact-frame-h);" in frame_block
     assert "--compact-drawer-h" not in styles
     assert "--compact-drawer-h" not in app_source
-    assert "--compact-drawer-h" not in (COMPACT_SOURCE_DIR / "useCompactToolPlacement.ts").read_text(encoding="utf-8")
+    assert "--compact-drawer-h" not in (COMPACT_SOURCE_DIR / "toolbar" / "useCompactToolPlacement.ts").read_text(encoding="utf-8")
 
     # 外面那两个框（一串圆钮、候选面板）只用来撑桌面窗口的大小，用 group 不用 item：
     # 壳给触屏画输入区域时会把带 item 的元素整块算进去，圆钮之间的空隙就点不穿了
@@ -1244,7 +1263,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
 
 def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_frame():
     styles = read_chat_styles()
-    hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
+    hangers_source = (COMPACT_SOURCE_DIR / "toolbar" / "CompactToolHangers.tsx").read_text(encoding="utf-8")
 
     # 首页宿主给上报区域里的所有元素写了 pointer-events: auto：这里得用 !important 压回去，只放开圆钮
     off_rule = styles.split(".compact-tool-hang .compact-tool-hangers *,", 1)[1].split("}", 1)[0]
@@ -1263,7 +1282,7 @@ def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_
 
 def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    drawer_source = (COMPACT_SOURCE_DIR / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
+    drawer_source = (COMPACT_SOURCE_DIR / "toolbar" / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
 
     # 引导还在发「转几格」：轮盘没了以后当成「打开」（按钮都摆着，不用转）；入口不能断
     assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
@@ -1285,7 +1304,7 @@ def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle()
 def test_compact_history_open_request_drives_export_panel():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
-    history_source = (COMPACT_SOURCE_DIR / "useCompactHistory.ts").read_text(encoding="utf-8")
+    history_source = (COMPACT_SOURCE_DIR / "history" / "useCompactHistory.ts").read_text(encoding="utf-8")
     schema_source = REACT_CHAT_MESSAGE_SCHEMA_PATH.read_text(encoding="utf-8")
 
     assert "compactHistoryOpenRequest: state.viewProps.compactHistoryOpenRequest || null" in host_source
@@ -1343,7 +1362,7 @@ def test_compact_choice_hit_contract_uses_real_options_only():
 
 
 def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_polling():
-    placement_effect = (COMPACT_SOURCE_DIR / "useCompactChoicePlacement.ts").read_text(encoding="utf-8")
+    placement_effect = (COMPACT_SOURCE_DIR / "layout" / "useCompactChoicePlacement.ts").read_text(encoding="utf-8")
     styles = read_chat_styles()
     host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
@@ -2063,7 +2082,7 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
     composer_source = (COMPACT_SOURCE_DIR / "CompactComposerBar.tsx").read_text(encoding="utf-8")
-    drawer_source = (COMPACT_SOURCE_DIR / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
+    drawer_source = (COMPACT_SOURCE_DIR / "toolbar" / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
 
     input_collector = script.split("function collectCompactInputSurfaceGeometryItems(element)", 1)[1].split(
         "function collectCompactCompositeGeometryItems(element, kind)",
@@ -2397,7 +2416,7 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     painted = script.split("handleCompactUnfoldPainted = function handleCompactUnfoldPainted()", 1)[1].split("};", 1)[0]
     assert "releaseMinimizedYarnGhost()" in painted
     assert "finishCompactUnfoldTakeover()" in painted
-    fold_source = (COMPACT_SOURCE_DIR / "useCompactYarnFold.ts").read_text(encoding="utf-8")
+    fold_source = (COMPACT_SOURCE_DIR / "fold" / "useCompactYarnFold.ts").read_text(encoding="utf-8")
     assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in fold_source
     # 旧的左右擦除不再有
     assert "neko-compact-expand-wipe" not in styles
@@ -2600,7 +2619,7 @@ def test_full_chat_glass_flow_revived_and_gated():
 def test_compact_history_resize_bar_is_draggable_and_persisted():
     styles = read_chat_styles()
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
-    resize_source = (COMPACT_SOURCE_DIR / "useCompactHistoryResize.ts").read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "history" / "useCompactHistoryResize.ts").read_text(encoding="utf-8")
 
     # Top resize-bar styles: vertical drag, pointer reception, normally transparent visuals, no native-window dragging.
     bar_block = css_block(

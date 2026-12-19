@@ -93,6 +93,25 @@ def test_memory_bodyless_internal_posts_allow_headerless_backend_calls(memory_cl
     assert client.post("/preempt_summary/Neko").status_code == 404
 
 
+@pytest.mark.parametrize("operation", ["legacy_dedup", "legacy_ingame_cleanup"])
+def test_legacy_restore_reports_busy_only_to_trusted_callers(memory_client, monkeypatch, operation):
+    from services.chat_sync.writer import WriterBusy
+
+    client, _, _ = memory_client
+    restore = AsyncMock(side_effect=WriterBusy())
+    monkeypatch.setattr(f"app.memory_server.{operation}.restore", restore)
+    path = f"/internal/memory/Neko/{operation}/restore"
+    blocked = client.post(path, headers={"Origin": "http://127.0.0.1:48911"})
+    assert blocked.status_code == 403
+    restore.assert_not_awaited()
+
+    response = client.post(path)
+    restore.assert_awaited_once_with("Neko")
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    assert response.json() == {"detail": {"ok": False, "reason": "writer_busy"}}
+
+
 def test_record_surfaced_rejects_text_plain_and_missing_content_type(memory_client):
     client, runtime, _ = memory_client
     resp_text = client.post(

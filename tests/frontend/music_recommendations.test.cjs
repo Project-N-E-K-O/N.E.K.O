@@ -171,7 +171,7 @@ for (const error_code of ['feedback_capacity_reached','feedback_upload_capacity_
 }
 
 function loadChatHostPartForRevision(w, dom, legacyPath, initExport, revisionRoot) {
-    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const { runMigratedPartInContext, sharedSourcePath } = require(path.join(root, 'static/app-part-test-utils.cjs'));
     const revision = process.env.RECOMMENDATIONS_REVISION;
     if (!revision) {
         return runMigratedPartInContext(legacyPath, dom.getInternalVMContext(), { repoRoot: root })[initExport]();
@@ -209,13 +209,9 @@ function loadChatHostPartForRevision(w, dom, legacyPath, initExport, revisionRoo
         if (/\.(?:ts|tsx|js|mjs|cjs)$/.test(normalized)) {
             for (const match of content.matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)) {
                 const spec = match[1];
-                if (spec === '@neko/shared-contracts') {
-                    materializeRevFile('frontend/shared-contracts/index.ts');
-                } else if (spec.startsWith('@neko/shared-contracts/')) {
-                    const sub = spec.slice('@neko/shared-contracts/'.length);
-                    materializeRevFile(
-                        `frontend/shared-contracts/${/\.[a-z]+$/i.test(sub) ? sub : `${sub}.ts`}`,
-                    );
+                const shared = sharedSourcePath(spec);
+                if (shared) {
+                    materializeRevFile(path.posix.extname(shared) ? shared : shared + '.ts');
                 } else if (spec.startsWith('.')) {
                     const baseDir = path.posix.dirname(normalized);
                     const joined = path.posix.normalize(path.posix.join(baseDir, spec));

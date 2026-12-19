@@ -2,7 +2,7 @@ import { act } from '@testing-library/react';
 import ReactDOM from 'react-dom/client';
 import type { ChatWindowProps } from './App';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import ChatErrorBoundary from './ChatErrorBoundary';
+import ChatErrorBoundary from './ui/ChatErrorBoundary';
 import { dropInvalidChatMessageParts, parseChatWindowProps } from './message-schema';
 import { mount, unmount } from './mount';
 

@@ -21,6 +21,7 @@ Split out of the former monolithic ``main_routers/workshop_router.py``.
 
 from ._shared import logger, router
 from .meta import _write_deleted_character_tombstone
+from .ugc import _ITEM_STATE_SUBSCRIBED
 
 import os
 import json
@@ -28,6 +29,7 @@ import asyncio
 import threading
 import time
 from contextlib import suppress
+from typing import NamedTuple
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..shared_state import ensure_steamworks as get_steamworks, get_config_manager
@@ -36,6 +38,22 @@ from utils.config_manager import get_character_uid, get_reserved
 from utils.asyncio_retirement import await_retirement
 from utils.chat_avatar_store import ChatAvatarError, remove_record as remove_chat_avatar_record
 from utils.config_manager.storage_roots import chat_avatar_directory
+
+
+class _RetainedRequest(NamedTuple):
+    retry_at: float
+    unconfirmed_names: tuple[str, ...]
+
+
+# Only the event loop touches this table. Steam can invoke callbacks from
+# another thread and override an older callback when the next request is sent.
+_RETAINED_RETRY_SECONDS = 5.0
+_pending_retained: dict[int, _RetainedRequest] = {}
+
+
+def _forget_retained_request(item_id: int, owner: _RetainedRequest) -> None:
+    if _pending_retained.get(item_id) is owner:
+        del _pending_retained[item_id]
 
 
 _RESUME_RETRY_INITIAL_DELAY_SECONDS = 1.0
@@ -221,7 +239,7 @@ async def _release_workshop_character_handles(
     except asyncio.TimeoutError:
         logger.warning(
             f"取消订阅前置 release 总预算 {overall_timeout}s 超时"
-            f"（item_id={item_id}），视为全部 non-success 继续清理"
+            f"（item_id={item_id}），本轮保留关联角色和记忆"
         )
         return [(name, False, "overall_timeout") for name in candidate_names]
 
@@ -339,6 +357,17 @@ def _scan_workshop_folder_character_names(item_path: str | None) -> list[str]:
     return names
 
 
+def _subscription_state(steamworks, item_id: int) -> bool | None:
+    """An installed folder can outlive a subscription. Only Steam knows its state."""
+    try:
+        state = steamworks.Workshop.GetItemState(item_id)
+        if isinstance(state, int) and state >= 0:
+            return bool(state & _ITEM_STATE_SUBSCRIBED)
+    except Exception as exc:
+        logger.warning("无法确认工坊订阅状态，保留本地数据 (%s)", type(exc).__name__)
+    return None
+
+
 def _resolve_workshop_item_install_path(steamworks, item_id: int) -> str | None:
     """
     Best-effort resolution of a Workshop item's current install path on disk.
@@ -417,6 +446,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
     """
     steamworks = get_steamworks()
     released_derived_task_claims: dict[str, str] = {}
+    retain_local = False
     mutation_lock_acquired = False
     reserved_names: list[str] = []  # Character names reserved during transaction, blocking route admission.
 
@@ -568,16 +598,21 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
         reserved_names = confirmed_names
         begin_character_mutation(*reserved_names)
 
-        # Best-effort parallel prerelease of memory_server SQLite handles for candidates.
-        # Unlike delete_catgirl, unsubscribe may target inactive characters for which memory_server
-        # never held handles; /release_character returns non-success despite
-        # no file lock. Hard rejection would permanently block unsubscribe.
-        # Synchronous PermissionError retries are true fallback; warn only here.
-        #
-        # Parallel budget: 2.5s per call, 3s total, matching main_server shutdown.
-        # Multiple candidates reduce O(N×RT) to O(max(RT)); single candidate unchanged.
+        # A successful release fences periodic writes even when there is no SQLite
+        # handle to dispose. An ambiguous timeout still allows the Steam request,
+        # but we keep all roles belonging to this item together. Asset-only items
+        # skip the release phase entirely.
+        loop = asyncio.get_running_loop()
+        previous_request = _pending_retained.get(item_id_int)
         release_warnings: list[str] = []
-        if confirmed_names:
+        subscribed = True
+        if confirmed_names or previous_request:
+            subscribed = await asyncio.to_thread(_subscription_state, steamworks, item_id_int)
+        if previous_request:
+            release_warnings = [
+                name for name in confirmed_names if name in previous_request.unconfirmed_names
+            ]
+        elif confirmed_names and subscribed:
             try:
                 from ..characters_router import (
                     create_derived_task_claim_token,
@@ -602,14 +637,11 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 released_derived_task_claims,
             )
 
-            for name, ok, err in release_results:
-                if ok:
-                    continue
-                release_warnings.append(name)
-                logger.info(
-                    f"取消订阅前置 release: {name} 返回 non-success"
-                    f"{'（' + err + '）' if err else ''}，继续走清理流程"
-                )
+            acknowledged = {name for name, ok, _ in release_results if ok}
+            release_warnings = [name for name in confirmed_names if name not in acknowledged]
+            # Steam may have completed an earlier request during the release wait.
+            subscribed = await asyncio.to_thread(_subscription_state, steamworks, item_id_int)
+        retain_local = previous_request is not None or bool(release_warnings) or subscribed is not True
 
         # Synchronous memory/card/tombstone cleanup, matching DELETE /catgirl/{name}.
         # Finish before UnsubscribeItem so HTTP response immediately reports
@@ -627,9 +659,8 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             "cleaned_characters": [],
             "removed_memory_paths": [],
             "errors": [],
-            # Character names whose memory_server release returned non-success (diagnostics only,
-            # cleanup unaffected; usually no handle was held for them).
-            "release_warnings": list(release_warnings),
+            "release_warnings": release_warnings,
+            "retained_characters": [],
         }
 
         characters_mut = await config_mgr.aload_characters()
@@ -672,7 +703,27 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 "details": {"character_name": current_catgirl_now},
             }, status_code=400)
 
-        if candidate_names:
+        if retain_local:
+            cleanup_summary["retained_characters"] = [
+                name for name in confirmed_names
+                if _is_confirmed_workshop_character(characters_mut, name)
+            ]
+            if subscribed is False:
+                # Retrying a completed unsubscribe, even after a restart, must
+                # not convert a retained character into an ordinary deletion.
+                _pending_retained.pop(item_id_int, None)
+            if subscribed is False or (previous_request and loop.time() < previous_request.retry_at):
+                return {
+                    "success": True,
+                    "status": "already_unsubscribed" if subscribed is False else "accepted",
+                    "candidate_character_count": len(candidate_names),
+                    "cleanup_summary": cleanup_summary,
+                }
+            logger.warning(
+                "退订前未确认订阅状态或记忆释放，仅提交 Steam 请求，保留 %d 个关联角色及记忆",
+                len(cleanup_summary["retained_characters"]),
+            )
+        elif candidate_names:
             try:
                 from ..characters_router import (
                     _build_character_tombstones_state,
@@ -1142,8 +1193,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                         f"无法确认订阅状态，按仍订阅处理"
                     )
                     return True
-                state = sw.Workshop.GetItemState(item_id)
-                return bool(state & 1)  # EItemState.SUBSCRIBED = 1
+                return _subscription_state(sw, item_id) is not False
             except Exception as exc:
                 logger.warning(
                     f"perform_cleanup({item_id}): GetItemState 失败，"
@@ -1237,6 +1287,11 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             finally:
                 cleanup_in_progress.clear()
 
+        retained_request = (
+            _RetainedRequest(loop.time() + _RETAINED_RETRY_SECONDS, tuple(release_warnings))
+            if retain_local else None
+        )
+
         def unsubscribe_callback(result):
             """Callback of Steamworks UnsubscribeItem (runs on the Steam callback thread)."""
             callback_item_id = getattr(
@@ -1253,7 +1308,20 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 )
                 return
 
-            if getattr(result, 'result', None) == 1:  # k_EResultOK
+            result_code = getattr(result, 'result', None)
+            if retained_request is not None:
+                # Steam redirects even an earlier result to the latest callback.
+                # After a resend, only an observed unsubscribe can retire the
+                # safeguard. A first, explicit send failure is safe to retry.
+                failed_once = previous_request is None and result_code not in (None, 0, 1)
+                if callback_item_id and (failed_once or _subscription_state(steamworks, item_id_int) is False):
+                    with suppress(RuntimeError):  # The loop can close before Steam replies.
+                        loop.call_soon_threadsafe(_forget_retained_request, item_id_int, retained_request)
+            if result_code == 1:  # k_EResultOK
+                # Do not remove an installation still referenced by retained
+                # roles. Steam itself can remove its own files after unsubscribe.
+                if retain_local:
+                    return
                 logger.info(f"取消订阅成功回调: {item_id_int}，开始执行清理")
                 # Explicit Steam OK needs no GetItemState recheck; delete directly.
                 perform_cleanup(item_id_int, confirmed_unsubscribed=True)
@@ -1265,8 +1333,11 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                     f"不执行订阅文件夹清理"
                 )
 
-        # Call Steamworks UnsubscribeItem with callback.
+        # If local deletion was skipped, this is the first irreversible step.
+        commit_started.set()
         try:
+            if retained_request is not None:
+                _pending_retained[item_id_int] = retained_request
             steamworks.Workshop.UnsubscribeItem(
                 item_id_int, callback=unsubscribe_callback, override_callback=True
             )
@@ -1293,10 +1364,17 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 )
                 perform_cleanup(item_id_int)
 
-            cleanup_thread = threading.Thread(target=delayed_cleanup, daemon=True)
-            cleanup_thread.start()
+            if not retain_local:
+                cleanup_thread = threading.Thread(target=delayed_cleanup, daemon=True)
+                cleanup_thread.start()
 
         except Exception as e:
+            if retained_request is not None:
+                if previous_request is None:
+                    _forget_retained_request(item_id_int, retained_request)
+                else:
+                    # The failed resend says nothing about the previous call.
+                    _pending_retained[item_id_int] = previous_request
             # UnsubscribeItem call failure means Steam request unsent/unaccepted.
             # Never perform_cleanup: user remains subscribed, deleting local folder would
             # remove subscribed assets until Steam redownloads next time.
@@ -1321,7 +1399,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             "message": "取消订阅请求已被接受，正在处理中。实际结果将在后台异步完成。",
             "candidate_character_count": len(candidate_names),
             # Actual synchronous cleanup results (memory/card/tombstone deletion);
-            # Steam callback or five-second fallback deletes subscription folder.
+            # Retained roles require explicit cleanup after a failed release.
             "cleanup_summary": cleanup_summary,
         }
 
@@ -1339,13 +1417,19 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             _end_reservation(reserved_names)
         finally:
             if released_derived_task_claims:
-                await _finish_resume_preserving_cancellation(
-                    _resume_released_derived_tasks(
-                        config_mgr,
-                        released_derived_task_claims,
-                        item_id_int,
+                try:
+                    await _finish_resume_preserving_cancellation(
+                        _resume_released_derived_tasks(
+                            config_mgr,
+                            released_derived_task_claims,
+                            item_id_int,
+                        )
                     )
-                )
+                except Exception:
+                    # If roles were retained, Steam's response still stands.
+                    # Recovery retries these exact tokens only, never deletion.
+                    if not retain_local:
+                        raise
 
 
 def _end_reservation(names: list[str]) -> None:

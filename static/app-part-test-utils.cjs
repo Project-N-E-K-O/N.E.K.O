@@ -131,8 +131,8 @@ function resolveEsbuild(options = {}) {
 
     const searched = [];
 
-    // Tier 1: frontend/app-shell/package.json
-    // Tier 2: frontend/react-neko-chat/package.json (installed in CI frontend-contract (Node) job)
+    // Node walks from each consumer to the workspace root, so both nested
+    // and hoisted installs work. Explicit package overrides isolate source-only tests.
     for (const pkgPath of [appShellPkg, reactChatPkg]) {
         searched.push(pkgPath);
         if (!fs.existsSync(pkgPath)) {
@@ -178,7 +178,7 @@ function resolveEsbuild(options = {}) {
     throw new Error(
         'Unable to resolve "esbuild" for TypeScript test transpilation. '
         + `Searched: ${searched.join(' -> ')}. `
-        + 'Run "npm ci" in frontend/app-shell or frontend/react-neko-chat, or set NODE_PATH.'
+        + 'Run "npm ci" at the repository root, or set NODE_PATH.'
     );
 }
 
@@ -1909,16 +1909,27 @@ function readJsParts(directory, options = {}) {
 }
 
 
+// The VM and revision fixtures use the workspace source from the checkout
+// under test, even when Node could resolve another checkout's npm symlinks.
+function sharedSourcePath(specifier) {
+    const match = /^@neko\/(shared-contracts|shared-yui-guide)(?:\/(.*))?$/s.exec(specifier);
+    if (!match) return null;
+    const [, workspace, subpath = 'index.ts'] = match;
+    if (subpath.split(/[\\/]/).some(part => !part || part === '.' || part === '..')
+        || path.win32.isAbsolute(subpath)) {
+        throw new Error(`module import ${JSON.stringify(specifier)} escapes allowed root (frontend/${workspace})`);
+    }
+    return path.posix.join('frontend', workspace, subpath);
+}
+
+
 function resolveRelativeModuleFile(fromFile, specifier, repoRoot) {
     let basePath;
     let allowedRoot = repoRoot;
-    if (specifier === '@neko/shared-contracts') {
-        allowedRoot = path.join(repoRoot, 'frontend', 'shared-contracts');
-        basePath = path.join(allowedRoot, 'index.ts');
-    } else if (specifier.startsWith('@neko/shared-contracts/')) {
-        allowedRoot = path.join(repoRoot, 'frontend', 'shared-contracts');
-        const sub = specifier.slice('@neko/shared-contracts/'.length);
-        basePath = path.resolve(allowedRoot, sub);
+    const shared = sharedSourcePath(specifier);
+    if (shared) {
+        basePath = path.resolve(repoRoot, shared);
+        allowedRoot = path.join(repoRoot, ...shared.split('/').slice(0, 2));
         assertPathInsideDir(basePath, allowedRoot, `module import ${JSON.stringify(specifier)}`);
     } else if (specifier.startsWith('.')) {
         basePath = path.resolve(path.dirname(fromFile), specifier);
@@ -2003,6 +2014,11 @@ function runCjsModuleInVmContext(filePath, compiledCode, vmContext, options = {}
         const resolvedKey = path.resolve(resolved);
         if (cache.has(resolvedKey)) {
             return cache.get(resolvedKey).exports;
+        }
+        if (path.extname(resolvedKey) === '.json') {
+            const data = JSON.parse(fs.readFileSync(resolvedKey, 'utf8'));
+            cache.set(resolvedKey, { exports: data });
+            return data;
         }
         return executeFileInVmContext(resolved, vmContext, options, { forceCjsWrapper: true });
     };
@@ -2103,6 +2119,7 @@ module.exports = {
     runJsPartsInNewContext,
     loadDomainSourcesManifest,
     resolveEsbuild,
+    sharedSourcePath,
     supportsNodeTypeScriptTransform,
     transpileTsSource,
     resolveMigratedPartPath,

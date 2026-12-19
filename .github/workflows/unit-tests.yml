@@ -443,19 +443,17 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/plugin-manager/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         id: install
-        working-directory: frontend/plugin-manager
         run: npm ci
 
       - name: Run plugin-manager unit suite
         # 只排除 hosted/e2e（那是 playwright，另有 test:hosted:e2e 负责）。
         # 限定 src 是为了把 scripts/*.test.mjs 挡在外面 —— 它们是 node:test
         # 格式，由 test:hosted-script 单独跑，被 vitest 收进来只会报 no test suite。
-        working-directory: frontend/plugin-manager
-        run: npm run test:unit
+        run: npm run test:unit --workspace=frontend/plugin-manager
 
       - name: Typecheck
         # 这个包的类型检查此前没有任何 workflow 会跑：build-desktop.yml 用的是
@@ -471,18 +469,15 @@ jobs:
         # 依赖没装上就不跑：那时只会多一个「vue-tsc: not found」的红步骤。
         # job 名不改 —— 「Plugin manager vitest」是 main 的必过检查名。
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: frontend/plugin-manager
-        run: npm run type-check
+        run: npm run type-check --workspace=frontend/plugin-manager
 
       - name: Run hosted TSX checker script unit suite
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: frontend/plugin-manager
-        run: npm run test:hosted-script
+        run: npm run test:hosted-script --workspace=frontend/plugin-manager
 
       - name: Check built-in hosted TSX plugin surfaces
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        working-directory: frontend/plugin-manager
-        run: npm run check-hosted-tsx
+        run: npm run check-hosted-tsx --workspace=frontend/plugin-manager
 
   plugin-manager-e2e:
     name: Plugin manager boot e2e
@@ -506,10 +501,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: frontend/plugin-manager/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
-        working-directory: frontend/plugin-manager
         run: npm ci
 
       - name: Install Chromium for Playwright
@@ -520,13 +514,11 @@ jobs:
         # cache save.
         timeout-minutes: 9
         with:
-          playwright: npx --no-install playwright
-          working-directory: frontend/plugin-manager
+          playwright: npx --no-install --workspace=frontend/plugin-manager playwright
 
       - name: Run plugin-manager boot e2e suite
         # 25 条：布局几何 14 + 适配器 surface 2 + 启动壳/主题/Element Plus 等 9。
-        working-directory: frontend/plugin-manager
-        run: npm run test:boot:e2e
+        run: npm run test:boot:e2e --workspace=frontend/plugin-manager
 
   react-neko-chat-checks:
     name: React chat typecheck & vitest
@@ -552,19 +544,16 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/react-neko-chat/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
-        working-directory: frontend/react-neko-chat
         run: npm ci
 
       - name: Typecheck
-        working-directory: frontend/react-neko-chat
-        run: npm run typecheck
+        run: npm run typecheck --workspace=frontend/react-neko-chat
 
       - name: Run react-neko-chat unit suite
-        working-directory: frontend/react-neko-chat
-        run: npm test
+        run: npm run test --workspace=frontend/react-neko-chat
 
   app-shell-checks:
     if: github.event_name != 'pull_request'

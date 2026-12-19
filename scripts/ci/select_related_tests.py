@@ -41,6 +41,9 @@ Selection rules (the "trans" strategy validated offline on 150 merged PRs):
   their directory) appears as a whole file name in it, or in a test-tree
   module it imports - this catches tests that read static/, templates/ or
   workflow files instead of importing them.
+* An npm manifest or lockfile affects all consumers of the shared install.
+  Workspace sources also select tests of the bundles built from them,
+  including Python wrappers around JavaScript or TypeScript test scripts.
 * Files whose module-level ``pytestmark`` carries a shard marker
   (unit_fast / runtime / integration_serial / frontend_contract) belong to
   unit-test-shards.yml and are never selected here.
@@ -150,7 +153,22 @@ _IMPORT_MODULE_RE = re.compile(r"import_module\(\s*['\"]([\w.]+)['\"]")
 _DOTTED_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
 _TOKEN_RE = re.compile(r"[\w.\-]+")
 _GLOB_RE = re.compile(r"""['"]([^'"\n]*\*[^'"\n]*)['"]""")
-SCRIPT_SUFFIXES = (".js", ".mjs", ".cjs")
+SCRIPT_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+
+# Keep in sync with the root npm manifest and utils.frontend_outputs. The
+# selector runs before installation and must never import application code.
+FRONTEND_WORKSPACES = {
+    "frontend/app-shell",
+    "frontend/react-neko-chat",
+    "frontend/plugin-manager",
+    "frontend/shared-contracts",
+    "frontend/shared-yui-guide",
+}
+FRONTEND_SHARED_CONSUMERS = {
+    "frontend/shared-contracts": {"frontend/app-shell"},
+    "frontend/shared-yui-guide": {"frontend/app-shell", "frontend/plugin-manager"},
+    "frontend/shared/plugin-motifs": {"frontend/react-neko-chat", "frontend/plugin-manager"},
+}
 
 
 @dataclass
@@ -852,6 +870,14 @@ def _mentioning(index: RepoIndex, literal: tuple[str, ...]) -> set[str]:
         index.test_tree_tokens = {p: _tokens(text) for p, text in index.test_tree_text.items()}
     wanted = set(literal)
     found = {p for p, tokens in index.test_tree_tokens.items() if wanted <= tokens}
+    if literal == ("package.json",):
+        # The harness documents package.json and unrelated fixtures create
+        # their own nested manifests. Match direct root paths or a bare name.
+        manifest = re.compile(
+            r"""(?:\b\w*(?:root|repo)\s*[/,]|\b(?:Path|open)\s*\(|=)\s*['"](?:\./)?package\.json['"]""",
+            re.IGNORECASE,
+        )
+        return {p for p in found if manifest.search(index.test_tree_text[p])}
     generic_dir = any(part.lower() in GENERIC_DIRS or part == "docs" for part in literal[:-1])
     if len(literal) == 1 or (not literal[-1].endswith(".py") and not generic_dir):
         return found
@@ -881,6 +907,42 @@ def _data_dir_literal(rel: str) -> tuple[str, ...] | None:
         if len(part) >= MIN_LITERAL_LEN:
             return (part,)
     return None
+
+
+def _frontend_literals(changed: list[str]) -> set[tuple[str, ...]]:
+    """Include consumers that reference only a workspace, a helper or a built bundle."""
+    affected: set[str] = set()
+    names: set[str] = set()
+    literals: set[tuple[str, ...]] = set()
+    for rel in changed:
+        path = PurePosixPath(rel)
+        if path.name in {"package.json", "package-lock.json"} and (
+            not path.parent.name or path.parent.as_posix() in FRONTEND_WORKSPACES
+        ):
+            # A single npm install hoists dependencies across workspace boundaries.
+            # This includes deleting a former workspace-local lock.
+            affected.update(FRONTEND_WORKSPACES)
+            names.update({"package.json", "package-lock.json", "typescript", "jsdom"})
+            # Many backend tests name node_modules only as a directory to
+            # skip while walking the tree. Match the install command or tools.
+            literals.update({
+                ("npm", "ci"), ("npm.cmd", "ci"), ("npm", "install"),
+                ("node_modules", "bin"), ("package.json", "workspaces"),
+            })
+        elif rel.startswith("frontend/") and path.suffix.lower() not in {".md", ".rst"}:
+            for directory in FRONTEND_WORKSPACES | FRONTEND_SHARED_CONSUMERS.keys():
+                if rel.startswith(directory + "/"):
+                    affected.add(directory)
+                    affected.update(FRONTEND_SHARED_CONSUMERS.get(directory, ()))
+
+    if affected:
+        names.update(PurePosixPath(directory).name for directory in affected)
+        names.update({"frontend-builder", "Dockerfile", "Dockerfile.full", "build_frontend.sh", "build_frontend.bat"})
+    if "frontend/app-shell" in affected:
+        names.update({"neko-app-shell", "domain-sources.json", "app-part-test-utils.cjs", "flat-domain-source.cjs"})
+    if "frontend/react-neko-chat" in affected:
+        names.update({"neko-chat-window.iife.js", "neko-chat-window.css"})
+    return literals | {(name,) for name in names}
 
 
 def select(index: RepoIndex, changed: list[str]) -> Selection:
@@ -924,6 +986,11 @@ def select(index: RepoIndex, changed: list[str]) -> Selection:
     scoped_literal_seeds: set[str] = set()
     name_counts = Counter(PurePosixPath(p).name for p in index.modules.values())
     common_names = frozenset(n for n, count in name_counts.items() if count >= COMMON_NAME_COUNT)
+    literals = _frontend_literals(changed)
+    for literal in literals:
+        hits = _mentioning(index, literal)
+        literal_seeds |= hits
+        scoped_literal_seeds |= hits
     for rel in changed:
         scopes = set(conftest_scope.get(rel, ()))
         if PurePosixPath(rel).name in ("conftest.py", "__init__.py") and rel.startswith(TEST_ROOT + "/"):
@@ -943,6 +1010,7 @@ def select(index: RepoIndex, changed: list[str]) -> Selection:
             scoped_literal_seeds |= dir_hits
         literal = _literal_for(rel, common_names)
         if literal:
+            literals.add(literal)
             hits = _mentioning(index, literal)
             literal_seeds |= hits
             if not (is_test_module(rel) and rel.startswith(TEST_ROOT + "/")):
@@ -952,7 +1020,7 @@ def select(index: RepoIndex, changed: list[str]) -> Selection:
 
     # A wrapper may be a conftest or a helper it loads (an autouse fixture running a
     # script): then it scopes like any file such a conftest names.
-    wrappers = _script_wrappers(index, changed, common_names)
+    wrappers = _script_wrappers(index, changed, literals)
     literal_seeds |= wrappers
     scoped_literal_seeds |= wrappers
 
@@ -1006,18 +1074,16 @@ def shard_costs(index: RepoIndex, durations: dict[str, float]) -> tuple[dict[str
     return costs, "durations"
 
 
-def _script_wrappers(index: RepoIndex, changed: list[str], common_names: frozenset[str]) -> set[str]:
+def _script_wrappers(index: RepoIndex, changed: list[str], literals: set[tuple[str, ...]]) -> set[str]:
     """Python wrappers running a JavaScript test script that is, or reaches, a changed file.
 
     A script reaches a file it names (an ``import`` of ``../../static/x.mjs``),
     and the files the scripts it names reach (a shared harness).
     """
     touched = {rel for rel in changed if rel in index.script_tokens}
-    for rel in changed:
-        literal = _literal_for(rel, common_names)
-        if literal:
-            wanted = set(literal)
-            touched |= {s for s, tokens in index.script_tokens.items() if wanted <= tokens}
+    for literal in literals:
+        wanted = set(literal)
+        touched |= {s for s, tokens in index.script_tokens.items() if wanted <= tokens}
     frontier = set(touched)
     while frontier:
         names = {PurePosixPath(s).name for s in frontier}

@@ -6,9 +6,13 @@
 ```bash
 uv sync
 uv run playwright install chromium
+npm ci
+npm run build --workspace=frontend/app-shell
 ```
 
 ルートの `tests/conftest.py` も Chromium がない場合にインストールを試みますが、明示的な準備のほうが予測可能です。Playwright とこの Chromium は frontend／e2e テスト専用です。Playwright は開発用の依存関係であり、アプリケーション自身のブラウザー操作は、マシンにインストールされたブラウザーを直接操作するため、Playwright を使いません。`tests/api_keys.json` は commit しません。外部サービスを実際に呼ぶテストでのみ template から作成します。
+
+リポジトリのルートで `npm test` を実行すると 3 つのアプリをテストできます。型チェックには `npm run typecheck`、アプリシェルだけのテストには `npm run test --workspace=frontend/app-shell` を使います。アプリシェルを読み込むブラウザーテストの前に、上の手順で `static/dist/app-shell/` を生成してください。
 
 ## よく使うコマンド
 

@@ -1042,6 +1042,7 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
             pytest.fail(f"NEKO_PC_ROOT is missing {harness.relative_to(pc)}")
         pytest.skip("optional NEKOPC checkout is unavailable")
     source = harness.read_text(encoding="utf-8")
+    bridge_helper = ROOT / "tests/helpers/desktop-preload.cjs"
     helpers = "\n".join(
         opener + _block_after(source, opener) + "}"
         for opener in ("function createWindowHarness() {", "function createPetBridgeHarness() {")
@@ -1050,8 +1051,9 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
     run_script(r"""
         const {EventEmitter}=require('node:events'), Module=require('node:module'), pc=PC_ROOT;
         const {createPreloadLifecycle}=require(pc+'/src/preload/shared/lifecycle');
-        const {installPetWebSocketBridge}=require(pc+'/src/preload/bridges/pet-websocket-bridge');
-        const {installChatWebSocketBridge}=require(pc+'/src/preload/bridges/chat-websocket-bridge');
+        const {desktopBridgePath}=require(BRIDGE_HELPER);
+        const {installPetWebSocketBridge}=require(desktopBridgePath(pc,'pet','pet-websocket-bridge.js'));
+        const {installChatWebSocketBridge}=require(desktopBridgePath(pc,'chat','chat-websocket-bridge.js'));
         const channels=require(pc+'/src/ipc-channels'), ipcMain=new EventEmitter();
         const originalLoad=Module._load;
         let router;
@@ -1097,7 +1099,8 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
             full.proxy.close();pet.lifecycle.dispose();clients.forEach(item=>item.lifecycle.dispose());
             assert.equal(full.proxy.readyState,pet.RealWebSocket.CLOSED);
         })().catch(error=>{console.error(error);process.exitCode=1;});
-    """.replace("PC_ROOT", json.dumps(str(pc))).replace("HELPERS", helpers).replace("CALLBACK", callback))
+    """.replace("PC_ROOT", json.dumps(str(pc))).replace("BRIDGE_HELPER", json.dumps(str(bridge_helper)))
+        .replace("HELPERS", helpers).replace("CALLBACK", callback))
 
 
 def test_recovery_uses_builtin_service_instead_of_legacy_saved_origin():

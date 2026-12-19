@@ -1807,7 +1807,7 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.doesNotMatch(resistanceControllerBlock, /director\.interruptQualifyingMoveStreak \+= 1;/);
     assert.doesNotMatch(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_/);
     assert.match(pluginRuntimeSource, /return trackInterruptShakeMotion\(this\.interruptShakeMotion, point\) !== null/);
-    assert.match(pluginRuntimeSource, /RESISTANCE_VOICE_KEYS[\s\S]*?from '\.\.\/\.\.\/\.\.\/shared-yui-guide\/narration'/);
+    assert.match(pluginRuntimeSource, /RESISTANCE_VOICE_KEYS[\s\S]*?from '@neko\/shared-yui-guide\/narration'/);
     assert.match(pluginRuntimeSource, /if \(this\.interruptCount >= 4\)/);
     assert.match(pluginRuntimeSource, /const audioLocale = \['zh', 'en', 'ja', 'ko', 'ru'\]\.includes\(locale\) \? locale : 'en'/);
     assert.match(source, /const fileName = hasLocaleFile \? files\[locale\] : \(files\.en \|\| ''\);/);

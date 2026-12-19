@@ -34,8 +34,10 @@ src/
 
 ### 安装依赖
 
+下列命令均在仓库根目录执行。首次检出或根目录的 `package-lock.json` 更新后运行一次 `npm ci`，即可安装全部前端工作区依赖。已运行 `build_frontend` 脚本时可以跳过这一步。
+
 ```bash
-npm install
+npm ci
 ```
 
 ### 启动开发服务器
@@ -47,32 +49,34 @@ npm install
 允许列表中的网页可以读取主服务与插件服务共享的实例 token，只应添加受信任的开发页面。
 
 ```bash
-npm run dev
+npm run dev --workspace=frontend/plugin-manager
 ```
 
 ### 构建生产版本
 
 ```bash
-npm run build
+npm run build --workspace=frontend/plugin-manager
 ```
 
 ### 类型检查
 
 ```bash
-npm run type-check
+npm run type-check --workspace=frontend/plugin-manager
 ```
 
 ### 代码格式化
 
 ```bash
-npm run format
+npm run format --workspace=frontend/plugin-manager
 ```
+
+进入 `frontend/plugin-manager/` 后也可以省略 `--workspace` 参数。在根目录执行 `npm run build`、`npm test`、`npm run typecheck` 会分别构建、测试和检查三个应用。
 
 ## 配置
 
 ### API 配置
 
-在 `.env` 文件中配置 API 基础 URL：
+在 `frontend/plugin-manager/.env` 中设置 API 基础 URL。
 
 ```env
 VITE_API_BASE_URL=http://localhost:48916

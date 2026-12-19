@@ -8,48 +8,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import {
-    _cancelNekoIdleCat1EatAction,
-    _cancelNekoIdleCat1PlayAction,
-    _cancelNekoIdleCat1StretchAction,
-    _cancelNekoIdleCat1VisualAction,
-    _handleNekoIdleThoughtBubbleClick,
-} from '../cat-playground/idle-actions-and-audio';
-import {
-    _clearNekoIdleCat1QuestionMark,
-    _getNekoIdleReturnAssetUrl,
-    _getNekoIdleReturnAssetVersionSuffix,
-    _getNekoIdleThoughtBubbleBgAssetUrl,
-    _getNekoIdleThoughtBubbleItemAssetUrl,
-    _isNekoCatMindTransitionActive,
-    _isNekoGoodbyeIdleBallButton,
-    _isNekoIdleThoughtBubbleEventHit,
-    _normalizeNekoIdleReturnTier,
-} from '../cat-playground/idle-assets-and-question';
-import {
-    _applyNekoIdleCat1EdgePeekAfterDrag,
-    _cancelNekoIdleCat1Journey,
-    _finishNekoIdleReturnDragAction,
-    _getNekoIdleReturnButtonFromContainer,
-    _isNekoIdleCat1EdgePeekActive,
-    _restoreNekoIdleCat1EdgePeekBeforeDrag,
-} from '../cat-playground/idle-drag-and-subactions';
-import {
-    _applyNekoIdleReturnPresentation,
-    _dispatchNekoIdleReturnBallManualMove,
-    _finishNekoIdleHoverArtAfterPlayback,
-    _playNekoIdleHoverArt,
-    _readNekoAutoGoodbyeVisualTier,
-    _setNekoIdleHoverSource,
-} from '../cat-playground/idle-journey-and-presentation';
-import {
-    _dispatchNekoIdleReturnClickFromButton,
-    _guardNekoVisitCatReturn,
-    _handleNekoIdleCat1PlaygroundCatClick,
-    _isNekoIdleCat1PlaygroundEntryOrDropActive,
-    _isNekoIdleReturnCatDragMovement,
-    _prepareNekoIdleCat1PlaygroundBubbleInputHandoff,
-} from '../cat-playground/idle-playground';
-import {
     _NEKO_IDLE_RETURN_DEFAULT_Z_INDEX,
     _NEKO_IDLE_THOUGHT_BUBBLE_ASSET_URL,
     _NEKO_IDLE_THOUGHT_BUBBLE_ITEM_ASSET_URLS,
@@ -57,7 +15,57 @@ import {
     _NEKO_IDLE_TIER_CAT2,
     _NEKO_IDLE_TIER_CAT3,
 } from './constants';
-import { AvatarButtonMixin, _getNekoDesktopVirtualViewportSize } from './core';
+import { _cancelNekoIdleCat1Journey } from '../cat-playground/drag/journey-state';
+import {
+    _getNekoIdleReturnButtonFromContainer,
+    _isNekoIdleCat1EdgePeekActive,
+} from '../cat-playground/drag/return-controls';
+import {
+    _cancelNekoIdleCat1EatAction,
+    _cancelNekoIdleCat1PlayAction,
+    _cancelNekoIdleCat1StretchAction,
+    _cancelNekoIdleCat1VisualAction,
+    _handleNekoIdleThoughtBubbleClick,
+} from '../cat-playground/idle-actions-and-audio';
+import {
+    _applyNekoIdleCat1EdgePeekAfterDrag,
+    _finishNekoIdleReturnDragAction,
+    _restoreNekoIdleCat1EdgePeekBeforeDrag,
+} from '../cat-playground/idle-drag-and-subactions';
+import {
+    _dispatchNekoIdleReturnBallManualMove,
+    _readNekoAutoGoodbyeVisualTier,
+} from '../cat-playground/idle-journey-and-presentation';
+import { _isNekoCatMindTransitionActive } from '../cat-playground/interaction/action-events';
+import {
+    _getNekoIdleReturnAssetUrl,
+    _getNekoIdleReturnAssetVersionSuffix,
+    _getNekoIdleThoughtBubbleBgAssetUrl,
+    _getNekoIdleThoughtBubbleItemAssetUrl,
+    _isNekoGoodbyeIdleBallButton,
+    _isNekoIdleThoughtBubbleEventHit,
+    _normalizeNekoIdleReturnTier,
+} from '../cat-playground/interaction/assets-and-sound';
+import { _clearNekoIdleCat1QuestionMark } from '../cat-playground/interaction/question-mark';
+import { _applyNekoIdleReturnPresentation } from '../cat-playground/journey/presentation-bridge';
+import {
+    _finishNekoIdleHoverArtAfterPlayback,
+    _playNekoIdleHoverArt,
+    _setNekoIdleHoverSource,
+} from '../cat-playground/journey/walk';
+import {
+    _dispatchNekoIdleReturnClickFromButton,
+    _guardNekoVisitCatReturn,
+    _handleNekoIdleCat1PlaygroundCatClick,
+} from '../cat-playground/playground/runtime';
+import {
+    _isNekoIdleCat1PlaygroundEntryOrDropActive,
+    _isNekoIdleReturnCatDragMovement,
+    _prepareNekoIdleCat1PlaygroundBubbleInputHandoff,
+} from '../cat-playground/playground/scene';
+import { AvatarButtonMixin } from './core';
+import { _getNekoDesktopVirtualViewportSize } from './viewport';
+
 export function _getNekoIdleReturnDragGrabOffset(point?: any, rect?: any, coordinateSpace: any = 'virtual') {
     const useLocalSpace = coordinateSpace === 'local';
     const pointX = Number(point && (useLocalSpace ? point.localX : point.virtualX));

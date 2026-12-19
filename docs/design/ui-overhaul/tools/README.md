@@ -1,6 +1,8 @@
 # 检查和截图工具
 
-设计规范（`docs/design/ui-overhaul/00-design-language.md`）第五节「自查」里用到的检查，以及给界面截图的脚本。依赖仓库里现成的 Playwright（`frontend/plugin-manager/node_modules/playwright`）和系统里装的 Chrome，不用另外安装。脚本里的路径都按脚本自己的位置算，仓库放在哪都能跑。下文的命令都在仓库根目录下执行，写成 `node docs/design/ui-overhaul/tools/<脚本>`，简写成 `node tools/<脚本>`。
+这里收录了 `docs/design/ui-overhaul/00-design-language.md` 第五节的自查工具和截图脚本。在仓库根目录运行一次 `npm ci`，浏览器工具会从 `frontend/plugin-manager` 工作区加载 `@playwright/test`。大多数浏览器检查使用系统 Chrome。只运行 `design-lint.cjs` 的静态检查无需安装浏览器依赖。
+
+在仓库根目录执行 `node docs/design/ui-overhaul/tools/<脚本>`。下文的 `node tools/<脚本>` 是从 `docs/design/ui-overhaul/` 执行时的简写。
 
 除了 `design-lint.cjs`（不带 `--page`）、`palette-check.cjs` 和 `icon-sheet.cjs`，都要先起本地后端（`uv run python launcher.py`，端口 48911）。后端跑在别的地址时，用环境变量 `NEKO_UI_BASE` 指过去（`probe.cjs` 和借它开页面的脚本、`motion-audit.cjs` 认这个变量），例如 `NEKO_UI_BASE=http://127.0.0.1:48912 node tools/scroll-flash.cjs both`。
 

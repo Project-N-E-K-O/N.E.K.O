@@ -220,9 +220,9 @@ def test_add_js_parts_injects_built_bundle_and_refuses_missing_or_ts_sources(
     page = _FakePlaywrightPage()
 
     # Missing built bundle must fail loudly with build instructions.
-    with pytest.raises(AssertionError, match="cd frontend/app-shell && npm ci && npm run build"):
+    with pytest.raises(AssertionError, match="npm ci && npm run build --workspace frontend/app-shell"):
         add_js_parts(page, legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
-    with pytest.raises(AssertionError, match="cd frontend/app-shell && npm ci && npm run build"):
+    with pytest.raises(AssertionError, match="npm ci && npm run build --workspace frontend/app-shell"):
         add_migrated_domain_bundle(
             page, "ui", repo_root=tmp_path, manifest_path=manifest_path
         )
@@ -249,26 +249,133 @@ def test_add_js_parts_injects_built_bundle_and_refuses_missing_or_ts_sources(
     assert [arg for _, arg in page2.evaluations] == ["ui"]
 
 
-def test_node_test_utils_esbuild_three_tier_fallback_and_single_file_helpers(
-    tmp_path: Path,
-) -> None:
+def test_workspace_tool_resolution_honors_hoisting_and_package_overrides(tmp_path: Path) -> None:
+    """Exercise resolution separately from compilation, including in source-only CI."""
     node_path = shutil.which("node")
     if not node_path:
         pytest.skip("Node.js is required")
 
-    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
-    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
-    existing_pkg = None
-    existing_nm = None
-    if (app_shell_nm / "esbuild").exists():
-        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
-        existing_nm = app_shell_nm
-    elif (react_chat_nm / "esbuild").exists():
-        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
-        existing_nm = react_chat_nm
-    if existing_pkg is None or existing_nm is None:
-        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
+    shell = tmp_path / "frontend/app-shell"
+    chat = tmp_path / "frontend/react-neko-chat"
+    for package in (tmp_path, shell, chat):
+        package.mkdir(parents=True, exist_ok=True)
+        (package / "package.json").write_text('{"private": true}', encoding="utf-8")
 
+    # Fixture packages identify their install location. Compilation of the real
+    # TS leaves and shared modules below still uses esbuild or Node's own loader.
+    for root, label in ((tmp_path, "root"), (chat, "chat")):
+        dep = root / "node_modules/esbuild"
+        dep.mkdir(parents=True)
+        (dep / "index.js").write_text(
+            f"module.exports = {{ source: {json.dumps(label)}, transformSync() {{ throw Error('resolver only'); }} }};\n",
+            encoding="utf-8",
+        )
+    script = r"""
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+const repoRoot = __TMP_ROOT__;
+const missing = path.join(repoRoot, 'missing.json');
+const resolve = (opts = {}) => utils.resolveEsbuild({ repoRoot, nodePath: '', ...opts });
+assert.equal(resolve().source, 'root');
+assert.equal(resolve({ appShellPackageJson: missing }).source, 'chat');
+const disabled = { appShellPackageJson: missing, reactChatPackageJson: missing };
+assert.equal(resolve({ ...disabled, nodePath: path.join(repoRoot, 'node_modules') }).source, 'root');
+assert.throws(() => resolve(disabled), /Unable to resolve "esbuild".*npm ci.*repository root/);
+"""
+    script = script.replace("__UTILS__", json.dumps(str(REPO_ROOT / "static/app-part-test-utils.cjs")))
+    result = run_node_script(node_path, script.replace("__TMP_ROOT__", json.dumps(str(tmp_path))), rerun_safe=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+@pytest.fixture(scope="module")
+def node_with_ts() -> str:
+    """Node 22.12 needs esbuild. Later releases also support source-only checkouts."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required")
+    helper = json.dumps(str(REPO_ROOT / "static/app-part-test-utils.cjs"))
+    probe = run_node_script(
+        node,
+        f"const utils = require({helper});\n"
+        "if (typeof require('node:module').stripTypeScriptTypes !== 'function') {\n"
+        "  try { utils.resolveEsbuild(); } catch { process.exit(2); }\n"
+        "}",
+        rerun_safe=True,
+    )
+    if probe.returncode == 2:
+        pytest.skip("TypeScript execution requires esbuild or Node.js >=22.13.0")
+    assert probe.returncode == 0, probe.stderr or probe.stdout
+    return node
+
+
+def test_shared_workspace_sources_in_a_single_vm(tmp_path: Path, node_with_ts: str) -> None:
+    """Workspace imports use the checkout's TS, even without npm links or when a second repo has them."""
+    shell = tmp_path / "frontend/app-shell"
+    shell.mkdir(parents=True)
+    for workspace, file in (
+        ("shared-contracts", "index.ts"),
+        ("shared-contracts", "chat-surface-protocol.ts"),
+        ("shared-contracts", "desktop-contract.v1.json"),
+        ("shared-yui-guide", "protocol.ts"),
+    ):
+        target = tmp_path / "frontend" / workspace / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / "frontend" / workspace / file, target)
+
+    entry = shell / "entry.ts"
+    entry.write_text(
+        "import { GUIDE_EVENTS } from '@neko/shared-yui-guide/protocol';\n"
+        "import { GUIDE_EVENTS as relative } from '../shared-yui-guide/protocol.js';\n"
+        "import { CHAT_SURFACE_COMMAND_KINDS } from '@neko/shared-contracts/chat-surface-protocol';\n"
+        "import contract from '@neko/shared-contracts/desktop-contract.v1.json';\n"
+        "export const version = contract.version;\n"
+        "export const events = GUIDE_EVENTS;\n"
+        "export const shared = GUIDE_EVENTS === relative;\n"
+        "export const commands = CHAT_SURFACE_COMMAND_KINDS;\n",
+        encoding="utf-8",
+    )
+    (shell / "invalid.ts").write_text(
+        "export { CHAT_SURFACE_COMMAND_KINDS } from '@neko/shared-yui-guide/../shared-contracts/chat-surface-protocol';\n",
+        encoding="utf-8",
+    )
+    script = r"""
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const vm = require('node:vm');
+const utils = require(__UTILS__);
+const repoRoot = __TMP_ROOT__;
+const missing = path.join(repoRoot, 'missing.json');
+const variants = [{
+  repoRoot,
+  appShellPackageJson: path.join(__REPO__, 'frontend/app-shell/package.json'),
+  reactChatPackageJson: path.join(__REPO__, 'frontend/react-neko-chat/package.json'),
+}];
+if (typeof require('node:module').stripTypeScriptTypes === 'function') {
+  variants.push({repoRoot, appShellPackageJson: missing, reactChatPackageJson: missing, nodePath: ''});
+}
+for (const opts of variants) {
+  const context = vm.createContext({});
+  const result = utils.runMigratedPartInContext('frontend/app-shell/entry.ts', context, opts);
+  assert.equal(result.shared, true);
+  assert.equal(result.version, 1);
+  assert.equal(result.events.PLUGIN_DASHBOARD_READY_EVENT, 'neko:yui-guide:plugin-dashboard:ready');
+  assert.ok(result.commands.length > 0);
+  assert.throws(() => utils.runMigratedPartInContext('frontend/app-shell/invalid.ts', context, opts), /escapes allowed root/);
+  const guide = utils.runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', {}, {...opts, repoRoot: __REPO__});
+  assert.equal(guide.GUIDE_EVENTS.PLUGIN_DASHBOARD_READY_EVENT, result.events.PLUGIN_DASHBOARD_READY_EVENT);
+}
+"""
+    script = script.replace("__UTILS__", json.dumps(str(REPO_ROOT / "static/app-part-test-utils.cjs")))
+    script = script.replace("__REPO__", json.dumps(str(REPO_ROOT))).replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
+    result = run_node_script(node_with_ts, script, rerun_safe=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_node_test_utils_single_file_helpers(
+    tmp_path: Path,
+    node_with_ts: str,
+) -> None:
     # Build a synthetic migrated workspace under tmp_path with complex TypeScript syntax.
     ts_dir = tmp_path / "frontend" / "app-shell" / "src" / "sample"
     ts_dir.mkdir(parents=True)
@@ -371,59 +478,16 @@ const utils = require(__UTILS__);
 
 const tmpRoot = __TMP_ROOT__;
 const manifestPath = __MANIFEST__;
-const existingPkg = __EXISTING_PKG__;
-const existingNm = __EXISTING_NM__;
-const missingPkg = path.join(tmpRoot, 'does-not-exist', 'package.json');
+const packages = {
+  appShellPackageJson: path.join(__REPO__, 'frontend/app-shell/package.json'),
+  reactChatPackageJson: path.join(__REPO__, 'frontend/react-neko-chat/package.json'),
+};
 
-// 1. Tier 2 fallback (Tier 1 missing -> Tier 2 resolves esbuild).
-const tier2Esbuild = utils.resolveEsbuild({
-  appShellPackageJson: missingPkg,
-  reactChatPackageJson: existingPkg,
-  nodePath: '',
-});
-assert.equal(typeof tier2Esbuild.transformSync, 'function');
-
-// 2. Tier 3 fallback (Tier 1 & Tier 2 missing -> NODE_PATH resolves esbuild).
-const tier3Esbuild = utils.resolveEsbuild({
-  appShellPackageJson: missingPkg,
-  reactChatPackageJson: missingPkg,
-  nodePath: existingNm,
-});
-assert.equal(typeof tier3Esbuild.transformSync, 'function');
-
-// 3. All 3 tiers missing -> explicit diagnostic error.
-assert.throws(
-  () => utils.resolveEsbuild({
-    appShellPackageJson: missingPkg,
-    reactChatPackageJson: missingPkg,
-    nodePath: '',
-  }),
-  /Unable to resolve "esbuild"/
-);
-
-// 4. Directory-level runJsPartsInNewContext with forced Tier 2 fallback & relative TS import.
 const dirCtx = { window: {} };
-utils.runJsPartsInNewContext(
-  path.join(tmpRoot, 'static', 'app', 'sample-domain'),
-  dirCtx,
-  {
-    repoRoot: tmpRoot,
-    manifestPath,
-    appShellPackageJson: missingPkg,
-    reactChatPackageJson: existingPkg,
-    nodePath: '',
-  }
-);
+const opts = { repoRoot: tmpRoot, manifestPath, ...packages };
+utils.runJsPartsInNewContext(path.join(tmpRoot, 'static', 'app', 'sample-domain'), dirCtx, opts);
 assert.equal(dirCtx.__computed, 36);
 
-// 5. Single-file helpers: resolveMigratedPartPath, readMigratedPartSource, runMigratedPartInContext.
-const opts = {
-  repoRoot: tmpRoot,
-  manifestPath,
-  appShellPackageJson: missingPkg,
-  reactChatPackageJson: existingPkg,
-  nodePath: '',
-};
 const resolvedMain = utils.resolveMigratedPartPath('static/app/sample-domain/main.js', opts);
 assert.ok(resolvedMain.endsWith(path.join('sample', 'main.ts')));
 
@@ -471,8 +535,7 @@ const bareExports = utils.runMigratedPartInContext(
     repoRoot: tmpRoot,
     manifestPath,
     appShellPackageJson: path.join(tmpRoot, 'frontend', 'app-shell', 'package.json'),
-    reactChatPackageJson: existingPkg,
-    nodePath: '',
+    reactChatPackageJson: packages.reactChatPackageJson,
   }
 );
 assert.equal(bareExports.depValue, 42);
@@ -480,10 +543,9 @@ assert.equal(bareExports.depValue, 42);
         .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
         .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
         .replace("__MANIFEST__", json.dumps(str(manifest_path)))
-        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
-        .replace("__EXISTING_NM__", json.dumps(str(existing_nm)))
+        .replace("__REPO__", json.dumps(str(REPO_ROOT)))
     )
-    result = run_node_script(node_path, node_script, rerun_safe=True)
+    result = run_node_script(node_with_ts, node_script, rerun_safe=True)
     assert result.returncode == 0, result.stderr or result.stdout
 
 
@@ -527,7 +589,11 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     assert tuple(maintain.APP_SHELL_REQUIRED_FILES) == EXPECTED_APP_SHELL_BUNDLES
 
     # Partial static/dist/app-shell directory (missing init.js) must be rejected by output_hashes.
-    for rel in ("static/react/neko-chat/a.js", "frontend/plugin-manager/dist/a.js"):
+    for rel in (
+        "static/react/neko-chat/neko-chat-window.iife.js",
+        "static/react/neko-chat/neko-chat-window.css",
+        "frontend/plugin-manager/dist/index.html",
+    ):
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("ok", encoding="utf-8")
@@ -553,19 +619,34 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     assert "frontend/shared-contracts" in nonascii.BUNDLED_ROOTS
     assert "frontend/shared-yui-guide" in nonascii.BUNDLED_ROOTS
 
-    build_desktop = (REPO_ROOT / ".github" / "workflows" / "build-desktop.yml").read_text(encoding="utf-8")
-    assert "cd ../app-shell" in build_desktop
+    workflows = REPO_ROOT / ".github" / "workflows"
+    build_shell = "npm run build --workspace=frontend/app-shell"
+    for name in ("build-desktop.yml", "build-desktop-linux.yml"):
+        desktop = yaml.safe_load((workflows / name).read_text(encoding="utf-8"))
+        steps = desktop["jobs"]["build-python"]["steps"]
+        build = next(step for step in steps if step.get("name") == "Build production frontend projects")
+        assert "working-directory" not in build
+        assert "./build_frontend.sh" in build["run"]
+        assert "bash scripts/verify_frontend_build.sh" in build["run"]
+        # Linux delegates installation to build_frontend.sh. The cross-platform
+        # job installs once on its other branch and keeps the original order.
+        commands = [line.strip() for line in build["run"].splitlines() if line.strip().startswith("npm ")]
+        if name == "build-desktop.yml":
+            assert commands == [
+                "npm ci",
+                "npm run build-only --workspace=frontend/plugin-manager",
+                "npm run build --workspace=frontend/react-neko-chat",
+                build_shell,
+            ]
+        else:
+            assert commands == []
 
-    shards = yaml.safe_load(
-        (REPO_ROOT / ".github" / "workflows" / "unit-test-shards.yml").read_text(encoding="utf-8")
-    )
+    shards = yaml.safe_load((workflows / "unit-test-shards.yml").read_text(encoding="utf-8"))
     for job_id in ("cat-basic-interactions-browser", "minimized-message-bubble-browser"):
         steps = shards["jobs"][job_id]["steps"]
-        assert any(
-            step.get("working-directory") == "frontend/app-shell"
-            and "npm run build" in step.get("run", "")
-            for step in steps
-        ), f"{job_id} must build frontend/app-shell before Chromium browser tests"
+        commands = [step.get("run", "") for step in steps]
+        browser = next(i for i, command in enumerate(commands) if "python -m pytest" in command)
+        assert commands.index("npm ci") < commands.index(build_shell) < browser, job_id
 
     unit_wf = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "unit-tests.yml").read_text(encoding="utf-8")
@@ -580,15 +661,24 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     on_cfg = pr_wf.get("on", pr_wf.get(True))
     assert "workflow_call" in on_cfg
     steps = pr_wf["jobs"]["app-shell-checks"]["steps"]
-    commands = [step["run"] for step in steps if step.get("working-directory") == "frontend/app-shell"]
+    commands = [step["run"] for step in steps if step.get("run", "").startswith(("npm ", "node "))]
     assert commands == [
-        "npm ci", "npm run typecheck", "npm run check:playground", "npm test",
-        "node --test scripts/check-entrypoints.test.mjs", "npm run build", "node scripts/check-entrypoints.mjs",
+        "npm ci",
+        "npm ls --all > /dev/null",
+        "npm run typecheck --workspace=frontend/app-shell",
+        "npm run check:playground --workspace=frontend/app-shell",
+        "npm run test --workspace=frontend/app-shell",
+        "node --test frontend/app-shell/scripts/check-entrypoints.test.mjs",
+        build_shell,
+        "node frontend/app-shell/scripts/check-entrypoints.mjs",
     ]
     emitted = next(step["run"] for step in steps if "static/dist/app-shell/$file" in step.get("run", ""))
     for filename in EXPECTED_APP_SHELL_BUNDLES:
         assert filename in emitted
-    assert "frontend/app-shell/**" in on_cfg["pull_request"]["paths"]
+    assert {
+        "package.json", "package-lock.json", "frontend/plugin-manager/package.json",
+        "frontend/app-shell/**", "frontend/react-neko-chat/**",
+    } <= set(on_cfg["pull_request"]["paths"])
     assert "frontend/shared-contracts/**" in on_cfg["pull_request"]["paths"]
     assert "frontend/shared-yui-guide/**" in on_cfg["pull_request"]["paths"]
 
@@ -601,7 +691,7 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
         assert "COPY frontend/app-shell /src/frontend/app-shell" in dockerfile_text, (
             f"docker/{dockerfile_name} must copy frontend/app-shell into frontend-builder"
         )
-        assert "WORKDIR /src/frontend/app-shell\nRUN npm ci && npm run build" in dockerfile_text, (
+        assert "npm run build --workspace frontend/app-shell" in dockerfile_text, (
             f"docker/{dockerfile_name} must build frontend/app-shell in frontend-builder"
         )
         assert (
@@ -694,21 +784,8 @@ def test_add_js_parts_rejects_invalid_domains_entries(
 
 def test_node_run_js_parts_preserves_shared_module_singleton_and_js_ext_remap_and_bounds(
     tmp_path: Path,
+    node_with_ts: str,
 ) -> None:
-    node_path = shutil.which("node")
-    if not node_path:
-        pytest.skip("Node.js is required")
-
-    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
-    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
-    existing_pkg = None
-    if (app_shell_nm / "esbuild").exists():
-        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
-    elif (react_chat_nm / "esbuild").exists():
-        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
-    if existing_pkg is None:
-        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
-
     ts_dir = tmp_path / "frontend" / "app-shell" / "src" / "singleton"
     ts_dir.mkdir(parents=True)
     (ts_dir / "shared.ts").write_text(
@@ -773,12 +850,11 @@ const utils = require(__UTILS__);
 
 const tmpRoot = __TMP_ROOT__;
 const manifestPath = __MANIFEST__;
-const existingPkg = __EXISTING_PKG__;
 const opts = {
   repoRoot: tmpRoot,
   manifestPath,
-  appShellPackageJson: existingPkg,
-  reactChatPackageJson: existingPkg,
+  appShellPackageJson: path.join(__REPO__, 'frontend/app-shell/package.json'),
+  reactChatPackageJson: path.join(__REPO__, 'frontend/react-neko-chat/package.json'),
   nodePath: '',
 };
 
@@ -804,29 +880,16 @@ assert.throws(
         .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
         .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
         .replace("__MANIFEST__", json.dumps(str(manifest_path)))
-        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
+        .replace("__REPO__", json.dumps(str(REPO_ROOT)))
     )
-    result = run_node_script(node_path, node_script, rerun_safe=True)
+    result = run_node_script(node_with_ts, node_script, rerun_safe=True)
     assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_partial_migration_without_parts_manifest_keeps_remaining_sorted_js_and_skips_coexisting_mapped_js(
     tmp_path: Path,
+    node_with_ts: str,
 ) -> None:
-    node_path = shutil.which("node")
-    if not node_path:
-        pytest.skip("Node.js is required")
-
-    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
-    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
-    existing_pkg = None
-    if (app_shell_nm / "esbuild").exists():
-        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
-    elif (react_chat_nm / "esbuild").exists():
-        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
-    if existing_pkg is None:
-        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
-
     ts_file = tmp_path / "frontend" / "app-shell" / "src" / "avatar" / "migrated.ts"
     ts_file.parent.mkdir(parents=True)
     ts_file.write_text(
@@ -926,8 +989,8 @@ const utils = require(__UTILS__);
 const opts = {
   repoRoot: __TMP_ROOT__,
   manifestPath: __MANIFEST__,
-  appShellPackageJson: __EXISTING_PKG__,
-  reactChatPackageJson: __EXISTING_PKG__,
+  appShellPackageJson: path.join(__REPO__, 'frontend/app-shell/package.json'),
+  reactChatPackageJson: path.join(__REPO__, 'frontend/react-neko-chat/package.json'),
   nodePath: '',
 };
 const legacyDir = __LEGACY_DIR__;
@@ -947,10 +1010,10 @@ assert.throws(() => utils.runJsPartsInNewContext(legacyDir, { window: {} }, badO
         .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
         .replace("__MANIFEST__", json.dumps(str(manifest_path)))
         .replace("__BAD_MANIFEST__", json.dumps(str(bad_manifest_path)))
-        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
+        .replace("__REPO__", json.dumps(str(REPO_ROOT)))
         .replace("__LEGACY_DIR__", json.dumps(str(legacy_dir)))
     )
-    node_result = run_node_script(node_path, node_script, rerun_safe=True)
+    node_result = run_node_script(node_with_ts, node_script, rerun_safe=True)
     assert node_result.returncode == 0, node_result.stderr or node_result.stdout
 
 

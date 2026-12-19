@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
 const {
-  readAvatarPartSource,
+  bindAvatarCallbacks, readAvatarPartSource,
   extractFunctionSource,
 } = require('./_avatar_base_vm_helper.cjs');
 
@@ -123,6 +123,7 @@ test('journey-local play and stretch report only their own completion feedback',
     _setNekoIdleCat1Classes: () => {},
   };
   vm.createContext(context);
+  bindAvatarCallbacks(context);
   vm.runInContext(sourceBetween(
     journeyPath,
     'function _completeNekoIdleCat1JourneyStretch',
@@ -303,6 +304,11 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
     actionsPath,
     'function _getNekoIdleCat1StretchActionState',
     'function _getNekoIdleCat1PlayActionState'
+  ), context);
+  vm.runInContext(sourceBetween(
+    actionsPath,
+    'function _setNekoIdleCat1StretchActionClass',
+    'function _setNekoIdleCat1PlayActionClass'
   ), context);
   vm.runInContext(extractFunctionSource(readAvatarPartSource(actionsPath), 'initIdleActionsAndAudio'), context);
   context.initIdleActionsAndAudio();

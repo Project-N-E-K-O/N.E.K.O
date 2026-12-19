@@ -1,6 +1,6 @@
 // Usage: node mockshot.cjs <outDir> <htmlFile> <w>x<h> name=query [name=query ...]
 const path = require('path'); const fs = require('fs');
-const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
+const { chromium } = require('./playwright.cjs');
 (async () => {
   const [outDir, file, size, ...shots] = process.argv.slice(2);
   const [w, h] = size.split('x').map(Number);

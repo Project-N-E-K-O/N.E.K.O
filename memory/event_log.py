@@ -1274,8 +1274,11 @@ class EventLog:
         sync_load_view: SyncLoadView,
         sync_mutate_view: SyncMutateView,
         sync_save_view: SyncSaveView,
+        commit=None,
     ) -> str:
-        return await asyncio.to_thread(
+        # Fact votes fence the entire journal transaction, including append.
+        submit = commit if commit is not None else asyncio.to_thread
+        return await submit(
             self.record_and_save, name, event_type, payload,
             sync_load_view=sync_load_view,
             sync_mutate_view=sync_mutate_view,

@@ -8,7 +8,7 @@ from tests.node_harness import run_node_stdin
 
 @cache
 def chat_host_fixture() -> bytes:
-    """Build in memory with the same aliases, target and IIFE format as app-shell."""
+    """Build in memory with the app-shell workspace's Vite configuration."""
     # The stdin entry resolves both imports relative to the app-shell package.
     return run_node_stdin(
         "node",

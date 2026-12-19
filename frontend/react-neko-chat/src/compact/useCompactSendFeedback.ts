@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { readCompactMotionMs } from '../compactMotion';
+import { readCompactMotionMs } from './compactMotion';
 import { getCompactPreviewTurnKey, type CompactMessagePreview } from './message-preview';
 import type { CompactCaption } from './useCompactCaption';
 

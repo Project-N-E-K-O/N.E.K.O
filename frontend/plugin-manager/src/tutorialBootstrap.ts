@@ -1,6 +1,6 @@
 import type { startPluginDashboardTutorial as StartTutorial } from './yui-guide-runtime'
 import { retryableModule } from './utils/retryableModule'
-import { DASHBOARD_EVENT_PREFIX, GUIDE_EVENTS, hasPendingDashboardHandoff } from '../../shared-yui-guide/protocol'
+import { DASHBOARD_EVENT_PREFIX, GUIDE_EVENTS, hasPendingDashboardHandoff } from '@neko/shared-yui-guide/protocol'
 
 const desktopEvents = [
   GUIDE_EVENTS.DESKTOP_PLUGIN_DASHBOARD_INTERRUPT_ACK_EVENT,

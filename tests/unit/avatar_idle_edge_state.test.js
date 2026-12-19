@@ -312,6 +312,7 @@ function createDragEndHarness({ transferredAnchor = '' } = {}) {
         '_dispatchNekoIdleCat1EdgePeekAfterDragObservation',
         '_scheduleNekoIdleCat1JourneySyncForContainer'
     ]);
+    vm.runInContext(readFunction(journeySourcePath, 'observeIdleChatSurfaces'), context);
     vm.runInContext(readFunction(journeySourcePath, '_ensureNekoIdleReturnPresentationBridge'), context);
     vm.runInContext('_ensureNekoIdleReturnPresentationBridge()', context);
     context.targetContainer = fixture.container;

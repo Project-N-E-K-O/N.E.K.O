@@ -4,7 +4,7 @@ import {
   DEFAULT_ACTIVE_AVATAR_TOOL_IDS,
   MAX_ACTIVE_AVATAR_TOOLS,
   sanitizeAvatarToolIds,
-} from '../avatarTools';
+} from './selection';
 import {
   AVATAR_TOOL_DEFINITIONS,
   AVATAR_TOOL_REGISTRY,

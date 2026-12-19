@@ -67,7 +67,7 @@ def _shared_identity(identity):
     return match.group(1) if match else None
 
 
-def commit(directory, queue_key, brought_ids, held_back, added, proof_key):
+def commit(directory, queue_key, brought_ids, held_back, added, proof_key, *, before_settle=None):
     """Drop what this round settled, keep what still waits and add the new waiters.
 
     Returns (identities still waiting, shared identities of settled candidates).
@@ -85,6 +85,16 @@ def commit(directory, queue_key, brought_ids, held_back, added, proof_key):
     kept = ([row for row in entries if row['id'] not in gone and row['id'] not in retry]
             + [row for row in entries if row['id'] in retry])
     kept += [{'id': uuid4().hex, 'key': list(queue_key), 'candidate': candidate} for candidate in added]
+    waiting = {identity for row in kept for identity in row['candidate'].get(proof_key, {}).get('source_message_ids', [])}
+    # One message can yield several facts: it is read only once none of them still waits.
+    done = [identity for row in settled
+            for identity in map(_shared_identity, row['candidate'].get(proof_key, {}).get('source_message_ids', []))
+            if identity and f'sync:{identity}' not in waiting]
+    completed = list(dict.fromkeys(done))
+    if completed and before_settle is not None:
+        # A progress/marker failure must leave the original evidence available
+        # for the next review. Re-reading a settled row is safe after a crash.
+        before_settle(completed)
     if [row['id'] for row in kept] != [row['id'] for row in entries]:
         if not readable and path.exists():
             # Never overwrite what could not be read; keep it for a person to look at.
@@ -94,9 +104,4 @@ def commit(directory, queue_key, brought_ids, held_back, added, proof_key):
             atomic_write_json(path, {'version': 1, 'entries': kept}, ensure_ascii=False, indent=2)
         else:
             path.unlink(missing_ok=True)
-    waiting = {identity for row in kept for identity in row['candidate'].get(proof_key, {}).get('source_message_ids', [])}
-    # One message can yield several facts: it is read only once none of them still waits.
-    done = [identity for row in settled
-            for identity in map(_shared_identity, row['candidate'].get(proof_key, {}).get('source_message_ids', []))
-            if identity and f'sync:{identity}' not in waiting]
-    return waiting, list(dict.fromkeys(done))
+    return waiting, completed

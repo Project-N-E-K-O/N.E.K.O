@@ -673,7 +673,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 
 ## 五、自查
 
-工具都在 `docs/design/ui-overhaul/tools/`，用仓库里现成的 Playwright（`frontend/plugin-manager/node_modules/playwright`）和系统里的 Chrome，不用另外安装。除了 `design-lint`（不带 `--page`）和 `palette-check`，都要先起本地后端（端口 48911）；它们只读页面，不建聊天连接、不改真实设置。用法细节见 `docs/design/ui-overhaul/tools/README.md`。
+工具位于 `docs/design/ui-overhaul/tools/`。在仓库根目录运行 `npm ci` 后，浏览器工具会从 `frontend/plugin-manager` 工作区加载 Playwright，默认使用系统 Chrome。`design-lint`（不带 `--page`）、`palette-check` 和 `icon-sheet` 可离线检查。其余工具需要先启动本地后端（端口 48911）。它们只读页面，不建立聊天连接，也不改真实设置。用法见 `docs/design/ui-overhaul/tools/README.md`。
 
 ### 5.1 每个检查查什么
 

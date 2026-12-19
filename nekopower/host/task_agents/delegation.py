@@ -26,6 +26,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from nekopower.host import task_agents as _task_agents_facade
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, PermissionDecision
@@ -1807,7 +1808,19 @@ class DelegationMixin:
         current = self._paths.session_dir(commission.id, commission.project)
         if recorded is None:
             return current
-        if not _has_transcript(recorded) and _has_transcript(current):
+        if recorded == current:
+            return recorded
+
+        def has_record(directory: Any) -> bool:
+            # A stale transcript left by a previous runtime must not mask the
+            # current owner's receipt after the session folder has moved.
+            if not getattr(commission, "runtime", None):
+                return _has_transcript(directory)
+            return self._runtimes.session_owner(
+                commission, directory, _task_agents_facade._begun_in,
+            ) is not None
+
+        if not has_record(recorded) and has_record(current):
             return current
         if not recorded.exists() and _has_files(current):
             # Moved by hand as above, and what was said there has been

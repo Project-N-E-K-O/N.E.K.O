@@ -1117,14 +1117,8 @@ test('CAT1 cursor polling keeps global coordinates while the Niri Pet crop expan
 });
 
 test('CAT1 movement paths never consume cropped container rects directly', () => {
-    const journey = readMigratedPartSource(
-        'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js',
-        { repoRoot: projectRoot }
-    );
-    const drag = readMigratedPartSource(
-        'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js',
-        { repoRoot: projectRoot }
-    );
+    const journey = readAvatarPartSource('idle-journey-and-presentation.js', { raw: true });
+    const drag = readAvatarPartSource('idle-drag-and-subactions.js', { raw: true });
 
     assert.doesNotMatch(journey, /(?:catRect|currentRect|containerRect|const rect) = container\.getBoundingClientRect\(\)/);
     assert.match(journey, /const catRect = _getNekoDesktopVirtualElementRect\(container\);/);
@@ -1132,10 +1126,7 @@ test('CAT1 movement paths never consume cropped container rects directly', () =>
 });
 
 test('CAT1 return click publishes the virtual rect used by model restore', () => {
-    const source = readMigratedPartSource(
-        'static/avatar/avatar-ui-buttons/idle-playground.js',
-        { repoRoot: projectRoot }
-    );
+    const source = readAvatarPartSource('idle-playground.js', { raw: true });
 
     assert.match(
         source,
