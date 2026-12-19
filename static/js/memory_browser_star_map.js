@@ -72,6 +72,8 @@
     const FIGURE_WIDTH_MIN_SHARE = 0.24;
     // 镜头再近，画也不超过这么宽（像素）：再大就是它在前面、星在后面了。
     const FIGURE_WIDTH_LARGEST = 340;
+    // 也不超过画布短边的这么多：上面或者下面总留得出写名字的地方。
+    const FIGURE_WIDTH_LARGEST_SHARE = 0.66;
     // 平时、当前星团各有多不透明。晴窗的剪纸是整块的颜色，比星辉的细线更抢眼，要更淡。
     const FIGURE_ALPHA_DAY = 0.13;
     const FIGURE_ALPHA_DAY_CURRENT = 0.38;
@@ -84,6 +86,8 @@
     const FIGURE_LARGE_STROKE = 0.5;
     // 星团的名字离画的正中至少这么远（占画高的比例），不写在画上。
     const FIGURE_NAME_CLEAR = 0.42;
+    // 名字被画布的边挤回来一点没关系；挤得只剩这么多（占上面那段距离的比例），就写到画的另一头去。
+    const FIGURE_NAME_SQUEEZE = 0.8;
     // 存下来的那张图有多宽（像素，再乘设备像素比）：比最宽的时候大一点，贴上去不发虚。
     const FIGURE_BITMAP_WIDTH = 360;
     // 贴纸的格子（140×120），和样式库 .nk-sticker 的宽高比是一对。
@@ -844,8 +848,9 @@
 
         // 一团星背后的画现在摆在哪：{ x, y, width, height }，x、y 是正中（星团外框的正中）。
         function figureBox(left, top, right, bottom, w, h) {
-            const least = Math.min(FIGURE_WIDTH_MIN, Math.min(w, h) * FIGURE_WIDTH_MIN_SHARE) * Math.min(1, scale);
-            const most = Math.min(FIGURE_WIDTH_LARGEST, FIGURE_WIDTH_MAX * scale);
+            const shorter = Math.min(w, h);
+            const least = Math.min(FIGURE_WIDTH_MIN, shorter * FIGURE_WIDTH_MIN_SHARE) * Math.min(1, scale);
+            const most = Math.min(FIGURE_WIDTH_LARGEST, shorter * FIGURE_WIDTH_LARGEST_SHARE, FIGURE_WIDTH_MAX * scale);
             const width = Math.max(least, Math.min(most, Math.max(right - left, bottom - top) * FIGURE_FILL));
             return { x: (left + right) / 2, y: (top + bottom) / 2, width: width, height: width * FIGURE_ASPECT };
         }
@@ -951,7 +956,10 @@
                     const reach = box.height * FIGURE_NAME_CLEAR + size / 2;
                     above = Math.min(above, middle - reach);
                     below = Math.max(below, middle + reach);
-                    places = [above, below, middle];
+                    const beside = [above, below].filter(function (y) {
+                        return Math.abs(settle(y) - middle) >= reach * FIGURE_NAME_SQUEEZE;
+                    });
+                    places = (beside.length ? beside : [above, below]).concat(middle);
                 }
                 const open = places.filter(function (y) { return !reservedAt(x, settle(y)); });
                 let nameX = x;

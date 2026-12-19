@@ -15,7 +15,7 @@ const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const CENTERS = JSON.parse(read('docs/design/ui-overhaul/tools/sticker-centers.json'));
 const W = 560, H = 300;
 
-function openPage() {
+function openPage([width, height] = [W, H]) {
     const { window } = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', {
         runScripts: 'outside-only', pretendToBeVisual: true,
     });
@@ -46,6 +46,10 @@ function openPage() {
             };
         }
         return canvas.stubContext;
+    };
+    const measured = window.Element.prototype.getBoundingClientRect;
+    window.Element.prototype.getBoundingClientRect = function () {
+        return this.classList.contains('starmap-stage') ? new window.DOMRect(0, 0, width, height) : measured.call(this);
     };
     window.Image = class {
         set src(url) {
@@ -189,6 +193,52 @@ test('a cluster with a picture has its name outside the picture', async () => {
         await page.settle();
         const reach = 0.4 * (page.figures()[0]?.height ?? 100);
         assert.equal(Math.abs(name().y - H / 2) > reach, outside, String(motif));
+    }
+});
+
+test('a picture that grows with the camera stays within its limit and turns fainter, and its lines stay fine by night', async () => {
+    // both clusters are wide; the first is the current one
+    const spread = () => {
+        const data = starMap([['cat-teacup', 2], [null, 2]]);
+        [[-0.3, 0], [0.3, 0], [-1, -1], [1, 1]].forEach(([x, y], index) => Object.assign(data.points[index], { x, y }));
+        return data;
+    };
+    for (const theme of ['light', 'dark']) {
+        const page = openPage([1000, 800]);
+        if (theme === 'dark') page.root.setAttribute('data-theme', 'dark');
+        const drawn = {};
+        for (const scale of [0.3, 3.5]) {
+            page.window.nekoMemoryStarMap.mount(page.window.document.getElementById('host'), spread(), {
+                spotlight: true, view: { selectedUid: 's0_0', picked: false, tracking: false, scale, offsetX: 0, offsetY: 0 },
+            });
+            await page.settle();
+            const figures = page.figures();
+            assert.equal(figures.length, 1, `${theme} ${scale}`);
+            drawn[scale] = figures[0];
+        }
+        const [small, large] = [drawn[0.3], drawn[3.5]];
+        assert.ok(small.width < 132, String(small.width));
+        assert.equal(large.width, 340);
+        assert.ok(large.alpha < small.alpha * 0.85, `${large.alpha} ${small.alpha}`);
+        const stroke = (figure) => new Set([...figure.markup.matchAll(/stroke-width="([^"]+)"/g)].map((match) => parseFloat(match[1])));
+        assert.deepEqual([...stroke(small)], [2]);
+        assert.deepEqual([...stroke(large)], [theme === 'dark' ? 1 : 2]);
+    }
+});
+
+test('in a low canvas a picture leaves room for the name, and the name goes to the side that is open', async () => {
+    const page = openPage([560, 160]);
+    const data = starMap([['cat-teacup', 2], [null, 2]]);
+    [[-0.3, 0], [0.3, 0], [-1, -1], [1, 1]].forEach(([x, y], index) => Object.assign(data.points[index], { x, y }));
+    for (const offsetY of [0, -40, 40]) {
+        page.window.nekoMemoryStarMap.mount(page.window.document.getElementById('host'), data, {
+            spotlight: true, view: { selectedUid: 's0_0', picked: false, tracking: false, scale: 3.5, offsetX: 0, offsetY },
+        });
+        await page.settle();
+        const [figure] = page.figures();
+        const name = page.frames.at(-1).find((mark) => mark.kind === 'name' && mark.text === '团0');
+        const away = Math.abs(name.y - (80 + offsetY));
+        assert.ok(away >= 0.33 * figure.height, `${offsetY}: ${away} of ${figure.height}`);
     }
 });
 
