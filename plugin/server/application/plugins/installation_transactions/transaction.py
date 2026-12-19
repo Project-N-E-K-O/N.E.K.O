@@ -420,12 +420,6 @@ def _default_forget_consent(plugin_id: str) -> None:
     forget_plugin(plugin_id)
 
 
-def _default_forget_push_exemption(plugin_id: str) -> None:
-    from plugin.server.infrastructure.push_tool_scope import forget_plugin
-
-    forget_plugin(plugin_id)
-
-
 def _default_schedule_capability_analysis(plugin_id: str) -> None:
     from plugin.server.application.plugins.capability_analysis_service import (
         schedule_analysis,
@@ -489,7 +483,6 @@ class PluginInstallationTransaction:
         clear_llm_tools: Callable[[str], None] | None = None,
         revoke_hot_reload_recovery: Callable[[str], None] | None = None,
         forget_consent: Callable[[str], None] | None = None,
-        forget_push_exemption: Callable[[str], None] | None = None,
         schedule_capability_analysis: Callable[[str], None] | None = None,
         forget_capability_analysis: Callable[[str], None] | None = None,
         runtime_data_root: Path | None = None,
@@ -516,7 +509,6 @@ class PluginInstallationTransaction:
             revoke_hot_reload_recovery or _default_revoke_hot_reload_recovery
         )
         self._forget_consent = forget_consent or _default_forget_consent
-        self._forget_push_exemption = forget_push_exemption or _default_forget_push_exemption
         self._schedule_capability_analysis = (
             schedule_capability_analysis or _default_schedule_capability_analysis
         )
@@ -1404,10 +1396,6 @@ class PluginInstallationTransaction:
         if not plugin_still_active:
             with suppress(Exception):
                 await asyncio.to_thread(self._forget_consent, plugin_id)
-            # A bundled plugin that is back keeps what was set for it.
-            if not restored_builtin:
-                with suppress(Exception):
-                    await asyncio.to_thread(self._forget_push_exemption, plugin_id)
         with suppress(Exception):
             await asyncio.to_thread(self._forget_capability_analysis, plugin_id)
         with suppress(Exception):

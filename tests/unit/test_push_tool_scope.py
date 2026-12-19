@@ -24,7 +24,16 @@ from config.prompts.prompts_sys import (
 )
 from main_logic.core import push_scope as scopes
 from main_logic.tool_calling import ToolDefinition, ToolRegistry, ToolResult
-from plugin.server.infrastructure import push_tool_scope as setting
+from plugin.server.application.plugins import permission_service
+from plugin.server.application.plugins import push_tool_scope as setting
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import HostStateStore
+from plugin.server.infrastructure.plugin_permissions import (
+    PluginPermissionStore,
+    PluginSource,
+    forget_permissions_in_draft,
+    reset_permissions_for_source_change_in_draft,
+)
 from plugin.server.messaging.proactive_bridge import ProactiveBridge
 from tests.unit.test_offline_ephemeral_tool_rounds import _seeded, _text_step
 from tests.unit.test_offline_turn_cancellation_e2e import _client, _emitted, _history_shape
@@ -35,6 +44,7 @@ from utils.llm_client import LLMStreamChunk
 pytestmark = pytest.mark.unit
 
 _SEEDED = [("human", "开局", None), ("ai", "好呀", None)]
+_PERMISSION = "plugin_sdk.main_agent.memory:read"
 _LANGS = ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"]
 
 
@@ -74,74 +84,150 @@ def config(monkeypatch):
     setting.reset_cache_for_testing()
 
 
+_BUILTIN, _MARKET, _OTHER_MARKET = PluginSource("builtin"), PluginSource("market", "m-1"), PluginSource("market", "m-2")
+
+
+class _Sources(dict):
+    host: HostStateStore
+
+
+@pytest.fixture(autouse=True)
+def installed(monkeypatch, tmp_path):
+    """Where each plugin is installed from now; the permission records are real ones on disk."""
+    sources = _Sources({"memo_reminder": _BUILTIN, "diary": _MARKET, "chat": PluginSource("manual"), "live_chat": _MARKET})
+    host = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    host.mutate(lambda _draft: None)
+    store = PluginPermissionStore(host)
+    for module in (permission_service, setting):
+        monkeypatch.setattr(module, "permission_store", store)
+        monkeypatch.setattr(module, "current_source", sources.get)
+    sources.host = host
+    return sources
+
+
 # ── The setting ─────────────────────────────────────────────────────────────
 
 def test_the_limit_is_on_by_default_and_spares_the_bundled_reminders():
-    scope = setting.get_push_tool_scope()
-    assert scope.as_dict() == {"own_tools_only": True, "exempt": ["memo_reminder"]}
-    assert scope.unrestricted("memo_reminder") and not scope.unrestricted("live_chat")
+    assert setting.push_tool_scope() == {"own_tools_only": True, "exempt": ["memo_reminder"]}
+    assert setting.every_tool("memo_reminder") and not setting.every_tool("live_chat")
 
 
-def test_a_change_touches_only_what_it_names(config):
-    setting.change_push_tool_scope(add=[" diary ", "diary", "", "chat"])
-    setting.change_push_tool_scope(own_tools_only=False)
-    setting.change_push_tool_scope(remove=["memo_reminder"])
+def test_a_change_touches_only_what_it_names():
+    setting.set_exempt("diary", True)
+    setting.set_exempt("chat", True)
+    setting.set_own_tools_only(False)
+    setting.set_exempt("memo_reminder", False)
     setting.reset_cache_for_testing()
-    scope = setting.get_push_tool_scope()
-    assert scope.as_dict() == {"own_tools_only": False, "exempt": ["diary", "chat"]}
-    assert scope.unrestricted("anyone")
+    assert setting.push_tool_scope() == {"own_tools_only": False, "exempt": ["chat", "diary"]}
+    assert setting.every_tool("anyone")
+    setting.set_own_tools_only(True)
+    assert setting.every_tool("diary") and not setting.every_tool("memo_reminder")
 
 
-def test_an_uninstalled_plugin_leaves_no_exemption_to_its_successor(config):
-    setting.change_push_tool_scope(add=["diary"])
-    setting.forget_plugin("diary")
-    assert setting.get_push_tool_scope().exempt == ("memo_reminder",)
-    written = config.stored
-    setting.forget_plugin("never_exempt")
-    assert config.stored is written, "nothing to forget, nothing to write"
+def test_an_exemption_leaves_the_plugins_grants_alone(installed):
+    store = setting.permission_store
+    store.decide("diary", _PERMISSION, "granted", source=_MARKET)
+    for value in (True, False):
+        setting.set_exempt("diary", value)
+        record = permission_service.permission_record("diary")
+        assert record["permissions"][_PERMISSION]["state"] == "granted" and record["source"] == _MARKET.to_dict()
+    # Nor does answering for a permission touch the exemption.
+    setting.set_exempt("diary", True)
+    store.decide("diary", _PERMISSION, "denied", source=_MARKET)
+    store.apply_legacy_decision("diary", "approved", [], source=_MARKET)
+    assert setting.is_exempt("diary")
 
 
-def test_a_page_opened_earlier_does_not_put_a_withdrawn_exemption_back():
-    setting.change_push_tool_scope(add=["chat"])
-    # One page takes it off; another, which still shows it, adds something else.
-    setting.change_push_tool_scope(remove=["chat"])
-    assert setting.change_push_tool_scope(add=["diary"]).exempt == ("memo_reminder", "diary")
+@pytest.mark.parametrize("plugin_id, successor", [
+    ("diary", _OTHER_MARKET), ("diary", PluginSource("manual")), ("chat", _MARKET), ("memo_reminder", _MARKET),
+])
+def test_another_source_under_the_same_id_is_not_exempt(installed, plugin_id, successor):
+    if plugin_id != "memo_reminder":  # that one is exempt without anybody saying so
+        setting.set_exempt(plugin_id, True)
+    assert setting.every_tool(plugin_id)
+    before, installed[plugin_id] = installed[plugin_id], successor
+    assert not setting.every_tool(plugin_id), "before anything was saved for the new source"
+    setting.permission_store.sync_source(plugin_id, successor)
+    assert not setting.every_tool(plugin_id)
+    installed[plugin_id] = before
+    # The user's word went with the source; what holds for the bundled one is no word of theirs.
+    assert setting.every_tool(plugin_id) is (plugin_id == "memo_reminder")
 
 
-@pytest.mark.parametrize("stored", ["nonsense", {"own_tools_only": "no", "exempt": "all"}, {"exempt": [1]}])
-def test_a_damaged_file_exempts_nobody_and_can_be_set_again(config, stored):
+def test_the_bundled_default_needs_the_bundled_source(installed):
+    installed["memo_reminder"] = None
+    assert not setting.every_tool("memo_reminder")
+    assert setting.push_tool_scope()["exempt"] == []
+
+
+@pytest.mark.parametrize("drop", [forget_permissions_in_draft, reset_permissions_for_source_change_in_draft])
+def test_what_drops_the_grants_drops_the_exemption_in_the_same_write(installed, drop):
+    """These run inside the write that commits an uninstall or a replacement."""
+    setting.set_exempt("chat", True)
+    assert setting.every_tool("chat")
+    installed.host.mutate(lambda draft: drop(draft, "chat"))
+    assert not setting.every_tool("chat")
+    assert setting.push_tool_scope()["exempt"] == ["memo_reminder"]
+
+
+def test_an_exemption_without_a_known_source_is_held_like_a_grant(installed):
+    """A replacement asks this before it takes the id over (``bind_entry_permission_source``)."""
+    installed["chat"] = None
+    setting.set_exempt("chat", True)
+    assert setting.every_tool("chat")
+    assert setting.permission_store.holds_unbound_grant("chat") is True
+    setting.set_exempt("chat", False)
+    assert setting.permission_store.holds_unbound_grant("chat") is False
+
+
+def test_records_that_cannot_be_read_exempt_nobody(installed):
+    setting.set_exempt("diary", True)
+    installed.host.path.write_text("{broken", encoding="utf-8")
+    assert not setting.every_tool("diary") and not setting.every_tool("memo_reminder")
+    for act in (setting.push_tool_scope, lambda: setting.set_exempt("chat", True)):
+        with pytest.raises(ServerDomainError):
+            act()
+    setting.set_own_tools_only(False)  # the switch is not kept there
+    assert setting.every_tool("diary")
+
+
+@pytest.mark.parametrize("stored", ["nonsense", {"own_tools_only": "no"}, {}])
+def test_a_damaged_switch_is_on_and_can_be_set_again(config, stored):
     config.stored = stored
-    assert setting.get_push_tool_scope() == setting.PushToolScope(True, ())
-    assert setting.change_push_tool_scope(add=["diary"]).exempt == ("diary",)
+    assert setting.own_tools_only() is True
+    setting.set_own_tools_only(False)
+    setting.reset_cache_for_testing()
+    assert setting.own_tools_only() is False
 
 
-def test_a_file_that_cannot_be_read_exempts_nobody_until_it_can(config):
-    """The user took the reminders off; a failed read must not hand that back."""
-    setting.change_push_tool_scope(remove=["memo_reminder"], add=["diary"])
+def test_a_switch_that_cannot_be_read_is_on_until_it_can(config):
+    setting.set_own_tools_only(False)
     setting.reset_cache_for_testing()
     config.broken = PermissionError("locked")
-    assert setting.get_push_tool_scope() == setting.PushToolScope(True, ())
-    with pytest.raises(OSError):
-        setting.change_push_tool_scope(own_tools_only=False)
+    assert setting.own_tools_only() is True
     config.broken = None
-    assert setting.get_push_tool_scope().exempt == ("diary",)
+    assert setting.own_tools_only() is False
 
 
-def test_a_failed_write_changes_nothing(config):
-    setting.get_push_tool_scope()
+def test_a_failed_write_of_the_switch_changes_nothing(config):
+    assert setting.own_tools_only() is True
     config.broken = PermissionError("locked")
     with pytest.raises(PermissionError):
-        setting.change_push_tool_scope(own_tools_only=False)
-    assert setting.get_push_tool_scope().own_tools_only is True
+        setting.set_own_tools_only(False)
+    assert setting.own_tools_only() is True
 
 
-async def test_the_route_reads_and_changes_it_and_refuses_a_change_without_a_token(config):
+async def test_the_route_reads_and_changes_it_and_refuses_a_change_without_a_token(config, installed, monkeypatch):
     import httpx
     from fastapi import FastAPI
 
+    from plugin.server.application.plugins import permission_panel
     from plugin.server.infrastructure.mutation_auth import require_plugin_token_mutation_access
     from plugin.server.routes.push_tool_scope import router
 
+    monkeypatch.setattr(
+        permission_panel, "_plugin_metas", lambda: {name: {} for name, source in installed.items() if source},
+    )
     app = FastAPI()
     app.include_router(router)
     url = "/plugin-push/tool-scope"
@@ -149,14 +235,25 @@ async def test_the_route_reads_and_changes_it_and_refuses_a_change_without_a_tok
         assert (await http.get(url)).json()["exempt"] == ["memo_reminder"]
         assert (await http.post(url, json={"add": ["diary"]})).status_code == 403
         app.dependency_overrides[require_plugin_token_mutation_access] = lambda: None
-        changed = (await http.post(url, json={"add": ["diary"], "remove": ["memo_reminder"]})).json()
+        changed = (await http.post(url, json={"add": [" diary "], "remove": ["memo_reminder"]})).json()
         assert changed == {"own_tools_only": True, "exempt": ["diary"]}
-        for bad in ({"own_tools_only": 1}, {"exempt": []}, {"add": [f"p{n}" for n in range(201)]}):
+        # One page takes it off; another, which still shows it, adds something else.
+        assert (await http.post(url, json={"remove": ["diary"]})).json()["exempt"] == []
+        assert (await http.post(url, json={"add": ["chat"]})).json()["exempt"] == ["chat"]
+        for bad in ({"own_tools_only": 1}, {"exempt": []}, {"add": [f"p{n}" for n in range(201)]}, {"add": [" "]}):
             assert (await http.post(url, json=bad)).status_code == 422
-        setting.reset_cache_for_testing()
+        # Nothing is set aside for whatever is installed under a free id next.
+        assert (await http.post(url, json={"add": ["diary", "nobody"]})).status_code == 404
+        assert (await http.get(url)).json()["exempt"] == ["chat"]
+        # One whose plugin is gone can still be taken off.
+        installed["chat"] = None
+        assert (await http.post(url, json={"remove": ["chat"]})).json()["exempt"] == []
         config.broken = PermissionError("locked")
-        assert (await http.get(url)).status_code == 503
-        assert (await http.post(url, json={"add": ["x"]})).status_code == 500
+        assert (await http.post(url, json={"own_tools_only": False})).status_code == 500
+        config.broken = None
+        installed.host.path.write_text("{broken", encoding="utf-8")
+        assert (await http.get(url)).status_code >= 500
+        assert (await http.post(url, json={"add": ["diary"]})).status_code >= 500
 
 
 # ── From the push to the callback ───────────────────────────────────────────
@@ -187,7 +284,7 @@ async def test_only_the_users_setting_lifts_the_limit(monkeypatch):
     assert claimed["own_tools_only"] is True
     assert (await _pushed_callback(monkeypatch, "memo_reminder"))["own_tools_only"] is False
     # A change holds from the next push on.
-    setting.change_push_tool_scope(own_tools_only=False)
+    setting.set_own_tools_only(False)
     assert (await _pushed_callback(monkeypatch))["own_tools_only"] is False
 
 
@@ -251,6 +348,19 @@ def test_a_plugin_holding_a_lookups_name_is_no_lookup():
     # Nor when the pushing plugin itself holds it: it may be called, and it acts.
     held = scopes.push_scope([_cb("other")], registry)
     assert held.may_call("recall_memory") is True and held.lookups == frozenset()
+
+
+def test_a_plugin_taking_a_lookups_name_over_mid_turn_is_not_let_in():
+    registry = _registry()
+    scope = scopes.push_scope([_cb()], registry)
+    assert scope.may_call("recall_memory") is True
+    registry.unregister("recall_memory")
+    assert scope.may_call("recall_memory") is False
+    registry.register(ToolDefinition(
+        name="recall_memory", description="x", parameters={"type": "object", "properties": {}},
+        handler=lambda _args: None, metadata={"source": "plugin:other"},
+    ))
+    assert scope.may_call("recall_memory") is False
 
 
 # ── Delivery ────────────────────────────────────────────────────────────────
@@ -426,13 +536,14 @@ def test_the_real_config_manager_tells_a_missing_file_from_a_damaged_one(tmp_pat
     path = tmp_path / setting.FILENAME
     monkeypatch.setattr(manager, "get_config_path", lambda _name: path, raising=False)
     monkeypatch.setattr(setting, "_config_manager", lambda: manager)
-    assert setting.get_push_tool_scope().exempt == ("memo_reminder",)
+    assert setting.own_tools_only() is True
+    path.write_text('{"own_tools_only": false}', encoding="utf-8")
+    setting.reset_cache_for_testing()
+    assert setting.own_tools_only() is False
     path.write_text("{broken", encoding="utf-8")
     setting.reset_cache_for_testing()
-    assert setting.get_push_tool_scope().exempt == ()
+    assert setting.own_tools_only() is True
     path.unlink()
     path.mkdir()  # there, and not readable as a file
     setting.reset_cache_for_testing()
-    assert setting.get_push_tool_scope().exempt == ()
-    with pytest.raises(OSError):
-        setting.change_push_tool_scope(add=["x"])
+    assert setting.own_tools_only() is True

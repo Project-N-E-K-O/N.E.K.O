@@ -14,7 +14,7 @@
 """Which tools a turn that answers plugin pushes may use.
 
 A push opens a turn nobody asked for. Unless the user exempted the plugin, or
-switched the limit off (``plugin.server.infrastructure.push_tool_scope``), such
+switched the limit off (``plugin.server.application.plugins.push_tool_scope``), such
 a turn only has the pushing plugins' own tools and two look-ups. Who a tool
 belongs to is read from its registration, and who pushed from the callback:
 nothing here looks at what was said.
@@ -78,7 +78,9 @@ def push_scope(callbacks: list, tool_registry: Any) -> PushScope:
     lookups = frozenset(name for name in _LOOKUP_TOOLS if source_of(name) == "builtin")
 
     def may_call(name: str) -> bool:
-        return source_of(name) in sources or name in lookups
+        # Asked at each call: who holds a name can change while she answers.
+        source = source_of(name)
+        return source in sources or (name in lookups and source == "builtin")
 
     has_own = tool_registry is not None and any(
         str((tool.metadata or {}).get("source") or "") in sources for tool in tool_registry.all()

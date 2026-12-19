@@ -139,6 +139,11 @@ KEPT_ON_SOURCE_CHANGE: frozenset[str] = frozenset(
     {LEGACY_DENIED, LEGACY_DENIAL_SUPERSEDED}
 )
 
+# The user's word on whether the plugin's pushes may use every tool (bool; see
+# ``application.plugins.push_tool_scope``). Kept here so that it goes when the
+# grants go; no plugin can ask for it, so it is no permission of the vocabulary.
+PUSH_EVERY_TOOL = "push_every_tool"
+
 GRANTS_RESET = "grants_reset"
 LEGACY_DECIDED_AT = "legacy_decided_at"
 RESET_SOURCE_CHANGED = "source_changed"
@@ -323,6 +328,7 @@ def _restore_legacy_denial(record: dict, took_back_grant: bool) -> None:
 
 def _drop_for_source_change(record: dict) -> None:
     record["permissions"] = {}
+    record.pop(PUSH_EVERY_TOOL, None)
     for marker in _PLUGIN_MARKERS:
         if marker not in KEPT_ON_SOURCE_CHANGE:
             record.pop(marker, None)
@@ -716,7 +722,7 @@ class PluginPermissionStore:
             return bool(bound)
 
     def holds_unbound_grant(self, plugin_id: str) -> bool:
-        """Whether the record has no source yet and still grants a permission."""
+        """Whether the record has no source yet and still grants something."""
         with self._lock:
             store = self._ensure_ready()
             record = _compact_permission_record(
@@ -725,7 +731,7 @@ class PluginPermissionStore:
             if not record or PluginSource.from_dict(record.get("source")) is not None:
                 return False
             permissions = record.get("permissions") or {}
-            return any(
+            return record.get(PUSH_EVERY_TOOL) is True or any(
                 isinstance(entry, dict) and entry.get("state") == STATE_GRANTED
                 for entry in permissions.values()
             )
@@ -799,6 +805,37 @@ class PluginPermissionStore:
                 store, _apply, changed_ids=frozenset({plugin_id})
             )
             return copy.deepcopy(result)
+
+    def set_push_every_tool(
+        self, plugin_id: str, value: bool, *, source: PluginSource | None
+    ) -> None:
+        """Record the user's word on the plugin's pushes (``PUSH_EVERY_TOOL``)."""
+        if not plugin_id:
+            raise ValueError("plugin_id is required")
+        with self._lock:
+            store = self._ensure_ready()
+
+            def _apply(draft: dict[str, Any]) -> None:
+                record = copy.deepcopy(
+                    self._record_from_snapshot(draft, plugin_id)
+                ) or make_default_permissions_entry()
+                self._apply_source(record, source)
+                record[PUSH_EVERY_TOOL] = value
+                record["updated_at"] = _now()
+                self._write_record_into_draft(draft, plugin_id, record)
+
+            self._mutate_store(store, _apply, changed_ids=frozenset({plugin_id}))
+
+    def push_every_tool_ids(self) -> list[str]:
+        """Plugins with a stored ``PUSH_EVERY_TOOL`` yes, whatever their source is now."""
+        with self._lock:
+            plugins = self._ensure_ready().snapshot()["plugins"]
+        return [
+            plugin_id
+            for plugin_id, entry in plugins.items()
+            if isinstance(entry, dict)
+            and (entry.get("permissions") or {}).get(PUSH_EVERY_TOOL) is True
+        ]
 
     def clear(
         self,

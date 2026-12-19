@@ -117,7 +117,6 @@ class _UninstallHarness:
         self.evicted: list[str] = []
         self.revoked_hot_reload: list[str] = []
         self.forgotten_consent: list[str] = []
-        self.forgotten_push_exemption: list[str] = []
         self.forgotten_capability: list[str] = []
         self.scheduled_capability: list[str] = []
         self.removed_runtime_meta: list[str] = []
@@ -236,12 +235,36 @@ class _UninstallHarness:
             clear_llm_tools=self.cleared_llm_tools.append,
             revoke_hot_reload_recovery=self.revoked_hot_reload.append,
             forget_consent=self.forgotten_consent.append,
-            forget_push_exemption=self.forgotten_push_exemption.append,
             schedule_capability_analysis=self.scheduled_capability.append,
             forget_capability_analysis=self.forgotten_capability.append,
             runtime_data_root=self.runtime_data_root,
             check_root_separation=False,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("builtin", [False, True])
+async def test_uninstall_takes_the_push_exemption_in_the_committing_write(tmp_path, monkeypatch, builtin):
+    """Nothing after the commit may be needed for it: that can fail, or never run."""
+    from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore, PluginSource
+
+    harness = _UninstallHarness(tmp_path)
+    if builtin:
+        harness.add_builtin()
+    permissions = PluginPermissionStore(harness.store)
+    permissions.set_push_every_tool("demo", True, source=PluginSource("imported", "a" * 64))
+    assert permissions.push_every_tool_ids() == ["demo"]
+    seen = []
+    mutate = harness.store.mutate
+
+    def _recording(*args, **kwargs):
+        result = mutate(*args, **kwargs)
+        seen.append(permissions.push_every_tool_ids())
+        return result
+
+    monkeypatch.setattr(harness.store, "mutate", _recording)
+    assert (await harness.build_tx().uninstall("demo")).restored_builtin is builtin
+    assert seen[0] == [], "gone with the write that removed the install"
 
 
 @pytest.mark.asyncio
@@ -411,7 +434,6 @@ async def test_uninstall_success_commits_atomically_cleans_caches_and_preserves_
     assert harness.evicted == ["demo"]
     assert harness.revoked_hot_reload == ["demo"]
     assert harness.forgotten_consent == ["demo"]
-    assert harness.forgotten_push_exemption == ["demo"]
     assert harness.forgotten_capability == ["demo"]
     assert harness.removed_runtime_meta == ["demo"]
     assert harness.cleared_llm_tools == ["demo"]
@@ -564,7 +586,6 @@ async def test_uninstall_restore_builtin_keeps_preferences_and_restarts(
     result = await harness.build_tx().uninstall("demo")
 
     assert result.restored_builtin is True
-    assert harness.forgotten_push_exemption == []
     assert result.preference_action == "preserved"
     assert result.runtime_restart == "succeeded"
     assert result.runtime_restart_error is None
