@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import { usePowerDetailOpener, type OpenPowerDetailHandler } from './PowerDetailContext';
 import { powerDetailRefSchema, type ChatMessage, type MessageAction, type MessageBlock, type PowerDetailRef } from './message-schema';
 
@@ -410,7 +411,7 @@ function localizedPermissionLine(question: Record<string, unknown>): string {
  * `wording` / `subject` / `detail` via the active frontend locale pack, falling back
  * to the backend single-language English `line`. With whether that line leaves part
  * of the command or path out (`line_cut`).
- * The same as `saidHere` in static/app/app-nekopower-ask.js: what is changed in one is
+ * The same as `saidHere` in frontend/app-shell/src/features/app-nekopower-ask.ts: what is changed in one is
  * changed in the other.
  */
 function saidHere(question: Record<string, unknown>): { line: string; cut: boolean } {
@@ -744,13 +745,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
             {planDetailRef ? (
               <button
                 type="button"
-                className="nekopower-ask-button is-plain nekopower-ask-detail-link"
+                className="nekopower-ask-button is-plain nekopower-ask-detail-link has-trailing-icon"
                 data-ask-open-detail="plan"
                 disabled={!interactive || !openPowerDetail}
                 {...hit('open-detail-plan')}
                 onClick={() => openPowerDetail?.(planDetailRef)}
               >
-                {i18n('agent.ask.openDetailContext', 'View full context in familiar details')} ↗
+                <span>{i18n('agent.ask.openDetailContext', 'View full context in familiar details')}</span>
+                <NekoIcon name="external" className="chat-trailing-icon" />
               </button>
             ) : null}
           </div>
@@ -759,13 +761,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
         <div className="nekopower-ask-row">
           <button
             type="button"
-            className="nekopower-ask-button is-plain nekopower-ask-detail-link"
+            className="nekopower-ask-button is-plain nekopower-ask-detail-link has-trailing-icon"
             data-ask-open-detail="plan"
             disabled={!interactive || !openPowerDetail}
             {...hit('open-detail-plan')}
             onClick={() => openPowerDetail?.(planDetailRef)}
           >
-            {i18n('agent.ask.openDetailContext', 'View full context in familiar details')} ↗
+            <span>{i18n('agent.ask.openDetailContext', 'View full context in familiar details')}</span>
+            <NekoIcon name="external" className="chat-trailing-icon" />
           </button>
         </div>
       ) : null}
@@ -896,7 +899,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
                             <small>{i18n('agent.ask.settings.before', 'Before')}</small>
                             <code>{diff.before}</code>
                           </span>
-                          <span className="nekopower-ask-setting-diff-arrow" aria-hidden="true">→</span>
+                          <NekoIcon name="arrow-right" className="nekopower-ask-setting-diff-arrow" />
                           <span className="nekopower-ask-setting-diff-after" data-setting-diff-after="true">
                             <small>{i18n('agent.ask.settings.after', 'After')}</small>
                             <code>{diff.after}</code>
@@ -954,7 +957,8 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
                 {...hit('open-detail-wide')}
                 onClick={() => openPowerDetail?.(wideDetailRef)}
               >
-                {i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')} ↗
+                <span>{i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')}</span>
+                <NekoIcon name="external" className="chat-trailing-icon" />
               </button>
             ) : (
               <p className="nekopower-ask-hint">{i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')}</p>

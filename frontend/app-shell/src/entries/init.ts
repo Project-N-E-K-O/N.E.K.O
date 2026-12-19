@@ -56,7 +56,21 @@ interface AppShellHostLike {
     );
   }
 
+  // Separate classic script tags report a failed initializer and keep parsing.
+  // Preserve that isolation when adjacent slots share one external script.
+  const failures: unknown[] = [];
   for (const domain of domains) {
-    registry.initDomain(domain);
+    try {
+      registry.initDomain(domain);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) {
+    for (const error of failures.slice(1)) {
+      if (typeof reportError === 'function') reportError(error);
+      else console.error('[app-shell] Additional initialization failure', error);
+    }
+    throw failures[0];
   }
 })();

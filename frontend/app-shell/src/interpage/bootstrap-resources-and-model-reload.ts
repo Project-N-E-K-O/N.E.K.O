@@ -409,6 +409,7 @@ declare global {
         avatarPortrait?: { capture?: (options: Record<string, any>) => Promise<any> };
         nekoCrossWindowBus?: CrossWindowBusLike;
         nekoTerminalControl?: {
+            isReadonly?: () => boolean;
             stampPage?: (payload: Record<string, any>) => void;
             fromOtherTerminal?: (data: Record<string, any>) => boolean;
         };
@@ -1214,7 +1215,6 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             live2dManager._floatingButtonsContainer = null;
             live2dManager._returnButtonContainer = null;
             live2dManager._lockIconElement = null;
-            live2dManager._lockIconImages = null;
         }
 
         document.querySelectorAll('#live2d-floating-buttons, #live2d-lock-icon, #live2d-return-button-container')

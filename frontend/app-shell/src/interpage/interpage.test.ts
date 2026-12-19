@@ -1,9 +1,6 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { readBuiltShell } from '../../test/built-shell';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
@@ -11,14 +8,6 @@ import {
   INTERPAGE_REQUIRED_GLOBALS,
   registerInterpageDomain,
 } from './listeners-and-api';
-
-interface BuildModule {
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
 
 interface EventTargetLike {
   addEventListener(type: string, handler: (...args: unknown[]) => void): void;
@@ -479,28 +468,14 @@ function createInterpageSandbox(options?: {
 }
 
 describe('interpage app-shell domain contract', () => {
-  let tempOutDir = '';
   let petCode = '';
   let chatCode = '';
   let initCode = '';
 
-  beforeAll(async () => {
-    const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-    const buildScriptUrl = pathToFileURL(
-      path.resolve(scriptDir, '../../scripts/build.mjs'),
-    ).href;
-    const buildMod = (await import(buildScriptUrl)) as unknown as BuildModule;
-    tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-interpage-test-'));
-    await buildMod.buildAllEntries({ outDir: tempOutDir, logLevel: 'silent' });
-    petCode = fs.readFileSync(path.join(tempOutDir, 'neko-pet-shell.iife.js'), 'utf8');
-    chatCode = fs.readFileSync(path.join(tempOutDir, 'neko-chat-shell.iife.js'), 'utf8');
-    initCode = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
-  }, 60_000);
-
-  afterAll(() => {
-    if (tempOutDir && fs.existsSync(tempOutDir)) {
-      fs.rmSync(tempOutDir, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    petCode = readBuiltShell('neko-pet-shell.iife.js');
+    chatCode = readBuiltShell('neko-chat-shell.iife.js');
+    initCode = readBuiltShell('init.js');
   });
 
   it('declares the exact required globals for interpage domain registration', () => {

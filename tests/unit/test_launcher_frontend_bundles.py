@@ -83,6 +83,11 @@ def _make_healthy_repo(
         "export type AppShellDomainName = 'interpage';\n",
         source_ns,
     )
+    _write_timed(
+        root / "frontend/shared-yui-guide/gesture.ts",
+        "export const gesture = true;\n",
+        source_ns,
+    )
     manifest: dict[str, object] = {
         "version": 1,
         "domains": (
@@ -136,6 +141,7 @@ def _make_healthy_repo(
     _write_timed(root / "static/plugin-ui-sdk/display.js", "window.display = 1;\n", source_ns)
     _write_timed(root / "static/css/neko-ui.css", ":root { --nk-bg: #fff; }\n", source_ns)
     _write_timed(root / "static/neko-ui.js", "window.NekoUI = {};\n", source_ns)
+    _write_timed(root / "static/avatar/avatar-ui-icons.js", "window.NekoIcons = {};\n", source_ns)
     _write_timed(root / "static/assets/ui/icon.svg", "<svg></svg>\n", source_ns)
     _write_timed(root / "static/assets/tutorial/highlight/paw.png", b"\x89PNG", source_ns)
     _write_timed(root / "static/assets/tutorial/ghost-cursor/cursor.png", b"\x89PNG", source_ns)
@@ -267,6 +273,17 @@ def test_bundle_specs_cover_all_three_pipelines_and_match_repo_contracts() -> No
         "neko-chat-shell.iife.js",
         "neko-avatar-buttons-base.iife.js",
         "neko-minimized-preview.iife.js",
+        "neko-guide-core.iife.js",
+        "neko-chat-sync.iife.js",
+        "neko-drawing-guess.iife.js",
+        "neko-visit-persona.iife.js",
+        "neko-terminal-boot.iife.js",
+        "neko-prompt-shared.iife.js",
+        "neko-agent-hud.iife.js",
+        "neko-crop-overlay.iife.js",
+        "neko-screen-inspection.js",
+        "neko-settings-window.iife.js",
+        "neko-storage-location.iife.js",
         "init.js",
     )
     assert fb.REACT_CHAT_REQUIRED_FILES == (
@@ -307,6 +324,17 @@ def test_healthy_repo_passes_full_validation(tmp_path: Path) -> None:
         ("app-shell", "static/dist/app-shell/neko-chat-shell.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-avatar-buttons-base.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-minimized-preview.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-guide-core.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-chat-sync.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-drawing-guess.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-visit-persona.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-terminal-boot.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-prompt-shared.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-agent-hud.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-crop-overlay.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-screen-inspection.js"),
+        ("app-shell", "static/dist/app-shell/neko-settings-window.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-storage-location.iife.js"),
         ("app-shell", "static/dist/app-shell/init.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.iife.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.css"),
@@ -383,6 +411,8 @@ def test_plugin_manager_entrypoint_rejects_parent_path_traversal(tmp_path: Path)
         ("app-shell", "frontend/app-shell/src/entries/pet-shell.ts"),
         ("app-shell", "frontend/app-shell/domain-sources.json"),
         ("app-shell", "frontend/shared-contracts/index.ts"),
+        ("app-shell", "frontend/shared-yui-guide/gesture.ts"),
+        ("plugin-manager", "frontend/shared-yui-guide/gesture.ts"),
         ("react-neko-chat", "frontend/react-neko-chat/src/App.tsx"),
         ("react-neko-chat", "frontend/shared/plugin-motifs/index.ts"),
         ("plugin-manager", "frontend/plugin-manager/src/App.vue"),
@@ -390,6 +420,7 @@ def test_plugin_manager_entrypoint_rejects_parent_path_traversal(tmp_path: Path)
         ("plugin-manager", "static/plugin-ui-sdk/display.js"),
         ("plugin-manager", "static/css/neko-ui.css"),
         ("plugin-manager", "static/neko-ui.js"),
+        ("plugin-manager", "static/avatar/avatar-ui-icons.js"),
         ("plugin-manager", "static/assets/ui/icon.svg"),
         ("plugin-manager", "static/assets/tutorial/highlight/paw.png"),
         ("plugin-manager", "static/assets/tutorial/ghost-cursor/cursor.png"),
@@ -1078,20 +1109,18 @@ def _run_preflight_in_child_env(
     monkeypatch,
 ) -> tuple[bool, list[str]]:
     """Simulate ``launcher.py`` startup: replace env with ``child_env``, run ``load_dotenv(override=False)``, then preflight."""
-    saved = dict(os.environ)
     failures: list[str] = []
     monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
     monkeypatch.setattr(launcher_runtime, "report_startup_failure", lambda msg, **kw: failures.append(msg))
-    try:
-        os.environ.clear()
-        os.environ.update(child_env)
+    # Simulate only the mapping read by dotenv and preflight. Clearing the
+    # process environment loses inherited empty values on Windows (including
+    # GIT_CONFIG_VALUE_*), breaking later Git subprocesses in the same worker.
+    with monkeypatch.context() as child:
+        child.setattr(os, "environ", child_env.copy())
         dotenv_file = repo / ".env"
         if dotenv_file.is_file():
             load_dotenv(dotenv_file, override=False)
         ok = launcher_runtime._preflight_frontend_bundles(repo)
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
     return ok, failures
 
 
@@ -2182,3 +2211,23 @@ def test_relaunch_backend_stale_suppresses_child_strict_preflight_only_when_degr
     detail = bad_res.failure.detail if bad_res.failure else ""
     assert "domain-sources.json" in detail
     assert fb.rebuild_command_hint() not in detail
+
+
+def test_truncated_bundle_issues_show_other_affected_packages(tmp_path: Path) -> None:
+    report = fb.BundleValidationReport(tmp_path, issues=(
+        fb.BundleIssue("app-shell", "stale_bundle", "pet"),
+        fb.BundleIssue("app-shell", "stale_bundle", "chat"),
+        fb.BundleIssue("app-shell", "stale_bundle", "avatar"),
+        fb.BundleIssue("react-neko-chat", "stale_bundle", "style"),
+    ))
+    full = fb.format_bundle_issues(report)
+    assert full == (
+        "[app-shell:stale_bundle] pet",
+        "[app-shell:stale_bundle] chat",
+        "[app-shell:stale_bundle] avatar",
+        "[react-neko-chat:stale_bundle] style",
+    )
+    assert fb.format_bundle_issues(report, max_issues=3) == (
+        full[0], full[3], full[1], "... and 1 more frontend bundle issue(s)",
+    )
+    assert fb.format_bundle_issues(report, max_issues=0) == ("... and 4 more frontend bundle issue(s)",)

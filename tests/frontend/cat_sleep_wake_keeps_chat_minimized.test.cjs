@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
 
 const EXPANDED = { x: 300, y: 260, width: 420, height: 520 };
 const CAT_RECT = { left: 900, top: 600, width: 120, height: 120, right: 1020, bottom: 720 };
@@ -103,7 +103,6 @@ function createHarness({ electron }) {
   };
 
   const window = {
-    __appReactChatWindowParts: parts,
     reactChatWindowHost: {},
     nekoChatWindow: bridge,
     innerWidth: 1920,
@@ -129,7 +128,7 @@ function createHarness({ electron }) {
     }
   }
 
-  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', {
+  const hostContext = {
     window,
     document: { hidden: false, addEventListener() {}, querySelector() { return null; } },
     CustomEvent,
@@ -143,7 +142,9 @@ function createHarness({ electron }) {
     String,
     Boolean,
     JSON,
-  }).initMinimizeAndIdleDock();
+  };
+  chatHostContext(hostContext, parts);
+  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', hostContext).initMinimizeAndIdleDock();
 
   // The surface switch itself is covered elsewhere; record what the dock asks for.
   Object.assign(parts, {

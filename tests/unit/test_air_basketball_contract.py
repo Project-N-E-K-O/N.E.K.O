@@ -67,6 +67,9 @@ def test_air_basketball_mvp_interaction_contract():
     main_server = ROOT.joinpath("app", "main_server", "__init__.py").read_text(encoding="utf-8")
     character_names = ROOT.joinpath("utils", "character_name.py").read_text(encoding="utf-8")
 
+    assert "/static/avatar/avatar-ui-icons.js?v=" in html
+    close_button = html.split('id="close-game"', 1)[1].split("</button>", 1)[0]
+    assert 'class="nk-icon" data-nk-icon="x"' in close_button
     assert 'canvas id="player-court"' in html
     assert 'canvas id="neko-court"' in html
     assert '/static/game/games/air_basketball/game.js?v=' in html

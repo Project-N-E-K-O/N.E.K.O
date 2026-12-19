@@ -12,37 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Which runtime a commission's task agent runs in (design sections 7 and 9).
+"""Choose and own each host's task-agent runtimes (design sections 7 and 9).
 
-There are two: the built-in runtime, which is always there, and dsh, which
-a user may have downloaded (``nekopower.dsh``). Each commission is given one
-when its task agent is first started, and keeps it:
-
-* A commission taken up again goes back to the runtime that holds what was
-  said in its session (``begun_in``; the caller tells, from what is on the
-  disk): no other runtime can read it. Only when that is dsh and dsh is gone
-  (removed, or cannot be started) does it go to the built-in runtime, where
-  it starts over from its commission.
-* A task agent started by a task agent runs where the one that started it
-  runs.
-* Any other commission runs in dsh when dsh is installed, the user has not
-  switched it off, and its model can be served there
-  (``nekopower.dsh.forward.unsupported_reason``); otherwise in the built-in
-  runtime.
-
-dsh is made ready before a commission is given to it: its process is
-brought up, and that it loaded the permission guard is confirmed
-(``DshRuntime.prepare``). When that fails the commission runs in the
-built-in runtime instead and the reason is kept; dsh is not tried again for
-new commissions for a while (``DSH_RETRY_SECONDS``), so that a dsh that
-cannot start does not hold up every commission for the time it takes to
-find that out. The same holds when dsh, though it was made ready, then
-opens no session for the commission: the host starts it in the built-in
-runtime (``builtin``) and tells this (``dsh_refused``).
-
-A user without dsh is not touched by any of this: dsh's driver is not
-imported, no file is looked at beyond whether dsh is installed, and the
-built-in runtime is created exactly as before.
+A session resumes where its transcript lives. A new child follows its
+parent. Other commissions prefer the installed driver when enabled and
+compatible, with the built-in runtime always available as the fallback.
+Selection and retirement of the installed driver share a lock, but requests
+for the built-in runtime never wait behind the optional process.
 """
 
 from __future__ import annotations
@@ -51,171 +27,242 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
+
+from nekopower.runtime_drivers import (
+    LEGACY_SESSION_RUNTIMES,
+    RUNTIME_BUILTIN,
+    RUNTIME_DSH,
+    BuiltinDriver,
+    EventSink,
+    InstalledRuntimeDriver,
+    InstalledRuntimeFactory as DshRuntimeFactory,
+    RuntimeCapabilities,
+    RuntimeDriverSPI,
+    RuntimeFactory,
+    default_dsh_runtime_factory as default_dsh_runtime_factory,
+    installation_driver,
+    recorded_capabilities,
+)
 
 logger = logging.getLogger(__name__)
 
-RUNTIME_BUILTIN = "builtin"
-RUNTIME_DSH = "dsh"
-
-# Builds a runtime from the event sink and the host callbacks.
-RuntimeFactory = Callable[[Callable[[dict[str, Any]], None], Any], Any]
-# Builds the dsh runtime from the event sink, the host callbacks and the installation.
-DshRuntimeFactory = Callable[[Callable[[dict[str, Any]], None], Any, Any], Any]
-
-
-def default_dsh_runtime_factory(on_event: Callable[[dict[str, Any]], None], host: Any, installation: Any) -> Any:
-    """Return the dsh runtime of an installation."""
-    from nekopower.dsh import DshRuntime
-
-    return DshRuntime(
-        on_event, host, launch=installation.launch, plugin_command=installation.plugin_manager.serve_command
-    )
-
 
 class Runtimes:
-    """The runtimes of one host, each created when first needed, and the choice between them."""
+    """A host-local driver registry with one optional installation."""
 
     def __init__(
         self,
         *,
-        on_event: Callable[[dict[str, Any]], None],
+        on_event: EventSink,
         callbacks: Callable[[], Any],
         builtin_factory: RuntimeFactory,
+        driver: InstalledRuntimeDriver | None = None,
         dsh: Any = None,
-        dsh_factory: DshRuntimeFactory = default_dsh_runtime_factory,
+        dsh_factory: DshRuntimeFactory | None = None,
     ) -> None:
         self._on_event = on_event
         self._callbacks = callbacks
+        # Legacy constructor seam used by embedders that supply an installation.
+        if driver is not None and (dsh is not None or dsh_factory is not None):
+            raise ValueError("supply either a driver or a legacy runtime installation")
+        if dsh is not None:
+            driver = installation_driver(dsh, dsh_factory)
+        # The host may replace its factory until first use, including during
+        # a refused start. Read it lazily on the same path as every driver.
         self._builtin_factory = builtin_factory
-        # ``nekopower.dsh.DshInstallation``, or None: then there is only the built-in runtime.
-        self._dsh = dsh
-        self._dsh_factory = dsh_factory
+        self._drivers: dict[str, RuntimeDriverSPI] = {
+            RUNTIME_BUILTIN: BuiltinDriver(lambda sink, host: self._builtin_factory(sink, host)),
+        }
+        if driver is not None:
+            if not driver.name or driver.name in self._drivers:
+                raise ValueError("invalid optional runtime name")
+            self._drivers[driver.name] = driver
+        self.installed_driver = driver
         self._runtimes: dict[str, Any] = {}
-        # Held while dsh is made ready for a commission, and while dsh is
-        # ended: one at a time. A commission that runs in the built-in
-        # runtime never waits for it.
-        self._dsh_lock = asyncio.Lock()
-        # Why dsh could not be used the last time it was tried, and when (monotonic).
-        self.dsh_error: str | None = None
-        self._dsh_failed_at: float | None = None
-
-    # -- state ------------------------------------------------------------
+        self._driver_lock = asyncio.Lock()
+        self.last_error: str | None = None
+        self._failed_at: float | None = None
+        self._preference_probe_failed = False
 
     @property
     def started(self) -> bool:
-        """Whether any runtime was created."""
         return bool(self._runtimes)
 
+    @property
+    def optional_name(self) -> str:
+        # Older records may still name the optional runtime after removal.
+        return self.installed_driver.name if self.installed_driver is not None else RUNTIME_DSH
+
     def get(self, name: str | None) -> Any:
-        """Return a runtime that was created, or None."""
+        """Read an already-created runtime without starting it."""
         return self._runtimes.get(name or "")
 
     def created(self) -> list[tuple[str, Any]]:
         return list(self._runtimes.items())
 
-    def builtin(self) -> Any:
-        """Return the built-in runtime, creating it when this is its first use."""
-        runtime = self._runtimes.get(RUNTIME_BUILTIN)
+    def capabilities(self, name: str | None) -> RuntimeCapabilities:
+        driver = self._drivers.get(name or "")
+        return driver.capabilities if driver is not None else recorded_capabilities(name)
+
+    def session_owner(
+        self, session: Any, directory: Path, legacy_probe: Callable[[Any, Path], str | None],
+    ) -> str | None:
+        """Confirm the ledger owner using its own receipt, even when preferences changed."""
+        # A retired provider's receipt is opaque. Do not lose the ledger
+        # identity and let a different driver treat this as a new session.
+        # Both shipped formats remain readable without an installation.
+        owner = session.runtime
+        if owner and owner not in self._drivers and owner not in LEGACY_SESSION_RUNTIMES:
+            return owner
+        profile = self.capabilities(owner)
+        if profile.owns_transcript and profile.has_transcript is not None:
+            return session.runtime if profile.has_transcript(directory) else None
+        # Keep both shipped formats readable when their installation is gone.
+        return legacy_probe(session, directory)
+
+    def _instance(self, name: str) -> Any:
+        runtime = self._runtimes.get(name)
         if runtime is None:
-            runtime = self._builtin_factory(self._on_event, self._callbacks())
-            self._runtimes[RUNTIME_BUILTIN] = runtime
+            runtime = self._drivers[name].create(self._on_event, self._callbacks())
+            self._runtimes[name] = runtime
         return runtime
 
-    # -- choosing ---------------------------------------------------------
+    def builtin(self) -> Any:
+        return self._instance(RUNTIME_BUILTIN)
 
-    async def _wanted(self, begun_in: str | None, parent_runtime: str | None) -> tuple[str, bool]:
-        """Return the runtime a commission is to run in, and whether that is where it began.
+    def driver_for(self, name: str | None) -> InstalledRuntimeDriver | None:
+        """The optional driver's hooks must never run on a built-in fallback."""
+        driver = self.installed_driver
+        return driver if driver is not None and driver.name == name else None
 
-        Reading whether dsh is installed looks at the disk, so it is done in
-        a worker thread.
-        """
-        dsh = self._dsh
-        if dsh is None:
-            return RUNTIME_BUILTIN, begun_in == RUNTIME_BUILTIN
-        if begun_in in (RUNTIME_BUILTIN, RUNTIME_DSH):
-            # Where it began, whatever the user has set since.
-            if begun_in == RUNTIME_DSH and not await asyncio.to_thread(dsh.installed):
-                return RUNTIME_BUILTIN, False
-            return str(begun_in), True
-        if parent_runtime in (RUNTIME_BUILTIN, RUNTIME_DSH):
-            if parent_runtime == RUNTIME_DSH and not await asyncio.to_thread(dsh.installed):
-                return RUNTIME_BUILTIN, False
-            return str(parent_runtime), False
-        return (RUNTIME_DSH if await asyncio.to_thread(dsh.wanted) else RUNTIME_BUILTIN), False
+    def _backoff(self, driver: InstalledRuntimeDriver, resumes: bool) -> str | None:
+        if resumes or self._failed_at is None or time.monotonic() - self._failed_at >= driver.retry_seconds():
+            return None
+        return f"{driver.name} could not be used a moment ago: {self.last_error}"
 
-    def _dsh_rested(self) -> bool:
-        """Whether dsh may be tried for a new commission: it did not just fail."""
-        from config.nekopower_settings import DSH_RETRY_SECONDS
+    async def _prepare_optional(
+        self, driver: InstalledRuntimeDriver, model: Any, *, owner: str | None, resumes: bool,
+    ) -> tuple[Any | None, str | None]:
+        """Probe outside the lock, then recheck availability after any retirement."""
+        missing = f"{driver.name} is no longer installed" if resumes else None
+        delay = self._backoff(driver, resumes)
+        # A manual choice of builtin is not a failed attempt. Keep reading the
+        # preference during process backoff, unless that probe itself failed.
+        if delay is not None and (owner or self._preference_probe_failed):
+            return None, delay
 
-        failed_at = self._dsh_failed_at
-        return failed_at is None or time.monotonic() - failed_at >= DSH_RETRY_SECONDS
+        def probe() -> tuple[bool, str | None] | Exception:
+            # Sessions and their children keep their driver across preference
+            # changes. Probe selection and model support on the same worker.
+            if owner:
+                selected = driver.installed()
+            else:
+                try:
+                    selected = driver.wanted()
+                except Exception as error:
+                    return error  # distinguish a broken preference read from a failed start
+            if not selected:
+                return False, missing
+            if delay is not None:
+                return False, delay
+            return True, driver.unsupported_reason(model)
+
+        result = await asyncio.to_thread(probe)
+        if isinstance(result, Exception):
+            self._preference_probe_failed = True
+            raise result
+        if not owner:
+            self._preference_probe_failed = False
+        available, reason = result
+        if not available or reason is not None:
+            return None, reason
+        async with self._driver_lock:
+            # A sibling may have failed or removed the installation meanwhile.
+            delay = self._backoff(driver, resumes)
+            if delay is not None:
+                return None, delay
+            if not await asyncio.to_thread(driver.installed):
+                return None, missing
+            runtime = self._instance(driver.name)
+            await driver.prepare(runtime, model)
+            self._failed_at = None
+            self._preference_probe_failed = False
+            self.last_error = None
+            return runtime, None
 
     async def choose(
         self, model: Any, *, begun_in: str | None = None, parent_runtime: str | None = None
     ) -> tuple[str, Any, str | None]:
-        """Return the runtime a commission's task agent is started in.
+        """Return the runtime name, instance, and optional reason for falling back."""
+        owner = begun_in or parent_runtime
+        driver = self.installed_driver
+        # A different optional provider cannot read a retired owner's session.
+        # Never probe it on behalf of an explicit built-in session, either.
+        if driver is None or (owner and owner != driver.name):
+            missing = f"{begun_in} is no longer installed" if begun_in and begun_in != RUNTIME_BUILTIN else None
+            return RUNTIME_BUILTIN, self.builtin(), missing
+        try:
+            runtime, reason = await self._prepare_optional(driver, model, owner=owner, resumes=bool(begun_in))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - probe and prepare failures both leave the commission runnable
+            expected = driver.is_unavailable(exc)
+            reason = str(exc) if expected else f"{driver.name} failed: {type(exc).__name__}: {exc}"
+            self.refused(reason)
+            logger.warning(
+                "%s cannot be used, the built-in runtime takes the commission: %s",
+                driver.name, reason, exc_info=not expected,
+            )
+        else:
+            if runtime is not None:
+                return driver.name, runtime, None
+        # A failure creating the built-in runtime belongs to the host.
+        return RUNTIME_BUILTIN, self.builtin(), reason
 
-        ``model`` is the session's ``ModelConfig``; ``begun_in`` the runtime
-        the commission ran in before, if it did; ``parent_runtime`` the
-        runtime of the task agent that started it, if one did. Returns the
-        runtime's name, the runtime, and, when the commission was to run in
-        dsh and runs in the built-in runtime instead, why.
+    def refused(self, reason: str) -> None:
+        """Back off new commissions after a failed probe, prepare or start."""
+        self._failed_at = time.monotonic()
+        self.last_error = reason
+
+    async def retire(
+        self,
+        in_use: Callable[[], bool],
+        then: Callable[[], Awaitable[Any]] | None = None,
+        *,
+        clear: Callable[[], Awaitable[Any]] | None = None,
+    ) -> bool:
+        """Serialize optional runtime shutdown and program changes with selection.
+
+        Check ownership after waiting for prepare. The caller records the
+        session owner immediately when choose returns, before yielding again.
+        A user-requested restart can interrupt active sessions via clear.
         """
-        wanted, resumes = await self._wanted(begun_in, parent_runtime)
-        if wanted != RUNTIME_DSH:
-            note = "dsh is no longer installed" if begun_in == RUNTIME_DSH else None
-            return RUNTIME_BUILTIN, self.builtin(), note
-        from nekopower.dsh import DshUnavailable
-        from nekopower.dsh.forward import unsupported_reason
+        async with self._driver_lock:
+            if clear is not None:
+                await clear()
+            elif in_use():
+                return False
+            runtime = self._runtimes.pop(self.optional_name, None)
+            if runtime is not None:
+                await runtime.shutdown()
+            if then is not None:
+                await then()
+            return True
 
-        unsupported = unsupported_reason(model)
-        if unsupported is not None:
-            # Nothing is wrong with dsh: this model is not served there.
-            return RUNTIME_BUILTIN, self.builtin(), unsupported
-        async with self._dsh_lock:
-            # Looked at here, after waiting: dsh may have been removed
-            # meanwhile (``retire_dsh``), which is no failure of dsh.
-            if not await asyncio.to_thread(self._dsh.installed):
-                note = "dsh is no longer installed" if begun_in == RUNTIME_DSH else None
-                return RUNTIME_BUILTIN, self.builtin(), note
-            # And when dsh just failed for the commission before this one,
-            # this one does not try it again.
-            if not resumes and not self._dsh_rested():
-                return RUNTIME_BUILTIN, self.builtin(), f"dsh could not be used a moment ago: {self.dsh_error}"
-            try:
-                runtime = self._runtimes.get(RUNTIME_DSH)
-                if runtime is None:
-                    runtime = self._dsh_factory(self._on_event, self._callbacks(), self._dsh)
-                    self._runtimes[RUNTIME_DSH] = runtime
-                # Brings its process up and confirms the permission guard.
-                await runtime.prepare(model)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - whatever keeps dsh from working, the commission is still done
-                reason = str(exc) if isinstance(exc, DshUnavailable) else f"dsh failed: {type(exc).__name__}: {exc}"
-                self._dsh_failed_at = time.monotonic()
-                self.dsh_error = reason
-                logger.warning(
-                    "dsh cannot be used, the built-in runtime takes the commission: %s",
-                    reason,
-                    exc_info=not isinstance(exc, DshUnavailable),
-                )
-                return RUNTIME_BUILTIN, self.builtin(), reason
-            self._dsh_failed_at = None
-            self.dsh_error = None
-            return RUNTIME_DSH, runtime, None
+    def take_all(self) -> list[tuple[str, Any]]:
+        """Hand created runtimes over to the shutdown path."""
+        runtimes, self._runtimes = list(self._runtimes.items()), {}
+        return runtimes
+
+    # Compatibility for standalone users of the original dsh API.
+    @property
+    def dsh_error(self) -> str | None:
+        return self.last_error
 
     def dsh_refused(self, reason: str) -> None:
-        """Note that dsh, though it was made ready, opened no session for a commission.
-
-        dsh is then not tried for new commissions for a while, as when it
-        could not be made ready.
-        """
-        self._dsh_failed_at = time.monotonic()
-        self.dsh_error = reason
-
-    # -- shutting down ----------------------------------------------------
+        self.refused(reason)
 
     async def retire_dsh(
         self,
@@ -224,32 +271,4 @@ class Runtimes:
         *,
         clear: Callable[[], Awaitable[Any]] | None = None,
     ) -> bool:
-        """End the dsh runtime and its process unless ``in_use()`` says a session is in it; returns whether it is ended.
-
-        Waits for a commission that is being given dsh right now, and asks
-        ``in_use`` after that: the caller notes a session's runtime as soon
-        as ``choose`` has returned it, so that commission is seen. ``then``
-        is awaited once dsh is ended, before any commission may start it
-        again: removing or installing its program. The next commission for
-        dsh creates the runtime anew.
-
-        ``clear`` is for ending it whoever is in it: awaited in place of
-        asking ``in_use``, when no commission can be given dsh any more, it
-        stops what is at work there. Sessions still in it are closed with it.
-        """
-        async with self._dsh_lock:
-            if clear is not None:
-                await clear()
-            elif in_use():
-                return False
-            runtime = self._runtimes.pop(RUNTIME_DSH, None)
-            if runtime is not None:
-                await runtime.shutdown()
-            if then is not None:
-                await then()
-            return True
-
-    def take_all(self) -> list[tuple[str, Any]]:
-        """Return the created runtimes and forget them; the next use creates new ones."""
-        runtimes, self._runtimes = list(self._runtimes.items()), {}
-        return runtimes
+        return await self.retire(in_use, then, clear=clear)

@@ -8,7 +8,7 @@
     :aria-label="text || t('common.loading')"
   >
     <el-icon class="is-loading" aria-hidden="true">
-      <Loading />
+      <SpinnerIcon />
     </el-icon>
     <span v-if="text" class="loading-text nk-capbox">{{ text }}</span>
     <span v-else class="sr-only">{{ t('common.loading') }}</span>
@@ -16,8 +16,10 @@
 </template>
 
 <script setup lang="ts">
-import { Loading } from '@element-plus/icons-vue'
+import { iconSpinner } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { useI18n } from 'vue-i18n'
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 interface Props {
   loading: boolean

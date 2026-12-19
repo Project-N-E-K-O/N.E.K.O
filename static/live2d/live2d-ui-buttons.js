@@ -186,44 +186,19 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
         display: 'none'
     });
 
-    const iconVersion = '?v=' + Date.now();
-
-    const imgContainer = document.createElement('div');
-    Object.assign(imgContainer.style, {
-        position: 'relative',
-        width: '32px',
-        height: '32px'
-    });
-
-    const imgLocked = document.createElement('img');
-    imgLocked.src = '/static/icons/locked_icon.png' + iconVersion;
-    imgLocked.alt = 'Locked';
-    Object.assign(imgLocked.style, {
-        position: 'absolute',
-        width: '32px',
-        height: '32px',
-        objectFit: 'contain',
-        pointerEvents: 'none',
-        opacity: this.isLocked ? '1' : '0',
-        transition: 'opacity 0.3s ease'
-    });
-
-    const imgUnlocked = document.createElement('img');
-    imgUnlocked.src = '/static/icons/unlocked_icon.png' + iconVersion;
-    imgUnlocked.alt = 'Unlocked';
-    Object.assign(imgUnlocked.style, {
-        position: 'absolute',
-        width: '32px',
-        height: '32px',
-        objectFit: 'contain',
-        pointerEvents: 'none',
-        opacity: this.isLocked ? '0' : '1',
-        transition: 'opacity 0.3s ease'
-    });
-
-    imgContainer.appendChild(imgLocked);
-    imgContainer.appendChild(imgUnlocked);
-    lockIcon.appendChild(imgContainer);
+    // 锁的状态写在 data-nk-locked 上（样式表按它认「锁上」的样子），图标是登记表的 lock / unlock，跟着这个属性原地换。
+    // 四种形象（Live2D、VRM、MMD、PNGTuber）是同一套写法；改状态的地方只写属性
+    lockIcon.dataset.nkLocked = this.isLocked ? 'true' : 'false';
+    if (window.NekoIcons) {
+        const lockGlyph = window.NekoIcons.create(this.isLocked ? 'lock' : 'unlock', { className: 'nk-lock__icon' });
+        lockIcon.appendChild(lockGlyph);
+        if (typeof MutationObserver === 'function') {
+            new MutationObserver(() => {
+                const name = lockIcon.dataset.nkLocked === 'true' ? 'lock' : 'unlock';
+                if (lockGlyph.getAttribute('data-nk-icon') !== name) window.NekoIcons.set(lockGlyph, name);
+            }).observe(lockIcon, { attributes: true, attributeFilter: ['data-nk-locked'] });
+        }
+    }
 
     document.body.appendChild(lockIcon);
     // 新建元素没有 left/top 内联样式：必须失效位置/透明度脏检查缓存，
@@ -235,10 +210,6 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
     this._lockIconLastOverlapBlocked = undefined;
     this._lockIconLastOverlapScanAt = 0;
     this._lockIconElement = lockIcon;
-    this._lockIconImages = {
-        locked: imgLocked,
-        unlocked: imgUnlocked
-    };
 
     lockIcon.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -431,7 +402,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
     window.addEventListener('resize', this._floatingButtonsResizeHandler);
 
     // 获取按钮配置
-    const iconVersion = '?v=' + Date.now();
     const buttonConfigs = this.getDefaultButtonConfigs();
     this._buttonConfigs = buttonConfigs;
     this._floatingButtons = this._floatingButtons || {};
@@ -442,7 +412,7 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
             return;
         }
 
-        const { btnWrapper, btn, imgOff, imgOn } = this.createButtonElement(config, buttonsContainer);
+        const { btnWrapper, btn } = this.createButtonElement(config, buttonsContainer);
 
         // 点击事件处理
         btn.addEventListener('click', (e) => {
@@ -463,10 +433,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                 if (isMicActive && isMicStarting) {
                     if (btn.dataset.active !== 'true') {
                         btn.dataset.active = 'true';
-                        if (imgOff && imgOn) {
-                            imgOff.style.opacity = '0';
-                            imgOn.style.opacity = '1';
-                        }
                     }
                     return;
                 }
@@ -503,16 +469,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
             const isActive = btn.dataset.active === 'true';
             const newActive = !isActive;
             btn.dataset.active = newActive.toString();
-
-            if (imgOff && imgOn) {
-                if (newActive) {
-                    imgOff.style.opacity = '0';
-                    imgOn.style.opacity = '1';
-                } else {
-                    imgOff.style.opacity = '0.75';
-                    imgOn.style.opacity = '0';
-                }
-            }
 
             const event = new CustomEvent(`live2d-${config.id}-toggle`, {
                 detail: { active: newActive }
@@ -552,8 +508,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                 this._floatingButtons[config.id] = {
                     button: btn,
                     wrapper: btnWrapper,
-                    imgOff: imgOff,
-                    imgOn: imgOn,
                     triggerButton: null,
                     triggerImg: null
                 };
@@ -565,19 +519,12 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
 
                 triggerBtn = document.createElement('div');
                 triggerBtn.className = 'live2d-trigger-btn';
-                // 展开小钮的图标：线性箭头（没有图标库时退回原来的图片）
-                const useLineTriggerIcon = !!(window.NekoIcons && window.NekoIcons.has('chev-right'));
-                triggerImg = document.createElement(useLineTriggerIcon ? 'span' : 'img');
-                if (useLineTriggerIcon) {
-                    triggerImg.appendChild(window.NekoIcons.create('chev-right'));
-                } else {
-                    triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
-                    triggerImg.alt = '▶';
-                }
+                // 展开小钮的图标：登记表的 chev-right（尺寸由 neko-avatar-menu.css 定成 14px）
+                triggerImg = document.createElement('span');
+                if (window.NekoIcons) triggerImg.appendChild(window.NekoIcons.create('chev-right'));
                 triggerImg.className = `live2d-trigger-icon-${config.id}`;
                 Object.assign(triggerImg.style, {
-                    width: '22px', height: '22px', objectFit: 'contain',
-                    pointerEvents: 'none', imageRendering: 'crisp-edges',
+                    pointerEvents: 'none',
                     transition: 'transform 0.3s cubic-bezier(0.1, 0.9, 0.2, 1)'
                 });
                 triggerBtn.appendChild(triggerImg);
@@ -693,10 +640,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                     if (exclusiveData && exclusiveData.button) {
                         exclusiveData.button.style.background = 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
                     }
-                    if (exclusiveData && exclusiveData.imgOff && exclusiveData.imgOn) {
-                        exclusiveData.imgOff.style.opacity = '0.75';
-                        exclusiveData.imgOn.style.opacity = '0';
-                    }
                 }
 
                 this.showPopup(config.id, popup);
@@ -705,16 +648,8 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                     const newPopupVisible = popup.style.display === 'flex' && popup.style.opacity === '1';
                     if (newPopupVisible) {
                         btn.style.background = 'var(--neko-btn-bg-active, rgba(255, 255, 255, 0.75))';
-                        if (imgOff && imgOn) {
-                            imgOff.style.opacity = '0';
-                            imgOn.style.opacity = '1';
-                        }
                     } else {
                         btn.style.background = 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
-                        if (imgOff && imgOn) {
-                            imgOff.style.opacity = '0.75';
-                            imgOn.style.opacity = '0';
-                        }
                     }
                 }, 50);
             });
@@ -732,8 +667,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
         this._floatingButtons[config.id] = {
             button: btn,
             wrapper: btnWrapper,
-            imgOff: imgOff,
-            imgOn: imgOn,
             triggerButton: (config.hasPopup && config.separatePopupTrigger && !isMobileWidth()) ? triggerBtn : null,
             triggerImg: (config.hasPopup && config.separatePopupTrigger && !isMobileWidth()) ? triggerImg : null
         };
@@ -1025,7 +958,6 @@ Live2DManager.prototype.cleanupUI = function() {
         this._returnButtonContainer = null;
     }
     this._lockIconElement = null;
-    this._lockIconImages = null;
 };
 
 /**

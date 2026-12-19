@@ -275,6 +275,13 @@
     cursor: pointer;
 }
 
+/* 「详文」后面的 external 记号：图标和字一组居中 */
+.neko-minimized-task-btn:has(> svg) {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
 .neko-minimized-task-btn:hover {
     background: var(--nk-primary-soft);
 }
@@ -296,7 +303,15 @@
     z-index: 1;
 }
 
-.neko-minimized-message-close::before {
+/* 叉是脚本插进来的登记表图标（x）；下面的蒙版只在登记表没加载、钮里没有 svg 时兜底 */
+.neko-minimized-message-close > svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+}
+
+.neko-minimized-message-close:not(:has(> svg))::before {
     content: '';
     width: 12px;
     height: 12px;

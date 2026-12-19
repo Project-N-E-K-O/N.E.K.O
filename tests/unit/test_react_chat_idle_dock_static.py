@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_path_or_parts
 
 
@@ -51,7 +52,7 @@ def test_idle_dock_does_not_pollute_normal_minimize_export_or_app_ui():
     export_block = _between(
         react_source,
         "Object.assign(window.reactChatWindowHost, {",
-        "\n    });",
+        "\n    }",  # Ends before the TypeScript satisfies clause.
     )
     assert "setMinimized:" not in export_block
     assert "setIdlePresentation" not in export_block
@@ -402,13 +403,13 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
 
 
 def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync():
-    source = _read(CHAT_TEMPLATE_PATH)
+    source = expand_init_domains(_read(CHAT_TEMPLATE_PATH))
 
     assert 'class="electron-chat-window subtitle-web-host nk-dialogs"' in source
     assert (
         source.index('/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}')
         < source.index('/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"')
-        < source.index('/static/app/app-react-chat-window')
+        < source.index('data-init-domain="chat-host-core"')
     )
     assert '/static/app/app-interpage' not in source
 

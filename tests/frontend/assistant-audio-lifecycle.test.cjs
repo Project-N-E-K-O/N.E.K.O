@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // The real queue/parser wrapper runs against a stateful decoder double here.
 // Codec fidelity is separately checked with the vendored WASM in Chromium.
 const assert = require('node:assert/strict');
@@ -6,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
+const { foundationScript } = require(path.join(root, 'tests/frontend/foundation-source.cjs'));
 const defer = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const ticks = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
 const page = (value, bos = false) => { const b = new Uint8Array(29); b.set([79, 103, 103, 83]); b[5] = bos ? 2 : 0; b[26] = 1; b[27] = 1; b[28] = value; return b; };
@@ -58,8 +60,11 @@ function harness(withPlayback = false, crypto = undefined) {
         localStorage: { getItem() { return null; }, setItem() {} }, navigator: { userAgent: 'node-test' },
         CustomEvent: Event, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout };
     vm.createContext(box);
-    for (const file of ['static/app/app-state.js', 'static/ogg-opus-decoder-wrapper.js', ...(withPlayback ? ['static/app/app-audio-playback.js'] : [])]) {
-        vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), box, { filename: path.join(root, file) });
+    vm.runInContext(foundationScript('app-state'), box, { filename: 'app-state.ts' });
+    for (const file of ['static/ogg-opus-decoder-wrapper.js', ...(withPlayback ? ['static/app/app-audio-playback.js'] : [])]) {
+        const source = file === 'static/app/app-audio-playback.js'
+            ? flatDomainScript(file) : fs.readFileSync(path.join(root, file), 'utf8');
+        vm.runInContext(source, box, { filename: path.join(root, file) });
     }
     const S = win.appState, A = win.appAudioPlayback;
     if (withPlayback) {

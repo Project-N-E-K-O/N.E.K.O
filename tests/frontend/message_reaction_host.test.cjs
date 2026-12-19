@@ -1,3 +1,5 @@
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -5,9 +7,9 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const base = path.join(__dirname, '../../static/app/app-react-chat-window');
-const { runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
 const adapterSources = ['app-chat-text-utils.js', 'app-chat-adapter.js']
-  .map(file => fs.readFileSync(path.join(base, '..', file), 'utf8'));
+  .map(file => flatDomainScript(path.join(base, '..', file)));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class TestNode {}
@@ -21,12 +23,13 @@ function fixture({ withAdapter = false, withPreview = false, electron = true, lo
   let timerId = 0;
   const I = {
     _sortKeySeq: 0,
-    state: { messages: [], _galgameRequestSeq: 0 },
+    state: { messages: [], _galgameRequestSeq: 0, viewProps: {} },
     renderWindow() {},
+    getCurrentChatSurfaceMode() { return 'compact'; },
+    getCurrentCompactChatState() { return 'default'; },
     isCatLocalChatActive() { return false; },
   };
   const window = {
-    __appReactChatWindowParts: I,
     appState: { lanlan_name: 'Neko' },
     addEventListener(type, listener) {
       if (!listeners.has(type)) listeners.set(type, []);
@@ -53,6 +56,7 @@ function fixture({ withAdapter = false, withPreview = false, electron = true, lo
       });
     },
   });
+  chatHostContext(ctx, I);
   runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
   runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
   I.renderWindow = () => {};
@@ -631,7 +635,7 @@ test('overlapping optimistic sends retain identity through reversed completion',
  assert.deepEqual(Array.from(f.I.state.messages,m=>m.reaction.emoji),['😊','😢']);
 });
 function finalizeFixture(analysis) {
- const websocket=fs.readFileSync(path.join(__dirname,'../../static/app/app-websocket.js'),'utf8');
+ const websocket=readWebSocketSource();
  const source=websocket.slice(websocket.indexOf('    function finalizeAssistantTurn('),websocket.indexOf('    function ensureAssistantTurnStarted('));
  const timers=[];const applied=[];const S={messageReactionTarget:{id:'original'}};
  const window={
@@ -685,7 +689,7 @@ test('emotion failure never creates a reaction',async()=>{
 });
 
 for(const source of ['chat','voice','proactive','game_route']) test('turn-start associates user target only for chat/voice: '+source,()=>{
- const websocket=fs.readFileSync(path.join(__dirname,'../../static/app/app-websocket.js'),'utf8');
+ const websocket=readWebSocketSource();
  const block=websocket.slice(websocket.indexOf('    function ensureAssistantTurnStarted('),websocket.indexOf('    function emitAssistantSpeechCancel('));
  let captured=null;const S={assistantTurnAwaitingBubble:true};const window={captureMessageReactionTarget(id){captured=id;return {id};}};
  const context=vm.createContext({S,window,Date,allocateAssistantTurnId:()=> 'turn',clearPendingAssistantTurnStart(){},logAssistantLifecycle(){},emitAssistantLifecycleEvent(){},normalizeAssistantTurnId:x=>x,resolveAssistantRequestId:x=>x});

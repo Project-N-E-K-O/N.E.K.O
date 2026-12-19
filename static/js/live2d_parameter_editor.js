@@ -993,6 +993,8 @@ function clearLoadedModelState({ preserveSelect = false } = {}) {
         parametersList.classList.remove('is-single-category');
         parametersList.innerHTML = initialParametersListHTML;
         if (initialParametersListHTML) {
+            // 存下的是登记表填图标之前的模板，占位 svg 要重新填
+            if (window.NekoIcons) window.NekoIcons.hydrate(parametersList);
             bindEmptyGroupPlaceholder();
             updatePageTranslations();
         }
@@ -1905,8 +1907,11 @@ function displayParameters({ preserveSelection = false } = {}) {
         groupCount.className = 'group-header-count';
         groupCount.textContent = String(groupedParams[groupName].length);
 
-        const groupArrow = document.createElement('span');
-        groupArrow.className = 'group-arrow';
+        // 展开箭头：登记表 chev-down，展开时整颗转 180°（样式表）
+        const groupArrow = window.NekoIcons
+            ? window.NekoIcons.create('chev-down', { className: 'group-arrow' })
+            : document.createElement('span');
+        groupArrow.classList.add('group-arrow');
         groupArrow.setAttribute('aria-hidden', 'true');
 
         groupRight.appendChild(groupCount);
@@ -2004,8 +2009,11 @@ function displayParameters({ preserveSelection = false } = {}) {
                 resetBtn.setAttribute('aria-label', resetTextContent);
                 resetBtn.setAttribute('data-i18n-title', 'live2d.parameterEditor.reset');
                 resetBtn.setAttribute('data-i18n-aria', 'live2d.parameterEditor.reset');
-                const resetIcon = document.createElement('span');
-                resetIcon.className = 'l2d-reset-icon';
+                // 单个参数复位：登记表 undo
+                const resetIcon = window.NekoIcons
+                    ? window.NekoIcons.create('undo', { className: 'l2d-reset-icon' })
+                    : document.createElement('span');
+                resetIcon.classList.add('l2d-reset-icon');
                 resetIcon.setAttribute('aria-hidden', 'true');
                 resetBtn.appendChild(resetIcon);
 

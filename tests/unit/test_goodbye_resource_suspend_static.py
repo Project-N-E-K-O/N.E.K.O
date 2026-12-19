@@ -5,11 +5,12 @@ from tests.static_app_parts import read_path_or_parts
 
 import pytest
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_AGENT_PATH = REPO_ROOT / "static" / "app" / "app-agent.js"
 APP_UI_PATH = REPO_ROOT / "static" / "app" / "app-ui"
-APP_WEBSOCKET_PATH = REPO_ROOT / "static" / "app" / "app-websocket.js"
 COMMON_UI_HUD_PATH = REPO_ROOT / "static" / "common-ui-hud.js"
 AGENTHUD_TEMPLATE_PATH = REPO_ROOT / "templates" / "agenthud.html"
 PNGTUBER_PATH = REPO_ROOT / "static" / "pngtuber-core.js"
@@ -251,7 +252,7 @@ def test_goodbye_subtitles_cancel_active_work_and_do_not_replay_missed_turns():
 def test_goodbye_agent_hud_and_websocket_ui_timers_are_suppressed_without_stopping_plugins():
     agent_source = _read(APP_AGENT_PATH)
     hud_source = _read(COMMON_UI_HUD_PATH)
-    websocket_source = _read(APP_WEBSOCKET_PATH)
+    websocket_source = read_websocket_source()
     dashboard_source = _read(PLUGIN_DASHBOARD_PATH)
     metrics_source = _read(PLUGIN_METRICS_PATH)
     metrics_view_source = _read(PLUGIN_METRICS_VIEW_PATH)

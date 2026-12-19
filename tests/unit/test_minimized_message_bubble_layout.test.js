@@ -1,4 +1,4 @@
-// Layout logic of the yarn-ball message bubble (static/app/app-react-chat-window/minimized-message-view.js),
+// Layout logic of the yarn-ball message bubble (frontend/app-shell/src/chat-host/minimized-message-view.ts),
 // run against a small fake DOM. The real-page checks are in tests/frontend/test_minimized_message_bubble.py;
 // these run on every pull request.
 //
@@ -8,14 +8,8 @@
 // - in the desktop window (fixed width), the bubble is shifted so the tail lands on the ball.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+const { runMigratedPartInContext } = require('../../static/app-part-test-utils.cjs');
 const vm = require('node:vm');
-
-const SOURCE = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'static', 'app', 'app-react-chat-window', 'minimized-message-view.js'),
-    'utf8',
-);
 
 class FakeElement {
     constructor(className = '') {
@@ -114,7 +108,7 @@ function load({ desktop = null } = {}) {
         Set,
     };
     vm.createContext(context);
-    vm.runInContext(SOURCE, context);
+    runMigratedPartInContext('frontend/app-shell/src/chat-host/minimized-message-view.ts', context).initMinimizedMessageView();
     return { window, body, setLines: (rects) => { lineRects = rects; } };
 }
 

@@ -256,7 +256,6 @@
             this._touchZoomState = null;
             this.isLocked = false;
             this._lockIconElement = null;
-            this._lockIconImages = null;
             this._mouseTrackingEnabled = window.mouseTrackingEnabled !== false;
             this._pngtuberFloatingControlsVisible = true;
             this._pngtuberControlsHover = false;
@@ -4385,10 +4384,9 @@
         setLocked(locked, options = {}) {
             const { updateFloatingButtons = true } = options;
             this.isLocked = !!locked;
-            if (this._lockIconImages) {
-                const { locked: imgLocked, unlocked: imgUnlocked } = this._lockIconImages;
-                if (imgLocked) imgLocked.style.opacity = this.isLocked ? '1' : '0';
-                if (imgUnlocked) imgUnlocked.style.opacity = this.isLocked ? '0' : '1';
+            // 锁图标：状态写在 data-nk-locked 上，图形跟着换（见下面 setupHTMLLockIcon 建锁的那一段）
+            if (this._lockIconElement) {
+                this._lockIconElement.dataset.nkLocked = this.isLocked ? 'true' : 'false';
             }
             if (this.image) {
                 this.image.style.pointerEvents = this.isLocked ? 'none' : 'auto';
@@ -5564,47 +5562,22 @@
                 display: 'none'
             });
 
-            const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : `?v=${Date.now()}`;
-            const imgContainer = document.createElement('div');
-            Object.assign(imgContainer.style, {
-                position: 'relative',
-                width: '32px',
-                height: '32px'
-            });
-
-            const imgLocked = document.createElement('img');
-            imgLocked.src = `/static/icons/locked_icon.png${iconVersion}`;
-            imgLocked.alt = 'Locked';
-            Object.assign(imgLocked.style, {
-                position: 'absolute',
-                width: '32px',
-                height: '32px',
-                objectFit: 'contain',
-                pointerEvents: 'none',
-                opacity: this.isLocked ? '1' : '0',
-                transition: 'opacity 0.3s ease'
-            });
-
-            const imgUnlocked = document.createElement('img');
-            imgUnlocked.src = `/static/icons/unlocked_icon.png${iconVersion}`;
-            imgUnlocked.alt = 'Unlocked';
-            Object.assign(imgUnlocked.style, {
-                position: 'absolute',
-                width: '32px',
-                height: '32px',
-                objectFit: 'contain',
-                pointerEvents: 'none',
-                opacity: this.isLocked ? '0' : '1',
-                transition: 'opacity 0.3s ease'
-            });
-
-            imgContainer.appendChild(imgLocked);
-            imgContainer.appendChild(imgUnlocked);
-            lockIcon.appendChild(imgContainer);
+            // 锁的状态写在 data-nk-locked 上（样式表按它认「锁上」的样子），图标是登记表的 lock / unlock，跟着这个属性原地换。
+            // 四种形象（Live2D、VRM、MMD、PNGTuber）是同一套写法；改状态的地方只写属性
+            lockIcon.dataset.nkLocked = this.isLocked ? 'true' : 'false';
+            if (window.NekoIcons) {
+                const lockGlyph = window.NekoIcons.create(this.isLocked ? 'lock' : 'unlock', { className: 'nk-lock__icon' });
+                lockIcon.appendChild(lockGlyph);
+                if (typeof MutationObserver === 'function') {
+                    new MutationObserver(() => {
+                        const name = lockIcon.dataset.nkLocked === 'true' ? 'lock' : 'unlock';
+                        if (lockGlyph.getAttribute('data-nk-icon') !== name) window.NekoIcons.set(lockGlyph, name);
+                    }).observe(lockIcon, { attributes: true, attributeFilter: ['data-nk-locked'] });
+                }
+            }
             document.body.appendChild(lockIcon);
 
             this._lockIconElement = lockIcon;
-            this._lockIconImages = { locked: imgLocked, unlocked: imgUnlocked };
 
             lockIcon.addEventListener('click', (event) => {
                 event.stopPropagation();
@@ -7148,7 +7121,6 @@
                     });
             }
             this._lockIconElement = null;
-            this._lockIconImages = null;
         }
 
         getCaptureDrawable() {
@@ -7581,7 +7553,7 @@
             const buttonConfigs = this._buttonConfigs;
             buttonConfigs.forEach((config) => {
                 if (window.isMobileWidth && window.isMobileWidth() && (config.id === 'agent' || config.id === 'goodbye')) return;
-                const { btnWrapper, btn, imgOff, imgOn } = this.createButtonElement(config, buttonsContainer);
+                const { btnWrapper, btn } = this.createButtonElement(config, buttonsContainer);
 
                 btn.addEventListener('click', (e) => {
                     e.stopPropagation();
@@ -7628,7 +7600,7 @@
                 if (config.hasPopup && config.separatePopupTrigger) {
                     if (window.isMobileWidth && window.isMobileWidth() && config.id === 'mic') {
                         buttonsContainer.appendChild(btnWrapper);
-                        this._floatingButtons[config.id] = { button: btn, imgOff, imgOn, triggerButton: null, triggerImg: null };
+                        this._floatingButtons[config.id] = { button: btn, triggerButton: null, triggerImg: null };
                         return;
                     }
                     const popup = this.createPopup(config.id);
@@ -7636,20 +7608,13 @@
                     triggerBtn.type = 'button';
                     triggerBtn.className = 'pngtuber-trigger-btn';
                     triggerBtn.setAttribute('aria-label', 'Open popup');
-                    const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : '?v=1.0.0';
-                    // 展开小钮的图标：线性箭头（没有图标库时退回原来的图片）
-                    const useLineTriggerIcon = !!(window.NekoIcons && window.NekoIcons.has('chev-right'));
-                    triggerImg = document.createElement(useLineTriggerIcon ? 'span' : 'img');
-                    if (useLineTriggerIcon) {
-                        triggerImg.appendChild(window.NekoIcons.create('chev-right'));
-                    } else {
-                        triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
-                        triggerImg.alt = '';
-                    }
+                    // 展开小钮的图标：登记表的 chev-right（尺寸由 neko-avatar-menu.css 定成 14px）
+                    triggerImg = document.createElement('span');
+                    if (window.NekoIcons) triggerImg.appendChild(window.NekoIcons.create('chev-right'));
                     triggerImg.className = `pngtuber-trigger-icon-${config.id}`;
                     Object.assign(triggerImg.style, {
-                        width: '22px', height: '22px', objectFit: 'contain', pointerEvents: 'none',
-                        imageRendering: 'crisp-edges', transition: 'transform 0.3s cubic-bezier(0.1, 0.9, 0.2, 1)'
+                        pointerEvents: 'none',
+                        transition: 'transform 0.3s cubic-bezier(0.1, 0.9, 0.2, 1)'
                     });
                     Object.assign(triggerBtn.style, {
                         width: '24px', height: '24px', borderRadius: '50%',
@@ -7689,7 +7654,7 @@
                 }
 
                 buttonsContainer.appendChild(btnWrapper);
-                this._floatingButtons[config.id] = { button: btn, imgOff, imgOn, triggerButton: triggerBtn, triggerImg };
+                this._floatingButtons[config.id] = { button: btn, triggerButton: triggerBtn, triggerImg };
             });
             applyResponsiveFloatingLayout();
 

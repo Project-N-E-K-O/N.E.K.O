@@ -373,12 +373,12 @@ async def asweep_scoped_subject_archive(
 
 
 async def _ascan_shards_for_subject(
-    archive_dir: str, subject: MemorySubject, *, require_archived_status: bool,
+    archive_dir: str, subject: MemorySubject, *, reflections: bool,
     archived_after_iso: str | None = None,
 ) -> dict[str, dict]:
-    """Collect shard entries stamped with this subject, newest shard last.
+    """Collect archived entries for this subject, including pending legacy reflections.
 
-    ``require_archived_status=True`` (reflections) keeps only entries whose
+    ``reflections=True`` keeps only entries whose
     shard copy carries ``status='archived'`` — the stamp written by
     ``aarchive_reflection``. Age-based terminal archival (promoted / denied
     older than 30 days) keeps the original status in the shard copy, so
@@ -387,23 +387,23 @@ async def _ascan_shards_for_subject(
     from memory.archive_shards import (
         ShardCorruptError,
         _aread_shard,
-        _list_shard_files,
+        archive_read_paths,
     )
     candidates: dict[str, dict] = {}
-    shard_files = await asyncio.to_thread(_list_shard_files, archive_dir)
-    for filename, _date, _uuid8 in shard_files:
-        path = os.path.join(archive_dir, filename)
+    paths = await asyncio.to_thread(archive_read_paths, archive_dir, include_legacy_reflections=reflections)
+    for path in paths:
         try:
             entries = await _aread_shard(path)
-        except ShardCorruptError as e:
+        except (ShardCorruptError, UnicodeDecodeError, RecursionError) as exc:
             logger.warning(
-                f"[SubjectArchive] 分片损坏，restore 跳过 {filename}: {e}"
+                "[SubjectArchive] Skipping unreadable archive %s (%s)", os.path.basename(path), type(exc).__name__,
             )
             continue
         for entry in entries:
-            if not entry.get('id'):
+            entry_id = entry.get('id')
+            if not entry_id or not isinstance(entry_id, (str, int)) or isinstance(entry_id, bool):
                 continue
-            if require_archived_status and entry.get('status') != 'archived':
+            if reflections and entry.get('status') != 'archived':
                 continue
             if not entry.get('archived_at'):
                 continue
@@ -417,13 +417,13 @@ async def _ascan_shards_for_subject(
             # Multiple shard copies of one ID after archive/restore cycles: select
             # the latest archived_at snapshot. Same-day shard suffixes are random uuid8,
             # so filename/traversal order is not chronological.
-            prev = candidates.get(entry['id'])
+            prev = candidates.get(entry_id)
             if (
                 prev is None
                 or str(entry.get('archived_at') or '')
                 > str(prev.get('archived_at') or '')
             ):
-                candidates[entry['id']] = entry
+                candidates[entry_id] = entry
     return candidates
 
 
@@ -442,7 +442,7 @@ async def _arestore_subject_reflections(
         )
     archive_dir = reflection_engine._reflections_archive_dir(name)
     candidates = await _ascan_shards_for_subject(
-        archive_dir, subject, require_archived_status=True,
+        archive_dir, subject, reflections=True,
         archived_after_iso=archived_after_iso,
     )
     if not candidates:
@@ -512,7 +512,7 @@ async def _arestore_subject_persona_entries(
         )
     archive_dir = persona_manager._persona_archive_dir(name)
     candidates = await _ascan_shards_for_subject(
-        archive_dir, subject, require_archived_status=False,
+        archive_dir, subject, reflections=False,
         archived_after_iso=archived_after_iso,
     )
     if not candidates:

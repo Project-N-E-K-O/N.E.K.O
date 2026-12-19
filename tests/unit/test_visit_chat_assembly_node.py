@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Behaviour of ``static/app/app-react-chat-window/visit-chat.js`` (design §5 PR-12).
+"""Behaviour of ``frontend/app-shell/src/chat-host/visit-chat.ts`` (design §5 PR-12).
 
 The real script runs in a node vm with a fake clock, a tiny DOM shim (enough
 for its dialogs), a fake chat host and a scripted ``fetch``. Scenarios:
@@ -32,7 +32,7 @@ import pytest
 from tests.node_harness import run_node_script
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CHAT_PATH = PROJECT_ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
+UTILS_PATH = PROJECT_ROOT / "static" / "app-part-test-utils.cjs"
 PACER_PATH = PROJECT_ROOT / "static" / "visit" / "visit-pacer.js"
 
 # The frontend emptiness-after-cleaning check must match backend sanitize.strip_control_chars + strip().
@@ -41,11 +41,12 @@ RELAY_SAMPLES = [
     "\t\n", "\u2028", "\u00ad", "\U0001F468\u200d\U0001F469", "\u061c", "x",
 ]
 
-HARNESS = r"""
+CHAT_PRELUDE = (
+    r"""
 'use strict';
 const fs = require('node:fs');
 const vm = require('node:vm');
-const CHAT_SRC = fs.readFileSync(__CHAT_PATH__, 'utf8');
+const { chatHostContext, runMigratedPartInContext } = require(__UTILS_PATH__);
 const PACER_SRC = fs.readFileSync(__PACER_PATH__, 'utf8');
 const VID = 'AAAAAAAAAAAAAAAAAAAAAA';
 const VID2 = 'BBBBBBBBBBBBBBBBBBBBBB';
@@ -149,7 +150,6 @@ function createHarness(opts) {
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
     removeEventListener() {},
     dispatchEvent(ev) { (listeners.get(ev.type) || []).slice().forEach((fn) => fn(ev)); return true; },
-    __appReactChatWindowParts: I,
     reactChatWindowHost: host,
     lanlan_config: { lanlan_name: '咪咪', master_display_name: '阿明' },
     appState: { socket: socket, audioPlayerContext: { currentTime: 0 } },
@@ -215,7 +215,8 @@ function createHarness(opts) {
   };
   vm.createContext(sandbox);
   if (opts.withPacer) vm.runInContext(PACER_SRC, sandbox, { filename: 'visit-pacer.js' });
-  vm.runInContext(CHAT_SRC, sandbox, { filename: 'visit-chat.js' });
+  chatHostContext(sandbox, I);
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/visit-chat.ts', sandbox).initVisitChat();
 
   function advance(ms) {
     const target = wall + ms;
@@ -239,9 +240,15 @@ function createHarness(opts) {
   function buttonsOf(node) { return node.all((n) => n.tagName === 'BUTTON'); }
   function lineMessage(id) { return messages.find((x) => x.id.indexOf('visit-line-') === 0 && x.id.endsWith(':' + id)); }
   function lineText(id) { const m = lineMessage(id); return m ? m.blocks.map((b) => b.text).join('|') : null; }
-  return { win, I, chat, sent, fetches, messages, rollbacks, toasts, sendCalls, relayFrames, restoreFrames, socket, body, advance, settle, frame, state, dialogs, buttonsOf, lineText, lineMessage, timers, pressKey, appendFocusNode, appendOverlay, activeElement: () => documentShim.activeElement, listeners };
+  return { sandbox, win, I, chat, sent, fetches, messages, rollbacks, toasts, sendCalls, relayFrames, restoreFrames, socket, body, advance, settle, frame, state, dialogs, buttonsOf, lineText, lineMessage, timers, pressKey, appendFocusNode, appendOverlay, activeElement: () => documentShim.activeElement, listeners };
 }
+"""
+    .replace("__UTILS_PATH__", json.dumps(str(UTILS_PATH)))
+    .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
+    .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES))
+)
 
+HARNESS = CHAT_PRELUDE + r"""
 const report = {};
 
 (async () => {
@@ -2550,9 +2557,7 @@ def _run(script: str) -> dict:
 
 @pytest.fixture(scope="module")
 def report() -> dict:
-    return _run(HARNESS.replace("__CHAT_PATH__", json.dumps(str(CHAT_PATH)))
-                .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
-                .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES)))
+    return _run(HARNESS)
 
 
 def test_partial_invitation_bridges_keep_initialization_and_legacy_recovery(report):

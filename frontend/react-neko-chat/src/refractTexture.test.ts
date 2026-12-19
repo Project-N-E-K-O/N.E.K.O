@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import chatStyles from './styles.css?raw';
+import chatStyles from './styles.css?inline';
 
 // 晴窗的折光图：样式库（static/css/neko-ui.css）把它写在变量 --nk-refract 里，地址是相对样式库自己的。
 // 没登记的变量只是一串字，谁用到就按谁的位置算地址：聊天窗的样式表在 static/react/neko-chat/ 下，

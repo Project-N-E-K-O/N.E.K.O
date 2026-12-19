@@ -3,12 +3,11 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
-from tests.static_app_parts import add_js_parts
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_INTERPAGE_DIR = PROJECT_ROOT / "static" / "app" / "app-interpage"
-CHARACTER_SCRIPT = PROJECT_ROOT / "static" / "app" / "app-character.js"
 
 
 def _open_same_origin_blank(page: Page, running_server: str) -> None:
@@ -103,7 +102,7 @@ def test_initial_page_revision_rejects_delayed_older_switch_in_real_browser(
         }
         """
     )
-    mock_page.add_script_tag(path=str(CHARACTER_SCRIPT))
+    add_migrated_domain_bundle(mock_page, "app-character")
 
     state = mock_page.evaluate(
         """

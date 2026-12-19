@@ -76,6 +76,22 @@ function createInlineError(title, error, details) {
     details ? h('span', { className: 'neko-inline-error-meta' }, String(details)) : null
   );
 }
+// The fold arrow of an accordion: the icon registry's chev-down (static/avatar/avatar-ui-icons.js), its one stroke
+// copied here. This runtime goes into a plugin's page as a string and cannot read the registry. The span holds no
+// children of its own, so later renders leave the drawn arrow in place; the styles turn it while the accordion is open.
+const NEKO_CHEV_DOWN_D = 'M18 9L12 15L6 9';
+function fillAccordionChevron(el) {
+  if (!el || el.firstChild) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', NEKO_CHEV_DOWN_D);
+  svg.appendChild(path);
+  el.appendChild(svg);
+}
 function resolveInitialValue(initialValue) {
   return typeof initialValue === 'function' ? initialValue() : initialValue;
 }
@@ -1473,7 +1489,7 @@ function Accordion(props) {
   return h('section', { className: classNames('neko-accordion', props.className), 'data-open': open ? 'true' : 'false' },
     h('button', { className: 'neko-accordion-trigger', type: 'button', 'aria-expanded': open ? 'true' : 'false', onClick: () => setOpen(!open) },
       h('span', null, props.title || props.label || ''),
-      h('span', { className: 'neko-accordion-icon', 'aria-hidden': 'true' }, open ? '−' : '+')
+      h('span', { className: 'neko-accordion-icon', 'aria-hidden': 'true', ref: fillAccordionChevron })
     ),
     open ? h('div', { className: 'neko-accordion-body' }, props.children) : null
   );

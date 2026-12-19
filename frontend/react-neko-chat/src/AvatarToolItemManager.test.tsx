@@ -12,7 +12,7 @@ import {
   MISSING_SLOT_REPROBE_INTERVAL_MS,
   useAvatarToolSlotReconciliation,
 } from './avatar-tools/useAvatarToolSlotReconciliation';
-import chatStyles from './styles.css?raw';
+import chatStyles from './styles.css?inline';
 
 const LOCAL_ID = 'local-12345678-1234-4123-8123-123456789abc' as const;
 const LIMITS = {
@@ -424,7 +424,7 @@ describe('AvatarToolItemManager local creation', () => {
     expect(chatStyles).not.toMatch(/\.avatar-tool-workspace-heading > span,\s*\.avatar-tool-workspace-stage-heading p\s*\{[\s\S]*?display:\s*none/);
     expect(chatStyles).toMatch(/\.avatar-tool-workspace-canvas\s*\{[\s\S]*?min-width:\s*0[\s\S]*?min-height:\s*0/);
     expect(chatStyles).toMatch(/\.avatar-tool-workspace-settings-body\s*\{[\s\S]*?overflow:\s*hidden/);
-    expect(chatStyles).toMatch(/\.avatar-tool-manager-icon-button::before\s*\{[\s\S]*?mask:\s*url\('\/static\/icons\/close_button\.png'\)/);
+    expect(chatStyles).toMatch(/\.avatar-tool-manager-icon\s*\{[\s\S]*?width:\s*16px[\s\S]*?height:\s*16px/);
     expect(chatStyles).toMatch(/\.avatar-tool-create-fields\s*\{[\s\S]*?overflow-y:\s*auto[\s\S]*?scrollbar-gutter:\s*stable/);
     expect(chatStyles).toMatch(/\.avatar-tool-create-page:not\(\.has-special\) \.avatar-tool-create-fields\s*\{[\s\S]*?padding-bottom:\s*11px/);
     expect(chatStyles).toMatch(/\.avatar-tool-create-special\s*\{[\s\S]*?min-height:\s*20px/);

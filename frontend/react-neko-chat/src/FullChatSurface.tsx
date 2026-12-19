@@ -33,7 +33,6 @@ import { useAvatarToolSurfaceSlots } from './avatar-tools/useAvatarToolSurfaceSl
 import {
   getAvatarToolItemLabel,
   resolveAvatarToolMenuIconVisual,
-  withAvatarToolAssetVersion,
   type AvatarToolId,
   type AvatarToolItem,
 } from './avatarTools';
@@ -533,7 +532,8 @@ export default function FullChatSurface({
       disabled={composerInteractionsDisabled}
       onClick={() => onTranslateToggle?.()}
     >
-      <NekoIcon name="translate" className="composer-tool-icon" />
+      {/* 开着时钮写的是 is-active，样式库认不到：图标自己收成单色 */}
+      <NekoIcon name="translate" entry className={`composer-tool-icon${translateEnabled ? ' nk-icon--deep' : ''}`} />
     </button>
   );
 
@@ -546,7 +546,7 @@ export default function FullChatSurface({
       disabled={composerInteractionsDisabled}
       onClick={() => onJukeboxClick?.()}
     >
-      <NekoIcon name="music" className="composer-tool-icon" />
+      <NekoIcon name="music" entry className="composer-tool-icon" />
     </button>
   );
 
@@ -560,7 +560,7 @@ export default function FullChatSurface({
       disabled={composerInteractionsDisabled}
       onClick={() => onGalgameModeToggle?.()}
     >
-      <NekoIcon name="choices" className="composer-tool-icon" />
+      <NekoIcon name="choices" entry className={`composer-tool-icon${galgameModeEnabled ? ' nk-icon--deep' : ''}`} />
     </button>
   );
 
@@ -594,7 +594,7 @@ export default function FullChatSurface({
             aria-hidden="true"
           />
         ) : (
-          <NekoIcon name="props" className="composer-tool-icon" />
+          <NekoIcon name="props" entry className={`composer-tool-icon${toolMenuOpen || activeToolItem ? ' nk-icon--deep' : ''}`} />
         )}
       </button>
       {activeToolItem ? (
@@ -609,7 +609,7 @@ export default function FullChatSurface({
             clearAvatarTool();
           }}
         >
-          <span className="composer-tool-clear-icon" aria-hidden="true" />
+          <NekoIcon name="x" className="composer-tool-clear-icon" />
         </button>
       ) : null}
       {toolMenuOpen ? (
@@ -672,12 +672,7 @@ export default function FullChatSurface({
               setAvatarToolManagerOpen(true);
             }}
           >
-            <img
-              className="composer-icon-button-image full-avatar-tool-settings-icon"
-              src={withAvatarToolAssetVersion('/static/assets/avatar-tools/ui/edit.png')}
-              alt=""
-              aria-hidden="true"
-            />
+            <NekoIcon name="edit" className="full-avatar-tool-settings-icon" />
           </button>
         </div>
       ) : null}
@@ -939,7 +934,9 @@ export default function FullChatSurface({
                         onComposerRemoveAttachment?.(attachment.id);
                       }
                     }}
-                  />
+                  >
+                    <NekoIcon name="x" className="composer-attachment-remove-icon" />
+                  </button>
                 </figure>
               ))}
             </div>
@@ -986,7 +983,7 @@ export default function FullChatSurface({
                     disabled={composerInteractionsDisabled}
                     onClick={() => onComposerImportImage?.()}
                   >
-                    <NekoIcon name="image-add" className="composer-tool-icon" />
+                    <NekoIcon name="image-add" entry className="composer-tool-icon" />
                   </button>
                   <span className="composer-tool-divider" aria-hidden="true">|</span>
                   <button
@@ -997,7 +994,7 @@ export default function FullChatSurface({
                     disabled={composerInteractionsDisabled}
                     onClick={() => onComposerScreenshot?.()}
                   >
-                    <NekoIcon name="screenshot" className="composer-tool-icon" />
+                    <NekoIcon name="screenshot" entry className="composer-tool-icon" />
                   </button>
                   {/* 这条分隔符在 expanded / compact 两态下都常驻同一位置，避免切换时闪烁 */}
                   <span className="composer-tool-divider" aria-hidden="true">|</span>

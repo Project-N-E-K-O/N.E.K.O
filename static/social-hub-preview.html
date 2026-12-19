@@ -36,7 +36,8 @@
       box-shadow: 0 8px 24px rgba(48, 105, 151, .15);
       cursor: pointer;
     }
-    #preview-btn-social > img { width: 100%; height: 100%; object-fit: contain; }
+    #preview-btn-social { display: grid; place-items: center; color: var(--nk-icon); }
+    #preview-btn-social > .nk-icon { width: 28px; height: 28px; }
     .preview-badge {
       position: absolute;
       right: -5px;
@@ -58,10 +59,11 @@
 <body>
   <div class="preview-model-edge" aria-hidden="true"></div>
   <button id="preview-btn-social" type="button" aria-label="喵宇宙">
-    <img src="/static/icons/neko_community_on.png" alt="喵宇宙">
+    <svg class="nk-icon" data-nk-icon="planet" data-nk-entry></svg>
     <span class="preview-badge unread">5</span>
     <span class="preview-badge credit">2</span>
   </button>
+  <script src="/static/avatar/avatar-ui-icons.js?v=real-mutuals-1"></script>
   <script src="/static/avatar/avatar-popup-common.js?v=real-mutuals-1"></script>
   <script src="/static/social-hub.js?v=real-mutuals-1"></script>
   <script>

@@ -9,7 +9,7 @@ import {
   recordMiniGameInviteResolution,
   resetMiniGameInviteResolutionsForTests,
 } from './miniGameInviteResolutions';
-import styles from './styles.css?raw';
+import styles from './styles.css?inline';
 
 const prompt: NonNullable<ChoicePrompt> = {
   source: 'mini_game_invite', sessionId: 'invite-test', gameType: 'soccer',
@@ -88,12 +88,13 @@ describe('mini-game invitation surfaces', () => {
     const invite = document.body.querySelector('.mini-game-invite');
     expect(invite).toHaveAttribute('aria-label', 'Watch together');
     expect(invite).toHaveTextContent("Pick a video and I'll watch it with you");
-    // The video icon draws a screen rectangle; the game icon has none.
-    expect(invite?.querySelector('.mini-game-invite-icon svg rect')).not.toBeNull();
+    // Watch together shows the shared "watch" icon; a game invitation shows the gamepad ("play").
+    expect(invite?.querySelector('.mini-game-invite-icon svg[data-nk-icon="watch"]')).not.toBeNull();
     unmount();
     render(<App chatSurfaceMode={mode} messages={[]} choicePrompt={prompt} />);
     expect(document.body.querySelector('.mini-game-invite')).toHaveAttribute('aria-label', 'Game invitation');
-    expect(document.body.querySelector('.mini-game-invite-icon svg rect')).toBeNull();
+    expect(document.body.querySelector('.mini-game-invite-icon svg[data-nk-icon="watch"]')).toBeNull();
+    expect(document.body.querySelector('.mini-game-invite-icon svg[data-nk-icon="play"]')).not.toBeNull();
   });
 
   it.each(['full', 'compact'] as const)('titles a theater invitation as the theater in %s', mode => {
@@ -103,6 +104,8 @@ describe('mini-game invitation surfaces', () => {
     expect(invite).toHaveAttribute('aria-label', 'Theater');
     expect(invite).toHaveTextContent('Accepting opens the theater; you can leave any time.');
     expect(invite).not.toHaveTextContent('Shall we play together?');
+    // The theater has its own icon (masks), not the gamepad.
+    expect(invite?.querySelector('.mini-game-invite-icon svg[data-nk-icon="theater"]')).not.toBeNull();
   });
 
   it('localizes option labels via frontend i18n keys by gameType and choice', () => {

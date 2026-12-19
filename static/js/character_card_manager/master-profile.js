@@ -55,8 +55,9 @@ function renderMasterForm(master) {
     renameBtn.className = 'btn sm row-action-btn rename-action nk-btn nk-btn--secondary';
     const renameText = window.t ? window.t('character.rename') : '修改名称';
     const renameTitle = window.t ? window.t('character.renameMasterTitle') : '重命名我的档案';
-    renameBtn.innerHTML = '<img src="/static/icons/edit.png" alt="" class="edit-icon" aria-hidden="true">'
-        + ' <span data-i18n="character.rename">' + renameText + '</span>';
+    renameBtn.innerHTML = '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg>'
+        + '<span data-i18n="character.rename">' + renameText + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(renameBtn);
     renameBtn.title = renameTitle;
     renameBtn.setAttribute('aria-label', renameTitle);
     renameBtn.disabled = !hasMasterProfileName;
@@ -656,6 +657,12 @@ function renderHiddenCatgirls() {
                 : (window.t ? window.t('character.showHidden') : '显示已隐藏');
         }
         toggleBtn.classList.toggle('active', !!window._showHiddenCatgirls);
+        // 「显示已隐藏」是睁眼，点开以后字变成「隐藏已隐藏」，图标跟着换成划掉的眼睛
+        const eyeIcon = toggleBtn.querySelector('.toggle-hidden-icon');
+        const eyeName = window._showHiddenCatgirls ? 'eye-off' : 'eye';
+        if (eyeIcon && window.NekoIcons && eyeIcon.getAttribute('data-nk-icon') !== eyeName) {
+            window.NekoIcons.set(eyeIcon, eyeName);
+        }
     }
 
     if (hiddenKeys.length === 0) {

@@ -1052,6 +1052,28 @@ def test_run_flags_asr_layering_violations_in_bridge_owner_submodules(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("receiver", ["host", "self._host"])
+def test_asr_pipeline_cannot_bypass_route_and_runtime_ownership(contract_checker, tmp_path, receiver):
+    _write_minimal_core_layout(tmp_path)
+    helper = tmp_path / "main_logic" / "core" / "asr_pipeline.py"
+    helper.write_text(
+        "def bad(self):\n"
+        "    host = self._host\n"
+        f"    {receiver}._asr_route_mode = 'native'\n"
+        f"    rt = {receiver}._asr_runtime\n"
+        f"    return rt.lifecycle, {receiver}._asr_runtime.required\n",
+        encoding="utf-8",
+    )
+    messages = [
+        violation.message for violation in contract_checker.run(tmp_path)
+        if violation.path == helper and violation.code == "ASR_LAYERING"
+    ]
+    assert "Core route changes must go through _set_microphone_route()" in messages
+    assert "Core must not read IndependentAsrRuntime.required" in messages
+    assert any("IndependentAsrRuntime.lifecycle" in message for message in messages)
+
+
+@pytest.mark.unit
 def test_run_flags_asr_layering_violations_in_runtime_helper_modules(
     contract_checker,
     tmp_path,
@@ -3088,6 +3110,25 @@ def test_tts_layering_holds_on_the_real_tree(contract_checker) -> None:
         PROJECT_ROOT / "main_logic" / "core",
     )
     assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("module", ["tts_runtime.py", "tts_pipeline.py"])
+def test_microphone_ingress_cannot_migrate_to_synthesis(contract_checker, tmp_path, module) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / module
+    probe.write_text(
+        "from main_logic.asr_client import runtime\n"
+        "def _enqueue_audio_stream_data(self, message):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    messages = [
+        violation.message for violation in contract_checker.run(tmp_path)
+        if violation.path == probe and violation.code == "ASR_LAYERING"
+    ]
+    assert any("must not import main_logic.asr_client" in message for message in messages)
+    assert any("_enqueue_audio_stream_data" in message for message in messages)
 
 
 @pytest.mark.unit

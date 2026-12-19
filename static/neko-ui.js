@@ -3374,7 +3374,7 @@
         root.className = 'nk-card nk-plancard';
         addClasses(root, opts.className);
         if (opts.id) root.id = opts.id;
-        if (opts.icon) root.appendChild(icon(opts.icon));
+        if (opts.icon) root.appendChild(icon(opts.icon, { entry: true }));
         const title = document.createElement('span');
         title.className = 'nk-plancard__title';
         setText(title, opts.titleKey, opts.title);

@@ -225,6 +225,9 @@
      浏览器在这里就把它算成完整地址，别的目录下的样式文件（聊天窗的 static/react/neko-chat/）用到时也找得到图 */
   --nk-refract: url("../assets/ui/refract-day.webp");
   --nk-refract-opacity: .78;               /* 美术：正片叠底 78% */
+  --nk-icon-cut: 1;                        /* 入口图标用剪纸那一层（实心的纸是照进来的那块天） */
+  --nk-icon-paper: color-mix(in srgb, var(--nk-lit-a) 50%, var(--nk-icon));   /* 剪纸的「纸」：品牌蓝和图标蓝各半（#3da6db）。实心的一块比细线的墨多，用给细线定的图标蓝会发闷。
+                                              对圆钮底色的对比度 2.23，不到图标的 3：owner 2026-12-19 看过对比图后豁免，见总纲 5.2。插件纹样当图标用时也用它 */
   --nk-card: rgb(255 255 255 / .6);        /* 美术：内容卡六成白 */
   --nk-glass-raise: rgb(255 255 255 / .26);   /* 晴空玻璃上抬起来的小东西（圆钮）的底：美术稿里它和面板几乎一个颜色，靠边和影子立起来 */
   --nk-card-edge: rgb(62 96 128 / .12);
@@ -405,6 +408,7 @@
   --nk-glass-ice: linear-gradient(180deg, #17163b 0%, #111029 100%);   /* 暗玻璃 */
   --nk-refract: none;                      /* 夜里没有阳光折进来 */
   --nk-refract-opacity: 0;
+  --nk-icon-cut: 0;                        /* 入口图标用细线那一层（建在夜间上的配色都跟着这个） */
   --nk-card: rgb(255 255 255 / .045);
   --nk-glass-raise: rgb(255 255 255 / .05);
   --nk-card-edge: rgb(190 186 255 / .16);
@@ -643,9 +647,342 @@ body.nk-standalone-page,
 .nk-muted { color: var(--nk-ink-2); }
 .nk-faint { color: var(--nk-ink-3); }
 .nk-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.nk-icon--xs { width: 14px; height: 14px; stroke-width: 2; }   /* 14px 以下：线画到 2 格，不然不到 1 像素、发淡 */
 .nk-icon--sm { width: 16px; height: 16px; }
+.nk-icon--bold { stroke-width: 2.6; }   /* 画在有底色的小记号里的字形（毛线球头顶、任务悬浮窗的问号感叹号）：12px 上下，线要粗才立得住 */
 .nk-icon--lg { width: 26px; height: 26px; }
 .nk-icon--xl { width: 34px; height: 34px; stroke-width: 1.35; }
+.nk-icon .wf { fill: currentColor; stroke: none; }   /* 细线图标里要填实的小零件（星、点） */
+.nk-icon [fill="currentColor"] { stroke: none; }      /* 填实的零件不再描一圈边：画多大就是多大（播放三角、点） */
+
+/* 入口图标（NekoIcons.create(name, { entry: true })）：晴窗是简约剪纸，星辉是细线加一笔粉。
+   两层都在 svg 里，--nk-icon-cut 定显哪一层（晴窗 1，星辉 0；新配色想用哪种自己定）。
+   三个颜色：主体是纸色 --nk-i-paper（晴窗是 --nk-icon-paper；没给这个变量的配色里跟文字色）；叠影和点睛是粉的。
+   整颗要收成一个颜色的地方（点亮的底上、停用）把 --nk-i-paper、--nk-i-under、--nk-i-warm 都指到文字色：
+   下面给了常见的几种，别处给图标加 nk-icon--mono，或者在自己的状态选择器里设这两个变量。 */
+.nk-icon--entry {
+  overflow: visible;
+  --nk-i-paper: var(--nk-icon-paper, currentColor);
+  --nk-i-under: color-mix(in srgb, var(--nk-pink) 78%, var(--nk-lit-b) 22%);
+  --nk-i-warm: var(--nk-pink);
+  --nk-i-under-a: .9;
+  --nk-i-pop-a: 1;
+  /* 叠影和主体错开多少格。--nk-i-rest 是平时的（和 avatar-ui-icons.js 的 UNDER 是同一个数：那边写在 svg 属性上，只在没加载这张样式表时兜底）；
+     --nk-i-lift 是图标所在的控件给的：悬停时纸掀起来一点、错得更开，按下时按平（见下面「图标动效」）。
+     叠影往右下挪这么多，主体往左上挪一半，合起来居中。个别图标错得太开会穿帮的，用 --nk-i-gap-max 封个顶（现在只有太阳） */
+  --nk-i-rest: 1.2px;
+  --nk-i-gap: min(calc(var(--nk-i-rest) + var(--nk-i-lift, 0px)), var(--nk-i-gap-max, 9px));
+}
+.nk-icon--entry .nk-i-line { opacity: calc(1 - var(--nk-icon-cut, 0)); transition: opacity var(--nk-t-base) var(--nk-ease); }
+.nk-icon--entry .nk-i-cut {
+  color: var(--nk-i-paper);
+  opacity: var(--nk-icon-cut, 0); stroke: none;
+  transform: translate(calc(var(--nk-i-gap) * -.5), calc(var(--nk-i-gap) * -.5));
+  transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-i-t, var(--nk-t-slow)) var(--nk-ease);
+}
+.nk-icon--entry .nk-i-cut--flat { --nk-i-gap: var(--nk-i-lift, 0px); }   /* 不垫叠影的图标本来就画在正中；悬停、按下时跟着挪那半步 */
+.nk-icon--entry .nk-i-warm { stroke: var(--nk-i-warm); }
+.nk-icon--entry .nk-i-warm .wf { fill: var(--nk-i-warm); stroke: none; }
+.nk-i-cut .f { fill: currentColor; stroke: none; }
+.nk-i-cut .s { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.nk-i-cut .nk-i-under {
+  opacity: var(--nk-i-under-a);
+  transform: translate(var(--nk-i-gap, 1.2px), var(--nk-i-gap, 1.2px));   /* 盖过 svg 属性上写的那个位移；和上面主体那半步用同一个时长，两层一起动、一直居中 */
+  transition: transform var(--nk-i-t, var(--nk-t-slow)) var(--nk-ease);
+}
+.nk-i-cut .nk-i-under .f { fill: var(--nk-i-under); }
+.nk-i-cut .nk-i-under .s { stroke: var(--nk-i-under); }
+.nk-i-cut .nk-i-pop { opacity: var(--nk-i-pop-a); }
+.nk-i-cut .nk-i-pop .f { fill: var(--nk-i-warm); }
+.nk-i-cut .nk-i-pop .s { stroke: var(--nk-i-warm); }
+/* 蒙版里的黑白只表示「挖掉」和「留下」，不是界面上的颜色 */
+.nk-i-cut .hf { fill: black; stroke: none; }
+.nk-i-cut .hw { fill: white; stroke: none; }
+.nk-i-cut .hs { fill: none; stroke: black; stroke-linecap: round; stroke-linejoin: round; }
+.nk-icon--entry.nk-icon--mono,
+:where([data-active="true"], .is-lit, [aria-current="page"], :disabled, [aria-disabled="true"]) .nk-icon--entry {
+  --nk-i-paper: currentColor;
+  --nk-i-under: currentColor;
+  --nk-i-warm: currentColor;
+  --nk-i-under-a: .42;
+  --nk-i-pop-a: .62;
+}
+/* 开着、但底还是浅的（「保持」那种：底上染一点主色，不是整颗点亮）：只把纸压深成文字色，粉色的叠影和点睛照旧。
+   owner 2026-12-19：这种状态收成一个颜色不好看，变深就行。整颗点亮的（渐变底、白图标）仍然收成一个颜色。 */
+.nk-icon--entry.nk-icon--deep { --nk-i-paper: currentColor; }
+/* 停用：叠影藏掉，主体挪回正中（不挪的话只剩左上半步的主体，看着往左上漂） */
+:where(:disabled, [aria-disabled="true"]) .nk-icon--entry { --nk-i-under-a: 0; --nk-i-gap: 0px; }
+@media (prefers-reduced-motion: reduce) {
+  .nk-icon--entry .nk-i-line, .nk-icon--entry .nk-i-cut, .nk-i-cut .nk-i-under { transition: none; }
+}
+
+/* ---------- 图标动效 ----------
+   图标平时不动，只在人碰到它所在的控件的那一刻动一下（总纲 3.5）。系统开了「减少动效」时这一节整个不生效。
+   两个主题是两种动作（总纲第三节）：
+     晴窗是纸。悬停：纸被掀起来一点，叠影错得更开；按下：按平，叠影几乎收回主体底下。零件像剪纸那样慢慢地挪、转、晃。
+     星辉是光。悬停：粉色那一笔一下亮、余辉慢慢收，整条线跟着亮一下（没有粉色那一笔的图标只有后一样）；按下：缩一点。
+               零件动得小而快。金色只在亮起时出现，悬停不染金。
+   同一条规则两边都成立，靠的是样式库里「只属于一边」的那几个量（--nk-flare-gain、--nk-twinkle-glow、--nk-twinkle-scale 在晴窗是 0、0、1；
+   --nk-rise-shift 在星辉是 0；--nk-twinkle-from 在星辉是 0deg）；时长都从 --nk-t-* 算，不写死毫秒。
+
+   怎么触发：图标所在的可点控件（下面那张名单）在悬停、键盘聚焦、按下时给自己设几个会往下传的变量，图标读它们：
+     --nk-i-hot    1：正被悬停或聚焦。只在这时才有的动作都写在 @container style(--nk-i-hot: 1) 里
+     --nk-i-lift   叠影比平时多错开多少格（按下是负的）
+     --nk-i-down   1：正按着
+     --nk-i-t      叠影挪过去要多久（按下快，松开慢）
+   认的是离图标最近的那个控件：卡片里套着按钮时，只悬停卡片带不动按钮里的图标。
+   名单外的控件想接进来：加 nk-icon-host，或者自己在悬停时设 --nk-i-hot: 1。想让一片区域里的图标都不动：在那片区域上设 --nk-i-hot: 0。
+   亮起的那一刻认 is-just-lit（NekoUI.flash）和她身边圆钮的 data-active。
+
+   给一个图标加专属的小动作：在图形数据里给要动的零件挂 nk-i- 开头的类名（细线版、剪纸版都挂，写在 class 最前面；
+   蒙版里的镂空也可以挂，会跟着动），再在下面按零件类名写规则。零件默认绕自己外接框的正中转。别给自带 transform 属性的元素挂。
+   整颗一起动的写在 svg 自己身上（按 [data-nk-icon="名字"]，位移用百分比），它和细线、剪纸两层各自的动画互不相干。
+   只给本来就会动的东西做，一下就完、不循环（小十字星和 z 是早先定下的两处例外）。 */
+/* 零件的转轴 */
+.nk-icon :where([class^="nk-i-"]:not(g)) { transform-box: fill-box; transform-origin: center; }
+.nk-icon :is(.nk-i-ring, .nk-i-roll, .nk-i-hand) { transform-box: view-box; transform-origin: 12px 12px; }   /* 绕格心：星球的环、足球的花纹、钟的分针 */
+.nk-icon :is(.nk-i-bow, .nk-i-antenna) { transform-origin: 50% 100%; }   /* 蝴蝶结的结、天线的根 */
+.nk-icon .nk-i-flip { transform-origin: 50% 0%; }                          /* 日历那一格的上沿 */
+.nk-icon[data-nk-icon="lollipop"] .nk-i-swirl { transform-box: view-box; transform-origin: 12.1px 9.65px; }   /* 糖的圆心（细线版） */
+.nk-icon[data-nk-icon="lollipop"] .nk-i-cut .nk-i-swirl { transform-origin: 12.26px 9.47px; }                /* 糖的圆心（剪纸版） */
+.nk-icon[data-nk-icon="paw"] :is(.nk-i-warm, .nk-i-pop) { transform-origin: 12px 16.5px; }                  /* 脚趾绕掌心张开 */
+.nk-icon[data-nk-icon="bell"] { transform-origin: 50% 14%; }     /* 吊着的那一点 */
+.nk-icon[data-nk-icon="hammer"] { transform-origin: 19% 85%; }   /* 握着的那一头 */
+.nk-icon[data-nk-icon="rps"] { transform-origin: 50% 72%; }      /* 手掌 */
+.nk-icon[data-nk-icon="key"] { transform-origin: 34% 62%; }      /* 钥匙柄的圆心 */
+/* 太阳的八道短光不带叠影：蒙版里那几道（hs）是在擦叠影，要跟着叠影走。图形数据里它们画在错开 1.2 格的位置。
+   圆心的影子离右下那道光本来就只有 0.2 格，掀起来时只让它多错开一点点，不然影子会贴到光上 */
+.nk-icon[data-nk-icon="sun"] { --nk-i-gap-max: 1.4px; }
+.nk-icon[data-nk-icon="sun"] mask .hs {
+  translate: calc(var(--nk-i-gap, 1.2px) - 1.2px) calc(var(--nk-i-gap, 1.2px) - 1.2px);
+  transition: translate var(--nk-i-t, var(--nk-t-slow)) var(--nk-ease);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nk-icon {
+    --nk-i-move: calc(var(--nk-t-slow) * 1.6);   /* 零件挪一下、转一格要多久：晴窗约 0.9 秒，星辉约 0.4 秒 */
+    --nk-i-step: calc(var(--nk-t-slow) * .3);    /* 依次动的零件，一个比一个晚多久 */
+    --nk-i-wait: calc(var(--nk-t-fast) * .3);    /* 等这么久才开始：鼠标只是路过时不动 */
+  }
+  /* 图标所在的可点控件。下面三条的名单是同一份，要改一起改 */
+  :where(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="radio"], .nk-orb, .nk-tile, .nk-card, .nk-icon-host) {
+    --nk-i-hot: 0; --nk-i-lift: 0px; --nk-i-down: 0; --nk-i-t: var(--nk-t-slow);
+  }
+  :where(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="radio"], .nk-orb, .nk-tile, .nk-card, .nk-icon-host):where(:hover, :focus-visible):where(:not(:disabled, [aria-disabled="true"])) {
+    --nk-i-hot: 1; --nk-i-lift: .7px;
+  }
+  :where(button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="radio"], .nk-orb, .nk-tile, .nk-card, .nk-icon-host):where(:active):where(:not(:disabled, [aria-disabled="true"])) {
+    --nk-i-lift: -.9px; --nk-i-down: 1; --nk-i-t: var(--nk-t-fast);
+  }
+
+  /* —— 通用 —— */
+  /* 晴窗的悬停和按下不在这里：叠影那两条位移（上面「入口图标」）跟着 --nk-i-lift 走，过渡就是动效 */
+  /* 星辉，细线那一层。两个动画各占一格、互不打断：前一格是悬停的那一下，后一格是亮起的那一下；名字由下面填，平时都是 none */
+  .nk-icon--entry .nk-i-line {
+    transform-origin: 12px 12px;
+    scale: calc(1 - var(--nk-i-down, 0) * .08);
+    transition: opacity var(--nk-t-base) var(--nk-ease), scale var(--nk-t-fast) var(--nk-ease);
+    animation-name: var(--nk-i-fx-hover, none), var(--nk-i-fx-lit, none);
+    animation-duration: var(--nk-t-fx);
+    animation-timing-function: var(--nk-ease-fx);
+    animation-delay: var(--nk-i-wait), 0s;
+    animation-fill-mode: backwards;
+  }
+  /* 亮起的那一刻。晴窗：叠影从主体底下慢慢漫出来，整颗跟着圆钮的底一起长到位。星辉：啪地落下来，从过曝里显出来 */
+  :where(.is-just-lit, .nk-orb[data-active="true"]) .nk-icon--entry .nk-i-line { --nk-i-fx-lit: nk-i-ignite; }
+  :where(.is-just-lit, .nk-orb[data-active="true"]) .nk-icon--entry .nk-i-cut { transform-origin: 12px 12px; animation: nk-i-settle var(--nk-t-fx) var(--nk-ease-fx) backwards; }
+  :where(.is-just-lit, .nk-orb[data-active="true"]) .nk-icon--entry .nk-i-under { animation: nk-i-unfold var(--nk-t-fx) var(--nk-ease-fx) backwards; }
+  /* 光晕的颜色两头写成「同一个颜色、透明度 0」，不写 transparent：从透明的黑过渡过来，半路上是一圈发黑的边 */
+  @keyframes nk-i-shine {
+    0%, 100% { filter: brightness(1) drop-shadow(0 0 0 rgb(from currentColor r g b / 0)); }
+    12% { filter: brightness(calc(1 + var(--nk-flare-gain, 0) * .6 * var(--nk-i-shine, 1))) drop-shadow(0 0 calc(var(--nk-twinkle-glow, 0px) * .2) rgb(from currentColor r g b / calc(var(--nk-flare-gain, 0) * .75 * var(--nk-i-shine, 1)))); }
+  }
+  @keyframes nk-i-glint {
+    0%, 100% { filter: brightness(1) drop-shadow(0 0 0 rgb(from var(--nk-i-warm) r g b / 0)) drop-shadow(0 0 0 rgb(from var(--nk-i-warm) r g b / 0)); }
+    14% { filter: brightness(calc(1 + var(--nk-flare-gain, 0) * .45)) drop-shadow(0 0 calc(var(--nk-twinkle-glow, 0px) * .1) rgb(from var(--nk-i-warm) r g b / calc(var(--nk-flare-gain, 0) * 1.25))) drop-shadow(0 0 calc(var(--nk-twinkle-glow, 0px) * .4) rgb(from var(--nk-i-warm) r g b / calc(var(--nk-flare-gain, 0) * 1.25))); }
+  }
+  @keyframes nk-i-ignite { from { scale: calc(1 + var(--nk-flare-gain, 0) * .2); filter: brightness(calc(1 + var(--nk-flare-gain, 0) * 1.6)); } }
+  @keyframes nk-i-settle { from { scale: .9; } }
+  @keyframes nk-i-unfold { from { translate: calc(var(--nk-i-gap, 1.2px) * -1) calc(var(--nk-i-gap, 1.2px) * -1); opacity: 0; } }
+
+  /* —— 专属的小动作 —— */
+  .nk-icon .nk-i-star { transition: transform var(--nk-i-move) var(--nk-ease); }   /* 悬停着是转过去的，移开转回来 */
+  .nk-icon .nk-i-rise { transition: translate var(--nk-i-move) var(--nk-ease); }   /* 同上：图片里的太阳悬停着是升上去的 */
+  @container style(--nk-i-hot: 1) {
+    .nk-icon--entry .nk-i-line { --nk-i-fx-hover: nk-i-shine; }
+    .nk-icon--entry .nk-i-line:has(> .nk-i-warm) { --nk-i-shine: .3; }   /* 有粉色那一笔的：光让给它，线只微微亮一下（不然粉色会被冲成白的） */
+    .nk-icon--entry .nk-i-warm { animation: nk-i-glint var(--nk-t-fx) var(--nk-ease-fx) var(--nk-i-wait) backwards; }
+
+    /* 早先就有的五样（原来只认她身边的圆钮，写在 neko-avatar-menu.css） */
+    .nk-icon .nk-i-star { transform: rotate(90deg); }                                                    /* 大四芒星转四分之一圈 */
+    .nk-icon .nk-i-spark { animation: nk-i-twinkle var(--nk-t-glow) ease-in-out infinite; }              /* 小十字星一闪一闪 */
+    .nk-icon .nk-i-ring { animation: nk-i-tilt var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }       /* 星球的环晃一下（剪纸版连球上那道缝一起） */
+    .nk-icon .nk-i-zzz { animation: nk-i-float calc(var(--nk-t-glow) * 1.6) ease-in-out infinite; }      /* 睡着的猫：z 往上飘 */
+    .nk-icon:is([data-nk-icon="mic"], [data-nk-icon="bolt"]) { animation: nk-i-nod calc(var(--nk-t-base) * 1.5) var(--nk-ease) var(--nk-i-wait); }   /* 麦克风、闪电点一下头 */
+
+    /* 转一格（转完和原来一模一样的形）、转一圈 */
+    .nk-icon :is(.nk-i-rays, .nk-i-gear, .nk-i-roll, .nk-i-plus, .nk-i-swirl, .nk-i-hand) { animation: nk-i-turn var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }
+    .nk-icon .nk-i-rays { --nk-i-a: 45deg; }    /* 太阳的八道光 */
+    .nk-icon .nk-i-gear { --nk-i-a: 60deg; }    /* 齿轮的六个齿 */
+    .nk-icon .nk-i-roll { --nk-i-a: 72deg; }    /* 足球的五边花纹 */
+    .nk-icon .nk-i-plus { --nk-i-a: 90deg; }    /* 加图片的那个加号 */
+    .nk-icon :is(.nk-i-swirl, .nk-i-hand) { --nk-i-a: 360deg; animation-duration: calc(var(--nk-i-move) * 1.3); }   /* 棒棒糖的螺旋、钟的分针 */
+
+    /* 晃一下 */
+    .nk-icon :is(.nk-i-bow, .nk-i-antenna) { animation: nk-i-sway var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); --nk-i-a: 14deg; }   /* 礼物的蝴蝶结、小电视的天线 */
+    .nk-icon:is([data-nk-icon="bell"], [data-nk-icon="rps"], [data-nk-icon="key"], [data-nk-icon="play"]) { animation: nk-i-sway var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }
+    .nk-icon[data-nk-icon="bell"] { --nk-i-a: 12deg; }    /* 铃铛摇一下 */
+    .nk-icon[data-nk-icon="rps"] { --nk-i-a: 9deg; }      /* 剪刀手晃一下 */
+    .nk-icon[data-nk-icon="key"] { --nk-i-a: -16deg; }    /* 钥匙拧一下 */
+    .nk-icon[data-nk-icon="play"] { --nk-i-a: -7deg; }    /* 手柄歪一下 */
+    .nk-icon .nk-i-clap { animation: nk-i-slide var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); --nk-i-x: 1.3px; }   /* 铃舌慢半拍 */
+    .nk-icon[data-nk-icon="hammer"] { animation: nk-i-strike var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }        /* 锤子抬起来敲一下 */
+
+    /* 挪出去再回来 */
+    .nk-icon:is([data-nk-icon="music"], [data-nk-icon="send"], [data-nk-icon="cart"]) { animation: nk-i-hop var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }
+    .nk-icon[data-nk-icon="music"] { --nk-i-y: -9%; --nk-i-a: -7deg; }   /* 音符跳一下 */
+    .nk-icon[data-nk-icon="send"] { --nk-i-x: 10%; --nk-i-y: -10%; }     /* 纸飞机往右上窜一下 */
+    .nk-icon[data-nk-icon="cart"] { --nk-i-x: 10%; }                     /* 购物车往前一冲 */
+    .nk-icon :is(.nk-i-shackle, .nk-i-ball) { animation: nk-i-hop var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }
+    .nk-icon .nk-i-shackle { --nk-i-y: -1.6px; }   /* 锁梁抬一下 */
+    .nk-icon .nk-i-ball { --nk-i-y: 2px; }         /* 篮球往筐里落一下 */
+    .nk-i-cut .nk-i-knob { animation: nk-i-hop var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); --nk-i-x: 3.6px; }   /* 滑杆的钮滑一下。只在剪纸版：细线版的轨道在钮两边是断开的，钮一走就露缝，那边只亮不滑 */
+    .nk-icon .nk-i-rise { translate: 0 -1.3px; }   /* 图片里的太阳升一点 */
+
+    /* 缩一下、胀一下 */
+    .nk-icon :is(.nk-i-btn, .nk-i-frame, .nk-i-lens) { animation: nk-i-pulse var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }
+    .nk-icon .nk-i-btn { --nk-i-s: 1.5; }      /* 手柄的钮 */
+    .nk-icon .nk-i-frame { --nk-i-s: .86; }    /* 截图的取景框收一下 */
+    .nk-icon .nk-i-lens { --nk-i-s: .74; }     /* 相机镜头缩一下 */
+    .nk-icon mask .nk-i-lens { --nk-i-s: .5; } /* 剪纸版动的是镜头中间那一块 */
+    .nk-icon[data-nk-icon="heart"] { animation: nk-i-beat var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }    /* 心跳一下 */
+    .nk-icon[data-nk-icon="coin"] { animation: nk-i-flipx var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); }    /* 硬币翻个面 */
+    .nk-icon[data-nk-icon="paw"] { animation: nk-i-pulse var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); --nk-i-s: .88; }   /* 猫爪按一下：掌垫压下去，脚趾张开 */
+    .nk-icon[data-nk-icon="paw"] .nk-i-pop { animation: nk-i-pulse var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); --nk-i-s: 1.12; }
+    .nk-icon[data-nk-icon="paw"] .nk-i-warm { animation: nk-i-glint var(--nk-t-fx) var(--nk-ease-fx) var(--nk-i-wait) backwards, nk-i-pulse var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); --nk-i-s: 1.12; }
+    .nk-icon .nk-i-eyes { animation: nk-i-squash calc(var(--nk-t-base) * 1.6) var(--nk-ease) var(--nk-i-wait); --nk-i-s: .12; }   /* 猫、笑脸眨一下眼 */
+    .nk-icon .nk-i-flip { animation: nk-i-squash var(--nk-i-move) var(--nk-ease) var(--nk-i-wait); --nk-i-s: .08; }               /* 日历翻一页 */
+
+    /* 依次：一个比一个晚 --nk-i-step。晴窗是一个个往外挪一下，星辉是先暗下去再一个个亮起来 */
+    .nk-icon :is(.nk-i-s1, .nk-i-s2, .nk-i-s3) { animation: nk-i-seq var(--nk-i-move) var(--nk-ease) var(--nk-i-wait) backwards; }
+    .nk-icon .nk-i-s2 { animation-delay: calc(var(--nk-i-wait) + var(--nk-i-step)); }
+    .nk-icon .nk-i-s3 { animation-delay: calc(var(--nk-i-wait) + var(--nk-i-step) * 2); }
+    .nk-icon[data-nk-icon="volume"] :is(.nk-i-s1, .nk-i-s2) { --nk-i-kx: .085; }               /* 喇叭的声波往右 */
+    .nk-icon[data-nk-icon="signal"] :is(.nk-i-s2, .nk-i-s3) { --nk-i-ky: -.08; }              /* 信号的弧往上 */
+    .nk-icon[data-nk-icon="chat"] :is(.nk-i-s1, .nk-i-s2, .nk-i-s3) { --nk-i-ky: -.09; }      /* 对话框的三个点依次跳 */
+    /* 声音的竖条起伏：五条各自伸缩两下 */
+    .nk-icon[data-nk-icon="wave"] :is(.nk-i-s1, .nk-i-s2, .nk-i-s3, .nk-i-s4, .nk-i-s5) { animation: nk-i-bars calc(var(--nk-i-move) * 1.2) var(--nk-ease) var(--nk-i-wait); }
+    .nk-icon[data-nk-icon="wave"] .nk-i-s1 { --nk-i-s: 2.2; --nk-i-sb: 1.4; }
+    .nk-icon[data-nk-icon="wave"] .nk-i-s2 { --nk-i-s: .55; --nk-i-sb: 1.3; }
+    .nk-icon[data-nk-icon="wave"] .nk-i-s3 { --nk-i-s: .72; --nk-i-sb: 1.08; }
+    .nk-icon[data-nk-icon="wave"] .nk-i-s4 { --nk-i-s: 1.5; --nk-i-sb: .6; }
+    .nk-icon[data-nk-icon="wave"] .nk-i-s5 { --nk-i-s: 1.7; --nk-i-sb: 2.4; }
+
+    /* 星闪一下（月亮怀里、屏幕里、书上、道具那一颗）：晴窗轻轻转四分之一圈，星辉迸一下。和样式库的 nk-twinkle / nk-starburst 是一个意思，只是不带金色 */
+    .nk-icon .nk-i-glim { animation: nk-i-glim var(--nk-t-glow) var(--nk-ease) var(--nk-i-wait) backwards; }
+    .nk-icon mask .nk-i-glim { animation-name: nk-i-quarter; }   /* 镂空的星只转，不发光 */
+    .nk-icon .nk-i-steam { animation: nk-i-waft calc(var(--nk-t-glow) * 1.4) ease-in-out var(--nk-i-wait); }   /* 杯子的热气飘走，再冒一缕 */
+    .nk-icon .nk-i-ripple { animation: nk-i-ripple var(--nk-t-glow) var(--nk-ease) var(--nk-i-wait); }         /* 手指点下去，那一圈散开 */
+  }
+  @keyframes nk-i-twinkle { 50% { scale: .45; opacity: .45; } }
+  @keyframes nk-i-tilt { 35% { rotate: -14deg; } 70% { rotate: 8deg; } }
+  @keyframes nk-i-float { 0% { translate: 0 2px; scale: .7; opacity: 0; } 30% { opacity: 1; } 100% { translate: 2px -3px; scale: 1.1; opacity: 0; } }
+  @keyframes nk-i-nod { 40% { translate: 0 -10%; } 70% { translate: 0 4%; } }
+  @keyframes nk-i-turn { to { rotate: var(--nk-i-a, 90deg); } }
+  @keyframes nk-i-sway { 30% { rotate: var(--nk-i-a, 10deg); } 65% { rotate: calc(var(--nk-i-a, 10deg) * -.5); } }
+  @keyframes nk-i-slide { 30% { translate: var(--nk-i-x, 0px) 0; } 65% { translate: calc(var(--nk-i-x, 0px) * -.5) 0; } }
+  @keyframes nk-i-strike { 35% { rotate: -16deg; } 62% { rotate: calc(var(--nk-flare-gain, 0) * 9deg); } }   /* 星辉里敲过头一点再回来；晴窗不回弹 */
+  @keyframes nk-i-hop { 40% { translate: var(--nk-i-x, 0px) var(--nk-i-y, 0px); rotate: var(--nk-i-a, 0deg); } }
+  @keyframes nk-i-pulse { 40% { scale: var(--nk-i-s, 1.1); } }
+  @keyframes nk-i-beat { 22% { scale: 1.13; } 44% { scale: 1.01; } 62% { scale: 1.08; } }
+  @keyframes nk-i-flipx { 45%, 55% { scale: .08 1; } }
+  @keyframes nk-i-squash { 45%, 55% { scale: 1 var(--nk-i-s, .12); } }
+  @keyframes nk-i-seq {
+    0% { opacity: calc(1 - var(--nk-flare-gain, 0) * .85); }
+    40% { opacity: 1; translate: calc(var(--nk-rise-shift, 0px) * var(--nk-i-kx, 0)) calc(var(--nk-rise-shift, 0px) * var(--nk-i-ky, 0)); filter: brightness(calc(1 + var(--nk-flare-gain, 0) * 1.1)); }
+  }
+  @keyframes nk-i-bars { 30% { scale: 1 var(--nk-i-s, 1); } 65% { scale: 1 var(--nk-i-sb, 1); } }
+  @keyframes nk-i-glim {
+    0% { rotate: var(--nk-twinkle-from, -90deg); filter: brightness(1) drop-shadow(0 0 0 rgb(from var(--nk-i-warm, currentColor) r g b / 0)); }
+    30% { scale: calc(1 + (var(--nk-twinkle-scale, 1) - 1) * .3); filter: brightness(calc(1 + var(--nk-flare-gain, 0) * .8)) drop-shadow(0 0 calc(var(--nk-twinkle-glow, 0px) * .3) rgb(from var(--nk-i-warm, currentColor) r g b / calc(var(--nk-flare-gain, 0) * 1.25))); }
+    100% { rotate: 0deg; filter: brightness(1) drop-shadow(0 0 0 rgb(from var(--nk-i-warm, currentColor) r g b / 0)); }
+  }
+  @keyframes nk-i-quarter { from { rotate: -90deg; } }
+  @keyframes nk-i-waft { 55% { translate: 0 -1.8px; opacity: 0; } 56% { translate: 0 1.2px; opacity: 0; } }
+  @keyframes nk-i-ripple { 0% { scale: .55; opacity: 0; } 22% { opacity: 1; } 68% { scale: 1.22; opacity: 0; } 69% { scale: 1; opacity: 0; } }
+}
+
+/* 贴纸（NekoStickers.create(idOrKey, options)，脚本是 static/neko-stickers.js）：插件管理页卡片角上那 30 款装饰，
+   不可点、不当图标用。晴窗显剪纸层，星辉显细线层：--nk-refract-opacity（晴窗 .78，星辉 0）归一成 day-mix，两层按它淡入淡出。
+   数值照插件管理页 PluginCardMotif.vue（现役定稿）。页面可调的三个变量（写在贴纸或任何祖先上都行）：
+     --nk-sticker-w      宽度（高度按 140:120 跟着走）。角上默认 clamp(76px, 34%, 94px)，--stage 默认 132px
+     --nk-sticker-rest   平时的透明度。默认晴窗 .235、星辉 .31（--stage 默认用 hover 那一档）
+     --nk-sticker-hover  宿主悬停时的透明度。默认晴窗 .35、星辉 .45
+   两种摆法：
+     .nk-sticker--corner  贴在卡片右上角。卡片自己要 position: relative（或别的定位），再加 nk-sticker-host，悬停时贴纸亮一档、放大一点
+     .nk-sticker--stage   空状态、页头里的大号，留在文档流里。画面本来偏右（给卡片右上角画的），这里按每款量好的数挪回正中 */
+.nk-sticker {
+  --nk-sticker-day-mix: clamp(0, calc(var(--nk-refract-opacity, 0) / .78), 1);
+  --nk-sticker-o-rest: var(--nk-sticker-rest, calc(.31 - var(--nk-sticker-day-mix) * .075));
+  --nk-sticker-o-hover: var(--nk-sticker-hover, calc(.45 - var(--nk-sticker-day-mix) * .1));
+  /* 晴窗剪纸的三个色槽 */
+  --nk-sticker-primary: var(--nk-lit-a);
+  --nk-sticker-secondary: color-mix(in srgb, var(--nk-pink) 65%, var(--nk-lit-b));
+  --nk-sticker-blush: var(--nk-pink);
+  /* 星辉细线的两个色槽 */
+  --nk-sticker-line: color-mix(in srgb, var(--nk-line-strong) 66%, var(--nk-primary) 34%);
+  --nk-sticker-accent: color-mix(in srgb, var(--nk-primary) 82%, var(--nk-line-strong) 18%);
+  position: relative; display: inline-block; flex: none; vertical-align: middle;
+  width: var(--nk-sticker-w, clamp(76px, 34%, 94px));
+  aspect-ratio: 140 / 120;
+  pointer-events: none; -webkit-user-select: none; user-select: none;
+  opacity: var(--nk-sticker-o-rest);
+  transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-base) var(--nk-ease);
+}
+.nk-sticker__svg {
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible;
+  transition: opacity var(--nk-t-base) var(--nk-ease);
+}
+.nk-sticker__day { opacity: var(--nk-sticker-day-mix); }
+.nk-sticker__night { opacity: calc(1 - var(--nk-sticker-day-mix)); }
+/* 呆猫的细线版下摆收淡（蒙版里的黑和透明只表示「留下」「收掉」，不是界面上的颜色） */
+.nk-sticker--daimao .nk-sticker__night {
+  -webkit-mask-image: linear-gradient(180deg, black 0%, black 79%, transparent 99%);
+          mask-image: linear-gradient(180deg, black 0%, black 79%, transparent 99%);
+}
+/* 晴窗 · 剪纸 */
+.nk-sticker .pc-p { fill: var(--nk-sticker-primary); }
+.nk-sticker .pc-s { fill: var(--nk-sticker-secondary); }
+.nk-sticker .pc-b { fill: var(--nk-sticker-blush); }
+.nk-sticker .pc-pt, .nk-sticker .pc-st, .nk-sticker .pc-bt { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.nk-sticker .pc-pt { stroke: var(--nk-sticker-primary); }
+.nk-sticker .pc-st { stroke: var(--nk-sticker-secondary); }
+.nk-sticker .pc-bt { stroke: var(--nk-sticker-blush); }
+.nk-sticker .pc-soft { opacity: .78; }
+/* 星辉 · 细线 */
+.nk-sticker .m-l, .nk-sticker .m-a, .nk-sticker .m-f, .nk-sticker .m-bs { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.nk-sticker .m-l { stroke: var(--nk-sticker-line); stroke-width: 1.7; }
+.nk-sticker .m-a { stroke: var(--nk-sticker-accent); stroke-width: 1.65; }
+.nk-sticker .m-f { stroke: var(--nk-sticker-line); stroke-width: 1.35; opacity: .86; }
+.nk-sticker .m-bs { stroke: var(--nk-pink); stroke-width: 1.55; opacity: .9; }
+.nk-sticker .m-e { fill: var(--nk-sticker-line); opacity: .92; }
+.nk-sticker .m-b { fill: var(--nk-pink); opacity: .92; }
+.nk-sticker .m-s { fill: var(--nk-sticker-accent); opacity: .88; }
+.nk-sticker .m-sb { fill: var(--nk-primary); opacity: .96; }
+.nk-sticker .m-d { fill: var(--nk-sticker-accent); opacity: .82; }
+/* 摆法一：卡片右上角 */
+.nk-sticker--corner { position: absolute; top: 0; right: 0; transform-origin: 86% 16%; }
+.nk-sticker--corner.nk-sticker--tail-star { right: -2px; }
+.nk-sticker-host:hover > .nk-sticker--corner { opacity: var(--nk-sticker-o-hover); transform: scale(1.03); }
+/* 摆法二：空状态、页头里的大号 */
+.nk-sticker--stage {
+  --nk-sticker-o-rest: var(--nk-sticker-rest, var(--nk-sticker-o-hover));
+  width: var(--nk-sticker-w, 132px);
+}
+.nk-sticker--stage > .nk-sticker__svg { translate: var(--nk-sticker-center, none); }
+@media (prefers-reduced-motion: reduce) {
+  .nk-sticker, .nk-sticker__svg { transition: none; }
+  .nk-sticker-host:hover > .nk-sticker--corner { transform: none; }
+}
 
 /* 页面底：不透明窗口自己画星空 / 晴空 */
 .nk-page { min-height: 100vh; background: var(--nk-bg-grad), var(--nk-bg); background-attachment: fixed; }
@@ -674,7 +1011,7 @@ body.nk-standalone-page,
   /* 肉垫的投影：同一个肉垫，自带模糊、往下偏一点、粗一圈、六成浓。当蒙版用，颜色是 --nk-on-lit-mark-shadow。
      给镂出来的记号加影子只能这样垫一层：filter: drop-shadow 先于蒙版，影子会被整个裁掉 */
   --nk-paw-shadow-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cfilter id='b' x='-50%25' y='-50%25' width='200%25' height='200%25'%3E%3CfeGaussianBlur stdDeviation='1.1'/%3E%3C/filter%3E%3Cg filter='url(%23b)' transform='translate(0 0.7)' fill='%23000' stroke='%23000' stroke-width='2.2' fill-opacity='0.62' stroke-opacity='0.62'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/g%3E%3C/svg%3E");
-  --nk-caret-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");   /* 下拉框右边的小箭头 */
+  --nk-caret-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");   /* 下拉框右边的小箭头。和图标登记表的 chev-down 同形；只在 12px 上下用，线画到 2.2 格（登记表是 1.5），不然不到 1 像素、发淡 */
 }
 :root { --nk-star-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.7 6.9 17.1 11.3 24 12C17.1 12.7 12.7 17.1 12 24C11.3 17.1 6.9 12.7 0 12C6.9 11.3 11.3 6.9 12 0Z'/%3E%3C/svg%3E"); }
 
@@ -1509,6 +1846,7 @@ body.nk-standalone-page,
 
 /* 键位框（NekoUI.createKeyRecorder）：和下拉框同一个框。框里是现在的键位（没设时是一句淡的提示）；
    点一下进入录键：描边变主色、外面亮一圈、字换成「请按键」。有键位时右边一个小叉是清除。键位用数值那一档的字 */
+/* 和图标登记表的 x 同形；只在 12px 上下用，线画到 2.2 格，理由同 --nk-caret-mask */
 :root { --nk-x-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
 .nk-keyrec {
   display: inline-flex; align-items: center; box-sizing: border-box; flex: none;

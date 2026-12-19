@@ -92,7 +92,12 @@ async def test_star_map_label_failure_cools_down_like_success(tmp_path):
     cm.memory_dir = str(tmp_path)
     char_dir = tmp_path / NAME
     char_dir.mkdir()
-    ready = {"ready": True, "clusters": [{"id": 0, "samples": ["morning coffee"]}], "corpus_hash": "h1"}
+    ready = {
+        "ready": True,
+        "clusters": [{"id": 0, "samples": ["morning coffee"]}],
+        "points": [{"uid": "fact:master:f1", "cluster_id": 0}, {"uid": "fact:master:f2", "cluster_id": -1}],
+        "corpus_hash": "h1",
+    }
     t0 = datetime(2026, 11, 1, 9, 0)
     request = AsyncMock(side_effect=RuntimeError("upstream 400"))
     with patch.object(star_map, "abuild_star_map", AsyncMock(return_value=ready)), \
@@ -119,40 +124,48 @@ async def test_star_map_label_failure_cools_down_like_success(tmp_path):
 
         # A week after the last failure the background may try again; success clears the mark.
         request.side_effect = None
-        request.return_value = {"0": "Coffee"}
+        request.return_value = {"0": {"label": "Coffee", "motif": "cat-teacup"}}
         res = await star_map.alabel_star_map_clusters(
             NAME, config_manager=cm, language="en", force=False, now=t0 + timedelta(days=9),
         )
         assert res["skipped"] is False and res["labels"] == {"0": "Coffee"}
         cache = _read_json(char_dir / "star_map_clusters_cache.json")
         assert "last_failed_at" not in cache and cache["labels"] == {"0": "Coffee"}
+        assert cache["clusters"] == [
+            {
+                "label": "Coffee", "motif": "cat-teacup",
+                "member_uids": ["fact:master:f1"], "scoped_uids": [],
+            },
+        ]
 
 
 _OPEN = re.compile(r"^======(以下为[^=\n]*)======$", re.M)
 _CLOSE = re.compile(r"^======(以上为[^=\n]*)======$", re.M)
 
 
-@pytest.mark.parametrize("table_name,placeholder", [
-    ("IMPRINT_NOTE_PROMPT", "{MEMORY_DIGEST}"),
-    ("STAR_MAP_CLUSTER_LABEL_PROMPT", "{CLUSTERS}"),
-    ("DEEP_CONFLICT_CHECK_PROMPT", "{PAIRS}"),
+@pytest.mark.parametrize("table_name,placeholders", [
+    ("IMPRINT_NOTE_PROMPT", ["{MEMORY_DIGEST}"]),
+    ("STAR_MAP_CLUSTER_LABEL_PROMPT", ["{CLUSTERS}", "{MOTIFS}"]),
+    ("DEEP_CONFLICT_CHECK_PROMPT", ["{PAIRS}"]),
 ])
-def test_browser_prompts_wrap_memory_blocks(table_name, placeholder):
+def test_browser_prompts_wrap_memory_blocks(table_name, placeholders):
     from config.prompts import prompts_memory
 
     table = getattr(prompts_memory, table_name)
     assert set(table) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
     for lang, text in table.items():
         opens, closes = _OPEN.findall(text), _CLOSE.findall(text)
-        assert len(opens) == 1 and len(closes) == 1, (table_name, lang)
-        assert text.count("======") == 4, (table_name, lang)
+        assert len(opens) == len(closes) == len(placeholders), (table_name, lang)
+        assert text.count("======") == 4 * len(placeholders), (table_name, lang)
         for body in (*opens, *closes):
             assert not re.search(r"[:：—]", body), (table_name, lang, body)
             assert not body.startswith(("以下为=", "以上为=")), (table_name, lang)
-        assert opens[0][3:] == closes[0][3:], (table_name, lang)
-        start = _OPEN.search(text).end()
-        end = _CLOSE.search(text).start()
-        assert text[start:end].strip() == placeholder, (table_name, lang)
+        assert [body[3:] for body in opens] == [body[3:] for body in closes], (table_name, lang)
+        blocks = [
+            text[start.end():end.start()].strip()
+            for start, end in zip(_OPEN.finditer(text), _CLOSE.finditer(text), strict=True)
+        ]
+        assert blocks == placeholders, (table_name, lang)
 
 
 # ── ② Text rewrite replay ────────────────────────────────────────────

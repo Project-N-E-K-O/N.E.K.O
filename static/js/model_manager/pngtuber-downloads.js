@@ -199,8 +199,9 @@
             button.removeAttribute('data-i18n-aria');
             button.title=title;button.setAttribute('aria-label',title);
             button.disabled=mode==='installed'||(busy&&mode!=='downloading')||details.pending.has(model.id)||(mode==='download'&&!model.published);
-            const icon=button.querySelector('img');const src=busy?'/static/icons/pngtuber_loading.svg?v=2':'/static/icons/pngtuber_download_button.svg?v=2';
-            if(icon.getAttribute('src')!==src)icon.setAttribute('src',src);
+            // 下载中换成登记表的 spinner（样式表让它转），平时是 download
+            const icon=button.querySelector('.mm-resource-icon');const iconName=busy?'spinner':'download';
+            if(icon&&root.NekoIcons&&icon.getAttribute('data-nk-icon')!==iconName)root.NekoIcons.set(icon,iconName);
             message.textContent=model.error||details.operationErrors.get(model.id)||details.error||'';message.hidden=!message.textContent;
         }
         function syncOptions({notifyChange=true,acknowledgeLoaded=false}={}) {

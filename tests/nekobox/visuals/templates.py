@@ -76,7 +76,8 @@ class _Canvas:
 
         font = self._fonts.get(size)
         if font is None:
-            font = ImageFont.truetype(str(FONT_PATH), size)
+            # The shipped samples use BASIC. Pillow otherwise selects RAQM when available.
+            font = ImageFont.truetype(str(FONT_PATH), size, layout_engine=ImageFont.Layout.BASIC)
             self._fonts[size] = font
         return font
 

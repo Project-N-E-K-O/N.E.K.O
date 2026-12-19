@@ -31,7 +31,7 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar {
   justify-content: space-between;
   gap: var(--nk-s-4);
   min-height: 58px;
-  padding: 12px 24px;
+  padding: 13px 24px 12px;   /* 顶上多 1px 的原因见 neko-page.css 的页头 */
   background: var(--nk-page-sky-layers);
   background-blend-mode: normal, multiply, normal;
   border-bottom: 1px solid var(--nk-line);
@@ -312,7 +312,7 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar .nk-page-heade
 
 @media (max-width: 720px) {
   body.nk-standalone-page.visit-persona-window-page .page-title-bar {
-    padding: 10px 16px;
+    padding: 11px 16px 10px;
     gap: var(--nk-s-2);
   }
 

@@ -11,13 +11,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.support.shell_template import expand_init_domains
+
 import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = REPO_ROOT / "templates"
 CHAT_BUNDLE = "/static/react/neko-chat/neko-chat-window.iife.js"
-SECURITY_HELPER = "/static/app/app-prompt-shared.js"
+SECURITY_HELPER = 'data-init-domain="app-prompt-shared"'
 
 
 def _pages_with_chat_bundle() -> list[Path]:
@@ -36,7 +38,7 @@ def test_chat_bundle_pages_are_discovered():
 @pytest.mark.unit
 @pytest.mark.parametrize("page", _pages_with_chat_bundle(), ids=lambda path: path.name)
 def test_chat_bundle_page_loads_mutation_security_helper_first(page: Path):
-    source = page.read_text(encoding="utf-8")
+    source = expand_init_domains(page.read_text(encoding="utf-8"))
     assert SECURITY_HELPER in source, f"{page.name} mounts chat cards without {SECURITY_HELPER}"
     assert source.index(SECURITY_HELPER) < source.index(CHAT_BUNDLE), (
         f"{page.name} must load {SECURITY_HELPER} before the chat bundle"

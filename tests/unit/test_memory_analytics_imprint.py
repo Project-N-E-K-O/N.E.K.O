@@ -472,7 +472,13 @@ async def test_star_map_coldstart_ready_weekly_cache_and_related(tmp_path: Path)
 
     # 3. Manual theme labeling obeys LLM contract + persists cache
     fake_resp = MagicMock()
-    fake_resp.content = json.dumps({"0": "咖啡日常", "1": "周五电影夜"}, ensure_ascii=False)
+    fake_resp.content = json.dumps(
+        {
+            "0": {"title": "咖啡日常", "motif": "cat-teacup"},
+            "1": {"title": "周五电影夜", "motif": "none"},
+        },
+        ensure_ascii=False,
+    )
     fake_llm = MagicMock()
     fake_llm.ainvoke = AsyncMock(return_value=fake_resp)
     fake_llm.aclose = AsyncMock()
@@ -487,7 +493,8 @@ async def test_star_map_coldstart_ready_weekly_cache_and_related(tmp_path: Path)
             char_name, language="zh-CN", config_manager=cm, force=True, now=now,
         )
         assert labeled["skipped"] is False
-        assert labeled["labels"]["0"] == "咖啡日常"
+        assert labeled["labels"] == {"0": "咖啡日常", "1": "周五电影夜"}
+        assert [c["motif"] for c in labeled["star_map"]["clusters"]] == ["cat-teacup", None]
         _, kwargs = create_mock.call_args
         assert "temperature" not in kwargs
         assert kwargs["max_completion_tokens"] > 0

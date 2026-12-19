@@ -197,11 +197,9 @@ body {
 #status-toast-text.status-toast-copy-success{animation:statusToastCopySuccess 0.45s ease}
 #status-toast-text:focus-visible{outline:2px solid rgba(255,255,255,0.9);outline-offset:2px;border-radius:4px}
 @keyframes statusToastCopySuccess{0%,100%{filter:none}45%{filter:drop-shadow(0 0 7px rgba(210,255,220,0.95));color:#e1ffe8}}
-#status-toast-close{position:absolute;top:6px;right:8px;z-index:2;width:22px;height:22px;border:none;border-radius:50%;background:rgba(255,255,255,0.22);cursor:pointer;padding:0;opacity:0.85;transition:background 0.15s,opacity 0.15s;text-shadow:none;font-size:0;line-height:0}
+#status-toast-close{position:absolute;top:6px;right:8px;z-index:2;width:22px;height:22px;display:grid;place-items:center;border:none;border-radius:50%;background:rgba(255,255,255,0.22);color:#fff;cursor:pointer;padding:0;opacity:0.85;transition:background 0.15s,opacity 0.15s;text-shadow:none;font-size:0;line-height:0}
 #status-toast.show #status-toast-close{pointer-events:auto}
-#status-toast-close::before,#status-toast-close::after{content:"";position:absolute;left:50%;top:50%;width:10px;height:2px;border-radius:999px;background:#fff;pointer-events:none}
-#status-toast-close::before{transform:translate(-50%,-50%) rotate(45deg)}
-#status-toast-close::after{transform:translate(-50%,-50%) rotate(-45deg)}
+#status-toast-close svg{display:block;width:16px;height:16px;pointer-events:none}
 #status-toast-close:hover{background:rgba(255,255,255,0.38);opacity:1}
 #status-toast-close:active{transform:scale(0.92)}
 #status-toast-close:focus-visible{outline:2px solid rgba(255,255,255,0.9);outline-offset:2px}
@@ -1817,14 +1815,11 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badg
     pointer-events: none;
 }
 
+/* 记号里的图是登记表的 help / warning（脚本插进来的 .nk-icon，线宽、颜色跟样式库） */
 body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge > svg {
+    display: block;
     width: 100%;
     height: 100%;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
 }
 
 body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="ask"] {
@@ -1984,6 +1979,13 @@ body.galgame-mode-enabled #react-chat-window-shell:not(.is-minimized):not(.is-co
 #reactChatWindowCloseButton:hover {
     background: rgba(88, 108, 145, 0.12);
     color: #2b3851;
+}
+
+#reactChatWindowCloseButton svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
 }
 
 #reactChatWindowMinimizeButton img {
@@ -2606,25 +2608,11 @@ body.react-chat-window-dragging {
     transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 
-.chat-avatar-preview-card-close::before,
-.chat-avatar-preview-card-close::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 12px;
-    height: 2px;
-    border-radius: 999px;
-    background: currentColor;
+.chat-avatar-preview-card-close svg {
+    display: block;
+    width: 16px;
+    height: 16px;
     pointer-events: none;
-}
-
-.chat-avatar-preview-card-close::before {
-    transform: translate(-50%, -50%) rotate(45deg);
-}
-
-.chat-avatar-preview-card-close::after {
-    transform: translate(-50%, -50%) rotate(-45deg);
 }
 
 .chat-avatar-preview-card-close:hover {
@@ -2879,10 +2867,11 @@ body.react-chat-window-dragging {
 .avatar-cropper-ctrl-btn:active {
     background: rgba(68, 183, 254, 0.4);
 }
+/* 18px 加粗（nk-icon--bold，模板里给）：16px 细线在晴窗的灰底上太淡，比改前的实心三角难认 */
 .avatar-cropper-ctrl-btn svg {
-    width: 16px;
-    height: 16px;
-    fill: currentColor;
+    display: block;
+    width: 18px;
+    height: 18px;
 }
 .avatar-cropper-ctrl-divider {
     height: 6px;

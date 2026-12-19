@@ -8,7 +8,7 @@
       show-icon
     >
       <details v-if="project.error" class="authoring-diagnostic">
-        <summary>{{ t('authoring.technicalDetails') }}</summary>
+        <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('authoring.technicalDetails') }}</summary>
         <code>{{ project.error }}</code>
       </details>
     </el-alert>
@@ -31,7 +31,7 @@
           }}</el-button>
           <el-button
             size="small"
-            :icon="Download"
+            :icon="WrenchIcon"
             :loading="packing"
             :disabled="project.status !== 'ok'"
             @click="buildPackage"
@@ -41,7 +41,7 @@
             size="small"
             type="primary"
             plain
-            :icon="Edit"
+            :icon="EditIcon"
             :disabled="project.status !== 'ok'"
             @click="startEditing"
             >{{ t('common.edit') }}</el-button
@@ -188,9 +188,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { iconChevDown, iconEdit, iconWrench } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useLocalizedError } from '@/composables/useLocalizedError'
 import { ElMessage } from 'element-plus'
-import { Download, Edit } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { buildPluginCli, downloadPluginPackage } from '@/api/pluginCli'
 import {
   listPluginProjects,
@@ -203,6 +205,8 @@ import AuthoringFamiliarTags from '@/components/authoring/AuthoringFamiliarTags.
 import DeveloperAdvisoryList from '@/components/runtime/DeveloperAdvisoryList.vue'
 import { useProjectErrorMessage, projectDirectoryName } from '@/composables/useAuthoringProjects'
 import { formatHttpError } from '@/utils/request'
+const EditIcon = nekoElIcon(iconEdit)
+const WrenchIcon = nekoElIcon(iconWrench)
 
 const PROBLEM_HINTS = {
   id_taken: 'unloadedIdTaken',
@@ -533,19 +537,17 @@ async function save() {
   display: none;
 }
 
-.authoring-diagnostic summary::before {
-  content: '';
-  width: 6px;
-  height: 6px;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.authoring-diagnostic summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.authoring-diagnostic[open] summary::before {
-  transform: rotate(45deg);
+.authoring-diagnostic[open] summary > .fold-chev {
+  transform: none;
 }
 
 .authoring-diagnostic code {
@@ -585,7 +587,7 @@ async function save() {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .authoring-diagnostic summary::before {
+  .authoring-diagnostic summary > .fold-chev {
     transition: none;
   }
 }

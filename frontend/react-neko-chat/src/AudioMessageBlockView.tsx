@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import type { MessageBlock } from './message-schema';
 
 type Props = {
@@ -72,7 +73,7 @@ export default function AudioMessageBlockView({ block, interactive }: Props) {
           aria-label={url ? playLabel : `${title} ${duration}`}
           onClick={togglePlayback}>
           <span className="message-audio-play-disc" data-playing={playing} aria-hidden="true">
-            <span className="audio-message-play-icon" />
+            <NekoIcon name={playing ? 'media-pause' : 'media-play'} className="audio-message-play-icon" />
           </span>
           <span className="audio-message-track" aria-hidden="true">
             <span style={{ inlineSize: `${progress * 100}%` }} />
@@ -82,7 +83,7 @@ export default function AudioMessageBlockView({ block, interactive }: Props) {
         {block.transcript && <button ref={moreButton} type="button" className="message-audio-more"
           aria-label={i18n('chat.audioHistoryActions', 'Recording actions')}
           aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>
-          <span aria-hidden="true">⋯</span>
+          <NekoIcon name="more" className="message-audio-more-icon" />
         </button>}
       </div>
       {menuOpen && block.transcript && <div className="message-audio-menu">

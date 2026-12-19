@@ -505,9 +505,10 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         renameBtn.className = 'btn sm row-action-btn rename-action nk-btn nk-btn--secondary';
         renameBtn.id = 'rename-catgirl-btn';
         const renameText = (window.t && typeof window.t === 'function')
-            ? '<img src="/static/icons/edit.png" alt="" class="edit-icon"> <span data-i18n="character.rename">' + window.t('character.rename') + '</span>'
-            : '<img src="/static/icons/edit.png" alt="" class="edit-icon"> 修改名称';
+            ? '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg><span data-i18n="character.rename">' + window.t('character.rename') + '</span>'
+            : '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg><span>修改名称</span>';
         renameBtn.innerHTML = renameText;
+        if (window.NekoIcons) window.NekoIcons.hydrate(renameBtn);
         renameBtn.addEventListener('click', async function () {
             let newName;
             if (typeof showPrompt === 'function') {
@@ -587,7 +588,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const languageHelpButton = document.createElement('button');
         languageHelpButton.type = 'button';
         languageHelpButton.className = 'language-preference-help-button';
-        languageHelpButton.textContent = '?';
+        if (window.NekoIcons) languageHelpButton.appendChild(window.NekoIcons.create('question', { className: 'nk-icon--bold' }));
         languageHelpButton.dataset.i18nAria = 'character.languagePreferenceDescription';
         languageHelpButton.setAttribute(
             'aria-label',
@@ -771,11 +772,12 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     addFieldBtn.className = 'btn sm add settings-primary-action nk-btn nk-btn--secondary';
     addFieldBtn.id = 'panel-add-catgirl-field-btn';
     addFieldBtn.disabled = !!isNew;
-    const addFieldSvg = '<svg class="add-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+    const addFieldSvg = '<svg class="nk-icon nk-icon--sm add-icon" data-nk-icon="plus" aria-hidden="true"></svg>';
     const addFieldLabel = (window.t && typeof window.t === 'function')
         ? window.t('character.addField')
         : '新增设定';
     addFieldBtn.innerHTML = addFieldSvg + '<span data-i18n="character.addField">' + addFieldLabel + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(addFieldBtn);
     addFieldBtn.onclick = async function () {
         if (isNew) return;
         let key;
@@ -1032,8 +1034,9 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     personalityClearBtn.dataset.i18nAria = 'character.personalityClear';
     personalityClearBtn.title = personalityClearLabel;
     personalityClearBtn.setAttribute('aria-label', personalityClearLabel);
-    personalityClearBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>'
+    personalityClearBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="undo" aria-hidden="true"></svg>'
         + '<span class="sr-only" data-i18n="character.personalityClear">' + personalityClearLabel + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(personalityClearBtn);
     personalityWrapper.appendChild(personalityClearBtn);
     personalityWrapper.appendChild(personalitySelectBtn);
     form._personalitySyncSequence = 0;
@@ -1327,6 +1330,10 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         + (window.t ? window.t('chatSync.title') : '聊天同步') + '</span>');
     advancedMeta.innerHTML = metaParts.join(' · ');
     advancedSummary.append(advancedTitle, advancedMeta);
+    // 行尾展开箭头：登记表 chev-down，展开时转半圈（以前是两条边框拼的折角）
+    if (window.NekoIcons) {
+        advancedSummary.appendChild(window.NekoIcons.create('chev-down', { className: 'nk-icon--sm panel-advanced-caret' }));
+    }
     advancedDisclosure.appendChild(advancedSummary);
 
     const advancedBody = document.createElement('div');
@@ -1585,8 +1592,9 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 dockedRenameBtn.dataset.i18nAria = 'character.rename';
                 dockedRenameBtn.title = renameLabel;
                 dockedRenameBtn.setAttribute('aria-label', renameLabel);
-                dockedRenameBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>'
+                dockedRenameBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="edit" aria-hidden="true"></svg>'
                     + '<span class="sr-only" data-i18n="character.rename">' + renameLabel + '</span>';
+                if (window.NekoIcons) window.NekoIcons.hydrate(dockedRenameBtn);
                 nameplateEl.appendChild(dockedRenameBtn);
             }
         } else if (nameplateTitleEl) {
@@ -1829,7 +1837,8 @@ function _panelConfigureFieldEditButton(button) {
     button.removeAttribute('title');
     button.dataset.i18nAria = 'common.edit';
     button.setAttribute('aria-label', editText);
-    button.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+    button.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="edit" aria-hidden="true"></svg>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(button);
 }
 
 function _panelCreateFieldEditButton(textareaEl) {

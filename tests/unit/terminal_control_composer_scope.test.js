@@ -5,13 +5,14 @@
 // app-interpage/composer-voice-sync.js, two pages on one fake channel.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const { runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
-const CONTROL = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
+const CONTROL = foundationScript('app-terminal-control');
 
 function channel() {
   const pages = [];

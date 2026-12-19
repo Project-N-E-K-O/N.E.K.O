@@ -82,7 +82,7 @@
               :aria-label="t('common.close')"
               @click="$emit('close')"
             >
-              <el-icon><Close /></el-icon>
+              <el-icon><XIcon /></el-icon>
             </el-button>
           </div>
         </header>
@@ -164,7 +164,7 @@
 
                 <details class="pkg-advanced">
                   <summary class="pkg-advanced__summary">
-                    <span class="pkg-advanced__caret" aria-hidden="true" />
+                    <NekoIcon :icon="iconChevDown" class="pkg-advanced__caret" />
                     <span class="nk-capbox">{{ t('packageManager.advancedOptions') }}</span>
                   </summary>
                   <div class="pkg-advanced__body">
@@ -326,12 +326,15 @@
 </template>
 
 <script setup lang="ts">
-import { Close } from '@element-plus/icons-vue'
+import { iconChevDown, iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { useI18n } from 'vue-i18n'
 import PackageArchiveListPanel from '@/components/plugin/PackageArchiveListPanel.vue'
 import PackageResultPanel from '@/components/plugin/PackageResultPanel.vue'
 import PluginSelectorPanel from '@/components/plugin/PluginSelectorPanel.vue'
 import { usePackageManager } from '@/composables/usePackageManager'
+const XIcon = nekoElIcon(iconX)
 
 const props = withDefaults(
   defineProps<{
@@ -571,18 +574,17 @@ const {
   outline-offset: 2px;
 }
 
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
 .pkg-advanced__caret {
-  width: 6px;
-  height: 6px;
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
 .pkg-advanced[open] .pkg-advanced__caret {
-  transform: rotate(45deg);
+  transform: none;
 }
 
 .pkg-advanced::details-content {

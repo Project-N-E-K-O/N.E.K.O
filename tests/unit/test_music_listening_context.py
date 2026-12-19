@@ -433,16 +433,34 @@ def test_no_live_record_queues_nothing_for_voice():
 
 
 def test_both_realtime_session_constructions_queue_the_record():
+    import ast
     import inspect
 
     from main_logic.core import lifecycle as core_lifecycle
 
-    source = inspect.getsource(core_lifecycle)
-    for anchor in ("new_session = OmniRealtimeClient(", "self.pending_session = OmniRealtimeClient("):
-        start = source.index(anchor)
-        constructed = source.index("turn_admission_lock=self._voice_proactive_inject_lock,", start)
-        window = source[constructed:constructed + 200]
-        assert "self._queue_music_record_for_voice()" in window, anchor
+    tree = ast.parse(inspect.getsource(core_lifecycle))
+    checked = []
+    for branch in (node for node in ast.walk(tree) if isinstance(node, ast.If)):
+        for block in (branch.body, branch.orelse):
+            for index, stmt in enumerate(block):
+                if not (
+                    isinstance(stmt, ast.Assign)
+                    and isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute)
+                    and stmt.value.func.attr == "create_realtime_client"
+                ):
+                    continue
+                checked.append(ast.unparse(stmt.targets[0]))
+                # Both the foreground and prewarmed client queue the live
+                # record in their own branch, before yielding to another task.
+                for following in block[index + 1:]:
+                    if isinstance(following, ast.Expr) and isinstance(following.value, ast.Call):
+                        if ast.unparse(following.value.func) == "self._queue_music_record_for_voice":
+                            break
+                    assert not any(isinstance(node, ast.Await) for node in ast.walk(following))
+                else:
+                    raise AssertionError(f"Missing music record after line {stmt.lineno}")
+    assert sorted(checked) == ["new_session", "self.pending_session"]
 
 
 def test_a_re_report_on_a_new_connection_before_the_old_one_closes_keeps_the_record():

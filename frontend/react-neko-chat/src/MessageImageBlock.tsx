@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { i18n } from './i18n';
 import { isMemeProxyImageUrl, swapImageToMemeLoadFailedSticker } from './memeImageFallback';
 import type { MessageBlock } from './message-schema';
+import { NekoIcon } from './NekoIcon';
 
 type ImageBlock = Extract<MessageBlock, { type: 'image' }>;
 
@@ -125,9 +126,9 @@ export default function MessageImageBlock({
               void saveImage();
             }}
           >
-            <svg className={saving ? 'message-image-save-spinner' : undefined} viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              {saving ? <circle cx="12" cy="12" r="8" strokeDasharray="36 14" /> : <path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4" />}
-            </svg>
+            {saving
+              ? <NekoIcon name="spinner" className="message-image-save-icon message-image-save-spinner" />
+              : <NekoIcon name="download" className="message-image-save-icon" />}
           </button>
         ) : null}
       </figure>

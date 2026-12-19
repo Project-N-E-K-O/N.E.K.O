@@ -27,6 +27,7 @@ WORKDIR /src
 # Copy frontend source code from local build context
 COPY frontend/shared/plugin-motifs /src/frontend/shared/plugin-motifs
 COPY frontend/shared-contracts /src/frontend/shared-contracts
+COPY frontend/shared-yui-guide /src/frontend/shared-yui-guide
 COPY frontend/plugin-manager /src/frontend/plugin-manager
 COPY frontend/react-neko-chat /src/frontend/react-neko-chat
 COPY frontend/app-shell /src/frontend/app-shell
@@ -34,7 +35,8 @@ COPY frontend/app-shell /src/frontend/app-shell
 # Repo paths outside the frontend projects that the builds below read:
 #  - static/assets/tutorial: PNGs imported by plugin-manager's yui-guide-runtime.ts
 #  - static/assets/ui: UI textures (refract-day.webp) resolved by plugin-manager's vite.config.ts
-#  - static/avatar/avatar-ui-icons.js: shared line icons imported by react-neko-chat's dev entry (src/main.tsx)
+#  - static/avatar/avatar-ui-icons.js: shared icon registry imported by react-neko-chat's dev entry (src/main.tsx)
+#    and read by plugin-manager's vite.config.ts (virtual:neko-icons, nekoIcons.mjs)
 #  - static/css: design-system base (neko-ui.css) extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - static/locales: JSON read by react-neko-chat tests, which `tsc -b` checks
 #  - static/neko-ui.js: floating scrollbar script extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs

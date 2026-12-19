@@ -1,3 +1,5 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
+const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +8,7 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
-const APP_CHARACTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
+const APP_CHARACTER_SOURCE = flatDomainScript('static/app/app-character.js');
 function mountGuideRelay(target, parts) {
     const relayMod = runMigratedPartInContext(
         'static/app/app-interpage/guide-message-relay.js',
@@ -1432,7 +1434,7 @@ test('3A-甲 card list views honor isCatgirlSwitchRetryable in both grid and lis
 });
 
 test('cloud-pr-review #1: recovery retry uses catgirl_switch_recovery_retry and never triggers theater clear', async () => {
-    const theaterRuntimeSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
+    const theaterRuntimeSrc = readMigratedPartSource('static/app/app-theater-runtime.js', { transpile: false });
     const theaterSelectorSrc = fs.readFileSync(path.join(ROOT, 'static/js/theater_selector.js'), 'utf8');
     assert.ok(theaterRuntimeSrc.includes("else if (message.action === 'catgirl_switched')"));
     assert.ok(theaterSelectorSrc.includes("else if (message.action === 'catgirl_switched')"));

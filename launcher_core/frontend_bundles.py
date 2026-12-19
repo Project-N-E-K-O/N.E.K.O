@@ -1306,8 +1306,23 @@ def find_unrefreshed_stale_bundles(
 
 def format_bundle_issues(report: BundleValidationReport, *, max_issues: int = 12) -> tuple[str, ...]:
     """Render concise, single-line human-readable diagnostics for a validation report."""
-    lines = [f"[{issue.bundle}:{issue.code}] {issue.summary}" for issue in report.issues[:max_issues]]
-    remaining = len(report.issues) - max_issues
+    issues = report.issues
+    limit = max(0, max_issues)
+    if len(issues) > limit:
+        # A single package can emit more files than fit in the launcher banner.
+        # Show each affected package before filling spare slots with sibling outputs.
+        seen: set[str] = set()
+        first: list[BundleIssue] = []
+        siblings: list[BundleIssue] = []
+        for issue in issues:
+            if issue.bundle in seen:
+                siblings.append(issue)
+            else:
+                seen.add(issue.bundle)
+                first.append(issue)
+        issues = tuple((first + siblings)[:limit])
+    lines = [f"[{issue.bundle}:{issue.code}] {issue.summary}" for issue in issues]
+    remaining = len(report.issues) - len(lines)
     if remaining > 0:
         lines.append(f"... and {remaining} more frontend bundle issue(s)")
     return tuple(lines)

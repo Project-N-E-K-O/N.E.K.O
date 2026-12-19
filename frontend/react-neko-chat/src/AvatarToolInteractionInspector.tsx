@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import {
   duplicateAvatarToolInteractionDraft,
   getAvatarToolInteractionOrdinal,
@@ -210,10 +211,7 @@ function InteractionImagePreview({
       {source ? (
         <img src={source} alt={previewLabel} />
       ) : (
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="5" y="7" width="12" height="10" rx="2" />
-          <path d="M8 7V5h11v10h-2" />
-        </svg>
+        <NekoIcon name="image" className="avatar-tool-interaction-image-placeholder" />
       )}
     </span>
   );
@@ -358,10 +356,7 @@ export default function AvatarToolInteractionInspector({
         <InteractionErrorSummary />
         <div className="avatar-tool-interaction-inspector-empty">
           <span aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <rect x="4" y="5" width="16" height="14" rx="3" />
-              <path d="M8 9h8M8 13h5" />
-            </svg>
+            <NekoIcon name="panel" className="avatar-tool-interaction-inspector-empty-icon" />
           </span>
           <strong>{i18n('chat.avatarToolInteractionSelectTitle', 'Select an interaction')}</strong>
           <p>{i18n(
@@ -435,12 +430,7 @@ export default function AvatarToolInteractionInspector({
                 })}
                 placeholder={defaultTitle}
               />
-              <img
-                className="avatar-tool-editable-name-icon"
-                src="/static/icons/edit.png"
-                alt=""
-                aria-hidden="true"
-              />
+              <NekoIcon name="edit" className="avatar-tool-editable-name-icon" />
             </label>
             {nameError ? (
               <small className="avatar-tool-interaction-field-error">

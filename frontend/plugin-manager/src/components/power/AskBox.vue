@@ -85,7 +85,7 @@
               <span class="diff-field">{{ settingFieldLabel(diff.field, t, te) }}</span>
               <span class="diff-values">
                 <span class="diff-before" data-testid="ask-setting-diff-before">{{ formatSettingValue(diff.before, t, te, { inherited: diff.before_inherited, field: diff.field }) }}</span>
-                <span class="diff-arrow" aria-hidden="true">→</span>
+                <NekoIcon :icon="iconArrowRight" class="diff-arrow" />
                 <span class="diff-after" data-testid="ask-setting-diff-after">{{ formatSettingValue(diff.after, t, te, { field: diff.field }) }}</span>
               </span>
             </li>
@@ -156,6 +156,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { iconArrowRight } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { BoardAsk } from '@/api/console'
 import { useEnterKey } from '@/utils/enterKey'
 import {
@@ -408,6 +410,6 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 .diff-field { font-weight: 500; color: var(--nk-ink); }
 .diff-values { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
 .diff-before { color: var(--nk-ink-2); text-decoration: line-through; background: var(--nk-surface-sunken); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
-.diff-arrow { color: var(--nk-ink-2); }
+.diff-arrow { align-self: center; width: 14px; height: 14px; color: var(--nk-ink-2); }
 .diff-after { color: var(--nk-primary-ink); font-weight: 500; background: var(--nk-primary-soft); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
 </style>

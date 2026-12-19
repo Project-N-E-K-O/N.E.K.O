@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import AvatarToolCreatePage from './AvatarToolCreatePage';
 import AvatarToolEditorWorkspace from './AvatarToolEditorWorkspace';
 import {
@@ -1291,7 +1292,7 @@ export default function AvatarToolItemManager({
           data-neko-tooltip={i18n('chat.avatarToolManagerClose', 'Close')}
           onClick={onCancel}
         >
-          <img src="/static/icons/close_button.png" alt="" aria-hidden="true" />
+          <NekoIcon name="x" className="avatar-tool-manager-icon" />
         </button>
       </header>
 
@@ -1350,6 +1351,7 @@ export default function AvatarToolItemManager({
                       data-neko-tooltip={`${i18n('chat.avatarToolRemove', 'Remove')} ${label}`}
                       onClick={() => handleRemoveSlot(index)}
                     >
+                      <NekoIcon name="x" className="avatar-tool-manager-remove-icon" />
                       <span className="avatar-tool-sr-only">{i18n('chat.avatarToolRemove', 'Remove')}</span>
                     </button>
                   ) : null}
@@ -1443,7 +1445,7 @@ export default function AvatarToolItemManager({
                     setView('create');
                   }}
                 >
-                  <span className="avatar-tool-manager-create-plus" aria-hidden="true">+</span>
+                  <span className="avatar-tool-manager-create-plus" aria-hidden="true"><NekoIcon name="plus" /></span>
                   <span className="avatar-tool-manager-library-label">
                     {i18n('chat.avatarToolCreateNew', 'Create tool')}
                   </span>

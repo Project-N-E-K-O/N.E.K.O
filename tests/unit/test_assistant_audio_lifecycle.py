@@ -13,14 +13,10 @@ def test_audio_queue_and_decoder_lifecycle():
     root = Path(__file__).resolve().parents[2]
     node = shutil.which("node")
     assert node, "Node is required for the frontend audio lifecycle regressions"
-    source = (root / "tests/frontend/assistant-audio-lifecycle.test.cjs").read_text(encoding="utf-8")
-    # The shared launcher stages the script outside the repo; resolve its assets
-    # from the explicit test cwd rather than the launcher's temporary directory.
-    root_marker = "path.resolve(__dirname, '../..')"
-    assert root_marker in source, "audio lifecycle harness root marker changed"
-    source = source.replace(root_marker, "process.cwd()")
+    suite = root / "tests/frontend/assistant-audio-lifecycle.test.cjs"
+    # Only the launcher is temporary. Resolve relative helpers from the real suite.
     result: subprocess.CompletedProcess[str] = run_node_script(
-        node, source, cwd=root, capture_output=True, check=False, timeout=30,
+        node, f"require({json.dumps(str(suite))});", cwd=root, capture_output=True, check=False, timeout=30,
     )
     assert result.returncode == 0, f"audio lifecycle harness failed:\n{result.stdout}\n{result.stderr}"
     report = json.loads(result.stdout.strip().splitlines()[-1])

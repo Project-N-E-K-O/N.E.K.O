@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -6,7 +7,7 @@ const { createRequire } = require('node:module');
 const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'))('jsdom');
-const source = fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8');
+const source = flatDomainScript('static/app/app-recommendations.js');
 const recId = '19f3bbca-a275-43d4-923d-1b2ceee91943';
 const binding = { owner_key: 'a'.repeat(64), account_incarnation: 'account-a', clear_generation: 1,
     registration_id: 'device-a', registration_version: 1, binding_revision: 2,

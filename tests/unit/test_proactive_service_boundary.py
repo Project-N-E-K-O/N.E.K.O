@@ -452,8 +452,12 @@ async def test_controlled_music_request_preserves_failure_reason() -> None:
 def test_music_playback_keeps_core_entrypoints_thin() -> None:
     core_dir = Path(__file__).parents[2] / "main_logic" / "core"
     streaming_source = (core_dir / "streaming.py").read_text(encoding="utf-8")
-    turn_source = (core_dir / "turn.py").read_text(encoding="utf-8")
-    tool_source = (core_dir / "tool_calling.py").read_text(encoding="utf-8")
+    turn_source = "\n".join(
+        (core_dir / name).read_text(encoding="utf-8") for name in ("turn.py", "reply_turn.py")
+    )
+    tool_source = "\n".join(
+        (core_dir / name).read_text(encoding="utf-8") for name in ("tool_calling.py", "tool_dispatch.py")
+    )
 
     assert "music_request" not in streaming_source
     assert "music_request" not in turn_source

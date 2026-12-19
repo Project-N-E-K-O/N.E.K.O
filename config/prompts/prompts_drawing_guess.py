@@ -394,7 +394,125 @@ def build_drawing_guess_vision_system_prompt(
     )
 
 
+def get_drawing_guess_fallback_line(locale: str, key: str) -> str:
+    lines = {
+        "en": {
+            "ai_drawing_ready": "I hid the answer in my little masterpiece. Come on, guess.",
+            "user_correct": "You spotted it. Fine, your turn to draw while I watch closely.",
+            "user_wrong": "Not there yet, but that guess had nerve. Want a tiny hint?",
+            "guess_timeout": "Time is up, so I have to reveal it. Now let me judge your drawing.",
+            "ai_correct": "Wait, I think I caught it.",
+            "ai_wrong": "That guess wandered off a little. Let me stare at it again.",
+            "chat_fallback": "I'm right here watching. You can draw and ramble at me at the same time.",
+        },
+        "zh-CN": {
+            "ai_drawing_ready": "我画好了，藏得还算认真。你来猜猜？",
+            "user_correct": "被你看出来了。好吧，这次换你画，我会认真盯着的。",
+            "user_wrong": "还没抓到重点，不过这个猜法不丢人。要不要我悄悄给点方向？",
+            "guess_timeout": "时间到啦，答案先揭开。接下来换我看你画。",
+            "ai_correct": "等等，我觉得我抓到了。",
+            "ai_wrong": "这个猜得有点飘，我再盯一眼。",
+            "chat_fallback": "我在这边看着呢，画画也可以顺手和我碎碎念。",
+        },
+        "zh-TW": {
+            "ai_drawing_ready": "我畫好了，藏得還算認真。你來猜猜？",
+            "user_correct": "被你看出來了。好吧，這次換你畫，我會認真盯著的。",
+            "user_wrong": "還沒抓到重點，不過這個猜法不丟人。要不要我悄悄給點方向？",
+            "guess_timeout": "時間到啦，答案先揭開。接下來換我看你畫。",
+            "ai_correct": "等等，我覺得我抓到了。",
+            "ai_wrong": "這個猜得有點飄，我再盯一眼。",
+            "chat_fallback": "我在這邊看著呢，畫畫也可以順手和我碎碎念。",
+        },
+        "ja": {
+            "ai_drawing_ready": "描けたよ。わりと本気で隠したから、当ててみて？",
+            "user_correct": "見抜かれたか。じゃあ次はあなたの絵をじっくり見るね。",
+            "user_wrong": "そこじゃないけど、悪くない寄り道。少しだけヒントいる？",
+            "guess_timeout": "時間だよ。答えはここで開けて、次はあなたの番ね。",
+            "ai_correct": "待って、これ分かった気がする。",
+            "ai_wrong": "その答えは少し迷子かも。もう一回見つめるね。",
+            "chat_fallback": "ちゃんと見てるよ。描きながら話してくれて大丈夫。",
+        },
+        "ko": {
+            "ai_drawing_ready": "다 그렸어요. 꽤 열심히 숨겼으니까 한번 맞혀 봐요.",
+            "user_correct": "들켰네요. 좋아요, 이제 당신 그림을 제가 빤히 볼 차례예요.",
+            "user_wrong": "아직 핵심은 아니지만 그 추측은 꽤 용감했어요. 살짝 힌트 줄까요?",
+            "guess_timeout": "시간 끝이에요. 답은 여기서 열고, 이제 당신 그림을 볼게요.",
+            "ai_correct": "잠깐, 저 이거 잡은 것 같아요.",
+            "ai_wrong": "그 추측은 조금 헤맨 것 같아요. 제가 다시 노려볼게요.",
+            "chat_fallback": "여기서 보고 있어요. 그리면서 편하게 말해도 돼요.",
+        },
+        "ru": {
+            "ai_drawing_ready": "Я дорисовала и даже постаралась спрятать ответ. Ну, угадывай.",
+            "user_correct": "Ты меня раскусил. Ладно, теперь я внимательно смотрю на твой рисунок.",
+            "user_wrong": "Пока не туда, но попытка была смелая. Хочешь крошечную подсказку?",
+            "guess_timeout": "Время вышло, так что раскрываю ответ. Теперь посмотрим на твой рисунок.",
+            "ai_correct": "Подожди, кажется, я поймала ответ.",
+            "ai_wrong": "Этот вариант немного убежал в сторону. Дай я еще посмотрю.",
+            "chat_fallback": "Я здесь и смотрю. Можешь рисовать и болтать со мной одновременно.",
+        },
+        "pt": {
+            "ai_drawing_ready": "Terminei meu desenho e escondi a resposta direitinho. Vai, tenta adivinhar.",
+            "user_correct": "Você descobriu. Certo, agora eu vou ficar de olho no seu desenho.",
+            "user_wrong": "Ainda não chegou lá, mas esse palpite teve coragem. Quer uma dica pequena?",
+            "guess_timeout": "O tempo acabou, então vou revelar. Agora me deixa olhar o seu desenho.",
+            "ai_correct": "Espera, acho que peguei.",
+            "ai_wrong": "Esse palpite saiu um pouco da trilha. Vou encarar de novo.",
+            "chat_fallback": "Estou aqui olhando. Pode desenhar e conversar comigo ao mesmo tempo.",
+        },
+        "es": {
+            "ai_drawing_ready": "Ya terminé mi dibujo y escondí la respuesta con cuidado. A ver si la sacas.",
+            "user_correct": "Me descubriste. Bien, ahora me toca mirar tu dibujo de cerca.",
+            "user_wrong": "Todavía no, pero ese intento tuvo estilo. ¿Quieres una pista pequeñita?",
+            "guess_timeout": "Se acabó el tiempo, así que revelo la respuesta. Ahora quiero ver tu dibujo.",
+            "ai_correct": "Espera, creo que ya lo pesqué.",
+            "ai_wrong": "Ese intento se me fue un poco de lado. Déjame mirarlo otra vez.",
+            "chat_fallback": "Estoy aquí mirando. Puedes dibujar y hablar conmigo a la vez.",
+        },
+    }
+    locale_lines = lines.get(locale, lines["en"])
+    return locale_lines.get(key) or lines["en"].get(key) or ""
+
+
+def get_drawing_guess_summary_evaluation(normalized_locale: str, *, correct: bool) -> str:
+    if normalized_locale == "zh-CN":
+        if correct:
+            return "\u5355\u72ec\u770b\u8fd9\u5f20\u753b\uff0c\u7ebf\u7d22\u8fd8\u662f\u633a\u6e05\u695a\u7684\uff0c\u96be\u602a\u6211\u4e00\u773c\u5c31\u6293\u5230\u4e86\u3002"
+        return "\u5355\u72ec\u770b\u8fd9\u5f20\u753b\uff0c\u5b83\u628a\u7b54\u6848\u85cf\u5f97\u6709\u70b9\u72e1\u733e\uff0c\u4f46\u8fd9\u6837\u53cd\u800c\u633a\u6709\u610f\u601d\u3002"
+    localized = {
+        "zh-TW": (
+            "單獨看這張畫，線索還是挺清楚的，難怪我一眼就抓到了。",
+            "單獨看這張畫，它把答案藏得有點狡猾，但這樣反而挺有意思。",
+        ),
+        "ja": (
+            "この絵だけを見ても手がかりは十分伝わっていて、すぐに気づけたのも納得だよ。",
+            "この絵だけを見ると答えを少し巧妙に隠していて、それがかえって面白かったよ。",
+        ),
+        "ko": (
+            "이 그림만 봐도 단서가 꽤 분명해서 내가 바로 알아본 게 당연했어.",
+            "이 그림만 보면 답을 제법 영리하게 숨겨 두어서 오히려 더 재미있었어.",
+        ),
+        "ru": (
+            "Даже без дополнительных подсказок рисунок получился достаточно ясным, поэтому ответ сразу бросился в глаза.",
+            "Сам по себе рисунок хитро прячет ответ, и именно поэтому разгадывать его было интересно.",
+        ),
+        "pt": (
+            "Mesmo sem outras pistas, o desenho ficou claro o bastante para eu perceber a resposta de imediato.",
+            "Visto sozinho, o desenho esconde a resposta de um jeito esperto, e isso deixa a brincadeira mais divertida.",
+        ),
+        "es": (
+            "Incluso sin más pistas, el dibujo quedó lo bastante claro como para captar la respuesta enseguida.",
+            "Por sí solo, el dibujo esconde la respuesta con bastante ingenio, y eso hace el juego más divertido.",
+        ),
+    }.get(normalized_locale)
+    if localized:
+        return localized[0 if correct else 1]
+    if correct:
+        return "Looking at your drawing on its own, the clue came through clearly enough for me to catch it."
+    return "Looking at your drawing on its own, it kept the answer hidden in a playful way."
+
+
 __all__ = [
+    "get_drawing_guess_fallback_line", "get_drawing_guess_summary_evaluation",
     "DRAWING_GUESS_CHAT_EXTRA_RULES", "DRAWING_GUESS_CONTEXT_BEGIN",
     "DRAWING_GUESS_CONTEXT_END", "DRAWING_GUESS_GAME_LINE_EXTRA_RULES",
     "DRAWING_GUESS_DRAWING_WATERMARK",

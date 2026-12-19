@@ -85,6 +85,8 @@ Agent 启动时，进程会初始化 capability state（只看本地条件，不
 
 Agent 连接对应的 SUB/PULL/PUSH 镜像 socket。Bridge 使用后台接收线程包装同步 ZeroMQ socket。Agent → Main 投递没有 HTTP fallback；关于任务的汇报留在宿主的 outbox 里重试，直到 bridge 收下为止。
 
+上表列出默认传输方式。启动合并进程前设置 `NEKO_AGENT_EVENT_TRANSPORT=inprocess`，三个服务全部通过健康检查后，可靠的轮次检查和 Agent 回传就会走共享事件循环。这条路径保留 JSON 快照、ACK 重试和目标服务关停时的在途任务等待机制，不绑定 `:48963`。会话广播仍使用 `:48961` 的 PUB/SUB，插件仍可向 `:48962` 的 PULL 发送消息。取消设置或设为 `zmq` 可恢复默认。独立进程始终使用 ZeroMQ。
+
 ### 任务执行路径
 
 1. 主对话模型调用 `dispatch_task` 工具。`main_logic/core/tool_calling.py` 把这句话 POST 到 `:48915` 的 `/nekopower/dispatch`，再把回执交还给模型。

@@ -1176,11 +1176,17 @@
             iconBack.type = 'button';
             iconBack.setAttribute('data-nk-ghost-exit', 'true');
             iconBack.setAttribute('aria-label', translate('memory.characterSelection.back', '返回重选'));
-            iconBack.innerHTML = (
-                '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
-                + 'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
-                + 'stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>'
-            );
+            // 登记表 chev-left（static/avatar/avatar-ui-icons.js，首页和角色卡页都先加载它）；
+            // 没加载到时退回同形的手写箭头（线宽 1.5、圆头圆角），不出空图
+            if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+                iconBack.appendChild(window.NekoIcons.create('chev-left'));
+            } else {
+                iconBack.innerHTML = (
+                    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
+                    + 'stroke="currentColor" stroke-width="1.5" stroke-linecap="round" '
+                    + 'stroke-linejoin="round" aria-hidden="true"><path d="M15 18L9 12L15 6"/></svg>'
+                );
+            }
             iconBack.addEventListener('click', () => this.renderStageOne());
             header.appendChild(iconBack);
 

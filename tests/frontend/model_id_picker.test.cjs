@@ -744,21 +744,29 @@ test('agent defaults prefer vision before conversation for both core and named s
 });
 
 test('resize keeps the focused model picker open and closes unrelated dropdowns', () => {
+    const { createApiSettingsProviderDropdowns } = require('../../static/js/api_key_settings/provider-dropdowns');
     const handlers = {};
-    const kept = [];
-    const picker = {};
-    const context = vm.createContext({
-        providerDropdownHandlersBound: false,
-        document: { addEventListener() {}, activeElement: { closest: () => picker } },
-        window: { addEventListener: (type, handler) => { handlers[type] = handler; } },
-        closeAllProviderSelectDropdowns: except => kept.push(except),
+    const closed = [];
+    const makePicker = id => ({
+        classList: { remove: () => closed.push(id) },
+        querySelectorAll: () => [],
     });
-    vm.runInContext(sourceBetween('function bindProviderDropdownGlobalHandlers()', '// ====================') + '\nbindProviderDropdownGlobalHandlers();', context);
+    const picker = makePicker('focused');
+    const other = makePicker('other');
+    const document = {
+        addEventListener() {},
+        activeElement: { closest: () => picker },
+        querySelectorAll: () => [picker, other],
+    };
+    const api = createApiSettingsProviderDropdowns({
+        document, window: { addEventListener: (type, handler) => { handlers[type] = handler; } },
+    });
+    api.bindProviderDropdownGlobalHandlers();
     handlers.resize();
-    assert.equal(kept[0], picker);
-    context.document.activeElement = null;
+    assert.deepEqual(closed, ['other']);
+    document.activeElement = null;
     handlers.resize();
-    assert.equal(kept[1], undefined);
+    assert.deepEqual(closed, ['other', 'focused', 'other']);
 });
 
 test('error messages prefer picker texts, then connectivity texts, then the backend message', () => {

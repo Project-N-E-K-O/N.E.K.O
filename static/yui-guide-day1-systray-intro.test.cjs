@@ -135,13 +135,13 @@ test('Day1 system tray intro modal combines the tray location and menu guidance'
   }
 
   const zhCn = JSON.parse(zhCnLocaleSource);
-  assert.equal(zhCn.tutorial.systray.location.title, '📍 托盘图标位置');
+  assert.equal(zhCn.tutorial.systray.location.title, '托盘图标位置');
   assert.equal(
     zhCn.tutorial.systray.location.desc,
     'N.E.K.O 的图标会出现在屏幕右下角的系统托盘里，点击一下就能找到它。'
   );
   assert.equal(zhCn.tutorial.systray.location.alt, '系统托盘位置示意图');
-  assert.equal(zhCn.tutorial.systray.menu.title, '📋 托盘菜单');
+  assert.equal(zhCn.tutorial.systray.menu.title, '托盘菜单');
   assert.equal(zhCn.tutorial.systray.resetPosition, '重置角色位置');
   // 这条断言真正要保的是：day1 systray 教程文案落地时 locale 缓存键跟着递增过，
   // 老客户端不会拿旧语言包把新 key 渲染成字面量。原来的写法把当时的版本串钉死，

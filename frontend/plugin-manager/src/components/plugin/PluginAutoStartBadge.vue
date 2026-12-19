@@ -1,13 +1,15 @@
 <template>
   <span class="plugin-start-mode">
-    <SwitchButton class="plugin-start-mode__icon" aria-hidden="true" />
+    <PowerIcon class="plugin-start-mode__icon" aria-hidden="true" />
     <span class="nk-capbox">{{ t('plugins.autoStart') }}</span>
   </span>
 </template>
 
 <script setup lang="ts">
-import { SwitchButton } from '@element-plus/icons-vue'
+import { iconPower } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { useI18n } from 'vue-i18n'
+const PowerIcon = nekoElIcon(iconPower)
 
 const { t } = useI18n()
 </script>

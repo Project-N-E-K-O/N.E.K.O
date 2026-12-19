@@ -1,39 +1,26 @@
 (function (root, factory) {
     'use strict';
 
-    const api = factory();
+    const api = factory(root.NekoGuideCore);
     if (typeof module === 'object' && module.exports) {
         module.exports = api;
     }
     if (root) {
         root.TutorialResistanceControllers = api;
     }
-})(typeof window !== 'undefined' ? window : globalThis, function () {
+})(typeof window !== 'undefined' ? window : globalThis, function (guide) {
     'use strict';
 
-    const DEFAULT_RESISTANCE_VOICE_KEYS = Object.freeze([
-        'interrupt_resist_light_1',
-        'interrupt_resist_light_2',
-        'interrupt_resist_light_3'
-    ]);
-    const DEFAULT_RESISTANCE_TEXT_KEYS = Object.freeze([
-        'tutorial.yuiGuide.lines.interruptResistLight1',
-        'tutorial.yuiGuide.lines.interruptResistLight2',
-        'tutorial.yuiGuide.lines.interruptResistLight3'
-    ]);
+    const {
+        ANGRY_EXIT_LINE: DEFAULT_ANGRY_EXIT_TEXT,
+        RESISTANCE_LINES: DEFAULT_RESISTANCE_LINES,
+        RESISTANCE_TEXT_KEYS: DEFAULT_RESISTANCE_TEXT_KEYS,
+        RESISTANCE_VOICE_KEYS: DEFAULT_RESISTANCE_VOICE_KEYS,
+        createInterruptShakeMotion,
+        getInterruptShakePoint,
+        trackInterruptShakeMotion
+    } = guide;
     const DEFAULT_CURSOR_RESISTANCE_DISTANCE = 30;
-    const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100;
-    const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50;
-    const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600;
-    const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100;
-    const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8;
-    const DEFAULT_INTERRUPT_SHAKE_REVERSE_DOT_THRESHOLD = 0;
-    const DEFAULT_RESISTANCE_LINES = Object.freeze([
-        '喵！现在是人家的教学时间，不可以乱动鼠标和键盘啦！乖乖看着人家，好不好嘛？',
-        '真是的，又在乱动鼠标和键盘！再不听话的话，人家可真的要生气了喵！',
-        '最后警告一次喵！你要是再乱动一下，人家就直接退出新手教程，不教你了！'
-    ]);
-    const DEFAULT_ANGRY_EXIT_TEXT = '人家已经忍你很久了！既然你就是不肯乖乖听话，那新手教程到此结束，接下来你自己慢慢研究吧，哼！';
     const DEFAULT_ANGRY_EXIT_VOICE_KEY = 'interrupt_angry_exit';
 
     function call(callbacks, name, fallbackValue, ...args) {
@@ -47,50 +34,6 @@
 
     function getCount(value) {
         return Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
-    }
-
-    function createInterruptShakeMotion() {
-        return {
-            lastX: null,
-            lastY: null,
-            lastAt: 0,
-            lastVector: null,
-            reversals: []
-        };
-    }
-
-    function isInterruptShakeReversal(previousVector, currentVector) {
-        if (!previousVector || !currentVector) {
-            return false;
-        }
-
-        const denominator = previousVector.distance * currentVector.distance;
-        if (!Number.isFinite(denominator) || denominator <= 0) {
-            return false;
-        }
-
-        const dot = (
-            previousVector.dx * currentVector.dx
-            + previousVector.dy * currentVector.dy
-        ) / denominator;
-        return Number.isFinite(dot) && dot <= DEFAULT_INTERRUPT_SHAKE_REVERSE_DOT_THRESHOLD;
-    }
-
-    function isInterruptShakeReady(reversals) {
-        if (!Array.isArray(reversals) || reversals.length < DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS) {
-            return false;
-        }
-
-        const first = reversals[0];
-        const last = reversals[reversals.length - 1];
-        const spanMs = Number(last.at) - Number(first.at);
-        if (!Number.isFinite(spanMs) || spanMs < DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS) {
-            return false;
-        }
-
-        const totalDistance = reversals.slice(1).reduce((sum, item) => sum + Number(item.distance || 0), 0);
-        const sustainedSpeed = totalDistance / Math.max(0.001, spanMs / 1000);
-        return sustainedSpeed >= DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED;
     }
 
     class ResetInterruptController {
@@ -385,55 +328,13 @@
         }
 
         getInterruptShakePoint(event, now) {
-            const screenX = Number.isFinite(event.screenX) ? event.screenX : null;
-            const screenY = Number.isFinite(event.screenY) ? event.screenY : null;
-            const hasScreenPoint = screenX !== null && screenY !== null;
-            return {
-                x: hasScreenPoint ? screenX : event.clientX,
-                y: hasScreenPoint ? screenY : event.clientY,
-                at: now
-            };
+            return getInterruptShakePoint(event, now);
         }
 
         trackInterruptShakeMotion(point) {
-            const motion = this.interruptShakeMotion;
-            if (
-                !Number.isFinite(motion.lastX)
-                || !Number.isFinite(motion.lastY)
-            ) {
-                motion.lastX = point.x;
-                motion.lastY = point.y;
-                motion.lastAt = point.at;
-                return null;
-            }
-
-            const vector = {
-                dx: point.x - motion.lastX,
-                dy: point.y - motion.lastY
-            };
-            vector.distance = Math.hypot(vector.dx, vector.dy);
-            if (!Number.isFinite(vector.distance) || vector.distance < DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE) {
-                return null;
-            }
-
-            const elapsedMs = point.at - motion.lastAt;
-            let shakeReady = false;
-            if (elapsedMs > 0 && isInterruptShakeReversal(motion.lastVector, vector)) {
-                const cutoff = point.at - DEFAULT_INTERRUPT_SHAKE_WINDOW_MS;
-                motion.reversals = motion.reversals.filter((item) => item.at >= cutoff);
-                motion.reversals.push({
-                    at: point.at,
-                    distance: vector.distance
-                });
-                this.director.interruptQualifyingMoveStreak = motion.reversals.length;
-                shakeReady = isInterruptShakeReady(motion.reversals);
-            }
-
-            motion.lastX = point.x;
-            motion.lastY = point.y;
-            motion.lastAt = point.at;
-            motion.lastVector = vector;
-            return shakeReady ? vector : null;
+            return trackInterruptShakeMotion(this.interruptShakeMotion, point, (streak) => {
+                this.director.interruptQualifyingMoveStreak = streak;
+            });
         }
 
         recordPointerDown(event) {

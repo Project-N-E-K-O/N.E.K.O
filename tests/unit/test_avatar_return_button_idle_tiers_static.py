@@ -4814,7 +4814,6 @@ def test_cat1_minimized_ball_inside_cat_finishes_without_side_retarget_jitter():
 
 def test_return_button_idle_tier_assets_are_version_tracked():
     for path in (COMMON_UI_HUD_PATH,
-                 APP_REACT_CHAT_WINDOW_PATH,
                  CAT1_ASSET_PATH, CAT1_CLICK_ASSET_PATH,
                  CAT2_ASSET_PATH, CAT2_CLICK_ASSET_PATH,
                  CAT3_ASSET_PATH, CAT3_CLICK_ASSET_PATH,
@@ -4840,7 +4839,12 @@ def test_return_button_idle_tier_assets_are_version_tracked():
             assert path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
             assert path.is_file()
 
-    # app-interpage and app-ui migrated to app-shell TS bundles tracked by _APP_SHELL_ASSET_VERSION_PATHS.
+    # All migrated domains use versioned app-shell assets even before a local build.
+    assert not APP_REACT_CHAT_WINDOW_PATH.exists()
+    assert all(
+        bundle_path in pages_router._REACT_CHAT_ASSET_VERSION_PATHS
+        for bundle_path in pages_router._APP_SHELL_ASSET_VERSION_PATHS
+    )
     assert not tuple(APP_INTERPAGE_PATH.glob("*.js"))
     assert not tuple(APP_UI_PATH.glob("*.js"))
     assert pages_router._APP_SHELL_ASSET_VERSION_PATHS

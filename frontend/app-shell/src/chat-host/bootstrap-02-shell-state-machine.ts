@@ -26,6 +26,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext, resolveChatHostContext } from './context';
+
 import {
     CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
     VALID_COMPACT_CHAT_STATES,
@@ -73,17 +75,6 @@ export interface ChatShellStateMachineConfig {
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
     return globalThis as any;
-}
-
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
 }
 
 function normalizeSurfaceMode(mode: any): string {
@@ -194,7 +185,7 @@ function deriveDesiredPresentationFromState(state: any): { ownerLease: any; desi
 export function createChatShellStateMachine(config?: ChatShellStateMachineConfig): any {
     const opts: ChatShellStateMachineConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
-    let I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
     let fallbackCoerceFn: ((mode: any) => any) | null = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
     const listeners: Array<(payload: any) => void> = [];
@@ -296,7 +287,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         if (typeof opts.coerceMode === 'function') {
             return normalizeSurfaceMode(opts.coerceMode(mode));
         }
-        const liveParts = targetWindow && targetWindow.__appReactChatWindowParts;
+        const liveParts = targetWindow && getChatHostContext(targetWindow);
         const coerceFn =
             (typeof I.coerceChatSurfaceModeForHost === 'function'
                 ? I.coerceChatSurfaceModeForHost
@@ -1247,7 +1238,7 @@ const stateMachinePartsRebinders = new WeakMap<
 export function initBootstrapShellStateMachine(targetWindow?: any): any {
     const w = targetWindow || getDefaultWindow();
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: ChatShellStateMachineConfig): any {
         const merged: ChatShellStateMachineConfig = Object.assign(

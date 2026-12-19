@@ -6,10 +6,7 @@ const vm = require('node:vm');
 const { readMigratedPartSource, runMigratedPartInContext, transpileTsSource } = require('./app-part-test-utils.cjs');
 
 const geometrySource = readMigratedPartSource('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
-const apiSource = fs.readFileSync(
-    path.join(__dirname, 'app', 'app-react-chat-window', 'resize-drag-and-api.js'),
-    'utf8'
-);
+const apiSource = readMigratedPartSource('static/app/app-react-chat-window/resize-drag-and-api.js');
 
 function createBootstrapContext({ storedPreset = null, registry = null, imageElement = null, mirrorElement = null } = {}) {
     const attributes = {};
@@ -75,11 +72,10 @@ function createBootstrapContext({ storedPreset = null, registry = null, imageEle
         clearTimeout: windowObj.clearTimeout,
         URL,
     });
-    runMigratedPartInContext(
+    const I = runMigratedPartInContext(
         'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
         vmContext,
     ).initBootstrapStateAndGeometry();
-    const I = windowObj.__appReactChatWindowParts;
     I.scheduleCompactMinimizeBallTracking = () => {};
     I.syncCompactInteractionGeometry = () => {};
     return {

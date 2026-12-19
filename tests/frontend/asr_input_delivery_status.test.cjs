@@ -1,12 +1,13 @@
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
-const source = fs.readFileSync(path.join(root, 'static/app/app-websocket.js'), 'utf8');
-const start = source.indexOf("                    if (statusCode === 'ASR_INPUT_CONNECTING'");
-const end = source.indexOf("                    if (statusCode === 'ASR_LIFECYCLE_STATE')", start);
+const source = readWebSocketSource();
+const start = source.indexOf("            if (statusCode === 'ASR_INPUT_CONNECTING'");
+const end = source.indexOf("            if (statusCode === 'ASR_LIFECYCLE_STATE')", start);
 assert.ok(start >= 0 && end > start);
 const handler = `(function(statusCode) { ${source.slice(start, end)} })`;
 

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CompactExportHistoryPanel, { isCompactExportMessageSelectable } from './CompactExportHistoryPanel';
 import { parseChatMessage } from './message-schema';
-import compactChatStyles from './styles.css?raw';
+import compactChatStyles from './styles.css?inline';
 
 const message = parseChatMessage({
   id: 'compact-export-message',

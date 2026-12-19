@@ -63,6 +63,7 @@ import json
 from typing import Optional
 from fastapi import WebSocketDisconnect
 from config import TOOL_SERVER_PORT
+from config.ws_events import WsEventType
 from config.prompts.prompts_sys import (
     _loc,
     SESSION_INIT_PROMPT,
@@ -826,7 +827,7 @@ class NotifyMixin:
                 and hasattr(self.websocket, "client_state")
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
             ):
-                payload = {"type": "status", "message": message}
+                payload = WsEventType.STATUS.frame(message=message)
                 if message_key:
                     payload["message_key"] = message_key
                 data = json.dumps(payload)
@@ -860,11 +861,7 @@ class NotifyMixin:
             return False
         try:
             await self.websocket.send_json(
-                {
-                    "type": "topic_hint",
-                    "author": self.lanlan_name,
-                    "turn_id": str(turn_id or ""),
-                }
+                WsEventType.TOPIC_HINT.frame(author=self.lanlan_name, turn_id=str(turn_id or ""))
             )
             return True
         except WebSocketDisconnect:
@@ -888,10 +885,7 @@ class NotifyMixin:
             return False
         try:
             await self.websocket.send_json(
-                {
-                    "type": "cancel_topic_hint",
-                    "turn_id": str(turn_id or ""),
-                }
+                WsEventType.CANCEL_TOPIC_HINT.frame(turn_id=str(turn_id or ""))
             )
             return True
         except WebSocketDisconnect:
@@ -922,7 +916,7 @@ class NotifyMixin:
     async def send_session_preparing(
         self, input_mode: str, *, request_id=None, also_notify=None
     ):  # Notify frontend of session preparation/silent period.
-        payload = {"type": "session_preparing", "input_mode": input_mode}
+        payload = WsEventType.SESSION_PREPARING.frame(input_mode=input_mode)
         request_id, also_notify, check = self._start_notification_context(request_id, also_notify)
         if request_id:
             payload["request_id"] = request_id
@@ -1012,7 +1006,7 @@ class NotifyMixin:
         # ack -- the one carrying the re-decided route -- arrives to a flow that
         # has already given up. Tagging the ack lets the frontend ignore acks
         # that are not answering its request.
-        payload = {"type": "session_started", "input_mode": input_mode}
+        payload = WsEventType.SESSION_STARTED.frame(input_mode=input_mode)
         if request_id:
             payload["request_id"] = request_id
         #
@@ -1170,7 +1164,7 @@ class NotifyMixin:
 
     async def send_session_failed(self, input_mode: str, *, request_id=None, also_notify=None, allow_retired_operation=False):  # Notify frontend session startup failed.
         """Notify the frontend that session start failed, so it hides the preparing banner and resets state"""
-        payload = {"type": "session_failed", "input_mode": input_mode}
+        payload = WsEventType.SESSION_FAILED.frame(input_mode=input_mode)
         request_id, also_notify, check = self._start_notification_context(
             request_id, also_notify, enforce_start_guard=not allow_retired_operation,
         )
@@ -1234,13 +1228,12 @@ class NotifyMixin:
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
             ):
                 await self.websocket.send_json(
-                    {
-                        "type": "avatar_interaction_ack",
-                        "interaction_id": interaction_id,
-                        "accepted": bool(accepted),
-                        "reason": str(reason or ""),
-                        "turn_id": str(turn_id or ""),
-                    }
+                    WsEventType.AVATAR_INTERACTION_ACK.frame(
+                        interaction_id=interaction_id,
+                        accepted=bool(accepted),
+                        reason=str(reason or ""),
+                        turn_id=str(turn_id or ""),
+                    )
                 )
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
@@ -1250,7 +1243,7 @@ class NotifyMixin:
 
     async def send_session_ended_by_server(self):  # Notify frontend server terminated session.
         """Notify the frontend that the session was terminated server-side (e.g. API disconnect), so it resets the session state"""
-        payload = {"type": "session_ended_by_server", "input_mode": self.input_mode}
+        payload = WsEventType.SESSION_ENDED_BY_SERVER.frame(input_mode=self.input_mode)
         try:
             # Pin the distinct recorder before the display send can yield. A
             # new lease or session must never inherit this microphone stop.

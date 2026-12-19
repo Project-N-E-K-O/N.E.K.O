@@ -48,23 +48,13 @@
         if (disabled) closeMenu(entry);
     }
 
-    function iconSvg(kind) {
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 16 16');
-        svg.setAttribute('width', '14');
-        svg.setAttribute('height', '14');
-        svg.setAttribute('aria-hidden', 'true');
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('fill', 'none');
-        path.setAttribute('stroke', 'currentColor');
-        path.setAttribute('stroke-width', '1.6');
-        path.setAttribute('stroke-linecap', 'round');
-        path.setAttribute('stroke-linejoin', 'round');
-        path.setAttribute('d', kind === 'rename'
-            ? 'M9.2 2.6l4.2 4.2M2.8 13.2l2.5-.5L13.2 4.8 11.2 2.8 3.3 10.7z'
-            : 'M3.2 4.4h9.6M6.2 4.4V3h3.6v1.4M4.4 4.4l.6 8.4h6l.6-8.4');
-        svg.appendChild(path);
-        return svg;
+    // 图标走登记表（static/avatar/avatar-ui-icons.js）；没加载时退成空 span，不至于报错
+    function iconSvg(name, className) {
+        if (window.NekoIcons) return window.NekoIcons.create(name, className ? { className } : undefined);
+        const span = document.createElement('span');
+        if (className) span.className = className;
+        span.setAttribute('aria-hidden', 'true');
+        return span;
     }
 
     function dispatchSelectAction(select, detail) {
@@ -83,7 +73,7 @@
             button.setAttribute('aria-label', action === 'rename'
                 ? (opt.dataset.renameLabel || '改名')
                 : (opt.dataset.deleteLabel || '删除'));
-            button.appendChild(iconSvg(action));
+            button.appendChild(iconSvg(action === 'rename' ? 'edit' : 'trash'));
             button.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -268,9 +258,7 @@
         trigger.setAttribute('aria-expanded', 'false');
         const value = document.createElement('span');
         value.className = 'emote-select-value';
-        const caret = document.createElement('span');
-        caret.className = 'emote-select-caret';
-        caret.setAttribute('aria-hidden', 'true');
+        const caret = iconSvg('chev-down', 'emote-select-caret');
         trigger.append(value, caret);
 
         const menu = document.createElement('div');

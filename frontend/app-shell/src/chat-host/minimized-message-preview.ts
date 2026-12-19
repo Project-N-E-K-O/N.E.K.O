@@ -6,6 +6,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext } from './context';
+
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
     return globalThis as any;
@@ -20,7 +22,7 @@ function getDefaultDocument(targetWindow: any): any {
 export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?: any): void {
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
-    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I: any = getChatHostContext(window);
     const LONG_PRESS_MS = 500;
     const MOVE_TOLERANCE = 8;
     const HOVER_EXIT_MS = 100;

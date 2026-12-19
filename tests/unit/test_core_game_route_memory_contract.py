@@ -16,6 +16,7 @@ import main_logic.core.tts_runtime as tts_runtime_module
 import main_logic.core.turn as turn_module
 from main_logic.core.game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 from tests.fake_clock import patch_module_clock
+from tests.support.websocket_source_harness import read_websocket_source
 
 # Patch fake clocks on **the module actually reading time.time()**, not core_module
 # (main_logic.core is a facade reading no clock). Tested methods here live in:
@@ -3234,9 +3235,7 @@ def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
     events: the interrupting turn owns the current bubble, and every release
     in this branch must remain scoped to ``response.request_id``."""
     import re
-    from pathlib import Path
-
-    source = Path("static/app/app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_source()
     match = re.search(
         r"response\.data === 'turn abandoned'\) \{(?P<body>.*?)\n\s*// -------- system turn end",
         source, re.S,

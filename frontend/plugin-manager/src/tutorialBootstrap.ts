@@ -1,8 +1,12 @@
 import type { startPluginDashboardTutorial as StartTutorial } from './yui-guide-runtime'
 import { retryableModule } from './utils/retryableModule'
+import { DASHBOARD_EVENT_PREFIX, GUIDE_EVENTS, hasPendingDashboardHandoff } from '../../shared-yui-guide/protocol'
 
-const messagePrefix = 'neko:yui-guide:plugin-dashboard:'
-const desktopEvents = ['neko:yui-guide:desktop-interrupt-ack', 'neko:yui-guide:desktop-narration-finished', 'neko:yui-guide:desktop-system-cursor-temporary-reveal']
+const desktopEvents = [
+  GUIDE_EVENTS.DESKTOP_PLUGIN_DASHBOARD_INTERRUPT_ACK_EVENT,
+  GUIDE_EVENTS.DESKTOP_PLUGIN_DASHBOARD_NARRATION_FINISHED_EVENT,
+  GUIDE_EVENTS.DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT,
+]
 type Runtime = typeof import('./yui-guide-runtime')
 let loading: Promise<Runtime> | null = null
 let ready = false
@@ -18,7 +22,7 @@ function receive(event: Event) {
   if (ready || handoffAbandoned) return
   if (event instanceof MessageEvent) {
     if (!window.opener || event.source !== window.opener) return
-    if (typeof event.data?.type !== 'string' || !event.data.type.startsWith(messagePrefix)) return
+    if (typeof event.data?.type !== 'string' || !event.data.type.startsWith(DASHBOARD_EVENT_PREFIX)) return
   }
   if (pending.length >= 64) return
   pending.push(event)
@@ -48,14 +52,7 @@ async function loadRuntime(): Promise<Runtime> {
   return loading
 }
 
-export function hasPendingTutorialHandoff(): boolean {
-  try {
-    const token = JSON.parse(localStorage.getItem('neko_yui_guide_handoff_token') || 'null')
-    return !!(token && token.token_version === 1 && typeof token.flow_id === 'string'
-      && token.flow_id.trim() && token.target_page === 'plugin_dashboard' && token.consumed !== true
-      && Number.isFinite(token.expires_at) && token.expires_at > Date.now())
-  } catch { return false }
-}
+export const hasPendingTutorialHandoff = hasPendingDashboardHandoff
 
 /** No heavy tutorial import on ordinary boot (including management popups).
  * Only pending tutorial handoffs preload before mount to preserve the overlay. */

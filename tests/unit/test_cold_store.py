@@ -674,3 +674,46 @@ async def test_arbitration_and_manual_merge_preserve_cold_and_archive_on_post_pu
 
     archive_rows = read_fact_archive_sync(str(char_dir), legacy_path=fs._facts_archive_path(NAME))
     assert [row["id"] for row in archive_rows] == ["drop"]
+
+
+@pytest.mark.parametrize("bad", [b"not-json", b"\xff", b"{}"])
+def test_broken_legacy_reflections_do_not_unhide_private_shard_copies(tmp_path, bad):
+    from memory.archive_shards import append_to_shard_sync
+
+    directory = str(tmp_path)
+    old = tmp_path / "reflections_archive.json"
+    old.write_bytes(bad)
+    row = {"id": "kept", "entity": "master", "text": "stored"}
+    append_to_shard_sync(cold_store.cold_dir(directory, "reflection"), [row])
+    # Strict readers must not export or sync an incomplete archive.
+    with pytest.raises(cold_store.ColdStoreUnreadable):
+        cold_store.status(directory, kind="reflection")
+    with pytest.raises(cold_store.ColdStoreUnreadable):
+        cold_store.read_full(directory, kind="reflection")
+    other = {**row, "id": "live"}
+    assert cold_store.without_cold_copies(
+        directory, "reflection", [row, other], lambda item: item.get("entity"),
+    ) == [other]
+    assert old.read_bytes() == bad
+
+
+def test_pending_reflections_preserve_copies_without_becoming_writable_shards(tmp_path):
+    from memory.archive_shards import append_to_shard_sync
+
+    directory = str(tmp_path)
+    row = {"id": "r", "entity": "master", "archived_at": "2026-02-01", "text": "a"}
+    old = tmp_path / "reflections_archive.json"
+    legacy = [row, row, {**row, "text": "b"}, {"text": "no id"}]
+    atomic_write_json(old, legacy)
+    before = old.read_bytes()
+    assert cold_store.read_full(directory, kind="reflection") == legacy
+    assert not (tmp_path / "reflection_archive").exists()
+    append_to_shard_sync(cold_store.cold_dir(directory, "reflection"), [row])
+    assert cold_store.read_full(directory, kind="reflection") == [row, *legacy]
+    assert len(cold_store.status(directory, kind="reflection", ids=["r"])) == 4
+    stubs = cold_store.sync_stubs(directory)
+    assert len(stubs["reflection"]) == 5 and all("text" not in stub for stub in stubs["reflection"])
+    assert not stubs["persona"] and not stubs["fact"]
+    assert len(cold_store.shard_relatives(directory)) == 1
+    assert cold_store.rewrite_rows(directory, lambda _: None, kind="reflection") == [row]
+    assert old.read_bytes() == before

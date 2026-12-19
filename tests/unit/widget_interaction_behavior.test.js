@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -88,7 +89,7 @@ function createHarness(options = {}) {
         context.BroadcastChannel = FakeBroadcastChannel;
     }
     context.globalThis = context;
-    vm.runInNewContext(fs.readFileSync(controllerPath, 'utf8'), context, {
+    vm.runInNewContext(foundationScript('app-widget-interaction'), context, {
         filename: controllerPath
     });
 

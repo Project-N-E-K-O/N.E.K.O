@@ -179,10 +179,14 @@ describe('task_outcome schema and TaskOutcomeBlock', () => {
     const fileButtons = Array.from(container.querySelectorAll('.task-outcome-artifact-file')) as HTMLButtonElement[];
     expect(fileButtons).toHaveLength(3);
     expect(fileButtons.map((btn) => btn.textContent?.trim())).toEqual([
-      'Vector diagram ↗',
-      'Unknown attachment ↗',
-      'HTML page ↗',
+      'Vector diagram',
+      'Unknown attachment',
+      'HTML page',
     ]);
+    // 「在外部打开」那个箭头是登记表的 external 图标，不再是文字 ↗
+    for (const btn of fileButtons) {
+      expect(btn.querySelector('svg[data-nk-icon="external"]')).not.toBeNull();
+    }
 
     fireEvent.click(fileButtons[0]);
     expect(onOpenPowerDetail).toHaveBeenCalledWith({

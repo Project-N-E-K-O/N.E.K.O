@@ -1,9 +1,9 @@
 import re
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, resolve_migrated_part_path
 
 
-APP_CHARACTER_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js"
+APP_CHARACTER_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js")
 APP_INTERPAGE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
 APP_UI_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-ui"
 INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index.css"
@@ -12,7 +12,7 @@ INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index
 def test_character_switch_resets_avatar_lock_after_successful_model_load():
     source = APP_CHARACTER_PATH.read_text(encoding="utf-8")
 
-    assert "function resetAvatarLockForCharacterSwitch(modelType)" in source
+    assert "function resetAvatarLockForCharacterSwitch(modelType: Character.AvatarKind)" in source
     assert "window.vrmManager.core.setLocked(false)" in source
     assert "window.mmdManager.core.setLocked(false)" in source
     assert "window.live2dManager.setLocked(false, { updateFloatingButtons: !hiddenByModelManager })" in source

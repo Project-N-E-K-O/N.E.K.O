@@ -1152,7 +1152,8 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
             const editAuthorLabel = window.t ? window.t('common.edit') : '编辑';
             authorEditBtn.dataset.i18nAria = 'common.edit';
             authorEditBtn.setAttribute('aria-label', editAuthorLabel);
-            authorEditBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+            authorEditBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="edit" aria-hidden="true"></svg>';
+            if (window.NekoIcons) window.NekoIcons.hydrate(authorEditBtn);
             authorEditBtn.addEventListener('mousedown', (e) => {
                 e.preventDefault();
             });
@@ -2028,13 +2029,19 @@ function _showMoliliImportDialog(preview, archiveB64) {
                 `道具 ${ownedItemCount} 个不会迁移`,
                 { count: ownedItemCount }));
         }
-        if ((preview.warning_count || 0) > 0) {
-            summaryLines.push(_moliliT('character.moliliWarnings',
-                `⚠ 检测到 ${preview.warning_count} 条可疑指令模式，确认导入即代表知悉`,
-                { count: preview.warning_count }));
-        }
         summary.textContent = summaryLines.join('\n');
         dialog.appendChild(summary);
+        if ((preview.warning_count || 0) > 0) {
+            const warningLine = document.createElement('div');
+            warningLine.className = 'ccm-modal-desc ccm-modal-warning-line';
+            if (window.NekoIcons) warningLine.appendChild(window.NekoIcons.create('warning', { className: 'nk-icon--sm' }));
+            const warningText = document.createElement('span');
+            warningText.textContent = _moliliT('character.moliliWarnings',
+                `检测到 ${preview.warning_count} 条可疑指令模式，确认导入即代表知悉`,
+                { count: preview.warning_count });
+            warningLine.appendChild(warningText);
+            dialog.appendChild(warningLine);
+        }
 
         // ── 主人身份区：Molili 的身份字段（昵称等）与全局主人卡是两回事。
         // 用户可选把身份同步进全局「我的档案」（全局生效）；不勾则完全不迁移身份。
@@ -2293,10 +2300,10 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
         if (title) {
             const t = document.createElement('div');
             t.className = 'ccm-modal-title';
-            if (icon) {
-                const i = document.createElement('i');
-                i.className = 'fa ' + icon + ' ccm-modal-icon ccm-modal-icon--' + variant;
-                t.appendChild(i);
+            // 标题前的状态图标：登记表名字（以前写的是 Font Awesome 类名，但页面没加载 FA，一直是空的）
+            if (icon && window.NekoIcons) {
+                // 20px（样式库默认档），比标题字略大，不加 nk-icon--sm
+                t.appendChild(window.NekoIcons.create(icon, { className: 'ccm-modal-icon ccm-modal-icon--' + variant }));
             }
             const ts = document.createElement('span');
             ts.textContent = title;
@@ -2367,7 +2374,7 @@ function showConfirmDialog(message, options = {}) {
     const okText = options.okText || (window.t ? window.t('common.confirm') : '确认');
     const cancelText = options.cancelText || (window.t ? window.t('common.cancel') : '取消');
     const variant = options.danger ? 'danger' : 'info';
-    const icon = options.danger ? 'fa-exclamation-triangle' : 'fa-question-circle';
+    const icon = options.danger ? 'warning' : 'help';
     return _createManagerModal({
         title,
         message,
@@ -2383,10 +2390,10 @@ function showConfirmDialog(message, options = {}) {
 // 提示对话框（Promise<void>，仅 OK 按钮）
 function showAlertDialog(message, options = {}) {
     const typeMap = {
-        error:   { titleKey: 'common.error',   fallback: '错误', icon: 'fa-exclamation-circle', variant: 'error' },
-        warning: { titleKey: 'common.warning', fallback: '警告', icon: 'fa-exclamation-triangle', variant: 'warning' },
-        success: { titleKey: 'common.success', fallback: '成功', icon: 'fa-check-circle', variant: 'success' },
-        info:    { titleKey: 'common.alert',   fallback: '提示', icon: 'fa-info-circle', variant: 'info' },
+        error:   { titleKey: 'common.error',   fallback: '错误', icon: 'x-circle', variant: 'error' },
+        warning: { titleKey: 'common.warning', fallback: '警告', icon: 'warning', variant: 'warning' },
+        success: { titleKey: 'common.success', fallback: '成功', icon: 'check-circle', variant: 'success' },
+        info:    { titleKey: 'common.alert',   fallback: '提示', icon: 'info', variant: 'info' },
     };
     const t = typeMap[options.type || 'info'];
     const title = options.title || (window.t ? window.t(t.titleKey) : t.fallback);
