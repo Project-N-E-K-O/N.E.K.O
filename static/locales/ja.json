@@ -4733,6 +4733,7 @@
     "memorySaveFailed": "演技の記憶を保存できませんでした。後でもう一度お試しください。",
     "memorySaved": "今回の演技を記憶しました。",
     "memorySavedArchivesRefreshFailed": "今回の演技を記憶しましたが、アーカイブ一覧を更新できませんでした。もう一度読み込んでください。",
+    "memorySavedPublishPending": "今回の演技は記憶しましたが、公開アーカイブはまだ公開されていません。後で台本を開き直して再試行してください。",
     "memoryRecovering": "中断した演技の記録を再保存しています...",
     "memoryWritingRecoverBody": "前回の記録が中断された可能性があります。再確認すると、同じリクエストで今回の演技を再保存します。",
     "memorySaving": "今回の演技を記録しています...",

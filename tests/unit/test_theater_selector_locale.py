@@ -3682,3 +3682,445 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_disables_launch_entries_while_list_retry_is_in_flight():
     _run_node(_OPTIONS_HARNESS + _LIST_RETRY_DISABLES_LAUNCH_ENTRIES_SCENARIO)
+
+
+_LIST_RETRY_SUPERSEDED_BY_IMPORT_UNLOCKS_END_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 30; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  window.HTMLElement = FakeElement;
+  window.opener = { closed: false, posted: [], postMessage(payload) { this.posted.push(payload); } };
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_active', status: 'active', revision: 3, continuation_allowed: true },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await settle();
+
+  const endButton = element('#theater-end-btn');
+  const retry = element('#theater-cast-retry-btn');
+  const input = element('#theater-import-input');
+  assert.equal(endButton.hidden, false, '活动会话应显示结束入口（场景前提）');
+  assert.equal(endButton.disabled, false, '活动会话应可结束（场景前提）');
+
+  input.files = [{ text: async () => JSON.stringify({ story_id: 'story_new' }) }];
+  input.listeners.change.call(input);
+  const firstImport = await waitFor(/\/packages\/import$/);
+  await resolveRequest(firstImport, 200, { ok: true, package: { story_id: 'story_new' } });
+  const failedList = await waitFor(/\/stories\?character_id=cast_b$/);
+  await resolveRequest(failedList, 503, { ok: false, reason: 'stories_unavailable' });
+  await settle();
+  assert.equal(retry.hidden, false, '导入后列表刷新失败应显示重试入口（场景前提）');
+
+  retry.listeners.click.call(retry);
+  const oldRetryList = await waitFor(/\/stories\?character_id=cast_b$/);
+  assert.equal(endButton.disabled, true, '仍可能提交详情的列表重试在途时应禁用结束');
+
+  // 旧重试在途时再导入一个剧本：新列表完成后旧重试已无法提交当前详情。
+  input.files = [{ text: async () => JSON.stringify({ story_id: 'story_newer' }) }];
+  input.listeners.change.call(input);
+  const secondImport = await waitFor(/\/packages\/import$/);
+  await resolveRequest(secondImport, 200, { ok: true, package: { story_id: 'story_newer' } });
+  const freshList = await waitFor(/\/stories\?character_id=cast_b$/);
+  await resolveRequest(freshList, 200, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_newer', title: 'Imported newer', revision: 1, display_intro: {} },
+  ] });
+  const freshActive = await waitFor(/\/session\/active\?story_id=story_newer&character_id=cast_b$/);
+  await resolveRequest(freshActive, 200, { ok: true, session: {
+    session_id: 'session_newer', status: 'active', revision: 5, continuation_allowed: true,
+  } });
+  await respond(/\/memory\/archives\?story_id=story_newer&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await settle();
+  assert.equal(endButton.hidden, false, '新列表完成后应保留活动会话的结束入口');
+  assert.equal(endButton.disabled, false, '已被新列表取代的旧重试不得继续禁用结束');
+
+  // 玩家选回原剧本并确认活动会话仍在，旧重试仍不得锁住结束。
+  const storyA = element('#theater-story-list').children.find(card => card.dataset.storyId === 'story_a');
+  assert.ok(storyA, '场景前提：新列表应保留原剧本卡片');
+  storyA.listeners.click.call(storyA);
+  const activeStoryA = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(activeStoryA, 200, { ok: true, session: {
+    session_id: 'session_active', status: 'active', revision: 3, continuation_allowed: true,
+  } });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await settle();
+  assert.equal(endButton.disabled, false, '选回原剧本并确认活动会话后旧重试仍不得禁用结束');
+
+  element('#theater-modal').hidden = true;
+  endButton.listeners.click.call(endButton);
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '旧重试已被取代后应能打开结束确认框');
+  element('#theater-modal-confirm').listeners.click();
+  const ended = await waitFor(/\/session\/end$/);
+  await resolveRequest(ended, 200, {
+    ok: true,
+    session: { session_id: 'session_active', status: 'ended', ended_reason: 'completed', revision: 4, lifecycle_revision: 1 },
+    end_receipt_id: 'receipt_end',
+    archive_status: 'skipped',
+  });
+  await settle();
+  assert.ok(window.opener.posted.some(message =>
+    message.action === 'theater:external-end' && message.session_id === 'session_active'
+  ), '旧重试已被取代时应能正常结束并通知本体');
+
+  await resolveRequest(oldRetryList, 200, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await settle();
+  assert.equal(requests.some(request => /\/session\/active\?/.test(request.url)), false,
+    '被新列表取代的旧重试返回后不得再重读详情');
+  assert.ok(element('#theater-story-list').children.some(card => card.dataset.storyId === 'story_newer'),
+    '被取代的旧重试结果不得覆盖当前列表');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_superseded_list_retry_does_not_lock_end():
+    _run_node(_OPTIONS_HARNESS + _LIST_RETRY_SUPERSEDED_BY_IMPORT_UNLOCKS_END_SCENARIO)
+
+
+_OLD_ARCHIVE_STALE_VERIFY_REREADS_AFTER_PREPUBLISH_PIN_REFRESH_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 30; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  function findPin(sessionId) {
+    const archiveNodes = [];
+    (function walk(node) {
+      for (const child of node.children || []) {
+        archiveNodes.push(child);
+        walk(child);
+      }
+    })(element('#theater-memory-list'));
+    return archiveNodes.find(child => child.dataset
+      && child.dataset.theaterPinSession
+      && (sessionId === undefined || child.dataset.theaterPinSession === sessionId));
+  }
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6 },
+    end_receipt_id: 'receipt_old',
+    end_receipt_revision: 5,
+    archive_status: 'written',
+    archive_public_pending: true,
+    archive_request_id: 'archive_old',
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [
+    { session_id: 'session_x', revision: 6, episode_status: 'completed', pinned: false },
+  ] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+
+  const archive = await waitFor(/\/session\/archive$/);
+  const pin = findPin('session_x');
+  assert.ok(pin, '场景前提：旧档发布前应显示已有档案 X');
+  pin.listeners.click.call(pin);
+  const pinRequest = await waitFor(/\/memory\/archive\/pin$/);
+  await resolveRequest(pinRequest, 200, { ok: true });
+  const pinRefresh = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(pinRefresh, 200, { ok: true, archives: [
+    { session_id: 'session_x', revision: 6, episode_status: 'completed', pinned: true },
+  ] });
+  await settle();
+
+  archive.resolve({ status: 200, ok: true, json: async () => ({ ok: true }) });
+  await settle();
+  const staleVerify = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+
+  // 发布确认后开始核对较新回执时，玩家确认重新开始，但开演预检 503 只推进了选剧世代。
+  const startButton = element('#theater-start-btn');
+  assert.equal(startButton.disabled, false, '场景前提：应能重新开始已结束的演绎');
+  element('#theater-modal').hidden = true;
+  startButton.listeners.click.call(startButton);
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '重新开始应弹出替换确认框');
+  element('#theater-modal-confirm').listeners.click();
+  const startPrecheck = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(startPrecheck, 503, { ok: false, reason: 'service_unavailable' });
+  await settle();
+
+  staleVerify.resolve({ status: 200, ok: true, json: async () => ({
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  }) });
+  await settle();
+  const fallbackRefresh = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/);
+  assert.ok(fallbackRefresh, '发布前发出的收藏刷新不得代替发布后的档案补读');
+  await resolveRequest(fallbackRefresh, 200, { ok: true, archives: [
+    { session_id: 'session_x', revision: 6, episode_status: 'completed', pinned: true },
+    { session_id: 'session_y', revision: 6, ending_title: '刚发布的档案 Y', episode_status: 'completed', pinned: false },
+  ] });
+  await settle();
+  assert.equal(element('#theater-memory-list').children.length, 2, '发布后补读应显示刚发布的档案 Y 并保留收藏结果');
+  assert.ok(findPin('session_y'), '档案列表必须包含刚发布的档案 Y');
+  assert.equal(findPin('session_x').textContent, '取消收藏', '补读结果应保留收藏后的状态');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_old_archive_stale_verify_rereads_after_prepublish_pin_refresh():
+    _run_node(_OPTIONS_HARNESS + _OLD_ARCHIVE_STALE_VERIFY_REREADS_AFTER_PREPUBLISH_PIN_REFRESH_SCENARIO)
+
+
+_OLD_ARCHIVE_STALE_VERIFY_REREADS_AFTER_EPOCH_ADVANCE_WITHOUT_ARCHIVE_REQUEST_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 30; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  function findPin(sessionId) {
+    const archiveNodes = [];
+    (function walk(node) {
+      for (const child of node.children || []) {
+        archiveNodes.push(child);
+        walk(child);
+      }
+    })(element('#theater-memory-list'));
+    return archiveNodes.find(child => child.dataset
+      && child.dataset.theaterPinSession
+      && (sessionId === undefined || child.dataset.theaterPinSession === sessionId));
+  }
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6 },
+    end_receipt_id: 'receipt_old',
+    end_receipt_revision: 5,
+    archive_status: 'written',
+    archive_public_pending: true,
+    archive_request_id: 'archive_old',
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [
+    { session_id: 'session_x', revision: 6, episode_status: 'completed', pinned: false },
+  ] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+
+  const archive = await waitFor(/\/session\/archive$/);
+  archive.resolve({ status: 200, ok: true, json: async () => ({ ok: true }) });
+  await settle();
+  const staleVerify = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  const oldPin = findPin('session_x');
+  assert.ok(oldPin, '场景前提：旧详情应显示可收藏的档案行');
+
+  // 玩家重选当前剧本，并在这条新选择读取进度期间触发收藏刷新。
+  const card = element('#theater-story-list').children[0];
+  card.listeners.click();
+  const freshActive = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  oldPin.listeners.click.call(oldPin);
+  const pinRequest = await waitFor(/\/memory\/archive\/pin$/);
+  await resolveRequest(pinRequest, 200, { ok: true });
+  const pinRefresh = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/);
+
+  staleVerify.resolve({ status: 200, ok: true, json: async () => ({
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  }) });
+  await settle();
+
+  // 选剧进度读取失败：只推进世代并清空档案，没有发出新的档案请求。
+  freshActive.resolve(Promise.reject(new Error('network down')));
+  await settle();
+  await resolveRequest(pinRefresh, 200, { ok: true, archives: [
+    { session_id: 'session_x', revision: 6, episode_status: 'completed', pinned: true },
+  ] });
+  await settle();
+  const fallbackRefresh = await waitFor(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/);
+  assert.ok(fallbackRefresh, '世代推进但没有新档案请求时，旧回执收尾必须补读档案列表');
+  await resolveRequest(fallbackRefresh, 200, { ok: true, archives: [
+    { session_id: 'session_x', revision: 6, episode_status: 'completed', pinned: true },
+  ] });
+  await settle();
+  assert.equal(element('#theater-memory-list').children.length, 1, '补读应恢复当前详情的档案列表');
+  assert.equal(findPin('session_x').textContent, '取消收藏', '补读应保留收藏刷新后的状态');
+  assert.equal(element('#theater-cast-toggle').disabled, true, '补读不得解除较新的会话未知锁');
+  assert.match(element('#theater-inline-feedback').textContent, /演绎进度读取失败/,
+    '补读不得覆盖较新的进度读取错误');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_old_archive_stale_verify_rereads_after_epoch_advance_without_archive_request():
+    _run_node(_OPTIONS_HARNESS + _OLD_ARCHIVE_STALE_VERIFY_REREADS_AFTER_EPOCH_ADVANCE_WITHOUT_ARCHIVE_REQUEST_SCENARIO)
+
+
+_CAST_ARCHIVE_PUBLISH_PENDING_REPORTS_SAVED_PENDING_SCENARIO = r"""async function run() {
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/, '应当询问是否写入记忆');
+
+  element('#theater-modal-confirm').listeners.click();
+  await respond(/\/session\/archive$/, {
+    ok: true,
+    archive_status: 'written',
+    archive_public_pending: true,
+  });
+  await settle();
+  const feedback = element('#theater-inline-feedback');
+  assert.equal(element('#theater-modal').hidden, true, '释放待发布回执后应关闭确认框');
+  assert.equal(feedback.hidden, false, '成功响应但冷档待发布时应保留状态提示');
+  assert.match(feedback.textContent, /本次演绎已记下/, '热记忆已写入时提示不得说成写入失败');
+  assert.match(feedback.textContent, /公开档案尚未发布/, '提示应说明公开档案待补发');
+  assert.doesNotMatch(feedback.textContent, /写入失败/);
+  assert.equal(toggle.disabled, false, '释放待发布回执后选角开关应恢复可用');
+  assert.equal(select.disabled, false, '释放待发布回执后选角下拉应恢复可用');
+  assert.equal(requests.some(request => /\/session\/archive$/.test(request.url)), false,
+    '成功响应报告待发布时不得在同一流程里循环补发');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_archive_publish_pending_success_reports_saved_pending():
+    _run_node(_OPTIONS_HARNESS + _CAST_ARCHIVE_PUBLISH_PENDING_REPORTS_SAVED_PENDING_SCENARIO)
+
+
+_CAST_ARCHIVE_REPUBLISH_STILL_PENDING_REPORTS_SAVED_PENDING_SCENARIO = r"""async function run() {
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6 },
+    end_receipt_id: 'receipt_old',
+    end_receipt_revision: 5,
+    archive_status: 'written',
+    archive_public_pending: true,
+    archive_request_id: 'archive_old',
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+
+  await respond(/\/session\/archive$/, {
+    ok: true,
+    archive_status: 'written',
+    archive_public_pending: true,
+  });
+  await settle();
+  const feedback = element('#theater-inline-feedback');
+  assert.equal(feedback.hidden, false, '自动补发仍待发布时应保留状态提示');
+  assert.match(feedback.textContent, /本次演绎已记下/, '自动补发仍待发布时提示不得说成写入失败');
+  assert.match(feedback.textContent, /公开档案尚未发布/, '提示应说明公开档案待补发');
+  assert.doesNotMatch(feedback.textContent, /写入失败/);
+  assert.equal(element('#theater-cast-toggle').disabled, false, '释放待发布回执后选角开关应恢复可用');
+  assert.equal(element('#theater-cast-select').disabled, false, '释放待发布回执后选角下拉应恢复可用');
+  assert.equal(requests.some(request => /\/session\/archive$/.test(request.url)), false,
+    '自动补发仍待发布时应释放回执，不得继续循环补发');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_archive_republish_still_pending_reports_saved_pending():
+    _run_node(_OPTIONS_HARNESS + _CAST_ARCHIVE_REPUBLISH_STILL_PENDING_REPORTS_SAVED_PENDING_SCENARIO)

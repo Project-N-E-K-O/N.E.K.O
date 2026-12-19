@@ -4733,6 +4733,7 @@
     "memorySaveFailed": "演绎记录写入失败，请稍后重试。",
     "memorySaved": "本次演绎已记下。",
     "memorySavedArchivesRefreshFailed": "本次演绎已记下，但档案列表刷新失败，请重试读取。",
+    "memorySavedPublishPending": "本次演绎已记下，但公开档案尚未发布，请稍后重新打开剧本补发。",
     "memoryRecovering": "正在重新保存上次中断的演绎记录...",
     "memoryWritingRecoverBody": "上次记录可能中断，重试核对会按原请求重新保存本次演绎。",
     "memorySaving": "正在记录本次演绎...",

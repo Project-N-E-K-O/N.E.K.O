@@ -4733,6 +4733,7 @@
     "memorySaveFailed": "Could not save the performance memory. Try again later.",
     "memorySaved": "This performance was remembered.",
     "memorySavedArchivesRefreshFailed": "This performance was remembered, but the archive list couldn't refresh. Try loading the list again.",
+    "memorySavedPublishPending": "This performance was remembered, but its public archive hasn't been published yet. Reopen the story later to publish it.",
     "memoryRecovering": "Saving the interrupted performance record again...",
     "memoryWritingRecoverBody": "The previous save may have been interrupted. Checking again will resubmit this performance with the same request.",
     "memorySaving": "Saving this performance...",

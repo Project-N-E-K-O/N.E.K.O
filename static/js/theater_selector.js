@@ -330,6 +330,15 @@
     var castOptionsRetryInFlight = false;
     var storiesReadFailed = false;
     var storiesRetryInFlight = false;
+    var storiesRetryCharacterEpoch = 0;
+    // 重试当前对应的列表世代；null 表示还在准备请求。只有角色世代未变且仍是当前列表请求时，
+    // 重试才仍可能提交当前详情并清掉会话，才需要阻止开始/继续/结束入口。
+    var storiesRetryListEpoch = null;
+    function storiesRetryBlocksDetailCommit() {
+        if (!storiesRetryInFlight) return false;
+        if (storiesRetryCharacterEpoch !== characterEpoch) return false;
+        return storiesRetryListEpoch === null || storiesRetryListEpoch === memoryListEpoch;
+    }
     // 还没返回的读取数：保存开始时它们都带的是保存前的值，无论早晚返回，保存收尾都要再读一次。
     var castOptionsReadsInFlight = 0;
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
@@ -694,12 +703,12 @@
             ? t(startKey, '重新开始')
             : t(startKey, '开始');
         startButton.setAttribute('data-i18n', startKey);
-        startButton.disabled = loadingSession || memoryOnly || state.busy || storiesRetryInFlight || !bindingReady() || !state.storyId || kind === 'active';
+        startButton.disabled = loadingSession || memoryOnly || state.busy || storiesRetryBlocksDetailCommit() || !bindingReady() || !state.storyId || kind === 'active';
         var continueButton = $('theater-continue-btn');
-        continueButton.disabled = loadingSession || state.busy || storiesRetryInFlight || !bindingReady() || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
+        continueButton.disabled = loadingSession || state.busy || storiesRetryBlocksDetailCommit() || !bindingReady() || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
         var endButton = $('theater-end-btn');
         endButton.hidden = loadingSession || kind !== 'active';
-        endButton.disabled = loadingSession || state.busy || storiesRetryInFlight || kind !== 'active';
+        endButton.disabled = loadingSession || state.busy || storiesRetryBlocksDetailCommit() || kind !== 'active';
         var deleteButton = $('theater-delete-btn');
         deleteButton.disabled = memoryOnly || state.busy || !state.storyId;
         var forgetButton = $('theater-forget-memory-btn');
@@ -1705,7 +1714,7 @@
         setStatus('theater.failed', '出错了');
     }
     async function startSession(replaceExisting) {
-        if (state.busy || storiesRetryInFlight || !bindingReady() || !state.storyId || !state.characterId) return;
+        if (state.busy || storiesRetryBlocksDetailCommit() || !bindingReady() || !state.storyId || !state.characterId) return;
         var startCharacterEpoch = characterEpoch;
         var startCharacterId = state.characterId;
         var startStoryId = state.storyId;
@@ -1778,7 +1787,7 @@
     }
     async function continueSession() {
         var kind = sessionKind();
-        if (state.busy || storiesRetryInFlight || !bindingReady() || !state.session || (kind !== 'active' && kind !== 'paused')) return;
+        if (state.busy || storiesRetryBlocksDetailCommit() || !bindingReady() || !state.session || (kind !== 'active' && kind !== 'paused')) return;
         var continueCharacterEpoch = characterEpoch;
         var continueStoryId = state.storyId;
         var continueSessionId = String(state.session.session_id || '');
@@ -1822,7 +1831,7 @@
     }
     // 选剧页是胶囊结束按钮之外的独立兜底入口；成功后同步本体运行时解除锁定。
     async function endSession() {
-        if (state.busy || storiesRetryInFlight || sessionKind() !== 'active' || !state.session) return;
+        if (state.busy || storiesRetryBlocksDetailCommit() || sessionKind() !== 'active' || !state.session) return;
         var targetStoryId = state.storyId;
         var targetSessionId = String(state.session.session_id || '');
         var targetRevision = Number(state.session.revision || 0);
@@ -1835,7 +1844,7 @@
             confirmLabel: t('theater.endPerformance', '结束演绎'),
             danger: true
         });
-        if (!confirmed || storiesRetryInFlight || targetCharacterEpoch !== characterEpoch || !selectedSessionMatches(targetStoryId, targetSessionId) || sessionKind() !== 'active') return;
+        if (!confirmed || storiesRetryBlocksDetailCommit() || targetCharacterEpoch !== characterEpoch || !selectedSessionMatches(targetStoryId, targetSessionId) || sessionKind() !== 'active') return;
         setBusy(true); setFeedback('');
         var endResponseReceived = false;
         try {
@@ -1879,7 +1888,7 @@
     // “开始”同时承担首次创建和结束后再次开局；只有后者需要替换确认。
     var restartConfirmPending = false;
     async function beginSession() {
-        if (storiesRetryInFlight || !bindingReady() || sessionKind() === 'active') return;
+        if (storiesRetryBlocksDetailCommit() || !bindingReady() || sessionKind() === 'active') return;
         if (sessionKind() === 'new') {
             await startSession(false);
             return;
@@ -2043,6 +2052,8 @@
         var archiveFailed = false;
         var promptCharacterEpoch = characterEpoch;
         var promptStoryId = state.storyId;
+        // 冷档发布确认时的档案请求世代：只有此后发出的有效收藏刷新才可能包含刚发布的档案。
+        var publishedArchiveRequestEpoch = 0;
         // 重新打开仍处于 writing 的回执时直接进入核对，不重新提供会与写入冲突的“暂不记录”。
         var verifyOnly = receipt.verify_only === true || receipt.archive_status === 'writing';
         // 记录本次询问弹窗的归属令牌：异步回执返回时若弹窗已被新的确认框替换，旧流程不得关闭或恢复它。
@@ -2154,10 +2165,11 @@
                         state.pendingEnd = null;
                         renderActions();
                         if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                            setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
+                            setFeedback(t('theater.memorySavedPublishPending', '本次演绎已记下，但公开档案尚未发布，请稍后重新打开剧本补发。'), true);
                         }
                         return;
                     }
+                    publishedArchiveRequestEpoch = memoryArchivesRequestEpoch;
                     if (Number(receipt.revision || 0) < Number((state.session || {}).revision || 0)) {
                         // 补发期间会话可能又结束了一次：确认当前服务端回执，若确有更新的待处理回执则交回串行流程继续询问。
                         // 旧档已经发布成功；较新演绎的核对失败不能当成“全部记下”，也不能丢掉较重查入口。
@@ -2262,19 +2274,28 @@
                                         && pinRefreshRequest.archiveScopeEpoch === storyArchiveScopeEpoch
                                         && pinRefreshRequest.requestEpoch === memoryArchivesRequestEpoch
                                     );
-                                    var pinRefreshAdopted = false;
+                                    var pinRefreshIssuedAfterPublish = Boolean(
+                                        pinRefreshTracked
+                                        && pinRefreshRequest.requestEpoch > publishedArchiveRequestEpoch
+                                    );
+                                    var pinRefreshSucceeded = false;
                                     if (pinRefreshTracked) {
                                         try {
-                                            pinRefreshAdopted = await pinRefreshRequest.promise === true;
+                                            pinRefreshSucceeded = await pinRefreshRequest.promise === true;
                                         } catch (_) {
-                                            pinRefreshAdopted = false;
+                                            pinRefreshSucceeded = false;
                                         }
                                         if (!promptScopeMatches()) return;
                                     }
-                                    // 等待期间已有更新的档案请求接管时由它负责结果，不再额外补读。
+                                    // 发布确认前发出的收藏刷新即使成功也不包含刚发布的档案，必须等它完成后补读。
+                                    var pinRefreshAdopted = Boolean(pinRefreshSucceeded && pinRefreshIssuedAfterPublish);
+                                    // 等待期间已有更新的档案请求接管时由它负责结果，不再额外补读；
+                                    // 只推进世代而未发出新档案请求（例如选剧进度读取失败）不算接管。
                                     var pinRefreshSuperseded = Boolean(
                                         pinRefreshTracked
                                         && pinRefreshRequest.requestEpoch !== memoryArchivesRequestEpoch
+                                        && lastMemoryArchivesRequest
+                                        && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
                                     );
                                     if (!pinRefreshAdopted && !pinRefreshSuperseded) {
                                         try {
@@ -2508,13 +2529,13 @@
                     continue;
                 }
                 if (remember && result && result.archive_public_pending === true) {
-                    // 摘要已写入但仍缺冷档发布：本次保存不算完成，不显示“已记下”也不在同一流程里循环补发；
-                    // 释放回执，重新打开剧本后由 /session/active 带回补发状态。
+                    // 摘要已写入但仍缺冷档发布：释放回执且不在同一流程里循环补发，明确说明已记下但公开档案待补发；
+                    // 重新打开剧本后由 /session/active 带回补发状态。
                     if (state.pendingEnd === receipt) state.pendingEnd = null;
                     renderActions();
                     hideModal();
                     if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                        setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
+                        setFeedback(t('theater.memorySavedPublishPending', '本次演绎已记下，但公开档案尚未发布，请稍后重新打开剧本补发。'), true);
                     }
                     return;
                 }
@@ -2553,8 +2574,12 @@
         }
         if (result.memory_available === false) setFeedback(t('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。'), true);
     }
-    async function loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart) {
+    async function loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart, fromStoriesRetry) {
         var listEpoch = ++memoryListEpoch;
+        if (fromStoriesRetry === true) {
+            storiesRetryListEpoch = listEpoch;
+            if (expectedCharacterEpoch !== undefined) storiesRetryCharacterEpoch = expectedCharacterEpoch;
+        }
         var storiesCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
             : expectedCharacterEpoch;
@@ -2575,7 +2600,7 @@
                 storiesCharacterEpoch === characterEpoch
                 && String(listCastCharacterId || '') !== String(state.castCharacterId || '')
             ) {
-                return loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart);
+                return loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart, fromStoriesRetry);
             }
             if (storiesCharacterEpoch === characterEpoch) {
                 storiesReadFailed = true;
@@ -2587,7 +2612,7 @@
             if (pendingStoryIndex >= 0) storiesInFlightRequests.splice(pendingStoryIndex, 1);
         }
         // 读取期间登台角色变化（例如开关读取晚于列表返回），这份列表属于旧绑定，按新绑定重读。
-        if (state.castCharacterId !== listCastCharacterId) return loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart);
+        if (state.castCharacterId !== listCastCharacterId) return loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart, fromStoriesRetry);
         storiesReadFailed = false;
         state.stories = result.stories;
         state.characterId = String(result.character_id || '');
@@ -2704,6 +2729,8 @@
     async function retryStoryListLoad() {
         if (storiesRetryInFlight || state.busy) return;
         storiesRetryInFlight = true;
+        storiesRetryCharacterEpoch = characterEpoch;
+        storiesRetryListEpoch = null;
         var retryManualSelectionEpoch = manualSelectionEpoch;
         var retryCharacterEpoch = characterEpoch;
         var selectedStoryId = state.storyId;
@@ -2711,6 +2738,7 @@
         // 避免列表再次失败时把原本可继续或结束的会话入口一起清掉。
         if (!bindingReady()) {
             retryCharacterEpoch = invalidateCharacterView();
+            storiesRetryCharacterEpoch = retryCharacterEpoch;
             selectedStoryId = state.storyId;
         }
         renderActions();
@@ -2721,13 +2749,14 @@
                 await loadCastOptions();
                 if (retryCharacterEpoch !== characterEpoch) return;
             }
-            await loadStories(selectedStoryId, retryCharacterEpoch, retryManualSelectionEpoch);
+            await loadStories(selectedStoryId, retryCharacterEpoch, retryManualSelectionEpoch, true);
         } catch (_) {
             if (retryCharacterEpoch !== characterEpoch) return;
             setStatus('theater.failed', '出错了');
             setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
         } finally {
             storiesRetryInFlight = false;
+            storiesRetryListEpoch = null;
             renderActions();
         }
     }
