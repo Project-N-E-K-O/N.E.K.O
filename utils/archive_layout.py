@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -67,29 +68,48 @@ def archive_source_stamp(source: str | Path) -> list[int] | None:
     return fields
 
 
-def pending_flat_archive(source: str | Path, folder: str | Path) -> bool:
-    """Read deferred imports, never a verified copy left by an unlink failure.
+def safe_to_export_flat_archive(source: str | Path, folder: str | Path) -> bool:
+    """Select a pending legacy import before publishing a portable snapshot.
 
-    A receipt for another source cannot retire a later restore. Only mixed
-    directories require examining the receipt. Older reflection receipts
-    predate fingerprints and already suppressed the source on commit.
+    A failed stat or a busy receipt must abort the export. Treating it as an
+    absent receipt could publish retired rows. Treating it as a successful
+    migration could discard a genuine legacy import from the backup.
     """
-    if not os.path.isfile(source):
+    try:
+        info = os.stat(source)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
         return False
     marker = os.path.join(folder, MIGRATION_SENTINEL_FILENAME)
-    if not os.path.isfile(marker):
-        return True
     try:
         receipt = read_json_tolerating_replace(marker)
-        if not isinstance(receipt, dict) or receipt.get("source") != os.path.basename(source):
-            return True
-        if "source_sha256" not in receipt:
-            return os.path.basename(source) != REFLECTION_ARCHIVE_LEGACY_FILENAME
-        stamp = receipt.get("source_stamp")
-        if stamp and stamp == archive_source_stamp(source):
-            return False
-        return receipt["source_sha256"] != hashlib.sha256(read_bytes_tolerating_replace(source)).hexdigest()
-    except (OSError, ValueError, RecursionError):
+    except FileNotFoundError:
+        return True
+    except (ValueError, RecursionError) as exc:
+        raise OSError("Invalid archive migration receipt") from exc
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("source"), str) or not receipt["source"]:
+        raise OSError("Invalid archive migration receipt")
+    if receipt["source"] != os.path.basename(source):
+        return True
+    if "source_sha256" not in receipt:
+        # Early reflection receipts predate fingerprints and already
+        # suppressed the original file after a successful migration.
+        return os.path.basename(source) != REFLECTION_ARCHIVE_LEGACY_FILENAME
+    digest = receipt["source_sha256"]
+    if not isinstance(digest, str) or len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+        raise OSError("Invalid archive migration digest")
+    stamp = receipt.get("source_stamp")
+    if stamp and stamp == archive_source_stamp(source):
+        return False
+    return digest != hashlib.sha256(read_bytes_tolerating_replace(source)).hexdigest()
+
+
+def pending_flat_archive(source: str | Path, folder: str | Path) -> bool:
+    """Local readers can still try the source when retirement is uncertain."""
+    try:
+        return safe_to_export_flat_archive(source, folder)
+    except OSError:
         return True
 
 

@@ -40,6 +40,7 @@ from utils.archive_layout import (
     parse_archive_rows,
     pending_flat_archive,
     plan_fact_archive_shards,
+    safe_to_export_flat_archive,
     validate_fact_archive_replacement,
 )
 from utils.file_utils import atomic_write_json
@@ -293,7 +294,7 @@ def _read_pending_fact_archive(flat_path: Path, *, mixed: bool) -> list[dict[str
 def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[Path]] | None:
     """Materialize canonical flat ``facts_archive.json`` UTF-8 bytes from legacy + shards.
 
-    Used by BOTH cloudsave staging (``_stage_facts_archive_file``) and local
+    Used by BOTH cloudsave staging (``_stage_export_memory_file``) and local
     fingerprint hashing (``_memory_file_hashes_from_root``) so local and cloud
     hashes remain byte-for-byte identical after flat-to-shard migration.
 
@@ -313,7 +314,7 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
 
     flat_path = character_dir / "facts_archive.json"
     shard_paths = _list_fact_archive_shard_paths(character_dir)
-    use_flat = pending_flat_archive(flat_path, character_dir / "fact_archive")
+    use_flat = safe_to_export_flat_archive(flat_path, character_dir / "fact_archive")
     if not shard_paths and not use_flat:
         # An already migrated source may survive an unlink failure. Even
         # after the final shard is emptied, never upload those rows again
@@ -400,6 +401,12 @@ class _StagedFactArchive:
 RuntimeTargets = dict[Path, Path | _StagedFactArchive]
 
 
+def _reflection_receipt(legacy_path: Path) -> Path:
+    # Only this migration receipt belongs to the portable archive protocol.
+    # The cold records alongside it are local to their owning device.
+    return legacy_path.parent / "reflection_archive" / MIGRATION_SENTINEL_FILENAME
+
+
 def _stage_imported_archives(
     stage_root: Path,
     runtime_targets: RuntimeTargets,
@@ -421,7 +428,7 @@ def _stage_imported_archives(
         elif target.name == REFLECTION_ARCHIVE_LEGACY_FILENAME:
             # A pre-fingerprint receipt hides *any* later flat import. Retire
             # only this obsolete receipt, never the local reflection shards.
-            marker = target.parent / "reflection_archive" / MIGRATION_SENTINEL_FILENAME
+            marker = _reflection_receipt(target)
             receipt = _load_json_if_exists(marker)
             if (
                 isinstance(receipt, dict)
@@ -535,6 +542,30 @@ def _run_sqlite_shadow_copy(source_path: Path, target_path: Path) -> None:
                 raise sqlite3.DatabaseError(
                     f"shadow copy integrity check failed for {source_path}: {quick_check_result or 'unknown'}"
                 )
+
+
+def _memory_export_source(path: Path) -> Path | bytes | None:
+    """Select the same logical input for both cloud mirrors and their hashes.
+
+    Facts are portable as one array. Reflection shards stay local, but an
+    uncommitted legacy reflection file still travels byte for byte. A receipt
+    read failure must abort the export before any cloud file is replaced.
+    """
+    if path.name == "facts_archive.json":
+        materialized = _materialize_facts_archive_bytes(path.parent)
+        return materialized[0] if materialized is not None else None
+    if path.name == REFLECTION_ARCHIVE_LEGACY_FILENAME:
+        return path if safe_to_export_flat_archive(path, _reflection_receipt(path).parent) else None
+    return path if path.is_file() else None
+
+
+def _stage_export_memory_file(stage_root: Path, relative_path: str, path: Path) -> Path | None:
+    source = _memory_export_source(path)
+    if source is None:
+        return None
+    if isinstance(source, bytes):
+        return _stage_bytes_file(stage_root, relative_path, source)
+    return _stage_memory_file(stage_root, relative_path, source)
 
 
 def _stage_memory_file(stage_root: Path, relative_path: str, source_path: Path) -> Path:

@@ -59,6 +59,7 @@ from utils.archive_layout import (
     fact_archive_buckets,
     parse_archive_rows,
     pending_flat_archive,
+    safe_to_export_flat_archive,
     validate_fact_archive_replacement,
 )
 from utils.file_utils import (
@@ -124,7 +125,7 @@ def archive_read_paths(archive_dir: str, *, include_legacy_reflections: bool = F
     paths = [os.path.join(archive_dir, name) for name, _, _ in _list_shard_files(archive_dir)]
     if include_legacy_reflections:
         legacy = os.path.join(os.path.dirname(os.path.normpath(archive_dir)), REFLECTION_ARCHIVE_LEGACY_FILENAME)
-        if pending_flat_archive(legacy, archive_dir):
+        if safe_to_export_flat_archive(legacy, archive_dir):
             paths.append(legacy)
     return paths
 
@@ -920,11 +921,14 @@ def fact_archive_shard_relatives(character_dir: str) -> list[str]:
     return [f"{FACT_ARCHIVE_DIRNAME}/{fn}" for fn, _, _ in _list_shard_files(folder)]
 
 
-def fact_archive_file_paths(character_dir: str, *, legacy_path: str | None = None) -> list[str]:
+def fact_archive_file_paths(
+    character_dir: str, *, legacy_path: str | None = None, strict: bool = False,
+) -> list[str]:
     """Return existing archive paths: legacy flat file (if any) followed by shards."""
     paths: list[str] = []
     flat = legacy_path or fact_archive_legacy_path(character_dir)
-    if pending_flat_archive(flat, fact_archive_dir(character_dir)):
+    include = safe_to_export_flat_archive if strict else pending_flat_archive
+    if include(flat, fact_archive_dir(character_dir)):
         paths.append(flat)
     paths.extend(fact_archive_shard_paths(character_dir))
     return paths
@@ -942,7 +946,7 @@ def fact_archive_replacement_paths(character_dir: str) -> list[str]:
     folder = fact_archive_dir(character_dir)
     flat = fact_archive_legacy_path(character_dir)
     existing = fact_archive_shard_relatives(character_dir)
-    if pending_flat_archive(flat, folder):
+    if safe_to_export_flat_archive(flat, folder):
         rows = parse_archive_rows(read_bytes_tolerating_replace(flat))
         validate_fact_archive_replacement(
             rows, (parse_archive_rows(read_bytes_tolerating_replace(os.path.join(character_dir, path)))
@@ -1004,7 +1008,10 @@ def read_fact_archive_sync(
     ``RuntimeError``. When ``strict`` is False, unreadable files are logged and
     skipped best-effort so recall never crashes on a single damaged shard.
     """
-    paths = fact_archive_file_paths(character_dir, legacy_path=legacy_path)
+    try:
+        paths = fact_archive_file_paths(character_dir, legacy_path=legacy_path, strict=strict)
+    except OSError as exc:
+        raise RuntimeError("facts_archive retirement could not be verified") from exc
     if not paths:
         return []
     combined: list[dict] = []
@@ -1148,7 +1155,7 @@ def rewrite_fact_archive_sync(
     Empty shards after rewrite are unlinked; a legacy flat file is written back
     as ``[]`` when emptied to keep backward compatibility with legacy callers.
     """
-    paths = fact_archive_file_paths(character_dir, legacy_path=legacy_path)
+    paths = fact_archive_file_paths(character_dir, legacy_path=legacy_path, strict=True)
     if not paths:
         return False
     writer = write_fn or atomic_write_json

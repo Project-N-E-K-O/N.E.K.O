@@ -80,7 +80,7 @@ DIRECTORY_ALLOWED = {
     "memory/persona/facts.py": "event-sourced persona archiving",
     "memory/evidence_handlers.py": "event replay of archive writes and journal compaction",
     "memory/subject_archive.py": "group subject restore",
-    "utils/cloudsave_runtime/staging.py": "retire only the pre-fingerprint reflection migration receipt",
+    "utils/cloudsave_runtime/staging.py": "check legacy reflection retirement on export and retire obsolete receipts on import",
 }
 # Who may read full cold rows.
 FULL_READ_ALLOWED = {

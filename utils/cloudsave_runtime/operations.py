@@ -123,6 +123,7 @@ from .staging import (
     _normalize_tombstones_state,
     _save_local_tombstones_state,
     _sha256_file,
+    _stage_export_memory_file,
     _stage_file_copy,
     _stage_imported_archives,
     _stage_json_file,
@@ -488,26 +489,6 @@ def _stage_recent_memory_file(
         )
 
 
-def _stage_facts_archive_file(
-    stage_root: Path,
-    relative_path: str,
-    character_dir: Path,
-) -> Path | None:
-    """Stage ``facts_archive.json``, materializing sharded ``fact_archive/`` rows when present.
-
-    Steam Cloudsave keeps the flat ``memory/<char>/facts_archive.json`` wire
-    layout for mixed-version compatibility. Shares ``_materialize_facts_archive_bytes``
-    with local snapshot hashing so local and cloud fingerprints match byte-for-byte
-    after flat-to-shard migration without importing layer-2 ``memory``.
-    """
-    from .staging import _materialize_facts_archive_bytes, _stage_bytes_file
-
-    materialized = _materialize_facts_archive_bytes(character_dir)
-    if materialized is None:
-        return None
-    return _stage_bytes_file(stage_root, relative_path, materialized[0])
-
-
 def _logical_managed_memory_delete_key(relative_path: str) -> tuple[str, str] | None:
     """Map a mirrored cloudsave memory path to ``(character_name, canonical_key)``.
 
@@ -829,26 +810,9 @@ def export_cloudsave_character_unit(
             binding_payload,
         )
 
-        character_memory_dir = Path(config_manager.memory_dir) / character_name
-        staged_memory_relative_paths: set[str] = set()
-        for filename in MANAGED_MEMORY_FILENAMES:
-            source_path = character_memory_dir / filename
-            relative_path = f"memory/{character_name}/{filename}"
-            if filename == "recent.json":
-                staged_path = _stage_recent_memory_file(stage_root, relative_path, source_path)
-                if staged_path is None:
-                    continue
-                staged_entries[relative_path] = staged_path
-            elif filename == "facts_archive.json":
-                staged_path = _stage_facts_archive_file(stage_root, relative_path, character_memory_dir)
-                if staged_path is None:
-                    continue
-                staged_entries[relative_path] = staged_path
-            else:
-                if not source_path.is_file():
-                    continue
-                staged_entries[relative_path] = _stage_memory_file(stage_root, relative_path, source_path)
-            staged_memory_relative_paths.add(relative_path)
+        staged_entries.update(_collect_memory_stage_entries(
+            config_manager, stage_root, [character_name], operation="single_character_upload",
+        ))
 
         single_character_entries, meta_payload = _stage_single_character_cloudsave_entries(
             config_manager,
@@ -1298,16 +1262,10 @@ def _collect_memory_stage_entries(
             relative_path = f"memory/{character_name}/{filename}"
             if filename == "recent.json":
                 staged_path = _stage_recent_memory_file(stage_root, relative_path, source_path)
-                if staged_path is not None:
-                    staged_entries[relative_path] = staged_path
-            elif filename == "facts_archive.json":
-                staged_path = _stage_facts_archive_file(stage_root, relative_path, character_dir)
-                if staged_path is not None:
-                    staged_entries[relative_path] = staged_path
-            elif source_path.is_file():
-                staged_entries[relative_path] = _stage_memory_file(
-                    stage_root, relative_path, source_path,
-                )
+            else:
+                staged_path = _stage_export_memory_file(stage_root, relative_path, source_path)
+            if staged_path is not None:
+                staged_entries[relative_path] = staged_path
     return staged_entries
 
 

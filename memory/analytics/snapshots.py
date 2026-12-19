@@ -51,8 +51,9 @@ from typing import Any, Callable, Iterable, Iterator
 
 from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
 from memory import cold_store
-from memory.archive_shards import LEGACY_ARCHIVE_RECEIPTS, pending_flat_archive
+from memory.archive_shards import LEGACY_ARCHIVE_RECEIPTS
 from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED
+from utils.archive_layout import safe_to_export_flat_archive
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_bytes, atomic_write_json
@@ -384,19 +385,24 @@ def create_snapshot_sync(
         if recent is not None:
             return recent
 
+    # Compression changes the source bytes. Resolve retirement before
+    # creating any output so an unreadable receipt cannot revive old rows
+    # or leave a partially written snapshot behind.
+    managed = []
+    for relpath in _collect_managed_relpaths(char_dir):
+        receipt = LEGACY_ARCHIVE_RECEIPTS.get(relpath)
+        if receipt and not safe_to_export_flat_archive(char_dir / relpath, (char_dir / receipt).parent):
+            continue
+        managed.append(relpath)
+
     snap_id = f"snap_{now.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     snap_dir = root / snap_id
     snap_dir.mkdir(parents=True, exist_ok=True)
 
     copied_files: list[str] = []
-    for relpath in _collect_managed_relpaths(char_dir):
+    for relpath in managed:
         src = char_dir / relpath
         if src.is_file():
-            # Snapshot compression changes the original bytes. Do not turn
-            # a migrated but locked source into a new, unrecognized import.
-            receipt = LEGACY_ARCHIVE_RECEIPTS.get(relpath)
-            if receipt and not pending_flat_archive(src, (char_dir / receipt).parent):
-                continue
             data = src.read_bytes()
             dst = snap_dir / (relpath + _COMPRESSED_SUFFIX)
             dst.parent.mkdir(parents=True, exist_ok=True)
