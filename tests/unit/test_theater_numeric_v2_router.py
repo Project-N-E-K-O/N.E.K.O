@@ -5649,6 +5649,138 @@ def test_unrelated_corrupt_archive_does_not_block_successor_receipt_creation(tmp
     assert list(store.retention_pending_root.glob("*.json")) == []
 
 
+def test_retention_marker_keeps_stable_character_id_across_rename_and_name_reuse(tmp_path):
+    """A legacy archive's retention retry must stay bound to its character ID after rename and name reuse."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    story_id = "story_retention_rename"
+    old_name = "旧名"
+    new_name = "新名"
+    original_id = "character_retention_original"
+    successor_id = "character_retention_successor"
+    legacy_archive_path = store._public_archive_path("legacy_retention_session")
+    store._write(legacy_archive_path, {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": "legacy_retention_session",
+        "character_id": "",
+        "catgirl_name": old_name,
+        "pinned": False,
+    })
+    corrupt_path = store.public_archive_root / ("1" * 64 + ".json")
+    corrupt_path.write_text("{", encoding="utf-8")
+
+    store.set_public_archive_pinned(
+        story_id=story_id,
+        session_id="legacy_retention_session",
+        character_id="",
+        legacy_catgirl_name=old_name,
+        pinned=True,
+    )
+    assert list(store.retention_pending_root.glob("*.json")) == []
+
+    store.set_public_archive_pinned(
+        story_id=story_id,
+        session_id="legacy_retention_session",
+        character_id=original_id,
+        legacy_catgirl_name=old_name,
+        pinned=True,
+    )
+
+    markers = list(store.retention_pending_root.glob("*.json"))
+    assert len(markers) == 1
+    marker = store._read(markers[0])
+    assert marker["character_id"] == original_id
+    assert marker["legacy_catgirl_name"] == old_name
+
+    corrupt_path.unlink()
+    store.update_character_binding(
+        character_id=original_id,
+        legacy_catgirl_name=old_name,
+        catgirl_name=new_name,
+    )
+    migrated = store._read(legacy_archive_path)
+    assert migrated["character_id"] == original_id
+    assert migrated["catgirl_name"] == new_name
+
+    successor_paths = []
+    for index in range(6):
+        session_id = f"successor_retention_{index}"
+        path = store._public_archive_path(session_id)
+        store._write(path, {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": story_id,
+            "session_id": session_id,
+            "character_id": successor_id,
+            "catgirl_name": old_name,
+            "revision": index,
+            "updated_at": f"2026-12-19T00:{index:02d}:00+00:00",
+            "pinned": False,
+        })
+        successor_paths.append(path)
+
+    store._prune_public_archives_with_retry(
+        story_id="story_retention_trigger",
+        character_id="character_retention_trigger",
+        legacy_catgirl_name="触发角色",
+    )
+
+    assert all(path.is_file() for path in successor_paths)
+    assert legacy_archive_path.is_file()
+    assert list(store.retention_pending_root.glob("*.json")) == []
+
+
+def test_retention_marker_write_failure_keeps_written_receipt_and_staged_archive(
+    tmp_path,
+    monkeypatch,
+):
+    """A failed retention marker write must not discard the staged copy and advance the receipt."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_retention_marker_failure",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_retention_marker_failure",
+            session_id="session_retention_marker_failure",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=(),
+        )
+
+    first = session(0)
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(receipt=first_receipt, title="保留清理", session=first, ending=None)
+    first_receipt = store.update(first_receipt, status="written")
+    corrupt_path = store.public_archive_root / ("2" * 64 + ".json")
+    corrupt_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_path.write_text("{", encoding="utf-8")
+
+    original_write = NumericV2ArchiveStore._write
+
+    def fail_marker_write(path, value):
+        if path.parent == store.retention_pending_root:
+            raise NumericV2ArchiveError("numeric_end_receipt_write_failed")
+        return original_write(path, value)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "_write", staticmethod(fail_marker_write))
+
+    with pytest.raises(NumericV2ArchiveError, match="numeric_end_receipt_write_failed"):
+        store.commit_staged_public_archive(first_receipt)
+    assert store._staged_archive_path(first_receipt["receipt_id"]).is_file()
+    assert store.has_pending_public_archive(first_receipt) is True
+
+    takeover = store.create_or_get(session(1))
+    assert takeover["receipt_id"] == first_receipt["receipt_id"]
+    assert store._read(store._session_path(first.session_id))["receipt_id"] == first_receipt["receipt_id"]
+    assert store._staged_archive_path(first_receipt["receipt_id"]).is_file()
+
+
 def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_archive(tmp_path):
     """A resumed Session's newer written receipt owns the public archive; an old retry must not replace it."""
 

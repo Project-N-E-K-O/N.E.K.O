@@ -1540,16 +1540,21 @@ class NumericV2ArchiveStore:
                 pending = self._read(path)
             except NumericV2ArchiveError:
                 continue
-            if (
-                pending is None
-                or pending.get("schema") != RETENTION_PENDING_SCHEMA
-                or not str(pending.get("story_id") or "").strip()
-            ):
+            if pending is None or pending.get("schema") != RETENTION_PENDING_SCHEMA:
+                continue
+            story_id = str(pending.get("story_id") or "").strip()
+            character_id = str(pending.get("character_id") or "").strip()
+            if not story_id or not character_id:
+                # Name-only legacy scopes cannot be replayed safely after a rename reuses the name.
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
                 continue
             try:
                 removed = self.prune_public_archives(
-                    story_id=str(pending.get("story_id") or ""),
-                    character_id=str(pending.get("character_id") or ""),
+                    story_id=story_id,
+                    character_id=character_id,
                     legacy_catgirl_name=str(pending.get("legacy_catgirl_name") or ""),
                 )
             except (NumericV2ArchiveError, OSError):
@@ -1593,25 +1598,33 @@ class NumericV2ArchiveStore:
         character_id: str,
         legacy_catgirl_name: str = "",
     ) -> _PruneResult:
+        normalized_story_id = str(story_id or "").strip()
+        normalized_character_id = str(character_id or "").strip()
+        normalized_legacy_name = str(legacy_catgirl_name or "").strip()
         removed = self.prune_public_archives(
-            story_id=story_id,
-            character_id=character_id,
-            legacy_catgirl_name=legacy_catgirl_name,
+            story_id=normalized_story_id,
+            character_id=normalized_character_id,
+            legacy_catgirl_name=normalized_legacy_name,
         )
         if not getattr(removed, "scan_complete", True):
+            if not normalized_character_id:
+                # Legacy ID-less archives stay on the base best-effort retention path; persisting
+                # a name-only marker could later prune another character that reuses the name.
+                return removed
             try:
                 self._mark_retention_pending(
-                    story_id=story_id,
-                    character_id=character_id,
-                    legacy_catgirl_name=legacy_catgirl_name,
+                    story_id=normalized_story_id,
+                    character_id=normalized_character_id,
+                    legacy_catgirl_name=normalized_legacy_name,
                 )
             except (NumericV2ArchiveError, OSError):
                 logger.warning("Numeric v2 cannot persist retention retry marker", exc_info=True)
+                raise
             return removed
         path = self._retention_pending_path(
-            story_id=story_id,
-            character_id=character_id,
-            legacy_catgirl_name=legacy_catgirl_name,
+            story_id=normalized_story_id,
+            character_id=normalized_character_id,
+            legacy_catgirl_name=normalized_legacy_name,
         )
         try:
             path.unlink(missing_ok=True)
@@ -1632,11 +1645,17 @@ class NumericV2ArchiveStore:
         """Allow only the current character to favorite its own cold archives for the specified script."""  # noqa: DOCSTRING_CJK
 
         path = self._public_archive_path(str(session_id or "").strip())
+        normalized_character_id = str(character_id or "").strip()
+        normalized_legacy_name = str(legacy_catgirl_name or "").strip()
         payload = self._read(path)
         if (
             payload is None
             or str(payload.get("story_id") or "") != str(story_id or "").strip()
-            or not self._matches_character(payload, character_id, legacy_catgirl_name)
+            or not self._matches_character(
+                payload,
+                normalized_character_id,
+                normalized_legacy_name,
+            )
         ):
             raise NumericV2ArchiveError("numeric_public_archive_not_found")
         payload["pinned"] = pinned is True
@@ -1645,8 +1664,8 @@ class NumericV2ArchiveStore:
         self._write(path, payload)
         self._prune_public_archives_with_retry(
             story_id=str(payload.get("story_id") or ""),
-            character_id=str(payload.get("character_id") or ""),
-            legacy_catgirl_name=str(payload.get("catgirl_name") or ""),
+            character_id=normalized_character_id,
+            legacy_catgirl_name=normalized_legacy_name,
         )
         return {"session_id": str(session_id), "pinned": payload["pinned"]}
 
