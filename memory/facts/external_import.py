@@ -677,6 +677,7 @@ class ExternalImportMixin:
         *,
         subject: MemorySubject | dict | None = None,
         conversation_at: datetime | None = None,
+        handoff=None,
     ) -> list[dict] | None:
         """AI-aware Stage-1 (path B) extraction — input is the role-tagged full
         user+ai message set; the prompt embeds ``known_pool`` (facts path A
@@ -727,16 +728,17 @@ class ExternalImportMixin:
                 # Same as a non-empty run: held-back candidates drain, progress is recorded.
                 drained: list[dict] = []
                 await self._apersist_new_facts(lanlan_name, [], default_source='ai_disclosure', source_messages=messages,
-                                               extraction_path=EXTRACTION_PATH_B, progress_pass='b', source_accepted=drained)
+                                               extraction_path=EXTRACTION_PATH_B, progress_pass='b',
+                                               source_accepted=drained, handoff=handoff)
                 await self._aadmit_pinned_candidates(lanlan_name, drained, default_source='ai_disclosure',
-                                                     conversation_at=conversation_at)
+                                                     conversation_at=conversation_at, handoff=handoff)
             return []
         source_accepted: list[dict] = []
         persisted = await self._apersist_new_facts(
             lanlan_name, extracted, default_source='ai_disclosure', subject=subject, source_messages=messages,
             source_accepted=source_accepted,
             extraction_path=EXTRACTION_PATH_B,
-            progress_pass='b',
+            progress_pass='b', handoff=handoff,
         )
         self._log_path_b_labels(lanlan_name, extracted, persisted)
         if coerce_subject(subject) is None:
@@ -744,7 +746,7 @@ class ExternalImportMixin:
             # a fact without an explicit user_observation source is never pinned.
             await self._aadmit_pinned_candidates(
                 lanlan_name, source_accepted, default_source='ai_disclosure',
-                conversation_at=conversation_at,
+                conversation_at=conversation_at, handoff=handoff,
             )
         return persisted
 

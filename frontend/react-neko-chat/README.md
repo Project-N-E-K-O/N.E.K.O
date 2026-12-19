@@ -1,22 +1,11 @@
 # React Neko Chat
 
-This directory hosts the new React-based chat module for N.E.K.O.
-
-## Current role
-
-This is a new module, not a replacement of the existing vanilla frontend yet.
-
-The old frontend code stays intact during this phase.
-
-## Refactor rules
-
-The following rules are part of this refactor and should be treated as project constraints:
-
-1. Do not modify or delete the legacy chat implementation unless explicitly needed later.
-2. Migrate logic selectively from the old implementation into this module.
-3. Keep the React module small, readable, and easy to embed into the existing static pages.
-4. The new UI is not a visual copy of the current floating chat box.
-5. The new layout should move toward a QQ-like chat window experience.
+Both `templates/index.html` and `templates/chat.html` mount the same
+`neko-chat-window.iife.js` bundle into `#react-chat-window-root`.
+Change chat UI in this package. The host adapter in
+`frontend/app-shell/src/chat/app-chat-adapter.ts` forwards legacy
+`appendMessage()` calls to the React host. Keep the old DOM chat container
+out of the rendering path.
 
 ## Three host contexts (any change must be verified in all three)
 
@@ -74,35 +63,33 @@ The preferred integration mode is:
 
 The React layer should avoid directly depending on scattered `window.*` globals where possible.
 
-## Suggested module boundaries
+## Source layout
 
-- `src/components/`: chat UI pieces
-- `src/store/`: message and session state
-- `src/bridge/`: host integration layer
-- `src/mount.tsx`: mount and unmount entry for native pages
+`src/export.ts` exposes the public API. `src/mount.tsx` owns the React roots.
+`App.tsx` chooses the surface and contains the compact application.
+`FullChatSurface.tsx` owns the full application. Each keeps its own state and hooks.
 
-## Migration strategy
+| Path under `src/` | Responsibility |
+| --- | --- |
+| `compact/` | Compact composer and speech. The `layout`, `history`, `toolbar`, `fold` and `prompts` directories hold their own views, hooks and tests. |
+| `full/` | Full history list and message bubbles. |
+| `messages/` | Shared rendering, visibility, previews and reactions. Specialized renderers live in `blocks/` and invitation controls in `invitations/`. |
+| `avatar-tools/` | Catalog, selection, runtime and desktop protocol. Local definitions and transport live in `local/`, the library and standalone entry in `manager/`, and the editor UI and model in `editor/`. |
+| `composer/` | Recording, draft restoration and guide button locks. |
+| `browser/` | Browser pairing and external navigation. |
+| `ui/` | Icons, tooltips, focus glow and the error boundary. |
+| `styles/` | CSS fragments in the order declared by `styles.css`. |
+| `test/` | Test setup and host integration fixtures. Keep feature tests beside the code they exercise. |
 
-Phase 1:
-
-- keep the scaffold running
-- define mount API and host bridge
-- lock down the new UI layout skeleton
-
-Phase 2:
-
-- migrate message rendering
-- migrate input/composer behavior
-- connect websocket events through the bridge
-
-Phase 3:
-
-- migrate attachments, status, and session states
-- replace the old chat box in selected pages only after the new module is stable
+Keep the mount API, store, schema, i18n and stylesheet entry paths stable for
+hosts and source checks. A backend-only checkout checks the root layout in
+`tests/unit/test_react_chat_window_static.py` at the repository root. The
+Vitest suite checks the runtime import graph in `tests/module-boundaries.test.ts`.
+A shared renderer can consume surface types through `import type`. Runtime
+dependencies flow from each surface to its own views and the shared modules.
 
 ## Notes for future work
 
-- Preserve old code as reference while migrating.
 - Favor deliberate UI redesign over one-to-one porting.
 - When unsure, prefer architecture that supports a QQ-style chat window rather than the current floating-card layout.
 - Avoid expanding scope into contact lists, multi-pane social features, or a full desktop IM shell unless explicitly requested.

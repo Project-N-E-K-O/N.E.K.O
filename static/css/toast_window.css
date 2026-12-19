@@ -81,6 +81,19 @@ body {
     visibility 0s linear var(--nk-t-base);
 }
 
+/* The Niri status window is a narrow native container even on wide displays.
+   The general mobile rule would move the hit region ten pixels to the left. */
+:root.neko-niri-status-toast-window-host #status-toast {
+  --neko-niri-status-layout: 1;
+  top: 20px;
+  right: 20px;
+  left: auto;
+  width: auto;
+  max-width: 500px;
+  min-width: 280px;
+  box-sizing: border-box;
+}
+
 /* 左侧粉色肉垫记号：肉垫在所有主题都用 --nk-pink，平时静止不空转 */
 #status-toast::after {
   content: "";

@@ -94,7 +94,7 @@ class FactStore(
 
     async def _aadmit_pinned_candidates(
         self, lanlan_name: str, extracted, *, default_source: str = 'user_observation',
-        conversation_at: datetime | None = None,
+        conversation_at: datetime | None = None, handoff=None,
     ) -> None:
         """Offer one private-chat Stage-1 result to the pinned-fact section.
 
@@ -109,6 +109,7 @@ class FactStore(
         try:
             await store.aadmit_extracted(
                 lanlan_name, extracted, default_source=default_source,
+                **({'handoff': handoff} if handoff else {}),
                 noted_at=(
                     conversation_at.timestamp()
                     if isinstance(conversation_at, datetime) else None

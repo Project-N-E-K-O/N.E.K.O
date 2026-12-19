@@ -1,6 +1,6 @@
-import { guideTargetCenter } from '../../../shared-yui-guide/geometry'
-import { clamp } from '../../../shared-yui-guide/narration'
-import { GuideStepRunner, type GuideStep } from '../../../shared-yui-guide/steps'
+import { guideTargetCenter } from '@neko/shared-yui-guide/geometry'
+import { clamp } from '@neko/shared-yui-guide/narration'
+import { GuideStepRunner, type GuideStep } from '@neko/shared-yui-guide/steps'
 import type { DashboardGuideSession } from './session'
 
 const LOCAL_TUTORIAL_ACTION_EVENT = 'neko:plugin-tutorial:action'

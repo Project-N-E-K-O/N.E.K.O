@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from '../chat-copy';
+import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { i18n } from '../i18n';
 import {
   applyChatCaptionUpdate,

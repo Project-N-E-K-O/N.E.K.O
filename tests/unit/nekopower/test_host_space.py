@@ -670,6 +670,44 @@ async def test_using_a_project_brings_it_back_from_the_archive(space, root, cloc
     assert (root / "projects" / "Budget app" / "memory" / "stack.md").is_file()
 
 
+@pytest.mark.parametrize("outcome", ["available", "busy", "disappeared", "other_error"])
+async def test_project_delivery_read_during_record_replacement(space, root, monkeypatch, outcome):
+    """The read-only handoff may retry sharing violations, never assume default delivery on failure."""
+    from nekopower.host.space import ProjectPRDelivery
+
+    await space.touch_project("Budget app", workdir="D:/w")
+    record = root / "projects" / "Budget app" / "project.json"
+    record.write_text('{"pr_delivery":{"remote":"upstream","base_branch":"release"}}', encoding="utf-8-sig")
+    original = Path.open
+    attempts = 0
+
+    def busy_open(path, *args, **kwargs):
+        nonlocal attempts
+        if path == record:
+            attempts += 1
+            if outcome == "other_error":
+                raise OSError("unrelated read failure")
+            if attempts == 1 or outcome == "busy":
+                error = PermissionError(13, "sharing violation")
+                error.winerror = 32
+                raise error
+            if outcome == "disappeared":
+                raise FileNotFoundError
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", busy_open)
+    result = await space.read_project_pr_delivery("Budget app")
+    if outcome == "available":
+        assert result == (ProjectPRDelivery(remote="upstream", base_branch="release"), True)
+        assert attempts == 2
+    else:
+        assert result == (None, False)
+        if outcome == "other_error":
+            assert attempts == 1
+        else:
+            assert attempts >= 2
+
+
 async def test_a_project_record_that_cannot_be_read_is_never_written_over(space, root, clock):
     await space.touch_project("Budget app", description="tracks spending", workdir="D:/w")
     record = root / "projects" / "Budget app" / "project.json"

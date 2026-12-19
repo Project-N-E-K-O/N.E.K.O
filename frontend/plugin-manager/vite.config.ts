@@ -287,6 +287,7 @@ export default defineConfig({
       // 放行 Hosted runtime 共享 SDK 以及主仓「晴窗与星辉」设计底座与折光材质。
       allow: [
         '..',
+        fileURLToPath(new URL('../../node_modules', import.meta.url)),
         fileURLToPath(new URL('../../static/plugin-ui-sdk', import.meta.url)),
         fileURLToPath(new URL('../../static/css', import.meta.url)),
         fileURLToPath(new URL('../../static/assets/ui', import.meta.url)),

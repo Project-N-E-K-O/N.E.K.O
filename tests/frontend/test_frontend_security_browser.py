@@ -1,16 +1,7 @@
-import json
-from pathlib import Path
-
 import pytest
 from playwright.sync_api import Page
 
-
-_PLUGIN_MANAGER_LOCK = (
-    Path(__file__).resolve().parents[2]
-    / "frontend"
-    / "plugin-manager"
-    / "package-lock.json"
-)
+from tests.helpers.npm_workspace import locked_workspace_version
 
 
 @pytest.mark.frontend
@@ -18,9 +9,7 @@ def test_cookies_login_uses_vendored_dompurify_and_blocks_qr_error_xss(
     mock_page: Page,
     running_server: str,
 ):
-    expected_version = json.loads(_PLUGIN_MANAGER_LOCK.read_text(encoding="utf-8"))[
-        "packages"
-    ]["node_modules/dompurify"]["version"]
+    expected_version = locked_workspace_version("frontend/plugin-manager", "dompurify")
     mock_page.route(
         "**/api/auth/get_QR",
         lambda route: route.fulfill(
@@ -209,6 +198,7 @@ def test_character_card_manager_subscriptions_non_string_json_xss_blocked(
                 escapedNull,
                 escapedUndef,
                 listImgs,
+                titleText: document.querySelector('#subscriptions-list .card-title')?.textContent,
                 tagImgCount: tagsContainer ? tagsContainer.querySelectorAll('img').length : -1,
                 tagText: tagEl ? tagEl.textContent : '',
                 tagHtml: tagEl ? tagEl.innerHTML : ''
@@ -226,7 +216,9 @@ def test_character_card_manager_subscriptions_non_string_json_xss_blocked(
     assert result["escapedArr"] == "&lt;b&gt;x&lt;/b&gt;"
     assert result["escapedNull"] == ""
     assert result["escapedUndef"] == ""
-    assert result["listImgs"] == ["card-image", "card-title-paw"]
+    # Only the preview is an image. The Workshop title must survive as literal text.
+    assert result["listImgs"] == ["card-image"]
+    assert result["titleText"] == '<img src=x onerror="window.__xss_title_arr=1">'
     assert result["tagImgCount"] == 0
     assert result["tagText"] == '<img src=x onerror="window.__xss_tag_arr=1">'
     assert "&lt;img" in result["tagHtml"]

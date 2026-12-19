@@ -4,7 +4,7 @@
 // 和 probe.cjs 一样不建聊天连接、不改真实设置。
 // 用法：node motion-audit.cjs [light|dark] [surfaces|press|all]
 const fs = require('fs');
-const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
+const { chromium } = require('./playwright.cjs');
 
 // 开发后端的地址；后端跑在别的端口（或是给工作区单独起的）时用 NEKO_UI_BASE 指过去
 const BASE = process.env.NEKO_UI_BASE || 'http://127.0.0.1:48911';

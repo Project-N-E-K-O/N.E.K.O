@@ -9,7 +9,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { blockGuideInteraction, setGuideCaptureListeners } from '../../../shared-yui-guide/interaction';
+import { blockGuideInteraction, setGuideCaptureListeners } from '@neko/shared-yui-guide/interaction';
 import type {
     InterpageChannelLike,
     InterpageRuntime,

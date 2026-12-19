@@ -6,9 +6,13 @@
 ```bash
 uv sync
 uv run playwright install chromium
+npm ci
+npm run build --workspace=frontend/app-shell
 ```
 
 根目录 `tests/conftest.py` 在 Chromium 不可用时也会尝试安装，但显式准备更可预测。Playwright 和这个 Chromium 只给前端和 e2e 测试用：Playwright 是开发依赖，应用自己的浏览器操控直接驱动本机已安装的浏览器，用不到它。不要提交 `tests/api_keys.json`；只有确实调用外部服务的测试才从模板创建该文件。
+
+在仓库根目录运行 `npm test` 测试三个前端应用，运行 `npm run typecheck` 检查类型。只测应用壳可用 `npm run test --workspace=frontend/app-shell`。加载应用壳模块的浏览器测试需要先生成 `static/dist/app-shell/` 构建产物。
 
 ## 常用命令
 

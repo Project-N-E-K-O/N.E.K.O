@@ -189,6 +189,12 @@ async function main() {
     } finally { releaseReads(); await browser.close(); }
 
     const pcRoot = path.resolve(process.env.NEKO_TEST_PC_ROOT);
+    // This acceptance runner also supports pairing with a pre-migration desktop.
+    function desktopModule(domain, name) {
+        const current = path.join(pcRoot, 'src/main', domain, name);
+        const previous = path.join(pcRoot, 'src/main', name);
+        return fs.existsSync(current) || !fs.existsSync(previous) ? current : previous;
+    }
     const preload = path.join(output, 'acceptance-preload.cjs');
     const entry = path.join(output, 'acceptance-electron.cjs');
     fs.mkdirSync(path.join(output, 'electron-profile'), { recursive: true });
@@ -199,8 +205,8 @@ async function main() {
         app.whenReady().then(async()=>{
           const HiddenWindow=function(options){const win=new BrowserWindow({...options,show:false,webPreferences:{...options.webPreferences,backgroundThrottling:false}});win.show=()=>{};return win;};
           HiddenWindow.getAllWindows=()=>BrowserWindow.getAllWindows();
-          const {createUnifiedSettingsWindowController}=require(${JSON.stringify(path.join(pcRoot, 'src/main/unified-settings-window.js'))});
-          const {trayMenuLocales}=require(${JSON.stringify(path.join(pcRoot, 'src/main/tray-menu-locales.js'))});
+          const {createUnifiedSettingsWindowController}=require(${JSON.stringify(desktopModule('settings', 'unified-settings-window.js'))});
+          const {trayMenuLocales}=require(${JSON.stringify(desktopModule('i18n', 'tray-menu-locales.js'))});
           global.fixtureSnapshot={desktopAccount:{loggedIn:true,displayName:'Fixture A'},petPrefs:{available:false,loaded:false},language:'zh-CN',darkMode:false,widgetMode:{},autoLaunch:{},preventSystemSleep:{},uiOpacity:{chat:100,floatingMenu:100},hotkeys:{},defaultHotkeys:{},ports:{},defaultPorts:{},customUrls:{}};
           global.controller=createUnifiedSettingsWindowController({BrowserWindow:HiddenWindow,ipcMain,screen,desktopSettingsActions:{getSnapshot:()=>global.fixtureSnapshot,subscribe:cb=>{global.settingsChanged=cb;return()=>{}},applyPatch:async()=>true,refreshPetPreferences:async()=>({})},getOriginalUrl:()=>${JSON.stringify(origin)},getAppConfig:()=>({}),getCurrentLanguage:()=>'zh-CN',getIcon:()=>undefined,t:k=>trayMenuLocales['zh-CN'][k]||k,trayMenuLocales,log:()=>{}});
           global.page=new BrowserWindow({show:false,width:460,height:850,webPreferences:{preload:${JSON.stringify(preload)},contextIsolation:true,sandbox:false,backgroundThrottling:false}});

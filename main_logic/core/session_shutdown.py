@@ -22,6 +22,7 @@ import json
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
+from .session_records import SessionIdentity
 
 
 class SessionShutdownCoordinator(SessionCollaborator):
@@ -186,15 +187,15 @@ class SessionShutdownCoordinator(SessionCollaborator):
         except (json.JSONDecodeError, TypeError):
             _parsed = None
 
+        # Unclassified errors may carry no provider generation. Bind them
+        # before waiting for the manager lock, not after a reconnect.
+        owner = SessionIdentity.capture(host, expected_session)
         defer_native_idle_reconnect = False
         async with host.lock:
-            is_pending = False
+            is_pending = expected_session is not None and expected_session is host.pending_session
+            if not owner.is_current(host, pending=is_pending):
+                return
             if expected_session is not None:
-                if expected_session is host.pending_session:
-                    is_pending = True
-                elif expected_session is not host.session:
-                    logger.info("⏭️ handle_connection_error: expected_session stale (not current session), skipping")
-                    return
                 details = _parsed.get('details') if isinstance(_parsed, dict) else None
                 failure_generation = (
                     details.get('connection_generation')
@@ -307,6 +308,8 @@ class SessionShutdownCoordinator(SessionCollaborator):
                     if safety_code:
                         status_payload["details"] = {"finish_reason": safety_code}
                 await host.send_status(json.dumps(status_payload))
+        if not owner.is_current(host):
+            return
         logger.info("💥 Realtime connection recovery requested.")
         # CHARACTER_DISCONNECTED makes a recording frontend restart the voice
         # session 7.5s later. After the free service's daily quota is spent
@@ -406,12 +409,18 @@ class SessionShutdownCoordinator(SessionCollaborator):
 
     async def disconnected_by_server(self, *, expected_session=None, announce_disconnect=True):
         host = self._host
-        if expected_session is not None and expected_session is not host.session:
-            logger.info("⏭️ disconnected_by_server: expected_session stale, skipping")
+        owner = SessionIdentity.capture(host, expected_session)
+        if not owner.is_current(host):
             return
         if announce_disconnect:
             await host.send_status(json.dumps({"code": "CHARACTER_DISCONNECTED", "details": {"name": host.lanlan_name}}))
+            if not owner.is_current(host):
+                return
+        # The terminal frame stops the recorder. A display send may yield to
+        # a hot swap or a reconnect even if the WebSocket itself stays open.
         await host.send_session_ended_by_server()
+        if not owner.is_current(host):
+            return
         host.sync_message_queue.put({'type': 'system', 'data': 'API server disconnected'})
         await host.cleanup(expected_session=expected_session)
 

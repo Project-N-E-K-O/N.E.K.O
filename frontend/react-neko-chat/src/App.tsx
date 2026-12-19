@@ -1,7 +1,7 @@
-import BrowserPairing, { openBrowserPairing } from './BrowserPairing';
-import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './ChatScreenVisibility';
-import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
-import { PowerDetailContext } from './PowerDetailContext';
+import BrowserPairing, { openBrowserPairing } from './browser/BrowserPairing';
+import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './messages/ChatScreenVisibility';
+import { MinimizedChatMessageReport } from './messages/MinimizedChatMessageReport';
+import { PowerDetailContext } from './messages/PowerDetailContext';
 import {
   memo,
   useState,
@@ -16,34 +16,34 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { useReplyTailPresentation } from './useReplyTailPresentation';
+import { useReplyTailPresentation } from './messages/useReplyTailPresentation';
 import {
   CompactAskOrRecommendationPrompt,
   NekoPowerAskWaitingReport,
-} from './CompactNekoPowerAskPrompt';
-import { useNekoPowerAskDrafts } from './NekoPowerAskBlock';
-import ScreenObservationExposure from './ScreenObservationExposure';
-import MiniGameInvitePrompt from './MiniGameInvitePrompt';
-import { useMiniGameInviteResolutionRecorder } from './miniGameInviteResolutions';
-import AvatarToolItemManager, { type AvatarToolManagerAnchorRect } from './AvatarToolItemManager';
+} from './compact/prompts/CompactNekoPowerAskPrompt';
+import { useNekoPowerAskDrafts } from './messages/blocks/NekoPowerAskBlock';
+import ScreenObservationExposure from './messages/ScreenObservationExposure';
+import MiniGameInvitePrompt from './messages/invitations/MiniGameInvitePrompt';
+import { useMiniGameInviteResolutionRecorder } from './messages/invitations/miniGameInviteResolutions';
+import AvatarToolItemManager, { type AvatarToolManagerAnchorRect } from './avatar-tools/manager/AvatarToolItemManager';
 import FullChatSurface from './FullChatSurface';
-import AudioMessageComposer, { useAudioMessageComposer } from './AudioMessageComposer';
-import NekoTooltipLayer from './NekoTooltipLayer';
+import AudioMessageComposer, { useAudioMessageComposer } from './composer/AudioMessageComposer';
+import NekoTooltipLayer from './ui/NekoTooltipLayer';
 import AvatarToolVisuals from './avatar-tools/presentation';
 import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
-import { readCompactMotionMs } from './compactMotion';
-import { COMPACT_TOOLBAR_MAX_ITEMS } from './compactToolbarItems';
-import { NekoIcon } from './NekoIcon';
-import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
+import { readCompactMotionMs } from './compact/compactMotion';
+import { COMPACT_TOOLBAR_MAX_ITEMS } from './compact/toolbar/compactToolbarItems';
+import { NekoIcon } from './ui/NekoIcon';
+import { createCompactPointerGuard, type CompactPointerGuard } from './compact/compactPointerGuard';
 import {
   COMPACT_SURFACE_LINE_HEIGHT,
   getCompactSurfaceGeometry,
   type CompactGrowDirection,
-} from './compactSurfaceLayout';
-import { useFocusGlow } from './useFocusGlow';
-import { useGuideChatButtonLock } from './useGuideChatButtonLock';
-import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
+} from './compact/layout/compactSurfaceLayout';
+import { useFocusGlow } from './ui/useFocusGlow';
+import { useGuideChatButtonLock } from './composer/useGuideChatButtonLock';
+import { claimOrdinaryDraftRestore } from './composer/theaterDraftRestore';
 import { i18n } from './i18n';
 import type { ChatCaptionSlice, ChatStore, ChatStoreSlices, ChatTurnLifecycleSlice } from './chat-store';
 import { shallowEqualObject, useChatStoreSelector } from './useChatStore';
@@ -65,7 +65,7 @@ import type {
   StickerBatchSubmitPayload,
   StickerOptimisticUpdatePayload,
 } from './message-schema';
-import { getAvatarToolItemLabel, type AvatarToolItem } from './avatarTools';
+import { getAvatarToolItemLabel, type AvatarToolItem } from './avatar-tools/selection';
 import { getEffectiveCompactChatState, pinCompactInputToEnd } from './compact/state-helpers';
 import {
   COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS,
@@ -75,22 +75,22 @@ import {
 import { getCompactMessagePreview } from './compact/message-preview';
 import { useCompactCaption } from './compact/useCompactCaption';
 import { useSpeechRevealTicker } from './compact/useSpeechRevealTicker';
-import { isDesktopCompactSurfaceLayoutActive } from './compact/desktop-layout';
-import { useCompactSurfaceResize } from './compact/useCompactSurfaceResize';
-import { useCompactHistoryResize } from './compact/useCompactHistoryResize';
-import { useCompactChoicePlacement } from './compact/useCompactChoicePlacement';
-import { useCompactGeometryAndGrowth } from './compact/useCompactGeometryAndGrowth';
-import { useCompactSurfaceDrag } from './compact/useCompactSurfaceDrag';
-import { useCompactHistory } from './compact/useCompactHistory';
-import { useCompactYarnFold } from './compact/useCompactYarnFold';
-import { CompactInlineExportHistory } from './compact/CompactInlineExportHistory';
+import { isDesktopCompactSurfaceLayoutActive } from './compact/layout/desktop-layout';
+import { useCompactSurfaceResize } from './compact/layout/useCompactSurfaceResize';
+import { useCompactHistoryResize } from './compact/history/useCompactHistoryResize';
+import { useCompactChoicePlacement } from './compact/layout/useCompactChoicePlacement';
+import { useCompactGeometryAndGrowth } from './compact/layout/useCompactGeometryAndGrowth';
+import { useCompactSurfaceDrag } from './compact/layout/useCompactSurfaceDrag';
+import { useCompactHistory } from './compact/history/useCompactHistory';
+import { useCompactYarnFold } from './compact/fold/useCompactYarnFold';
+import { CompactInlineExportHistory } from './compact/history/CompactInlineExportHistory';
 import { useCompactEnterCycle, CompactComposerBar } from './compact/CompactComposerBar';
 import { useCompactSendFeedback } from './compact/useCompactSendFeedback';
 import { useCompactSpeechPresentation } from './compact/useCompactSpeechPresentation';
 import { CompactMessageStream } from './compact/CompactMessageStream';
-import { useCompactToolDrawer } from './compact/useCompactToolDrawer';
-import { useCompactToolPlacement } from './compact/useCompactToolPlacement';
-import { CompactToolDrawer } from './compact/CompactToolDrawer';
+import { useCompactToolDrawer } from './compact/toolbar/useCompactToolDrawer';
+import { useCompactToolPlacement } from './compact/toolbar/useCompactToolPlacement';
+import { CompactToolDrawer } from './compact/toolbar/CompactToolDrawer';
 
 export type ChatWindowProps = ChatWindowSchemaProps & {
   audioMessageControl?: import('react').ReactNode;

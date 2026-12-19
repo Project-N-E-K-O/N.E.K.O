@@ -10,13 +10,14 @@ import asyncio
 import time
 
 from memory import received_messages
-from memory.extraction_progress import unprocessed
+from memory.extraction_progress import identities, unprocessed
 from memory.facts import FactExtractionFailed
 from memory.long_term_sync import DesktopLongTermAdapter, FactEvidenceUnavailable
 from utils.llm_client import HumanMessage, convert_to_messages
 from utils.tokenize import truncate_to_tokens
 
 from . import review, runtime
+from .extraction_handoff import ExtractionDeferred, ExtractionStorageDeferred, begin_extraction
 from ._shared import logger
 from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 
@@ -28,6 +29,17 @@ MAX_FAILURES = 5
 MAX_ENTRIES_PER_RUN = 40
 _INITIAL_DELAY_SECONDS = 150
 _failures = {}
+# Per character, only the oldest batch and current grant participate. This
+# process-local cooldown never replaces or consumes the durable input.
+_storage_retries = {}
+
+
+def _storage_delay(uid, domain, oldest):
+    key, delay, until = _storage_retries.get(uid, (None, 0, 0))
+    if key != (domain, oldest):
+        _storage_retries.pop(uid, None)
+        return 0, False
+    return delay, time.monotonic() < until
 
 
 def _now_ms():
@@ -50,8 +62,22 @@ def _snapshot_checked_at(uid):
 
 async def extract_received(name, uid):
     """Run the user pass over arrivals that are due. Returns how many messages were sent to the model."""
-    adapter = DesktopLongTermAdapter(runtime._config_manager)
-    directory = adapter.received_directory(uid)
+    directory = DesktopLongTermAdapter(runtime._config_manager).received_directory(uid)
+    if not await asyncio.to_thread(directory.is_dir):
+        return 0
+    store = runtime.fact_store
+    try:
+        # Pin the grant before reading a single message. A rebind can discard this
+        # UID's old arrivals while a worker is looking up the last server check.
+        handoff = await begin_extraction(store, name, required_uid=uid)
+        return await _extract_batches(store, handoff, name, uid, directory)
+    except ExtractionDeferred:
+        # Storage and authorization are independent of the model failure budget.
+        logger.debug('[ReceivedExtraction] extraction commit deferred')
+        return 0
+
+
+async def _extract_batches(store, handoff, name, uid, directory):
     pending = await asyncio.to_thread(received_messages.batches, directory)
     if not pending:
         return 0
@@ -77,13 +103,22 @@ async def extract_received(name, uid):
     due = taken
     entries = list({row['id']: row for batch in due for row in batch['entries']}.values())
     messages = convert_to_messages(received_messages.message_dicts(entries))
-    done = set((await runtime.fact_store.aextraction_progress(name))['a'])
+    done = set((await store.aextraction_progress(name))['a'])
     unread = [message for message in unprocessed(messages, done) if message.type == 'human']
     paths = [batch['path'] for batch in due]
+    await handoff.check_arrivals(paths, checked)
+    extracted = False
     if unread:
+        delay, paused = _storage_delay(uid, handoff.domain, paths[0].name)
+        if paused:
+            return 0
         try:
             # Stage-1 only: judging belongs to the organizer, which finds these facts unjudged.
-            await runtime.fact_store.extract_facts(unread, name, fail_closed=True)
+            await store.extract_facts(unread, name, fail_closed=True, handoff=handoff)
+        except ExtractionStorageDeferred:
+            delay = min(15 * 60, 2 * (delay or CHECK_INTERVAL_SECONDS))
+            _storage_retries[uid] = ((handoff.domain, paths[0].name), delay, time.monotonic() + delay)
+            raise
         except (FactExtractionFailed, FactEvidenceUnavailable) as error:
             # The oldest batch stays the same until it is given up; a newer arrival
             # joining the round must not restart the count.
@@ -96,9 +131,11 @@ async def extract_received(name, uid):
             logger.warning(f"[ReceivedExtraction] {name}: 连续 {MAX_FAILURES} 次失败，放弃这批收到的消息")
             _failures.pop(key, None)
         else:
-            from .long_term_sync import queue_capture_after_extraction
-            queue_capture_after_extraction(name)
-    await asyncio.to_thread(received_messages.discard, paths)
+            extracted = True
+    read_ids = done.intersection(identities([msg for msg in messages if msg.type == 'human']))
+    await handoff.finish_received(paths, read_ids, extracted)
+    _storage_retries.pop(uid, None)
+    _failures.pop((name, paths[0].name), None)
     return len(unread)
 
 
@@ -143,9 +180,11 @@ async def extract_owner_dm_messages(
         unread.append(HumanMessage(content=cleaned, additional_kwargs=extra))
     if not unread:
         return 0
-    await runtime.fact_store.extract_facts(unread, name, fail_closed=True)
-    from .long_term_sync import queue_capture_after_extraction
-    queue_capture_after_extraction(name)
+    store = runtime.fact_store
+    handoff = await begin_extraction(store, name)
+    await store.extract_facts(unread, name, fail_closed=True, **({'handoff': handoff} if handoff else {}))
+    if handoff is not None:
+        await handoff.schedule()
     return len(unread)
 
 

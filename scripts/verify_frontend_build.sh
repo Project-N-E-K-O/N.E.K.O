@@ -49,3 +49,13 @@ for app_shell_file in \
     exit 1
   fi
 done
+
+for file in \
+  static/react/neko-chat/neko-chat-window.iife.js \
+  static/react/neko-chat/neko-chat-window.css \
+  frontend/plugin-manager/dist/index.html; do
+  if [ ! -s "$file" ]; then
+    echo "ERROR: missing or empty $file after build_frontend.sh" >&2
+    exit 1
+  fi
+done

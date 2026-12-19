@@ -8,7 +8,7 @@ cd N.E.K.O
 uv sync
 ```
 
-`uv` selects the Python 3.11 environment pinned by `pyproject.toml`. Run modules, scripts, pytest, and temporary Python commands through `uv run`. Rebuilding the frontends needs Node.js `^22.12.0 || >=24.0.0` (the overlap of both frontend `engines` fields; CI builds with Node 22).
+`uv` selects the Python 3.11 environment pinned by `pyproject.toml`. Run modules, scripts, pytest, and temporary Python commands through `uv run`. Rebuilding the frontends needs Node.js `^22.12.0 || >=24.0.0` as specified by the root `package.json`.
 
 ## Build frontend assets
 
@@ -20,9 +20,23 @@ uv sync
 ./build_frontend.sh
 ```
 
-The scripts unpack the built-in PNGTuber packs, verify/unpack `assets/yui-lolita.tar.gz`, `assets/yui-origin.tar.gz`, and `assets/yui-sister.tar.gz`, run `npm ci`, build the Vue plugin manager to `frontend/plugin-manager/dist/`, and build React chat to `static/react/neko-chat/`.
+Both scripts unpack the bundled PNGTuber packs and Live2D models (Yui Lolita, Yui Origin and Yui Sister), run `npm ci` once at the repository root and build the three applications. The app shell writes to `static/dist/app-shell/`, the React chat to `static/react/neko-chat/` and the Vue plugin manager to `frontend/plugin-manager/dist/`.
 
-For iterative work, run `npm ci && npm run dev` in the owning frontend directory. Plugin manager uses port 5173 and proxies to `VITE_BACKEND_URL` or `http://localhost:48916`; React chat uses port 5174. Its production bundle is mounted by both `templates/index.html` and `templates/chat.html`.
+## Work on one frontend
+
+The three applications and the two shared packages use a single root `package-lock.json`. After a lockfile update, run `npm ci` at the repository root. From that directory, choose the command for the application you are changing. Use separate terminals for concurrent servers.
+
+```bash
+npm run dev --workspace=frontend/plugin-manager
+npm run dev --workspace=frontend/react-neko-chat
+npm run watch --workspace=frontend/app-shell
+```
+
+The plugin manager uses port 5173 and proxies to `VITE_BACKEND_URL` or `http://localhost:48916`. React chat uses port 5174. Both `templates/index.html` and `templates/chat.html` mount its production bundle. The app shell watcher rebuilds assets for the backend to serve.
+
+Run `npm run build`, `npm test` or `npm run typecheck` at the root for all three applications. Inside an application directory, you can omit its `--workspace` option.
+
+If `npm ls --all` reports KaTeX 0.19.1 as invalid with npm 11.6.2, repeat the check with npm 11.21.0. With the same root lock, both npm 10.9.2 and 11.21.0 verified the tree. The root override keeps the renderer and both math plugins on one KaTeX version.
 
 ## Start and verify
 

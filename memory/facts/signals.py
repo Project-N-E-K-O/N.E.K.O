@@ -483,7 +483,8 @@ class SignalsMixin:
     async def aextract_facts_and_detect_signals(
         self, lanlan_name: str, messages: list,
         reflection_engine=None, persona_manager=None,
-        *, conversation_at: datetime | None = None, judge: bool = True,
+        *, conversation_at: datetime | None = None, judge: bool = True, handoff=None,
+        batch_subjects: dict | None = None,
     ) -> tuple[list[dict], list[dict], list[str]]:
         """Two-stage extraction (RFC §3.4.2) with drain semantics.
 
@@ -541,13 +542,13 @@ class SignalsMixin:
         source_accepted: list[dict] = []
         persisted_this_round = await self._apersist_new_facts(
             lanlan_name, extracted, source_messages=messages, source_accepted=source_accepted,
-            progress_pass='a',
+            progress_pass='a', handoff=handoff,
         )
         # The pre-dedup result, not the persisted rows: a fact that dedup folded into
         # an existing one still has to renew its pinned entry. Candidates rejected by
         # the source checks (for example a retired assertion) never reach it.
         await self._aadmit_pinned_candidates(
-            lanlan_name, source_accepted, conversation_at=conversation_at,
+            lanlan_name, source_accepted, conversation_at=conversation_at, handoff=handoff,
         )
 
         if not judge:
@@ -556,11 +557,45 @@ class SignalsMixin:
             return persisted_this_round, [], []
         signals, batch_fact_ids = await self.adetect_pending_signals(
             lanlan_name, reflection_engine=reflection_engine, persona_manager=persona_manager,
+            handoff=handoff, batch_subjects=batch_subjects,
         )
         return persisted_this_round, signals, batch_fact_ids
 
+    def _partition_pending_signals(self, facts):
+        """Use the same eligibility rules for judging and deferring a batch."""
+        from memory.scopes import is_legacy_private_entry
+
+        candidates, stray, weak = [], [], []
+        for fact in facts:
+            # Missing flags predate this queue. AI disclosures cannot reinforce themselves.
+            if (fact.get('signal_processed', True) or awaiting_arbitration(fact)
+                    or fact.get('source', self._SOURCE_DEFAULT) == 'ai_disclosure'):
+                continue
+            if not is_legacy_private_entry(fact):
+                stray.append(fact)
+            elif safe_importance(fact, 5) < 5:
+                weak.append(fact)
+            else:
+                candidates.append(fact)
+        return candidates, stray, weak
+
+    async def ajudgments_pending_on_disk(self, lanlan_name: str, batch_ids: list[str], batch_subjects: dict) -> bool:
+        """A busy writer may still roll back cached facts, even one reusing a durable ID."""
+        if not batch_ids or len(batch_ids) != len(batch_subjects) or set(batch_ids) != batch_subjects.keys():
+            return False
+        candidates, _, _ = self._partition_pending_signals(await self.aload_facts_strict(lanlan_name))
+        subjects = {}
+        for fact in candidates:
+            fid = fact.get('id')
+            if fid in batch_subjects:
+                if fid in subjects:
+                    return False
+                subjects[fid] = fact.get('entity')
+        return subjects == batch_subjects
+
     async def adetect_pending_signals(
-        self, lanlan_name: str, reflection_engine=None, persona_manager=None,
+        self, lanlan_name: str, reflection_engine=None, persona_manager=None, *, handoff=None,
+        batch_subjects: dict | None = None,
     ) -> tuple[list[dict], list[str]]:
         """Stage-2 alone: judge facts still waiting, wherever they were extracted.
 
@@ -570,38 +605,14 @@ class SignalsMixin:
         unjudged in a snapshot, so the organizing device calls this without
         needing a conversation of its own.
         """
-        # Drain all signal_processed=False facts (historical tail + current additions).
-        # Old facts lacking this field default True, avoiding months of historical facts
-        # reentering Stage-2 after upgrade.
-        #
-        # ⚠️ Source filter excludes source='ai_disclosure': AI self-disclosures
-        # must not enter evidence loops (avoids self-reinforcing cycle: AI says "I like X" → extraction → Stage-2
-        # increases "neko likes X" reflection score → AI says "I like X" more often → ...).
-        # Path B already persists signal_processed=True as fallback (_apersist_new_facts);
-        # this source filter adds protection if new paths forget to set signal_processed.
-        # Legacy facts without source default to 'user_observation' for compatibility.
         all_facts = await self.aload_facts(lanlan_name)
-        unprocessed = [
-            f for f in all_facts
-            if not f.get('signal_processed', True)
-            and not awaiting_arbitration(f)
-            and f.get('source', self._SOURCE_DEFAULT) != 'ai_disclosure'
-        ]
+        if handoff is not None:
+            await handoff.check_current()
+        unprocessed, stray, weak_clues = self._partition_pending_signals(all_facts)
 
-        # Stage-2 evidence belongs only to legacy private-chat pipeline. Scoped group/member facts use
-        # simplified pipeline, persisting signal_processed=True, so should never appear here. If they do
-        # (corrupt subject metadata / old-code residue), mark and dequeue directly:
-        # no corresponding evidence observation pool exists; retaining them permanently consumes batch
-        # slots, starving legacy processing (extra LLM calls wasted on every idle tick too).
-        from memory.scopes import is_legacy_private_entry
-
-        stray = [f for f in unprocessed if not is_legacy_private_entry(f)]
+        # Scoped facts have no private evidence targets. Keep even unmarkable
+        # rows out of the private prompt, and dequeue those with identifiers.
         if stray:
-            # Unconditionally filter nonlegacy rows from batches, including unmarkable rows without IDs:
-            # they must never enter legacy-only Stage-2 prompts (cross-boundary leakage).
-            unprocessed = [
-                f for f in unprocessed if is_legacy_private_entry(f)
-            ]
             stray_ids = [f['id'] for f in stray if f.get('id')]
             _facts_facade.logger.info(
                 "[FactStore] %s: Stage-2 出队 %d 条非 legacy fact"
@@ -609,17 +620,23 @@ class SignalsMixin:
                 lanlan_name, len(stray), len(stray) - len(stray_ids),
             )
             if stray_ids:
-                await self.amark_signal_processed(lanlan_name, stray_ids)
+                if handoff is None:
+                    await self.amark_signal_processed(lanlan_name, stray_ids, legacy_private=False)
+                else:
+                    async with self._get_persist_alock(lanlan_name):
+                        await self.amark_signal_processed(
+                            lanlan_name, stray_ids, commit=handoff.commit_judgment, legacy_private=False,
+                        )
         # Defense in depth: dequeue pre-existing weak clues (importance < 5)
         # without invoking the Stage-2 thinking LLM. Re-verify importance < 5
         # under the persist lock so a concurrent dedup promotion to >= 5 cannot
         # have its reopened signal_processed=False overwritten back to True.
-        weak_clues = [f for f in unprocessed if safe_importance(f, 5) < 5]
         if weak_clues:
-            unprocessed = [f for f in unprocessed if safe_importance(f, 5) >= 5]
             weak_ids = [f['id'] for f in weak_clues if f.get('id')]
             if weak_ids:
-                await self._amark_weak_clues_signal_processed(lanlan_name, weak_ids)
+                await self._amark_weak_clues_signal_processed(
+                    lanlan_name, weak_ids, **({'commit': handoff.commit_judgment} if handoff else {}),
+                )
         if not unprocessed:
             return [], []
 
@@ -659,8 +676,15 @@ class SignalsMixin:
         sources = {row['id']: (row.get('entity'), list(row.get('source_message_ids') or []))
                    for row in batch if row.get('id')}
         fresh = [f for f in batch if any(f.get('id') not in o.get('covered_fact_ids', ()) for o in existing_observations)]
+        batch_ids = [fact['id'] for fact in batch if fact.get('id')]
+        if batch_subjects is not None:
+            # No vote is a valid decision. Retain the identity of every candidate,
+            # including facts already covered by the targets and omitted from fresh.
+            batch_subjects.update((fid, entity) for fid, (entity, _) in sources.items())
         if not fresh:
-            return [], list(sources)
+            return [], batch_ids
+        if handoff is not None:
+            await handoff.check_current()
         signals = await self._allm_detect_signals(
             lanlan_name, fresh, existing_observations,
         )
@@ -673,9 +697,7 @@ class SignalsMixin:
                 signal['source_fact_subject'], signal['source_message_ids'] = sources[signal['source_fact_id']]
 
         # Caller still marks only after every returned signal dispatch succeeds.
-        return signals, [
-            fact['id'] for fact in batch if fact.get('id')
-        ]
+        return signals, batch_ids
 
     async def extract_facts(
         self,
@@ -689,6 +711,7 @@ class SignalsMixin:
         reconciled_facts: list[dict] | None = None,
         conversation_at: datetime | None = None,
         label_own_words: bool = False,
+        handoff=None,
     ) -> list[dict]:
         """Stage-1-only backward-compat entry.
 
@@ -767,11 +790,13 @@ class SignalsMixin:
                     # back, and records progress the way a non-empty one does.
                     drained: list[dict] = []
                     await self._apersist_new_facts(lanlan_name, [], source_messages=messages, progress_pass='a',
-                                                   source_accepted=drained)
+                                                   source_accepted=drained, handoff=handoff)
                     # Brought-back candidates join the pinned section as they would have.
-                    await self._aadmit_pinned_candidates(lanlan_name, drained, conversation_at=conversation_at)
-                else:
-                    await self.arecord_extraction_progress(lanlan_name, 'a', messages)
+                    await self._aadmit_pinned_candidates(
+                        lanlan_name, drained, conversation_at=conversation_at, handoff=handoff,
+                    )
+            # None is a failed extraction. Preserve the legacy empty return
+            # without telling other devices these messages have been read.
             return []
         source_accepted: list[dict] = []
         created = await self._apersist_new_facts(
@@ -781,12 +806,12 @@ class SignalsMixin:
             reconciled_facts=reconciled_facts,
             source_messages=messages,
             source_accepted=source_accepted,
-            progress_pass='a',
+            progress_pass='a', handoff=handoff,
         )
         if memory_subject is None:
             # Private chat only: the pinned section renders into the private
             # prompt, so scoped (group / member) content must never enter it.
             await self._aadmit_pinned_candidates(
-                lanlan_name, source_accepted, conversation_at=conversation_at,
+                lanlan_name, source_accepted, conversation_at=conversation_at, handoff=handoff,
             )
         return created

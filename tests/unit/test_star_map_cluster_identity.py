@@ -75,7 +75,7 @@ class _Host:
         return build_star_map(NAME, memory_dir=self.root)
 
     async def label(
-        self, reply: dict, *, force: bool, now: datetime = T0, language: str = "zh-CN", meanwhile=None,
+        self, reply: dict, *, force: bool, now: datetime = T0, language: str = "zh-CN", meanwhile=None, commit=None,
     ) -> dict:
         """``meanwhile`` runs while the model call is in flight."""
         from memory.analytics import star_map
@@ -92,7 +92,7 @@ class _Host:
             patch.object(star_map, "create_chat_llm_async", AsyncMock(return_value=llm)),
         ):
             return await star_map.alabel_star_map_clusters(
-                NAME, language=language, config_manager=self.cm, force=force, now=now,
+                NAME, language=language, config_manager=self.cm, force=force, now=now, commit=commit,
             )
 
 
@@ -349,7 +349,8 @@ async def test_background_run_still_waits_for_a_memory_change(host, language):
 
 
 @pytest.mark.asyncio
-async def test_late_background_result_does_not_undo_a_manual_refresh(host):
+@pytest.mark.parametrize("guard", ["absent", "current", "retired"])
+async def test_late_background_result_does_not_undo_a_manual_refresh(host, guard):
     host.save_facts(_topics(t0=9, t1=8))
     await host.label(NAMED, force=True)
     host.save_facts(_topics(t0=9, t1=8, t2=3))
@@ -359,8 +360,15 @@ async def test_late_background_result_does_not_undo_a_manual_refresh(host):
         reply = {"0": {"title": "早晨拿铁"}, "1": {"title": "周五影院"}, "2": {"title": "像素农场"}}
         await host.label(reply, force=True, now=later + timedelta(seconds=5))
 
-    res = await host.label({"2": {"title": "深夜游戏"}}, force=False, now=later, meanwhile=_manual)
-    assert (res["skipped"], res["reason"]) == (True, "superseded")
+    async def commit(write):
+        return None if guard == "retired" else await write()
+
+    res = await host.label(
+        {"2": {"title": "深夜游戏"}}, force=False, now=later, meanwhile=_manual,
+        commit=None if guard == "absent" else commit,
+    )
+    reason = "publication_changed" if guard == "retired" else "superseded"
+    assert (res["skipped"], res["reason"]) == (True, reason)
     assert host.cache()["labels"] == {"0": "早晨拿铁", "1": "周五影院", "2": "像素农场"}
 
 

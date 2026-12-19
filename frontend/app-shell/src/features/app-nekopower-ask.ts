@@ -407,7 +407,7 @@ export function init(): void {
      * `wording` / `subject` / `detail` via the active frontend locale pack, falling back
      * to the backend single-language English `line`. With whether that line leaves part
      * of the command or path out (`line_cut`).
-     * The same as `saidHere` in frontend/react-neko-chat/src/NekoPowerAskBlock.tsx: what is
+     * The same as `saidHere` in frontend/react-neko-chat/src/messages/blocks/NekoPowerAskBlock.tsx: what is
      * changed in one is changed in the other.
      */
     function saidHere(asked: AgentQuestion) {

@@ -89,7 +89,7 @@ window.__NEKO_MULTI_WINDOW__ === true
 
 - Live2D：`static/live2d/live2d-core.js` 的 `_startIdleFpsGovernor()` 定时探测有没有动作播放、说话、拖拽，没有就降到 `LIVE2D_IDLE_FPS`，有活动再升回配置帧率。`static/frame-pacing.js` 只在 Electron pet 窗口生效，配置帧率明显低于刷新率时改用定时器驱动。
 - compact surface 的定位循环（`scheduleCompactMinimizeBallTracking`）：拖拽 / 缩放期间每帧同步，静止后再跑几帧就停，有变化时由调用方重新触发。
-- `frontend/react-neko-chat/src/useFocusGlow.ts`：数值衰减到底后停掉 `requestAnimationFrame`，下次有新值再启动。呼吸效果是 CSS 关键帧，不需要 JS 每帧重写同一个值。
+- `frontend/react-neko-chat/src/ui/useFocusGlow.ts` 使用 `setTimeout` 驱动凝神光晕，最高每秒 30 次。在数值停止衰减且没有呼吸动画时停止调度，收到新值后再更新。
 
 判断要不要常驻循环：只有「没有事件可订阅的连续状态」（时间流逝、模型屏幕位置、音频振幅）才需要轮询，而且要有停下来的条件。能用 `resize` / `ResizeObserver` / 自定义布局事件的，不要用每帧 `getBoundingClientRect`。
 

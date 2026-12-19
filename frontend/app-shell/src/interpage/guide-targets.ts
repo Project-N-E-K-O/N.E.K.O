@@ -8,7 +8,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '../../../shared-yui-guide/geometry';
+import { guideTargetCenter, measureGuideTarget, spotlightBounds } from '@neko/shared-yui-guide/geometry';
 import type {
     InterpagePoint,
     InterpageRuntime,
