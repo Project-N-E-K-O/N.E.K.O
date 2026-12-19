@@ -458,7 +458,7 @@ async def api_key_settings(request: Request):
 
 
 # Marker header the desktop shell checks before loading the settings page
-# (lanlan_frd src/main/settings-web-bridge.js, SETTINGS_WEB_PAGE_HEADER/MARKER).
+# (lanlan_frd src/main/settings/settings-web-bridge.js, SETTINGS_WEB_PAGE_HEADER/MARKER).
 SETTINGS_WINDOW_PAGE_HEADER = "X-Neko-Page"
 SETTINGS_WINDOW_PAGE_MARKER = "settings-window"
 

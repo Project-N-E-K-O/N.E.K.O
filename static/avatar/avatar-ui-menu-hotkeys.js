@@ -80,7 +80,7 @@
     }
 
     // ── 动作 ────────────────────────────────────────────────
-    // 顺序、名字、说明照壳原来那页（settings.js 的 HOTKEY_ACTIONS，文案在 src/main/tray-menu-locales.js 的 hotkey*）。
+    // 顺序、名字、说明照壳原来那页（settings.js 的 HOTKEY_ACTIONS，文案在 src/main/i18n/tray-menu-locales.js 的 hotkey*）。
     // 引导移动键单独一张卡：它只在她的窗口里生效，不归「全局快捷键」的总开关管
     const GUIDED = 'vrmGuidedMovement';
     const GLOBAL_ACTIONS = [
