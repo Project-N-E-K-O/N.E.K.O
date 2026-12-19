@@ -37,12 +37,6 @@
     -webkit-app-region: no-drag;
 }
 
-/* Detached export previews have a dark title bar in both app themes. */
-.neko-window-controls.chat-export-child-window-controls {
-    --neko-window-control-color: #fff;
-    --neko-window-control-group-background: rgba(255, 255, 255, 0.1);
-}
-
 .neko-window-actions .neko-window-controls {
     margin-left: 0;
 }

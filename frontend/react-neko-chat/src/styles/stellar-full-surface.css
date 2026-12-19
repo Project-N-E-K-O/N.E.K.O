@@ -1003,21 +1003,3 @@
   outline-offset: 2px;
   box-shadow: none;
 }
-
-/* 悬浮提示条：实底纸面，透明桌面窗内禁用 backdrop-filter 避免合成器伪影 */
-:root:root .neko-chat-tooltip {
-  border-radius: var(--nk-r-row);
-  border: var(--nk-stroke) solid var(--nk-line-strong);
-  background: var(--nk-surface-solid);
-  color: var(--nk-ink);
-  box-shadow: var(--nk-shadow-2);
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-:root:root .neko-chat-tooltip::after {
-  border-color: var(--nk-line-strong);
-  background: var(--nk-surface-solid);
-}

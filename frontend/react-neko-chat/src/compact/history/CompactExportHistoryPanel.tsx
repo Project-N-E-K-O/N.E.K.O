@@ -1104,7 +1104,7 @@ export default function CompactExportHistoryPanel({
                         <div className="compact-export-history-meta">
                           <span className="compact-export-history-author">{message.author}</span>
                           <span className="compact-export-history-time">{message.time}</span>
-                          {failed ? <span className="compact-export-history-status">{failedStatusLabel}</span> : null}
+                          {failed ? <span className="compact-export-history-status"><NekoIcon name="warning" className="nk-icon--xs" />{failedStatusLabel}</span> : null}
                           {streaming ? <span className="compact-export-history-status">...</span> : null}
                         </div>
                         <div className="compact-export-history-content">

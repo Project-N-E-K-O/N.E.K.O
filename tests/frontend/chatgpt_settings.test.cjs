@@ -70,7 +70,7 @@ const signedIn = {accounts: [{id: 'account-12345678', email: 'demo@example.test'
 test('active account labels use text content and status requests are local/no-store', async () => {
     const ui = surface({...signedIn, accounts: [{id: signedIn.active, email: '<img src=x onerror=alert(1)>'}]});
     await flush();
-    assert.match(ui.nodes.account.options[0].textContent, /<img.*12345678.*✓/);
+    assert.match(ui.nodes.account.options[0].textContent, /<img.*12345678.*in use$/);
     assert.equal(ui.nodes.account.value, signedIn.active);
     assert.equal(ui.calls[0].options.cache, 'no-store');
     assert.equal(ui.calls[0].options.headers['Content-Type'], 'application/json');

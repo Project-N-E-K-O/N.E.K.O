@@ -5232,16 +5232,11 @@ describe('App', () => {
     );
   });
 
-  it('uses light tooltip bubbles by default and dark bubbles only in dark mode', () => {
-    expect(compactChatStyles).toMatch(
-      /\.neko-chat-tooltip\s*\{[\s\S]*?linear-gradient\(145deg, rgba\(255, 255, 255, 0\.97\), rgba\(232, 246, 255, 0\.96\)\)[\s\S]*?color: rgba\(43, 72, 96, 0\.96\);/,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-theme="dark"\] \.neko-chat-tooltip\s*\{[\s\S]*?rgba\(13, 24, 37, 0\.96\)[\s\S]*?color: rgba\(244, 250, 255, 0\.98\);/,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-theme="dark"\] \.neko-chat-tooltip::after\s*\{[\s\S]*?background: rgba\(20, 34, 49, 0\.98\);/,
-    );
+  it('paints tooltip bubbles from the shared theme variables, with no separate dark rules', () => {
+    const rule = compactChatStyles.match(/\n\.neko-chat-tooltip\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(rule).toContain('background: var(--nk-surface-solid);');
+    expect(rule).toContain('color: var(--nk-ink);');
+    expect(compactChatStyles).not.toContain('[data-theme="dark"] .neko-chat-tooltip');
     // 轮盘自己那套提示气泡没了
     expect(compactChatStyles).not.toContain('.compact-input-tool-tooltip');
   });

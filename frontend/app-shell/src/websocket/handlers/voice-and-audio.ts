@@ -278,7 +278,7 @@ export function createVoiceAndAudioHandlers(services: WebSocketServices) {
         // -------- screen_share_error --------
         screen_share_error(response) {
             var translatedMsg = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
-            if (typeof window.showStatusToast === 'function') window.showStatusToast(translatedMsg, 4000);
+            if (typeof window.showStatusToast === 'function') window.showStatusToast(translatedMsg, 4000, { kind: 'error' });
 
             if (typeof window.teardownScreenSharing === 'function') window.teardownScreenSharing();
 

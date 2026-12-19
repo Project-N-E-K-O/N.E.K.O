@@ -1,141 +1,277 @@
-/* 聊天导出预览窗口的底样式：标题栏、标题字、关闭按钮。
-   这个窗口是 frontend/app-shell/src/chat/app-chat-export.ts 用脚本写出来的，以前借 AI 服务页（api_key_settings.css）的旧样式。
-   那一页换了新样子，这里把当时真正用到的规则原样留一份，窗口的样子不变。
-   加载顺序也照旧：排在 index.css、window_controls.css、dark-mode.css 前面，后面几份会盖掉其中一部分。 */
-:root {
-    --text-blue: #40C5F1;
-}
+/* =====================================================================
+   导出对话预览窗口（frontend/app-shell/src/chat/app-chat-export.ts 用脚本写出来的独立窗口）
+   ---------------------------------------------------------------------
+   和别的独立页一样：neko-ui.css、window_controls.css、neko-page.css 打底（body.nk.nk-standalone-page，
+   整窗冰晶 / 暗玻璃，页头晴空 / 夜空），本文件只写这一页自己的版面。
+   左边挑消息，右边上面选格式、下面看成品；成品图和 Markdown 文档是要导出的内容，画风由导出代码自己定，不归这里管。
+   「在窗口中打开」弹出的子窗口只用最后一节的标题栏。
+   ===================================================================== */
 
-html,
-body {
+body.chat-export-window {
     height: 100vh;
     height: 100dvh;
-    min-height: 100vh;
-    max-height: 100vh;
-    max-height: 100dvh;
-    width: 100%;
-    margin: 0;
-    padding: 0;
-    background: #e1f4ff;
-    color: #222;
-    font-family: 'Segoe UI', Arial, sans-serif;
     overflow: hidden;
+}
+
+/* 独立窗口里没有遮罩；元素留着，桌面壳按它判断窗口里有没有盖着东西 */
+.chat-export-preview-backdrop { display: none; }
+
+.chat-export-preview-panel {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template:
+        "head head" auto
+        "pick opts" auto
+        "pick body" minmax(0, 1fr)
+        "foot foot" auto / minmax(240px, 312px) minmax(0, 1fr);
+    column-gap: var(--nk-s-5);
+    outline: none;
+}
+
+.chat-export-preview-header { grid-area: head; }
+.chat-export-preview-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ---------- 左：挑消息 ---------- */
+.chat-export-selection-section {
+    grid-area: pick;
     display: flex;
     flex-direction: column;
+    min-height: 0;
+    width: auto;
+    margin: var(--nk-s-5) 0 0 var(--nk-s-6);
+    padding: 14px 10px 10px;
 }
 
-body .container-header {
-    background: linear-gradient(to right, #4BD4FD, #17A7FF);
-    padding: 18px 24px;
+.chat-export-selection-toolbar {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-radius: 0;
+    flex-wrap: wrap;
+    flex: none;
+    gap: 6px;
+    padding: 0 6px 12px;
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.chat-export-selection-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding-top: 6px;
+    overflow-y: auto;
+}
+
+.chat-export-selection-row {
     position: relative;
-    top: 0;
-    z-index: 100;
-    flex: 0 0 auto;
-    -webkit-app-region: drag;
-}
-
-/* 标题栏能拖动窗口；里面能点的要排除 */
-.container-header .close-btn {
-    -webkit-app-region: no-drag;
-}
-
-.container-header h2 {
-    margin: 0;
-    font-size: clamp(0.9rem, 2.5vw, 1.5rem);
-    font-weight: 600;
-    position: relative;
-    font-family: 'Comic Neue', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
-    letter-spacing: 1px;
-    color: transparent;
-    white-space: nowrap;
-    --button-text-stroke-color: #22b3ff;
-}
-
-.container-header h2::before {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    z-index: -1;
-    color: var(--button-text-stroke-color);
-    -webkit-text-stroke: 1px var(--button-text-stroke-color);
-    text-shadow:
-    2px 0 0 var(--button-text-stroke-color),
-    0 2px 0 var(--button-text-stroke-color),
-    -2px 0 0 var(--button-text-stroke-color),
-    0 -2px 0 var(--button-text-stroke-color),
-    1.4px 1.4px 0 var(--button-text-stroke-color),
-    -1.4px 1.4px 0 var(--button-text-stroke-color),
-    1.4px -1.4px 0 var(--button-text-stroke-color),
-    -1.4px -1.4px 0 var(--button-text-stroke-color),
-    1.8px 0.8px 0 var(--button-text-stroke-color),
-    -1.8px 0.8px 0 var(--button-text-stroke-color),
-    1.8px -0.8px 0 var(--button-text-stroke-color),
-    -1.8px -0.8px 0 var(--button-text-stroke-color),
-    0.8px 1.8px 0 var(--button-text-stroke-color),
-    -0.8px 1.8px 0 var(--button-text-stroke-color),
-    0.8px -1.8px 0 var(--button-text-stroke-color),
-    -0.8px -1.8px 0 var(--button-text-stroke-color),
-    1px 0 0 var(--button-text-stroke-color),
-    -1px 0 0 var(--button-text-stroke-color),
-    0 1px 0 var(--button-text-stroke-color),
-    0 -1px 0 var(--button-text-stroke-color);
-    white-space: nowrap;
-}
-
-.container-header h2::after {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    z-index: 10;
-    background: linear-gradient(to bottom, #96e8ff, #e3f4ff, #ffffff);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    text-shadow: none;
-    white-space: nowrap;
-}
-
-.close-btn {
-    background: transparent;
-    border: none;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 8px;
+    border-radius: var(--nk-r-row);
     cursor: pointer;
-    padding: 4px;
+    transition: background-color var(--nk-t-base) ease;
+}
+.chat-export-selection-row:hover { background: var(--nk-primary-soft); }
+.chat-export-selection-row:has(:focus-visible) { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
+/* 真的 checkbox 盖满整行、看不见，看到的是旁边盖爪印的勾选框 */
+.chat-export-selection-checkbox {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+}
+.chat-export-selection-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.chat-export-selection-meta { display: flex; align-items: baseline; gap: 10px; min-height: 20px; }
+.chat-export-selection-author {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.chat-export-selection-time { flex: none; color: var(--nk-ink-2); font: var(--nk-type-value); }
+.chat-export-selection-preview {
+    overflow: hidden;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ---------- 右上：格式 ---------- */
+.chat-export-preview-controls {
+    grid-area: opts;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: var(--nk-s-5) var(--nk-s-6) 0 0;
+}
+.chat-export-image-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.chat-export-preview-controls .nk-seg { flex-wrap: wrap; }
+
+/* ---------- 右下：成品 ---------- */
+.chat-export-preview-body {
+    grid-area: body;
+    position: relative;
+    display: flex;
+    min-height: 0;
+    margin: 14px var(--nk-s-6) 0 0;
+    border: var(--nk-stroke) solid var(--nk-line);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-sunken);
+    overflow: hidden;
+}
+
+.chat-export-preview-frame { flex: 1 1 0; width: 100%; min-height: 0; border: 0; }
+
+.chat-export-preview-image-wrap {
+    flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: transform 0.2s ease, opacity 0.2s ease;
-    opacity: 0.9;
+    padding: 20px;
+    overflow: auto;
 }
-
-.close-btn img {
-    width: 32px;
-    height: 32px;
-    object-fit: contain;
+.chat-export-preview-image {
     display: block;
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: var(--nk-r-mark);
+    box-shadow: var(--nk-shadow-2);
 }
 
-.close-btn:hover:not(:disabled) {
-    transform: scale(1.1);
-    opacity: 1;
+.chat-export-preview-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: var(--nk-surface-sunken);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-track);
+    text-align: center;
+    pointer-events: none;
 }
 
-.close-btn:active:not(:disabled) {
-    transform: scale(0.95);
+/* ---------- 底栏 ---------- */
+.chat-export-preview-footer {
+    grid-area: foot;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 16px var(--nk-s-6) 18px;
 }
 
-h2 {
-    margin-top: 0;
-    font-size: 1.5rem;
-    color: var(--text-blue);
-    font-weight: 600;
+/* 按钮的字八种语言长短不一：只定最小高度 */
+:root .chat-export-preview-action.nk-btn { height: auto; min-height: 40px; padding-block: 10px; line-height: 1.25; white-space: normal; }
+
+/* ---------- 窄窗：上下排 ---------- */
+@media (max-width: 680px) {
+    .chat-export-preview-panel {
+        grid-template:
+            "head" auto
+            "pick" minmax(150px, 34vh)
+            "opts" auto
+            "body" minmax(0, 1fr)
+            "foot" auto / minmax(0, 1fr);
+    }
+    .chat-export-selection-section { margin: var(--nk-s-4) var(--nk-s-4) 0; }
+    .chat-export-preview-controls { margin: var(--nk-s-3) var(--nk-s-4) 0; }
+    .chat-export-preview-body { margin: var(--nk-s-3) var(--nk-s-4) 0; }
+    .chat-export-preview-footer { padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-4); }
+}
+
+/* =====================================================================
+   「在窗口中打开」的子窗口：桌面端是无边框窗口，标题栏自己画
+   ---------------------------------------------------------------------
+   窗口里是用户要导出的成品，所以只有标题栏跟主题走，正文的样子由导出的文档自己定。
+   ===================================================================== */
+.chat-export-child-bar {
+    --nk-ink: var(--nk-ink-sky);
+    --nk-ink-2: var(--nk-ink-sky-2);
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    box-sizing: border-box;
+    height: 44px;
+    padding: 0 10px 0 18px;
+    border-bottom: 1px solid var(--nk-line);
+    background: var(--nts-topbar-bg, var(--nk-glass-sky));
+    color: var(--nk-ink);
+    user-select: none;
+    -webkit-app-region: drag;
+}
+.chat-export-child-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    font: var(--nk-type-card);
+    letter-spacing: var(--nk-type-card-track);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.chat-export-child-title::before {
+    content: "";
+    flex: none;
+    width: 16px;
+    height: 16px;
+    background: var(--nk-star);
+    -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+            mask: var(--nk-star-mask) center / contain no-repeat;
+    filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim));
+}
+.chat-export-child-bar .neko-window-controls {
+    --neko-window-control-color: var(--nts-topbar-text, var(--nk-ink-sky-2));
+    --neko-window-control-group-background: transparent;
+    --neko-window-control-group-border: transparent;
+    --neko-window-control-hover-background: var(--nk-primary-soft);
+    gap: 6px;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+}
+.chat-export-child-bar .neko-window-controls .neko-window-control-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+}
+body.chat-export-child-image {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-height: 100vh;
+    margin: 0;
+    padding: 60px 16px 16px;
+    background: var(--nk-bg);
+}
+.chat-export-child-image > img { display: block; max-width: 100%; max-height: calc(100vh - 76px); }
+
+/* 子窗口里的 Markdown 成品：样式库整页不让选字，正文要能拖选复制 */
+.preview-wrap {
+    -webkit-user-select: text;
+    user-select: text;
 }

@@ -632,7 +632,11 @@ export function createStatusHandlers(
             if (typeof window.showStatusToast === 'function') window.showStatusToast(
                 translatedMessage,
                 (isPolicyViolation || isStickyInfo || isSummaryAlert) ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
-                { important: isCriticalError, priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined) }
+                {
+                    important: isCriticalError,
+                    priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined),
+                    kind: window.statusMessageKind ? window.statusMessageKind(response.message) : undefined
+                }
             );
 
             if (isPolicyViolation && translatedMessage) {

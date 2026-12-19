@@ -2,6 +2,8 @@
  * Optional fields describe the portions consumed by each page, including older
  * hosts that only publish part of a snapshot. Keep runtime checks at the edge.
  */
+import type { NekoIconsApi } from '../foundation/neko-icons-types';
+
 export type VisitSide = 'host' | 'guest';
 export type VisitMode = 'model' | 'cat';
 export type Recipient = 'own_cat' | 'guest_cat';
@@ -371,6 +373,7 @@ export interface VisitChatContext {
 /** The browser and Electron pages install these independently. Only consume the
  * ports this feature actually uses, without inheriting loosely typed globals. */
 export interface VisitWindow extends Pick<Window, 'location' | 'addEventListener' | 'dispatchEvent'> {
+    NekoIcons?: NekoIconsApi;
     reactChatWindowHost?: ChatHost;
     __nekoForceInteractive?: boolean;
     __nekoForceInteractiveLeaseState?: { count: number; restore: boolean };
