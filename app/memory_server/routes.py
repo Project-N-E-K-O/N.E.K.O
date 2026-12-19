@@ -565,6 +565,11 @@ def _locale_identity(name: str) -> tuple[object | None, int | None]:
     return _published_locale_identities.get(name), review._capture_character_admission_generation(name)
 
 
+def published_character_identity(name: str) -> tuple[object | None, int | None]:
+    """Snapshot the publication token and this process's recent-file generation."""
+    return _locale_identity(validate_lanlan_name(name))
+
+
 def _replace_locale_identity(name: str) -> None:
     # Explicit publication can reuse a name even if the recent-file generation
     # in this process never changed (the rename happened in Main).

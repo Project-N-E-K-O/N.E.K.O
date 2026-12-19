@@ -374,6 +374,9 @@ class CharacterLifecycleGate:
 
         # Active release depth per character (pure lifecycle-gate metadata).
         self._releasing_counts: dict[str, int] = {}
+        # Only bounded background commits participate here. Unlike foreground
+        # requests they must retire even on a release without a publication hold.
+        self._periodic_writes: dict[str, set[asyncio.Future[None]]] = {}
 
         # Lazily compiled path-write rules derived from app.routes metadata.
         # Cache hits validate only O(routers/mounts) container watches with zero
@@ -759,6 +762,40 @@ class CharacterLifecycleGate:
             checker = self._periodic_write_admitted_binding.get()
             return bool(checker(lanlan_name))
         return self._get_task_registry().is_periodic_write_admitted(lanlan_name)
+
+    @contextmanager
+    def periodic_write(self, name: str) -> Iterator[bool]:
+        """Register a commit before its first await. Keep it until physical I/O ends.
+
+        Admission, registration and release run on the same event loop. Callers
+        must shield worker-backed transactions through cancellation and must
+        never hold this lease across model calls or the whole periodic scan.
+        """
+        key = self._validate_character_name(name)
+        if self._releasing_counts.get(key) or not self.is_periodic_write_admitted(name):
+            yield False
+            return
+        done = asyncio.get_running_loop().create_future()
+        active = self._periodic_writes.setdefault(key, set())
+        active.add(done)
+        try:
+            yield True
+        finally:
+            active.remove(done)
+            if not active:
+                self._periodic_writes.pop(key)
+            done.set_result(None)
+
+    async def wait_for_periodic_writes(self, name: str, deadline: float) -> bool:
+        """Called after retirement. A timeout must not cancel a writer or its signal."""
+        pending = self._periodic_writes.get(name)
+        if not pending:
+            return True
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return False
+        _, unfinished = await asyncio.wait(tuple(pending), timeout=remaining)
+        return not unfinished
 
     def is_in_admitted_context(self, lanlan_name: str) -> bool:
         """Return whether the current task holds an active admission lease."""

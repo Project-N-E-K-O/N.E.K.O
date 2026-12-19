@@ -167,7 +167,9 @@ async def test_the_organizer_judges_waiting_facts_without_a_conversation_of_its_
     monkeypatch.setattr(signal_extraction.runtime, 'persona_manager', object())
     dispatched = AsyncMock(side_effect=lambda name, signals, source: calls.append(('dispatch', signals)) or True)
     monkeypatch.setattr(signal_extraction, '_adispatch_evidence_signals', dispatched)
-    monkeypatch.setattr(signal_extraction, '_publish_extraction', lambda name: calls.append(('publish', name)))
+    async def begin(store, name):
+        return SimpleNamespace(check_current=AsyncMock(), schedule=AsyncMock(side_effect=lambda: calls.append(('publish', name))))
+    monkeypatch.setattr('app.memory_server.extraction_handoff.begin_extraction', begin)
 
     await signal_extraction._judge_pending(NAME)
     assert calls == [] and not store.adetect_pending_signals.called

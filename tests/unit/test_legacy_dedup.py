@@ -127,7 +127,7 @@ def memory(tmp_path, monkeypatch):
     from app.memory_server import legacy_dedup as runner
     monkeypatch.setattr(runner, '_decode', _vectors({'old': [1.0, 0.0], 'dup': [0.9, 0.4359],
                                                      'yes': [0.0, 1.0], 'no': [0.05, 0.9987]}))
-    monkeypatch.setattr('app.memory_server.long_term_sync.queue_capture_after_extraction', lambda name: None)
+    monkeypatch.setattr('app.memory_server.long_term_sync.aqueue_capture_after_extraction', AsyncMock(return_value=None))
     return tmp_path / NAME, facts
 
 
@@ -450,7 +450,7 @@ async def test_the_mark_is_owed_for_publishing_before_it_is_written(memory, monk
     directory, facts = memory
     await _seed(directory, facts)
     owed = []
-    monkeypatch.setattr('app.memory_server.long_term_sync.queue_capture_after_extraction', lambda name: owed.append(name))
+    monkeypatch.setattr('app.memory_server.long_term_sync.aqueue_capture_after_extraction', AsyncMock(side_effect=owed.append))
     from utils import file_utils
     real = file_utils.atomic_write_json
 
@@ -475,7 +475,7 @@ async def test_a_restore_travels_as_a_live_fact_and_happens_once(memory):
         'status': 'superseded', 'archivedAt': 1, 'supersededById': 'old'}} if row['id'] == 'dup' else row)
     owed = []
     from app.memory_server import long_term_sync as lts
-    lts.queue_capture_after_extraction = lambda name: owed.append(name)
+    lts.aqueue_capture_after_extraction = AsyncMock(side_effect=owed.append)
     assert await runner.restore(NAME) == 1 and owed == [NAME]
     [back] = [row for row in facts._facts[NAME] if row.get('restored_from') == 'dup']
     assert '_sync_metadata' not in back
@@ -569,7 +569,7 @@ async def test_a_publish_is_asked_for_again_until_the_server_confirms_the_mark(m
     await _seed(directory, facts)
     await _run(_Model([]))
     owed = []
-    monkeypatch.setattr(lts, 'queue_capture_after_extraction', lambda name: owed.append(name))
+    monkeypatch.setattr(lts, 'aqueue_capture_after_extraction', AsyncMock(side_effect=owed.append))
     confirmed = {}
     import threading
     threads = []

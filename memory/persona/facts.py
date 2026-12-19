@@ -16,8 +16,8 @@
 
 from __future__ import annotations
 
-
 import asyncio
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 import hashlib
 import json
@@ -1109,6 +1109,7 @@ class FactsMixin:
 
     async def aincrement_sub_zero(
         self, name: str, entity_key: str, entry_id: str, now: datetime,
+        *, view_current: Callable[[], Awaitable[bool]] | None = None,
     ) -> int | None:
         """Increment one persona entry's `sub_zero_days` via EVT_PERSONA_EVIDENCE_UPDATED.
 
@@ -1124,6 +1125,8 @@ class FactsMixin:
             )
 
         async with self._get_alock(name):
+            if view_current is not None and not await view_current():
+                return None
             persona = await self._aensure_persona_locked(name)
             section = persona.get(entity_key)
             if not isinstance(section, dict):
@@ -1186,6 +1189,7 @@ class FactsMixin:
 
     async def aarchive_persona_entry(
         self, name: str, entity_key: str, entry_id: str, *, skip_pinned: bool = False,
+        view_current: Callable[[], Awaitable[bool]] | None = None,
     ) -> bool:
         """Move one persona entry from main view to a sharded archive file.
 
@@ -1211,6 +1215,8 @@ class FactsMixin:
             )
 
         async with self._get_alock(name):
+            if view_current is not None and not await view_current():
+                return False
             persona = await self._aensure_persona_locked(name)
             section = persona.get(entity_key)
             if not isinstance(section, dict):

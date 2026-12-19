@@ -97,10 +97,10 @@ async def _publish_marker(name):
             atomic_write_json(state_path, state, ensure_ascii=False, indent=2)
 
     from memory.recent import _await_recent_mutation_to_completion
-    from .long_term_sync import queue_capture_after_extraction
+    from .long_term_sync import aqueue_capture_after_extraction
     # The capture is owed before the mark lands: a process that exits in between
     # still publishes it after restart, while the mark alone would look done here.
-    queue_capture_after_extraction(name)
+    await aqueue_capture_after_extraction(name)
     # Same lock as facts and extraction progress, which share this file.
     async with runtime.fact_store._get_persist_alock(name):
         await _await_recent_mutation_to_completion(save)
@@ -124,7 +124,7 @@ async def _owe_until_confirmed(name, directory):
     except Exception:  # noqa: BLE001 - the next idle round asks again
         return
     if confirmed is not None and int(confirmed.get(legacy_dedup.MAINTENANCE_KEY) or 0) < local:
-        long_term_sync.queue_capture_after_extraction(name)
+        await long_term_sync.aqueue_capture_after_extraction(name)
 
 
 async def _arbitrate(name, batch, rows):
@@ -404,6 +404,6 @@ async def restore(name):
     if added:
         marker = {**marker, 'restored': sorted(done | {row['restored_from'] for row in added})}
         await asyncio.to_thread(_save_marker, directory, marker)
-        from .long_term_sync import queue_capture_after_extraction
-        queue_capture_after_extraction(name)
+        from .long_term_sync import aqueue_capture_after_extraction
+        await aqueue_capture_after_extraction(name)
     return len(added)

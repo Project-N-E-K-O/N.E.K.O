@@ -483,7 +483,7 @@ class SignalsMixin:
     async def aextract_facts_and_detect_signals(
         self, lanlan_name: str, messages: list,
         reflection_engine=None, persona_manager=None,
-        *, conversation_at: datetime | None = None, judge: bool = True,
+        *, conversation_at: datetime | None = None, judge: bool = True, handoff=None,
     ) -> tuple[list[dict], list[dict], list[str]]:
         """Two-stage extraction (RFC §3.4.2) with drain semantics.
 
@@ -541,13 +541,13 @@ class SignalsMixin:
         source_accepted: list[dict] = []
         persisted_this_round = await self._apersist_new_facts(
             lanlan_name, extracted, source_messages=messages, source_accepted=source_accepted,
-            progress_pass='a',
+            progress_pass='a', handoff=handoff,
         )
         # The pre-dedup result, not the persisted rows: a fact that dedup folded into
         # an existing one still has to renew its pinned entry. Candidates rejected by
         # the source checks (for example a retired assertion) never reach it.
         await self._aadmit_pinned_candidates(
-            lanlan_name, source_accepted, conversation_at=conversation_at,
+            lanlan_name, source_accepted, conversation_at=conversation_at, handoff=handoff,
         )
 
         if not judge:
@@ -689,6 +689,7 @@ class SignalsMixin:
         reconciled_facts: list[dict] | None = None,
         conversation_at: datetime | None = None,
         label_own_words: bool = False,
+        handoff=None,
     ) -> list[dict]:
         """Stage-1-only backward-compat entry.
 
@@ -767,11 +768,13 @@ class SignalsMixin:
                     # back, and records progress the way a non-empty one does.
                     drained: list[dict] = []
                     await self._apersist_new_facts(lanlan_name, [], source_messages=messages, progress_pass='a',
-                                                   source_accepted=drained)
+                                                   source_accepted=drained, handoff=handoff)
                     # Brought-back candidates join the pinned section as they would have.
-                    await self._aadmit_pinned_candidates(lanlan_name, drained, conversation_at=conversation_at)
-                else:
-                    await self.arecord_extraction_progress(lanlan_name, 'a', messages)
+                    await self._aadmit_pinned_candidates(
+                        lanlan_name, drained, conversation_at=conversation_at, handoff=handoff,
+                    )
+            # None is a failed extraction. Preserve the legacy empty return
+            # without telling other devices these messages have been read.
             return []
         source_accepted: list[dict] = []
         created = await self._apersist_new_facts(
@@ -781,12 +784,12 @@ class SignalsMixin:
             reconciled_facts=reconciled_facts,
             source_messages=messages,
             source_accepted=source_accepted,
-            progress_pass='a',
+            progress_pass='a', handoff=handoff,
         )
         if memory_subject is None:
             # Private chat only: the pinned section renders into the private
             # prompt, so scoped (group / member) content must never enter it.
             await self._aadmit_pinned_candidates(
-                lanlan_name, source_accepted, conversation_at=conversation_at,
+                lanlan_name, source_accepted, conversation_at=conversation_at, handoff=handoff,
             )
         return created

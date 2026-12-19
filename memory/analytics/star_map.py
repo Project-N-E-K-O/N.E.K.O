@@ -597,6 +597,7 @@ async def alabel_star_map_clusters(
     config_manager=None,
     force: bool = True,
     now: datetime | None = None,
+    commit=None,
 ) -> dict[str, Any]:
     """Generate and persist warm theme labels for Star Map clusters via summary tier.
 
@@ -679,6 +680,15 @@ async def alabel_star_map_clusters(
 
     prompt = template.replace("{CLUSTERS}", clusters_block)
 
+    async def persist(operation, *args):
+        # The periodic caller guards only the disk transaction. A model
+        # response can outlive the character for which it was requested.
+        async def write():
+            await asyncio.to_thread(operation, *args)
+            return True
+
+        return await write() if commit is None else await commit(write)
+
     try:
         clean_labels = await _arequest_cluster_labels(cm, prompt, clusters)
     except StarMapLabelModelNotConfigured:
@@ -690,7 +700,7 @@ async def alabel_star_map_clusters(
         # background hook does not retry it every day. The manual button
         # (force=True) ignores the mark.
         try:
-            await asyncio.to_thread(_record_label_failure_sync, char_dir, now_dt)
+            await persist(_record_label_failure_sync, char_dir, now_dt)
         except Exception as mark_exc:
             logger.debug("[StarMap] failed to record label failure for %s: %s", character_name, mark_exc)
         raise
@@ -701,7 +711,8 @@ async def alabel_star_map_clusters(
         "language": prompt_lang,
         "labels": clean_labels,
     }
-    await asyncio.to_thread(_write_label_cache_sync, char_dir, cache_payload)
+    if not await persist(_write_label_cache_sync, char_dir, cache_payload):
+        return {"skipped": True, "reason": "publication_changed", "labels": {}}
 
     refreshed = await abuild_star_map(character_name, memory_dir=memory_dir, now=now_dt)
     return {

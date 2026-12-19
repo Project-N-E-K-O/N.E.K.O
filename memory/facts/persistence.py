@@ -583,8 +583,13 @@ class PersistenceMixin:
                 )
 
     async def asave_facts(
-        self, name: str, *, _fact_lock_held: bool = False,
+        self, name: str, *, _fact_lock_held: bool = False, handoff=None,
     ) -> None:
+        if handoff is not None:
+            await handoff.commit_file(
+                f'memory/{name}/facts.json', self.save_facts, name, _fact_lock_held=_fact_lock_held,
+            )
+            return
         await _facts_facade.asyncio.to_thread(
             self.save_facts, name, _fact_lock_held=_fact_lock_held,
         )

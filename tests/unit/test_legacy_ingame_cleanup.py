@@ -96,7 +96,7 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(runtime, attr, val, raising=False)
 
     monkeypatch.setattr(organizer, "_gate", None)
-    monkeypatch.setattr("app.memory_server.long_term_sync.queue_capture_after_extraction", lambda name: None)
+    monkeypatch.setattr("app.memory_server.long_term_sync.aqueue_capture_after_extraction", AsyncMock(return_value=None))
     monkeypatch.setattr("app.memory_server.long_term_sync.confirmed_maintenance", lambda name: None)
 
     directory = tmp_path / NAME
@@ -1047,7 +1047,7 @@ async def test_incremental_cleanup_queues_sync_capture_even_when_maintenance_alr
     await env.facts.asave_facts(NAME)
 
     queued: list[str] = []
-    monkeypatch.setattr("app.memory_server.long_term_sync.queue_capture_after_extraction", queued.append)
+    monkeypatch.setattr("app.memory_server.long_term_sync.aqueue_capture_after_extraction", AsyncMock(side_effect=queued.append))
     monkeypatch.setattr(
         "app.memory_server.long_term_sync.confirmed_maintenance",
         lambda _name: {legacy_ingame_cleanup.MAINTENANCE_KEY: legacy_ingame_cleanup.VERSION},
@@ -2326,7 +2326,7 @@ async def test_restore_retry_reconciliation_queues_sync_capture(env, monkeypatch
     await env.facts.asave_facts(NAME)
 
     queued: list[str] = []
-    monkeypatch.setattr("app.memory_server.long_term_sync.queue_capture_after_extraction", queued.append)
+    monkeypatch.setattr("app.memory_server.long_term_sync.aqueue_capture_after_extraction", AsyncMock(side_effect=queued.append))
     res = await env.runner.restore(NAME)
     assert res == {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
     assert queued == [NAME]
@@ -2690,8 +2690,8 @@ async def test_restore_persists_owed_capture_before_final_ledger_save(env, monke
 
     monkeypatch.setattr(env.runner, "_save_marker", _spy_save)
     monkeypatch.setattr(
-        "app.memory_server.long_term_sync.queue_capture_after_extraction",
-        lambda n: events.append(f"queue:{n}"),
+        "app.memory_server.long_term_sync.aqueue_capture_after_extraction",
+        AsyncMock(side_effect=lambda n: events.append(f"queue:{n}")),
     )
 
     with pytest.raises(RuntimeError, match="simulated_crash_on_final_ledger"):
