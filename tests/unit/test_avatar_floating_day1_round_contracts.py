@@ -787,16 +787,13 @@ def test_pc_overlay_screen_coordinates_use_niri_virtual_origin_and_crop_safe_are
     assert "top: calc(20px + var(--neko-status-toast-crop-safe-area-top));" in notices_css
     assert "top: calc(10px + var(--neko-status-toast-crop-safe-area-top));" in notices_css
     yui_skip_rule = yui_guide_css.split("#neko-tutorial-skip-btn", 1)[1].split("}", 1)[0]
-    tutorial_skip_rule = tutorial_styles_css.split("#neko-tutorial-skip-btn", 1)[1].split("}", 1)[0]
     page_skip_rule = tutorial_styles_css.split(".neko-page-tutorial-skip-btn", 1)[1].split("}", 1)[0]
     assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in yui_skip_rule
-    assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in tutorial_skip_rule
     assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in page_skip_rule
     assert "top: calc(max(14px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in yui_skip_rule
-    assert "top: calc(max(14px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in tutorial_skip_rule
     assert "top: calc(max(18px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in page_skip_rule
     assert "top: max(14px, env(safe-area-inset-top));" not in yui_skip_rule
-    assert "top: max(14px, env(safe-area-inset-top));" not in tutorial_skip_rule
+    assert "#neko-tutorial-skip-btn" not in tutorial_styles_css
     assert "top: 18px;" not in page_skip_rule
     assert "const getScreenCoordinateBounds = (metrics) => (" in overlay_source
     assert "const bounds = getScreenCoordinateBounds(metrics);" in overlay_source

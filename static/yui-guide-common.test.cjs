@@ -3552,7 +3552,6 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         return source.slice(blockStart + 1, blockEnd);
     };
     const yuiSkipRule = getRuleBody(yuiGuideCss, '#neko-tutorial-skip-btn');
-    const tutorialSkipRule = getRuleBody(tutorialStylesCss, '#neko-tutorial-skip-btn');
     const pageSkipRule = getRuleBody(tutorialStylesCss, '.neko-page-tutorial-skip-btn');
     const statusToastRule = getRuleBody(noticesCss, '#status-toast {');
 
@@ -3568,14 +3567,8 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         yuiSkipRule,
         /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
     );
-    assert.match(
-        tutorialSkipRule,
-        /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
-    );
-    assert.match(
-        tutorialSkipRule,
-        /top: calc\(max\(14px, env\(safe-area-inset-top\)\) \+ var\(--neko-tutorial-crop-safe-area-top\)\);/
-    );
+    // skip-controller.js writes this button's look itself. A second copy here outranked it in the dark theme.
+    assert.equal(tutorialStylesCss.includes('#neko-tutorial-skip-btn'), false);
     assert.match(
         pageSkipRule,
         /--neko-tutorial-crop-safe-area-top: max\(var\(--neko-tutorial-safe-area-top, 0px\), calc\(var\(--neko-niri-pet-crop-offset-y, 0\) \* 1px\)\);/
@@ -3593,7 +3586,6 @@ test('tutorial css preserves niri crop compensation for DOM overlays and skip bu
         /top: calc\(20px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/
     );
     assert.doesNotMatch(yuiSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
-    assert.doesNotMatch(tutorialSkipRule, /top: max\(14px, env\(safe-area-inset-top\)\);/);
     assert.doesNotMatch(pageSkipRule, /top: 18px;/);
     assert.doesNotMatch(statusToastRule, /top: 20px;/);
     assert.match(noticesCss, /top: calc\(10px \+ var\(--neko-status-toast-crop-safe-area-top\)\);/);

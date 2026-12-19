@@ -2021,6 +2021,12 @@ test('she is judged by where the card ends up, not where it first wanted to be',
     target.getBoundingClientRect = () => ({ left: 300, top: 630, right: 500, bottom: 690, width: 200, height: 60 });
     await delay(60);
     assert.ok(card.classList.contains('has-lean'), 'she still shows when the settled card has room');
+    // A target that nearly fills the window: no side fits, the card is pulled back on top of it.
+    target.getBoundingClientRect = () => ({ left: 20, top: 130, right: 780, bottom: 690, width: 760, height: 560 });
+    await delay(60);
+    assert.equal(card.style.left, '12px');
+    assert.ok(parseFloat(card.style.top) >= 100);
+    assert.equal(card.classList.contains('has-lean'), false);
     await guide.stop('skipped'); dom.window.close();
 });
 
