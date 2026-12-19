@@ -7,12 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote
 
+from fastapi.responses import JSONResponse
 import pytest
 
 from services.theater import numeric_v2_identity
 from services.theater.llm_context import _load_character_profile
 from services.theater.numeric_v2_actor import NumericV2Actor
 from tests.unit.test_theater_numeric_v2_router import _client, _ConfigManager, _performance, numeric_theater_router
+from utils.cloudsave_runtime import MaintenanceModeError, maintenance_error_payload
 
 _CURRENT_ID = "character_" + "1" * 32
 _CAST_ID = "character_" + "2" * 32
@@ -101,6 +103,25 @@ def _enable_file_casting(manager: _CastConfigManager) -> None:
 def _cast_client(tmp_path, monkeypatch):
     manager = _CastConfigManager(tmp_path)
     return manager, _client(tmp_path, monkeypatch, config_manager=manager)
+
+
+def _cast_client_with_maintenance_handler(tmp_path, monkeypatch):
+    manager = _CastConfigManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+
+    async def handle_maintenance(_request, exc):
+        return JSONResponse(status_code=409, content=maintenance_error_payload(exc))
+
+    client.app.add_exception_handler(MaintenanceModeError, handle_maintenance)
+    return manager, client
+
+
+def _maintenance_blocked(*args, **kwargs):
+    raise MaintenanceModeError(
+        "applying_snapshot",
+        operation="save",
+        target="theater/numeric_v2/cast_options",
+    )
 
 
 def _enable_casting(client, enabled: bool, character_id: str = ""):
@@ -261,6 +282,25 @@ def test_cast_options_reports_unreadable_switch_instead_of_confirmed_off(tmp_pat
             "characters": [],
         }
         assert manager.authoritative_calls == 0
+
+
+def test_cast_options_get_preserves_maintenance_mode_for_the_common_handler(tmp_path, monkeypatch):
+    manager, client = _cast_client_with_maintenance_handler(tmp_path, monkeypatch)
+    _enable_file_casting(manager)
+    monkeypatch.setattr(manager, "load_characters", _maintenance_blocked)
+    with client:
+        listed = client.get(f"{_BASE}/cast/options")
+    assert listed.status_code == 409, listed.text
+    assert listed.json()["code"] == "CLOUDSAVE_WRITE_FENCE_ACTIVE"
+
+
+def test_cast_options_post_preserves_maintenance_mode_for_the_common_handler(tmp_path, monkeypatch):
+    manager, client = _cast_client_with_maintenance_handler(tmp_path, monkeypatch)
+    monkeypatch.setattr(manager, "load_characters", _maintenance_blocked)
+    with client:
+        saved = client.post(f"{_BASE}/cast/options", json={"enabled": True, "character_id": _CAST_ID})
+    assert saved.status_code == 409, saved.text
+    assert saved.json()["code"] == "CLOUDSAVE_WRITE_FENCE_ACTIVE"
 
 
 def test_cast_options_remember_only_a_character_that_can_be_cast(tmp_path, monkeypatch):

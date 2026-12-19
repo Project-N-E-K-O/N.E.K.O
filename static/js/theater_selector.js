@@ -206,8 +206,8 @@
         var error = $('theater-cast-error');
         var retry = $('theater-cast-retry-btn');
         if (!toggle || !select) return;
-        // 舞台上正在演一场，或当前剧本还有服务端确认过的结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
-        // 因此控件只在空闲时可用。其他剧本留下的回执只属于那个剧本，不能锁住当前剧本的选角控件；
+        // 舞台上正在演一场、进度仍在读取，或当前剧本还有服务端确认过的结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
+        // 因此控件只在空闲且进度已确认时可用。其他剧本留下的回执只属于那个剧本，不能锁住当前剧本的选角控件；
         // 跨窗口通知带来的候选回执尚未经 /session/active 确认，同样不锁控件；选择剧本时只读取并核对，不会用候选内容改写服务端回执。
         // 选角名册只决定下拉候选：名册读取失败时只停用下拉（无法确认候选），
         // 不阻断开关和原有的开演/继续/遗忘入口。
@@ -216,9 +216,11 @@
             && String(state.pendingEnd.story_id || '') === String(state.storyId || '');
         var locked = Boolean(state.busy)
             || !bindingReady()
+            || Boolean(state.sessionLoading)
             || currentPendingEnd
             || Boolean(state.session && state.session.status !== 'ended');
         var interactionLocked = Boolean(state.busy)
+            || Boolean(state.sessionLoading)
             || currentPendingEnd
             || Boolean(state.session && state.session.status !== 'ended');
         // 正常加载/重载期间开关仍跟随绑定锁定；但剧本列表读取失败时，关闭选角开关不能依赖
@@ -308,6 +310,11 @@
     // 仍在途的列表请求各自按哪一版绑定发出，用于保存完成后作废乐观绑定请求。
     // 每个在途请求保存独立条目，角色切换时整批失效，旧请求晚归也不能清除新请求的记录。
     var storiesInFlightRequests = [];
+    function hasStoriesRequestInFlightForCurrentEpoch() {
+        return storiesInFlightRequests.some(function (entry) {
+            return entry.characterEpoch === characterEpoch && entry.listEpoch === memoryListEpoch;
+        });
+    }
     function storiesNeedReloadForConfirmedCharacter() {
         var confirmedId = String(state.castCharacterId || '');
         if (storiesPublishedCastId !== null && String(storiesPublishedCastId) !== confirmedId) return true;
@@ -511,7 +518,7 @@
     }
     // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；按服务端确认的绑定与已加载列表重载。
     async function saveCastOptions(enabled, characterId) {
-        if (state.busy || !castOptionsLoaded) return;
+        if (state.busy || state.sessionLoading || !castOptionsLoaded) return;
         var closingCast = enabled !== true;
         if (!closingCast && !bindingReady()) return;
         var previousEnabled = state.castEnabled;
@@ -2301,7 +2308,7 @@
             : expectedCharacterEpoch;
         setStatus('theater.loading', '正在准备舞台...');
         var listCastCharacterId = state.castCharacterId;
-        var inFlightEntry = { castId: listCastCharacterId };
+        var inFlightEntry = { castId: listCastCharacterId, characterEpoch: storiesCharacterEpoch, listEpoch: listEpoch };
         storiesInFlightRequests.push(inFlightEntry);
         try {
             var result = await requestJson(api.stories + castQuery('?'));
@@ -2607,7 +2614,9 @@
         loadCastOptions().then(function (outcome) {
             if (!outcome.ok || !outcome.bindingChanged) return;
             if (storiesPublishedCastId === state.castCharacterId) return;
-            // 首次列表仍在途时由 loadStories 自己发现绑定变化后重读；若首次列表已经失败，没有在途请求接手，要主动按已确认绑定重读。
+            // 当前世代仍有列表请求在途（首次加载、导入或重试）时，由它在绑定变化后保留选择目标并按新绑定重读；
+            // 没有在途请求接手（例如首次列表已经失败）时，才由初始化流程主动按已确认绑定重读。
+            if (hasStoriesRequestInFlightForCurrentEpoch()) return;
             if (storiesPublishedCastId === null && !storiesReadFailed) return;
             return reloadStoriesForCharacter();
         }).catch(function () {});

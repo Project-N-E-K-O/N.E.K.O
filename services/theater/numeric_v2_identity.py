@@ -127,7 +127,9 @@ def numeric_v2_cast_choices(config_manager: Any) -> list[dict[str, str]]:
         # concurrent switch cannot leave the list filtering the old current character out of a
         # roster that already names the new one.
         characters = config_manager.load_characters(require_authoritative=True)
-    except (OSError, ValueError, MaintenanceModeError) as exc:
+    except MaintenanceModeError:
+        raise
+    except (OSError, ValueError) as exc:
         raise ValueError("current_catgirl_identity_unavailable") from exc
     current = _numeric_v2_binding_from_characters(config_manager, characters)
     choices = [

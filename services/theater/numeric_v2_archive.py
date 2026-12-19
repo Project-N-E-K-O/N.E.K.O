@@ -1026,6 +1026,37 @@ class NumericV2ArchiveStore:
         pointed_receipt_id = str(pointer.get("receipt_id") or "")
         return not pointed_receipt_id or pointed_receipt_id == receipt_id
 
+    def has_valid_public_archive(
+        self,
+        *,
+        session_id: str,
+        story_id: str = "",
+        revision: int | None = None,
+    ) -> bool:
+        """Whether a readable cold archive already covers the Session at the requested revision."""
+
+        normalized_session_id = str(session_id or "").strip()
+        if not normalized_session_id:
+            return False
+        try:
+            payload = self._read(self._public_archive_path(normalized_session_id))
+        except NumericV2ArchiveError:
+            return False
+        if payload is None or not self._valid_public_archive_payload(payload):
+            return False
+        if str(payload.get("session_id") or "") != normalized_session_id:
+            return False
+        if story_id and str(payload.get("story_id") or "") != str(story_id):
+            return False
+        if isinstance(revision, int) and not isinstance(revision, bool):
+            payload_revision = payload.get("revision")
+            return (
+                isinstance(payload_revision, int)
+                and not isinstance(payload_revision, bool)
+                and payload_revision >= revision
+            )
+        return True
+
     def discard_staged_public_archive(self, receipt_id: str) -> None:
         try:
             self._staged_archive_path(receipt_id).unlink()

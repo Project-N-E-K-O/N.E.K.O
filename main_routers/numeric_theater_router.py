@@ -1468,13 +1468,36 @@ async def _start_numeric_session(request: Request):
                     # copy intact and aborts the replacement.
                     await archive_store.acommit_staged_public_archive(previous_receipt)
                 else:
-                    needs_legacy_archive = (
-                        previous_receipt is not None
+                    written_receipt = (
+                        previous_receipt
+                        if previous_receipt is not None
                         and previous_receipt.get("status") == "written"
-                    ) or await asyncio.to_thread(
+                        else None
+                    )
+                    needs_legacy_archive = written_receipt is not None or await asyncio.to_thread(
                         archive_store.has_written_receipt_for_session,
                         existing.session.session_id,
                     )
+                    if needs_legacy_archive:
+                        legacy_story_id = (
+                            str(written_receipt.get("story_id") or "")
+                            if written_receipt is not None
+                            else str(existing.session.story_package_id or "")
+                        )
+                        legacy_revision = (
+                            written_receipt.get("revision")
+                            if written_receipt is not None
+                            else getattr(existing.session, "revision", None)
+                        )
+                        # A retry after a failed Session replacement must not rewrite a cold archive
+                        # that an earlier restart already published from the receipt's staged copy.
+                        if await asyncio.to_thread(
+                            archive_store.has_valid_public_archive,
+                            session_id=existing.session.session_id,
+                            story_id=legacy_story_id,
+                            revision=legacy_revision,
+                        ):
+                            needs_legacy_archive = False
                     if needs_legacy_archive:
                         previous_public = (await _numeric_payload(
                             runtime,

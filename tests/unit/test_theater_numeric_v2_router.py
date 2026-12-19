@@ -6761,6 +6761,36 @@ def test_restart_publishes_pending_written_staged_archive_without_overwriting_it
         assert active_after_failure.json()["session"]["status"] == "ended"
 
         fail_commit["value"] = False
+        original_replace = numeric_theater_router.NumericV2Runtime.replace_active_session
+        fail_replace = {"value": True}
+
+        async def flaky_replace(self, *args, **kwargs):
+            if fail_replace["value"]:
+                fail_replace["value"] = False
+                raise numeric_theater_router.NumericV2SessionExistsError("numeric_session_exists")
+            return await original_replace(self, *args, **kwargs)
+
+        monkeypatch.setattr(
+            numeric_theater_router.NumericV2Runtime,
+            "replace_active_session",
+            flaky_replace,
+        )
+        conflict_restart = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "staged_restart_target", "replace_existing": True,
+        })
+        assert conflict_restart.status_code == 409, conflict_restart.text
+        assert conflict_restart.json()["reason"] == "numeric_session_exists"
+        # The failed replacement already published the staged revision; retry must not treat the
+        # now-unstaged written receipt as a legacy Session missing a cold archive.
+        published_after_conflict = store._read(store._public_archive_path(scope["session_id"]))
+        assert published_after_conflict["revision"] == 0
+        assert "这段续演内容只存在于更新修订的会话里。" not in json.dumps(
+            published_after_conflict,
+            ensure_ascii=False,
+        )
+        assert not store.has_staged_public_archive(first_payload["end_receipt_id"])
+        assert store.load(first_payload["end_receipt_id"])["status"] == "written"
+
         restarted = client.post("/api/theater-numeric/session/start", json={
             "story_id": scope["story_id"], "session_id": "staged_restart_target", "replace_existing": True,
         })
@@ -6772,6 +6802,32 @@ def test_restart_publishes_pending_written_staged_archive_without_overwriting_it
         assert "这段续演内容只存在于更新修订的会话里。" not in json.dumps(public_archive, ensure_ascii=False)
         assert not store.has_staged_public_archive(first_payload["end_receipt_id"])
         assert store.load(first_payload["end_receipt_id"]) is None
+
+
+def test_restart_backfills_legacy_written_receipt_without_cold_archive(tmp_path, monkeypatch):
+    """Pre-upgrade written receipts without a cold archive still get one before replacement."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "legacy_restart_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        receipt = store.load(ended.json()["end_receipt_id"])
+        store.update(receipt, status="written")
+        assert not store.has_staged_public_archive(receipt["receipt_id"])
+        assert not store._public_archive_path(scope["session_id"]).exists()
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "legacy_restart_target", "replace_existing": True,
+        })
+        assert restarted.status_code == 200, restarted.text
+        public_archive = store._read(store._public_archive_path(scope["session_id"]))
+        assert public_archive["schema"] == "neko.theater.numeric.v2.public-archive"
+        assert public_archive["session_id"] == scope["session_id"]
+        assert public_archive["revision"] == 0
 
 
 def test_archive_retry_confirmed_missing_receipt_returns_conflict_instead_of_stale_written(tmp_path, monkeypatch):
