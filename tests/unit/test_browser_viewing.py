@@ -21,6 +21,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 _ID = "b" * 32
 _START = {"kind": "start", "captions": True, "analysis": True}
 _REPLY = "加班倒挺守时的。"
+_LINES = ("谁说这回绝不加班？", "结果又是凌晨两点。")
+_QUOTES = ("绝不加班", "凌晨两点")
 
 
 def scope(*, path="/ws/companion/visible", origin=f"chrome-extension://{_ID}"):
@@ -242,13 +244,13 @@ async def test_delayed_mount_forwarding_does_not_shorten_a_real_reading(monkeypa
     assert view._reading.confirms(410, 400, 0.415)
 
 
-@pytest.mark.parametrize("outcome", ["failure", "abstain", "invalid", "malformed"])
+@pytest.mark.parametrize("outcome", ["failure", "abstain", "invalid", "malformed", "unplayed"])
 async def test_spent_review_has_one_outcome(desk, monkeypatch, outcome):
     alice, _, host = desk
-    llm = client(monkeypatch)
+    llm = client(monkeypatch, (_QUOTES[0], "凌晨三点") if outcome == "unplayed" else _QUOTES)
     if outcome == "failure":
         llm.ainvoke.side_effect = RuntimeError("synthetic service error")
-    else:
+    elif outcome != "unplayed":
         llm.ainvoke.return_value.content = {"abstain": "{}", "invalid": '{"line":"hi"}', "malformed": "!"}[outcome]
     say(alice, "/neko watch")
     sock = Socket()
@@ -258,9 +260,10 @@ async def test_spent_review_has_one_outcome(desk, monkeypatch, outcome):
         await until(lambda: host.budget.attempts and not host.budget._busy)
         b = host.budget
         assert (b.failed, b.abstained, b.rejected, b.malformed) == (
-            outcome == "failure", outcome == "abstain", outcome == "invalid", outcome == "malformed",
+            outcome == "failure", outcome == "abstain", outcome in ("invalid", "unplayed"), outcome == "malformed",
         )
         assert b.attempts == 1 and sock.outbox.empty()
+        llm.ainvoke.assert_awaited_once()
     finally:
         sock.inbox.put_nowait({"kind": "revoke"})
         await task
@@ -395,15 +398,14 @@ async def test_builtin_pick_finishing_late_respects_newer_browser_choice(desk, m
         await asyncio.gather(*(task for task in (pick, remote) if task is not None))
 
 
-def pair(sock):
-    sock.frame(0, dict(key="one", start=0, end=0.1, text="谁说这回绝不加班？"), "resume")
-    sock.frame(0.1, dict(key="two", start=0.1, end=0.25, text="结果又是凌晨两点。"))
+def pair(sock, lines=_LINES):
+    sock.frame(0, dict(key="one", start=0, end=0.1, text=lines[0]), "resume")
+    sock.frame(0.1, dict(key="two", start=0.1, end=0.25, text=lines[1]))
 
 
-def client(monkeypatch):
+def client(monkeypatch, quotes=_QUOTES):
     response = SimpleNamespace(
-        content=json.dumps({"setup": 0, "earlier": "绝不加班", "now": "凌晨两点",
-                            "relation": "reversal", "line": _REPLY}),
+        content=json.dumps({"setup": 0, "earlier": quotes[0], "now": quotes[1], "line": _REPLY}),
         response_metadata={"finish_reason": "stop"}, usage={"prompt_tokens": 23, "completion_tokens": 8},
     )
     llm = SimpleNamespace(ainvoke=AsyncMock(return_value=response), aclose=AsyncMock())
@@ -417,15 +419,25 @@ async def until(check):
             await asyncio.sleep(0.005)
 
 
-async def test_only_the_readable_line_reaches_its_next_question(desk, monkeypatch):
+@pytest.mark.parametrize("lines,quotes,at_end", [
+    (_LINES, _QUOTES, False),
+    # A complete exchange with no shared terms can yield a reaction in the viewer's language.
+    (("I'll leave by six.", "The clock reads two past midnight."), ("leave by six", "past midnight"), False),
+    (("今晚还加班吗？", "嗯。"), ("加班", "嗯"), True),
+])
+async def test_only_the_readable_line_reaches_its_next_question(desk, monkeypatch, lines, quotes, at_end):
     alice, bob, host = desk
-    llm = client(monkeypatch)
+    llm = client(monkeypatch, quotes)
     say(alice, "/neko watch")
     sock = Socket()
     task = await sock.start(host)
     try:
-        pair(sock)
-        await until(lambda: host.budget.prepared or host.budget.failed)
+        pair(sock, lines)
+        if at_end:
+            # This observation confirms the single-character answer and
+            # starts a review. Delivery still needs a fresh playback update.
+            sock.frame(0.25)
+        await until(lambda: not host.budget._busy and host.budget.attempts)
         assert host.budget.prepared == 1 and sock.outbox.empty()
         sock.frame(0.26)
         message = await sock.next("line")

@@ -12,6 +12,12 @@ Speak as {character}, using this character's personality, phrasing and relations
 Do not narrate as a generic commentator or invent personal experiences.
 Write all reaction text and explanations in {language}.
 ======以上为陪看规则======"""
+
+WATCH_TOGETHER_CAPTION_DIRECTOR = "======以下为陪看规则======\n" + WATCH_TOGETHER_DIRECTOR_PROMPT
+WATCH_TOGETHER_PLAYED_CAPTIONS = """======以下为已播字幕======
+{payload}
+======以上为已播字幕======"""
+
 LAUGH_INSTRUCTION = "像和朋友聊天时突然被逗笑，先憋不住轻笑，接着发出短促、带气声、节奏不均匀的傻笑，最后自然收住。松弛真实，不要逐字念哈哈，不要舞台表演式大笑。"
 LAUGH_TEXT = "捏嘿嘿，哈哈！"
 LAUGH_TEXT_BY_LANGUAGE = {
