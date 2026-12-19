@@ -692,7 +692,7 @@ class _LifecycleMixin:
         ``allow_tools=False`` gives up), but a call the model makes anyway is
         neither run nor saved: no result is sent back, and later turns have no
         call to imitate. A reply that held calls and no speech is asked for
-        once more.
+        once more; if none comes then either, the turn still counts as delivered.
 
         Returns True if any user-visible text was generated, False if aborted
         or only nonverbal directives were emitted.
@@ -1405,6 +1405,16 @@ class _LifecycleMixin:
                 _find_by_identity(_turn_messages, -1, round_) >= 0
                 for round_ in _turn_tool_rounds
             )
+            # So is a push answered to the end with nothing but dropped calls,
+            # or with a directive beside them. The plugin asked for a line and
+            # none came; asked again on every later trigger, the model would
+            # mostly call again, and a [play_music:...] it sent would run twice.
+            only_dropped_calls = (
+                bool(_dropped_tool_calls)
+                and observation_completed
+                and not response_cancelled
+                and not task_cancelled
+            )
             # Visible ephemeral replies (greeting / agent callbacks / avatar quips) constitute
             # new AI turns users answer next, invalidating screenshots staged for the prior next-user
             # reply. Clear them. persist_response=False replies, e.g. avatar quips, never enter
@@ -1452,7 +1462,7 @@ class _LifecycleMixin:
                         "block_reason": block_reason,
                         "prompt_tokens": getattr(self, "_last_prompt_tokens", None),
                     }
-            if (content_committed or tool_round_kept) and on_committed:
+            if (content_committed or tool_round_kept or only_dropped_calls) and on_committed:
                 try:
                     on_committed()
                 except Exception:
@@ -1586,7 +1596,7 @@ class _LifecycleMixin:
                 # completion (the avatar path's turn meta) check it themselves.
                 # Error paths fall through to here too, their text dropped: a tool
                 # round that already ran still makes the turn count as delivered.
-                reported_committed = (content_committed or tool_round_kept) and not (
+                reported_committed = (content_committed or tool_round_kept or only_dropped_calls) and not (
                     completion_mode == "response" and response_cancelled
                 )
                 if task_cancelled or response_cancelled:

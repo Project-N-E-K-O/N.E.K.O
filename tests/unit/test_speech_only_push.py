@@ -210,13 +210,13 @@ async def test_a_call_without_speech_is_asked_for_once_more(provider):
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-async def test_calls_twice_without_speech_end_the_turn_undelivered(provider):
+async def test_calls_twice_without_speech_end_the_turn_for_good(provider):
     executed = []
     client = _seeded(_client(provider, handler=_recording_handler(executed)))
     client.script = [_round_step(provider, "c1")]
     client._publish_conversation_turn = AsyncMock()
     client._fire_bus_task = lambda coro: coro.close()
-    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is False
+    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is True
     assert len(client.requests) == 2
     # The provider did receive the instruction: plugins reading the bus see it, once.
     assert [c.args[0] for c in client._publish_conversation_turn.call_args_list] == ["======播报======"]
@@ -258,8 +258,31 @@ async def test_text_held_by_the_leak_filter_is_still_spoken(provider):
 async def test_a_directive_already_sent_is_not_asked_for_again():
     client = _seeded(_client(handler=_recording_handler([])))
     client.script = [_round_step("openai", "c1", text="[play_music:x]")]
-    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is False
+    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is True
     assert len(client.requests) == 1
+
+
+@pytest.mark.parametrize("text, requests", [("", 2), ("[play_music:x]", 1)])
+async def test_a_push_answered_with_calls_only_is_not_queued_again(text, requests):
+    """Queued again, each later trigger would ask again and run the directive again."""
+    client = _seeded(_client(handler=_recording_handler([])))
+    manager = _make_mgr(session=client)
+    client.script = [_round_step("openai", "c1", text=text)]
+    manager.enqueue_agent_callback(_cb(speech_only=True))
+    for _ in range(3):
+        await manager.trigger_agent_callbacks()
+    assert manager.pending_agent_callbacks == []
+    assert manager.pending_extra_replies == []
+    assert len(client.requests) == requests
+
+
+async def test_a_push_the_user_cut_off_is_still_queued_again():
+    client = _seeded(_client(handler=_recording_handler([])))
+    manager = _make_mgr(session=client)
+    client.script = [[*_round_step("openai", "c1"), client.handle_interruption]]
+    manager.enqueue_agent_callback(_cb(speech_only=True))
+    await manager.trigger_agent_callbacks()
+    assert len(manager.pending_agent_callbacks) == 1
 
 
 async def test_a_voice_conversation_on_the_offline_model_follows_the_declaration():
