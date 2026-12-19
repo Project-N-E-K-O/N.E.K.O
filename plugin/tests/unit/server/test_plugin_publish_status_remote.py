@@ -73,9 +73,11 @@ def _serve(monkeypatch, routes):
     return github
 
 
-def _read(head=HEAD, *, fresh=False):
+def _read(head=HEAD, *, package_name='demo.neko-plugin', fresh=False):
     return asyncio.run(
-        publish_status.read_remote_github('owner/repo', head, 'v1.0.0', 'demo', fresh=fresh)
+        publish_status.read_remote_github(
+            'owner/repo', head, 'v1.0.0', 'demo', package_name, fresh=fresh
+        )
     )
 
 
@@ -145,6 +147,30 @@ def test_release_requires_downloadable_assets_and_a_matching_tag_run(monkeypatch
     _reset()
     _serve(monkeypatch, {**FINAL, RELEASE_WORKFLOW: (200, {'workflow_runs': []}, None)})
     assert _read()['release']['ready'] is False
+
+
+def test_release_is_checked_for_the_package_name_release_yml_sets(monkeypatch):
+    custom = 'demo-1.0.0.neko-plugin'
+    github = _serve(monkeypatch, {
+        **FINAL, RELEASE: _release(*[_asset(name) for name in (custom, *ASSETS[1:])]),
+    })
+    assert _read()['release']['missing_assets'] == [ASSETS[0]]
+    # Another name is another question, even right after the first answer.
+    first = len(github.requests)
+    assert _read(package_name=custom)['release'] == {
+        'state': 'published', 'missing_assets': [], 'workflow': 'success', 'ready': True,
+    }
+    assert len(github.requests) == 2 * first
+
+
+def test_an_unreadable_package_name_accepts_whatever_package_the_release_has(monkeypatch):
+    _serve(monkeypatch, {
+        **FINAL, RELEASE: _release(*[_asset(name) for name in ('renamed.neko-plugin', *ASSETS[1:])]),
+    })
+    assert _read(package_name=None)['release']['ready'] is True
+    _reset()
+    _serve(monkeypatch, {**FINAL, RELEASE: _release(*[_asset(name) for name in ASSETS[1:]])})
+    assert _read(package_name=None)['release']['missing_assets'] == ['*.neko-plugin']
 
 
 def test_missing_repository_workflow_release_and_tag_are_reported_as_such(monkeypatch):
@@ -324,8 +350,8 @@ def test_concurrent_reads_of_one_release_share_one_set_of_requests(monkeypatch):
 
     async def both():
         return await asyncio.gather(
-            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo'),
-            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo', fresh=True),
+            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo', ASSETS[0]),
+            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo', ASSETS[0], fresh=True),
         )
 
     first, second = asyncio.run(both())

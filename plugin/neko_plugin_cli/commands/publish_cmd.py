@@ -30,7 +30,12 @@ from ..core.lint import ruff_command
 from ..core.plugin_source import load_plugin_source
 from ..git_env import git_env
 from ..paths import CliDefaults
-from ..repo_action_migration import ActionFileStatus, migrate_github_actions
+from ..repo_action_migration import (
+    RELEASE_WORKFLOW_PATH,
+    ActionFileStatus,
+    migrate_github_actions,
+    read_release_package_name,
+)
 from ..repo_state import git_output, worktree_dirty_paths
 from ..templates.generator import PluginSpec
 from . import deps_cmd, release_cmd
@@ -434,7 +439,7 @@ def _publish_github(
     plugin_dir = resolve_plugin_dir_candidate(plugin, defaults=defaults)
     source = load_plugin_source(plugin_dir)
     _ensure_clean_worktree(plugin_dir)
-    _ensure_standard_release_workflow(plugin_dir, plugin_id=source.plugin_id)
+    package_name = _ensure_standard_release_workflow(plugin_dir, plugin_id=source.plugin_id)
     repository = _github_repository(plugin_dir)
     tag = f"v{source.version}"
 
@@ -495,6 +500,7 @@ def _publish_github(
     return _wait_for_release(
         repository,
         plugin_id=source.plugin_id,
+        package_name=package_name,
         tag=tag,
         head=head,
         headers=headers,
@@ -506,7 +512,22 @@ def _ensure_standard_release_workflow(
     plugin_dir: Path,
     *,
     plugin_id: str,
-) -> None:
+) -> str:
+    """Refuse a release.yml that is not the standard one; return the package's file name in the Release."""
+    package_name = read_release_package_name(plugin_dir, plugin_id)
+    if package_name is None:
+        example = f"package-name: {plugin_id}-1.0.0.neko-plugin"
+        workflow = RELEASE_WORKFLOW_PATH.as_posix()
+        raise RuntimeError(
+            _tri(
+                f"cannot read package-name in {workflow}; write it (and plugin-directory, if set) right below "
+                f"plugin-id as a plain value, such as {example}, without quotes, comments or expressions",
+                f"读不出 {workflow} 里的 package-name；请把它（以及设置了的 plugin-directory）写在 plugin-id 的正下方，"
+                f"直接写值，例如 {example}，不要加引号、注释或表达式",
+                f"{workflow} の package-name を読み取れません。package-name（設定している場合は plugin-directory も）を "
+                f"plugin-id のすぐ下に、{example} のように値をそのまま書いてください。引用符、コメント、式は使えません",
+            )
+        )
     changes = migrate_github_actions(
         PluginSpec(plugin_id=plugin_id),
         plugin_dir,
@@ -515,7 +536,7 @@ def _ensure_standard_release_workflow(
     release_change = next(
         change
         for change in changes
-        if change.relative_path == Path(".github/workflows/release.yml")
+        if change.relative_path == RELEASE_WORKFLOW_PATH
     )
     if release_change.status is not ActionFileStatus.CURRENT:
         upgrade = (
@@ -533,6 +554,7 @@ def _ensure_standard_release_workflow(
                 + (f"（プラグインディレクトリ：{fill_in}）" if fill_in else ""),
             )
         )
+    return package_name
 
 
 def _ensure_clean_worktree(plugin_dir: Path) -> None:
@@ -982,6 +1004,7 @@ def _wait_for_release(
     repository: str,
     *,
     plugin_id: str,
+    package_name: str,
     tag: str,
     head: str,
     headers: dict[str, str],
@@ -1001,7 +1024,7 @@ def _wait_for_release(
         f"{quote(tag, safe='')}"
     )
     deadline = time.monotonic() + max(timeout, 0)
-    unready_assets = missing_release_assets({}, plugin_id)
+    unready_assets = missing_release_assets({}, plugin_id, package_name)
     with _quiet_release_lookup(api_url), httpx.Client(timeout=30.0) as client:
         while True:
             assets_ready = False
@@ -1025,7 +1048,7 @@ def _wait_for_release(
                             "GitHub Release レスポンスに html_url がありません",
                         )
                     )
-                unready_assets = missing_release_assets(payload, plugin_id)
+                unready_assets = missing_release_assets(payload, plugin_id, package_name)
                 assets_ready = not unready_assets
             elif response.status_code != 404:
                 raise RuntimeError(

@@ -15,7 +15,7 @@ from typing import Literal, NamedTuple, TypedDict
 from urllib.parse import quote
 
 from plugin.neko_plugin_cli.core.plugin_source import load_plugin_source
-from plugin.neko_plugin_cli.repo_state import RepoState, read_repo_state, read_workspace_log
+from plugin.neko_plugin_cli.repo_state import RepoState, git_output, read_repo_state, read_workspace_log
 from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.domain.plugin_project_errors import ProjectErrorCode as Code
 from plugin.server.domain.plugin_project_errors import project_error
@@ -41,8 +41,9 @@ _CONNECT_TIMEOUT_SECONDS = 4.0
 # kept for a minute, answers that can still change for a few seconds, and an
 # answer GitHub did not give definitively (error, timeout) is never kept.
 # The value is (monotonic expiry, result).
-_cache: dict[tuple[str, str, str, str], tuple[float, RemoteGithubState]] = {}
-_inflight: dict[tuple[str, str, str, str], asyncio.Future[RemoteGithubState]] = {}
+_RemoteKey = tuple[str, str, str, str, str | None]
+_cache: dict[_RemoteKey, tuple[float, RemoteGithubState]] = {}
+_inflight: dict[_RemoteKey, asyncio.Future[RemoteGithubState]] = {}
 # Monotonic time until which GitHub said the quota is spent.
 _rate_limited_until = 0.0
 _rate_limit_credential: int | None = None
@@ -80,6 +81,9 @@ class LocalStatus(NamedTuple):
     repository: RepoState
     # Relative workflow path -> ``ActionFileStatus`` value.
     actions: dict[str, str]
+    # The package's file name as the working tree's release.yml sets it; None
+    # when that cannot be read.
+    package_name: str | None
 
 
 def push_command(state: RepoState) -> str | None:
@@ -142,7 +146,10 @@ def read_local_status(project_id: str) -> LocalStatus:
     """Local facts of a registered project; shared with the publish gate."""
     # The template generator pulls in the build rules (pydantic); keep it out
     # of server startup, like the other authoring entry points do.
-    from plugin.neko_plugin_cli.repo_action_migration import migrate_github_actions
+    from plugin.neko_plugin_cli.repo_action_migration import (
+        migrate_github_actions,
+        read_release_package_name,
+    )
     from plugin.neko_plugin_cli.templates.generator import PluginSpec
 
     record = next((item for item in store.list_records() if item.project_id == project_id), None)
@@ -153,11 +160,35 @@ def read_local_status(project_id: str) -> LocalStatus:
         changes = migrate_github_actions(
             PluginSpec(plugin_id=source.plugin_id), record.source_dir, dry_run=True
         )
+        package_name = read_release_package_name(record.source_dir, source.plugin_id)
     except (OSError, TypeError, KeyError, ValueError) as exc:
         raise project_error(Code.INVALID_PROJECT_DIRECTORY, str(exc), 400) from exc
     state = read_repo_state(record.source_dir, version=source.version)
     actions = {change.relative_path.as_posix(): change.status.value for change in changes}
-    return LocalStatus(record.source_dir, source.plugin_id, source.version, state, actions)
+    return LocalStatus(
+        record.source_dir, source.plugin_id, source.version, state, actions, package_name
+    )
+
+
+def published_package_name(local: LocalStatus) -> str | None:
+    """The package's file name in Release ``v<version>``; None when it cannot be read.
+
+    GitHub built an existing tag from the release.yml at that tag, whatever
+    the working tree says now.
+    """
+    from plugin.neko_plugin_cli.repo_action_migration import (
+        RELEASE_WORKFLOW_PATH,
+        release_package_name,
+    )
+
+    tag = local.repository.tag
+    if local.repository.tag_exists:
+        workflow = git_output(
+            local.source_dir, "show", f"refs/tags/{tag}:{RELEASE_WORKFLOW_PATH.as_posix()}"
+        )
+        if workflow is not None:
+            return release_package_name(workflow, local.plugin_id)
+    return local.package_name
 
 
 def _json_object(response) -> dict[str, object]:
@@ -204,7 +235,7 @@ def _shared_client(httpx):
 
 
 async def _read(
-    repository: str, head: str | None, tag: str, plugin_id: str,
+    repository: str, head: str | None, tag: str, plugin_id: str, package_name: str | None,
     *, headers: dict[str, str] | None = None,
 ) -> RemoteGithubState:
     httpx = await ensure_httpx()
@@ -271,7 +302,7 @@ async def _read(
                 "state": "missing", "missing_assets": [], "workflow": "unknown", "ready": False,
             }
             return
-        missing = missing_release_assets(_json_object(response), plugin_id)
+        missing = missing_release_assets(_json_object(response), plugin_id, package_name)
         workflow: WorkflowState = "unknown"
         # The existing Release belongs to its remote tag, even if local HEAD moved on.
         tag_commit = await tag_read
@@ -319,19 +350,22 @@ async def _read(
     await asyncio.gather(*reads)
     if definitive:
         ttl = _CACHE_SECONDS if _is_final(result) else _CHANGING_CACHE_SECONDS
-        _cache[(repository.casefold(), head or "", tag, plugin_id)] = (time.monotonic() + ttl, result)
+        key = (repository.casefold(), head or "", tag, plugin_id, package_name)
+        _cache[key] = (time.monotonic() + ttl, result)
     return result
 
 
 async def read_remote_github(
-    repository: str, head: str | None, tag: str, plugin_id: str, *, fresh: bool = False
+    repository: str, head: str | None, tag: str, plugin_id: str, package_name: str | None,
+    *, fresh: bool = False,
 ) -> RemoteGithubState:
     """Public GitHub reads for one release; shared with the publish tasks.
 
+    ``package_name``: see :func:`published_package_name`.
     ``fresh`` skips the cache but still joins a read already in flight and
     still waits out a known rate limit.
     """
-    key = (repository.casefold(), head or "", tag, plugin_id)
+    key = (repository.casefold(), head or "", tag, plugin_id, package_name)
     if not fresh:
         cached = _cache.get(key)
         if cached is not None and time.monotonic() < cached[0]:
@@ -344,7 +378,9 @@ async def read_remote_github(
             return _unknown(rate_limited=True)
     pending = _inflight.get(key)
     if pending is None or pending.get_loop() is not asyncio.get_running_loop():
-        pending = asyncio.ensure_future(_read(repository, head, tag, plugin_id, headers=headers))
+        pending = asyncio.ensure_future(
+            _read(repository, head, tag, plugin_id, package_name, headers=headers)
+        )
         _inflight[key] = pending
 
         def forget(done: asyncio.Future[RemoteGithubState]) -> None:
@@ -363,9 +399,11 @@ async def get_publish_status(project_id: str, *, fresh: bool = False) -> dict[st
     remote = None
     workspace_read = asyncio.to_thread(read_workspace_log, local.source_dir, state)
     if state.github_repository:
+        package_name = await asyncio.to_thread(published_package_name, local)
         remote, workspace = await asyncio.gather(
             read_remote_github(
-                state.github_repository, state.head, state.tag, local.plugin_id, fresh=fresh
+                state.github_repository, state.head, state.tag, local.plugin_id, package_name,
+                fresh=fresh,
             ),
             workspace_read,
         )
