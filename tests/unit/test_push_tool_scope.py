@@ -125,6 +125,7 @@ def test_a_change_touches_only_what_it_names():
     setting.set_exempt("diary", True)
     setting.set_exempt("chat", True)
     setting.set_own_tools_only(False)
+    setting.reset_cache_for_testing()  # a restart: the change is the first to touch the file
     setting.set_exempt("memo_reminder", False)
     setting.reset_cache_for_testing()
     assert setting.push_tool_scope() == {"own_tools_only": False, "exempt": ["chat", "diary"]}
