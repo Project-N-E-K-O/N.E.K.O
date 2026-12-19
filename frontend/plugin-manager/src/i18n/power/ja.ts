@@ -904,6 +904,7 @@ const messages: PowerMessages = {
     },
   },
   transcript: {
+    inOtherRuntime: 'この会話は別のランタイムに保存されているため、ここでは読めません。',
     inDsh: 'この使い魔は dsh で動いていて、会話は dsh 自身が保存しているため、ここでは読めません。アクティビティはこれまでどおり見られます。',
     empty: 'まだ何も話していないか、会話がすでに消去されています。',
     earlier: 'さらに前',

@@ -698,6 +698,18 @@ describe('looking for words in what was said', () => {
     ] })
   })
 
+  it('reports a transcript now held elsewhere instead of showing zero matching words', async () => {
+    api.searchTranscript.mockResolvedValueOnce({
+      readable: false, reason: 'other_runtime', total: 0, whole: true, hits: [],
+    })
+    await mount(TranscriptPane, { sessionId: 's1' })
+    await type('transcript-query', 'beans')
+    await click(byTest('transcript-search'))
+    expect(byTest('transcript-unreadable')?.textContent).toBe(words.transcript.inOtherRuntime)
+    expect(byTest('transcript-found')).toBeNull()
+    expect(document.querySelector('[data-entry]')).toBeNull()
+  })
+
   it('names the places found, the latest first, and opens one whole', async () => {
     api.searchTranscript.mockResolvedValue({ readable: true, total: 60, whole: false, hits: [
       { at: 120, role: 'assistant', tool: null, excerpt: '…beans planted', time: null },

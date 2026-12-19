@@ -1959,8 +1959,8 @@ def build_console_router(
         """Return a page of what was said in a task agent's session, the last entries first asked for.
 
         ``before`` is the place a page before gave; ``at`` asks for the one
-        entry that begins there, whole. A session dsh holds, or one nothing
-        was said in, answers ``readable`` false with the reason.
+        entry that begins there, whole. A session another runtime holds, or
+        one with no record, answers ``readable`` false with the reason.
         """
         place = whole_number(before, "bad_place")
         rows = whole_number(limit, "bad_limit", least=1)
@@ -1981,8 +1981,8 @@ def build_console_router(
     async def search_transcript(session_id: str, q: str | None = None) -> dict[str, Any]:
         """Return where the words ``q`` occur in what was said in a task agent's session, the latest first.
 
-        Each hit is opened whole with ``transcript?at=``. A session dsh
-        holds, or one nothing was said in, answers ``readable`` false.
+        Each hit is opened whole with ``transcript?at=``. If there is no local
+        record the reason matches the transcript page.
         """
         if not isinstance(q, str) or not q.split() or len(q) > _QUERY_LIMIT:
             raise _refuse(400, "bad_query")
