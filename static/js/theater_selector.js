@@ -2216,7 +2216,8 @@
                 if (pendingStorySelection === pending) return;
             }
         }
-        async function settlePublishedArchiveList(publishedEpoch) {
+        async function settlePublishedArchiveList(publishedEpoch, feedbackOwnerEpoch) {
+            if (feedbackOwnerEpoch === undefined) feedbackOwnerEpoch = feedbackEpoch;
             await waitForPendingSelectionSameScope();
             if (!promptScopeMatches()) return false;
             while (true) {
@@ -2244,7 +2245,10 @@
             try {
                 return await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt') === true;
             } catch (_) {
-                if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
+                // 补读失败同样只归属发起时的反馈：若期间已有更新的提示（例如开演失败），不得改写它。
+                if (promptScopeMatches() && !state.sessionStatusUnknown && feedbackEpoch === feedbackOwnerEpoch) {
+                    showArchiveListLoadError();
+                }
                 return false;
             }
         }
@@ -2252,7 +2256,7 @@
             if (!promptScopeMatches()) return;
             var decisionFeedbackEpoch = feedbackEpoch;
             var decisionArchiveListError = archiveListError;
-            settlePublishedArchiveList(publishedArchiveRequestEpoch).then(function (loaded) {
+            settlePublishedArchiveList(publishedArchiveRequestEpoch, decisionFeedbackEpoch).then(function (loaded) {
                 if (!loaded || !promptScopeMatches() || state.sessionLoading || state.sessionStatusUnknown) return;
                 // 后台补读期间玩家可能已经看到新的反馈；仅允许补读自行清除同一条档案列表错误、
                 // 且清除后未再出现任何新反馈时，接续显示“较新演绎尚未核对”。

@@ -6295,3 +6295,82 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_check_later_does_not_overwrite_start_error_after_reselect():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _CHECK_LATER_PRESERVES_NEW_START_ERROR_AFTER_RESELECT_SCENARIO)
+
+
+_CHECK_LATER_ARCHIVE_FALLBACK_FAILURE_KEEPS_NEW_START_ERROR_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+
+  const api = window.__theaterInternals;
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_old', revision: 5,
+    end_receipt_id: 'receipt_old', archive_status: 'written',
+    public_pending: true, archive_request_id: 'archive_old',
+  };
+  const promptPromise = api.maybePromptMemory();
+  const publish = await waitFor(/\/session\/archive$/);
+  resolveRequest(publish, 200, { ok: true });
+  const verifyNewer = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(verifyNewer, 503, { ok: false, reason: 'active_unavailable' });
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '较新演绎核对失败后应显示旧档核对弹窗');
+
+  // 选择稍后核对后，后台立即发出档案补读；保持该 503 响应在途。
+  element('#theater-modal-cancel').listeners.click.call(element('#theater-modal-cancel'));
+  await settle();
+  await promptPromise;
+  const fallback = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+
+  // 玩家在补读返回前确认重新开始，开演预检失败显示新反馈。
+  element('#theater-start-btn').listeners.click();
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '重新开始应弹出确认框');
+  element('#theater-modal-confirm').listeners.click();
+  const preflight = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(preflight, 503, { ok: false, reason: 'session_unavailable' });
+  await settle();
+  const feedback = element('#theater-inline-feedback');
+  assert.match(feedback.textContent, /启动演出失败/, '场景前提：应显示新的开演失败反馈');
+
+  // 旧档案补读随后失败，不得覆盖较新的开演失败提示。
+  resolveRequest(fallback, 503, { ok: false, reason: 'archives_unavailable' });
+  await settle();
+  assert.match(feedback.textContent, /启动演出失败/, '后台档案补读失败不得覆盖新的开演失败反馈');
+  assert.doesNotMatch(feedback.textContent, /档案列表读取失败/, '已有更新反馈时不得改写成档案列表读取错误');
+  assert.doesNotMatch(feedback.textContent, /暂时无法核对较新演绎/, '补读失败不得显示较新演绎未核对提示');
+  assert.equal(element('#theater-selector-status').textContent, '出错了', '新的开演失败状态应保留');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_check_later_keeps_new_start_error_when_archive_fallback_fails():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CHECK_LATER_ARCHIVE_FALLBACK_FAILURE_KEEPS_NEW_START_ERROR_SCENARIO)
