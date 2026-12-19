@@ -139,13 +139,10 @@ class CountdownRouter(PluginRouter):
 
         if delta > 0:
             summary = i18n.t("date.future", event=event, days=delta, date=parsed.isoformat())
-            emoji = "⏳"
         elif delta == 0:
             summary = i18n.t("date.today", event=event)
-            emoji = "🎉"
         else:
             summary = i18n.t("date.past", event=event, days=abs(delta), date=parsed.isoformat())
-            emoji = "📅"
 
         weeks = abs(delta) // 7
         weekdays = i18n.value("date.weekdays")
@@ -163,7 +160,7 @@ class CountdownRouter(PluginRouter):
         }
 
         # Push the card
-        blocks = [{"type": "text", "text": f"{emoji} {summary}"}]
+        blocks = [{"type": "text", "text": summary}]
         if abs(delta) > 7:
             blocks.append({"type": "text", "text": i18n.t("date.weeks", weeks=weeks, weekday=detail["weekday"])})
 
@@ -315,7 +312,7 @@ class CountdownRouter(PluginRouter):
         parts.append(i18n.t("date.days", value=delta))
 
         push_lifekit_content(self.main_plugin, [
-            {"type": "text", "text": f"📅 {d1} → {d2}"},
+            {"type": "text", "text": f"{d1} → {d2}"},
             {"type": "text", "text": " | ".join(parts)},
         ])
 

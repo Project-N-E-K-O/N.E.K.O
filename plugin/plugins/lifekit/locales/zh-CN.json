@@ -32,16 +32,16 @@
     "99": "雷暴+大冰雹"
   },
   "advice": {
-    "cold": "🧥 气温很低，建议穿厚外套/羽绒服",
-    "cool": "🧣 偏凉，建议穿外套或夹克",
-    "mild": "👕 温度舒适，薄外套或长袖即可",
-    "hot": "☀️ 天热，短袖短裤走起",
-    "rain": "🌂 有降雨，记得带伞",
-    "snow": "❄️ 有降雪，注意路滑和保暖",
-    "uv_extreme": "🧴 紫外线极强，务必防晒",
-    "uv_high": "🕶️ 紫外线较强，建议涂防晒",
-    "wind_strong": "💨 风力较大，外出注意安全",
-    "rain_forecast": "📅 未来有雨的日期: {dates}",
+    "cold": "气温很低，建议穿厚外套/羽绒服",
+    "cool": "偏凉，建议穿外套或夹克",
+    "mild": "温度舒适，薄外套或长袖即可",
+    "hot": "天热，短袖短裤走起",
+    "rain": "有降雨，记得带伞",
+    "snow": "有降雪，注意路滑和保暖",
+    "uv_extreme": "紫外线极强，务必防晒",
+    "uv_high": "紫外线较强，建议涂防晒",
+    "wind_strong": "风力较大，外出注意安全",
+    "rain_forecast": "未来有雨的日期: {dates}",
     "bring_umbrella": "记得带伞",
     "bring_sunscreen": "记得涂防晒"
   },
@@ -80,8 +80,8 @@
     "recommended": "推荐",
     "no_destination": "请指定目的地",
     "invalid_mode": "出行方式 '{mode}' 无效，可选：{valid}",
-    "mode_transit": "🚇 公交/地铁", "mode_walking": "🚶 步行", "mode_bicycling": "🚲 骑行", "mode_driving": "🚗 驾车",
-    "near_walk": "🚶 距离很近，建议步行", "rain_transit": "🚇 有雨，建议公交/地铁", "good_bike": "🚲 距离适中，天气好适合骑行", "transit_advice": "🚇 建议公交/地铁", "step_take": "乘坐 {line}", "step_walk": "步行 {distance}", "route_unavailable": "暂时无法获取路线，请稍后重试。"
+    "mode_transit": "公交/地铁", "mode_walking": "步行", "mode_bicycling": "骑行", "mode_driving": "驾车",
+    "near_walk": "距离很近，建议步行", "rain_transit": "有雨，建议公交/地铁", "good_bike": "距离适中，天气好适合骑行", "transit_advice": "建议公交/地铁", "step_take": "乘坐 {line}", "step_walk": "步行 {distance}", "route_unavailable": "暂时无法获取路线，请稍后重试。"
   },
   "nearby": {
     "no_query": "请输入搜索关键词（如：火锅、咖啡、超市）",
@@ -93,7 +93,7 @@
     "group_summary": "- {location}：{detail}",
     "ambiguity_suggestion": "结果已按候选位置分组；补充城市、省份或国家可以提高准确度。",
     "summary": "在 {location} 附近找到 {count} 个「{query}」: {top}",
-    "rain_tip": "🌂 当前有雨，建议选择室内场所",
+    "rain_tip": "当前有雨，建议选择室内场所",
     "provider_unavailable": "地图服务暂时不可用或响应超时，请稍后重试。"
   },
   "tz_city": {
@@ -128,14 +128,14 @@
     "random_fail": "随机菜谱获取失败，请稍后重试",
     "provider_unavailable": "菜谱服务暂时不可用，请稍后重试。",
     "found": "找到 {count} 个菜谱: {names}",
-    "random_summary": "🎲 随机推荐: {recipe}",
+    "random_summary": "随机推荐: {recipe}",
     "entry_search_name": "搜索菜谱",
     "entry_search_description": "按用户指定的菜名或食材搜索，不把具体菜名替换成宽泛食材。",
     "entry_random_name": "随机菜谱",
     "entry_random_description": "随机推荐一道菜，也可继续查找附近餐厅。",
     "ingredients": "食材",
     "instructions": "做法",
-    "today_try": "🎲 今天试试: {recipe}",
+    "today_try": "今天试试: {recipe}",
     "action_food": "food_recommend cuisine={query} — 查找附近类似餐厅",
     "action_market": "search_nearby request=附近超市买食材 place_intent=shopping preference_hints=[超市] — 查找附近超市"
   },
@@ -180,7 +180,7 @@
     "same": "{value} {source} = {value} {target}（相同单位）",
     "unsupported_pair": "不支持 {source} → {target} 的换算"
   },
-  "date": {"target_required": "请指定目标日期", "invalid": "无法识别日期「{value}」，请用 YYYY-MM-DD 格式或节日名", "future": "距离 {event} 还有 {days} 天 ({date})", "today": "🎉 今天就是 {event}！", "past": "{event} 已经过去 {days} 天 ({date})", "weeks": "约 {weeks} 周 | {weekday}", "invalid_start": "无法识别起始日期「{value}」", "invalid_end": "无法识别结束日期「{value}」", "between": "{start} → {end}：共 {days} 天", "years": "{value} 年", "months": "{value} 个月", "days": "{value} 天", "holiday_alternatives": "{event}（暂按 {country}；其他可能：{alternatives}）", "weekdays": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]},
+  "date": {"target_required": "请指定目标日期", "invalid": "无法识别日期「{value}」，请用 YYYY-MM-DD 格式或节日名", "future": "距离 {event} 还有 {days} 天 ({date})", "today": "今天就是 {event}！", "past": "{event} 已经过去 {days} 天 ({date})", "weeks": "约 {weeks} 周 | {weekday}", "invalid_start": "无法识别起始日期「{value}」", "invalid_end": "无法识别结束日期「{value}」", "between": "{start} → {end}：共 {days} 天", "years": "{value} 年", "months": "{value} 个月", "days": "{value} 天", "holiday_alternatives": "{event}（暂按 {country}；其他可能：{alternatives}）", "weekdays": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]},
   "panel.title": "生活助手",
   "panel.subtitle": "管理基础配置和常用地点，天气、路线、附近搜索等工具入口保持可用。",
   "panel.config.title": "基础配置",
@@ -359,5 +359,5 @@
   "entries.daysBetween.description": "计算两个日期之间相隔的天数。",
   "entries.unitConvert.name": "单位换算",
   "entries.unitConvert.description": "换算常用长度、重量、温度、体积、面积和速度单位。",
-  "runtime": {"weather_details": "体感 {feels}°C | 湿度 {humidity}% | 风速 {wind} km/h", "hourly_title": "逐小时预报", "more_hours": "小时", "currency_rate_suffix": "（汇率 {rate}，{date}）", "currency_rate_card": "汇率：1 {from_currency} = {rate} {to_currency}（{date}）", "food_title": "{query}推荐", "food_scene": "🎯 {scene}场景", "food_rain": "🌧️ 下雨天适合吃点暖的", "food_hot": "🌡️ {temp}°C 太热了，来点凉的", "food_cold": "🌡️ {temp}°C 挺冷的，吃点热乎的", "travel_title": "出行建议"}
+  "runtime": {"weather_details": "体感 {feels}°C | 湿度 {humidity}% | 风速 {wind} km/h", "hourly_title": "逐小时预报", "rain_chance": "降水 {percent}%", "more_hours": "小时", "currency_rate_suffix": "（汇率 {rate}，{date}）", "currency_rate_card": "汇率：1 {from_currency} = {rate} {to_currency}（{date}）", "food_title": "{query}推荐", "food_scene": "{scene}场景", "food_rain": "下雨天适合吃点暖的", "food_hot": "{temp}°C 太热了，来点凉的", "food_cold": "{temp}°C 挺冷的，吃点热乎的", "travel_title": "出行建议"}
 }

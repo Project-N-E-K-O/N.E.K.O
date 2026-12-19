@@ -424,7 +424,8 @@ Object.assign(window.Jukebox, {
 
     create: function() {
       const panel = document.createElement('div');
-      panel.className = 'jukebox-sam-panel';
+      panel.className = window.__NEKO_JUKEBOX_MANAGER_STANDALONE__
+        ? 'jukebox-sam-panel' : 'jukebox-sam-panel nk-jukebox-embed';
       panel.style.display = 'none'; // 默认隐藏
       panel.innerHTML = `
         ${window.__NEKO_JUKEBOX_MANAGER_STANDALONE__ ? '' : `

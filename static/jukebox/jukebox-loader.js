@@ -411,6 +411,11 @@
     '/static/jukebox/jukebox/transport.js',
     '/static/jukebox/jukebox/wiring.js'
   ];
+  // 样子和桌面端的点歌台窗口、管理窗口共用；桌面端不走这个加载器，样式由那两页的模板自己引
+  var STYLE_PATHS = {
+    'jukebox-window-css': '/static/css/jukebox_window.css',
+    'jukebox-manager-css': '/static/css/jukebox_manager.css'
+  };
   var TOAST_ID = 'neko-jukebox-loader-toast';
   var REQUIRED_CONTROL_API_VERSION = 3;
   var currentScript = document.currentScript;
@@ -756,11 +761,31 @@
     });
   }
 
+  function ensureJukeboxSkin() {
+    Object.keys(STYLE_PATHS).forEach(function(id) {
+      if (!document.head || document.getElementById(id)) return;
+      var link = document.createElement('link');
+      link.id = id;
+      link.rel = 'stylesheet';
+      link.href = STYLE_PATHS[id] + assetQuery;
+      document.head.appendChild(link);
+    });
+    // 外壳的整理（提示收成一条、正在播放那一块）。排在各分片前面执行；没加载到也不耽误点歌
+    if (document.head && !document.getElementById('jukebox-dress-script')) {
+      var dress = document.createElement('script');
+      dress.id = 'jukebox-dress-script';
+      dress.src = '/static/jukebox/jukebox-dress.js' + assetQuery;
+      dress.async = false;
+      document.head.appendChild(dress);
+    }
+  }
+
   function loadJukeboxScript() {
     if (isLoadedJukebox(window.Jukebox)) return Promise.resolve(window.Jukebox);
     if (loadPromise) return loadPromise;
 
     removeJukeboxScripts();
+    ensureJukeboxSkin();
     console.log('[JukeboxLoader] 按需加载点歌台资源');
     loadPromise = SCRIPT_PATHS.reduce(function(sequence, scriptPath) {
       return sequence.then(function() {

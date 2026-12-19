@@ -1,230 +1,84 @@
-@import url("./base.css");
+/* =====================================================================
+   主题包窗口（/settings/theme-packages）：晴窗与星辉
+   ---------------------------------------------------------------------
+   整窗冰晶 / 暗玻璃和晴空页头来自 neko-page.css，卡片、按钮来自 neko-ui.css；这里只有版面和两个控件。
+   预览小样（.theme-chat-sample）画的是主题包自己的颜色：--nts-* 优先，包里没写的用聊天窗原来的底色。
+   ===================================================================== */
 
-:root {
-  color-scheme: light;
-  --page: var(--nts-chrome-bg);
-  --card: var(--nts-chrome-surface);
-  --ink: var(--nts-chrome-ink);
-  --muted: var(--nts-chrome-ink-sub);
-  --line: var(--nts-chrome-border);
-  --surface: var(--nts-chrome-surface-2);
-  --accent: #087bb4;
-  --accent-hover: #066b9d;
-  --accent-ink: #fff;
-  --topbar: linear-gradient(108deg, #8edfff 0%, #55bdf2 58%, #2ea9e8 100%);
-  --topbar-ink: #123c56;
-  --warning: #864510;
-  --danger: #b4233b;
-  --success: #166b52;
-}
+body.theme-packages-page { min-height: 100vh; }
+.theme-packages-page *, .theme-packages-page *::before, .theme-packages-page *::after { box-sizing: border-box; }
+.theme-packages-page [hidden] { display: none !important; }
+.theme-packages-page :is(h1, h2, h3, p, figure) { margin: 0; }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --accent: #8acff3;
-  --accent-hover: #a1dbf7;
-  --accent-ink: #102e40;
-  --topbar: linear-gradient(to right, #1880aa, #0a3585);
-  --topbar-ink: #f0f7fc;
-  --warning: #ffbe72;
-  --danger: #ff8d9b;
-  --success: #6fe0b6;
-}
+.theme-heading { position: sticky; top: 0; z-index: 1; user-select: none; -webkit-app-region: drag; }
 
-*, *::before, *::after { box-sizing: border-box; }
-[hidden] { display: none !important; }
-html { background: var(--page); color: var(--ink); }
-body {
-  margin: 0;
-  font: var(--nts-font-md)/1.5 "Segoe UI", "Source Han Sans CN", "Noto Sans SC", system-ui, sans-serif;
-}
-h1, h2, h3, p, figure { margin: 0; }
-button, input, select { font: inherit; }
-button:focus-visible, select:focus-visible, .theme-file:focus-within,
-.theme-effects input:focus-visible + .theme-switch {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-
-.theme-heading {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px clamp(12px, 3vw, 24px);
-  background: var(--topbar);
-  color: var(--topbar-ink);
-  user-select: none;
-  -webkit-app-region: drag;
-}
-.theme-heading .neko-window-controls {
-  --neko-window-control-color: #fff;
-  --neko-window-control-group-background: rgb(255 255 255 / 0.1);
-  --neko-window-control-hover-background: rgb(255 255 255 / 0.2);
-  --neko-window-control-active-background: rgb(255 255 255 / 0.3);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 4px 16px rgb(15 23 42 / 0.12);
-}
-/* 图标：登记表（static/avatar/avatar-ui-icons.js）画的 <svg class="nk-icon">。
-   这一页没加载样式库 neko-ui.css，照抄它 .nk-icon 那几条基础规则（改样式库那边要一起改） */
-.nk-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.nk-icon--sm { width: 16px; height: 16px; }
-.nk-icon .wf { fill: currentColor; stroke: none; }
-.nk-icon [fill="currentColor"] { stroke: none; }
-.theme-brand { display: flex; min-width: 0; align-items: center; gap: 9px; }
-.theme-brand img { flex: 0 0 auto; object-fit: contain; filter: drop-shadow(0 1px 1px #123c5670); }
-.theme-heading h1 {
-  overflow: hidden;
-  font-size: clamp(16px, 2.5vw, 24px);
-  font-weight: 650;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
 .theme-settings {
-  width: min(100%, 820px);
+  width: min(100%, 720px);
   margin-inline: auto;
-  padding: 20px clamp(16px, 4vw, 36px) 24px;
+  padding: var(--nk-s-5) clamp(16px, 4vw, 36px) var(--nk-s-6);
 }
-.theme-intro { margin-bottom: 16px; color: var(--muted); }
-.theme-card {
-  margin-bottom: 16px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--card);
-  box-shadow: var(--nts-shadow-1);
-}
-.theme-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 16px 18px 12px;
-}
-.theme-card-head h2 { font-size: 15px; font-weight: 650; }
-.theme-detail { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.theme-active {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  margin: 0 18px 14px;
-  padding: 10px 13px;
-  border-radius: 8px;
-  background: var(--nts-accent-soft);
-}
-.theme-active-icon {
-  flex: 0 0 8px;
-  height: 8px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.theme-active .theme-detail { margin: 0; }
-.theme-active strong { display: block; font-weight: 650; overflow-wrap: anywhere; }
-.theme-select { position: relative; margin: 0 18px 4px; }
-/* 下拉箭头：登记表 chev-down，对着下拉框的竖直中线放 */
-.theme-select-caret {
-  position: absolute;
-  inset-inline-end: 11px;
-  top: 50%;
-  translate: 0 -50%;
-  color: var(--muted);
-  pointer-events: none;
-}
-.theme-select select {
-  appearance: none;
-  width: 100%;
-  min-height: 38px;
-  padding: 6px 34px 6px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--nts-radius-control);
-  background: var(--card);
-  color: var(--ink);
-  cursor: pointer;
-}
-.theme-card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--line);
-  background: color-mix(in srgb, var(--card), var(--surface) 48%);
-  border-radius: 0 0 15px 15px;
-}
-.theme-effects {
-  display: flex;
-  position: relative;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 40px;
-  padding: 10px 0 12px;
-  margin-inline: 18px;
-  cursor: pointer;
-}
-.theme-effects span { display: block; }
-.theme-effects:has(input:disabled) { opacity: .6; cursor: default; }
-.theme-effects input {
-  position: absolute;
-  inset-inline-end: 0;
-  width: 34px;
-  height: 22px;
-  margin: 0;
-  opacity: 0;
-}
-.theme-field-title { font-size: 13px; font-weight: 590; }
-.theme-switch {
-  flex: 0 0 34px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--muted);
-}
-.theme-switch::before {
-  content: "";
-  display: block;
-  width: 14px;
-  height: 14px;
-  margin: 3px;
-  border-radius: 50%;
-  background: #fff;
-}
-.theme-effects input:checked + .theme-switch { background: var(--accent); }
-.theme-effects input:checked + .theme-switch::before { transform: translateX(14px); background: var(--accent-ink); }
+.theme-intro { margin: 0 8px var(--nk-s-4) !important; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.theme-card { margin-bottom: var(--nk-s-4); padding: 18px 20px; border-radius: var(--nk-r-card); }
+.theme-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.theme-card-head h2 { font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }
+.theme-detail { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.theme-card-head .theme-detail { margin-top: 6px; }
 
-.theme-btn {
-  display: inline-flex;
-  min-height: 34px;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  padding: 5px 13px;
-  border: 1px solid var(--line);
-  border-radius: var(--nts-radius-control);
-  background: var(--card);
-  color: var(--ink);
-  font-weight: 570;
-  cursor: pointer;
+.theme-active { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.theme-active-icon { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-dot-ok); }
+.theme-active strong { display: block; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
+
+.theme-select { position: relative; margin-top: 14px; }
+/* 下拉箭头：登记表 chev-down，对着下拉框的竖直中线放 */
+.theme-select-caret { position: absolute; inset-inline-end: 12px; top: 50%; translate: 0 -50%; color: var(--nk-ink-2); pointer-events: none; }
+.theme-select select { appearance: none; width: 100%; min-height: 40px; padding: 0 36px 0 14px; cursor: pointer; }
+.theme-select select:disabled { opacity: .5; cursor: default; }
+
+.theme-effects { display: flex; position: relative; align-items: center; justify-content: space-between; gap: 16px; min-height: 46px; padding: 14px 0; cursor: pointer; }
+.theme-effects > span { display: block; min-width: 0; }
+.theme-effects > span > span { display: block; }
+.theme-effects:has(input:disabled) { opacity: .5; cursor: default; }
+.theme-effects input { position: absolute; z-index: 1; inset-inline-end: 0; width: 46px; height: 26px; margin: 0; opacity: 0; cursor: inherit; }
+.theme-field-title { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.theme-effects .theme-detail { margin-top: 4px; }
+/* 开关：关着是细线空槽，开着点亮，滑钮上一颗粉肉垫 */
+.theme-effects > .theme-switch {
+  position: relative;
+  flex: none;
+  width: 46px;
+  height: 26px;
+  border: 1.5px solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  transition: background-color var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base) var(--nk-ease);
 }
-.theme-btn:not(.theme-primary):hover:not(:disabled):not(:has(input:disabled)) { background: var(--surface); }
-.theme-primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-.theme-primary:hover:not(:disabled) { background: var(--accent-hover); }
-.theme-btn:disabled, .theme-file:has(:disabled), .theme-select select:disabled { opacity: .55; cursor: default; }
-.theme-primary:disabled { background: var(--surface); border-color: var(--line); color: var(--muted); opacity: 1; }
-.theme-import-head { padding-block: 16px; }
+.theme-switch::before,
+.theme-switch::after { content: ""; position: absolute; left: 2px; top: 50%; width: 19px; height: 19px; border-radius: 50%; translate: 0 -50%; transition: translate var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) ease; }
+.theme-switch::before { background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-1), 0 0 0 1px var(--nk-card-edge); }
+.theme-switch::after { background: var(--nk-pink); opacity: 0; -webkit-mask: var(--nk-paw-mask) center / 12px no-repeat; mask: var(--nk-paw-mask) center / 12px no-repeat; }
+.theme-effects input:checked + .theme-switch { border-color: transparent; background: var(--nk-lit); box-shadow: var(--nk-lit-glow); }
+.theme-effects input:checked + .theme-switch::before { translate: 20px -50%; }
+.theme-effects input:checked + .theme-switch::after { translate: 20px -50%; opacity: 1; }
+
+.theme-select select:focus-visible,
+.theme-file:focus-within,
+.theme-effects input:focus-visible + .theme-switch { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; }
+
+.theme-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-top: 14px; border-top: 1px solid var(--nk-line); }
+
 .theme-file { position: relative; }
 .theme-file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+.theme-file:has(:disabled) { opacity: .45; cursor: default; }
 /* 滚进来时让开粘在顶上的标题栏 */
-.theme-preview { scroll-margin: 76px 0 12px; display: grid; gap: 14px; border-top: 1px solid var(--line); padding: 15px 18px 16px; }
-.theme-preview h3 { font-size: 15px; overflow-wrap: anywhere; }
+.theme-preview { scroll-margin: 76px 0 12px; display: grid; gap: 14px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--nk-line); }
+.theme-preview h3 { font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
 .theme-preview h3:focus { outline: none; }
+.theme-preview header .theme-detail { margin-top: 4px; }
 .theme-preview-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 12px; }
 .theme-preview-mode {
   min-width: 0;
-  color: var(--muted);
-  font-weight: 570;
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
 }
 .theme-chat-sample {
   --sample-bg: #f2f5f8;
@@ -238,8 +92,8 @@ button:focus-visible, select:focus-visible, .theme-file:focus-within,
   gap: 6px;
   margin-top: 6px;
   padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
   background-color: var(--sample-bg);
   background-image: linear-gradient(var(--nts-chat-bg, transparent), var(--nts-chat-bg, transparent));
 }
@@ -283,13 +137,13 @@ button:focus-visible, select:focus-visible, .theme-file:focus-within,
   clip-path: polygon(0 12%, 100% 50%, 0 88%, 18% 55%, 66% 50%, 18% 45%);
 }
 .theme-preview-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.theme-warning { font-size: 12px; color: var(--warning); }
-.theme-status { color: var(--muted); font-size: 13px; }
+.theme-warning { color: var(--nk-warn); font: var(--nk-type-hint); }
+.theme-status { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .theme-status + .theme-status:not(:empty) { margin-top: 4px; }
 #theme-pending[hidden] + .theme-status { margin: 0; }
-.theme-import-status:not(:empty) { padding: 0 18px 13px; }
-.theme-status[data-tone="success"] { color: var(--success); }
-.theme-status[data-tone="error"] { color: var(--danger); }
+.theme-import-status:not(:empty) { margin-top: 12px; }
+.theme-status[data-tone="success"] { color: var(--nk-ok); }
+.theme-status[data-tone="error"] { color: var(--nk-danger); }
 
 @media (max-width: 390px) {
   .theme-card-footer { gap: 8px; }
