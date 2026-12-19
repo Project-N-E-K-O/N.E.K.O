@@ -28,6 +28,8 @@ let ui: any
 let root: HTMLElement
 /** How the host answers a request of the panel; `null` leaves it without an answer. */
 let answer: (message: any) => Record<string, unknown> | null
+/** What the runtime listens to on the window, to take off again after the test. */
+const listening: Parameters<typeof window.removeEventListener>[] = []
 
 function install(locale: string) {
   document.body.innerHTML = ''
@@ -42,6 +44,11 @@ function install(locale: string) {
         }))
       },
     },
+  })
+  const listen = window.addEventListener.bind(window)
+  vi.spyOn(window, 'addEventListener').mockImplementation((...args: Parameters<typeof listen>) => {
+    listening.push(args)
+    listen(...args)
   })
   // The language of the interface and the plugin's own words are apart from the kit's words.
   ;(window as any).__NEKO_PAYLOAD = { locale, host: { origin: 'https://host.example' } }
@@ -235,6 +242,7 @@ beforeEach(() => {
   answer = () => ({ ok: true, result: {} })
 })
 afterEach(() => {
+  for (const args of listening.splice(0)) window.removeEventListener(...args)
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
