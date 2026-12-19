@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import {
   getAvatarToolRegistration,
   withAvatarToolAssetVersion,
@@ -35,14 +36,7 @@ const AVATAR_TOOL_PRESET_REFERENCE_VARIANTS: Record<
 };
 
 function PresetIcon() {
-  return (
-    <svg viewBox="0 0 20 20" aria-hidden="true">
-      <rect x="2.5" y="3" width="6" height="5.5" rx="1.2" />
-      <rect x="11.5" y="3" width="6" height="5.5" rx="1.2" />
-      <rect x="2.5" y="11.5" width="6" height="5.5" rx="1.2" />
-      <path d="M11.5 14.25h6M14.5 11.5V17" />
-    </svg>
-  );
+  return <NekoIcon name="template" className="avatar-tool-preset-icon" />;
 }
 
 function getAvatarToolDefinitionLabel(toolId: BuiltInAvatarToolId): string {
@@ -130,11 +124,11 @@ function AvatarToolPresetGuide({ kind, descriptionId }: {
               alt=""
             />
             {index < variants.length - 1 ? (
-              <span className="avatar-tool-preset-guide-arrow">→</span>
+              <NekoIcon name="arrow-right" className="avatar-tool-preset-guide-arrow" />
             ) : null}
           </span>
         ))}
-        {kind === 'cycle-stop' ? <span className="avatar-tool-preset-guide-repeat">↻</span> : null}
+        {kind === 'cycle-stop' ? <NekoIcon name="repeat" className="avatar-tool-preset-guide-repeat" /> : null}
       </span>
       <span className="avatar-tool-preset-guide-flow">{copy.flow}</span>
       <span className="avatar-tool-preset-guide-setup">

@@ -113,14 +113,10 @@
             const isPlaying = Boolean(getIsVrmExpressionPlaying());
             triggerVrmExpressionBtn.classList.toggle('is-playing', isPlaying);
             const icon = triggerVrmExpressionBtn.querySelector('.vrm-expression-play-icon');
-            if (icon) {
-                if (isPlaying) {
-                    // 显示暂停图标
-                    icon.src = '/static/icons/vrm_pause_icon.png?v=1';
-                } else {
-                    // 显示播放图标
-                    icon.src = '/static/icons/motion_play_icon.png?v=1';
-                }
+            // 播放和暂停：原地换登记表图标 media-play / media-pause
+            const icons = deps.NekoIcons || root.NekoIcons;
+            if (icon && icons) {
+                icons.set(icon, isPlaying ? 'media-pause' : 'media-play');
             }
             setButtonAccessibilityLabel(
                 triggerVrmExpressionBtn,

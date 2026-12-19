@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOCALE_DIR = PROJECT_ROOT / "static" / "locales"
@@ -13,7 +15,7 @@ CLOUDSAVE_TEMPLATE = PROJECT_ROOT / "templates" / "cloudsave_manager.html"
 CHARA_TEMPLATE = PROJECT_ROOT / "templates" / "character_card_manager.html"
 CHARA_MANAGER_JS_DIR = PROJECT_ROOT / "static" / "js" / "character_card_manager"
 I18N_JS = PROJECT_ROOT / "static" / "i18n-i18next.js"
-APP_SETTINGS_JS = PROJECT_ROOT / "static" / "app" / "app-settings.js"
+APP_SETTINGS_JS = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-settings.js")
 
 
 def _get_nested_value(payload: dict, dotted_key: str):

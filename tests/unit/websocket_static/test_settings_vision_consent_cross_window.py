@@ -4,14 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.websocket_source_harness import (
-    _run_settings_node_harness,
-)
+from tests.support.websocket_source_harness import SOCKET_SOURCE_HELPER, _run_settings_node_harness
+
 
 STATIC_APP = Path(__file__).resolve().parents[3] / "static" / "app"
 APP_SETTINGS_PATH = STATIC_APP / "app-settings.js"
 APP_PROACTIVE_PATH = STATIC_APP / "app-proactive.js"
-APP_WEBSOCKET_PATH = STATIC_APP / "app-websocket.js"
 
 pytestmark = pytest.mark.frontend_contract
 
@@ -25,8 +23,8 @@ _HARNESS = textwrap.dedent(
     """
     const fs = require('node:fs');
     const vm = require('node:vm');
-    const settingsSource = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
-    const proactiveSource = fs.readFileSync(__APP_PROACTIVE_PATH__, 'utf8');
+    const settingsSource = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__APP_SETTINGS_PATH__);
+    const proactiveSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(__APP_PROACTIVE_PATH__);
 
     function assert(cond, msg) {
       if (!cond) throw new Error('ASSERT: ' + msg);
@@ -213,10 +211,10 @@ _HARNESS = textwrap.dedent(
       return win;
     }
 
-    const websocketSource = fs.readFileSync(__APP_WEBSOCKET_PATH__, 'utf8');
+    const websocketSource = require(__SOCKET_SOURCE_HELPER__).readWebSocketSource();
     const syncSlice = websocketSource.slice(
       websocketSource.indexOf('    function syncProactiveVisionConsent('),
-      websocketSource.indexOf('    function ensureWebSocketOpen(')
+      websocketSource.indexOf('    function _syncLanguageToBackend(')
     );
     // What the window would report on a WebSocket reconnect.
     function reconnectConsent(win) {
@@ -408,7 +406,7 @@ _HARNESS = textwrap.dedent(
       await settle();
 
       const websocketSlice = (() => {
-        const branch = websocketSource.indexOf("response.type === 'request_screenshot'");
+        const branch = websocketSource.indexOf("request_screenshot(response)");
         const start = websocketSource.indexOf('(async function () {', branch);
         const end = websocketSource.indexOf('})();', start) + 5;
         return websocketSource.slice(start, end);
@@ -1482,7 +1480,7 @@ _HARNESS = textwrap.dedent(
     """
 ).replace("__APP_SETTINGS_PATH__", json.dumps(str(APP_SETTINGS_PATH))).replace(
     "__APP_PROACTIVE_PATH__", json.dumps(str(APP_PROACTIVE_PATH))
-).replace("__APP_WEBSOCKET_PATH__", json.dumps(str(APP_WEBSOCKET_PATH)))
+).replace("__SOCKET_SOURCE_HELPER__", json.dumps(str(SOCKET_SOURCE_HELPER)))
 
 
 def _run(mode):

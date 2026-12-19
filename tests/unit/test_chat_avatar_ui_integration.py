@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.shell_template import expand_init_domains
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -27,12 +28,12 @@ def test_chat_avatar_browser_module_integration():
 
 @pytest.mark.parametrize("template", ["index.html", "chat.html"])
 def test_avatar_editor_is_available_in_both_chat_hosts(template):
-    source = (ROOT / "templates" / template).read_text(encoding="utf-8")
+    source = expand_init_domains((ROOT / "templates" / template).read_text(encoding="utf-8"))
     for control in ["upload", "file-input", "save", "cancel-edit", "restore", "custom-status"]:
         assert source.count(f'id="chat-avatar-{control}"') == 1
     scripts = [
-        "app-chat-avatar-image.js", "app-chat-avatar-state.js",
-        "app-chat-avatar-editor.js", "app-chat-avatar.js",
+        'data-init-domain="app-chat-avatar-image"', 'data-init-domain="app-chat-avatar-state"',
+        'data-init-domain="app-chat-avatar-editor"', 'data-init-domain="app-chat-avatar"',
     ]
     assert [source.index(script) for script in scripts] == sorted(source.index(script) for script in scripts)
     assert 'accept="image/png,image/jpeg,image/webp"' in source

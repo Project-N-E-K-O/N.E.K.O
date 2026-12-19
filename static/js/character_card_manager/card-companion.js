@@ -375,17 +375,13 @@ function _companionBuildPanel(state) {
     titleWrap.appendChild(nameEl);
     titleWrap.appendChild(subEl);
 
-    const headerPaw = document.createElement('img');
-    headerPaw.className = 'card-companion-header-paw';
-    headerPaw.src = '/static/icons/paw_ui.png';
-    headerPaw.alt = '';
-    headerPaw.draggable = false;
-
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'card-companion-close';
     closeBtn.title = _cardAssistT('character.aiCompanionClose', '关闭');
-    closeBtn.innerHTML = '&times;';
+    closeBtn.setAttribute('aria-label', closeBtn.title);
+    closeBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(closeBtn);
     closeBtn.addEventListener('click', function () {
         _companionTeardown(state);
         _companionDestroy(state);
@@ -394,7 +390,6 @@ function _companionBuildPanel(state) {
 
     header.appendChild(avatar);
     header.appendChild(titleWrap);
-    header.appendChild(headerPaw);
     header.appendChild(closeBtn);
     overlay.appendChild(header);
     _companionAttachWindowDrag(state, overlay, header);

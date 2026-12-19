@@ -4,9 +4,7 @@
  * (migrated from `static/app/app-react-chat-window/bootstrap-state-and-geometry.js`).
  *
  * Contract:
- * - Preserves `window.__appReactChatWindowParts` (`I.*`) transition bridge so
- *   the 12 remaining unmigrated classic-script slices under
- *   `static/app/app-react-chat-window/` interoperate seamlessly.
+ * - Shares per-window state across app-shell domains through the private host context.
  * - Binds `I.state` and `I.lastRestorableChatSurfaceMode` into `I.shellStateMachine`
  *   during `initBootstrapStateAndGeometry()`.
  * - Strictly zero top-level side effects: all state, preferences listeners, and
@@ -14,6 +12,8 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext } from './context';
 
 import { VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
 
@@ -217,7 +217,7 @@ function normalizeIdleCat1CompactMirrorAssetUrl(value: any): string {
 export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
     const win = window as any;
     win.reactChatWindowHost = win.reactChatWindowHost || {};
-    const I: ChatHostCoreParts = win.__appReactChatWindowParts || (win.__appReactChatWindowParts = {});
+    const I: ChatHostCoreParts = getChatHostContext(win);
 
     I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.STORAGE_LEFT_KEY = 'neko.reactChatWindow.left';

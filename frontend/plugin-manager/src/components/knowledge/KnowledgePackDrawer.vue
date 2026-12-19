@@ -109,7 +109,7 @@
                     <el-button size="small" @click="showVersions(row)">{{ t('knowledge.sourceHistory') }}</el-button>
                     <template v-if="!pack.retained && !row.removed">
                       <el-button size="small" @click="chooseSource(row)">{{ t('knowledge.replaceSource') }}</el-button>
-                      <KnowledgeIconButton icon="trash" danger :label="t('knowledge.remove')" :disabled="mutating" data-testid="pack-drawer-remove-document" @click="removeSource(row)" />
+                      <KnowledgeIconButton :icon="iconTrash" danger :label="t('knowledge.remove')" :disabled="mutating" data-testid="pack-drawer-remove-document" @click="removeSource(row)" />
                     </template>
                   </div>
                 </li>
@@ -181,6 +181,7 @@ import MotionTransition from '@/motion/MotionTransition.vue'
 import { embeddingIssues, formatKnowledgeTime, vectorModelIssue } from '@/utils/knowledgeDisplay'
 import { openExternalUrl } from '@/utils/openExternal'
 import KnowledgeExportRows from './KnowledgeExportRows.vue'
+import { iconTrash } from 'virtual:neko-icons'
 import KnowledgeIconButton from './KnowledgeIconButton.vue'
 import KnowledgeNote from './KnowledgeNote.vue'
 import KnowledgeRow from './KnowledgeRow.vue'

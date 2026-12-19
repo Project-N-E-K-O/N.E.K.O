@@ -150,39 +150,57 @@
         var(--nts-shadow-2);
 }
 
-.neko-window-pin-icon {
-    position: relative;
+/* ---------- 窗口钮里的图标 ----------
+   模板里是图标登记表（static/avatar/avatar-ui-icons.js）的 pin、win-min、win-max / win-restore、x：
+   <svg class="nk-icon nk-icon--sm …" data-nk-icon="…">，一律 16px 细线，靠钮的 flex 居中落在正中。
+   下面这几条基础规则照抄样式库的 .nk-icon：有的页没加载样式库（neko-ui.css），窗口钮也要画得一样。
+   置顶钮不再歪着放（歪着的图钉墨迹偏离钮心约 1px）：置顶了没有看钮的底色，按下置顶时图钉点一下头。 */
+.neko-window-controls .nk-icon {
     display: block;
-    width: 17px;
-    height: 17px;
-    background-color: currentColor;
-    -webkit-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23000'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M8%203h8l-1%206%203%204H6l3-4-1-6Z'%2F%3E%3Cpath%20d='M12%2013v8'%2F%3E%3C%2Fsvg%3E") center / contain no-repeat;
-    mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23000'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M8%203h8l-1%206%203%204H6l3-4-1-6Z'%2F%3E%3Cpath%20d='M12%2013v8'%2F%3E%3C%2Fsvg%3E") center / contain no-repeat;
-    transform: rotate(-40deg);
-    transform-origin: 50% 68%;
-    filter: drop-shadow(0 1px 1px rgba(15, 58, 82, 0.2));
-    transition:
-        transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-        filter 0.2s ease;
-    will-change: transform;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.neko-window-controls .nk-icon [fill="currentColor"] {
+    stroke: none;
+}
+
+.neko-window-pin-icon {
+    transform-origin: 50% 50%;
 }
 
 @keyframes neko-window-pin-lock {
     0% {
-        transform: rotate(-40deg) translateY(0) scale(0.96);
+        transform: scale(1);
     }
-    68% {
-        transform: rotate(5deg) translateY(-1px) scale(1.06);
+    45% {
+        transform: scale(0.82);
     }
     100% {
-        transform: rotate(0deg) translateY(-1px) scale(1);
+        transform: scale(1);
     }
 }
 
 [data-neko-window-control="pin"].is-pinned .neko-window-pin-icon {
-    transform: rotate(0deg) translateY(-1px);
-    filter: drop-shadow(0 2px 2px rgba(15, 58, 82, 0.26));
     animation: neko-window-pin-lock 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 还没换成 svg 的地方（聊天导出的预览窗、点唱机，它们由脚本拼标题栏，用的还是空的 span）：
+   机制留着，蒙版里的路径和登记表同名图标同形（线宽 1.5、圆头圆角），大小也是 16px。 */
+span.neko-window-pin-icon {
+    display: block;
+    width: 16px;
+    height: 16px;
+    background-color: currentColor;
+    /* 和登记表 pin 同形 */
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.75 3.75h10.5'/%3E%3Cpath d='M8.25 3.75v4.5c0 1.5-.5 2.5-1.5 3.4C5.75 12.55 5.25 13.35 5.25 14.25h13.5c0-.9-.5-1.7-1.5-2.6-1-.9-1.5-1.9-1.5-3.4V3.75'/%3E%3Cpath d='M12 14.25v6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.75 3.75h10.5'/%3E%3Cpath d='M8.25 3.75v4.5c0 1.5-.5 2.5-1.5 3.4C5.75 12.55 5.25 13.35 5.25 14.25h13.5c0-.9-.5-1.7-1.5-2.6-1-.9-1.5-1.9-1.5-3.4V3.75'/%3E%3Cpath d='M12 14.25v6'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .neko-window-controls .neko-window-control-btn:disabled,
@@ -198,48 +216,51 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .neko-window-pin-icon {
-        transition: none;
-    }
-
     [data-neko-window-control="pin"].is-pinned .neko-window-pin-icon {
         animation: none;
     }
 }
 
-.neko-window-minimize-icon {
+/* 最大化钮：一个 span 里放 win-max、win-restore 两张图，window_controls.js 给 span 加不加 .restored 决定显哪张 */
+.neko-window-maximize-icon:not(:empty) {
+    display: grid;
+    place-items: center;
+}
+
+.neko-window-maximize-icon:not(:empty) > .nk-icon {
+    grid-area: 1 / 1;
+}
+
+.neko-window-maximize-icon:not(.restored) > .neko-window-restore-shape,
+.neko-window-maximize-icon.restored > .neko-window-max-shape {
+    display: none;
+}
+
+/* 脚本拼的标题栏里还是空 span 的：蒙版和登记表 win-min、win-max、win-restore 同形 */
+span.neko-window-minimize-icon:empty {
     display: block;
-    width: 14px;
-    height: 1.5px;
-    background: currentColor;
-    border-radius: 999px;
+    width: 16px;
+    height: 16px;
+    background-color: currentColor;
+    /* 和登记表 win-min 同形 */
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.25 12.75h13.5'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.25 12.75h13.5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
-.neko-window-maximize-icon {
+span.neko-window-maximize-icon:empty {
     display: block;
-    width: 13px;
-    height: 13px;
-    border: 1.6px solid currentColor;
-    border-radius: 3px;
-    box-sizing: border-box;
-    transition: transform 0.18s ease;
+    width: 16px;
+    height: 16px;
+    background-color: currentColor;
+    /* 和登记表 win-max 同形 */
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.25' y='5.25' width='13.5' height='13.5' rx='2.5'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.25' y='5.25' width='13.5' height='13.5' rx='2.5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
-.neko-window-maximize-icon.restored {
-    position: relative;
-    transform: translate(2px, 2px);
-}
-
-.neko-window-maximize-icon.restored::after {
-    content: '';
-    position: absolute;
-    top: -5px;
-    left: -5px;
-    width: 11px;
-    height: 11px;
-    border: 1.6px solid currentColor;
-    border-radius: 3px;
-    box-sizing: border-box;
+span.neko-window-maximize-icon.restored:empty {
+    /* 和登记表 win-restore 同形 */
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.25' y='8.25' width='10.5' height='10.5' rx='2'/%3E%3Cpath d='M8.25 5.25h8.5a2 2 0 0 1 2 2v8.5'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.25' y='8.25' width='10.5' height='10.5' rx='2'/%3E%3Cpath d='M8.25 5.25h8.5a2 2 0 0 1 2 2v8.5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .neko-window-controls [data-neko-window-control="close"],
@@ -249,38 +270,22 @@
     color: var(--neko-window-control-close-color);
 }
 
-.neko-window-controls [data-neko-window-control="close"]::before,
-.neko-window-controls [data-neko-window-control="close"]::after,
-.neko-window-controls .close-btn::before,
-.neko-window-controls .close-btn::after,
-.neko-window-controls .close-page-btn::before,
-.neko-window-controls .close-page-btn::after,
-.neko-window-controls .voice-close::before,
-.neko-window-controls .voice-close::after {
+/* 关闭钮里没放 svg 的（脚本拼的标题栏）：叉画在伪元素里，蒙版和登记表 x 同形，16px 放在钮的正中 */
+.neko-window-controls [data-neko-window-control="close"]:not(:has(> svg))::before,
+.neko-window-controls .close-btn:not(:has(> svg))::before,
+.neko-window-controls .close-page-btn:not(:has(> svg))::before,
+.neko-window-controls .voice-close:not(:has(> svg))::before {
     content: '';
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 15px;
-    height: 1.7px;
-    margin: -0.85px 0 0 -7.5px;
-    border-radius: 999px;
-    background: currentColor;
-    box-shadow: var(--nts-shadow-1);
-}
-
-.neko-window-controls [data-neko-window-control="close"]::before,
-.neko-window-controls .close-btn::before,
-.neko-window-controls .close-page-btn::before,
-.neko-window-controls .voice-close::before {
-    transform: rotate(45deg);
-}
-
-.neko-window-controls [data-neko-window-control="close"]::after,
-.neko-window-controls .close-btn::after,
-.neko-window-controls .close-page-btn::after,
-.neko-window-controls .voice-close::after {
-    transform: rotate(-45deg);
+    width: 16px;
+    height: 16px;
+    margin: -8px 0 0 -8px;
+    background-color: currentColor;
+    /* 和登记表 x 同形 */
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 6L18 18M18 6L6 18'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 6L18 18M18 6L6 18'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .neko-window-controls [data-neko-window-control="close"] img,

@@ -365,8 +365,8 @@ html body.nk-jukebox-window .jukebox-close:active {
 
 html body.nk-jukebox-window .jukebox-minimize svg,
 html body.nk-jukebox-window .jukebox-close svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;   /* 窗口钮图标统一 16px（登记表 nk-icon--sm） */
+  height: 16px;
   display: block;
 }
 
@@ -561,19 +561,17 @@ html body.nk-jukebox-window .jukebox-notice-preview {
   overflow: hidden;
 }
 
-html body.nk-jukebox-window .jukebox-notice-summary::after {
-  content: "";
+/* 展开箭头：登记表 chev-down（jukebox.html 包提示条时放进 summary），展开时转 180° */
+html body.nk-jukebox-window .jukebox-notice-summary > .jukebox-notice-caret {
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   margin-inline-start: auto;
-  background: var(--nk-ink-3);
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
-  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+  color: var(--nk-ink-3);
+  transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease;
 }
 
-html body.nk-jukebox-window .jukebox-notice-disclosure[open] > .jukebox-notice-summary::after {
+html body.nk-jukebox-window .jukebox-notice-disclosure[open] > .jukebox-notice-summary > .jukebox-notice-caret {
   transform: rotate(180deg);
 }
 
@@ -727,7 +725,7 @@ html body.nk-jukebox-window .jukebox-table th:last-child {
   text-align: center;
 }
 
-/* 排序切换纯图标微钮：26×24 纤巧胶囊，锁定态显示 ⇅ 双向排序箭头，解锁态柔和点亮为细勾并配合行首六点摇晃 */
+/* 排序切换纯图标微钮：26×24 纤巧胶囊，锁定态显示登记表 lock，解锁态柔和点亮为 unlock 并配合行首六点摇晃 */
 html body.nk-jukebox-window .jukebox-sort-lock-btn {
   width: 26px;
   height: 24px;
@@ -748,8 +746,8 @@ html body.nk-jukebox-window .jukebox-sort-lock-btn {
 }
 
 html body.nk-jukebox-window .jukebox-sort-lock-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex: 0 0 auto;
   display: block;
 }
@@ -811,15 +809,16 @@ html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked td
 }
 
 html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked td.song-index::before {
+  /* 拖动把手：伪元素是行首装饰，蒙版和登记表 grip 同形（两列三排六个点） */
   content: "";
   display: inline-block;
-  width: 10px;
-  height: 14px;
-  margin-right: 4px;
+  width: 16px;
+  height: 16px;
+  margin-right: 2px;
   vertical-align: middle;
   background: var(--nk-primary-ink-base);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14'%3E%3Ccircle cx='2.6' cy='2.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='2.5' r='1.45'/%3E%3Ccircle cx='2.6' cy='7' r='1.45'/%3E%3Ccircle cx='7.4' cy='7' r='1.45'/%3E%3Ccircle cx='2.6' cy='11.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='11.5' r='1.45'/%3E%3C/svg%3E") center / contain no-repeat;
-          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14'%3E%3Ccircle cx='2.6' cy='2.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='2.5' r='1.45'/%3E%3Ccircle cx='2.6' cy='7' r='1.45'/%3E%3Ccircle cx='7.4' cy='7' r='1.45'/%3E%3Ccircle cx='2.6' cy='11.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='11.5' r='1.45'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='9' cy='6' r='1.5'/%3E%3Ccircle cx='15' cy='6' r='1.5'/%3E%3Ccircle cx='9' cy='12' r='1.5'/%3E%3Ccircle cx='15' cy='12' r='1.5'/%3E%3Ccircle cx='9' cy='18' r='1.5'/%3E%3Ccircle cx='15' cy='18' r='1.5'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='9' cy='6' r='1.5'/%3E%3Ccircle cx='15' cy='6' r='1.5'/%3E%3Ccircle cx='9' cy='12' r='1.5'/%3E%3Ccircle cx='15' cy='12' r='1.5'/%3E%3Ccircle cx='9' cy='18' r='1.5'/%3E%3Ccircle cx='15' cy='18' r='1.5'/%3E%3C/svg%3E") center / contain no-repeat;
   transform-origin: center center;
   animation: jukebox-drag-wiggle 1.8s ease-in-out infinite;
 }

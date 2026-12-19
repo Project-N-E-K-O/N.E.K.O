@@ -5572,11 +5572,9 @@ class Live2DManager {
         // 1. 更新状态
         this.isLocked = locked;
 
-        // 2. 更新锁图标样式（使用存储的引用，避免每次 querySelector）
-        if (this._lockIconImages) {
-            const { locked: imgLocked, unlocked: imgUnlocked } = this._lockIconImages;
-            if (imgLocked) imgLocked.style.opacity = locked ? '1' : '0';
-            if (imgUnlocked) imgUnlocked.style.opacity = locked ? '0' : '1';
+        // 2. 更新锁图标：状态写在 data-nk-locked 上，图形跟着换（见 live2d-ui-buttons.js 的 setupHTMLLockIcon）
+        if (this._lockIconElement) {
+            this._lockIconElement.dataset.nkLocked = locked ? 'true' : 'false';
         }
 
         // 3. 更新 canvas 的 pointerEvents
@@ -5619,14 +5617,7 @@ class Live2DManager {
         buttonData.button.style.background = active
             ? 'var(--neko-btn-bg-active, rgba(255, 255, 255, 0.75))'
             : 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
-
-        // 更新图标
-        if (buttonData.imgOff) {
-            buttonData.imgOff.style.opacity = active ? '0' : '0.75';
-        }
-        if (buttonData.imgOn) {
-            buttonData.imgOn.style.opacity = active ? '1' : '0';
-        }
+        // 图标只有一层，亮起时靠 data-active 收色（见 neko-avatar-menu.css），不再换透明度
     }
 
     /**

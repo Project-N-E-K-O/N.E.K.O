@@ -158,12 +158,21 @@ from pathlib import Path
 
 FACADE_MODULE_ALIAS = "_core_facade"
 ASR_BRIDGE_OWNER_SUBMODULES = (
+    "asr_pipeline",
     "asr_activation",
     "asr_audio_ingress",
     "asr_multimodal",
     "asr_turn_dispatch",
 )
 SESSION_COLLABORATOR_OWNER_SUBMODULES = (
+    "tts_pipeline",
+    "reply_turn",
+    "tool_dispatch",
+    "session_shutdown",
+    "client_bootstrap",
+    "_collaborator",
+    "proactive_context",
+    "proactive_stream",
     "session_renewal",
     "session_start_guard",
     "task_outcome",
@@ -739,6 +748,18 @@ def _module_scope_nodes(tree: ast.Module):
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
+def _asr_bridge_receiver(node: ast.expr) -> bool:
+    """Manager in a bridge function or the host held by its coordinator."""
+    return (
+        isinstance(node, ast.Name) and node.id in {"self", "host"}
+    ) or (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+        and node.attr == "_host"
+    )
+
+
 def _asr_runtime_alias_reads(fn: ast.AST, forbidden: set[str]) -> list[tuple[int, int, str]]:
     """(line, col, attr) reads of forbidden runtime fields through a local alias.
 
@@ -757,8 +778,7 @@ def _asr_runtime_alias_reads(fn: ast.AST, forbidden: set[str]) -> list[tuple[int
             continue
         name, value = binding
         if (isinstance(value, ast.Attribute)
-                and isinstance(value.value, ast.Name)
-                and value.value.id == "self"
+                and _asr_bridge_receiver(value.value)
                 and value.attr == "_asr_runtime"):
             aliases.add(name)
     if not aliases:
@@ -3005,7 +3025,7 @@ def run(root: Path) -> list[Violation]:
     # -- ASR_LAYERING: keep microphone ingress, Core integration, and provider
     # runtime ownership on their explicit sides of the composition boundary.
     asr_bridge_path = core_dir / "asr_runtime.py"
-    tts_path = core_dir / "tts_runtime.py"
+    tts_paths = (core_dir / "tts_runtime.py", core_dir / "tts_pipeline.py")
     streaming_path = core_dir / "streaming.py"
     asr_client_dir = root / "main_logic" / "asr_client"
     asr_component_path = asr_client_dir / "runtime.py"
@@ -3021,7 +3041,7 @@ def run(root: Path) -> list[Violation]:
     speaker_shadow_runtime = speaker_shadow_dir / "runtime.py"
     for required, violation_code in (
         (asr_bridge_path, "ASR_LAYERING"),
-        (tts_path, "ASR_LAYERING"),
+        *((path, "ASR_LAYERING") for path in tts_paths),
         (streaming_path, "ASR_LAYERING"),
         (asr_client_dir, "ASR_LAYERING"),
         (asr_component_path, "ASR_LAYERING"),
@@ -3043,7 +3063,9 @@ def run(root: Path) -> list[Violation]:
                 f"required layering path is missing ({violation_code})",
             ))
 
-    if tts_path.exists():
+    for tts_path in tts_paths:
+        if not tts_path.exists():
+            continue
         tts_tree = parse(tts_path)
         tts_pkg = ".".join(tts_path.relative_to(root).parts[:-1])
         tts_alias_paths = module_alias_paths(tts_tree, tts_pkg)
@@ -3065,7 +3087,7 @@ def run(root: Path) -> list[Violation]:
                     node.lineno,
                     node.col_offset,
                     "ASR_LAYERING",
-                    "tts_runtime.py must not import main_logic.asr_client",
+                    f"{tts_path.name} must not import main_logic.asr_client",
                 ))
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
                 node.name in forbidden_ingress_methods
@@ -3079,7 +3101,7 @@ def run(root: Path) -> list[Violation]:
                 ))
         violations.extend(_dynamic_import_violations(
             tts_path, tts_tree, tts_alias_paths,
-            "main_logic.asr_client", "tts_runtime.py",
+            "main_logic.asr_client", tts_path.name,
         ))
 
     if asr_client_dir.exists():
@@ -3646,8 +3668,7 @@ def run(root: Path) -> list[Violation]:
                     isinstance(node, ast.Attribute)
                     and node.attr in forbidden_runtime_reads
                     and isinstance(node.value, ast.Attribute)
-                    and isinstance(node.value.value, ast.Name)
-                    and node.value.value.id == "self"
+                    and _asr_bridge_receiver(node.value.value)
                     and node.value.attr == "_asr_runtime"
                 ):
                     violations.append(Violation(
@@ -3690,8 +3711,7 @@ def run(root: Path) -> list[Violation]:
                         targets = [child.target]
                     if any(
                         isinstance(target, ast.Attribute)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id == "self"
+                        and _asr_bridge_receiver(target.value)
                         and target.attr == "_asr_route_mode"
                         for target in targets
                     ):

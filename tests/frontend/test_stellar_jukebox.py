@@ -743,8 +743,8 @@ def test_jukebox_window_interactions_and_blackgold_shift(page: Page):
     locked_svg = sort_btn.inner_html()
     assert locked_aria != "" and locked_tooltip != ""
     assert sort_btn.get_attribute("title") is None
-    # Bidirectional sort arrows (no padlock body rect).
-    assert "<rect" not in locked_svg and "M8 6v12" in locked_svg
+    # Locked state shows the shared icon-registry padlock (same icon as the in-page jukebox).
+    assert 'data-nk-icon="lock"' in locked_svg and "<path" in locked_svg
 
     sort_btn.click()
     page.wait_for_timeout(60)
@@ -757,7 +757,7 @@ def test_jukebox_window_interactions_and_blackgold_shift(page: Page):
     assert unlocked_aria != locked_aria and unlocked_tooltip != locked_tooltip
     assert sort_btn.get_attribute("title") is None
     assert unlocked_svg != locked_svg
-    assert "<rect" not in unlocked_svg and "M5 13l4 4L19 7" in unlocked_svg
+    assert 'data-nk-icon="unlock"' in unlocked_svg and "<path" in unlocked_svg
 
     handle_style = page.evaluate(
         """() => {

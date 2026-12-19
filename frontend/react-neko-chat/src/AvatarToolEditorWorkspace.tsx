@@ -6,6 +6,7 @@ import type {
   RefObject,
 } from 'react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import type { LocalAvatarToolLimits } from './avatar-tools/localTools';
 import { AvatarToolInteractionEditorProvider } from './avatar-tools/AvatarToolInteractionEditorContext';
 import { AvatarToolInteractionCanvas } from './AvatarToolInteractionCanvas';
@@ -67,7 +68,7 @@ export default function AvatarToolEditorWorkspace({
               ref={backButtonRef}
               onClick={onBack}
             >
-              <span aria-hidden="true">←</span>
+              <NekoIcon name="chev-left" className="avatar-tool-workspace-back-icon" />
               {i18n('chat.avatarToolCreateBack', 'Back')}
             </button>
             <div className="avatar-tool-workspace-heading">
@@ -106,7 +107,7 @@ export default function AvatarToolEditorWorkspace({
                 <summary className="avatar-tool-privacy-summary" tabIndex={0}>
                   <span className="nk-status-dot nk-status-dot--ok" aria-hidden="true" />
                   <span>{i18n('chat.avatarToolWorkspaceLocalOnly', 'Saved on this device')}</span>
-                  <span className="avatar-tool-privacy-caret" aria-hidden="true" />
+                  <NekoIcon name="chev-down" className="avatar-tool-privacy-caret" />
                 </summary>
                 <p className="avatar-tool-workspace-content-note">{i18n(
                   'chat.avatarToolCreatePrivacy',

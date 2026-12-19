@@ -1,10 +1,10 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const { readMigratedPartSource, transpileTsSource } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
-const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-reply-tail.js'), 'utf8');
+const source = flatDomainScript('static/app/app-reply-tail.js');
 const geometry = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js');
 const sortStart = geometry.indexOf('    I.sortMessages = function sortMessages(');
 const sortEnd = geometry.indexOf('    I.buildRenderProps =', sortStart);

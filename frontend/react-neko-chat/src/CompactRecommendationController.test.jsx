@@ -1,11 +1,9 @@
 import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import CompactMusicRecommendationPrompt from './CompactMusicRecommendationPrompt';
 import { parseChatMessage } from './message-schema';
 
-const controllerSource = readFileSync(resolve(process.cwd(), '../../static/app/app-recommendations.js'), 'utf8');
+import { init as initRecommendations } from '../../app-shell/src/features/app-recommendations';
 
 describe('compact countdown through the recommendation controller', () => {
   it.each(['meme', 'vision'])('keeps the original deadline when the controller appends direct %s content', async category => {
@@ -45,7 +43,7 @@ describe('compact countdown through the recommendation controller', () => {
     }));
     const windowRegistration = vi.spyOn(window, 'addEventListener');
     const documentRegistration = vi.spyOn(document, 'addEventListener');
-    window.eval(controllerSource);
+    initRecommendations();
     const windowHandlers = [...windowRegistration.mock.calls];
     const documentHandlers = [...documentRegistration.mock.calls];
     windowRegistration.mockRestore();

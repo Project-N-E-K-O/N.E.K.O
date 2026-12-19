@@ -108,6 +108,9 @@ def test_cli_explains_identical_baseline_without_overwriting_report(tmp_path, mo
     monkeypatch.setattr(evaluation, "load_samples", lambda path: [])
     monkeypatch.setattr(evaluation, "load_model_config", lambda path: {})
     monkeypatch.setattr(evaluation, "load_baseline", lambda ref: None)
+    # This stubbed CLI path only sets its two temporary storage roots. Keep
+    # its patch.dict local so teardown cannot clear the worker's environment.
+    monkeypatch.setattr(evaluation, "os", SimpleNamespace(environ={}))
 
     async def reject(*args):
         raise evaluation.IdenticalBaselineError

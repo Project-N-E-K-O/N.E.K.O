@@ -593,7 +593,10 @@ def test_screen_edge_hover_tracks_cat_art_replacement(page: Page, replacement: s
         assert page.evaluate("grabbedAspectRatio") == pytest.approx(1.6)
 
 
-def test_old_sprite_decoder_failure_restores_clicks_while_new_sprite_is_loading(page: Page) -> None:
+@pytest.mark.parametrize("keep_current_src", [True, False])
+def test_old_sprite_decoder_failure_restores_clicks_while_new_sprite_is_loading(
+    page: Page, keep_current_src: bool
+) -> None:
     before = Image.new("RGBA", (100, 100))
     ImageDraw.Draw(before).rectangle((10, 10, 60, 80), fill="red")
     png = BytesIO()
@@ -613,15 +616,17 @@ def test_old_sprite_decoder_failure_restores_clicks_while_new_sprite_is_loading(
     page.route(after_url, lambda route: pending.append(route))
     art = page.locator(".neko-idle-return-art")
     with page.expect_request(after_url):
-        art.evaluate("""(art, url) => {
-            // Exercise the browser state that keeps showing the previous image until the next is ready.
-            const previous = art.currentSrc;
+        art.evaluate("""(art, [url, keep]) => {
+            // Some browsers clear currentSrc before the replacement is ready.
+            const previous = keep ? art.currentSrc : '';
             const currentSrc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'currentSrc').get;
             Object.defineProperty(art, 'currentSrc', {get: () => art.complete ? currentSrc.call(art) : previous});
             art.src = url;
-        }""", after_url)
+        }""", [after_url, keep_current_src])
     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-    assert art.evaluate("art => [art.complete, art.currentSrc]") == [False, before_url]
+    assert art.evaluate("art => [art.complete, art.currentSrc]") == [False, before_url if keep_current_src else ""]
+    assert page.evaluate("catAt(130, 150) && nativeCatAt(130, 150)")
+    assert page.evaluate("!catAt(180, 150) && !nativeCatAt(180, 150)")
     page.evaluate("failOldSprite()")
     page.wait_for_function("document.querySelector('.neko-cat-art-frame canvas')?.style.visibility === 'hidden'")
     assert page.evaluate("catAt(180, 150) && !document.querySelector('#cat[data-neko-cat-art-mask]')")

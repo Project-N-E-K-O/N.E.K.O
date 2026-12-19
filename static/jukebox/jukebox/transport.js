@@ -1380,7 +1380,7 @@ Object.assign(window.Jukebox, {
       <td class="song-artist" data-neko-marquee data-tooltip="${Jukebox.escapeAttr(song.artist)}">${Jukebox.escapeHtml(song.artist)}</td>
       <td class="song-action">
         <button class="play-btn" data-song-id="${Jukebox.escapeAttr(song.id)}" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.play', '播放'))}">
-          <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+          ${Jukebox.iconSvg('media-play')}
         </button>
       </td>
     `;
@@ -2974,13 +2974,13 @@ Object.assign(window.Jukebox, {
 
         const pauseBtn = document.createElement('button');
         pauseBtn.className = 'play-btn pause-btn';
-        pauseBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+        pauseBtn.innerHTML = Jukebox.iconSvg('media-pause');
         Jukebox.setupTooltip(pauseBtn, window.t('Jukebox.pause', '暂停'));
         pauseBtn.addEventListener('click', () => Jukebox.togglePause());
 
         const stopBtn = document.createElement('button');
         stopBtn.className = 'play-btn playing';
-        stopBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>';
+        stopBtn.innerHTML = Jukebox.iconSvg('media-stop');
         Jukebox.setupTooltip(stopBtn, window.t('Jukebox.stop', '停止'));
         stopBtn.addEventListener('click', () => Jukebox.stopPlayback());
 
@@ -3007,13 +3007,13 @@ Object.assign(window.Jukebox, {
 
         const resumeBtn = document.createElement('button');
         resumeBtn.className = 'play-btn resume-btn';
-        resumeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+        resumeBtn.innerHTML = Jukebox.iconSvg('media-play');
         Jukebox.setupTooltip(resumeBtn, window.t('Jukebox.resume', '继续'));
         resumeBtn.addEventListener('click', () => Jukebox.togglePause());
 
         const stopBtn = document.createElement('button');
         stopBtn.className = 'play-btn playing';
-        stopBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>';
+        stopBtn.innerHTML = Jukebox.iconSvg('media-stop');
         Jukebox.setupTooltip(stopBtn, window.t('Jukebox.stop', '停止'));
         stopBtn.addEventListener('click', () => Jukebox.stopPlayback());
 
@@ -3031,7 +3031,7 @@ Object.assign(window.Jukebox, {
       const btn = document.createElement('button');
       btn.className = 'play-btn';
       btn.dataset.songId = songId;
-      btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+      btn.innerHTML = Jukebox.iconSvg('media-play');
       Jukebox.setupTooltip(btn, window.t('Jukebox.play', '播放'));
       btn.addEventListener('click', () => Jukebox_playSong(songId));
       td.appendChild(btn);

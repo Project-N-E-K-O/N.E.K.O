@@ -119,9 +119,9 @@ body.memory-browser-page #memory-panel-history {
     transition: color var(--nk-t-base) var(--nk-ease);
 }
 
-.history-link::after {
-    content: '›';
-    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+/* 字后面的小箭头：登记表 chev-right（16px），和字一起按 inline-flex 居中 */
+.history-link-arrow {
+    display: block;
 }
 
 :is(.history-link, .history-older):hover {
@@ -259,19 +259,13 @@ body.memory-browser-page #memory-panel-history {
     transition: color var(--nk-t-base) var(--nk-ease);
 }
 
-.history-older::after,
-.history-others-toggle::after {
-    content: "";
-    flex: none;
-    width: 14px;
-    height: 14px;
-    background: currentColor;
-    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-    mask: var(--nk-caret-mask) center / contain no-repeat;
+/* 展开箭头：登记表 chev-down（16px），展开时转半圈 */
+.history-caret {
+    display: block;
     transition: rotate var(--nk-t-base) var(--nk-ease);
 }
 
-.history-others-toggle[aria-expanded="true"]::after {
+.history-others-toggle[aria-expanded="true"] > .history-caret {
     rotate: 180deg;
 }
 
@@ -280,7 +274,7 @@ body.memory-browser-page #memory-panel-history {
     cursor: default;
 }
 
-.history-older[aria-busy="true"]::after {
+.history-older[aria-busy="true"] > .history-caret {
     opacity: 0;
 }
 
@@ -1341,8 +1335,7 @@ button.history-cal-day:hover:not(:disabled, .is-now) {
     .history-go,
     .history-link,
     .history-older,
-    .history-older::after,
-    .history-others-toggle::after,
+    .history-caret,
     .history-day,
     .history-hit,
     .history-who > button,

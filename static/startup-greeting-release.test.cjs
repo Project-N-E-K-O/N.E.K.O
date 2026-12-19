@@ -1,10 +1,11 @@
+const { readWebSocketSource } = require('../tests/support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..');
-const appWebsocketSource = fs.readFileSync(path.join(repoRoot, 'static', 'app/app-websocket.js'), 'utf8');
+const appWebsocketSource = readWebSocketSource();
 const universalManagerSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/core/universal-manager.js'), 'utf8');
 const websocketRouterSource = fs.readFileSync(path.join(repoRoot, 'main_routers/websocket_router.py'), 'utf8');
 
@@ -98,7 +99,7 @@ test('startup greeting is deferred until new-user icebreaker ends', () => {
     assert.match(appWebsocketSource, /function _deferGreetingCheckForNewUserIcebreaker\(\)/);
     assert.doesNotMatch(appWebsocketSource, /function _consumeGreetingCheckForNewUserIcebreaker\(\)/);
 
-    const blockingBlock = appWebsocketSource.split('function isNewUserIcebreakerBlockingGreeting(reason)')[1].split(
+    const blockingBlock = appWebsocketSource.split('function isNewUserIcebreakerBlockingGreeting(_reason)')[1].split(
         'function normalizeAssistantTurnId(turnId)',
         1,
     )[0];

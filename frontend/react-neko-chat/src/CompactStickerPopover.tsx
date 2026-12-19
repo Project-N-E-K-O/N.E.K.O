@@ -436,7 +436,7 @@ export function CompactStickerPopoverContent({
               disabled={mutating || atLimit}
               onClick={openNativeFileChooser}
             >
-              <NekoIcon name="image-add" className="compact-sticker-pick-icon" />
+              <NekoIcon name="image-add" entry className="compact-sticker-pick-icon" />
               <span className="compact-sticker-pick-title">
                 {i18n('chat.stickerPickPrompt', 'Choose, drop, or paste an image')}
               </span>

@@ -6,6 +6,10 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.static_app_parts import read_path_or_parts
+
+from tests.support.shell_template import expand_init_domains
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,25 +17,25 @@ LOCALES = ("en", "ja", "ko", "zh-CN", "zh-TW", "ru", "pt", "es")
 
 
 def read_text(relative_path: str) -> str:
-    return (ROOT / relative_path).read_text(encoding="utf-8")
+    return read_path_or_parts(ROOT / relative_path)
 
 
 def test_templates_install_desktop_capture_provider_before_consumers() -> None:
-    index_html = read_text("templates/index.html")
-    chat_html = read_text("templates/chat.html")
+    index_html = expand_init_domains(read_text("templates/index.html"))
+    chat_html = expand_init_domains(read_text("templates/chat.html"))
 
-    provider_script = "/static/app/desktop-capture-provider.js"
+    provider_script = 'data-init-domain="desktop-capture-provider"'
     assert index_html.index(provider_script) < index_html.index(
         "/static/avatar/avatar-ui-popup.js"
     )
     assert chat_html.index(provider_script) < chat_html.index(
-        "/static/app/app-screen.js"
+        'data-init-domain="app-screen"'
     )
     assert index_html.index(provider_script) < index_html.index(
-        "/static/app/app-websocket.js"
+        'data-init-domain="websocket"'
     )
     assert chat_html.index(provider_script) < chat_html.index(
-        "/static/app/app-websocket.js"
+        'data-init-domain="websocket"'
     )
 
 
@@ -108,10 +112,11 @@ def test_provider_timeout_executes_electron_bridge_without_changing_its_contract
     if node_executable is None:
         pytest.skip("Node.js is required for the desktop capture provider contract")
 
-    provider_source = json.dumps(read_text("static/app/desktop-capture-provider.js"))
+    helper = json.dumps(str(ROOT / "tests/helpers/flat-domain-source.cjs"))
     node_harness = f"""
 global.window = {{}};
-eval({provider_source});
+const source = require({helper}).flatDomainScript('static/app/desktop-capture-provider.js');
+require('node:vm').runInThisContext(source);
 
 (async () => {{
   const electronProvider = {{
@@ -214,8 +219,8 @@ eval({provider_source});
 def test_native_frame_capture_is_used_by_stream_and_screenshot_paths() -> None:
     screen = read_text("static/app/app-screen.js")
     buttons = read_text("static/app/app-buttons.js")
-    proactive = read_text("static/app/app-proactive.js")
-    websocket = read_text("static/app/app-websocket.js")
+    proactive = read_path_or_parts(ROOT / "static/app/app-proactive.js")
+    websocket = read_websocket_source()
     avatar_popup = read_text("static/avatar/avatar-ui-popup.js")
 
     assert "nativeFrameCapture" in screen
@@ -281,12 +286,13 @@ def test_native_frame_stream_lifecycle_preserves_source_and_cancels_stale_frames
     assert "'captureSourceAsDataUrl'" in native_stream
     assert "data:image/jpeg;base64," in screen
     assert "(S.screenCaptureStream || activeNativeCaptureSourceId)" in screen
-    assert "var isNativeCaptureActive = activeNativeCaptureSourceId !== null;" in select_source
     # Whitespace-insensitive: a native start, a switch restart or any start in
     # flight also counts as sharing, so switching sources restarts it.
     assert "var isScreenSharingRunning = isScreenShareRunning();" in select_source
     running = screen.split("function isScreenShareRunning()", 1)[1][:400]
-    assert "activeNativeCaptureSourceId !== null" in running
+    assert "var nativeRunning = activeNativeCaptureSourceId !== null" in running
+    assert "&& !isScreenSharingStartPending();" in running
+    assert "return nativeRunning" in running
     assert "!isStopControlDisabled()" in running
     assert "sourceSwitchRestart !== null" in running
     assert re.search(
@@ -306,7 +312,7 @@ def test_screening_callers_pick_pause_or_teardown_explicitly() -> None:
     audio = read_text("static/app/app-audio-capture.js")
     settings = read_text("static/app/app-settings.js")
     buttons = read_text("static/app/app-buttons.js")
-    websocket = read_text("static/app/app-websocket.js")
+    websocket = read_websocket_source()
     assert "window.stopScreening = pauseScreenFrameSender;" in screen
     pause = screen.split("function pauseScreenFrameSender()", 1)[1][:600]
     # A start still in flight (native first frame) must survive the pause.
@@ -323,7 +329,7 @@ def test_screening_callers_pick_pause_or_teardown_explicitly() -> None:
     assert "window.stopScreening();" in mic_switch
     assert "window.teardownScreenSharing(" not in mic_switch
 
-    stop_recording = audio.split("function stopRecording(options)", 1)[1][:3000]
+    stop_recording = audio.split("function stopRecording(", 1)[1][:3000]
     assert "window.teardownScreenSharing();" in stop_recording
     assert "window.stopScreening(" not in stop_recording
     assert "window.teardownScreenSharing();" in buttons
@@ -340,8 +346,8 @@ def test_screening_callers_pick_pause_or_teardown_explicitly() -> None:
 
 
 def test_capture_consumers_handle_late_bridges_and_native_failures() -> None:
-    websocket = read_text("static/app/app-websocket.js")
-    proactive = read_text("static/app/app-proactive.js")
+    websocket = read_websocket_source()
+    proactive = read_path_or_parts(ROOT / "static/app/app-proactive.js")
     screen = read_text("static/app/app-screen.js")
 
     assert "reannounceCaptureBridgeWhenReady(_thisSocket, 0)" in websocket

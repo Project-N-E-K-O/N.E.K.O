@@ -607,7 +607,7 @@ URL 参数优先于全局变量和 localStorage，方便单次排查后用 `0` �
 | avatar 只读毛线 observation adapter | `static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js` |
 | renderer adapter 与 CAT1/CAT2/CAT3 runner | `static/avatar/avatar-ui-buttons/` 的拆分脚本 |
 | 自动 goodbye 与 return 附件消费 | `static/app/app-auto-goodbye.js` |
-| WebSocket 发送 | `static/app/app-websocket.js` |
+| WebSocket 发送 | `frontend/app-shell/src/websocket/startup-greeting.ts` |
 | 后端规范化 | `main_routers/websocket_router.py` |
 | 独立猫问候调用 | `main_logic/core/greeting.py` |
 | return prompt 与 scene | `config/prompts/prompts_proactive.py` |

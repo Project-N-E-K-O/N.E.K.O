@@ -1,26 +1,26 @@
 import { i18n } from './i18n';
-import type { ReactNode } from 'react';
 import { normalizeExternalUrlHref, openExternalUrl } from './openExternal';
 import MessageImageBlock from './MessageImageBlock';
-import RecommendationIcon from './RecommendationIcon';
+import { NekoIcon, type NekoIconName } from './NekoIcon';
 import { useRecommendationExposure } from './useRecommendationExposure';
 import { hasProactiveRecommendationContent, isDirectScreenObservation } from './message-schema';
 import type { ChatMessage, MessageAction, MessageBlock } from './message-schema';
 
 type ProactiveBlock = Extract<MessageBlock, { type: 'proactive_recommendation' }>;
 
-const icons: Record<ProactiveBlock['category'], ReactNode> = {
-  news: <RecommendationIcon kind="news" />,
-  community: <><path d="M7 10a4 4 0 1 1 7 2M4 20v-2a5 5 0 0 1 9-3M17 13v6m-3-3h6" /></>,
-  video: <RecommendationIcon kind="video" />,
-  personal: <RecommendationIcon kind="personal" />,
+// 卡头图标都走共享登记表。meme 不出卡头图标（直接是表情图）。
+const icons: Record<ProactiveBlock['category'], NekoIconName | null> = {
+  news: 'news',
+  community: 'planet',
+  video: 'video',
+  personal: 'user',
   meme: null,
-  vision: <><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
-  window: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M3 9h18M7 6.5h.01M10 6.5h.01" /></>,
-  chat: <path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z" />,
-  web: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z" /></>,
-  work_break: <><path d="M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5Zm13 1h1a3 3 0 1 1 0 6h-1M8 3v3m5-3v3" /></>,
-  anti_slack: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  vision: 'eye',
+  window: 'window',
+  chat: 'star',
+  web: 'globe',
+  work_break: 'cup',
+  anti_slack: 'clock',
 };
 
 export default function ProactiveRecommendationBlock({ block, message, interactive, onAction, presentation = 'card' }: {
@@ -34,7 +34,9 @@ export default function ProactiveRecommendationBlock({ block, message, interacti
   const category = i18n(`proactiveCard.categories.${block.category}`, 'A thought for you');
   const url = normalizeExternalUrlHref(block.content.url);
   const isMeme = block.category === 'meme';
-  const usesNekoIcon = ['news', 'video', 'personal'].includes(block.category);
+  const icon = icons[block.category];
+  // 资讯、视频、个人动态三类的底是圆的（和推荐卡、音乐推荐同一种底），其余是圆角方块
+  const roundBase = ['news', 'video', 'personal'].includes(block.category);
   const isScreenObservation = block.category === 'vision' && !block.content.url;
   const direct = !!block.directDelivery && isMeme;
   const showMeme = isMeme && (block.state === 'accepted' || (direct && block.state === 'pending'));
@@ -52,7 +54,9 @@ export default function ProactiveRecommendationBlock({ block, message, interacti
   return <div ref={root} className={`proactive-recommendation proactive-recommendation-${presentation}`}
     data-recommendation-id={block.recommendationId} data-proactive-category={block.category}>
     <header className="proactive-recommendation-heading">
-      {!isMeme ? <span className={`proactive-recommendation-icon${usesNekoIcon ? ' neko-recommendation-icon' : ''}`} aria-hidden="true">{usesNekoIcon ? icons[block.category] : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">{icons[block.category]}</svg>}</span> : null}
+      {!isMeme && icon ? <span className={`proactive-recommendation-icon${roundBase ? ' neko-recommendation-icon' : ''}`} aria-hidden="true">
+        <NekoIcon name={icon} entry={presentation === 'card'} className="proactive-recommendation-glyph" />
+      </span> : null}
       <div><div className="proactive-recommendation-meta"><span className="proactive-recommendation-category">{category}</span>
         {block.content.source ? <><span aria-hidden="true">·</span><small title={block.content.source}>{block.content.source}</small></> : null}</div>
         <strong>{title}</strong>
@@ -70,10 +74,10 @@ export default function ProactiveRecommendationBlock({ block, message, interacti
     {!direct && (block.state === 'pending' || block.state === 'saving') ? <div className="proactive-recommendation-actions">
       <button type="button" className="message-action-button proactive-recommendation-action proactive-recommendation-accept" disabled={!interactive || block.state === 'saving'}
         onClick={() => choose('accepted')}>
-        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8 3 3 6-6" /></svg>{i18n(isScreenObservation ? 'proactiveCard.interested' : isMeme ? 'proactiveCard.reveal' : url ? 'proactiveCard.view' : 'proactiveCard.acknowledge', isScreenObservation ? 'Interested' : isMeme ? 'Show me' : url ? 'View' : 'Got it')}
+        <NekoIcon name="check" />{i18n(isScreenObservation ? 'proactiveCard.interested' : isMeme ? 'proactiveCard.reveal' : url ? 'proactiveCard.view' : 'proactiveCard.acknowledge', isScreenObservation ? 'Interested' : isMeme ? 'Show me' : url ? 'View' : 'Got it')}
       </button>
       <button type="button" className="message-action-button proactive-recommendation-action proactive-recommendation-skip" disabled={!interactive || block.state === 'saving'}
-        onClick={() => choose('skipped')}><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m5 5 6 6m0-6-6 6" /></svg>{i18n('proactiveCard.skip', 'Skip')}</button>
+        onClick={() => choose('skipped')}><NekoIcon name="x" />{i18n('proactiveCard.skip', 'Skip')}</button>
     </div> : null}
     {block.state === 'accepted' && !isMeme && url ? <a className="proactive-recommendation-link" href={url}
       target="_blank" rel="noreferrer" onClick={event => { event.preventDefault(); if (interactive) openExternalUrl(url); }}

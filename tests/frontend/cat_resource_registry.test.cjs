@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -842,7 +843,7 @@ test('return button art retries a failed load of the same source, then gives up'
 
 test('registry loads before core in every Avatar and chat template', () => {
   for (const relativePath of REGISTRY_TEMPLATES) {
-    const source = fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8');
+    const source = expandInitDomains(fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8'));
     if (relativePath === 'templates/index.html') {
       assert.equal(source.indexOf('/static/avatar/avatar-ui-buttons/'), -1,
         'templates/index.html must not load legacy avatar-ui-buttons scripts');

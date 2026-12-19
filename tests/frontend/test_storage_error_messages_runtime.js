@@ -1,12 +1,15 @@
 const assert = require('assert');
 const fs = require('fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('path');
 const vm = require('vm');
 
 const root = path.resolve(__dirname, '../..');
-const script = fs.readFileSync(path.join(root, 'static/app/app-storage-location.js'), 'utf8');
+const script = flatDomainScript('static/app/app-storage-location.js');
 const template = fs.readFileSync(path.join(root, 'templates/memory_browser.html'), 'utf8');
-const formatterPosition = template.indexOf('app-storage-location.js');
+const bundlePosition = template.indexOf('/static/dist/app-shell/neko-storage-location.iife.js');
+const formatterPosition = template.indexOf('data-init-domain="app-storage-location" data-storage-location-auto-start="false"');
+assert(bundlePosition >= 0 && bundlePosition < formatterPosition, 'Register storage before starting the formatter with auto-start disabled.');
 const browserPosition = template.indexOf('memory_browser.js');
 assert(formatterPosition >= 0, 'Shared storage formatter must be loaded.');
 assert(browserPosition >= 0, 'Memory browser script must be loaded.');

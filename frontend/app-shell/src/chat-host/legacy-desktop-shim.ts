@@ -29,6 +29,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext, resolveChatHostContext } from './context';
+
 const LEGACY_BALL_SIZE = 83;
 const LEGACY_BOUNDS_POLL_MS = 60;
 const LEGACY_RESTORE_CHECK_MS = 300;
@@ -78,22 +80,11 @@ function getDefaultDocument(targetWindow: any): any {
     return null;
 }
 
-function getPartsBag(targetWindow: any, explicitParts?: Record<string, any>): Record<string, any> {
-    if (explicitParts && typeof explicitParts === 'object') return explicitParts;
-    if (targetWindow && typeof targetWindow === 'object') {
-        if (!targetWindow.__appReactChatWindowParts) {
-            targetWindow.__appReactChatWindowParts = {};
-        }
-        return targetWindow.__appReactChatWindowParts;
-    }
-    return {};
-}
-
 export function createLegacyDesktopShim(config?: LegacyDesktopShimConfig): LegacyDesktopShimApi {
     var opts: LegacyDesktopShimConfig = config && typeof config === 'object' ? config : {};
     var targetWindow: any = opts.window || getDefaultWindow();
     var targetDocument: any = opts.document || getDefaultDocument(targetWindow);
-    var I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    var I: Record<string, any> = resolveChatHostContext(targetWindow, opts.parts);
 
     var initialized = false;
     var destroyed = false;
@@ -676,7 +667,7 @@ export function initLegacyDesktopShim(
     const w = targetWindow || getDefaultWindow();
     const doc = targetDocument || getDefaultDocument(w);
     w.reactChatWindowHost = w.reactChatWindowHost || {};
-    const I = getPartsBag(w);
+    const I = getChatHostContext(w);
 
     const boundCreate = function (config?: LegacyDesktopShimConfig): LegacyDesktopShimApi {
         const merged: LegacyDesktopShimConfig = Object.assign(

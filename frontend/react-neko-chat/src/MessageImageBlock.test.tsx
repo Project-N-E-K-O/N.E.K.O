@@ -69,7 +69,7 @@ describe('saving chat images', () => {
       connected: true,
     });
     expect(document.querySelector('a[download]')).toBeNull();
-    expect(screen.getByRole('button').querySelector('path')).toHaveAttribute('d', 'M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4');
+    expect(screen.getByRole('button').querySelector('svg[data-nk-icon="download"]')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save image' })).toBeEnabled();
   });
 
@@ -228,11 +228,11 @@ describe('saving chat images', () => {
     let fail!: (reason: Error) => void;
     fetchImage.mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
     fireEvent.click(screen.getByRole('button', { name: 'Save image' }));
-    expect(screen.getByRole('button').querySelector('circle')).toBeInTheDocument();
+    expect(screen.getByRole('button').querySelector('svg.message-image-save-spinner[data-nk-icon="spinner"]')).toBeInTheDocument();
     await act(async () => { fail(new TypeError('Failed to fetch')); });
     expect(screen.getByRole('alert')).toBeInTheDocument();
     expect(screen.getByRole('button')).toBeEnabled();
-    expect(screen.getByRole('button').querySelector('path')).toHaveAttribute('d', 'M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4');
+    expect(screen.getByRole('button').querySelector('svg[data-nk-icon="download"]')).toBeInTheDocument();
     expect(downloads).toHaveLength(1);
   });
 

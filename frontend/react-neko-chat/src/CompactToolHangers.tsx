@@ -181,7 +181,7 @@ function getScreenBounds(): { left: number; top: number; right: number; bottom: 
 }
 
 // 桌面端拖着圆钮经过空隙时，壳会按「空隙能点穿」把窗口切成不接鼠标，拖到一半就断了。拖的这一段借用宿主那套
-// 「整窗接鼠标」的租约（定义在 static/app/app-react-chat-window/visit-chat.js），松手就还
+// 「整窗接鼠标」的租约（定义在 frontend/app-shell/src/chat-host/visit-chat.ts），松手就还
 function acquireWindowPointerLease(): (() => void) | null {
   const acquire = (window as typeof window & { __nekoAcquireForceInteractiveLease?: () => () => void })
     .__nekoAcquireForceInteractiveLease;
@@ -192,7 +192,10 @@ function acquireWindowPointerLease(): (() => void) | null {
   }
 }
 
-function EntryArt({ entry, className }: { entry: CompactToolbarEntry; className: string }) {
+// 圆钮里的图标是入口图标（晴窗剪纸、星辉细线）。圆钮的「开着」「拿在手上」写在 is-active / is-held-prop 上，
+// 样式库认不到这两种状态，要图标自己换画法：拿在手上是整颗点亮，传 mono 收成一个颜色；
+// 开关开着是「保持」（底还是浅的），传 deep 只把纸压深、粉色照旧。停用靠按钮的 :disabled，样式库自己认
+function EntryArt({ entry, className, mono = false, deep = false }: { entry: CompactToolbarEntry; className: string; mono?: boolean; deep?: boolean }) {
   const [failedUrl, setFailedUrl] = useState('');
   if (entry.customArt) {
     return (
@@ -208,7 +211,8 @@ function EntryArt({ entry, className }: { entry: CompactToolbarEntry; className:
       </span>
     );
   }
-  return <NekoIcon name={entry.icon ?? 'props'} className={className} />;
+  const state = mono ? ' nk-icon--mono' : deep ? ' nk-icon--deep' : '';
+  return <NekoIcon name={entry.icon ?? 'props'} entry className={`${className}${state}`} />;
 }
 
 export default function CompactToolHangers({
@@ -1042,7 +1046,7 @@ export default function CompactToolHangers({
                       {...focusProps(id)}
                     >
                       <span className="compact-tool-orb-face" aria-hidden="true" />
-                      <EntryArt entry={entry} className="compact-tool-orb-art" />
+                      <EntryArt entry={entry} className="compact-tool-orb-art" mono={held} deep={isActiveVisual && !held} />
                     </button>
                     <svg className="compact-tool-orb-corner" viewBox="0 0 13 13" width="13" height="13" aria-hidden="true" focusable="false">
                       <path d={getStarPath(6.5, 6.5, 6.5)} />

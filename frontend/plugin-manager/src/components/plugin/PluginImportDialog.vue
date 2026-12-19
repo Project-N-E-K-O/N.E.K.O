@@ -27,7 +27,7 @@
         @dragleave.prevent="importDropActive = false"
         @drop.prevent="handleImportDrop"
       >
-        <el-icon class="plugin-import-dropzone__icon"><Upload /></el-icon>
+        <NekoIcon :icon="iconImportEntry" class="plugin-import-dropzone__icon" />
         <template v-if="selectedImportFile">
           <strong class="plugin-import-dropzone__filename">{{ selectedImportFile.name }}</strong>
           <span>{{ formatImportFileSize(selectedImportFile.size) }}</span>
@@ -58,7 +58,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Upload } from '@element-plus/icons-vue'
+import { iconImportEntry } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { uploadPluginPackage } from '@/api/pluginCli'
@@ -215,7 +216,8 @@ async function importSelectedPluginPackage() {
 }
 
 .plugin-import-dropzone__icon {
-  font-size: var(--nk-fs-2xl);
+  width: 32px;
+  height: 32px;
   color: var(--nk-primary-ink);
 }
 

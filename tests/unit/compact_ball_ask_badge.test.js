@@ -13,7 +13,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
 const CSS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
 
@@ -34,6 +34,10 @@ class FakeElement {
         child.parentNode = this;
         return child;
     }
+    get firstElementChild() { return this.children[0] || null; }
+    // 产品代码只用 innerHTML = '' 清空
+    set innerHTML(value) { if (value === '') this.children = []; }
+    get innerHTML() { return ''; }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
     removeAttribute(name) { this.attributes.delete(name); }
@@ -48,7 +52,7 @@ class FakeElement {
     }
 }
 
-function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader = true } = {}) {
+function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader = true, withIcons = true } = {}) {
     const shell = new FakeElement('div');
     const header = new FakeElement('div');
     if (withHeader) shell.appendChild(header);
@@ -72,7 +76,6 @@ function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader
     };
     parts.dispatchHostEvent = (name, detail) => emitted.push({ type: parts.EVENT_PREFIX + name, detail });
     const window = {
-        __appReactChatWindowParts: parts,
         reactChatWindowHost: {},
         addEventListener(type, listener) {
             if (!windowListeners.has(type)) windowListeners.set(type, []);
@@ -82,22 +85,36 @@ function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader
         setTimeout() { return 1; },
         clearTimeout() {},
     };
+    // 图标登记表（static/avatar/avatar-ui-icons.js）的最小替身：只记名字和额外的 class
+    const fakeIcons = {
+        create(name, options) {
+            const svg = new FakeElement('svg');
+            svg.setAttribute('data-nk-icon', name);
+            svg.setAttribute('class', 'nk-icon' + (options && options.className ? ' ' + options.className : ''));
+            return svg;
+        },
+    };
+    if (withIcons) window.NekoIcons = fakeIcons;
     const document = {
         createElement: (tagName) => new FakeElement(tagName),
         addEventListener() {},
         querySelector() { return null; },
         querySelectorAll() { return []; },
     };
-    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', {
+    const hostContext = {
         window, document, console, Promise, Date, Number, Math, Object, Array, String, Boolean, JSON,
         CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
-    }, { repoRoot: ROOT }).initMinimizeAndIdleDock();
+    };
+    chatHostContext(hostContext, parts);
+    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', hostContext, { repoRoot: ROOT }).initMinimizeAndIdleDock();
     return {
         parts,
         shell,
         header,
         emitted,
         badges: () => shell.all().filter((child) => child.className === 'react-chat-minimized-ask-badge'),
+        // 登记表后加载：chat.html 里它排在聊天壳的脚本后面
+        loadIcons() { window.NekoIcons = fakeIcons; },
         setSurface(nextMinimized, nextMode) { parts.minimized = nextMinimized; surfaceMode = nextMode; },
         // 界面语言换了：i18n 先换好文案，再在 window 上派发 localechange。
         changeLocale(nextLabel) {
@@ -121,7 +138,10 @@ test('a question waiting marks the ball, and the mark goes once it is answered o
     assert.equal(badges[0].getAttribute('aria-hidden'), 'true');
     // The task HUD's head mark for "waits for you": a lit circle with a question mark.
     assert.equal(badges[0].getAttribute('data-kind'), 'ask');
-    assert.match(String(badges[0].innerHTML), /<svg viewBox="0 0 16 16"/);
+    // 问号走图标登记表不带圈的 question（圈是记号自己的），线加粗
+    const askIcon = badges[0].children.at(-1);
+    assert.equal(askIcon.getAttribute('data-nk-icon'), 'question');
+    assert.match(String(askIcon.getAttribute('class')), /\bnk-icon--bold\b/);
     // What waits is listed at the top of the preview bubble; a hover text would sit on top of it.
     assert.equal(h.header.hasAttribute('data-neko-tooltip'), false);
 
@@ -132,6 +152,22 @@ test('a question waiting marks the ball, and the mark goes once it is answered o
     // Waiting again: the same badge, not another beside it.
     h.parts.handleNekoPowerAskWaitingChange(true);
     assert.equal(h.badges().length, 1);
+});
+
+test('a mark drawn before the icon registry loaded is filled in on the next refresh', () => {
+    const h = createHarness({ withIcons: false });
+    h.parts.handleNekoPowerAskWaitingChange(true);
+    const badge = h.badges()[0];
+    assert.equal(badge.getAttribute('data-kind'), 'ask');
+    assert.equal(badge.children.length, 0);
+    // 登记表到了以后，同一种状态的下一次刷新要把字形补上，不能因为 data-kind 没变就跳过
+    h.loadIcons();
+    h.changeLocale('A question waits');
+    assert.equal(badge.children.length, 1);
+    assert.equal(badge.children[0].getAttribute('data-nk-icon'), 'question');
+    // 已经画上的不重复画
+    h.changeLocale('A question waits');
+    assert.equal(badge.children.length, 1);
 });
 
 test('only what is true is taken as waiting', () => {

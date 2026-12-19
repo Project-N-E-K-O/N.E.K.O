@@ -15,14 +15,12 @@ from tests.frontend.test_model_workshop_apply_browser import (
     ('live2d', 'return'), ('live2d', 'close'), ('vrm', 'return'),
     ('mmd', 'return'), ('mmd', 'close_loading'), ('pmd', 'close'),
 ])
-def test_saved_workshop_model_reloads_the_opener(full_manager_app, tmp_path, kind, exit_action):
-    from playwright.sync_api import sync_playwright
+def test_saved_workshop_model_reloads_the_opener(playwright, full_manager_app, tmp_path, kind, exit_action):
 
     url, cfg, applied = full_manager_app
-    with sync_playwright() as pw:
+    with playwright.chromium.launch(channel='chromium') as browser:
         # Use full Chromium's platform renderer for actual avatar acceptance.
         # Keep the software-renderer failure as separate diagnostic evidence.
-        browser = pw.chromium.launch(channel='chromium')
         context = browser.new_context(locale='zh-CN', viewport={'width': 1280, 'height': 900})
         context.set_default_timeout(20000)
         if kind == 'live2d' and exit_action == 'close':
@@ -130,10 +128,10 @@ def test_saved_workshop_model_reloads_the_opener(full_manager_app, tmp_path, kin
             host.screenshot(path=str(tmp_path / 'host-reloaded.png'), timeout=10000)
             (tmp_path / 'result.json').write_text(json.dumps(installed), encoding='utf-8')
         finally:
-            browser.close()
+            context.close()
 
 
-def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(full_manager_app, tmp_path, monkeypatch):
+def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(playwright, full_manager_app, tmp_path, monkeypatch):
     """Actual native edit witness, HTTP apply, runtime and host renderer.
 
     Pairing/Market selection is the sole substitute; the previous loopback and
@@ -142,7 +140,6 @@ def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(
     import time
     from main_routers import model_market_router as api
     from services.model_workshop.download import ConnectedDownloads
-    from playwright.sync_api import sync_playwright
 
     url, cfg, applied = full_manager_app
     driver = ConnectedDownloads(api.apply_installed)
@@ -169,8 +166,7 @@ def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(
         row = driver.launches.create(config); launches.append(row)
         return {**row.public(), 'url':'https://market.example.test/#/models'}
     monkeypatch.setattr(driver, 'launch', launch)
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chromium')
+    with playwright.chromium.launch(channel='chromium') as browser:
         context = browser.new_context(locale='zh-CN', viewport={'width':1280, 'height':900})
         # Only suppress opening an external Market browser in this isolated test.
         context.add_init_script('window.electronShell = {openExternal: async () => {}};')
@@ -210,6 +206,18 @@ def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(
             manager.wait_for_function("sessionStorage.getItem('neko.modelWorkshop.launch') !== null")
             assert len(launches) == 1 and applied == []
             path = '/api/model-market/launch/' + launches[0].request_id
+
+            def wait_for_launch(operation_id, check, timeout):
+                # A page wait treats an async predicate's Promise as truthy,
+                # even when the eventual response says the manager is not ready.
+                deadline = time.monotonic() + timeout
+                while True:
+                    status = manager.request.get(url + path).json()
+                    if status.get("operation_id") == operation_id and check(status):
+                        return
+                    assert time.monotonic() < deadline, (status.get("phase"), status.get("can_select"))
+                    time.sleep(.05)
+
             for index, model_id in enumerate((1, 2, 1)):
                 size, result = installed[model_id]
                 operation = {'operation_id': f'{index + 1:032x}', 'model_id': model_id,
@@ -221,7 +229,7 @@ def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(
                 expected = {'kind':result['model_format'], 'url':result['url']}
                 host.wait_for_function(MODEL_READY, arg=expected, timeout=90000)
                 manager.wait_for_function(MODEL_READY, arg=expected, timeout=90000)
-                manager.wait_for_function("async path => (await fetch(path).then(r => r.json())).can_select === true", arg=path, timeout=90000)
+                wait_for_launch(operation["operation_id"], lambda status: status.get("can_select") is True, 90)
                 assert applied == [NAME] * (index + 1)
                 assert not manager.is_closed() and len(launches) == 1
                 # Lost/repeated acknowledgements must not create another save or reload.
@@ -265,7 +273,7 @@ def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(
             steam_page.bring_to_front()
             operation = {"source": "steam_workshop", "publishedfileid": item, "operation_id": "4" * 32}
             assert manager.request.post(url + path + "/select", headers=headers, data=operation).status == 202
-            manager.wait_for_function("async path => (await fetch(path).then(r => r.json())).phase === 'waiting_subscription'", arg=path)
+            wait_for_launch(operation["operation_id"], lambda status: status.get("phase") == "waiting_subscription", 20)
             assert applied == [NAME] * 3
             selected = driver.launches.operation(launches[0].request_id, operation["operation_id"])
             original_saved = selected.saved
@@ -301,4 +309,4 @@ def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(
                 manager.screenshot(path=str(tmp_path / 'continuous-manager-failure.png'), timeout=10000)
             raise
         finally:
-            browser.close()
+            context.close()

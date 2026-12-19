@@ -5,7 +5,7 @@
         v-for="(mode, index) in modes"
         :key="mode"
         :type="index === 0 ? 'primary' : 'default'"
-        :icon="index === 0 ? Position : undefined"
+        :icon="index === 0 ? SendIcon : undefined"
         :disabled="taskActive"
         :data-mode="mode"
         @click="emit('run', mode)"
@@ -27,9 +27,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Position } from '@element-plus/icons-vue'
+import { iconSend } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringPublishTask from '@/components/authoring/AuthoringPublishTask.vue'
 import { publishTaskActive, type PublishMode, type PublishTask } from '@/api/pluginProjects'
+const SendIcon = nekoElIcon(iconSend)
 
 const MODE_LABELS: Record<PublishMode, string> = {
   github_and_market: 'authoring.publishRunGithubMarket',

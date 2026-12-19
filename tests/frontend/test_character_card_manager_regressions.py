@@ -1319,8 +1319,10 @@ def test_master_profile_opens_as_stable_dialog_without_reflowing_layout(
                 contentHeight: contentRect.height,
                 usesDialogSemantics: trigger.getAttribute('aria-haspopup') === 'dialog'
                     && !trigger.hasAttribute('aria-expanded'),
-                hasNoDecorativeProfileIcon: !trigger.querySelector('svg')
-                    && !content.querySelector('.master-profile-dialog-header svg'),
+                // 圆底里的小人（登记表 user，以前是 ::before 蒙版）和关闭钮的叉（登记表 x，以前是字符 ×）
+                // 现在都是 svg；除了这两颗之外不许再有装饰 svg
+                hasNoDecorativeProfileIcon: !trigger.querySelector('svg:not(.sidebar-profile-icon > svg[data-nk-icon="user"])')
+                    && !content.querySelector('.master-profile-dialog-header svg:not(.master-profile-dialog-close > svg[data-nk-icon="x"])'),
                 usesSharedSettingsLayout: dialogBody.classList.contains('settings-form-layout')
                     && dialogBody.classList.contains('panel-tab-settings')
                     && dialogFooter.classList.contains('settings-form-layout')

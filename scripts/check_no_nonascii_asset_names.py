@@ -208,6 +208,7 @@ BUNDLED_ROOTS: tuple[str, ...] = (
     "frontend/react-neko-chat/src",
     "frontend/app-shell/src",
     "frontend/shared-contracts",
+    "frontend/shared-yui-guide",
     "plugin/plugins",
     # --include-package=steamworks pulls every native lib in this directory in
     # as package data; the workflow's cleanup only removes the fixed

@@ -7,10 +7,11 @@
  * - Owns window open/close/minimize/drag state
  * - Owns chat view props + messages state
  * - Exposes a stable bridge for host code / IPC adapters
- * Load all parts in filename order; this is a classic global script (no import/export).
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext } from './context';
 
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
@@ -27,7 +28,7 @@ export function initGeometryAndMessages(targetWindow?: any, targetDocument?: any
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I: any = getChatHostContext(window);
     function getCompactSurfaceDesktopWindowY() {
         var windowBounds = I.getCompactSurfaceDesktopWindowBounds();
         var y = Number(windowBounds && windowBounds.y);

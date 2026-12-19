@@ -1049,8 +1049,9 @@ select {
   border: var(--nk-stroke) solid var(--nk-edge);
   border-radius: var(--nk-r-ctl);
   color: var(--nk-ink);
+  /* 下拉箭头：和登记表 chev-down 同形（14px 下线画到 2.2 格，跟 --nk-caret-mask 一样）；背景图里取不到 currentColor，色值沿用旧的 */
   background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%237c8698' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E")
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237c8698' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9L12 15L6 9'/%3E%3C/svg%3E")
       right 12px center / 14px 14px no-repeat,
     var(--nk-surface-solid);
   font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
@@ -1774,9 +1775,12 @@ select {
   color: var(--nk-on-lit);
   background: var(--nk-ok);
   box-shadow: 0 0 0 6px var(--nk-ok-soft);
-  font-size: var(--nk-fs-xl);
-  font-weight: 500;
-  line-height: 1;
+}
+
+.verification-success-icon > .nk-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 .verification-result h2 {
@@ -2031,13 +2035,14 @@ select {
 
 #voice-identity-prepare.is-loading::before,
 #voice-identity-repair.is-loading::before {
+  /* 按钮的字由 i18n 直接写在按钮上，图标只能留在 ::before：蒙版和登记表 spinner 同形 */
   content: "";
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   flex: 0 0 auto;
-  border: 2px solid currentColor;
-  border-inline-end-color: transparent;
-  border-radius: 50%;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.75a8.25 8.25 0 1 0 8.25 8.25'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.75a8.25 8.25 0 1 0 8.25 8.25'/%3E%3C/svg%3E") center / contain no-repeat;
   animation: voice-resource-spin 0.8s linear infinite;
 }
 
@@ -2138,11 +2143,15 @@ select {
   border-radius: 50%;
   background: var(--nk-surface-2);
   color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xl);
-  line-height: 1;
   cursor: pointer;
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease,
     transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.voice-identity-guide-close > .nk-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .voice-identity-guide-close:hover {
@@ -2327,14 +2336,10 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   background: var(--nk-ok-soft);
 }
 
-.resource-complete-icon svg {
+.resource-complete-icon > .nk-icon {
+  display: block;
   width: 32px;
   height: 32px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .resource-complete-dialog:not(.needs-attention) .resource-complete-warning,

@@ -1495,11 +1495,10 @@
         expandButton.type = 'button';
         expandButton.className = 'cloudsave-item-expand';
 
-        const expandIcon = document.createElement('img');
-        expandIcon.className = 'cloudsave-item-expand-icon';
-        expandIcon.src = '/static/icons/dropdown_arrow.png';
-        expandIcon.alt = '';
-        expandButton.appendChild(expandIcon);
+        // Expand arrow: registry icon chev-down (static/avatar/avatar-ui-icons.js); CSS rotates it 180deg when open.
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            expandButton.appendChild(window.NekoIcons.create('chev-down', { className: 'cloudsave-item-expand-icon' }));
+        }
 
         const titleGroup = document.createElement('div');
         titleGroup.className = 'cloudsave-item-copy';

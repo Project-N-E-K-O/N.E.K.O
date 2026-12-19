@@ -25,8 +25,7 @@
         DEFAULT_SPOTLIGHT_PADDING,
         PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_X,
         PLUGIN_MANAGEMENT_ENTRY_SPOTLIGHT_EXTRA_Y,
-        NARRATION_RESUME_BACKTRACK_MS,
-        NARRATION_RESUME_MIN_REMAINING_MS,
+        narrationResumeOffsetMs,
         PLUGIN_DASHBOARD_WINDOW_NAME,
         DESKTOP_PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT,
         DEFAULT_TUTORIAL_MODEL_MANAGER_LANLAN_NAME,
@@ -2562,14 +2561,19 @@
                 return false;
             }
             try {
-                window.localStorage.setItem(YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY, JSON.stringify({
+                const handoff = {
                     x: screenPoint.x,
                     y: screenPoint.y,
                     kind: typeof kind === 'string' ? kind : '',
                     effect: typeof effect === 'string' ? effect : '',
                     source: 'home-director-handoff',
+                    tutorialRunId: this.interactionTakeover?.getExternalizedChatTutorialRunId?.()
+                        || window.localStorage.getItem('yuiGuidePcOverlayRunId') || '',
+                    lanlan_name: this.interactionTakeover?.resolveLanlanName?.() || '',
                     at: Date.now()
-                }));
+                };
+                window.nekoTerminalControl?.stampPage?.(handoff);
+                window.localStorage.setItem(YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY, JSON.stringify(handoff));
                 return true;
             } catch (_) {
                 return false;
@@ -3486,15 +3490,7 @@
             const durationMs = Number.isFinite(playbackSnapshot.durationMs) && playbackSnapshot.durationMs > 0
                 ? Math.round(playbackSnapshot.durationMs)
                 : (Number.isFinite(configuredDurationMs) && configuredDurationMs > 0 ? Math.round(configuredDurationMs) : 0);
-            const rawOffsetMs = Math.max(0, Math.round(playbackSnapshot.currentTimeMs));
-            const maxResumeOffsetMs = durationMs > 0
-                ? Math.max(0, durationMs - NARRATION_RESUME_MIN_REMAINING_MS)
-                : rawOffsetMs;
-            const resumeAudioOffsetMs = clamp(
-                rawOffsetMs - NARRATION_RESUME_BACKTRACK_MS,
-                0,
-                maxResumeOffsetMs
-            );
+            const resumeAudioOffsetMs = narrationResumeOffsetMs(playbackSnapshot.currentTimeMs, durationMs);
             narration.resumeAudioOffsetMs = resumeAudioOffsetMs;
 
             if (durationMs <= 0 || textLength <= 0) {

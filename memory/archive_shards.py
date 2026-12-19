@@ -27,32 +27,34 @@ date (local-clock) and ``<uuid8>`` is the first 8 hex chars of a uuid4.
 A new shard is created when today's most recent shard already has
 ``ARCHIVE_FILE_MAX_ENTRIES`` entries (RFC §3.5.4).
 
-Migration helper (`migrate_flat_archive_to_shards`) is reused for the
-one-shot migration of legacy ``reflections_archive.json`` (RFC §3.5.5).
-Persona has no legacy flat file but the helper is generic so any future
-consumer can call it.
-
-All public helpers are async-first; callers provide sync paths via
-``asyncio.to_thread`` if they need a sync twin (we don't expose one
-because the only callers — the periodic archive sweep loop and the
-one-shot startup migration — are async).
+The one-shot migration imports older flat archives for facts and
+reflections. Steam cloud restore and a remote long-term snapshot can
+still install a flat fact archive after startup. Keep it readable with
+any newer shards until a complete migration succeeds.
 """
 from __future__ import annotations
 
 import asyncio
+import errno
+import hashlib
 import json
 import os
 import re
+import tempfile
 import uuid
+from collections import Counter
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from config import ARCHIVE_FILE_MAX_ENTRIES
 from utils.file_utils import (
     atomic_write_json,
     atomic_write_json_async,
+    publish_without_replacing,
     read_json_async,
     read_json_tolerating_replace,
+    read_bytes_tolerating_replace,
 )
 from utils.logger_config import get_module_logger
 
@@ -65,6 +67,7 @@ REFLECTION_ARCHIVE_DIRNAME = "reflection_archive"
 PERSONA_ARCHIVE_DIRNAME = "persona_archive"
 FACT_ARCHIVE_DIRNAME = "fact_archive"
 FACT_ARCHIVE_LEGACY_FILENAME = "facts_archive.json"
+REFLECTION_ARCHIVE_LEGACY_FILENAME = "reflections_archive.json"
 
 # Shard filename: <YYYY-MM-DD>_<uuid8>.json
 # uuid8 captured for migration uniqueness assertions; date captured to
@@ -98,6 +101,22 @@ def _list_shard_files(archive_dir: str) -> list[tuple[str, str, str]]:
             entries.append((fn, m.group("date"), m.group("uuid8")))
     entries.sort(key=lambda t: t[0])
     return entries
+
+
+def archive_read_paths(archive_dir: str, *, include_legacy_reflections: bool = False) -> list[str]:
+    """Read shards plus any uncommitted flat reflection archive.
+
+    An existing directory prevents an atomic import of reflections. Equal
+    rows can be separate archive events, so keep every copy until a complete
+    migration is marked. A failed unlink after that commit must not expose
+    the source twice. Writers and journal compaction use real shards only.
+    """
+    paths = [os.path.join(archive_dir, name) for name, _, _ in _list_shard_files(archive_dir)]
+    if include_legacy_reflections and not os.path.exists(os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)):
+        legacy = os.path.join(os.path.dirname(os.path.normpath(archive_dir)), REFLECTION_ARCHIVE_LEGACY_FILENAME)
+        if os.path.isfile(legacy):
+            paths.append(legacy)
+    return paths
 
 
 def _pick_shard_path_for_today(
@@ -589,11 +608,190 @@ def _write_shards_for_date(
     return written
 
 
+def _migration_object(pairs: list[tuple[str, object]]) -> dict:
+    # A normal JSON reader silently discards all but the last repeated key.
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate archive key")
+    return row
+
+
+def _migration_row_key(row: dict) -> bytes:
+    if not isinstance(row, dict):
+        raise ValueError("invalid archive entry")
+    return json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def _migration_pending_rows(
+    rows: list[dict],
+    archive_dir: str,
+    identity_fn: Callable[[dict], object] | None,
+) -> tuple[list[dict], dict[str, bytes], bool, Counter[bytes]] | None:
+    """Plan a retry without mutating the source or any existing shard.
+
+    Scoped facts read as one row per identity. An identical fact with the
+    same identity is safe to reuse. Other rows have no such contract:
+    equal JSON alone cannot distinguish an independent archive event from
+    a previous partial import. In that case retain both inputs unchanged.
+    """
+    keys = [_migration_row_key(row) for row in rows]
+    requires_rename = identity_fn is None and bool(rows)
+    identities = {}
+    if identity_fn is not None:
+        # Shards take precedence over the flat file. Regrouping different
+        # versions by date/uuid could let an older fact shadow a tombstone.
+        for row, key in zip(rows, keys):
+            identity = identity_fn(row)
+            if identity is None:
+                requires_rename = True
+            elif identities.setdefault(identity, key) != key:
+                raise ValueError("conflicting legacy facts")
+
+    # Publishing separate links can leave a visible prefix on interruption.
+    # Without reader-side deduplication it would duplicate the flat rows
+    # forever. Even an existing empty directory belongs to another writer.
+    if requires_rename and os.path.lexists(archive_dir):
+        return None
+
+    remaining = Counter(keys)
+    observed = {}
+    for filename, _, _ in _list_shard_files(archive_dir):
+        raw = read_bytes_tolerating_replace(os.path.join(archive_dir, filename))
+        observed[filename] = hashlib.sha256(raw).digest()
+        existing = json.loads(raw.decode("utf-8"), object_pairs_hook=_migration_object)
+        if not isinstance(existing, list):
+            raise ValueError("invalid archive shard")
+        for row in existing:
+            key = _migration_row_key(row)
+            identity = identity_fn(row) if identity_fn is not None else None
+            if identities.get(identity, key) != key:
+                raise ValueError("conflicting archived fact")
+            if remaining.get(key):
+                if identity is None:
+                    raise ValueError("archive overlap without a stable identity")
+                remaining[key] -= 1
+
+    # Keep the exact planned multiplicities before staging. The same id
+    # can name several archive events, and some rows have no id at all.
+    expected = +remaining
+    pending = []
+    for row, key in zip(rows, keys):
+        if remaining[key]:
+            pending.append(row)
+            remaining[key] -= 1
+    return pending, observed, requires_rename, expected
+
+
+def _migration_snapshot(folder: str, *, expected: Counter[bytes] | None = None) -> dict[str, bytes]:
+    """Hash the same bytes whose contents we verify before publication."""
+    remaining = expected.copy() if expected is not None else None
+    snapshot = {}
+    for name, _, _ in _list_shard_files(folder):
+        raw = read_bytes_tolerating_replace(os.path.join(folder, name))
+        snapshot[name] = hashlib.sha256(raw).digest()
+        if remaining is not None:
+            rows = json.loads(raw.decode("utf-8"), object_pairs_hook=_migration_object)
+            if not isinstance(rows, list):
+                raise ValueError("invalid staged archive")
+            remaining.subtract(map(_migration_row_key, rows))
+    if remaining is not None and any(remaining.values()):
+        raise ValueError("staged archive does not match the migration plan")
+    return snapshot
+
+
+def _publish_migration_file(source: str, target: str) -> None:
+    """Publish a staged file without replacing a concurrent writer's copy."""
+    try:
+        publish_without_replacing(source, Path(target))
+    except OSError as exc:
+        # Windows already uses an exclusive rename. On POSIX some volumes
+        # disallow links but do support a native no-replace rename. Never
+        # fall back to replace(), an empty reservation, or a visible copy.
+        if os.name == "nt" or exc.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM}:
+            raise
+        from utils.storage.migration import _rename_no_replace
+
+        if not _rename_no_replace(Path(source), Path(target)):
+            raise
+
+
+def _publish_migration(
+    flat_path: str,
+    source: bytes,
+    archive_dir: str,
+    observed: dict[str, bytes],
+    staged: str,
+    shard_count: int,
+    *,
+    requires_rename: bool,
+    expected: Counter[bytes],
+) -> bool:
+    """Revalidate the evidence for retiring the source before and after publishing."""
+    staged_marker = os.path.join(staged, MIGRATION_SENTINEL_FILENAME)
+    marker = os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)
+    marker_stat = os.stat(staged_marker)
+    marker_content = read_bytes_tolerating_replace(staged_marker)
+    try:
+        fresh = _migration_snapshot(staged, expected=expected)
+    except (OSError, ValueError, RecursionError):
+        return False
+    if len(fresh) != shard_count or _migration_snapshot(archive_dir) != observed:
+        return False
+    if read_bytes_tolerating_replace(flat_path) != source or os.path.lexists(marker):
+        return False
+
+    if not os.path.lexists(archive_dir):
+        os.rename(staged, archive_dir)
+    elif requires_rename:
+        # The directory appeared during staging, possibly still empty.
+        return False
+    else:
+        # Only deduplicated rows may publish incrementally. A retry can
+        # reuse the files published before a failure.
+        for name in fresh:
+            _publish_migration_file(os.path.join(staged, name), os.path.join(archive_dir, name))
+        _publish_migration_file(staged_marker, marker)
+
+    # A restore can move the entire previous directory without changing
+    # the source. Never retire it on the strength of the preflight alone.
+    def own_marker() -> bool:
+        try:
+            return (
+                os.path.samestat(os.stat(marker, follow_symlinks=False), marker_stat)
+                and read_bytes_tolerating_replace(marker) == marker_content
+            )
+        except OSError:
+            return False
+
+    try:
+        valid = (
+            _migration_snapshot(archive_dir) == (observed | fresh)
+            and read_bytes_tolerating_replace(flat_path) == source
+            and own_marker()
+        )
+    except OSError:
+        valid = False
+    if not valid:
+        if own_marker():
+            os.remove(marker)
+        return False
+
+    try:
+        os.remove(flat_path)
+    except OSError as exc:
+        # The committed archive is complete. Keep the sentinel so another
+        # startup does not publish the same rows a second time.
+        logger.warning("[ArchiveShard] Retaining migrated legacy archive (%s)", type(exc).__name__)
+    return True
+
+
 def migrate_flat_archive_to_shards_sync(
     flat_path: str,
     archive_dir: str,
     *,
     date_fields: tuple[str, ...] = ("archived_at",),
+    identity_fn: Callable[[dict], object] | None = None,
 ) -> tuple[bool, int, int]:
     """Migrate a legacy flat archive file into the sharded directory.
 
@@ -606,12 +804,18 @@ def migrate_flat_archive_to_shards_sync(
         nothing to migrate.
 
     Failure semantics:
-      If shard writes succeed for some but not all groups (e.g. disk
-      full mid-way), this raises so the caller can leave the flat file
-      intact as fallback (RFC §3.5.5: "migration failed → keep the flat
-      file as fallback"). Successful writes accumulate; partial state is
-      recoverable on next boot since the flat file remains and the
-      sentinel is only written after success.
+      Stage all groups and the sentinel before publishing any new shards.
+      A failed write leaves the flat file intact as fallback (RFC §3.5.5).
+      Retry can reuse identical copies only for identity-deduplicated facts.
+      Reflections and facts without a usable identity require publication by
+      directory rename. An existing destination defers the entire import.
+      Pending reflections remain readable alongside the existing shards.
+      Unreadable, ambiguous or conflicting inputs defer migration. entries_count
+      includes all source entries; shards_written counts newly published shards.
+
+    Startup callers serialize this helper with cooperative cloud restores.
+    The snapshot checks catch changes during staging and publication, but
+    cannot exclude an external writer racing the final check and unlink.
     """
     sentinel_path = os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)
     if os.path.exists(sentinel_path):
@@ -619,52 +823,58 @@ def migrate_flat_archive_to_shards_sync(
     if not os.path.exists(flat_path):
         return False, 0, 0
 
-    with open(flat_path, encoding="utf-8") as f:
-        try:
-            data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+    # An override may include the character name even in its basename.
+    label = os.path.basename(flat_path)
+    if label not in (FACT_ARCHIVE_LEGACY_FILENAME, REFLECTION_ARCHIVE_LEGACY_FILENAME):
+        label = "legacy archive"
+    try:
+        source = read_bytes_tolerating_replace(flat_path)
+        data = json.loads(source.decode("utf-8"), object_pairs_hook=_migration_object)
+        if not isinstance(data, list):
+            raise ValueError("invalid legacy archive")
+        plan = _migration_pending_rows(data, archive_dir, identity_fn)
+        if plan is None:
+            # A mixed archive remains readable across boots. Only an
+            # unexpected non-directory destination warrants a warning.
+            log = logger.debug if os.path.isdir(archive_dir) else logger.warning
+            log("[ArchiveShard] Deferring %s migration (destination prevents atomic import)", label)
+            return False, 0, 0
+        pending, observed, requires_rename, expected = plan
+    except (OSError, ValueError, RecursionError) as exc:
+        logger.warning("[ArchiveShard] Deferring %s migration (%s)", label, type(exc).__name__)
+        return False, 0, 0
+
+    buckets = _entries_grouped_by_archived_date(pending, date_fields=date_fields)
+    total_entries = len(data)
+    parent = os.path.dirname(os.path.abspath(archive_dir))
+    os.makedirs(parent, exist_ok=True)
+    # Keep work outside the directory scanned by archive readers. Disk-full
+    # failures while writing a later shard or the sentinel must not expose
+    # an extra copy of earlier rows, even when they have no usable id.
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".archive-import-") as work:
+        staged = os.path.join(work, "shards")
+        os.mkdir(staged)
+        total_shards = sum(
+            _write_shards_for_date(staged, day, group) for day, group in sorted(buckets.items())
+        )
+        staged_sentinel = os.path.join(staged, MIGRATION_SENTINEL_FILENAME)
+        atomic_write_json(staged_sentinel, {
+            "migrated_at": datetime.now().isoformat(),
+            "source": os.path.basename(flat_path),
+            "entries": total_entries,
+            "shards": total_shards,
+        })
+
+        if not _publish_migration(
+            flat_path, source, archive_dir, observed, staged, total_shards,
+            requires_rename=requires_rename, expected=expected,
+        ):
             logger.warning(
-                f"[ArchiveShard] 旧 flat 归档 {flat_path} 解析失败，跳过迁移 (保留原文件): {e}"
+                "[ArchiveShard] Deferring %s migration (could not verify source, shards or marker)", label,
             )
             return False, 0, 0
 
-    if not isinstance(data, list):
-        logger.warning(
-            f"[ArchiveShard] 旧 flat 归档 {flat_path} 不是 list，跳过迁移 (保留原文件)"
-        )
-        return False, 0, 0
-
-    os.makedirs(archive_dir, exist_ok=True)
-    buckets = _entries_grouped_by_archived_date(data, date_fields=date_fields)
-    total_entries = sum(len(v) for v in buckets.values())
-    total_shards = 0
-    for date_str, group in sorted(buckets.items()):
-        total_shards += _write_shards_for_date(archive_dir, date_str, group)
-
-    # Write the sentinel BEFORE deleting the flat file: a crash between
-    # the two leaves us with both the sentinel and the original — next
-    # boot's idempotent guard short-circuits, the flat file then becomes
-    # human-deletable cruft. Reverse order would risk losing data.
-    atomic_write_json(sentinel_path, {
-        "migrated_at": datetime.now().isoformat(),
-        "source": os.path.basename(flat_path),
-        "entries": total_entries,
-        "shards": total_shards,
-    })
-
-    try:
-        os.remove(flat_path)
-    except OSError as e:
-        # Sentinel is in place; the leftover flat file is harmless until
-        # an operator removes it manually. Log loud so it's noticed.
-        logger.warning(
-            f"[ArchiveShard] 迁移成功但删除旧 flat 文件 {flat_path} 失败: {e}"
-        )
-
-    logger.info(
-        f"[ArchiveShard] 迁移 {flat_path} → {archive_dir}: "
-        f"{total_entries} 条 → {total_shards} 个分片"
-    )
+    logger.info("[ArchiveShard] Migrated %s (%d entries, %d shards)", label, total_entries, total_shards)
     return True, total_entries, total_shards
 
 
@@ -673,6 +883,7 @@ async def amigrate_flat_archive_to_shards(
     archive_dir: str,
     *,
     date_fields: tuple[str, ...] = ("archived_at",),
+    identity_fn: Callable[[dict], object] | None = None,
 ) -> tuple[bool, int, int]:
     """Async twin — see `migrate_flat_archive_to_shards_sync` docstring.
 
@@ -684,6 +895,7 @@ async def amigrate_flat_archive_to_shards(
         flat_path,
         archive_dir,
         date_fields=date_fields,
+        identity_fn=identity_fn,
     )
 
 
@@ -980,10 +1192,13 @@ def migrate_fact_archive_to_shards_sync(
     legacy_path: str | None = None,
 ) -> tuple[bool, int, int]:
     """Migrate a character's legacy flat ``facts_archive.json`` into ``fact_archive/`` shards."""
+    from memory.facts._shared import _fact_scoped_identity
+
     flat = legacy_path or fact_archive_legacy_path(character_dir)
     archive_dir = fact_archive_dir(character_dir)
     return migrate_flat_archive_to_shards_sync(
         flat, archive_dir, date_fields=FACT_ARCHIVE_DATE_FIELDS,
+        identity_fn=_fact_scoped_identity,
     )
 
 

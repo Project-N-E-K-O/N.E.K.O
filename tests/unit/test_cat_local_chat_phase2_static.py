@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_path_or_parts
 
 
@@ -15,19 +16,15 @@ def read(path: Path) -> str:
 
 def test_cat_local_chat_scripts_are_loaded_in_both_chat_hosts():
     for template_name in ("index.html", "chat.html"):
-        source = read(ROOT / "templates" / template_name)
+        source = expand_init_domains(read(ROOT / "templates" / template_name))
         bootstrap = 'data-init-domain="chat-host-core"'
         surface = 'data-init-domain="chat-host-surface"'
-        lexicon = "app-react-chat-window/cat-local-chat-lexicon.js"
-        manager = "app-react-chat-window/cat-local-chat.js"
-        api = "app-react-chat-window/resize-drag-and-api.js"
-        assert (
-            source.index(bootstrap)
-            < source.index(surface)
-            < source.index(lexicon)
-            < source.index(manager)
-            < source.index(api)
-        )
+        features = 'data-init-domain="chat-host-features"'
+        api = 'data-init-domain="chat-host-api"'
+        assert source.index(bootstrap) < source.index(surface) < source.index(features) < source.index(api)
+
+    features_source = read(ROOT / "frontend" / "app-shell" / "src" / "chat-host" / "interactions.ts")
+    assert features_source.index("initCatLocalChatLexicon();") < features_source.index("initCatLocalChat();")
 
 
 def test_cat_submit_is_diverted_before_normal_chat_and_uses_existing_transport():
@@ -53,7 +50,7 @@ def test_cat_manager_stays_temporary_and_only_observes_accepted_local_text():
     assert "MAX_ITEMS" in manager_source
     assert "requestId" in manager_source
     assert "enteredAt" in manager_source
-    observation_block = manager_source.split("function observeAcceptedLocalText(requestId)", 1)[1].split(
+    observation_block = manager_source.split("function observeAcceptedLocalText(requestId", 1)[1].split(
         "function scheduleNextReply", 1
     )[0]
     assert "catMind.observe({" in observation_block
@@ -76,7 +73,7 @@ def test_cat1_hiss_easter_egg_reuses_the_independent_stretch_presentation():
     )
     core_source = read(ROOT / "static" / "avatar" / "avatar-ui-buttons" / "core.js")
     registry_source = read(ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-resource-registry.js")
-    index_source = read(ROOT / "templates" / "index.html")
+    index_source = expand_init_domains(read(ROOT / "templates" / "index.html"))
 
     assert "CAT1_HISS_STRETCH_EASTER_EGG_RATE = 0.05" in manager_source
     assert "window.NekoCatIdlePresentation" in manager_source
@@ -91,7 +88,7 @@ def test_cat1_hiss_easter_egg_reuses_the_independent_stretch_presentation():
     assert "appendStickerItem(hissReply.stickerUrl, reply, pending.requestId);" in manager_source
     assert "'ฅ(`ꈊ´ฅ)'" in lexicon_source
     assert "'(ฅ`ω´ฅ)'" in lexicon_source
-    assert index_source.index('data-init-domain="avatar-ui-buttons-base"') < index_source.index("cat-local-chat.js")
+    assert index_source.index('data-init-domain="avatar-ui-buttons-base"') < index_source.index('data-init-domain="chat-host-features"')
 
 
 def test_cat_text_only_prop_is_shared_and_auto_dock_is_guarded():

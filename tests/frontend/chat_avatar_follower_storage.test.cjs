@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
@@ -5,7 +6,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const modulePath = 'static/app/app-chat-avatar.js';
-const source = readFileSync(path.resolve(__dirname, '../..', modulePath), 'utf8');
+const source = flatDomainScript(modulePath);
 const pngtuberSource = readFileSync(path.resolve(__dirname, '../../static/pngtuber-core.js'), 'utf8');
 const owner = 'data:image/png;base64,b3duZXI=';
 const mirrored = 'data:image/png;base64,Zm9sbG93ZXI=';

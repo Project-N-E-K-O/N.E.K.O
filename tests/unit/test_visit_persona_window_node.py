@@ -10,7 +10,7 @@ from pathlib import Path
 from tests.node_harness import run_node_script
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PERSONA_PANEL = PROJECT_ROOT / "static" / "app" / "visit-persona-panel.js"
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 
 
 def _run(body: str) -> dict:
@@ -21,7 +21,7 @@ def _run(body: str) -> dict:
         """
         const fs = require('node:fs');
         const vm = require('node:vm');
-        const source = fs.readFileSync(PANEL_PATH, 'utf8');
+        const source = require(__FOUNDATION_HELPER__).foundationScript('visit-persona-panel');
 
         function makeWindow(opts) {
           const listeners = new Map();
@@ -71,7 +71,7 @@ def _run(body: str) -> dict:
           process.stdout.write(JSON.stringify(report));
         })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
         """
-    ).replace("PANEL_PATH", json.dumps(str(PERSONA_PANEL))).replace("BODY", body)
+    ).replace("__FOUNDATION_HELPER__", json.dumps(str(FOUNDATION_HELPER))).replace("BODY", body)
     result = run_node_script(
         node_path, script, cwd=PROJECT_ROOT, capture_output=True, text=True, check=False
     )

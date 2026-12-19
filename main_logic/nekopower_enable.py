@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from config.prompts.prompts_nekopower_enable import NEKOPOWER_NAME
 from config.prompts.prompts_sys import _loc
+from config.ws_events import WsEventType
 
 _ENABLE_CARD_TITLE_KEY = "agent.ask.enableNekoPowerTitle"
 _ENABLE_CARD_QUESTION_KEY = "agent.ask.enableNekoPowerQuestion"
@@ -202,29 +203,27 @@ def card_frame(lanlan_name: str) -> Optional[Dict[str, Any]]:
     card = _state(lanlan_name).card
     if card is None:
         return None
-    return {
-        "type": "nekopower_question",
-        "task_id": task_id_for(lanlan_name),
-        "title": card.title,
-        "title_key": card.title_key,
-        "route": None,
-        "lanlan_name": lanlan_name,
-        "question": dict(card.question),
-        "question_id": card.question_id,
-    }
+    return WsEventType.NEKOPOWER_QUESTION.frame(
+        task_id=task_id_for(lanlan_name),
+        title=card.title,
+        title_key=card.title_key,
+        route=None,
+        lanlan_name=lanlan_name,
+        question=dict(card.question),
+        question_id=card.question_id,
+    )
 
 
 def closed_frame(lanlan_name: str, question_id: str) -> Dict[str, Any]:
     """The frame that takes a card down on the page."""
-    return {
-        "type": "nekopower_question",
-        "task_id": task_id_for(lanlan_name),
-        "title": "",
-        "route": None,
-        "lanlan_name": lanlan_name,
-        "question": None,
-        "question_id": question_id,
-    }
+    return WsEventType.NEKOPOWER_QUESTION.frame(
+        task_id=task_id_for(lanlan_name),
+        title="",
+        route=None,
+        lanlan_name=lanlan_name,
+        question=None,
+        question_id=question_id,
+    )
 
 
 def waiting_rows() -> List[Dict[str, Any]]:

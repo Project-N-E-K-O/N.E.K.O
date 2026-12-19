@@ -94,13 +94,12 @@ body.memory-browser-page #memory-panel-recent {
     margin: 0;
 }
 
+/* 展开箭头：登记表 chev-down（svg），展开时转半圈 */
 .recent-caret {
+    display: block;
     flex: none;
-    width: 14px;
-    height: 14px;
-    background: currentColor;
-    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-    mask: var(--nk-caret-mask) center / contain no-repeat;
+    width: 16px;
+    height: 16px;
     transition: rotate var(--nk-t-base) var(--nk-ease);
 }
 

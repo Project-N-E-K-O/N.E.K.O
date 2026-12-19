@@ -1,18 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { i18n } from './i18n';
-import RecommendationIcon from './RecommendationIcon';
+import { NekoIcon, type NekoIconName } from './NekoIcon';
 import type { ChoiceOption, ChoicePrompt } from './message-schema';
 import { settleMiniGameInviteResolution, type MiniGameInviteResolution } from './miniGameInviteResolutions';
 
 // Display order is fixed regardless of the order the backend sends:
 // accept first, then "later", then decline.
 const CHOICE_ORDER: Record<string, number> = { accept: 0, later: 1, decline: 2 };
-// Drawn as same-size strokes (✓ / ◷ / ✕) so the three icons share one size and
-// ink; text glyphs for these differ a lot between system fonts.
-const CHOICE_ICONS: Record<string, ReactNode> = {
-  accept: <path d="m3.5 8.2 3 3 6-6.4" />,
-  later: <><circle cx="8" cy="8" r="5.6" /><path d="M8 4.9V8l2.1 1.4" /></>,
-  decline: <path d="m4.6 4.6 6.8 6.8m0-6.8-6.8 6.8" />,
+// 三个钮的图标走共享登记表（勾 / 钟 / 叉），同一套线宽和大小；系统字体里的符号高低不一。
+const CHOICE_ICONS: Record<string, NekoIconName> = {
+  accept: 'check',
+  later: 'clock',
+  decline: 'x',
 };
 const CHOICE_SUFFIX: Record<string, string> = { accept: 'Accept', decline: 'Decline', later: 'Later' };
 
@@ -52,12 +51,7 @@ function prefersReducedMotion() {
 
 function ChoiceIcon({ choice }: { choice: string }) {
   const icon = CHOICE_ICONS[choice];
-  return icon ? (
-    <svg className="mini-game-invite-choice-icon" data-choice-icon={choice} aria-hidden="true" viewBox="0 0 16 16"
-      fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      {icon}
-    </svg>
-  ) : null;
+  return icon ? <NekoIcon name={icon} className="mini-game-invite-choice-icon" data-choice-icon={choice} /> : null;
 }
 
 export default function MiniGameInvitePrompt({ prompt, presentation, disabled = false, selectedChoice, onSelect }: {
@@ -92,7 +86,9 @@ export default function MiniGameInvitePrompt({ prompt, presentation, disabled = 
       data-compact-hit-region-kind={presentation === 'bubble' ? 'choice' : undefined}
       aria-label={title}>
       <header className="mini-game-invite-heading">
-        <span className="mini-game-invite-icon neko-recommendation-icon" aria-hidden="true"><RecommendationIcon kind={watchTogether ? 'video' : 'game'} /></span>
+        <span className="mini-game-invite-icon neko-recommendation-icon" aria-hidden="true">
+          <NekoIcon name={watchTogether ? 'watch' : theater ? 'theater' : 'play'} entry className="recommendation-neko-artwork" />
+        </span>
         <div>
           <strong>{title}</strong>
           <p>{hint}</p>

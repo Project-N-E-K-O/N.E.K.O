@@ -4,8 +4,10 @@ import shutil
 
 import pytest
 from pathlib import Path
+from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
-from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
+from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts, resolve_migrated_part_path
+from tests.support.shell_template import expand_init_domains
 
 
 _TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
@@ -26,9 +28,9 @@ class JavaScriptParts:
 APP_REACT_CHAT_WINDOW_PATH = JavaScriptParts(
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-react-chat-window"
 )
-APP_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app.js"
-APP_BUTTONS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js"
-APP_CHAT_EXPORT_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-chat-export.js"
+APP_JS_PATH = Path(__file__).resolve().parents[2] / "frontend/app-shell/src/foundation/app.ts"
+APP_BUTTONS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js")
+APP_CHAT_EXPORT_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-chat-export.js")
 APP_INTERPAGE_PATH = JavaScriptParts(
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
 )
@@ -39,8 +41,8 @@ MUSIC_UI_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "mu
 STATIC_INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index.css"
 STATIC_DARK_MODE_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "dark-mode.css"
 STATIC_INDEX_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "js" / "index.js"
-REACT_CHAT_STYLES_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "styles.css"
 REACT_CHAT_APP_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "App.tsx"
+COMPACT_SOURCE_DIR = REACT_CHAT_APP_PATH.parent / "compact"
 REACT_CHAT_AVATAR_TOOL_MANAGER_PATH = (
     Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "AvatarToolItemManager.tsx"
 )
@@ -85,7 +87,7 @@ def assert_no_layout_transition(block: str) -> None:
 
 
 def test_rps_result_hands_separate_smoothly_and_winner_is_already_above_on_approach():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     assert ".avatar-tool-round-reveal.is-result .avatar-tool-round-reveal-hand.is-user" in styles
     assert "animation: avatar-tool-rps-user-separate" in styles
@@ -473,8 +475,8 @@ def test_full_inset_layout_gated_by_electron_runtime_marker():
 
 
 def test_chat_templates_version_react_chat_bundle_from_react_assets():
-    chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
-    index_template = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
+    chat_template = expand_init_domains(CHAT_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    index_template = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert 'neko-chat-window.css?v={{ react_chat_asset_version }}' in chat_template
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in chat_template
@@ -691,7 +693,7 @@ def test_minimized_restore_uses_previous_real_surface_mode():
 
 def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    react_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    react_source = (COMPACT_SOURCE_DIR / "CompactComposerBar.tsx").read_text(encoding="utf-8")
 
     handler_block = script.split("function handleCompactChatStateChange(nextCompactChatState)", 1)[1].split(
         "function handleMiniGameInviteChoice(option)",
@@ -723,7 +725,7 @@ def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
 
 def test_home_tutorial_events_lock_chat_buttons_and_collapse_compact_input():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    react_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    react_source = (COMPACT_SOURCE_DIR / "CompactInlineExportHistory.tsx").read_text(encoding="utf-8")
 
     interaction_lock_block = script.split("function setHomeTutorialInteractionLocked(locked, reason)", 1)[1].split(
         "function setHomeTutorialInputLocked(locked, reason)",
@@ -834,7 +836,7 @@ def test_idle_cat1_compact_mirror_ignores_pet_window_local_events():
 
 def test_desktop_compact_history_uses_workarea_not_browserwindow_viewport():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     assert "normalizeCompactDesktopWorkArea" in script
     assert "--compact-desktop-workarea-width" in script
@@ -852,7 +854,7 @@ def test_desktop_compact_history_uses_workarea_not_browserwindow_viewport():
 
 
 def test_compact_history_size_tokens_are_ratio_based_for_ui_optimization():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     anchor_block = css_block(
         styles,
@@ -922,8 +924,10 @@ def test_compact_history_size_tokens_are_ratio_based_for_ui_optimization():
 
 def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    desktop_source = (COMPACT_SOURCE_DIR / "desktop-layout.ts").read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
 
     metrics_block = script.split("function getCompactSurfaceMetrics()", 1)[1].split(
         "function clampCompactSurfacePosition(left, top, metrics)",
@@ -977,16 +981,16 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     assert "neko:compact-surface-resize-request" in script
     assert "neko:compact-surface-layout-change" in script
     assert "neko:compact-surface-resize-width-change" in script
-    assert "function isDesktopCompactSurfaceLayoutActive()" in app_source
-    assert "document.documentElement.style.removeProperty('--compact-surface-resize-width');" in app_source
+    assert "function isDesktopCompactSurfaceLayoutActive()" in desktop_source
+    assert "document.documentElement.style.removeProperty('--compact-surface-resize-width');" in resize_source
     assert "&& !isDesktopCompactSurfaceLayoutActive()" in app_source
-    assert "const getClampedCompactSurfaceResizeWidthForSide = useCallback" in app_source
-    assert "resizeState.anchorRightScreen - areaLeft" in app_source
-    assert "areaRight - resizeState.anchorLeftScreen" in app_source
-    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(startWidth);" in app_source
-    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(nextWidth);" in app_source
-    assert "if (isDesktopCompactSurfaceLayoutActive()) {\n        setCompactSurfaceResizeWidth(null);" in app_source
-    assert "applyCompactSurfaceResizeWidthVar(null);\n        return;\n      }\n      const resizeState = compactSurfaceResizeStateRef.current;" in app_source
+    assert "const getClampedCompactSurfaceResizeWidthForSide = useCallback" in resize_source
+    assert "resizeState.anchorRightScreen - areaLeft" in resize_source
+    assert "areaRight - resizeState.anchorLeftScreen" in resize_source
+    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(startWidth);" in resize_source
+    assert "if (!isDesktopCompactSurfaceLayoutActive()) {\n      setCompactSurfaceResizeWidth(nextWidth);" in resize_source
+    assert "if (isDesktopCompactSurfaceLayoutActive()) {\n        setCompactSurfaceResizeWidth(null);" in resize_source
+    assert "applyCompactSurfaceResizeWidthVar(null);\n        return;\n      }\n      const resizeState = compactSurfaceResizeStateRef.current;" in resize_source
 
     assert "--compact-surface-active-width: var(--compact-surface-resize-width, var(--compact-surface-width, 430px));" in resize_shell_block
     assert "width: var(--compact-surface-active-width);" in resize_shell_block
@@ -1015,7 +1019,8 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
 def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    constants = (COMPACT_SOURCE_DIR / "constants.ts").read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
 
     mobile_compact_block = css_block(
         styles,
@@ -1044,14 +1049,14 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
         1,
     )[0]
 
-    assert "COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH = 180" in app_source
-    assert "COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER = 16" in app_source
-    assert "getCompactSurfaceResizeMinAvailableWidth" in app_source
-    assert "getCompactSurfaceResizeViewportGutter" in app_source
-    assert "maxAvailableWidth - viewportGutter" in app_source
-    assert "window.innerWidth <= 768" in app_source
-    assert "lanlan-pet-mode" in app_source
-    assert "__LANLAN_IS_ELECTRON_PET__" in app_source
+    assert "COMPACT_SURFACE_RESIZE_MOBILE_MIN_WIDTH = 180" in constants
+    assert "COMPACT_SURFACE_RESIZE_MOBILE_VIEWPORT_GUTTER = 16" in constants
+    assert "getCompactSurfaceResizeMinAvailableWidth" in resize_source
+    assert "getCompactSurfaceResizeViewportGutter" in resize_source
+    assert "maxAvailableWidth - viewportGutter" in resize_source
+    assert "window.innerWidth <= 768" in resize_source
+    assert "lanlan-pet-mode" in resize_source
+    assert "__LANLAN_IS_ELECTRON_PET__" in resize_source
     assert "COMPACT_SURFACE_MOBILE_MIN_WIDTH = 180" in script
     assert "COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER" in script
     assert "COMPACT_SURFACE_RESIZE_MAX_WIDTH" in mobile_width_bounds_block
@@ -1130,8 +1135,7 @@ const ctx = vm.createContext({{
     clearTimeout,
 }});
 const mod = runMigratedPartInContext('frontend/app-shell/src/chat-host/bootstrap-state-and-geometry.ts', ctx);
-mod.initBootstrapStateAndGeometry();
-const I = win.__appReactChatWindowParts;
+const I = mod.initBootstrapStateAndGeometry();
 I.clampCompactSurfacePosition = (left, top) => ({{ left, top }});
 const measured = height => ({{ height, heightMeasured: true }});
 // A placeholder height before the composer mounts must not lock the legacy bottom.
@@ -1178,8 +1182,9 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 
 
 def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hit_regions():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    growth_source = (COMPACT_SOURCE_DIR / "useCompactGeometryAndGrowth.ts").read_text(encoding="utf-8")
     hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
     geometry_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
@@ -1191,6 +1196,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
     assert "height: var(--compact-frame-h);" in frame_block
     assert "--compact-drawer-h" not in styles
     assert "--compact-drawer-h" not in app_source
+    assert "--compact-drawer-h" not in (COMPACT_SOURCE_DIR / "useCompactToolPlacement.ts").read_text(encoding="utf-8")
 
     # 外面那两个框（一串圆钮、候选面板）只用来撑桌面窗口的大小，用 group 不用 item：
     # 壳给触屏画输入区域时会把带 item 的元素整块算进去，圆钮之间的空隙就点不穿了
@@ -1207,7 +1213,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
     for region in ("`input:tool:${id}`", "input:tool-arrange", "input:tool-tray"):
         assert region in hangers_source
     # 开合、换了手上的道具都要让宿主重新量一遍；加减一颗、换位置由挂件自己报
-    geometry_effect = app_source.split(
+    geometry_effect = growth_source.split(
         "window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));", 1
     )[1].split("]);", 1)[0]
     for dependency in ("compactToolDrawerOpen", "activeAvatarToolId", "effectiveCompactChatState"):
@@ -1237,7 +1243,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
 
 
 def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_frame():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
 
     # 首页宿主给上报区域里的所有元素写了 pointer-events: auto：这里得用 !important 压回去，只放开圆钮
@@ -1257,14 +1263,14 @@ def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_
 
 def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    drawer_source = (COMPACT_SOURCE_DIR / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
 
     # 引导还在发「转几格」：轮盘没了以后当成「打开」（按钮都摆着，不用转）；入口不能断
     assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
-    assert "compactToolWheelRotateRequest = null" in app_source
-    rotate_effect = app_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
+    assert "compactToolWheelRotateRequest = null" in drawer_source
+    rotate_effect = drawer_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
     assert "openCompactToolDrawer({ ignoreDisabled: true });" in rotate_effect
-    assert "rotateCompactInputToolWheelSteps" not in app_source
+    assert "rotateCompactInputToolWheelSteps" not in drawer_source
 
     # Check artifacts after source and skip when absent instead of failing:
     # static/react/neko-chat/ is gitignored Vite output, present only after local builds
@@ -1279,6 +1285,7 @@ def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle()
 def test_compact_history_open_request_drives_export_panel():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    history_source = (COMPACT_SOURCE_DIR / "useCompactHistory.ts").read_text(encoding="utf-8")
     schema_source = REACT_CHAT_MESSAGE_SCHEMA_PATH.read_text(encoding="utf-8")
 
     assert "compactHistoryOpenRequest: state.viewProps.compactHistoryOpenRequest || null" in host_source
@@ -1287,20 +1294,20 @@ def test_compact_history_open_request_drives_export_panel():
     assert "setCompactHistoryOpen: setCompactHistoryOpen" in host_source
 
     assert "compactHistoryOpenRequest = null" in app_source
-    assert "const lastCompactHistoryOpenRequestIdRef = useRef('');" in app_source
-    assert "const request = compactHistoryOpenRequest;" in app_source
-    assert "lastCompactHistoryOpenRequestIdRef.current = request.id;" in app_source
-    assert "openCompactExportHistory();" in app_source
-    assert "closeCompactExportHistory();" in app_source
-    assert app_source.count("const lastCompactHistoryOpenRequestIdRef = useRef('');") == 1
-    assert app_source.count("const request = compactHistoryOpenRequest;") == 1
+    assert "const lastCompactHistoryOpenRequestIdRef = useRef('');" in history_source
+    assert "const request = compactHistoryOpenRequest;" in history_source
+    assert "lastCompactHistoryOpenRequestIdRef.current = request.id;" in history_source
+    assert "openCompactExportHistory();" in history_source
+    assert "closeCompactExportHistory();" in history_source
+    assert history_source.count("const lastCompactHistoryOpenRequestIdRef = useRef('');") == 1
+    assert history_source.count("const request = compactHistoryOpenRequest;") == 1
 
     assert "const compactHistoryOpenRequestSchema = z.object({" in schema_source
     assert "compactHistoryOpenRequest: compactHistoryOpenRequestSchema.optional()" in schema_source
 
 
 def test_compact_choice_hit_contract_uses_real_options_only():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
@@ -1336,15 +1343,11 @@ def test_compact_choice_hit_contract_uses_real_options_only():
 
 
 def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_polling():
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    placement_effect = (COMPACT_SOURCE_DIR / "useCompactChoicePlacement.ts").read_text(encoding="utf-8")
+    styles = read_chat_styles()
     host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
-    placement_effect = app_source.split("if (!compactChoiceLayerOpen) return;", 1)[1].split(
-        "const requestCompactChatState = useCallback",
-        1,
-    )[0]
-
+    assert "if (!compactChoiceLayerOpen) return;" in placement_effect
     assert "const shellNode = compactInputShellRef.current;" in placement_effect
     assert "const nextShellNode = compactInputShellRef.current;" in placement_effect
     assert "appShellRef.current" not in placement_effect
@@ -1510,8 +1513,8 @@ def test_externalized_chat_input_spotlight_uses_global_overlay_only():
     assert "metrics.waylandWorkAreaCarrier === true" in script
     assert "metrics.niriWaylandRuntime !== true" in script
     assert "const sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
-    assert "rt.toYuiGuideScreenRect({" in update_block
-    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
+    assert "const bounds = spotlightBounds(sourceRect, padding);" in update_block
+    assert "rt.toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
     assert "kind !== 'input' && isYuiGuidePcOverlayAvailable()" not in update_block
     assert "hideYuiGuideChatSpotlightElement" not in script
     assert "hideYuiGuideChatSpotlightElements" not in script
@@ -1853,12 +1856,12 @@ assert.equal(
 def test_galgame_turn_end_listener_ignores_new_user_icebreaker():
     react_host = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    guard_block = react_host.split("function isNewUserIcebreakerTurnEndEvent(event)", 1)[1].split(
+    guard_block = react_host.split("function isNewUserIcebreakerTurnEndEvent(", 1)[1].split(
         "window.addEventListener('neko-assistant-turn-end'",
         1,
     )[0]
     listener_block = react_host.split(
-        "window.addEventListener('neko-assistant-turn-end', function (event)",
+        "window.addEventListener('neko-assistant-turn-end', function (event",
         1,
     )[1].split("\n        });", 1)[0]
 
@@ -2013,8 +2016,8 @@ def test_new_user_icebreaker_choice_listener_posts_context():
 
 
 def test_interpage_bundle_uses_static_asset_version_on_home_and_chat():
-    index_template = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-    chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    index_template = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    chat_template = expand_init_domains(CHAT_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
     assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ react_chat_asset_version }}' not in index_template
@@ -2043,7 +2046,7 @@ def test_externalized_chat_input_spotlight_retries_after_message_layout():
 
 
 def test_compact_tutorial_guide_preview_scrolls_without_ellipsis():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     # 她那一行不再用省略号截断：单行那一层整段不折行，放不下时显示句尾（往左挪、左边渐隐），
     # 停一会儿还能往上长成全文
@@ -2059,6 +2062,8 @@ def test_compact_tutorial_guide_preview_scrolls_without_ellipsis():
 def test_compact_input_geometry_preserves_drag_surface_native_region():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    composer_source = (COMPACT_SOURCE_DIR / "CompactComposerBar.tsx").read_text(encoding="utf-8")
+    drawer_source = (COMPACT_SOURCE_DIR / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
 
     input_collector = script.split("function collectCompactInputSurfaceGeometryItems(element)", 1)[1].split(
         "function collectCompactCompositeGeometryItems(element, kind)",
@@ -2092,12 +2097,12 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
 
     assert "data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}" in app_source
     # 字幕态（没在打字）也能从圆钮打开工具抽屉：打开的前提只看 compact、语音模式、本地纯文字、小剧场，不看是不是输入态
-    open_drawer_block = app_source.split("const openCompactToolDrawer = useCallback(", 1)[1].split("}, [", 1)[0]
+    open_drawer_block = drawer_source.split("const openCompactToolDrawer = useCallback(", 1)[1].split("}, [", 1)[0]
     assert "if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;" in open_drawer_block
     assert "effectiveCompactChatState" not in open_drawer_block
-    assert "if (!isCompactSurface || effectiveCompactChatState !== 'input')" not in app_source
-    assert 'data-compact-hit-region-id="input:text"' in app_source
-    assert 'data-compact-hit-region-kind="input-text"' in app_source
+    assert "if (!isCompactSurface || effectiveCompactChatState !== 'input')" not in drawer_source
+    assert 'data-compact-hit-region-id="input:text"' in composer_source
+    assert 'data-compact-hit-region-kind="input-text"' in composer_source
     assert 'data-compact-hit-region-id="input:minimize"' in app_source
     assert 'data-compact-hit-region-kind="input-minimize"' in app_source
     assert 'data-compact-hit-region-id="input:tool-toggle"' in app_source
@@ -2106,7 +2111,7 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
 
 def test_compact_avatar_tool_manager_uses_desktop_work_area_for_carrier_layout():
     manager_source = REACT_CHAT_AVATAR_TOOL_MANAGER_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     assert "__nekoDesktopCompactLayout" in manager_source
     assert "workAreaX - windowX" in manager_source
@@ -2133,9 +2138,10 @@ def test_compact_avatar_tool_manager_uses_desktop_work_area_for_carrier_layout()
 def test_compact_surface_drag_uses_declared_surface_and_no_drag_exclusions():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "function isCompactDragSurfaceTarget(target)" in script
-    assert "target.closest('[data-compact-no-drag=\"true\"]')" in script
-    assert "target.closest('[data-compact-drag-surface=\"true\"]')" in script
+    target_body = script.split("function isCompactDragSurfaceTarget(", 1)[1].split("function startDrag(", 1)[0]
+    assert "if (!target || typeof target.closest !== 'function') return false;" in target_body
+    assert "target.closest('[data-compact-no-drag=\"true\"]')" in target_body
+    assert "target.closest('[data-compact-drag-surface=\"true\"]')" in target_body
     assert "function isCompactDragHandleTarget(target)" not in script
     assert "target.closest('[data-compact-drag-handle=\"true\"]')" not in script
     assert "if (dragState.compactSurface && !dragState.moved) return;" in script
@@ -2167,7 +2173,7 @@ def test_moved_drag_suppresses_trailing_release_click():
 
     assert "suppressDragReleaseClick = false;" in script
 
-    stop_block = script.split("function stopDrag(options)", 1)[1].split(
+    stop_block = script.split("function stopDrag(options", 1)[1].split(
         "function bindDragging()",
         1,
     )[0]
@@ -2215,7 +2221,7 @@ def test_minimized_yarn_drag_reports_forced_release_as_cancel():
     assert "lifecycleSequence: dragState.yarnLifecycleSequence" in dispatch_block
     assert "yarnLifecycleSequence: getCurrentIdleChatLifecycleSequence()" in start_block
 
-    stop_block = script.split("function stopDrag(options)", 1)[1].split(
+    stop_block = script.split("function stopDrag(options", 1)[1].split(
         "function bindDragging()",
         1,
     )[0]
@@ -2231,7 +2237,7 @@ def test_minimized_yarn_drag_reports_forced_release_as_cancel():
 def test_react_chat_host_exports_compact_lifecycle_restore_api():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     host_block = script.rsplit("Object.assign(window.reactChatWindowHost", 1)[1].split(
-        "delete window.__appReactChatWindowParts",
+        "connectSurfaceProtocolAndAdapters();",
         1,
     )[0]
 
@@ -2348,7 +2354,7 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
 
 def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     set_mode_block = script.split("function setChatSurfaceMode(nextMode)", 1)[1].split(
         "function cycleChatSurfaceMode()",
@@ -2380,13 +2386,19 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     assert "scale(" not in compact_restore
 
     # 换回条之前先把小球钉在原地，告诉条从哪颗球放线；条画好第一帧回调宿主拿掉它
-    assert set_mode_block.index("pinMinimizedYarnGhost()") < set_mode_block.index("renderWindow();")
-    assert "compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };" in set_mode_block
+    # 桌面端照快照展开也走同一个函数（reconcileAuthoritativeSnapshotToDom），在去掉小球形态之前调。
+    assert set_mode_block.index("prepareCompactExpandFromBall();") < set_mode_block.index("renderWindow();")
+    prepare_expand = script.split("function prepareCompactExpandFromBall()", 1)[1].split("setChatSurfaceMode", 1)[0]
+    assert prepare_expand.index("prepareExpand()") < prepare_expand.index("pinMinimizedYarnGhost()")
+    assert "compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };" in prepare_expand
+    reconcile = script.split("function reconcileAuthoritativeSnapshotToDom(change)", 1)[1]
+    visible_branch = reconcile.split("authoritativeCloseTeardownOwed = false;", 2)[2]
+    assert visible_branch.index("prepareCompactExpandFromBall();") < visible_branch.index("applyMinimizedShellState(nextMinimized")
     painted = script.split("handleCompactUnfoldPainted = function handleCompactUnfoldPainted()", 1)[1].split("};", 1)[0]
     assert "releaseMinimizedYarnGhost()" in painted
     assert "finishCompactUnfoldTakeover()" in painted
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
-    assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in app_source
+    fold_source = (COMPACT_SOURCE_DIR / "useCompactYarnFold.ts").read_text(encoding="utf-8")
+    assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in fold_source
     # 旧的左右擦除不再有
     assert "neko-compact-expand-wipe" not in styles
     assert "COMPACT_EXPAND_WIPE_MS" not in script
@@ -2428,14 +2440,8 @@ def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_chan
         f"Expected end marker {end_marker!r} after handleDesktopCompactLayoutChange"
     )
     handler_block = after_handler.split(end_marker, 1)[0]
-    resize_drag_script = (
-        Path(__file__).resolve().parents[2]
-        / "static"
-        / "app"
-        / "app-react-chat-window"
-        / "resize-drag-and-api.js"
-    ).read_text(encoding="utf-8")
-    stop_drag_block = resize_drag_script.split("I.stopDrag = function stopDrag(options)", 1)[1].split(
+    resize_drag_script = read_path_or_parts(APP_REACT_CHAT_WINDOW_PATH.directory / "resize-drag-and-api.js")
+    stop_drag_block = resize_drag_script.split("I.stopDrag = function stopDrag(options", 1)[1].split(
         "function bindDragging()",
         1,
     )[0]
@@ -2480,7 +2486,7 @@ def test_compact_surface_tracking_stops_idle_raf_but_keeps_active_sessions():
         "function revealPendingCompactSurfaceOpen",
         1,
     )[0]
-    drag_start_block = script.split("function startDrag(clientX, clientY, options)", 1)[1].split(
+    drag_start_block = script.split("function startDrag(clientX", 1)[1].split(
         "function updateDrag",
         1,
     )[0]
@@ -2592,9 +2598,9 @@ def test_full_chat_glass_flow_revived_and_gated():
 
 
 def test_compact_history_resize_bar_is_draggable_and_persisted():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    resize_source = (COMPACT_SOURCE_DIR / "useCompactHistoryResize.ts").read_text(encoding="utf-8")
 
     # Top resize-bar styles: vertical drag, pointer reception, normally transparent visuals, no native-window dragging.
     bar_block = css_block(
@@ -2630,16 +2636,16 @@ def test_compact_history_resize_bar_is_draggable_and_persisted():
     # Include the bar in under-choice pointer-events:none / dimming rules.
     assert ".compact-export-history-anchor.under-choice-prompt .compact-export-history-resize-bar," in styles
     # Plain clicks never persist; finish saves only when moved.
-    assert "if (phase !== 'cancel' && resizeState.heightChanged && resizeState.lastHeight !== resizeState.initialHeight) {" in app_source
+    assert "if (phase !== 'cancel' && resizeState.heightChanged && resizeState.lastHeight !== resizeState.initialHeight) {" in resize_source
 
     # Height limits use the reserved override variable and a separate localStorage key; changes trigger host geometry recalculation for Electron windows.
-    assert "COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight'" in app_source
-    assert "'--compact-history-slot-height'" in app_source
-    assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in app_source
+    assert "COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight'" in resize_source
+    assert "'--compact-history-slot-height'" in resize_source
+    assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in resize_source
 
 
 def test_compact_visit_system_prompts_follow_choice_dimming_in_both_themes():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     # Visit finished / save to diary cards follow the same choice-layer dimming
     # as ordinary history messages, while retaining their theme-aware contrast.
@@ -2680,7 +2686,7 @@ def test_compact_visit_system_prompts_follow_choice_dimming_in_both_themes():
 
 
 def test_compact_history_controls_collapse_gives_height_back_to_history_scroll():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     anchor_block = css_block(
         styles,
@@ -2745,7 +2751,7 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
 
 
 def test_compact_history_layout_contract_avoids_jitter_feedback():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     anchor_block = css_block(
         styles,
@@ -2800,7 +2806,7 @@ def _reduced_motion_media_blocks(styles: str) -> list[str]:
 
 
 def test_compact_surface_reduced_motion_stops_every_transition_and_animation():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     compact_blocks = [
         block for block in _reduced_motion_media_blocks(styles)
         if ".compact-chat-surface-shell *::after" in block
@@ -2819,7 +2825,7 @@ def test_compact_surface_reduced_motion_stops_every_transition_and_animation():
 
 
 def test_compact_history_reduced_motion_closing_hides_immediately():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     closing_selector = '.compact-export-history-anchor[data-compact-export-history-visibility="closing"] {'
     matching_blocks = [block for block in _reduced_motion_media_blocks(styles) if closing_selector in block]
@@ -2840,7 +2846,7 @@ def test_compact_history_reduced_motion_closing_hides_immediately():
 
 
 def test_avatar_tool_visuals_stay_above_model_side_menus():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     popup_source = AVATAR_UI_POPUP_PATH.read_text(encoding="utf-8")
 
     avatar_tool_visual_layer = css_z_index(css_block(
@@ -2944,7 +2950,7 @@ def test_avatar_popup_positioning_uses_niri_physical_crop_coordinates_only_when_
 
 
 def test_compact_history_closing_bubbles_disable_pointer_events():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     closing_bubble_block = css_block(
         styles,
@@ -2962,7 +2968,7 @@ def test_compact_history_bubbles_are_text_selectable_and_drag_free():
     Assert explicit user-select:text / cursor:text overrides [role=\"button\"]
     user-select:none, with no JSX pointer-drag handlers; only onClick /
     onKeyDown remain for export selection."""
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
 
     bubble_block = css_block(
@@ -2994,7 +3000,7 @@ def test_compact_history_bubbles_are_text_selectable_and_drag_free():
 
 
 def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regions():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     music_ui_styles = MUSIC_UI_CSS_PATH.read_text(encoding="utf-8")
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
@@ -3203,8 +3209,8 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
 def test_compact_inline_export_uses_windowless_app_chat_export_api():
     script = APP_CHAT_EXPORT_PATH.read_text(encoding="utf-8")
 
-    translate_block = script.split("function translateText(key, fallback, params)", 1)[1].split(
-        "function translateLabel(key, fallback)",
+    translate_block = script.split("function translateText(", 1)[1].split(
+        "function translateLabel(",
         1,
     )[0]
 
@@ -3227,14 +3233,14 @@ def test_compact_inline_export_uses_windowless_app_chat_export_api():
     assert "normalizeExportFormatId(opts.format)" in compact_api_block
     assert "normalizeImageExportStyleId(opts.imageStyle)" in compact_api_block
     assert "normalizeImageExportFormatId(opts.imageFormat)" in compact_api_block
-    assert "function buildCompactInlinePreview(options)" in compact_api_block
+    assert "function buildCompactInlinePreview(options: InlineExportOptions)" in compact_api_block
     assert "buildExportDocument(entries, state.exportFormat)" in compact_api_block
     assert "URL.createObjectURL(exportData.previewBlob)" in compact_api_block
     assert "previewKind: 'document'," in compact_api_block
     assert "previewDocument: buildMarkdownPreviewDocument(exportData.content)" in compact_api_block
     assert "getOrBuildPreviewPayload" not in compact_api_block
     assert "clearPreviewCache()" not in compact_api_block
-    assert "function runCompactInlineExportAction(options, action)" in compact_api_block
+    assert "function runCompactInlineExportAction(" in compact_api_block
     assert "state.exportFormat = previous.exportFormat;" in compact_api_block
     assert "buildExportDocument(entries, 'image')" in compact_api_block
     assert "copyImageToClipboard(imgBlob)" in compact_api_block
@@ -3250,8 +3256,8 @@ def test_compact_inline_export_uses_windowless_app_chat_export_api():
 def test_chat_export_keeps_meme_and_music_as_media():
     script = APP_CHAT_EXPORT_PATH.read_text(encoding="utf-8")
 
-    plain_text_block = script.split("function extractBlocksPlainText(message)", 1)[1].split(
-        "function blocksToMarkdown(message)",
+    plain_text_block = script.split("function extractBlocksPlainText(", 1)[1].split(
+        "function blocksToMarkdown(",
         1,
     )[0]
     assert "if (memeOnly && block.type !== 'image') return;" in plain_text_block
@@ -3266,8 +3272,8 @@ def test_chat_export_keeps_meme_and_music_as_media():
     assert "extractBlocksPlainText(message)" in selection_list_block
     assert "extractBlocksPlainText(message.blocks)" not in selection_list_block
 
-    markdown_block = script.split("function blocksToMarkdown(message)", 1)[1].split(
-        "function collectImageDescriptors(message)",
+    markdown_block = script.split("function blocksToMarkdown(", 1)[1].split(
+        "function collectImageDescriptors(",
         1,
     )[0]
     assert "getMusicExportCover(block)" in markdown_block
@@ -3276,14 +3282,14 @@ def test_chat_export_keeps_meme_and_music_as_media():
         1,
     )[0]
 
-    media_block = script.split("function collectImageDescriptors(message)", 1)[1].split(
-        "function buildExportEntry(message)",
+    media_block = script.split("function collectImageDescriptors(", 1)[1].split(
+        "function buildExportEntry(",
         1,
     )[0]
     assert "fallbackSource: MUSIC_EXPORT_PLACEHOLDER_COVER" in media_block
 
-    lyrics_block = script.split("async function renderLyricsStyleCanvas(resolvedEntries, now)", 1)[1].split(
-        "async function renderImageCanvas(resolvedEntries, styleId, now)",
+    lyrics_block = script.split("async function renderLyricsStyleCanvas(", 1)[1].split(
+        "async function renderImageCanvas(",
         1,
     )[0]
     assert "ctx.drawImage(image.image, textX, y, image.width, image.height);" in lyrics_block
@@ -3299,15 +3305,16 @@ def test_compact_history_drop_payload_suppresses_real_send_in_voice_mode_only_at
     assert "S.isRecording || S.voiceChatActive || S.voiceStartPending" in script
     assert "prepareCompactHistoryDropSubmit: prepareCompactHistoryDropSubmit" in host_script
 
-    drop_block = script.split("async function sendCompactHistoryDropPayloadNow(payload)", 1)[1].split(
+    drop_block = script.split("async function sendCompactHistoryDropPayloadNow(", 1)[1].split(
         "window.sendCompactHistoryDropPayload = mod.sendCompactHistoryDropPayload",
         1,
     )[0]
     guard = "if (shouldSuppressCompactHistoryDropSendForVoiceMode()) {\n            return true;\n        }"
     assert guard in drop_block
-    assert drop_block.index(guard) < drop_block.index("var normalizedImages = [];")
+    normalized = re.search(r"\bvar normalizedImages(?:\s*:[^=]+)?\s*=\s*\[\];", drop_block)
+    assert normalized and drop_block.index(guard) < normalized.start()
     assert drop_block.index(guard) < drop_block.index("mod.sendTextPayload(text,")
-    assert "compactHistoryDropPayloadQueue = Promise.resolve();" in script
+    assert re.search(r"compactHistoryDropPayloadQueue(?:\s*:\s*[^=]+)?\s*=\s*Promise\.resolve\(\);", script)
     assert "sendCompactHistoryDropPayloadNow(payload)" in script
     assert "prepareCompactHistoryDropSubmit" in drop_block
 
@@ -3315,7 +3322,7 @@ def test_compact_history_drop_payload_suppresses_real_send_in_voice_mode_only_at
 def test_chat_image_file_drop_uses_import_pipeline_and_blocks_browser_navigation():
     script = APP_BUTTONS_PATH.read_text(encoding="utf-8")
 
-    assert "function getImageFilesFromFileList(fileList)" in script
+    assert "function getImageFilesFromFileList(" in script
     assert "return file instanceof File && (file.type === '' || isLikelyImageFile(file));" in script
     assert "!file.type ||" not in script
     assert "return /^files$/i.test(String(type || ''));" in script
@@ -3328,7 +3335,7 @@ def test_chat_image_file_drop_uses_import_pipeline_and_blocks_browser_navigation
         "mod._importImageInput = input;",
         1,
     )[0]
-    assert script.index("function getImageFilesFromFileList(fileList)") < script.index(change_anchor)
+    assert script.index("function getImageFilesFromFileList(") < script.index(change_anchor)
     assert script.index(change_anchor) < script.index(
         "mod.importImageFilesToPendingList = function importImageFilesToPendingList(files, options)"
     )
@@ -3361,7 +3368,7 @@ def test_chat_image_file_drop_uses_import_pipeline_and_blocks_browser_navigation
 def test_chat_composer_user_images_use_text_attachment_input_type():
     script = APP_BUTTONS_PATH.read_text(encoding="utf-8")
 
-    helper_block = script.split("function getPendingAttachmentInputType(item)", 1)[1].split(
+    helper_block = script.split("function getPendingAttachmentInputType(", 1)[1].split(
         "mod.syncPendingComposerAttachments",
         1,
     )[0]
@@ -3413,7 +3420,7 @@ def test_text_mode_screenshot_payload_always_tags_interaction_request():
 
 def test_deferred_enter_submission_requests_auto_collapse_once_before_queue_flush():
     script = APP_BUTTONS_PATH.read_text(encoding="utf-8")
-    public_send_block = script.split("async function sendTextPayload(rawText, options)", 1)[1].split(
+    public_send_block = script.split("async function sendTextPayload(", 1)[1].split(
         "mod.sendTextPayload = sendTextPayload",
         1,
     )[0]
@@ -3430,7 +3437,7 @@ def test_deferred_enter_submission_requests_auto_collapse_once_before_queue_flus
         "queueDeferredTextSubmission"
     )
 
-    internal_send_block = script.split("async function sendTextPayloadInternal(rawText, options)", 1)[1].split(
+    internal_send_block = script.split("async function sendTextPayloadInternal(", 1)[1].split(
         "function shouldAppendLegacyUserMessage()",
         1,
     )[0]

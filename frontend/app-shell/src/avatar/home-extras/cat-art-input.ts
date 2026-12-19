@@ -560,8 +560,9 @@ export function initCatArtInput(): any {
             images = active ? [...button.querySelectorAll('img.neko-idle-return-art')] : [];
             let removedFrame = false;
             for (const [art, frame] of frames) {
-                // The browser can keep displaying currentSrc while a new src loads.
-                const visibleUrl = art.complete ? art.src : art.currentSrc;
+                // Chromium can clear currentSrc while the replacement is loading.
+                // Keep the painted frame and its pixel mask together until the swap.
+                const visibleUrl = art.complete ? art.src : (art.currentSrc || frame.url);
                 if (!images.includes(art) || frame.url !== visibleUrl) {
                     frame.dispose();
                     resize.unobserve(art);

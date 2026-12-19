@@ -738,6 +738,12 @@ dsh 的提示词和工具说明是拿任务基准调过的，我们没有基准�
 
 这个 PR 只做后端，界面留给前端 PR。代码在 `nekopower/dsh/`（下载安装 `install.py`、驱动 `driver.py`、ACP 连接 `acp.py`、启动配置 `profile.py`、模型转发 `forward.py`、宿主工具 `host_tools.py`、监听口 `endpoint.py`）和 `nekopower/host/runtimes.py`（选运行时）；设置在 `config/nekopower_settings.py` 的 `DSH_*`，给模型看的文字在 `config/prompts/prompts_nekopower_dsh.py`。下面是落地时和上文、第 7 节、10.1 节不一样，或那几节没写到的地方，以这里和代码为准。核对用的是 dsh 仓库提交 `fcc0ad46` 的源码和 PyPI 上的 0.2.1rc2（在 Windows 上实跑）。
 
+**驱动与宿主的边界**
+
+`nekopower/runtime_drivers.py` 定义 `RuntimeDriverSPI`、可选安装和控制台接口。每个宿主在 `host/runtimes.py` 登记内置驱动和一个可选驱动，按既有顺序选择、准备和关闭运行时。台账中的 `builtin`、`dsh` 标识和 `dsh-session.json` 格式保持不变。已卸载的运行时仍可通过已知标识判断历史记录归属。暂不做第三方驱动发现。
+
+`dsh/provider.py` 对接安装管理、模型兼容性、原生工具声明、重启和插件命令。配置页的 `host.dsh` 仍指向原来的安装对象。dsh 管自己的插件，N.E.K.O. 的插件调用仍走 `/runs`。宿主掌握每次授权、会话归属和切换时序，两种运行时发出的插件安装命令使用同一个判定和询问文案。仅查看历史或状态不会启动 ACP 进程。
+
 **版本和下载**
 
 - 只用一个写死的版本（`DSH_VERSION`，现在是 0.2.1rc2）。dsh 是开发者预览，每版可能破坏兼容；权限那一条（见下）还依赖它内部的一个事件。磁盘上别的版本不用；要换版本就是改这个常量、重新验证、发新版应用。

@@ -20,6 +20,8 @@ from main_routers import terminal_control
 from utils import external_route_registry
 from utils.visit_route_state import VISIT_SOCKET_BOUND_ATTR
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 
 @pytest.fixture(autouse=True)
 def _fresh_roster(monkeypatch):
@@ -1819,9 +1821,7 @@ def test_gaining_control_does_not_resend_the_pages_goodbye_state() -> None:
     # A read-only page's goodbye state is stale: the controller may have called
     # the character back meanwhile. Sending it on promotion put her back to
     # sleep for everyone, so the catch-up handshake must not send it.
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_source()
     start = source.index("window.nekoResendConnectHandshake = function")
     end = source.index("\n    };", start)
     assert "goodbye_state" not in source[start:end]

@@ -329,7 +329,7 @@ describe('AvatarToolCreatePage image references and v3 conversion', () => {
     expect(imageName).toHaveAttribute('placeholder', 'Tool image 2');
     expect(imageName.closest('label')).toHaveAttribute('title', 'Click the name to rename');
     expect(imageName.closest('label')?.querySelector('.avatar-tool-editable-name-icon'))
-      .toHaveAttribute('src', '/static/icons/edit.png');
+      .toHaveAttribute('data-nk-icon', 'edit');
     fireEvent.change(imageName, { target: { value: 'Open palm' } });
     expect(screen.getByRole('button', { name: 'Edit Open palm' })).toBeVisible();
 

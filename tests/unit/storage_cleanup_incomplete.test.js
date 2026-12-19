@@ -4,11 +4,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const script = fs.readFileSync(path.join(root, 'static/app/app-storage-location.js'), 'utf8');
+const script = flatDomainScript('static/app/app-storage-location.js');
 const messages = JSON.parse(fs.readFileSync(path.join(root, 'static/locales/en.json'), 'utf8'));
 
 class FakeElement {
@@ -45,7 +46,7 @@ class FakeElement {
   getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
 }
 
-function loadStorageLocation(cleanupResponse, startupResponses = {}) {
+function loadStorageLocation(cleanupResponse, startupResponses = {}, domainScript = script) {
   const created = [];
   const toasts = [];
   const requests = [];
@@ -94,7 +95,7 @@ function loadStorageLocation(cleanupResponse, startupResponses = {}) {
     throw new Error(`unexpected request ${url} ${options && options.method}`);
   }
   const context = vm.createContext({ window, document, console, fetch, setTimeout: () => 0, clearTimeout() {} });
-  vm.runInContext(script, context);
+  vm.runInContext(domainScript, context);
   return { window, windowListeners, created, toasts, requests };
 }
 
@@ -489,4 +490,55 @@ test('a different window taking over during confirmation cancels this restart', 
   };
   await page.click();
   assert.deepEqual(page.posts, []);
+});
+
+test('the standalone storage module keeps the pending startup decision on cancellation', async () => {
+  // Force the same type erasure as the dependency-free VM on Node 22.13+.
+  const strip = require('node:module').stripTypeScriptTypes;
+  const missing = path.join(__dirname, 'no-app-shell', 'package.json');
+  let erased = false;
+  const standalone = flatDomainScript('static/app/app-storage-location.js', strip ? {
+    appShellPackageJson: missing,
+    reactChatPackageJson: missing,
+    nodePath: '',
+    stripTypeScriptTypes(source, options) {
+      assert.strictEqual(options.mode, 'strip');
+      erased = true;
+      return strip(source, options);
+    },
+  } : {});
+  if (strip) assert.ok(erased);
+  const system = '/api/system/status';
+  const bootstrap = '/api/storage/location/bootstrap';
+  const select = '/api/storage/location/select';
+  const env = loadStorageLocation(null, {
+    [system]: { ok: true, ready: false, status: 'migration_required' },
+    [bootstrap]: { recovery_required: true, current_root: '/temporary' },
+    [select]: { ok: true, result: 'continue_current_session' },
+  }, standalone);
+  assert.deepStrictEqual(env.requests, []); // The memory browser opts out of auto-start.
+  let settled = false;
+  const barrier = env.window.appStorageLocation.init().then(result => {
+    settled = true;
+    return result;
+  });
+  const waiting = env.window.appStorageLocation.waitUntilMainUiAllowed();
+  await new Promise(setImmediate);
+  const button = text => env.created.find(el => el.tagName === 'BUTTON' && el.textContent === text);
+  const pick = button(messages.storage.pickFolder);
+  let cancel;
+  // A preload bridge may arrive after the domain was initialized.
+  env.window.nekoHost = { pickDirectory: () => new Promise(resolve => { cancel = resolve; }) };
+  const pending = pick.listeners.click[0]();
+  assert.ok(pick.disabled);
+  cancel({ cancelled: true });
+  await pending;
+  assert.strictEqual(settled, false);
+  assert.strictEqual(pick.disabled, false);
+  assert.deepStrictEqual(env.requests, [system, bootstrap]);
+  button(messages.storage.useCurrent).listeners.click[0]();
+  const result = await barrier;
+  assert.strictEqual(await waiting, result);
+  assert.strictEqual(result.reason, 'continue_current_session');
+  assert.deepStrictEqual(env.requests, [system, bootstrap, select]);
 });

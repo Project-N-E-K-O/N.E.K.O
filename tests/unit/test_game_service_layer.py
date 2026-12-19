@@ -93,7 +93,7 @@ def _iter_imported_modules(tree: ast.AST) -> list[str]:
 
 def test_services_game_modules_are_framework_and_layer_pure() -> None:
     """AST guard: ``services/game/`` must stay free of web/router/upper-layer imports."""
-    py_files = sorted(SERVICES_GAME_DIR.glob("*.py"))
+    py_files = sorted(SERVICES_GAME_DIR.rglob("*.py"))
     assert len(py_files) >= 10
     for py_file in py_files:
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))

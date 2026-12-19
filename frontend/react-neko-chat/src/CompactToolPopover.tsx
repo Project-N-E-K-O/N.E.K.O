@@ -446,7 +446,7 @@ export function PlayTogetherPopoverContent({
             onClick={() => onSelect(game.id)}
             onKeyDown={event => handleKeyDown(index, event)}
           >
-            <NekoIcon name={game.icon} className="compact-tool-pop-cell-icon" />
+            <NekoIcon name={game.icon} entry className="compact-tool-pop-cell-icon" />
             <span className="compact-tool-pop-cell-label">{label}</span>
           </button>
         );

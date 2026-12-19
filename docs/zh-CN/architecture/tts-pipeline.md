@@ -99,13 +99,7 @@ HTTP 逐句类 worker（Gemini、MiniMax、CogTTS/GLM、Doubao、MiMo，以及 Q
 
 新用户活动抢占当前语音时，由 session/turn 处理路径发起中断，而不是依赖通用 provider `on_interrupt` 回调。
 
-`_clear_tts_pipeline()` 会：
-
-1. 清空已排队的响应音频；
-2. 向存活 worker 发送 `__interrupt__`；
-3. 重置文本 normalizer 和 stripper 状态；
-4. 短暂等待 worker 静音回调；
-5. 再清空迟到音频和待处理文本。
+`_clear_tts_pipeline()` 先清理队列中的音频，向运行中的工作线程发送 `__interrupt__` 并重置文本规整状态。它在时限内等待对应代次的 `__interrupt_ack__`。清空队列时会保留处理任务的唤醒消息和其他代次的回执。清理迟到音频和待处理文本前，还会再次核对输出归属。
 
 前端还会收到包含被中断 `speech_id` 的用户活动数据，从而停止正确的话语。中断以 worker 是否存活为闸门，而不是 `use_tts`，因为 mirror-speech 功能可能在原生音频会话中仍保留外部 worker。
 
@@ -115,7 +109,7 @@ Worker 在写入响应队列前，把 provider 输出转换成 48,000 Hz、单�
 
 浏览器先收到 `audio_chunk` JSON 头，再收到原始二进制音频。`speech_id` 位于头中，不在 PCM 帧内。
 
-独立的麦克风输入队列上限为 300 条，满时丢弃最旧条目。该队列属于 session 输入流，不应与 TTS 请求/响应队列混淆。
+麦克风输入使用独立队列，最多缓存 2 秒音频且不超过 256 帧。队列满时，接收方先让出一次事件循环并复查路由。如果仍可提交的音频帧重试后依然无法入队，就清空积压并中止被打断的轮次。
 
 ## 错误恢复
 
@@ -142,7 +136,9 @@ Worker 通过响应队列报告结构化的 ready、reconnecting、warning 和 e
 
 | 关注点 | 文件 |
 |---|---|
-| 路径选择、队列、中断、投递 | `main_logic/core/tts_runtime.py` |
+| 路径选择、文本规整和音频帧 | `main_logic/core/tts_runtime.py` |
+| 工作线程准入、队列交接、中断和投递 | `main_logic/core/tts_pipeline.py` |
+| 资源回收和归属记录 | `main_logic/core/tts_lifecycle.py`, `main_logic/core/tts_records.py` |
 | Provider 分派和注册 | `main_logic/tts_client/__init__.py` |
 | Provider worker | `main_logic/tts_client/workers/` |
 | 提前建连备用连接、HTTP 连接保持池 | `main_logic/tts_client/_preconnect.py`、`main_logic/tts_client/_http_pool.py` |

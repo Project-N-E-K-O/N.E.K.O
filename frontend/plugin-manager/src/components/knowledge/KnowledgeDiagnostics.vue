@@ -92,7 +92,7 @@
     <details class="diag-batches nk-card" :open="hasFailedBatch">
       <summary class="diag-batches__summary">
         <span class="diag-batches__left">
-          <span class="diag-batches__caret" aria-hidden="true" />
+          <NekoIcon :icon="iconChevDown" class="diag-batches__caret" />
           <span class="diag-title nk-capbox">{{ t('knowledge.indexBatches') }}</span>
           <span class="diag-count kn-num">{{ indexBatches.length }}</span>
         </span>
@@ -152,6 +152,8 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 /** Diagnostics filtering is local presentation; the page owns fetch ordering. */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -383,19 +385,18 @@ function formatClock(value: unknown): string {
   min-width: 0;
 }
 
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
 .diag-batches__caret {
-  width: 7px;
-  height: 7px;
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
   color: var(--nk-ink-2);
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
 .diag-batches[open] .diag-batches__caret {
-  transform: rotate(45deg);
+  transform: none;
 }
 
 .diag-batches__meta {
