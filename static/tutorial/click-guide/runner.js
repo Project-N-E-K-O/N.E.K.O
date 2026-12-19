@@ -374,12 +374,14 @@
                         top = (cardAvoid.top + cardAvoid.bottom - height) / 2;
                     }
                 }
-                // 开头那一步她趴在卡片上沿；头顶没地方、或者会盖住要点的东西时就不出来
+                x = Math.max(12, Math.min(root.innerWidth - width - 12, x));
+                top = Math.max(12, Math.min(root.innerHeight - height - 12, top));
+                card.style.left = x + 'px';
+                card.style.top = top + 'px';
+                // 开头那一步她趴在卡片上沿；按最后落定的位置看，头顶没地方、或者会盖住要点的东西时就不出来
                 const greeting = greets && index === 0;
                 card.classList.toggle('has-lean', greeting && top >= 100
                     && (!rect || top + height <= rect.top || x >= rect.right || x + width <= rect.left));
-                card.style.left = Math.max(12, Math.min(root.innerWidth - width - 12, x)) + 'px';
-                card.style.top = Math.max(12, Math.min(root.innerHeight - height - 12, top)) + 'px';
                 next.disabled = !readinessFailed && (display.requireInput === true
                     || (display.requireClick === true
                         && ((!!element && !element.disabled && element.getAttribute('aria-disabled') !== 'true')

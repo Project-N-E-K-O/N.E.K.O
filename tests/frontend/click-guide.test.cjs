@@ -2004,6 +2004,26 @@ test('failed chat preparation falls back for this session and retries the same c
     ctx.dom.window.close();
 });
 
+test('she is judged by where the card ends up, not where it first wanted to be', async () => {
+    const { dom, api, doc, target } = setup();
+    Object.defineProperties(dom.window, { innerWidth: { value: 800, writable: true }, innerHeight: { value: 300, writable: true } });
+    target.getBoundingClientRect = () => ({ left: 300, top: 230, right: 500, bottom: 290, width: 200, height: 60 });
+    dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+        return this.classList.contains('click-guide-card') ? { width: 372, height: 220 } : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    };
+    const guide = api.createRunner({ labels, greets: true, steps: [{ title: 'Hello', target: '#target' }] });
+    await guide.start();
+    await delay(30);
+    const card = doc.querySelector('.click-guide-card');
+    assert.equal(card.style.top, '68px');
+    assert.equal(card.classList.contains('has-lean'), false);
+    dom.window.innerHeight = 700;
+    target.getBoundingClientRect = () => ({ left: 300, top: 630, right: 500, bottom: 690, width: 200, height: 60 });
+    await delay(60);
+    assert.ok(card.classList.contains('has-lean'), 'she still shows when the settled card has room');
+    await guide.stop('skipped'); dom.window.close();
+});
+
 test('the choice card shows her only when there is room above it', async () => {
     const { dom, doc } = setup();
     dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/reactivation.js'), 'utf8'));
