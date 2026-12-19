@@ -874,6 +874,13 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
         assert status.evaluate("node=>getComputedStyle(node).whiteSpace") == 'pre-line'
         assert page.evaluate('requests') == ['/api/chat-sync/status']
         assert page.locator('[data-sync-model] button').count() == 0
+        # This page has no icon registry yet: the dialog holds placeholders, and a registry
+        # that loads after the dialog was built still draws all of them.
+        icons = "[...document.querySelectorAll('#chat-sync-dialog svg[data-nk-icon]')].map(s => [s.dataset.nkIcon, s.childElementCount > 0])"
+        assert page.evaluate(icons) == [['gear', False], ['x', False], ['question', False]]
+        page.add_script_tag(path=str(ROOT / 'static/avatar/avatar-ui-icons.js'))
+        assert page.evaluate(icons) == [['gear', True], ['x', True], ['question', True]]
+        assert page.locator('#chat-sync-dialog img').count() == 0
         browser.close()
 
 
@@ -1341,6 +1348,8 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
             page = browser.new_page(viewport={"width": width, "height": 700})
             page.route("**/*", lambda route: route.abort())
             page.set_content('<html data-theme="' + theme + '"><body></body></html>')
+            # Every page that opens this dialog loads neko-ui.css first; it sizes the registry icons.
+            page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
             page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
             page.evaluate("""({labels,needsRecovery})=>{
                 window.t=key=>labels[key.replace('chatSync.','')];

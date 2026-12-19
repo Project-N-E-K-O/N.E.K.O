@@ -512,12 +512,17 @@ def test_review_refreshes_cards_only_after_remote_apply_without_replacing_draft(
                 };
                 window.fetch = async () => ({ok: success, json: async () => success ? {} : {detail: 'profile_revision_conflict'}});
             }""", success)
+            page.add_script_tag(path=str(ROOT / "static/avatar/avatar-ui-icons.js"))
             _install_profile_sync(page)
             page.evaluate("""async () => {
                 const local = {schemaVersion: 1, name: 'Synthetic', nickname: '', systemPrompt: '', fields: [], persona: null};
                 await window.nekoCharacterProfileSync.review('a'.repeat(32), {local, head: {...local, name: 'Cloud Name'},
                     local_hash: 'b'.repeat(64), head_revision: 2, conflict: true, renameRequired: true});
             }""")
+            # The header icons come from the registry, drawn as soon as the dialog opens.
+            for name in ("gear", "x"):
+                drawn = page.locator(f'#character-profile-sync-dialog .chat-sync-dialog-header svg[data-nk-icon="{name}"]')
+                assert drawn.evaluate("node => node.childElementCount > 0")
             page.locator(f'[data-profile-choice="{choice}"]').click()
             if choice == "remote":
                 page.locator('#character-profile-sync-prompt').get_by_role('button', name='common.confirm', exact=True).click()

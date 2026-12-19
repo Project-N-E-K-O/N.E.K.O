@@ -812,7 +812,7 @@ def test_toast_window_stellar_contract_across_three_themes(
     assert audit["colorIssues"] == []
 
     # Verify primary button uses .nk-btn.nk-btn--primary, initial focus lands on dialog (not primary button),
-    # adaptive inline SVG exclamation symbol follows theme tokens cleanly without bitmap exclamation.png,
+    # the registry exclamation glyph in its own ring follows theme tokens cleanly without bitmap exclamation.png,
     # and pointer-events invariants hold
     toast_meta = page.evaluate(
         """() => {
@@ -820,13 +820,16 @@ def test_toast_window_stellar_contract_across_three_themes(
             const dialog = document.querySelector('.prominent-notice-dialog');
             const header = document.querySelector('.prominent-notice-header');
             const title = document.querySelector('.prominent-notice-title');
-            const svg = document.querySelector('#prominent-notice-overlay svg.prominent-notice-symbol__svg');
-            const ring = svg ? svg.querySelector('.prominent-notice-symbol__ring') : null;
-            const stem = svg ? svg.querySelector('.prominent-notice-symbol__stem') : null;
-            const dot = svg ? svg.querySelector('.prominent-notice-symbol__dot') : null;
+            // The ring is the mark's own border and fill; the registry glyph (exclaim) is stem + dot.
+            const ring = document.querySelector('#prominent-notice-overlay .prominent-notice-symbol');
+            const svg = ring ? ring.querySelector(':scope > svg[data-nk-icon="exclaim"]') : null;
+            const [stem, dot] = svg ? svg.querySelectorAll('path') : [];
             const hRect = header ? header.getBoundingClientRect() : null;
             const tRect = title ? title.getBoundingClientRect() : null;
-            const sRect = svg ? svg.getBoundingClientRect() : null;
+            const sRect = ring ? ring.getBoundingClientRect() : null;
+            const gRect = svg ? svg.getBoundingClientRect() : null;
+            const spinner = document.querySelector('#voice-preparing-toast > svg.voice-status-spinner[data-nk-icon="spinner"]');
+            const check = document.querySelector('#voice-ready-toast .voice-status-badge > svg[data-nk-icon="check"]');
             const unclipped = Boolean(
                 hRect && sRect
                 && sRect.width >= 22 && sRect.width <= 26
@@ -849,11 +852,18 @@ def test_toast_window_stellar_contract_across_three_themes(
                 initialFocusOnDialog: document.activeElement === dialog,
                 hasLegacyBitmap: Boolean(document.querySelector('#prominent-notice-overlay img[src*="exclamation"]')),
                 hasSvgSymbol: Boolean(svg && ring && stem && dot),
+                glyphCentered: Boolean(
+                    gRect
+                    && Math.abs((gRect.left + gRect.right) - (sRect.left + sRect.right)) <= 1
+                    && Math.abs((gRect.top + gRect.bottom) - (sRect.top + sRect.bottom)) <= 1
+                ),
+                voiceIconsDrawn: Boolean(spinner?.childElementCount && check?.childElementCount),
                 symbolUnclipped: unclipped,
                 symbolAligned: verticallyAligned,
                 stemStroke: stem ? getComputedStyle(stem).stroke : null,
-                dotFill: dot ? getComputedStyle(dot).fill : null,
-                ringStroke: ring ? getComputedStyle(ring).stroke : null,
+                dotStroke: dot ? getComputedStyle(dot).stroke : null,
+                ringStyle: ring ? getComputedStyle(ring).borderTopStyle : null,
+                ringWidth: ring ? parseFloat(getComputedStyle(ring).borderTopWidth) : 0,
             };
         }"""
     )
@@ -870,11 +880,13 @@ def test_toast_window_stellar_contract_across_three_themes(
     assert toast_meta["initialFocusOnDialog"] is True
     assert toast_meta["hasLegacyBitmap"] is False
     assert toast_meta["hasSvgSymbol"] is True
+    assert toast_meta["glyphCentered"] is True
+    assert toast_meta["voiceIconsDrawn"] is True
     assert toast_meta["symbolUnclipped"] is True
     assert toast_meta["symbolAligned"] is True
     assert toast_meta["stemStroke"] == expected_symbol_ink
-    assert toast_meta["dotFill"] == expected_symbol_ink
-    assert toast_meta["ringStroke"] and toast_meta["ringStroke"] != "none"
+    assert toast_meta["dotStroke"] == expected_symbol_ink
+    assert toast_meta["ringStyle"] == "solid" and toast_meta["ringWidth"] >= 1
 
 
 def test_toast_window_css_uses_design_motion_tokens_without_entry_scaling():
@@ -910,7 +922,7 @@ def test_toast_window_nts_override_and_interactions(page: Page):
             const toast = document.getElementById('status-toast');
             const overlay = document.getElementById('prominent-notice-overlay');
             const dialog = document.querySelector('.prominent-notice-dialog');
-            const stem = document.querySelector('.prominent-notice-symbol__stem');
+            const stem = document.querySelector('.prominent-notice-symbol > svg[data-nk-icon="exclaim"] path');
             return {
                 toastBg: getComputedStyle(toast).backgroundColor,
                 toastColor: getComputedStyle(toast).color,

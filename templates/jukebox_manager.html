@@ -287,7 +287,9 @@
 
             var closeBtn = panel.querySelector('.sam-close-btn');
             if (closeBtn) {
-                closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+                // 和别的窗口关闭钮一样：登记表 x，16px
+                closeBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+                if (window.NekoIcons) window.NekoIcons.hydrate(closeBtn);
             }
 
             panel.querySelectorAll('.sam-btn-export-all, .sam-btn-export-selected').forEach(function(btn) {

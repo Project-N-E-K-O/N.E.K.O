@@ -14,7 +14,6 @@
     const GIF_EXPORT_COLORS = 128;
     const GIF_EXPORT_MAX_BYTES = 1000000;
     const GIF_EXPORT_MAX_FRAMES = 120;
-    const ICON_ROOT = '/static/icons/';
     const PREVIEW_ZOOM_MIN = 0.75;
     const PREVIEW_ZOOM_MAX = 4;
 
@@ -3598,8 +3597,6 @@
         applyNativeVisualState();
     }
 
-    const PLAY_ICON_URL = `${ICON_ROOT}motion_play_icon.png`;
-
     /** 清单内容签名：由 pack 模块给（纯函数，可在 Node 里单测） */
     function listsSignature(items, kind) {
         const packModule = window.NekoEmotePngtuberPack;
@@ -4777,7 +4774,7 @@
                 kind: 'animation',
                 animationId: animation.id,
                 label: animation.nameKey ? t(animation.nameKey) : animation.name,
-                thumbUrl: PLAY_ICON_URL,
+                icon: 'media-play',
             });
             button.addEventListener('click', (event) => {
                 if (Date.now() < suppressClickUntil) return;
@@ -5784,6 +5781,12 @@
             label.className = 'pack-drag-label';
             label.textContent = String(payload.label || '');
             ghost.appendChild(label);
+        }
+        // 动作没有缩略图，拖影里放登记表的图标（payload.icon）；图标是真的 svg，颜色跟着主题走
+        const ghostThumb = payload.icon ? ghost.querySelector('.pack-drag-thumb') : null;
+        if (ghostThumb) {
+            ghostThumb.replaceChildren(uiIcon(payload.icon));
+            ghostThumb.classList.remove('is-blank');
         }
         document.body.appendChild(ghost);
         document.body.classList.add('is-pack-dragging');
