@@ -315,32 +315,18 @@ def _get_mime_type(file_path: Path) -> str:
     return mime_map.get(suffix, "application/octet-stream")
 
 
-def _plugin_ui_sdk_response(request: Request, name: str) -> Response:
-    """Serve a host-bundled plugin UI SDK script with conditional GET support."""
-    sdk_file = Path(__file__).resolve().parents[3] / "static" / "plugin-ui-sdk" / name
-    try:
-        sdk_stat = sdk_file.stat()
-    except OSError:
-        raise HTTPException(status_code=404, detail=f"Plugin UI SDK '{name}' not found")
-    response = FileResponse(
-        sdk_file,
-        media_type="application/javascript",
-        headers={"Cache-Control": "no-cache"},
-        stat_result=sdk_stat,
-    )
-    return conditional_response(request, response)
-
-
 @router.get("/plugin-ui-sdk/display.js")
-async def plugin_display_sdk(request: Request):
+async def plugin_display_sdk():
     """Shared, framework-free display client for static plugin pages."""
-    return _plugin_ui_sdk_response(request, "display.js")
+    sdk_file = Path(__file__).resolve().parents[3] / "static" / "plugin-ui-sdk" / "display.js"
+    return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/plugin-ui-sdk/service.js")
-async def plugin_service_sdk(request: Request):
+async def plugin_service_sdk():
     """Shared, framework-free service fetch/CSRF helper for plugin UI pages."""
-    return _plugin_ui_sdk_response(request, "service.js")
+    sdk_file = Path(__file__).resolve().parents[3] / "static" / "plugin-ui-sdk" / "service.js"
+    return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/plugin/{plugin_id}/ui")

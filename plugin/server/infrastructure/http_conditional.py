@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_tz
+from datetime import datetime, timezone
 
 from fastapi import Request
 from fastapi.responses import Response
@@ -34,10 +33,23 @@ _NOT_MODIFIED_HEADERS = (
 # An entity tag is an optionally weak quoted string; commas inside the quotes
 # belong to the tag, so the list must be tokenised rather than split on ",".
 _ENTITY_TAG_RE = re.compile(r'(?:[Ww]/)?"[^"]*"')
-# HTTP dates end in GMT (IMF-fixdate, RFC 850) or a bare year (asctime).
-# Other zone names make parsedate_tz() silently assume UTC, so only these
-# endings (plus UTC/UT and numeric offsets) are accepted as valid dates.
-_HTTP_DATE_ENDING_RE = re.compile(r"\s(?:GMT|UTC|UT|[+-]\d{4}|\d{4})\s*$", re.IGNORECASE)
+# The three HTTP-date forms a recipient must accept (RFC 9110 section 5.6.7),
+# matched as whole strings; all of them denote UTC. parsedate_tz() is avoided
+# because it silently treats unknown zone names and trailing junk as UTC.
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_MONTH_RE = "(?P<month>" + "|".join(_MONTHS) + ")"
+_TIME_RE = r"(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
+_HTTP_DATE_RES = (
+    # IMF-fixdate: Sun, 06 Nov 1994 08:49:37 GMT
+    re.compile(r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (?P<day>\d{2}) " + _MONTH_RE + r" (?P<year>\d{4}) " + _TIME_RE + " GMT"),
+    # RFC 850: Sunday, 06-Nov-94 08:49:37 GMT
+    re.compile(
+        r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?P<day>\d{2})-"
+        + _MONTH_RE + r"-(?P<year2>\d{2}) " + _TIME_RE + " GMT"
+    ),
+    # asctime: Sun Nov  6 08:49:37 1994
+    re.compile(r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) " + _MONTH_RE + r" (?P<day>[ \d]\d) " + _TIME_RE + r" (?P<year>\d{4})"),
+)
 
 
 def _opaque_tag(entity_tag: str) -> str:
@@ -61,21 +73,34 @@ def _etag_matches(if_none_match: str, etag: str | None) -> bool:
 
 
 def _parse_http_date(value: str) -> datetime | None:
-    if not _HTTP_DATE_ENDING_RE.search(value):
+    value = value.strip()
+    for pattern in _HTTP_DATE_RES:
+        match = pattern.fullmatch(value)
+        if match is not None:
+            break
+    else:
         return None
+    fields = match.groupdict()
+    if fields.get("year2") is not None:
+        # RFC 850 two-digit year: a year more than 50 years ahead is taken as
+        # the most recent past year with the same last two digits.
+        year = 2000 + int(fields["year2"])
+        if year > datetime.now(timezone.utc).year + 50:
+            year -= 100
+    else:
+        year = int(fields["year"])
     try:
-        parsed = parsedate_tz(value)
-    except (TypeError, ValueError, IndexError, OverflowError):
-        return None
-    if parsed is None:
-        return None
-    # asctime() dates carry no zone; HTTP dates are always UTC (RFC 9110 5.6.7).
-    offset = parsed[9] or 0
-    try:
-        return datetime(*parsed[:6], tzinfo=timezone.utc) - timedelta(seconds=offset)
-    except (TypeError, ValueError, OverflowError):
-        # Out-of-range fields or an offset pushing the date past datetime's
-        # range: treat as not a valid HTTP date.
+        return datetime(
+            year,
+            _MONTHS.index(fields["month"]) + 1,
+            int(fields["day"]),
+            int(fields["hour"]),
+            int(fields["minute"]),
+            int(fields["second"]),
+            tzinfo=timezone.utc,
+        )
+    except ValueError:
+        # Out-of-range fields (e.g. 31 Feb, hour 25): not a valid HTTP date.
         return None
 
 

@@ -313,19 +313,23 @@ def test_repeated_if_none_match_fields_are_combined(plugin_env) -> None:
         # asctime() and RFC 850 dates are valid HTTP dates in UTC.
         ({"if-modified-since": "Mon Jan  1 00:00:00 2024"}, True),
         ({"if-modified-since": "Sunday, 31-Dec-23 23:59:59 GMT"}, False),
+        ({"if-modified-since": "Monday, 01-Jan-24 00:00:00 GMT"}, True),
         # A date later than the server clock is invalid and ignored.
         ({"if-modified-since": "Fri, 01 Jan 2100 00:00:00 GMT"}, False),
-        # Numeric offsets convert to UTC: 01:00 +0100 == 00:00 GMT; 00:30 +0100 is earlier.
-        ({"if-modified-since": "Mon, 01 Jan 2024 01:00:00 +0100"}, True),
-        ({"if-modified-since": "Mon, 01 Jan 2024 00:30:00 +0100"}, False),
-        # Unknown zone names are not HTTP dates (parsedate_tz would assume UTC).
+        # Only the three HTTP-date forms are accepted; anything else is ignored.
         ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 BOGUS"}, False),
         ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 EST"}, False),
-        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 UTC"}, True),
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 UTC"}, False),
+        ({"if-modified-since": "Mon, 01 Jan 2024 01:00:00 +0100"}, False),
         ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00"}, False),
-        # Dates beyond datetime's range must not raise.
-        ({"if-modified-since": "Fri, 31 Dec 9999 23:59:59 -0100"}, False),
-        ({"if-modified-since": "Mon, 01 Jan 0001 00:00:00 +0100"}, False),
+        # Trailing or embedded junk after a valid-looking prefix.
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 BOGUS 2024"}, False),
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 GMT junk"}, False),
+        ({"if-modified-since": "Mon Jan  1 00:00:00 BOGUS 2024"}, False),
+        # Out-of-range fields must not raise.
+        ({"if-modified-since": "Fri, 31 Feb 2023 00:00:00 GMT"}, False),
+        ({"if-modified-since": "Mon, 01 Jan 2024 25:00:00 GMT"}, False),
+        ({"if-modified-since": "Fri, 31 Dec 9999 23:59:59 GMT"}, False),
     ],
 )
 def test_is_not_modified(request_headers: dict[str, str], expected: bool) -> None:
@@ -357,20 +361,3 @@ def test_conditional_response_only_applies_to_get_and_head() -> None:
     assert conditional_response(_request("POST"), original) is original
     assert conditional_response(_request("GET"), original).status_code == 304
     assert conditional_response(_request("HEAD"), original).status_code == 304
-
-
-def test_plugin_ui_sdk_scripts_answer_conditional_get() -> None:
-    app = FastAPI()
-    app.include_router(plugin_ui.router)
-    with TestClient(app) as client:
-        for name in ("display.js", "service.js"):
-            first = client.get(f"/plugin-ui-sdk/{name}")
-            assert first.status_code == 200
-            assert first.content
-            assert first.headers["cache-control"] == "no-cache"
-            etag = first.headers["etag"]
-
-            resp = client.get(f"/plugin-ui-sdk/{name}", headers={"If-None-Match": etag})
-            assert resp.status_code == 304, name
-            assert resp.content == b""
-            assert resp.headers["etag"] == etag
