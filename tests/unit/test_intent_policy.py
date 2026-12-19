@@ -19,7 +19,7 @@ def scene(monkeypatch):
     monkeypatch.setenv("NEKO_DELIBERATION", "1")
     monkeypatch.setattr(settings, "browser_extension", lambda: "a" * 32)
     note = SimpleNamespace(body="book-private-99", dismissed=False, reminder=None, on_stuck=True,
-                           current=lambda desk: True, last_hint=None)
+                           stuck_id="reservation-1", current=lambda desk: True, last_hint=None)
     timer = SimpleNamespace(bookmark=note, interval=lambda: None,
                             read=lambda: SimpleNamespace(phase="seated", remaining_s=None))
     desk = SimpleNamespace(mode="work", timer=timer, revision=1, quiet=False, _work_input=None,
