@@ -473,18 +473,90 @@ def _stage_imported_archives(
     return obsolete_files, obsolete_dirs
 
 
-def _apply_runtime_targets(runtime_targets: RuntimeTargets) -> None:
-    """Publish a prepared snapshot with the caller's backup and write fence held."""
+def _put_back_fact_archive(displaced: Path, target: Path) -> None:
+    """Reinstate the complete prior set after a failed publication."""
+    try:
+        displaced.rename(target)
+    except OSError:
+        # A reader of a moved shard can prevent moving it back. Copy
+        # privately so even a failed copy cannot expose half the archive.
+        recovery = displaced.parent / "recovery"
+        try:
+            shutil.copytree(displaced, recovery)
+            recovery.rename(target)
+        except OSError:
+            if target.exists():
+                raise
+            # The reader may have released its handle during the copy.
+            # If still blocked, keep the original set for recovery.
+            displaced.rename(target)
+
+
+def _replace_fact_archive(
+    target: Path, source: Path | _StagedFactArchive | None, *, touched: set[Path] | None = None,
+) -> None:
+    """Install or retire a whole shard set, including its migration receipt."""
+    if source is None and not target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    workspace = Path(tempfile.mkdtemp(dir=target.parent, prefix=".fact-swap-"))
+    prepared = workspace / "fact_archive"
+    displaced = workspace / "displaced"
+    settled = False
+    try:
+        if isinstance(source, _StagedFactArchive):
+            for name in source.checksums:
+                _facade._apply_runtime_file(source.directory / name, prepared / name)
+            source.verify(prepared)
+        elif source is not None:
+            shutil.copytree(source, prepared)
+        # On Windows a reader can prevent this rename. Do not remove any
+        # part of the live archive before the entire directory can move.
+        if target.exists():
+            target.rename(displaced)
+            # Even a failure during compensation now needs the saved archive.
+            if touched is not None:
+                touched.add(target)
+        try:
+            if source is not None:
+                prepared.rename(target)
+                if touched is not None:
+                    touched.add(target)
+            settled = True
+        except OSError:
+            if displaced.exists():
+                _put_back_fact_archive(displaced, target)
+                settled = True
+                if touched is not None:
+                    touched.discard(target)
+            raise
+    finally:
+        # A failed compensating copy must keep the displaced files.
+        # Cleanup can only discard detached copies, never a live shard.
+        if settled or not displaced.exists():
+            shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _apply_runtime_targets(
+    runtime_targets: RuntimeTargets, obsolete_archives: Iterable[Path],
+    obsolete_files: set[Path], touched: set[Path],
+) -> None:
+    """Withdraw legacy facts before any new shard can coexist with them."""
+    for flat in sorted(path for path in obsolete_files if path.name == "facts_archive.json"):
+        if flat.exists():
+            flat.unlink()
+            touched.add(flat)
+        obsolete_files.remove(flat)
     for target, staged in runtime_targets.items():
         if isinstance(staged, _StagedFactArchive):
-            # Replace the old shards and migration marker together. On failure
-            # the enclosing transaction restores the entire previous directory.
-            if target.exists():
-                shutil.rmtree(target)
-            for name in staged.checksums:
-                _facade._apply_runtime_file(staged.directory / name, target / name)
-            staged.verify(target)
-        else:
+            _replace_fact_archive(target, staged, touched=touched)
+    for target in obsolete_archives:
+        _replace_fact_archive(target, None, touched=touched)
+    for target, staged in runtime_targets.items():
+        if not isinstance(staged, _StagedFactArchive):
+            # File writers may raise after replacing a file or changing a
+            # related journal. Those attempts need their before-image too.
+            touched.add(target)
             _facade._apply_runtime_file(staged, target)
 
 

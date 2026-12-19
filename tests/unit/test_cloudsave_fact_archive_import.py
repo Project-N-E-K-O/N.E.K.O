@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -319,3 +320,318 @@ def test_cloudsave_export_ignores_committed_flat_left_after_unlink_failure(
     ):
         assert json.loads((memory / flat.name).read_bytes()) == expected
     assert json.loads(flat.read_bytes()) == ROWS
+
+
+@pytest.mark.parametrize("old_archive", [True, False])
+@pytest.mark.parametrize("kind", ["single", "single_with_directory", "full"])
+@pytest.mark.asyncio
+async def test_download_rollback_never_merges_a_locked_cloud_shard(
+    tmp_path, monkeypatch, kind, old_archive,
+):
+    """Windows cannot detach a directory containing a non-delete-sharing reader."""
+    from contextlib import ExitStack
+
+    from main_routers import cloudsave_router
+    from utils.cloudsave_runtime import operations
+
+    cm, dst = _fixture(tmp_path, kind=kind, old_archive=old_archive)
+    assert dst.is_relative_to(tmp_path)
+    fs = _store(cm)
+    before = _files(dst)
+    old = await _aload_archive_facts(fs, NAME)
+    archive = dst / "fact_archive"
+    reloads = []
+    downloaded = {}
+
+    with ExitStack() as readers:
+        def hold_download():
+            downloaded.update(_files(archive))
+            assert len(downloaded) == 2
+            readers.enter_context((archive / sorted(downloaded)[-1]).open("rb"))
+
+        if kind != "full":
+            async def reload_memory(**kwargs):
+                reloads.append(await _aload_archive_facts(fs, NAME))
+                return len(reloads) == 2
+
+            monkeypatch.setattr(cloudsave_router, "get_initialize_character_data", lambda: AsyncMock())
+            monkeypatch.setattr(cloudsave_router, "notify_memory_server_reload", reload_memory)
+            monkeypatch.setattr(cloudsave_router, "get_session_manager", lambda: {})
+            result = cloudsave_runtime.import_cloudsave_character_unit(
+                cm, NAME, overwrite=True, retain_recent_locks=True,
+                backup_before_overwrite=kind == "single_with_directory",
+            )
+            backup = Path(result["backup_path"])
+            hold_download()
+            response = await cloudsave_router._complete_cloudsave_character_download(cm, NAME, result)
+            body = json.loads(response.body)
+            assert response.status_code == 500
+            assert body["rolled_back"] is (os.name != "nt")
+            if os.name == "nt":
+                assert "WinError" in body["rollback_error"]
+                assert str(backup / "_operation.json") in body["rollback_error"]
+                assert reloads == [ROWS]
+        else:
+            def fail_after_publish(*names):
+                hold_download()
+                raise RuntimeError("synthetic failure after publishing")
+
+            with monkeypatch.context() as failing:
+                failing.setattr(operations, "revive_character_runtime_caches", fail_after_publish)
+                if os.name == "nt":
+                    with pytest.raises(OSError, match="_operation.json") as failure:
+                        _restore(cm, kind)
+                    assert isinstance(failure.value.__cause__, PermissionError)
+                else:
+                    with pytest.raises(RuntimeError, match="synthetic failure"):
+                        _restore(cm, kind)
+            backup, = cm.cloudsave_backups_dir.glob("import-*")
+
+        if os.name == "nt":
+            # A failed switch must not publish a partial mix of two archives.
+            assert _files(archive) == downloaded
+            assert (backup / "_operation.json").is_file()
+            assert backup.is_relative_to(tmp_path)
+
+    if os.name == "nt":
+        # Retry the exact saved operation after the lock is gone.
+        cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert _files(dst) == before
+    assert await _aload_archive_facts(fs, NAME) == old
+    assert read_fact_archive_sync(str(dst), strict=True) == old
+
+
+def test_directory_rollback_keeps_download_intact_if_old_shard_publish_fails(tmp_path, monkeypatch):
+    cm, dst = _fixture(tmp_path)
+    before = _files(dst)
+    result = _restore(cm, "single")
+    downloaded = _files(dst)
+    backup = Path(result["backup_path"])
+    backup_files = _files(backup)
+    rename = Path.rename
+
+    def fail_publish(source, target):
+        if target == dst / "fact_archive" and source.name == "fact_archive":
+            raise PermissionError("synthetic publication failure")
+        return rename(source, target)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "rename", fail_publish)
+        with pytest.raises(OSError, match="_operation.json"):
+            cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert _files(dst) == downloaded
+    assert _files(backup) == backup_files
+    cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert _files(dst) == before
+
+
+@pytest.mark.parametrize("kind", ["single", "full"])
+def test_locked_local_archive_is_not_partially_deleted_on_import(tmp_path, kind):
+
+    if os.name != "nt":
+        pytest.skip("Windows open handles deny a directory rename")
+    cm, dst = _fixture(tmp_path, kind=kind)
+    archive = dst / "fact_archive"
+    locked = archive / "2026-02-02_cccccccc.json"
+    atomic_write_json(locked, [{"id": "last", "text": "older local row"}])
+    before = _files(dst)
+    original = cm.load_characters()
+    with locked.open("rb"), pytest.raises(OSError):
+        _restore(cm, kind)
+    assert _files(dst) == before
+    assert cm.load_characters() == original
+    _restore(cm, kind)
+    assert read_fact_archive_sync(str(dst), strict=True) == ROWS
+
+
+def _two_archive_download(tmp_path, *, cloud_a):
+    from copy import deepcopy
+    from utils.config_manager import ensure_catgirl_character_id
+
+    src, dst = (_make_config_manager(tmp_path / key) for key in ("src", "dst"))
+    for manager in (src, dst):
+        _write_runtime_state(manager, character_name="A")
+        roster = manager.load_characters()
+        second = deepcopy(next(iter(manager.get_default_characters()["猫娘"].values())))
+        ensure_catgirl_character_id(second)
+        roster["猫娘"]["Z"] = second
+        manager.save_characters(roster, bypass_write_fence=True)
+    for name in ("A", "Z"):
+        folder = Path(dst.memory_dir) / name
+        flat = folder / "facts_archive.json"
+        shards = folder / "fact_archive"
+        atomic_write_json(flat, [{"id": f"{name}-old-flat"}])
+        atomic_write_json(shards / "2026-01-01_aaaaaaaa.json", [{"id": f"{name}-old-shard"}])
+        atomic_write_json(shards / MIGRATION_SENTINEL_FILENAME, {
+            "source": flat.name, "source_sha256": hashlib.sha256(b"previous import").hexdigest(),
+        })
+        if name == "Z" or cloud_a:
+            atomic_write_json(Path(src.memory_dir) / name / flat.name, ROWS)
+    cloudsave_runtime.export_local_cloudsave_snapshot(src)
+    shutil.copytree(src.cloudsave_dir, dst.cloudsave_dir, dirs_exist_ok=True)
+    return dst, Path(dst.memory_dir) / "A", Path(dst.memory_dir) / "Z"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows open handles deny a directory rename")
+@pytest.mark.parametrize("lock_new", [False, True])
+def test_full_import_late_locked_removal_never_mixes_flat_and_download(tmp_path, monkeypatch, lock_new):
+    from contextlib import ExitStack
+
+    cm, a, z = _two_archive_download(tmp_path, cloud_a=False)
+    before = (_files(a), _files(z))
+    with ExitStack() as stack:
+        stack.enter_context(next((a / "fact_archive").glob("*.json")).open("rb"))
+        if lock_new:
+            swap = staging._replace_fact_archive
+
+            def hold_new_shard(target, *args, **kwargs):
+                if target == a / "fact_archive":
+                    stack.enter_context(next((z / "fact_archive").glob("*.json")).open("rb"))
+                return swap(target, *args, **kwargs)
+
+            monkeypatch.setattr(staging, "_replace_fact_archive", hold_new_shard)
+        with pytest.raises(OSError) as failure:
+            _restore(cm, "full")
+        assert _files(a) == before[0]
+        if lock_new:
+            assert "_operation.json" in str(failure.value)
+            assert not (z / "facts_archive.json").exists()
+            assert read_fact_archive_sync(str(z), strict=True) == ROWS
+        else:
+            assert _files(z) == before[1]
+    backup, = cm.cloudsave_backups_dir.glob("import-*")
+    cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert (_files(a), _files(z)) == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows open handles deny a directory rename")
+@pytest.mark.parametrize("locked", ["A", "Z"])
+def test_full_backup_restore_finishes_the_other_character_even_on_retry(tmp_path, locked):
+    cm, a, z = _two_archive_download(tmp_path, cloud_a=True)
+    before = {folder: _files(folder) for folder in (a, z)}
+    _restore(cm, "full")
+    backup, = cm.cloudsave_backups_dir.glob("import-*")
+    busy, other = (a, z) if locked == "A" else (z, a)
+    downloaded = _files(busy)
+    with next((busy / "fact_archive").glob("*.json")).open("rb"):
+        for _ in range(2):
+            with pytest.raises(OSError, match="_operation.json"):
+                cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+            assert _files(busy) == downloaded
+            assert _files(other) == before[other]
+            assert read_fact_archive_sync(str(busy), strict=True) == ROWS
+    cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert {folder: _files(folder) for folder in (a, z)} == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows open handles deny deletion")
+@pytest.mark.parametrize("kind", ["single", "full"])
+@pytest.mark.parametrize("locked", ["facts.json", "facts_archive.json"])
+def test_locked_file_keeps_settings_and_archives_unchanged_on_failed_download(tmp_path, kind, locked):
+    cm, dst = _fixture(tmp_path, kind=kind)
+    atomic_write_json(dst / "settings.json", {"mood": "LOCAL"})
+    before = _files(dst)
+    # Persist the synthetic client once; a missing state file would issue
+    # a fresh client ID on each default load.
+    cm.save_cloudsave_local_state(cm.load_cloudsave_local_state())
+    state = cm.load_cloudsave_local_state()
+    with (dst / locked).open("rb"), pytest.raises(OSError):
+        _restore(cm, kind)
+    assert _files(dst) == before
+    assert cm.load_cloudsave_local_state() == state
+
+
+@pytest.mark.parametrize("kind", ["single", "full"])
+def test_prepublish_failure_does_not_attempt_rollback_or_offer_a_missing_backup(tmp_path, kind, monkeypatch):
+    from utils.cloudsave_runtime import operations
+
+    cm, dst = _fixture(tmp_path, kind=kind)
+    before = _files(dst)
+
+    def fail_metadata(*args, **kwargs):
+        raise OSError("synthetic prepublish failure")
+
+    monkeypatch.setattr(operations, "_write_operation_backup_metadata", fail_metadata)
+    with next((dst / "fact_archive").glob("*.json")).open("rb"):
+        with pytest.raises(OSError, match="synthetic prepublish failure"):
+            _restore(cm, kind)
+    assert not list(cm.cloudsave_backups_dir.rglob("_operation.json"))
+    assert _files(dst) == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows open handles deny deletion")
+@pytest.mark.parametrize("kind", ["single", "full"])
+def test_locked_active_facts_cannot_split_archived_facts_during_backup_restore(tmp_path, kind):
+    cm, dst = _fixture(tmp_path, kind=kind)
+    atomic_write_json(dst / "facts.json", [{"id": "local-only"}])
+    before = _files(dst)
+    old_rows = read_fact_archive_sync(str(dst), strict=True)
+    result = _restore(cm, kind)
+    if kind == "single":
+        backup = Path(result["backup_path"])
+    else:
+        backup, = cm.cloudsave_backups_dir.glob("import-*")
+    with (dst / "facts.json").open("rb"):
+        with pytest.raises(OSError, match="_operation.json"):
+            cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+        assert read_fact_archive_sync(str(dst), strict=True) == old_rows
+    cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert _files(dst) == before
+
+
+@pytest.mark.parametrize("kind", ["single", "full"])
+def test_install_and_compensating_rename_failure_recover_all_old_shards(tmp_path, monkeypatch, kind):
+    cm, dst = _fixture(tmp_path, kind=kind)
+    before = _files(dst)
+    rename = Path.rename
+    denied = []
+
+    def fail_twice(source, target):
+        if target == dst / "fact_archive" and len(denied) < 2:
+            denied.append(source)
+            raise PermissionError("synthetic rename failure")
+        return rename(source, target)
+
+    monkeypatch.setattr(Path, "rename", fail_twice)
+    with pytest.raises(PermissionError, match="synthetic rename failure"):
+        _restore(cm, kind)
+    assert len(denied) == 2
+    assert _files(dst) == before
+    assert not list(dst.glob(".fact-swap-*"))
+
+
+def test_manual_restore_never_publishes_partial_compensation(tmp_path, monkeypatch):
+    cm, dst = _fixture(tmp_path, kind="full")
+    before = _files(dst)
+    _restore(cm, "full")
+    backup, = cm.cloudsave_backups_dir.glob("import-*")
+    downloaded = _files(dst)
+    archive = dst / "fact_archive"
+    failures, copies, visible = [], [], []
+    rename, copyfile = Path.rename, shutil.copyfile
+
+    def deny_two_renames(source, target):
+        if target == archive and len(failures) < 2:
+            failures.append(source)
+            raise PermissionError("synthetic rename failure")
+        return rename(source, target)
+
+    def fail_second_copy(source, target, **kwargs):
+        if Path(source).parent.name == "displaced":
+            copies.append(Path(source))
+            if len(copies) == 2:
+                visible.extend(fact_archive_shard_paths(str(dst)))
+                raise OSError("synthetic backup copy failure")
+        return copyfile(source, target, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "rename", deny_two_renames)
+        failure.setattr(shutil, "copyfile", fail_second_copy)
+        with pytest.raises(OSError, match="_operation.json"):
+            cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert len(failures) == len(copies) == 2
+    assert not visible
+    assert _files(dst) == downloaded
+    assert read_fact_archive_sync(str(dst), strict=True) == ROWS
+    cloudsave_runtime.restore_cloudsave_operation_backup(cm, backup)
+    assert _files(dst) == before
