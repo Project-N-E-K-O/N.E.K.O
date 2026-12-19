@@ -1382,21 +1382,31 @@ def test_character_card_manager_redraw_keeps_each_card_apart(page: Page):
             for (let i = 0; i < 100 && cards('星野').some((el) => !imgs(el).length); i += 1) await new Promise((done) => setTimeout(done, 20));
             const own = cards('星野').map((el) => imgs(el)[0]);
             redraw();
-            const twins = cards('星野').map((el) => imgs(el).length === 1 && own.includes(imgs(el)[0]));
+            const twins = cards('星野').map((el, i) => imgs(el).length === 1 && imgs(el)[0] === own[i]);
 
             // A face saved while an older copy is still being fetched must not be replaced by that older copy
             const late = (name) => made.find((img) => img.alt === name);
             applyCardFaceUpdated('铃兰', 4242);
             late('铃兰').onload();
             late('清夏').onload();
-            return {
+            const result = {
                 twins, different: own[0] !== own[1],
                 saved: imgs(cards('铃兰')[0]).map((img) => img.src.includes('4242')),
                 refreshed: imgs(cards('清夏')[0]).map((img) => img === late('清夏')),
             };
+            // The saved one is deleted: the other keeps its own face and starts from its own place, not from its twin's
+            document.getAnimations().filter((one) => Number.isFinite(one.effect.getComputedTiming().endTime)).forEach((one) => one.finish());
+            const place = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top].map(Math.round).join(); };
+            const was = place(cards('星野')[1]);
+            const all = window.characterCards;
+            window.characterCards = all.filter((card) => card.originalName !== '星野');
+            renderCharaCardsView();
+            result.left = cards('星野').map((el) => [imgs(el)[0] === own[1], place(el) === was]);
+            window.characterCards = all;
+            return result;
         }"""
     )
-    assert faces == {"twins": [True, True], "different": True, "saved": [True], "refreshed": [True]}, faces
+    assert faces == {"twins": [True, True], "different": True, "saved": [True], "refreshed": [True], "left": [[True, True]]}, faces
 
     # In a narrow window the new lead keeps its size and only slides; the light still waits for the landing,
     # and clicks stay off until the last card has stopped

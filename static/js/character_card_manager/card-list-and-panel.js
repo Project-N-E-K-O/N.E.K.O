@@ -435,10 +435,11 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
         const isHidden = (hiddenKeys || []).includes(name);
 
         const item = document.createElement('div');
-        // 重画前后靠它认出是同一张。名字会重（模型目录里旧格式的角色卡可以和档案同名），所以带上是第几张同名的
-        const nth = sameName.get(name) || 0;
-        sameName.set(name, nth + 1);
-        item.dataset.cardKey = `${nth} ${name}`;
+        // 重画前后靠它认出是同一张。只看名字会认错：模型目录里旧格式的角色卡（没有 originalName）可以和存档的同名，几个模型里的也可以同名
+        const source = `${card.originalName ? 'saved' : 'model'} ${name}`;
+        const nth = sameName.get(source) || 0;
+        sameName.set(source, nth + 1);
+        item.dataset.cardKey = `${source} ${nth}`;
         item.className = 'chara-card-item nk-card' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-card' : '');
         if (isHidden) item.style.opacity = '0.6';
         item.style.cursor = 'pointer';
