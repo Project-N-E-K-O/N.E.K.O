@@ -451,6 +451,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Build production frontend projects
         shell: bash
@@ -469,15 +471,10 @@ jobs:
             tar -xzmf "assets/$model.tar.gz" -C static/
             test -f "static/$model/$model.moc3"
           done
-          cd frontend/plugin-manager
           npm ci
-          npm run build-only
-          cd ../react-neko-chat
-          npm ci
-          npm run build
-          cd ../app-shell
-          npm ci
-          npm run build
+          npm run build-only --workspace=frontend/plugin-manager
+          npm run build --workspace=frontend/react-neko-chat
+          npm run build --workspace=frontend/app-shell
 
       # --- Build with Nuitka ---
       - name: Build with Nuitka (Unix)

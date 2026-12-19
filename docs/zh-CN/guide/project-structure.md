@@ -15,9 +15,14 @@ N.E.K.O/
 ├── plugin/                  # SDK、host/server、内置插件、工具
 ├── services/                # 领域服务：聊天同步、小剧场运行时、公共知识包（services/knowledge，运行在 Memory Server 内）
 ├── utils/config_manager/    # 可写配置与存储包
+├── package.json             # npm 工作区与应用脚本
+├── package-lock.json        # 前端依赖锁文件
 ├── frontend/
-│   ├── react-neko-chat/     # 唯一真实聊天 UI
-│   └── plugin-manager/      # Vue UI
+│   ├── app-shell/           # 网页与桌面窗口的页面入口
+│   ├── react-neko-chat/     # 共享 React 聊天界面
+│   ├── plugin-manager/      # Vue 插件管理器
+│   ├── shared-contracts/    # 前端共享契约
+│   └── shared-yui-guide/    # 共用教程逻辑
 ├── static/                  # 运行时资源与 8 个 locale
 ├── templates/               # main/chat/subtitle/settings/features
 ├── docker/                  # Docker/Compose/entrypoint

@@ -5,9 +5,9 @@
 | Python | 必须为 3.11.x | `pyproject.toml` |
 | uv | 当前兼容版本 | `uv.lock` 与 workflow |
 | Git | 仍受维护的版本 | 仓库操作 |
-| Node.js + npm | plugin manager 要求 `>=22.12.0` | package.json |
+| Node.js + npm | Node.js 22.x 从 22.12.0 起，或 24 及以上版本 | 根目录 `package.json` |
 
-Python 依赖使用 `uv sync`；不要把手工 `pip install -r requirements.txt` 当项目安装流程。前端和文档使用已提交 lockfile 与 `npm ci`。
+使用 `uv sync` 安装 Python 依赖。在仓库根目录执行 `npm ci` 安装全部前端工作区依赖。VitePress 文档站有独立的锁文件，开发文档站时需在 `docs/` 目录单独执行 `npm ci`。
 
 按功能还可能需要 Docker Engine + Compose、Steam 环境、平台打包依赖、前端和 e2e 测试用的 Playwright Chromium（`uv run playwright install chromium`），或真实调用外部 Provider 的测试密钥。
 

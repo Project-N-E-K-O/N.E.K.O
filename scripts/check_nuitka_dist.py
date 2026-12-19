@@ -108,7 +108,7 @@ _REQUIRED_ASSETS: tuple[tuple[str, str | None], ...] = (
     # The manifest is required here; _check_hud_familiar_sprites checks every sprite it lists, since one stray .webp would pass a glob.
     ("static/assets/familiars/hud", "manifest.json"),
     # React chat-window build artifacts (in a gitignored directory); if missing, chat panels in index.html/chat.html return 404.
-    # CSS is generated separately by sync-css.mjs and can be missing independently of iife.js, so assert both.
+    # Vite emits the stylesheet and the IIFE independently. Validate both public asset paths.
     ("static/react/neko-chat", "neko-chat-window.iife.js"),
     ("static/react/neko-chat", "neko-chat-window.css"),
     # App shell IIFE bundles (in a gitignored directory); if missing, migrated domains

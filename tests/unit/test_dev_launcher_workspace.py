@@ -1,0 +1,320 @@
+"""Root npm install and workspace hand-off, without installing real packages."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from scripts import maintain_local
+from scripts.dev_launcher import frontend
+from scripts.dev_launcher.config import FrontendConfig, LauncherConfig, RepoConfig
+from scripts.dev_launcher.logbus import LogBus
+from scripts.dev_launcher.pipeline import Pipeline, WorkPlan
+from scripts.dev_launcher.state import LaunchState
+from utils.frontend_outputs import FRONTEND_WORKSPACE_INPUTS, FRONTEND_WORKSPACES
+
+PLUGIN = "frontend/plugin-manager"
+REACT = "frontend/react-neko-chat"
+VITE_SHIM = "vite.cmd" if os.name == "nt" else "vite"
+
+
+def _write(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    packages = {"": {"workspaces": list(FRONTEND_WORKSPACES)}}
+    _write(tmp_path / "package.json", packages[""])
+    for project in FRONTEND_WORKSPACES:
+        manifest = {"name": Path(project).name, "version": "0.0.1"}
+        if not project.startswith("frontend/shared-"):
+            manifest["devDependencies"] = {"vite": "8.4.0" if project == PLUGIN else "7.3.8"}
+        packages[project] = {key: value for key, value in manifest.items() if key != "name"}
+        _write(tmp_path / project / "package.json", manifest)
+    for prefix, version in (("", "7.3.8"), (PLUGIN + "/", "8.4.0")):
+        key = prefix + "node_modules/vite"
+        packages[key] = {"version": version}
+        _write(tmp_path / key / "package.json", packages[key])
+        shim = (tmp_path / key).parent / ".bin" / VITE_SHIM
+        shim.parent.mkdir(parents=True)
+        shim.touch()
+    _write(tmp_path / "package-lock.json", {"packages": packages})
+    return tmp_path
+
+
+def _config(repo: Path, build_script: str | None = None) -> LauncherConfig:
+    return LauncherConfig(
+        repo=RepoConfig(repo),
+        frontend=FrontendConfig(mode="dev", dev_servers=(PLUGIN, REACT), build_script=build_script),
+        state_path=repo / "state.json",
+    )
+
+
+def test_hoisted_and_nested_versions_skip_install_unless_forced(workspace, monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs["cwd"]))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(frontend.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend.subprocess, "run", run)
+    assert not (workspace / REACT / "node_modules").exists()
+    for project in ("", *FRONTEND_WORKSPACES):
+        assert frontend.ensure_node_dependencies(workspace / project, LogBus(), timeout=1)
+    assert calls == []
+    assert frontend.ensure_node_dependencies(workspace / PLUGIN, LogBus(), timeout=1, reinstall=True)
+    assert calls == [(["npm", "ci"], str(workspace))]
+
+
+@pytest.mark.parametrize("fault", ["missing-hoist", "missing-nested", "wrong-version", "shadow", "shim", "manifest"])
+def test_partial_install_detected_even_with_node_modules(workspace, fault):
+    vite = "node_modules/vite/package.json"
+    if fault == "missing-hoist":
+        (workspace / vite).unlink()
+    elif fault == "missing-nested":
+        (workspace / PLUGIN / vite).unlink()
+    elif fault == "wrong-version":
+        _write(workspace / PLUGIN / vite, {"version": "7.3.8"})
+    elif fault == "shadow":
+        _write(workspace / REACT / vite, {"version": "6.0.0"})
+    elif fault == "shim":
+        (workspace / PLUGIN / "node_modules/.bin" / VITE_SHIM).unlink()
+    else:
+        _write(workspace / REACT / "package.json", {"devDependencies": {"vite": "8.4.0"}})
+    assert frontend.node_install_needed(workspace / REACT)
+
+
+@pytest.mark.parametrize("fault", ["members", "lock-members", "both", "name", "version"])
+def test_workspace_identity_drift_requires_install(workspace, fault):
+    root = workspace / "package.json"
+    lock = workspace / "package-lock.json"
+    member = workspace / REACT / "package.json"
+    if fault in ("members", "both"):
+        data = json.loads(root.read_text(encoding="utf-8"))
+        data["workspaces"].remove(REACT)
+        _write(root, data)
+    if fault in ("lock-members", "both"):
+        data = json.loads(lock.read_text(encoding="utf-8"))
+        data["packages"][""]["workspaces"].remove(REACT)
+        _write(lock, data)
+    if fault in ("name", "version"):
+        data = json.loads(member.read_text(encoding="utf-8"))
+        data[fault] = "renamed" if fault == "name" else "2.0.0"
+        _write(member, data)
+    assert frontend.node_install_needed(workspace / REACT)
+
+
+def test_frontend_workspaces_have_one_lockfile():
+    repo = Path(__file__).resolve().parents[2]
+    assert (repo / "package-lock.json").is_file()
+    for directory in FRONTEND_WORKSPACES:
+        assert not (repo / directory / "package-lock.json").exists(), directory
+
+
+@pytest.mark.parametrize("missing", ["package.json", "package-lock.json"])
+def test_missing_root_file_never_runs_npm_install(workspace, monkeypatch, missing):
+    (workspace / missing).unlink()
+    monkeypatch.setattr(frontend.subprocess, "run", lambda *a, **k: pytest.fail("unexpected npm install"))
+    assert not frontend.ensure_node_dependencies(workspace / PLUGIN, LogBus(), timeout=1)
+
+
+def test_ci_success_with_incomplete_packages_keeps_retry(workspace, monkeypatch):
+    (workspace / PLUGIN / "node_modules/.bin" / VITE_SHIM).unlink()
+    monkeypatch.setattr(frontend.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0))
+    config = _config(workspace)
+    pipeline = Pipeline(config, LogBus())
+    assert not pipeline._install_before_build((), dry_run=False)
+    assert LaunchState.load(config.state_path).node_deps_pending == {".": True}
+
+
+def test_shared_lock_and_all_manifests_invalidate_static_siblings(workspace):
+    pipeline = Pipeline(_config(workspace), LogBus())
+    for path in (*FRONTEND_WORKSPACE_INPUTS, f"{PLUGIN}/package-lock.json"):
+        plan = pipeline._plan_work([path])
+        assert plan.frontend and plan.node_projects == (".",), path
+    external = pipeline._plan_work(["static/avatar/avatar-ui-icons.js"])
+    assert external.frontend and external.node_projects == ()
+    plan = pipeline._plan_work([f"{PLUGIN}/src/view.vue"])
+    assert not plan.frontend and plan.node_projects == ()
+    assert plan.deferred_build_projects == (PLUGIN,)
+
+
+def test_failed_shared_install_persists_once_then_retries_on_next_launch(workspace, monkeypatch):
+    config = _config(workspace)
+    state = LaunchState(node_deps_pending={PLUGIN: True, REACT: True})
+    pipeline = Pipeline(config, LogBus(), state=state)
+    attempts = []
+    starts = []
+
+    def install(directory, bus, *, timeout, reinstall):
+        saved = LaunchState.load(config.state_path)
+        assert saved.frontend_pending and saved.node_deps_pending == {".": True}
+        attempts.append((directory, reinstall))
+        return len(attempts) == 2
+
+    def capture_start(command, **kwargs):
+        starts.append((command, kwargs["cwd"]))
+        raise OSError("stop before starting a real server")
+
+    monkeypatch.setattr(frontend, "ensure_node_dependencies", install)
+    monkeypatch.setattr(frontend.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend, "_port_open", lambda port: False)
+    monkeypatch.setattr(frontend.subprocess, "Popen", capture_start)
+    for succeeded in (False, True):
+        pending = pipeline._pending_node_projects(WorkPlan(), dry_run=False)
+        assert pending == ["."]
+        assert pipeline._install_before_build(pending, dry_run=False) is succeeded
+        frontend.start_dev_servers(
+            config, LogBus(), dry_run=False, prepared_installs=pipeline._node_install_results,
+            changed_paths=["package-lock.json"],
+        )
+        if not succeeded:
+            assert starts == [] and attempts == [(workspace, True)]
+        state = LaunchState.load(config.state_path)
+        pipeline = Pipeline(config, LogBus(), state=state)
+
+    assert attempts == [(workspace, True)] * 2
+    assert state.node_deps_pending == {}
+    assert starts == [
+        (["npm", "run", "dev", f"--workspace={project}", "--", "--port", str(port), "--strictPort"], str(workspace))
+        for project, port in ((PLUGIN, 5173), (REACT, 5174))
+    ]
+
+
+def test_dev_servers_only_attempt_a_failed_install_once(workspace, monkeypatch):
+    pending = {}
+    calls = []
+
+    def fail(directory, *args, **kwargs):
+        assert pending == {".": True}
+        calls.append(directory)
+        return False
+
+    monkeypatch.setattr(frontend.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend, "_port_open", lambda port: False)
+    monkeypatch.setattr(frontend, "ensure_node_dependencies", fail)
+    assert frontend.start_dev_servers(
+        _config(workspace), LogBus(), dry_run=False, changed_paths=["package-lock.json"], pending=pending,
+    ) == []
+    assert pending == {".": True}
+    assert calls == [workspace]
+
+
+@pytest.mark.parametrize("script", ["implicit", "explicit", "custom"])
+def test_only_standard_build_receives_dependency_handoff(workspace, monkeypatch, script):
+    default = "build_frontend.bat" if os.name == "nt" else "build_frontend.sh"
+    name = "custom-build" if script == "custom" else default
+    (workspace / name).touch()
+    config = _config(workspace, None if script == "implicit" else name)
+    calls = []
+
+    def capture(command, **kwargs):
+        calls.append(command)
+        raise OSError("stop before running a build")
+
+    monkeypatch.setattr(frontend.subprocess, "Popen", capture)
+    for ready in (False, True):
+        assert not frontend.build_frontend(config, LogBus(), dry_run=False, workspace_prepared=ready)
+        assert ("--deps-ready" in calls[-1]) == (ready and script != "custom")
+
+
+def _build_outputs(repo: Path) -> None:
+    for directory, names in maintain_local.REQUIRED_BUILD_FILES.items():
+        for name in names:
+            _write(repo / directory / name, {})
+
+
+def test_distribution_script_installs_once_and_returns_failure(tmp_path):
+    # Run the actual platform wrapper. On Windows a nested batch command can
+    # report an error to the console but lose the exit code after popd.
+    repo = tmp_path / "source tree"
+    _build_outputs(repo)
+    for project in FRONTEND_WORKSPACES:
+        (repo / project).mkdir(parents=True, exist_ok=True)
+    for model in ("yui-origin", "yui-lolita", "yui-sister"):
+        _write(repo / "assets" / f"{model}.tar.gz", {})
+        for suffix in (".moc3", ".model3.json", ".physics3.json", ".vtube.json", ".4096/texture_00.png"):
+            _write(repo / "static" / model / f"{model}{suffix}", {})
+        _write(repo / "static" / model / ".unpacked", {})
+
+    script_name = "build_frontend.bat" if os.name == "nt" else "build_frontend.sh"
+    script = repo / script_name
+    shutil.copyfile(Path(__file__).resolve().parents[2] / script_name, script)
+    env = {**os.environ, "NEKO_FRONTEND_DEPS_READY": "1"}
+    if os.name == "nt":
+        uv = shutil.which("uv.exe")
+        if not uv:
+            pytest.skip("Windows build script requires uv.exe")
+        _write(repo / "scripts/unpack_builtin_pngtuber.py", {})
+        env.update(UV_OFFLINE="1", UV_PYTHON=sys.executable, UV_NO_SYNC="1")
+        env["PATH"] = os.pathsep.join([str(repo), str(Path(uv).parent), str(Path(os.environ["SystemRoot"]) / "System32")])
+        (repo / "npm.cmd").write_text(
+            '@echo off\necho %*>>npm.log\nif "%1"=="ci" exit /b %CI_RC%\nexit /b 0\n', encoding="ascii"
+        )
+        command = ["cmd", "/d", "/c", str(script)]
+    else:
+        (repo / "uv").write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        (repo / "npm").write_text(
+            '#!/bin/sh\necho "$*" >>npm.log\nif [ "$1" = ci ]; then exit "$CI_RC"; fi\n', encoding="ascii"
+        )
+        for tool in ("uv", "npm"):
+            (repo / tool).chmod(0o755)
+        env["PATH"] = os.pathsep.join([str(repo), os.defpath])
+        command = ["bash", str(script)]
+
+    builds = [
+        "run build-only --workspace=frontend/plugin-manager",
+        "run build --workspace=frontend/react-neko-chat",
+        "run build --workspace=frontend/app-shell",
+    ]
+    for args, exit_code, expected in (([], 0, ["ci", *builds]), (["--deps-ready"], 0, builds), ([], 9, ["ci"])):
+        log = repo / "npm.log"
+        log.write_bytes(b"")
+        completed = subprocess.run(
+            [*command, *args], cwd=tmp_path, env={**env, "CI_RC": str(exit_code)}, capture_output=True, timeout=30
+        )
+        assert bool(completed.returncode) == bool(exit_code), completed
+        assert log.read_text(encoding="ascii").splitlines() == expected
+
+
+def test_local_build_installs_once_and_validates_outputs(tmp_path, monkeypatch):
+    calls = []
+    _build_outputs(tmp_path)
+
+    def run(command, *, cwd, check):
+        assert cwd == tmp_path and check
+        calls.append(command[1:])
+
+    monkeypatch.setattr(maintain_local, "clean_required", lambda repo: None)
+    monkeypatch.setattr(maintain_local, "git", lambda *args: "local-head")
+    (tmp_path / ".state").mkdir()
+    monkeypatch.setattr(maintain_local, "state_dir", lambda repo: repo / ".state")
+    monkeypatch.setattr(maintain_local.subprocess, "run", run)
+    maintain_local.build(tmp_path)
+    assert calls == [
+        ["ci", "--no-audit", "--no-fund"],
+        ["run", "build-only", "--workspace=frontend/plugin-manager"],
+        ["run", "build", "--workspace=frontend/react-neko-chat"],
+        ["run", "build", "--workspace=frontend/app-shell"],
+    ]
+    assert (tmp_path / ".state/build.json").is_file()
+    for relative in (
+        "static/react/neko-chat/neko-chat-window.css",
+        "static/react/neko-chat/neko-chat-window.iife.js",
+        "frontend/plugin-manager/dist/index.html",
+    ):
+        path = tmp_path / relative
+        path.write_bytes(b"")
+        with pytest.raises(ValueError, match="Missing build output"):
+            maintain_local.output_hashes(tmp_path)
+        _write(path, {})

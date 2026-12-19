@@ -7,7 +7,6 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const PACKAGE_ROOT = path.resolve(SCRIPT_DIR, '..');
 export const REPO_ROOT = path.resolve(PACKAGE_ROOT, '../..');
 export const OUT_DIR = path.resolve(REPO_ROOT, 'static/dist/app-shell');
-const SHARED_CONTRACTS_DIR = path.resolve(PACKAGE_ROOT, '../shared-contracts');
 
 /**
  * Host and initializer bundles, plus the lazy screen-inspection ES module.
@@ -125,11 +124,6 @@ export function createEntryViteConfig(
     root: PACKAGE_ROOT,
     publicDir: false,
     logLevel,
-    resolve: {
-      alias: {
-        '@neko/shared-contracts': SHARED_CONTRACTS_DIR,
-      },
-    },
     build: {
       outDir,
       emptyOutDir,

@@ -1,6 +1,6 @@
 """The Docker frontend-builder stage must copy every repo path the frontend builds read.
 
-Both Dockerfiles build the two frontends in a stage that copies a hand-picked
+Both Dockerfiles build three frontends in a stage that copies a hand-picked
 list of directories (the frontend projects plus a few ``static/`` subdirs).
 When a frontend source file starts importing something outside its own project
 directory that is not in that list, ``npm run build-only`` / ``npm run build``
@@ -87,10 +87,9 @@ TEST_DIRS = {"e2e", "__tests__", "tests"}
 #  - a project tsconfig without `files` / `include` is treated as `**/*` even
 #    when it is only an `extends` base, and that scan also picks up .js / .css /
 #    .html under e.g. public/ or scripts/ (tsc itself only compiles TS files).
-# On the Dockerfile side (_builder_copies / _covered): only two-argument
-# `COPY <src> <dst>` is understood -- JSON-form `COPY ["a", "b"]`, multi-source
-# COPY and ADD are ignored, and .dockerignore / `COPY --exclude` are not taken
-# into account. Coverage is a path-prefix check, so a glob with a wildcard in a
+# _builder_copies handles shell-form local COPY and rejects unsupported forms.
+# _covered assumes exact destinations, without ADD or COPY --exclude.
+# The deployment contract checks .dockerignore separately. A glob with a wildcard in a
 # directory segment (e.g. `static/icon?/*.svg`) may over-report.
 # Group "type" captures a leading `type` keyword (type-only import / export).
 # The clause between `import`/`export` and `from` may span lines (multi-line
@@ -238,9 +237,21 @@ def _strip_css_comments(text: str) -> str:
     return re.sub(r"/\*.*?\*/", lambda m: _blank(m.group(0)), text, flags=re.S)
 
 
-def _script_specifiers(text: str, include_type_imports: bool) -> list[str]:
+# A Vite dev server may serve installed dependencies or broad parent directories.
+# Only ignore literal directory declarations in server.fs.allow. The same URL
+# in a plugin or a build-time read must still appear in the COPY check.
+VITE_FS_ALLOW = re.compile(r"\bserver\s*:\s*\{[^{}]*\bfs\s*:\s*\{\s*allow\s*:\s*\[[^\]]*\]")
+VITE_ALLOW_DIRECTORY = re.compile(
+    r"""(?<=[,\[])\s*fileURLToPath\(\s*new\s+URL\(\s*(['"])[^'"]*\1\s*,\s*import\.meta\.url\s*\)\s*\)\s*(?=[,\]])"""
+)
+
+
+def _script_specifiers(text: str, include_type_imports: bool, *, vite_config: bool = False) -> list[str]:
     refs = [m.group("spec") for m in TRIPLE_SLASH_PATH.finditer(text)]
-    return refs + _specifiers(_strip_js_comments(text), include_type_imports)
+    source = _strip_js_comments(text)
+    if vite_config:
+        source = VITE_FS_ALLOW.sub(lambda m: VITE_ALLOW_DIRECTORY.sub("", m.group()), source)
+    return refs + _specifiers(source, include_type_imports)
 
 
 def _style_specifiers(text: str, lang: str = "css") -> list[str]:
@@ -281,7 +292,10 @@ def _blank_sfc_comments(text: str) -> str:
 
 def _file_specifiers(path: Path, include_type_imports: bool) -> list[str]:
     """Relative references a build reads from one file, by file type."""
-    return _text_specifiers(path.read_text(encoding="utf-8"), path.suffix, include_type_imports)
+    text = path.read_text(encoding="utf-8")
+    if path.stem == "vite.config" and path.suffix in SCRIPT_SUFFIXES:
+        return _script_specifiers(text, include_type_imports, vite_config=True)
+    return _text_specifiers(text, path.suffix, include_type_imports)
 
 
 def _text_specifiers(text: str, suffix: str, include_type_imports: bool) -> list[str]:
@@ -466,8 +480,8 @@ def _cross_project_targets(name: str) -> dict[str, list[str]]:
     return targets
 
 
-def _builder_copies(dockerfile: str) -> list[tuple[str, PurePosixPath]]:
-    """(source, destination) pairs of the frontend-builder stage's COPY lines."""
+def _builder_instructions(dockerfile: str) -> list[str]:
+    """Logical instructions of the frontend-builder stage, in execution order."""
     text = (ROOT / "docker" / dockerfile).read_text(encoding="utf-8")
     # Like Docker: drop comment lines first (they never take part in line
     # continuation), then join backslash-continued instructions. Otherwise a
@@ -475,14 +489,25 @@ def _builder_copies(dockerfile: str) -> list[tuple[str, PurePosixPath]]:
     # boundary.
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     lines = re.sub(r"\\\s*\n", " ", text).splitlines()
-    copies: list[tuple[str, PurePosixPath]] = []
+    instructions = []
     in_stage = False
     for line in lines:
         stripped = line.strip()
         if re.match(r"FROM\s", stripped, re.IGNORECASE):
             in_stage = bool(re.search(r"\bAS\s+frontend-builder\b", stripped, re.IGNORECASE))
+            if in_stage:
+                instructions.append(stripped)
             continue
-        if not in_stage or not re.match(r"COPY\s", stripped, re.IGNORECASE):
+        if in_stage and stripped:
+            instructions.append(stripped)
+    return instructions
+
+
+def _builder_copies(dockerfile: str, *, before: int | None = None) -> list[tuple[str, PurePosixPath]]:
+    """Local source/destination pairs, optionally as seen by an earlier build step."""
+    copies: list[tuple[str, PurePosixPath]] = []
+    for stripped in _builder_instructions(dockerfile)[:before]:
+        if not re.match(r"COPY\s", stripped, re.IGNORECASE):
             continue
         tokens = stripped.split()[1:]
         flags = [a for a in tokens if a.startswith("--")]
@@ -510,6 +535,25 @@ def _covered(target: str, copies: list[tuple[str, PurePosixPath]]) -> bool:
         if (target == src or target.startswith(src + "/")) and dst == BUILD_ROOT / src:
             return True
     return False
+
+
+def test_vite_dev_server_allowlist_is_not_an_asset_import(tmp_path):
+    text = """
+        const build = fileURLToPath(new URL('../../static/css/neko-ui.css', import.meta.url))
+        export default { server: { port: 5173, fs: { allow: [
+          // A dev server may serve these directories without bundling them.
+          fileURLToPath(new URL('../../node_modules', import.meta.url)),
+          fileURLToPath(new URL('../../static', import.meta.url)),
+          readFileSync(fileURLToPath(new URL('../../allow.txt', import.meta.url))),
+        ] } } }
+        const later = new URL('../../static/icons/icon.svg', import.meta.url)
+    """
+    vite = tmp_path / "vite.config.ts"
+    vite.write_text(text, encoding="utf-8")
+    assert _file_specifiers(vite, True) == [
+        "../../static/css/neko-ui.css", "../../allow.txt", "../../static/icons/icon.svg",
+    ]
+    assert "../../node_modules" in _text_specifiers(text, ".ts", True)
 
 
 def test_scanner_still_sees_the_known_cross_project_imports():
@@ -669,6 +713,86 @@ def test_builder_copies_handles_multi_source_and_rejects_unsupported_syntax(tmp_
     )
     with pytest.raises(AssertionError, match="unsupported or malformed COPY"):
         _builder_copies("Dockerfile")
+
+
+@pytest.mark.parametrize("dockerfile", DOCKERFILES)
+def test_builder_installs_the_locked_workspaces_before_copying_sources(dockerfile):
+    instructions = _builder_instructions(dockerfile)
+    assert [line for line in instructions if line.startswith("WORKDIR ")] == ["WORKDIR /src"]
+    runs = [(i, line) for i, line in enumerate(instructions) if line.startswith("RUN ")]
+    assert len(runs) == 2
+    (install_at, install), (build_at, build) = runs
+    assert "target=/root/.npm" in install
+    assert install.split()[2:4] == ["npm", "ci"]
+    assert {"--ignore-scripts", "--include=optional", "--no-audit"} <= set(install.split())
+    assert "&&" not in install and "||" not in install
+    assert build.startswith("RUN --network=none ")
+
+    # Reconstruct what npm sees in /src using the actual COPY destinations.
+    workspaces = {f"frontend/{p}" for p in (*FRONTENDS, "shared-contracts", "shared-yui-guide")}
+    manifests = {"package.json", "package-lock.json", *(f"{p}/package.json" for p in workspaces)}
+    inputs = _builder_copies(dockerfile, before=install_at)
+    assert set(inputs) == {(src, BUILD_ROOT / src) for src in manifests}
+    staged = {
+        dst.relative_to(BUILD_ROOT).as_posix(): json.loads((ROOT / src).read_text(encoding="utf-8"))
+        for src, dst in inputs
+    }
+    packages = staged["package-lock.json"]["packages"]
+    assert set(staged["package.json"]["workspaces"]) == set(packages[""]["workspaces"]) == workspaces
+    source_copies = _builder_copies(dockerfile, before=build_at)
+    for directory in workspaces:
+        manifest = staged[f"{directory}/package.json"]
+        link = packages[f"node_modules/{manifest['name']}"]
+        assert link.get("link") and link["resolved"] == directory
+        assert packages[directory]["version"] == manifest["version"]
+        assert _covered(directory, source_copies), f"{directory} is still missing its sources at build time"
+        for target in manifest.get("exports", {}).values():
+            assert (ROOT / directory / target).is_file(), f"Missing workspace export {directory}/{target}"
+
+    commands = [cmd.split() for cmd in build.removeprefix("RUN --network=none ").split("&&")]
+    assert [cmd for cmd in commands if cmd[0] == "npm"] == [
+        ["npm", "run", "build-only", "--workspace", "frontend/plugin-manager"],
+        ["npm", "run", "build", "--workspace", "frontend/react-neko-chat"],
+        ["npm", "run", "build", "--workspace", "frontend/app-shell"],
+    ]
+    outputs = {
+        "frontend/plugin-manager/dist": ["index.html"],
+        "static/react/neko-chat": ["neko-chat-window.iife.js", "neko-chat-window.css"],
+        "static/dist/app-shell": ["init.js", "neko-pet-shell.iife.js", "neko-chat-shell.iife.js"],
+    }
+    checked = {cmd[2] for cmd in commands if cmd[:2] == ["test", "-s"]}
+    assert {f"{path}/{file}" for path, files in outputs.items() for file in files} <= checked
+    runtime = (ROOT / "docker" / dockerfile).read_text(encoding="utf-8")
+    transfers = re.findall(r"^COPY\s+--from=frontend-builder\s+(\S+)\s+(\S+)", runtime, re.M)
+    assert set(transfers) == {(f"/src/{path}", f"/app/{path}") for path in outputs}
+
+
+@pytest.mark.parametrize("arch", ["x64", "arm64"])
+def test_root_lock_supplies_linux_native_tools_without_install_scripts(arch):
+    """A lock regenerated over Windows node_modules can omit Linux optional packages."""
+    packages = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    # The two Vite generations use different bundlers. Honor nested installs
+    # as well as hoisting, just as Node would resolve the platform binding.
+    required = {
+        "esbuild": f"@esbuild/linux-{arch}",
+        "lightningcss": f"lightningcss-linux-{arch}-gnu",
+        "rolldown": f"@rolldown/binding-linux-{arch}-gnu",
+        "rollup": f"@rollup/rollup-linux-{arch}-gnu",
+    }
+    for tool, binding in required.items():
+        installs = [PurePosixPath(p) for p in packages if p.endswith(f"node_modules/{tool}")]
+        assert installs, f"Expected {tool} in the frontend build graph"
+        for install in installs:
+            candidates = [(base / "node_modules" / binding).as_posix() for base in (install, *install.parents)]
+            package = next((packages[p] for p in candidates if p in packages), None)
+            assert package, f"{binding} missing for {install}"
+            assert package["version"] == packages[str(install)]["optionalDependencies"][binding]
+            assert "linux" in package["os"] and arch in package["cpu"]
+            assert package["integrity"].startswith("sha512-")
+
+
+def test_builder_stages_match_across_runtime_variants():
+    assert _builder_instructions("Dockerfile") == _builder_instructions("Dockerfile.full")
 
 
 @pytest.mark.parametrize("dockerfile", DOCKERFILES)

@@ -319,15 +319,46 @@ def test_node_regressions_moved_from_the_react_job_still_run_on_pull_requests():
 def test_frontend_node_job_installs_the_jsdom_the_moved_suites_load():
     # click-guide / VRM / Live2D emotion suites resolve jsdom from
     # frontend/react-neko-chat/package.json, so the job that runs them on PRs
-    # must install that package before the first one.
+    # must install the workspace containing that package before the first one.
     steps = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-node"]["steps"]
     install = [
         i for i, s in enumerate(steps)
-        if s.get("run", "").strip() == "npm ci" and s.get("working-directory") == "frontend/react-neko-chat"
+        if s.get("run", "").strip() == "npm ci" and not s.get("working-directory")
     ]
     assert len(install) == 1
     first_moved = next(i for i, s in enumerate(steps) if "click-guide.test.cjs" in s.get("run", ""))
     assert install[0] < first_moved
+
+
+def test_frontend_jobs_install_once_at_the_root_and_cache_the_workspace_lock():
+    jobs_by_file = {
+        "frontend-app-shell.yml": ("app-shell-checks",),
+        "unit-tests.yml": ("plugin-manager-vitest", "plugin-manager-e2e", "react-neko-chat-checks"),
+        "unit-test-shards.yml": (
+            "frontend-node", "cat-basic-interactions-browser", "minimized-message-bubble-browser",
+            "remote-voice-chromium",
+        ),
+        "build-desktop.yml": ("build-python",),
+        "build-desktop-linux.yml": ("build-python",),
+    }
+    for file, names in jobs_by_file.items():
+        jobs = yaml.safe_load((SHARDS_WORKFLOW.parent / file).read_text(encoding="utf-8"))["jobs"]
+        for name in names:
+            steps = jobs[name]["steps"]
+            setup = [s["with"] for s in steps if s.get("uses", "").startswith("actions/setup-node@")]
+            assert len(setup) == 1, (file, name)
+            assert setup[0]["cache"] == "npm"
+            assert setup[0]["cache-dependency-path"] == "package-lock.json", (file, name)
+            if name == "build-python":
+                # Linux owns installation inside build_frontend.sh.
+                continue
+            installs = [
+                i for i, step in enumerate(steps)
+                for _ in re.finditer(r"(?m)^\s*npm ci\b", step.get("run", ""))
+            ]
+            assert len(installs) == 1, (file, name)
+            assert not steps[installs[0]].get("working-directory")
+            assert all(not step.get("working-directory") for step in steps if "npm " in step.get("run", ""))
 
 
 def _parse_node_major(version: object) -> int:
@@ -337,39 +368,48 @@ def _parse_node_major(version: object) -> int:
     return int(match.group(1))
 
 
-def _npm_script_runs_node_test(package_dir: Path, script_name: str, seen: set[str] | None = None) -> bool:
-    """Return True if an npm script directly or transitively invokes ``node --test``."""
-    seen = seen if seen is not None else set()
-    if script_name in seen:
-        return False
-    seen.add(script_name)
-    pkg_json = package_dir / "package.json"
-    if not pkg_json.is_file():
-        return False
-    scripts = json.loads(pkg_json.read_text(encoding="utf-8")).get("scripts") or {}
-    command = str(scripts.get(script_name) or "")
+def _command_runs_node_test(command: str, package_dir: Path, seen: set[tuple[Path, str]]) -> bool:
+    """Follow npm scripts across workspace boundaries, including a root aggregate."""
     if re.search(r"\bnode\s+--test\b", command):
         return True
-    for nested in re.findall(r"\bnpm\s+run\s+([\w:.-]+)", command):
-        if _npm_script_runs_node_test(package_dir, nested, seen):
+    for kind, args in re.findall(r"\bnpm\s+(run|test)\b([^;&|\n]*)", command):
+        # Docs jobs use working-directory. The app uses --workspace either
+        # before or after the script name. Ignore arguments sent to the script.
+        options = args.partition(" -- ")[0]
+        workspace = re.search(r"(?:^|\s)(?:--workspace|-w)(?:=|\s+)([\w./-]+)", options)
+        target = package_dir
+        if workspace:
+            target = REPO_ROOT / workspace[1]
+            options = options.replace(workspace[0], " ", 1)
+        name = "test" if kind == "test" else options.strip().partition(" ")[0]
+        key = (target, name)
+        manifest = target / "package.json"
+        if not name or key in seen or not manifest.is_file():
+            continue
+        seen.add(key)
+        scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts") or {}
+        if _command_runs_node_test(scripts.get(name) or "", target, seen):
             return True
     return False
 
 
 def _step_runs_node_test(step: dict) -> bool:
-    """Return True if a workflow step invokes ``node --test`` directly or via npm scripts."""
-    run = str(step.get("run") or "")
-    if re.search(r"\bnode\s+--test\b", run):
-        return True
-    workdir = step.get("working-directory")
-    if not workdir:
-        return False
-    package_dir = REPO_ROOT / workdir
-    invoked: list[str] = []
-    if re.search(r"\bnpm\s+test\b", run):
-        invoked.append("test")
-    invoked.extend(re.findall(r"\bnpm\s+run\s+([\w:.-]+)", run))
-    return any(_npm_script_runs_node_test(package_dir, name) for name in invoked)
+    directory = REPO_ROOT / (step.get("working-directory") or ".")
+    return _command_runs_node_test(step.get("run") or "", directory, set())
+
+
+@pytest.mark.parametrize(
+    ("command", "uses_runner"),
+    [
+        ("npm test", True),  # The root script delegates to the React workspace's test:music.
+        ("npm run test --workspace=frontend/react-neko-chat", True),
+        ("npm run --workspace=frontend/plugin-manager test:hosted-script", True),
+        ("npm run test --workspace=frontend/app-shell", False),
+        ("npm run test:boot:e2e --workspace=frontend/plugin-manager", False),
+    ],
+)
+def test_workflow_runner_guard_resolves_the_target_workspace(command, uses_runner):
+    assert _step_runs_node_test({"run": command}) is uses_runner
 
 
 def test_node_test_runner_ci_jobs_use_node_24_or_newer():
@@ -409,6 +449,7 @@ def test_node_test_runner_ci_jobs_use_node_24_or_newer():
             )
 
     assert discovered >= {
+        ("frontend-app-shell.yml", "app-shell-checks"),
         ("unit-test-shards.yml", "frontend-node"),
         ("unit-tests.yml", "react-neko-chat-checks"),
         ("unit-tests.yml", "plugin-manager-vitest"),

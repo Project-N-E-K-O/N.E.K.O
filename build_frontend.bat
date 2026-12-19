@@ -6,8 +6,6 @@ rem Build frontend projects shipped with production distributions.
 set "ROOT_DIR=%~dp0"
 if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 
-set "FAIL=0"
-
 where uv >nul 2>&1
 if errorlevel 1 (
   echo [build_frontend] uv not found, please install uv
@@ -29,6 +27,24 @@ if errorlevel 1 exit /b 1
 call :unpack_live2d yui-sister
 if errorlevel 1 exit /b 1
 
+rem The launcher verifies or installs all workspaces before handing off.
+set "NEEDS_INSTALL=1"
+if "%~1"=="--deps-ready" set "NEEDS_INSTALL=0"
+pushd "%ROOT_DIR%" >nul || exit /b 1
+call :build_frontends
+set "BUILD_RESULT=%ERRORLEVEL%"
+popd >nul
+exit /b %BUILD_RESULT%
+
+:build_frontends
+if "%NEEDS_INSTALL%"=="1" (
+  call npm ci
+  if errorlevel 1 (
+    echo [build_frontend] npm ci failed at the workspace root
+    exit /b 1
+  )
+)
+
 rem --- 2. Plugin Manager (Vue) ---
 set "PM_DIR=%ROOT_DIR%\frontend\plugin-manager"
 set "PM_DIST=%PM_DIR%\dist"
@@ -39,27 +55,14 @@ if not exist "%PM_DIR%" (
 )
 
 echo [build_frontend] building plugin-manager...
-pushd "%PM_DIR%" >nul
-if not exist "node_modules\.bin\vite.cmd" (
-  call npm ci
-  if errorlevel 1 (
-    popd >nul
-    echo [build_frontend] npm ci failed for plugin-manager
-    exit /b 1
-  )
-)
-call npm run build-only
+call npm run build-only --workspace=frontend/plugin-manager
 if errorlevel 1 (
-  popd >nul
   echo [build_frontend] build failed for plugin-manager
   exit /b 1
 )
-popd >nul
 
-if not exist "%PM_DIST%\index.html" (
-  echo [build_frontend] plugin-manager build output missing: %PM_DIST%\index.html
-  exit /b 1
-)
+call :check_output "%PM_DIST%\index.html"
+if errorlevel 1 exit /b 1
 echo [build_frontend] plugin-manager done: %PM_DIST%
 
 rem --- 3. React Neko Chat ---
@@ -72,24 +75,15 @@ if not exist "%RC_DIR%" (
 )
 
 echo [build_frontend] building react-neko-chat...
-pushd "%RC_DIR%" >nul
-call npm ci
+call npm run build --workspace=frontend/react-neko-chat
 if errorlevel 1 (
-  popd >nul
-  echo [build_frontend] npm ci failed for react-neko-chat
-  exit /b 1
-)
-call npm run build
-if errorlevel 1 (
-  popd >nul
   echo [build_frontend] build failed for react-neko-chat
   exit /b 1
 )
-popd >nul
 
-if not exist "%RC_DIST%\neko-chat-window.iife.js" (
-  echo [build_frontend] react-neko-chat build output missing: %RC_DIST%\neko-chat-window.iife.js
-  exit /b 1
+for %%F in (neko-chat-window.iife.js neko-chat-window.css) do (
+  call :check_output "%RC_DIST%\%%F"
+  if errorlevel 1 exit /b 1
 )
 echo [build_frontend] react-neko-chat done: %RC_DIST%
 
@@ -103,31 +97,35 @@ if not exist "%AS_DIR%" (
 )
 
 echo [build_frontend] building app-shell...
-pushd "%AS_DIR%" >nul
-call npm ci
+call npm run build --workspace=frontend/app-shell
 if errorlevel 1 (
-  popd >nul
-  echo [build_frontend] npm ci failed for app-shell
-  exit /b 1
-)
-call npm run build
-if errorlevel 1 (
-  popd >nul
   echo [build_frontend] build failed for app-shell
   exit /b 1
 )
-popd >nul
 
 for %%F in (neko-pet-shell.iife.js neko-chat-shell.iife.js neko-avatar-buttons-base.iife.js neko-minimized-preview.iife.js neko-guide-core.iife.js neko-chat-sync.iife.js neko-drawing-guess.iife.js neko-visit-persona.iife.js neko-terminal-boot.iife.js neko-prompt-shared.iife.js neko-agent-hud.iife.js neko-crop-overlay.iife.js neko-screen-inspection.js neko-settings-window.iife.js neko-storage-location.iife.js init.js) do (
-  if not exist "%AS_DIST%\%%F" (
-    echo [build_frontend] app-shell build output missing: %AS_DIST%\%%F
-    exit /b 1
-  )
+  call :check_output "%AS_DIST%\%%F"
+  if errorlevel 1 exit /b 1
 )
 echo [build_frontend] app-shell done: %AS_DIST%
 
 echo.
 echo [build_frontend] all production frontend projects built successfully.
+exit /b 0
+
+:check_output
+if exist "%~1\" (
+  echo [build_frontend] expected a file: "%~1"
+  exit /b 1
+)
+if not exist "%~1" (
+  echo [build_frontend] build output missing: "%~1"
+  exit /b 1
+)
+if "%~z1"=="0" (
+  echo [build_frontend] empty build output: "%~1"
+  exit /b 1
+)
 exit /b 0
 
 rem --- helper: unpack one built-in Live2D model ---

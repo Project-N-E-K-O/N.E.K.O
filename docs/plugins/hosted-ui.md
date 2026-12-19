@@ -518,11 +518,11 @@ scripts/check-hosted-ui.sh
 Useful subcommands:
 
 ```bash
-# Frontend-only checks.
-cd frontend/plugin-manager
-npm run check-hosted-tsx -- plugin/plugins/my_plugin
-npm run test:hosted
-npm run test:hosted:e2e
+# Run from the repository root. Install once after cloning or after a lockfile update.
+npm ci
+npm run check-hosted-tsx --workspace=frontend/plugin-manager -- plugin/plugins/my_plugin
+npm run test:hosted --workspace=frontend/plugin-manager
+npm run test:hosted:e2e --workspace=frontend/plugin-manager
 ```
 
 `check-hosted-tsx` verifies TSX syntax and types. The hosted tests cover the runtime, iframe execution, i18n coverage, and MCP Adapter panel fixture.

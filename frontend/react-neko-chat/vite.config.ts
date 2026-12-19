@@ -1,10 +1,35 @@
 import react from '@vitejs/plugin-react';
-import { searchForWorkspaceRoot } from 'vite';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defineConfig } from 'vitest/config';
+
+const staticDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../static');
+// The standalone preview has no Python server for these absolute image URLs.
+const previewImages = new Map([
+  ['/static/icons/chat_icon.png', resolve(staticDir, 'icons/chat_icon.png')],
+  ['/static/assets/neko-idle/chat-minimized-yarn-ball-body.png', resolve(staticDir, 'assets/neko-idle/chat-minimized-yarn-ball-body.png')],
+]);
 
 export default defineConfig({
   base: '/static/react/neko-chat/',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'neko-chat-preview-images',
+      apply: 'serve',
+      configureServer({ config, middlewares }) {
+        middlewares.use((req, _res, next) => {
+          const file = previewImages.get(req.url?.split('?', 1)[0] ?? '');
+          if (file && (req.method === 'GET' || req.method === 'HEAD')) {
+            // Keep Vite's own file checks, content type and cache handling.
+            const pathname = pathToFileURL(file).pathname.replace(/^\/(?=[A-Za-z]:\/)/, '');
+            req.url = config.base + '@fs/' + pathname;
+          }
+          next();
+        });
+      },
+    },
+  ],
   test: {
     environment: 'jsdom',
     globals: true,
@@ -19,8 +44,7 @@ export default defineConfig({
     lib: {
       entry: 'src/export.ts',
       name: 'NekoChatWindow',
-      // Keep the public stylesheet name consumed by sync-css and the templates.
-      cssFileName: 'style',
+      cssFileName: 'neko-chat-window',
       formats: ['iife', 'es'],
       fileName: (format) => `neko-chat-window.${format}.js`,
     },
@@ -29,7 +53,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         intro: 'var process = (typeof globalThis !== "undefined" && globalThis.process) ? globalThis.process : { env: { NODE_ENV: "production" } };',
-        assetFileNames: 'assets/[name]-[hash][extname]',
+        assetFileNames: asset => asset.names.includes('neko-chat-window.css')
+          ? 'neko-chat-window.css'
+          : 'assets/[name]-[hash][extname]',
       },
     },
   },
@@ -37,8 +63,16 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5174,
     fs: {
-      // 开发预览入口要读仓库里的样式库、共享图标（static/）与共享插件贴纸（../shared）
-      allow: [searchForWorkspaceRoot('.'), '../../static', '../shared'],
+      // Limit the dev server to chat dependencies even in a root npm workspace.
+      allow: [
+        fileURLToPath(new URL('.', import.meta.url)),
+        fileURLToPath(new URL('../shared/plugin-motifs', import.meta.url)),
+        fileURLToPath(new URL('../../node_modules', import.meta.url)),
+        resolve(staticDir, 'css/neko-ui.css'),
+        resolve(staticDir, 'avatar/avatar-ui-icons.js'),
+        resolve(staticDir, 'assets/ui/refract-day.webp'),
+        ...Array.from(previewImages.values()),
+      ],
     },
   },
 });
