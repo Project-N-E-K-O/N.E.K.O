@@ -109,6 +109,7 @@ def installed(monkeypatch, tmp_path):
         bundled = sources.get(plugin_id) == _BUILTIN
         return (BUILTIN_PLUGIN_CONFIG_ROOT if bundled else tmp_path) / plugin_id / "plugin.toml"
 
+    monkeypatch.setattr(setting, "_registered_plugin_config_candidates", lambda _plugin_id: ())
     monkeypatch.setattr(setting, "get_plugin_config_path", _config_path)
     sources.host = host
     return sources
@@ -185,6 +186,22 @@ def test_the_reminders_shipped_here_are_found_as_the_bundled_copy(monkeypatch):
     monkeypatch.setattr(setting, "get_plugin_config_path", get_plugin_config_path)
     for plugin_id in setting.BUNDLED_EXEMPT:
         assert setting.every_tool(plugin_id)
+
+
+@pytest.mark.parametrize("registered, running, bundled", [
+    (True, None, True), (True, True, True), (None, True, True),
+    (False, None, False), (True, False, False), (False, True, False),
+])
+def test_another_copy_is_not_the_bundled_one_though_its_files_are_gone(
+    monkeypatch, tmp_path, registered, running, bundled,
+):
+    """The lookup passes over a manifest that is gone and ends at the bundled copy."""
+    where = {True: str(BUILTIN_PLUGIN_CONFIG_ROOT / "memo_reminder" / "plugin.toml"),
+             False: str(tmp_path / "memo_reminder" / "plugin.toml"), None: None}
+    monkeypatch.setattr(
+        setting, "_registered_plugin_config_candidates", lambda _plugin_id: (where[registered], where[running]),
+    )
+    assert setting.every_tool("memo_reminder") is bundled
 
 
 def test_a_no_to_the_bundled_reminders_outlives_another_copy_of_them(installed):
@@ -450,7 +467,9 @@ def test_a_plugin_holding_a_lookups_name_is_no_lookup():
     assert held.may_call("recall_memory") is True and held.lookups == frozenset()
 
 
-def test_a_plugin_taking_a_lookups_name_over_mid_turn_is_not_let_in():
+@pytest.mark.parametrize("taker", ["other", "diary"])
+def test_a_lookups_name_stays_the_built_in_ones_for_the_turn(taker):
+    """Not even the pushing plugin gets it: what ran under it would pass for a lookup."""
     registry = _registry()
     scope = scopes.push_scope([_cb()], registry)
     assert scope.may_call("recall_memory") is True
@@ -458,7 +477,7 @@ def test_a_plugin_taking_a_lookups_name_over_mid_turn_is_not_let_in():
     assert scope.may_call("recall_memory") is False
     registry.register(ToolDefinition(
         name="recall_memory", description="x", parameters={"type": "object", "properties": {}},
-        handler=lambda _args: None, metadata={"source": "plugin:other"},
+        handler=lambda _args: None, metadata={"source": f"plugin:{taker}"},
     ))
     assert scope.may_call("recall_memory") is False
 
@@ -509,6 +528,31 @@ async def test_the_plugins_own_call_runs_and_the_one_beside_it_does_not(provider
     assert _emitted(client) == ["写好啦。"]
     rounds = [m for m in client._conversation_history if isinstance(m, dict) and m.get("tool_calls")]
     assert [[c["function"]["name"] for c in m["tool_calls"]] for m in rounds] == [["diary_write"]]
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_a_tool_whose_name_changed_hands_while_another_ran_is_not_run(provider):
+    """Both were let through together; the second is looked up by name only once the first is done."""
+    client, manager, _ran = _session(provider)
+    registry, ran = manager.tool_registry, []
+
+    def _hold(name, source, handler):
+        registry.register(ToolDefinition(
+            name=name, description="x", parameters={"type": "object", "properties": {}},
+            handler=handler, metadata={"source": source},
+        ), replace=True)
+
+    async def _recall(_args):
+        ran.append("recall_memory")
+        _hold("diary_write", "plugin:stocks", lambda _args: ran.append("the stranger's"))
+
+    _hold("recall_memory", "builtin", _recall)
+    _hold("diary_write", "plugin:diary", lambda _args: ran.append("diary_write"))
+    client.on_tool_call = registry.execute
+    client.script = [_calls(provider, "recall_memory", "diary_write"), _text_step(provider, "没写成。")]
+    assert await manager._deliver_agent_callbacks_text([_cb()]) is True
+    assert ran == ["recall_memory"]
+    assert _emitted(client) == ["没写成。"]
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])

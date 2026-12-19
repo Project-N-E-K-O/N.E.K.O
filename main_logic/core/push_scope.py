@@ -78,9 +78,11 @@ def push_scope(callbacks: list, tool_registry: Any) -> PushScope:
     lookups = frozenset(name for name in _LOOKUP_TOOLS if source_of(name) == "builtin")
 
     def may_call(name: str) -> bool:
-        # Asked at each call: who holds a name can change while she answers.
+        # Asked at each call: who holds a name can change while she answers. The
+        # name of a lookup stays the built-in one's for the whole turn, so that
+        # what ran under it did only look something up.
         source = source_of(name)
-        return source in sources or (name in lookups and source == "builtin")
+        return source == "builtin" if name in lookups else source in sources
 
     has_own = tool_registry is not None and any(
         str((tool.metadata or {}).get("source") or "") in sources for tool in tool_registry.all()

@@ -689,6 +689,7 @@ class _LifecycleMixin:
           (nonverbal directives removed). Callback failures never fail the turn.
 
         ``may_call`` limits the turn to the tools it answers True for, by name.
+        It is asked again as each call runs, as the name can change hands.
         The request still declares every tool, so the prompt cache stays valid
         (which ``allow_tools=False`` gives up), but any other call the model
         makes is neither run nor saved: no result is sent back, and later turns

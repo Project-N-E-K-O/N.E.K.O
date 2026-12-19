@@ -731,6 +731,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_bus_frames=None,
         generation_is_active=lambda: True,
         tool_rounds=None,
+        may_run=None,
     ) -> int:
         """Run each tool call through ``on_tool_call`` and mutate
         ``messages`` in place: append one assistant turn announcing all
@@ -803,6 +804,7 @@ class _ToolingMixin(_TurnContextMixin):
                 arguments=parse_arguments_json(c.arguments),
                 call_id=c.id or f"call_{i}",
                 raw_arguments=c.arguments or "",
+                may_run=may_run,
             )
             for i, c in enumerate(calls)
         ]
@@ -2119,6 +2121,7 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_bus_frames=tool_bus_frames,
                     generation_is_active=generation_is_active,
                     tool_rounds=tool_rounds,
+                    may_run=call_gate[0] if call_gate is not None else None,
                 )
                 if not generation_is_active():
                     # Calls that ran before the cancellation stay in history

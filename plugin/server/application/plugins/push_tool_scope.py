@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import HTTPException
@@ -38,7 +39,10 @@ from fastapi import HTTPException
 from plugin.core.registry import is_builtin_plugin_dir
 from plugin.logging_config import get_logger
 from plugin.server.application.plugins.permission_service import current_source, permission_store
-from plugin.server.infrastructure.config_paths import get_plugin_config_path
+from plugin.server.infrastructure.config_paths import (
+    _registered_plugin_config_candidates,
+    get_plugin_config_path,
+)
 
 logger = get_logger("server.plugins.push_tool_scope")
 
@@ -120,14 +124,19 @@ def _is_bundled_exempt(plugin_id: str) -> bool:
     """Whether this is one of ``BUNDLED_EXEMPT``, and the bundled copy of it. Raises when the registry is busy.
 
     By the directory it runs from: the install source is not known yet while
-    the first plugins start, when a reminder that is overdue is pushed.
+    the first plugins start, when a reminder that is overdue is pushed. What is
+    registered and what is running both count, also when the files are gone: a
+    lookup would then go on to the bundled copy.
     """
     if plugin_id not in BUNDLED_EXEMPT:
         return False
-    try:
-        return is_builtin_plugin_dir(get_plugin_config_path(plugin_id).parent)
-    except HTTPException:  # not there
-        return False
+    paths = [Path(path) for path in _registered_plugin_config_candidates(plugin_id) if path]
+    if not paths:
+        try:
+            paths = [get_plugin_config_path(plugin_id)]
+        except HTTPException:  # not there
+            return False
+    return all(is_builtin_plugin_dir(path.parent) for path in paths)
 
 
 def is_exempt(plugin_id: str) -> bool:
