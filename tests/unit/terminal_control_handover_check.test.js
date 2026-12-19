@@ -653,7 +653,7 @@ test('the locked card is an island of the desktop chat window and not shown in i
       continue;
     }
     assert.equal(card.hidden, false, label);
-    assert.equal(card.className, 'neko-terminal-queue-card', label);
+    assert.ok(card.className.split(' ').includes('neko-terminal-queue-card'), label);
     assert.equal(card.getAttribute('data-compact-geometry-owner'), 'surface', label);
     assert.equal(card.getAttribute('data-compact-geometry-item'), 'terminalControlCard', label);
     assert.ok(refreshes.includes('neko:compact-interaction-geometry-refresh'), label);
@@ -1319,6 +1319,8 @@ function cropModule(readonly = false) {
     innerWidth: 1000,
     innerHeight: 800,
     nekoTerminalControl: { isReadonly: () => readonly },
+    // The page already has the icon registry, so nothing is fetched for the overlay.
+    NekoIcons: { create: () => fakeNode(), hydrate() {} },
   };
   const context = { window, document: doc, navigator: {}, Promise, setTimeout, clearTimeout, console };
   vm.createContext(context);

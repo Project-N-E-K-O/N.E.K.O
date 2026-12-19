@@ -222,7 +222,6 @@ async def test_the_review_is_shown_what_was_asked_what_was_done_and_what_is_on_r
     await world.end(commission.id, summary="sorted 12 photos")
 
     system, user = (message["content"] for message in world.llm.last(TIER_REVIEW))
-    # What the free tier recognises a request by.
     assert system.startswith("You are an agentic automation assessment agent,")
     assert "in Simplified Chinese" in system
     for expected in (

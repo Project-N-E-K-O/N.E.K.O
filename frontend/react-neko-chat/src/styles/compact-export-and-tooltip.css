@@ -397,35 +397,26 @@
   pointer-events: none;
 }
 
+/* 悬浮提示条：实底纸面，日夜同一组变量；透明桌面窗内不用 backdrop-filter，免得合成器出伪影 */
 .neko-chat-tooltip {
   position: fixed;
   z-index: 2147483600;
   box-sizing: border-box;
   max-width: min(240px, calc(100vw - 16px));
   padding: 6px 9px;
-  border: 1px solid rgba(137, 196, 234, 0.52);
-  border-radius: 10px;
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.97), rgba(232, 246, 255, 0.96)),
-    rgba(241, 249, 255, 0.96);
-  color: rgba(43, 72, 96, 0.96);
-  font-family: var(--neko-ui-font);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.4;
-  letter-spacing: 0.01em;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
   overflow-wrap: anywhere;
   pointer-events: none;
   user-select: none;
   opacity: 0;
   transform: translateY(2px) scale(0.98);
   transform-origin: 50% 100%;
-  box-shadow:
-    0 9px 24px rgba(20, 76, 116, 0.15),
-    0 2px 7px rgba(20, 76, 116, 0.09),
-    inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  -webkit-backdrop-filter: blur(16px) saturate(1.08);
-  backdrop-filter: blur(16px) saturate(1.08);
+  box-shadow: var(--nk-shadow-2);
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
 
@@ -437,7 +428,6 @@
 .neko-chat-tooltip[data-variant="compact-tool"] {
   max-width: 124px;
   padding: 5px 8px;
-  border-radius: 9px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -455,9 +445,9 @@
   width: 7px;
   height: 7px;
   content: "";
-  background: rgba(239, 248, 255, 0.98);
-  border-right: 1px solid rgba(137, 196, 234, 0.48);
-  border-bottom: 1px solid rgba(137, 196, 234, 0.48);
+  background: var(--nk-surface-solid);
+  border-right: 1px solid var(--nk-line-strong);
+  border-bottom: 1px solid var(--nk-line-strong);
   transform: translateX(-50%) rotate(45deg);
 }
 
@@ -465,8 +455,8 @@
   top: -4px;
   bottom: auto;
   border: 0;
-  border-top: 1px solid rgba(137, 196, 234, 0.48);
-  border-left: 1px solid rgba(137, 196, 234, 0.48);
+  border-top: 1px solid var(--nk-line-strong);
+  border-left: 1px solid var(--nk-line-strong);
 }
 
 .neko-chat-tooltip[data-variant="compact-tool"]::after {

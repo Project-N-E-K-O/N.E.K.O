@@ -37,6 +37,9 @@ from tests.unit.visit_memory_test_helpers import PEER_X, ln, make_visit, seed_ro
 from utils import character_memory
 from utils.config_manager import get_character_uid
 
+# Renaming and deleting a character call the memory server; see the fixture.
+pytestmark = pytest.mark.usefixtures("no_sibling_services")
+
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):

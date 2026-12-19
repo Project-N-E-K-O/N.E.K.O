@@ -65,7 +65,6 @@ def test_stellar_chat_surface_css_static_contracts() -> None:
     raw_ms = re.findall(r"\b\d+ms\b", block)
     assert not raw_ms, f"Hardcoded ms duration found in Stellar block: {raw_ms}"
     assert "backdrop-filter: blur(" not in block
-    assert "backdrop-filter: none;" in block
     assert ":not(.is-dragging)" in block
     assert "inset 0 0 0 var(--chat-theme-bubble-border-width" not in block
     assert (

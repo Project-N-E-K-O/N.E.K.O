@@ -291,13 +291,13 @@ export function createChatStreamHandlers(services: WebSocketServices) {
                 if (_isPolicyDiscard && translatedDiscardMsg) {
                     if (typeof window.hideVoicePreparingToast === 'function') window.hideVoicePreparingToast();
                     if (typeof window.showStatusToast === 'function') {
-                        window.showStatusToast(translatedDiscardMsg, 8000, { important: true });
+                        window.showStatusToast(translatedDiscardMsg, 8000, { important: true, kind: 'warn' });
                     }
                 } else {
                     var retryMsg = window.t ? window.t('console.aiRetrying') : '猫娘链接出现异常，校准中…';
                     var failMsg = window.t ? window.t('console.aiFailed') : '猫娘链接出现异常';
                     if (typeof window.showStatusToast === 'function') {
-                        window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500);
+                        window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500, { kind: response.will_retry ? 'warn' : 'error' });
                     }
                 }
 

@@ -1,8 +1,6 @@
-"""Every theater and workshop model request carries the N.E.K.O prompt watermark.
+"""Every theater and workshop system message ends with its closing line.
 
-The free text route refuses requests without the safety watermark line, so a
-theater stage that builds its own system message without the mark fails for
-every user on that route.
+See ``.agent/skills/llm-providers-and-prompts/references/prompt-conventions.md``.
 """
 
 from __future__ import annotations
@@ -25,13 +23,13 @@ from services.theater.numeric_v2_prompt_mark import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ADMISSION = "======以上为"
+CLOSER = "======以上为"
 
 
-def test_watermarks_carry_the_admission_line():
+def test_closing_lines_share_one_form():
     for mark in (THEATER_SYSTEM_PROMPT_WATERMARK, THEATER_WORKSHOP_SYSTEM_PROMPT_WATERMARK,
                  THEATER_INVITE_SYSTEM_PROMPT_WATERMARK):
-        assert ADMISSION in mark
+        assert CLOSER in mark
 
 
 def test_mark_is_single_and_trailing_when_a_prompt_is_extended():

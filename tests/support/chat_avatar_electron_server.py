@@ -89,6 +89,8 @@ async def acceptance_page():
     token = json.dumps(AUTOSTART_CSRF_TOKEN)
     return """<!doctype html><html><head><meta charset="utf-8">
 <link rel="stylesheet" href="/static/css/index.css">
+<link rel="stylesheet" href="/static/css/neko-ui.css">
+<link rel="stylesheet" href="/static/css/chat-media-popups.css">
 <style>body { margin:24px; background:#eef3fa; font-family:sans-serif; }
 .chat-avatar-preview-popup { position:fixed; top:64px!important; left:24px!important; }
 </style></head><body><button id="avatarPreviewButton">Avatar</button><pre id="acceptance-errors"></pre>""" + popup + """

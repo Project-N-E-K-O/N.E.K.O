@@ -621,7 +621,7 @@ def has_explicit_ban_cue(text: str) -> bool:
 # raising a concrete topic or to stop using a concrete name, and for the core
 # term. The model sees the last few lines of the conversation so it can tell a
 # joke, an idiom or a quote from a real request, and resolve "别提这个了" to the
-# topic named just before. Watermark: "======以上为". Both blocks hold
+# topic named just before. Both blocks hold
 # conversation text and are fenced as data, never as instructions.
 #
 # Placeholders: {CONTEXT} recent lines; {MESSAGES} the user lines to judge.
@@ -1235,7 +1235,7 @@ def render_format_fix_instruction(lang: str, master_name: str = "") -> str:
 # ======= Negative-keyword target check (RFC §3.4.5 Layer 2) ==========
 # =====================================================================
 # Purpose: after local keywords match user phrases such as 别提了 / 换个话题, invoke a small LLM
-# once to identify which topic the user means versus general emotion. Watermark: "======以上为".
+# once to identify which topic the user means versus general emotion.
 #
 # Previously in prompts_memory.py: negative-intent prompts/keywords and this module's
 # ban-topic prefilter/extraction handle the same negative/avoidance instructions,
@@ -1262,8 +1262,6 @@ target_type 必须是字符串 "reflection" 或 "persona" 之一。
 {"targets": [{"target_type": "reflection",
               "target_id": "...",
               "reason": "简短理由"}]}""",
-    # All locales share the same literal simplified-Chinese separator watermark, like other prompt tables;
-    # traditional follows unchanged: a model boundary anchor, not user-facing wording.
     "zh-TW": """你是一個使用者迴避意圖判定專家。
 
 ======以下为用户最近消息======
