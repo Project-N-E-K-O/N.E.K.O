@@ -3114,6 +3114,12 @@
         }
     }
 
+    function handleBubbleTextSetting() {
+        if (syncEnabledFromSettings()) {
+            handleChatFolded();
+        }
+    }
+
     function handleChatWindowState(detail) {
         chatWindow.known = true;
         chatWindow.available = detail.available !== false;
@@ -3195,9 +3201,12 @@
         window.addEventListener('neko-avatar-reaction-bubble-setting-changed', function (event) {
             handleSettingChanged(event.detail || {});
         });
-        window.addEventListener('neko-avatar-bubble-text-setting-changed', function () {
-            if (syncEnabledFromSettings()) {
-                handleChatFolded();
+        window.addEventListener('neko-avatar-bubble-text-setting-changed', handleBubbleTextSetting);
+        // 在别的窗口里拨的（桌面端的设置是另一个窗口）只有这一个通知
+        window.addEventListener('neko:settings-changed', function (event) {
+            var detail = event.detail || {};
+            if (detail.external === true && detail.key === 'avatarBubbleTextEnabled') {
+                handleBubbleTextSetting();
             }
         });
         window.addEventListener('neko-compact-caption-update', function (event) {

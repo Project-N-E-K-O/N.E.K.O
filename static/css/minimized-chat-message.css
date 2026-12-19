@@ -136,12 +136,19 @@
 }
 
 /* ---------- 她的话 ---------- */
-/* 高度不够时先让她的话缩（在自己卡片里滚），缩到头了才轮到使魔那一块 */
+/* 高度不够时先让她的话缩（在自己卡片里滚），缩到只剩一行才轮到使魔那一块 */
 .neko-minimized-card-copy {
     display: flex;
     flex: 0 99999 auto;
-    min-height: 0;
+    min-height: calc(1lh + var(--nk-s-3) + 13px);   /* 不算描边：它画出来多粗看屏幕，算多了一行字的气泡会凭空高出一截 */
     padding: var(--nk-s-3) var(--nk-s-5) 13px;
+}
+
+/* 卡片和正文用同一份字号行高：卡片的 1lh 就是正文的一行（主题包给的行高可能不带单位，不能直接拿来算） */
+.neko-minimized-card-copy,
+.neko-minimized-message-frame .neko-minimized-message-copy {
+    font-size: var(--nts-font-size, var(--nk-fs-lg));
+    line-height: var(--nts-line-height, 26px);
 }
 
 .neko-minimized-message-frame .neko-minimized-message-copy {
@@ -155,8 +162,6 @@
     overflow-wrap: anywhere;
     scrollbar-width: none;
     user-select: text;
-    font-size: var(--nts-font-size, var(--nk-fs-lg));
-    line-height: var(--nts-line-height, 26px);
     letter-spacing: var(--nk-track);
 }
 

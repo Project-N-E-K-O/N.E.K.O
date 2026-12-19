@@ -343,7 +343,11 @@ test('closing the chat window altogether counts as folding it', async (t) => {
     assert.equal(page.writing(), false);
 });
 
-test('switching the words on picks up the reply that is still going', async (t) => {
+test('switching the words on picks up the reply that is still going, also from another window', async (t) => {
+  for (const tell of [
+    (page) => page.fire('neko-avatar-bubble-text-setting-changed', { enabled: true }),
+    (page) => page.fire('neko:settings-changed', { key: 'avatarBubbleTextEnabled', value: true, ok: true, external: true }),
+  ]) {
     const page = await ready(t, { face: false, text: false });
     page.fire('neko-assistant-turn-start', { turnId: 't1' });
     page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
@@ -352,8 +356,9 @@ test('switching the words on picks up the reply that is still going', async (t) 
     await page.clock.run(1000);
     assert.equal(page.visible(), false);
     page.w.avatarBubbleTextEnabled = true;
-    page.fire('neko-avatar-bubble-text-setting-changed', { enabled: true });
+    tell(page);
     assert.equal(page.writing(), true);
+  }
 });
 
 test('words that arrive after a pause are written one by one, not all at once', async (t) => {

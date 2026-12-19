@@ -383,18 +383,24 @@ def test_the_pointer_can_travel_along_the_yarn(page: Page):
     assert page.evaluate("() => document.querySelector('.neko-minimized-message-frame').hasAttribute('data-preview-open')")
 
 
-@pytest.mark.parametrize("text", ["", TWO_LINES])
-def test_a_low_window_lets_the_helpers_rows_scroll(page: Page, text):
+# A theme package gives its line height without a unit.
+@pytest.mark.parametrize("theme_package", ["", ":root { --nts-font-size: 15px; --nts-line-height: 1.6; }"])
+@pytest.mark.parametrize("text", ["", TWO_LINES, LONG])
+def test_a_low_window_lets_the_helpers_rows_scroll(page: Page, text, theme_package):
     rows_overflow = """() => {
         const rows = document.querySelector('.neko-minimized-tasks');
         rows.scrollTop = 9999;
         const last = rows.lastElementChild.getBoundingClientRect(), seen = rows.getBoundingClientRect();
         return { scrolls: rows.scrollTop > 0, lastInside: last.bottom <= seen.bottom + 1, overflow: getComputedStyle(rows).overflowY };
     }"""
-    _open_web(page, text, size=(480, 300), ball_at=(200, 146), tasks=TASKS)
+    _open_web(page, text, size=(480, 300), ball_at=(200, 146), tasks=TASKS, theme_package=theme_package)
     tasks = page.evaluate("() => { const r = document.querySelector('.neko-minimized-card-tasks').getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }")
     assert tasks["top"] >= 0 and tasks["bottom"] <= 300, tasks
     assert page.evaluate(rows_overflow) == {"scrolls": True, "lastInside": True, "overflow": "auto"}
+    if text:
+        # One line of her words stays readable.
+        m = page.evaluate(MEASURE)
+        assert m["card"]["top"] >= 0 and abs(m["copy"]["height"] - m["lineHeight"]) <= 3, m
 
 
 def test_the_helpers_rows_are_not_a_scrolling_box_when_they_fit(page: Page, host):
