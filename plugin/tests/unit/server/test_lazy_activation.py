@@ -2044,7 +2044,7 @@ async def _until_queued_for_the_operation_lock(waiters: int) -> None:
 
 
 _LOST_STANDBY = {
-    "llm_tool": lambda service, pid, pdir: _gain_llm_tool(service, pid, pdir),
+    "llm_tool": _gain_llm_tool,
     "custom_event": lambda service, pid, _pdir: _change_meta(service, pid, has_custom_events=True),
     "local_service": lambda service, pid, _pdir: _change_meta(service, pid, service={"enabled": True}),
     "always_active": lambda service, pid, _pdir: _change_meta(service, pid, runtime_activation="always"),
@@ -2129,7 +2129,7 @@ async def test_idle_frozen_plugin_that_outgrows_standby_is_started(
         ),
         pytest.param(
             lambda _service, _pid, mp: mp.setattr(
-                "plugin.server.application.plugins.consent_service.denied_plugin_ids", lambda ids: set(ids)
+                "plugin.server.application.plugins.consent_service.denied_plugin_ids", set
             ),
             id="consent_denied",
         ),
