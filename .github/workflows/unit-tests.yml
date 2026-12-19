@@ -14,8 +14,8 @@ name: Unit Tests
 # Two layers, because the full suite outgrew the PR loop:
 #
 # * Full suite, after merge only. `Unit pytest (Windows)` runs every unmarked
-#   file (~1470 files, ~57k tests): 28-32 minutes of pytest, ~41 minutes per
-#   job. Nobody waited for it on a PR any more, so it was a gate in name only
+#   file (2026-12-19: ~2010 files, ~80k tests): 60-68 minutes of pytest, 65-72
+#   minutes per job. Nobody waited for it on a PR any more, so it was a gate in name only
 #   and sat red on main unnoticed. It now runs on push to main and on demand.
 #   When it fails, main-red-reporter.yml opens (or updates) a `main-red`
 #   issue naming the failed tests and every commit since the last green run,
@@ -64,11 +64,12 @@ jobs:
     # platform. It is also where the command-line length limit that silently
     # broke the cat-mind harness lives, so the guard against it stays honest.
     runs-on: windows-latest
-    # The suite alone takes 28-32 minutes here and the job ~41; the `--lf`
-    # re-run after a failure may add up to its own 15-minute cap. Nothing waits
-    # on this job any more, so the ceiling only has to stop a hung run without
-    # cutting a slow runner off in the middle of the re-run.
-    timeout-minutes: 75
+    # On 2026-12-19 the suite took 60-68 minutes here and the job 65-72; the
+    # `--lf` re-run after a failure may add up to its own 15-minute cap. Nothing
+    # waits on this job, so the ceiling only has to stop a hung run without
+    # cutting a slow runner off in the middle of the suite or the re-run. At 75 it
+    # did: a run on a slower runner was cancelled at 95% with nothing wrong (#5036).
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -145,6 +146,11 @@ jobs:
         # workers while preserving coverage of the remaining unit suite.
         # Keep fixtures outside the checkout: source scanners must not read
         # generated test files, and storage tests need paths outside the project.
+        #
+        # `auto` counts physical cores and starts 2 workers on this runner. -n 4
+        # is not worth it here: the same suite with -n 4 (random-order-tests.yml)
+        # takes no less time, and its failures are mostly tests that ran out of a
+        # short wait while four workers shared two cores.
         #
         # The related shards below must run with the same options and the same
         # -m expression; test_select_related_tests.py checks they agree.
@@ -519,6 +525,17 @@ jobs:
       - name: Run plugin-manager boot e2e suite
         # 25 条：布局几何 14 + 适配器 surface 2 + 启动壳/主题/Element Plus 等 9。
         run: npm run test:boot:e2e --workspace=frontend/plugin-manager
+
+      - name: Upload what the failed e2e tests left
+        # The page as it was when a test failed (error-context.md). The log names
+        # only the failure, and #5036 hung once without leaving anything to look at.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-manager-boot-e2e-results
+          path: frontend/plugin-manager/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   react-neko-chat-checks:
     name: React chat typecheck & vitest

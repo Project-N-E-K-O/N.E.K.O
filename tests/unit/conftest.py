@@ -398,6 +398,35 @@ def _no_real_geoip_probe(monkeypatch):
     )
 
 
+@pytest.fixture
+def no_sibling_services(monkeypatch):
+    """Refuse calls to the memory server and the agent server at once.
+
+    Saving the API settings tells both that the settings changed. Neither runs in
+    a unit test, and Windows takes about two seconds to report a connection that
+    nobody accepts: every save waited four seconds for an answer these tests do
+    not look at. The calls still fail the way they do without the fixture, with
+    ``ConnectError``. On a developer's machine it also keeps the tests from telling
+    the N.E.K.O that runs there.
+
+    Opt in with ``pytestmark = pytest.mark.usefixtures("no_sibling_services")``;
+    not for tests that start one of the two servers themselves.
+    """
+    import httpx
+
+    import config
+
+    real_send = httpx.AsyncHTTPTransport.handle_async_request
+
+    async def send(self, request):
+        ports = {config.MEMORY_SERVER_PORT, config.TOOL_SERVER_PORT}
+        if request.url.host in {"127.0.0.1", "localhost"} and request.url.port in ports:
+            raise httpx.ConnectError("no sibling service in this test", request=request)
+        return await real_send(self, request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+
+
 @pytest.fixture(autouse=True)
 def _reset_theater_activity():
     """Keep the in-memory theater activity signal from leaking between tests."""
