@@ -23,6 +23,8 @@ def test_crop_recapture_annotation_and_pin(page: Page, standalone: bool) -> None
     page.set_viewport_size({"width": 800, "height": 600})
     page.set_content("<!doctype html><meta charset='utf-8'><body></body>")
     page.add_style_tag(path=str(ROOT / "static/css/index.css"))
+    # index.css pulls this in with @import, which an inlined style tag cannot resolve.
+    page.add_style_tag(path=str(ROOT / "static/css/crop-overlay.css"))
     if standalone:
         page.add_script_tag(path=str(ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js"))
     else:

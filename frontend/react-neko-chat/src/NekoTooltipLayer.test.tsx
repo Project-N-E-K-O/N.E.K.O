@@ -212,11 +212,11 @@ describe('NekoTooltipLayer', () => {
     }
   });
 
-  it('keeps one restrained frosted tooltip style (the compact drawer reuses it, no wheel-only bubble)', () => {
+  it('keeps one solid tooltip style (the compact drawer reuses it, no wheel-only bubble)', () => {
     const genericRule = chatStyles.match(/\.neko-chat-tooltip\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
 
-    expect(genericRule).toContain('border-radius: 10px');
-    expect(genericRule).toContain('backdrop-filter: blur(16px)');
+    expect(genericRule).toContain('border-radius: var(--nk-r-row)');
+    expect(genericRule).not.toContain('backdrop-filter:');
     expect(chatStyles).not.toContain('.compact-input-tool-tooltip');
   });
 

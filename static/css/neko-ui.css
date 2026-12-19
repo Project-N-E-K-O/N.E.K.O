@@ -2114,6 +2114,7 @@ body.nk-standalone-page,
 .nk-popup--sm { padding: 16px 14px 14px; border-radius: var(--nts-modal-radius, var(--nk-r-popup)); }
 .nk-popup__head { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; padding: 0 4px 14px 8px; }
 .nk-popup--sm > .nk-popup__head { padding: 0 8px 12px 6px; }
+.nk-popup--sm > .nk-popup__body { padding: 14px 16px; }
 .nk-popup__head > .nk-star { width: 18px; height: 18px; }
 .nk-popup__title { flex: 1 1 auto; min-width: 0; margin: 0; color: inherit; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
 .nk-popup__close {
@@ -2125,7 +2126,7 @@ body.nk-standalone-page,
 .nk-popup__close:hover { background: var(--nk-glass-raise); border-color: var(--nk-line); color: var(--nk-ink); box-shadow: var(--nk-hover-ring); }
 .nk-popup__close:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-popup__close:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; box-shadow: none; }
-.nk-popup__body { flex: 0 1 auto; min-height: 0; margin: 0; padding: 14px 18px; border-radius: var(--nk-r-card); overflow: hidden auto; overflow-wrap: anywhere; overscroll-behavior: contain; color: var(--nts-modal-text, var(--nk-ink)); }
+.nk-popup__body { box-sizing: border-box; flex: 0 1 auto; min-height: 0; margin: 0; padding: 14px 18px; border-radius: var(--nk-r-card); overflow: hidden auto; overflow-wrap: anywhere; overscroll-behavior: contain; color: var(--nts-modal-text, var(--nk-ink)); }
 .nk-popup__say { margin: 14px 8px 0; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-track); overflow-wrap: anywhere; }
 .nk-popup__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: none; padding: 14px 6px 0; }
 /* 一行「名字……状态」，行与行之间只用细线 */

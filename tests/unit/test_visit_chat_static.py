@@ -48,6 +48,7 @@ SUBMIT = ROOT / "static" / "app" / "app-react-chat-window" / "message-bundle-act
 SCHEMA = ROOT / "frontend" / "react-neko-chat" / "src" / "message-schema.ts"
 BLOCK_VIEW = ROOT / "frontend" / "react-neko-chat" / "src" / "MessageBlockView.tsx"
 INDEX_CSS = ROOT / "static" / "css" / "index.css"
+DIALOGS_CSS = ROOT / "static" / "css" / "visit-dialogs.css"
 PERSONA_WINDOW_CSS = ROOT / "static" / "css" / "visit_persona_window.css"
 PERSONA_TEMPLATE = ROOT / "templates" / "visit_persona.html"
 TEMPLATES = (ROOT / "templates" / "index.html", ROOT / "templates" / "chat.html")
@@ -749,7 +750,9 @@ def test_visit_dialog_owns_compact_input_until_it_closes():
     assert "state.count += 1;" in lease and "state.count = Math.max(0, state.count - 1);" in lease
     assert "if (state.count === 0)" in lease
 
-    css = _read(INDEX_CSS)
+    css = _read(DIALOGS_CSS)
+    for template in TEMPLATES:
+        assert "/static/css/visit-dialogs.css?v=" in _read(template), template.name
     overlay = re.search(r"\.visit-dialog-overlay\s*\{([^}]*)\}", css, re.S)
     dialog = re.search(r"\.visit-dialog\s*\{([^}]*)\}", css, re.S)
     assert overlay and "background: transparent" in overlay.group(1)
@@ -801,7 +804,7 @@ def test_persona_panel_owns_compact_input_and_has_no_dim_backdrop():
     assert "window.__nekoAcquireForceInteractiveLease" in lease
     assert "window.__nekoForceInteractiveLeaseState" in lease
 
-    css = _read(INDEX_CSS)
+    css = _read(DIALOGS_CSS)
     overlay = re.search(r"\.modal-overlay\.visit-persona-overlay\s*\{([^}]*)\}", css, re.S)
     dialog = re.search(r"\.visit-persona-overlay \.visit-persona\s*\{([^}]*)\}", css, re.S)
     assert overlay and "background: transparent" in overlay.group(1)

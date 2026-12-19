@@ -87,173 +87,6 @@
         }
     }
 
-    function ensureStyles() {
-        if (document.getElementById('avatar-multiscreen-drag-hint-style')) return;
-
-        const style = document.createElement('style');
-        style.id = 'avatar-multiscreen-drag-hint-style';
-        style.textContent = `
-            @keyframes avatarMultiscreenDragHintDropIn {
-                from {
-                    opacity: 0;
-                    transform: translate(-50%, -16px);
-                }
-                to {
-                    opacity: 1;
-                    transform: translate(-50%, 0);
-                }
-            }
-            #avatar-multiscreen-drag-hint {
-                position: fixed;
-                left: 50%;
-                top: calc(env(safe-area-inset-top, 0px) + 16px);
-                z-index: 100001;
-                isolation: isolate;
-                width: min(430px, calc(100vw - 28px));
-                box-sizing: border-box;
-                display: grid;
-                gap: 10px;
-                overflow: hidden;
-                padding: 18px 18px 14px;
-                border-radius: 20px;
-                border: 1px solid rgba(98, 160, 217, 0.24);
-                background:
-                    radial-gradient(circle at 10% 8%, rgba(111, 194, 255, 0.16), transparent 118px),
-                    radial-gradient(circle at 100% 0%, rgba(255, 221, 145, 0.16), transparent 108px),
-                    linear-gradient(180deg, rgba(251, 254, 255, 0.98), rgba(239, 248, 255, 0.98));
-                color: #14385d;
-                box-shadow:
-                    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-                    0 24px 80px rgba(37, 91, 143, 0.2);
-                font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
-                pointer-events: auto;
-                opacity: 0;
-                transform: translate(-50%, -16px);
-                transition: opacity 0.22s cubic-bezier(0.1, 0.9, 0.2, 1),
-                    transform 0.22s cubic-bezier(0.1, 0.9, 0.2, 1);
-                animation: avatarMultiscreenDragHintDropIn 0.22s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
-            }
-            #avatar-multiscreen-drag-hint.avatar-multiscreen-drag-hint-visible {
-                opacity: 1;
-                transform: translate(-50%, 0);
-            }
-            /* The desktop shell translates body by the crop offset. Use the
-               part of the native viewport that is still on the display. */
-            html.neko-niri-pet-physical-crop #avatar-multiscreen-drag-hint {
-                --crop-left: calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px);
-                --crop-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
-                --visible-left: max(0px, var(--crop-left));
-                --visible-top: max(0px, var(--crop-top));
-                --visible-right: min(var(--neko-niri-pet-virtual-width, 100vw), calc(var(--crop-left) + 100vw));
-                --visible-bottom: min(var(--neko-niri-pet-virtual-height, 100vh), calc(var(--crop-top) + 100vh));
-                left: calc((var(--visible-left) + var(--visible-right)) / 2);
-                top: calc(var(--visible-top) + env(safe-area-inset-top, 0px) + 16px);
-                width: min(430px, calc(var(--visible-right) - var(--visible-left) - 28px));
-                max-height: calc(var(--visible-bottom) - var(--visible-top) - env(safe-area-inset-top, 0px) - 32px);
-                overflow-y: auto;
-                overscroll-behavior: contain;
-                overflow-wrap: anywhere;
-            }
-            html.neko-avatar-drag-hint-toast #avatar-multiscreen-drag-hint {
-                top: 0;
-                left: 0;
-                width: 100%;
-                max-height: var(--avatar-drag-hint-max-height);
-                overflow-y: auto;
-                overflow-wrap: anywhere;
-                animation: none;
-                transform: none;
-            }
-            #avatar-multiscreen-drag-hint::before {
-                content: "";
-                position: absolute;
-                inset: -16px;
-                z-index: 0;
-                opacity: 0.14;
-                pointer-events: none;
-                background-image:
-                    url("/static/icons/paw_ui.png"),
-                    url("/static/icons/paw_ui.png"),
-                    url("/static/icons/paw_ui.png");
-                background-repeat: no-repeat;
-                background-size: 72px 54px, 50px 38px, 58px 44px;
-                background-position: 94% 12%, 12% 96%, 72% 88%;
-            }
-            html.neko-niri-pet-physical-crop #avatar-multiscreen-drag-hint::before,
-            html.neko-avatar-drag-hint-toast #avatar-multiscreen-drag-hint::before {
-                inset: 0;
-            }
-            #avatar-multiscreen-drag-hint > * {
-                position: relative;
-                z-index: 1;
-            }
-            #avatar-multiscreen-drag-hint .avatar-multiscreen-drag-hint-title {
-                font-size: 15px;
-                line-height: 1.35;
-                font-weight: 800;
-                margin: 0;
-                color: #14385d;
-            }
-            #avatar-multiscreen-drag-hint .avatar-multiscreen-drag-hint-body {
-                font-size: 13px;
-                line-height: 1.62;
-                color: rgba(43, 73, 103, 0.72);
-                margin: 0;
-            }
-            #avatar-multiscreen-drag-hint .avatar-multiscreen-drag-hint-actions {
-                display: flex;
-                gap: 8px;
-                justify-content: flex-end;
-                flex-wrap: wrap;
-                margin-top: 2px;
-            }
-            #avatar-multiscreen-drag-hint button {
-                min-height: 34px;
-                padding: 0 16px;
-                border: 1px solid rgba(96, 159, 216, 0.24);
-                border-radius: 999px;
-                font-size: 12px;
-                line-height: 1;
-                cursor: pointer;
-                white-space: nowrap;
-                font-weight: 800;
-                transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
-            }
-            html.neko-niri-pet-physical-crop #avatar-multiscreen-drag-hint button,
-            html.neko-avatar-drag-hint-toast #avatar-multiscreen-drag-hint button {
-                max-width: 100%;
-                min-width: 0;
-                line-height: 1.2;
-                white-space: normal;
-            }
-            #avatar-multiscreen-drag-hint button:hover {
-                transform: translateY(-1px);
-                border-color: rgba(59, 140, 221, 0.42);
-                box-shadow: 0 10px 24px rgba(49, 114, 175, 0.12);
-            }
-            #avatar-multiscreen-drag-hint button:active {
-                transform: translateY(0);
-            }
-            #avatar-multiscreen-drag-hint .avatar-multiscreen-drag-hint-ack {
-                border-color: rgba(255, 255, 255, 0.62);
-                background: linear-gradient(135deg, rgba(76, 169, 255, 0.94), rgba(47, 150, 242, 0.92));
-                color: #f8fbff;
-                box-shadow: 0 14px 28px rgba(47, 143, 233, 0.22);
-            }
-            #avatar-multiscreen-drag-hint .avatar-multiscreen-drag-hint-ack:hover {
-                background: linear-gradient(135deg, rgba(65, 159, 248, 0.98), rgba(40, 139, 229, 0.96));
-            }
-            #avatar-multiscreen-drag-hint .avatar-multiscreen-drag-hint-never {
-                background: rgba(244, 250, 255, 0.92);
-                color: #145287;
-            }
-            #avatar-multiscreen-drag-hint .avatar-multiscreen-drag-hint-never:hover {
-                background: rgba(255, 255, 255, 0.96);
-            }
-        `;
-        document.head.appendChild(style);
-    }
-
     function removePrompt() {
         const prompt = document.getElementById('avatar-multiscreen-drag-hint');
         if (prompt) prompt.remove();
@@ -284,45 +117,50 @@
     }
 
     function mountPrompt(text, onAck, onNever) {
-        ensureStyles();
-
+        // 样子和位置在 static/css/home-notices.css（首页页内、桌面端独立小窗共用）
         const prompt = document.createElement('div');
         prompt.id = 'avatar-multiscreen-drag-hint';
+        prompt.className = 'nk-popup nk-popup--sm nk-glass--sky nk-surface-enter';
         prompt.setAttribute('role', 'status');
         prompt.setAttribute('aria-live', 'polite');
 
+        const head = document.createElement('div');
+        head.className = 'nk-popup__head';
+        const star = document.createElement('i');
+        star.className = 'nk-star nk-star--mark';
+        star.setAttribute('aria-hidden', 'true');
         const title = document.createElement('p');
-        title.className = 'avatar-multiscreen-drag-hint-title';
+        title.className = 'nk-popup__title avatar-multiscreen-drag-hint-title';
         title.textContent = text.title;
 
         const body = document.createElement('p');
-        body.className = 'avatar-multiscreen-drag-hint-body';
+        body.className = 'nk-card nk-popup__body avatar-multiscreen-drag-hint-body';
         body.textContent = text.body;
 
         const actions = document.createElement('div');
-        actions.className = 'avatar-multiscreen-drag-hint-actions';
+        actions.className = 'nk-popup__foot avatar-multiscreen-drag-hint-actions';
 
         const neverButton = document.createElement('button');
         neverButton.type = 'button';
-        neverButton.className = 'avatar-multiscreen-drag-hint-never';
+        neverButton.className = 'nk-btn nk-btn--ghost nk-btn--sm avatar-multiscreen-drag-hint-never';
+        neverButton.setAttribute('data-nk-ghost-exit', 'true');
         neverButton.textContent = text.never;
         neverButton.addEventListener('click', onNever);
 
         const ackButton = document.createElement('button');
         ackButton.type = 'button';
-        ackButton.className = 'avatar-multiscreen-drag-hint-ack';
+        ackButton.className = 'nk-btn nk-btn--primary nk-btn--sm avatar-multiscreen-drag-hint-ack';
         ackButton.textContent = text.ack;
         ackButton.addEventListener('click', onAck);
 
         actions.appendChild(neverButton);
         actions.appendChild(ackButton);
-        prompt.appendChild(title);
+        head.appendChild(star);
+        head.appendChild(title);
+        prompt.appendChild(head);
         prompt.appendChild(body);
         prompt.appendChild(actions);
         document.body.appendChild(prompt);
-        requestAnimationFrame(function () {
-            prompt.classList.add('avatar-multiscreen-drag-hint-visible');
-        });
         return prompt;
     }
 

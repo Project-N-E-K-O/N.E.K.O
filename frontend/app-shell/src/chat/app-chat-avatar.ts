@@ -1228,12 +1228,15 @@ export function init(): void {
 
             function initLayout() {
                 // 计算可用宽度：需扣除控制面板宽度、弹窗 padding/border
-                // popup max-width: calc(100vw - 24px), padding: 14px×2, border: 1px×2
+                // popup max-width: calc(100vw - 24px)
                 var controlsEl = popup.querySelector<HTMLElement>('.avatar-cropper-controls');
                 var controlsWidth = controlsEl ? controlsEl.offsetWidth : 0;
                 var areaEl = wrap.parentElement;
                 var areaGap = areaEl ? (parseFloat(getComputedStyle(areaEl).gap) || 0) : 0;
-                var popupContentW = window.innerWidth - 24 - 28 - 2;
+                var popupStyle = getComputedStyle(popup);
+                var popupChrome = [popupStyle.paddingLeft, popupStyle.paddingRight, popupStyle.borderLeftWidth, popupStyle.borderRightWidth]
+                    .reduce(function (sum, value) { return sum + (parseFloat(value) || 0); }, 0);
+                var popupContentW = window.innerWidth - 24 - popupChrome;
                 var maxW = Math.min(360, popupContentW - controlsWidth - areaGap);
                 if (maxW < MIN_SIZE) maxW = MIN_SIZE;
                 var maxH = Math.max(1, Math.min(360, window.innerHeight - 180));

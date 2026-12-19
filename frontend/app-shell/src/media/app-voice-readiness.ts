@@ -98,6 +98,7 @@ export function init(): void {
         const closingChildren = new WeakSet<Child>();
         const bridge = root.nekoVoiceEnrollment;
         let panel: HTMLElement | null = null;
+        let mark: HTMLSpanElement;
         let label: HTMLSpanElement;
         let retry: HTMLButtonElement;
         let restart: HTMLButtonElement;
@@ -148,6 +149,17 @@ export function init(): void {
             document.documentElement.removeAttribute('data-voice-session-activation-state');
             render();
         }
+        // 左边那颗圆记号跟着状态走；登记表没加载时是样式表画的粉肉垫
+        function paintMark() {
+            if (!activation || !window.NekoIcons || typeof window.NekoIcons.create !== 'function') return;
+            const [kind, icon] = restartRequired || activation.state === 'unavailable' ? ['warn', 'warning']
+                : activation.state === 'active' ? ['success', 'check-circle']
+                    : activation.state === 'waiting' ? ['info', 'wave'] : ['busy', 'spinner'];
+            if (mark.getAttribute('data-kind') === kind) return;
+            mark.textContent = '';
+            mark.setAttribute('data-kind', kind);
+            mark.appendChild(window.NekoIcons.create(icon));
+        }
         function render() {
             if (!panel) return;
             panel.hidden = !activation || S.isRecording !== true || ['disabled', 'closed'].includes(activation.state);
@@ -164,6 +176,7 @@ export function init(): void {
             }
             if (activation.reason && activation.state === 'unavailable') label.textContent += ' — ' + t('voiceIdentity.activationReason_' + activation.reason, t('voiceIdentity.activationRepair', 'Check resources and retry voice activation.'));
             if (restartRequired) label.textContent = t('voiceIdentity.activationRestartRequired', 'Close and reopen the microphone to start a new voice session.');
+            paintMark();
             retry.hidden = restartRequired || activation.state !== 'unavailable';
             restart.hidden = true;
             retry.textContent = t('voiceIdentity.activationRetry', 'Retry activation');
@@ -171,11 +184,12 @@ export function init(): void {
         }
         function mount() {
             panel = document.createElement('aside');
-            panel.className = 'voice-session-readiness';
+            panel.className = 'voice-session-readiness nk-glass--sky';
             panel.hidden = true;
             panel.setAttribute('aria-label', t('voiceIdentity.activationTitle', 'Voice activation'));
-            label = document.createElement('span'); label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite');
-            retry = document.createElement('button'); retry.type = 'button'; retry.textContent = t('voiceIdentity.activationRetry', 'Retry activation');
+            mark = document.createElement('span'); mark.className = 'neko-notice-mark'; mark.setAttribute('aria-hidden', 'true');
+            label = document.createElement('span'); label.className = 'voice-session-readiness__text'; label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite');
+            retry = document.createElement('button'); retry.type = 'button'; retry.className = 'nk-btn nk-btn--secondary nk-btn--sm'; retry.textContent = t('voiceIdentity.activationRetry', 'Retry activation');
             retry.addEventListener('click', async () => {
                 if (!activation || !S.isRecording || restartRequired) return;
                 const current = activation;
@@ -191,8 +205,8 @@ export function init(): void {
                 } }
                 finally { if (retryOperation === ownedRetry) { retryOperation = null; retry.disabled = false; } }
             });
-            restart = document.createElement('button'); restart.type = 'button'; restart.hidden = true;
-            panel.append(label, retry, restart);
+            restart = document.createElement('button'); restart.type = 'button'; restart.className = 'nk-btn nk-btn--secondary nk-btn--sm'; restart.hidden = true;
+            panel.append(mark, label, retry, restart);
             document.body.appendChild(panel);
         }
         async function register(recording: boolean) {

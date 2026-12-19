@@ -6,6 +6,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>N.E.K.O. Toast</title>
     {% if is_avatar_drag_hint %}
+    <!-- 多屏拖动提示的独立小窗：样子和首页页内那张共用 home-notices.css，主题跟着 theme-manager 走 -->
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/neko-notices.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/home-notices.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
     <style>
         html, body { margin: 0; overflow: hidden; background: transparent; pointer-events: none; }
     </style>

@@ -27,6 +27,7 @@ HOME_HEAD = (
     "<link rel='stylesheet' href='/static/css/index.css'>"
     "<link rel='stylesheet' href='/static/css/dark-mode.css'>"
     "<link rel='stylesheet' href='/static/css/neko-ui.css'>"
+    "<link rel='stylesheet' href='/static/css/visit-dialogs.css'>"
     "<script src='/static/neko-ui.js'></script>"
 )
 HOSTS = {

@@ -218,9 +218,12 @@ export function init(): void {
             + 'v=' + encodeURIComponent(exportPreviewAssetVersion);
     }
 
+    function buildStylesheetHtml(path: string) {
+        return '<link rel="stylesheet" href="' + getVersionedExportAssetUrl(path) + '">';
+    }
+
     function buildWindowControlCssHtml() {
-        return '<link rel="stylesheet" href="'
-            + getVersionedExportAssetUrl('/static/css/window_controls.css') + '">';
+        return buildStylesheetHtml('/static/css/window_controls.css');
     }
 
     function buildWindowControlScriptHtml() {
@@ -1379,8 +1382,15 @@ export function init(): void {
             && document.documentElement.getAttribute('data-theme') === 'dark';
     }
 
+    // 同一种底上的哪套配色（样式库的 data-nk-palette）；默认配色没有这个属性
+    function getPreviewPalette(): string {
+        return document.documentElement && document.documentElement.getAttribute('data-nk-palette') || '';
+    }
+
     function getPreviewThemeAttributesHtml() {
-        return isDarkTheme() ? ' data-theme="dark" class="dark"' : ' data-theme="light"';
+        var palette = getPreviewPalette();
+        return (isDarkTheme() ? ' data-theme="dark" class="dark"' : ' data-theme="light"')
+            + (palette ? ' data-nk-palette="' + escapeHtml(palette) + '"' : '');
     }
 
     function applyPreviewThemeToDocument(doc: Document) {
@@ -1392,6 +1402,9 @@ export function init(): void {
             doc.documentElement.setAttribute('data-theme', 'light');
             doc.documentElement.classList.remove('dark');
         }
+        var palette = getPreviewPalette();
+        if (palette) doc.documentElement.setAttribute('data-nk-palette', palette);
+        else doc.documentElement.removeAttribute('data-nk-palette');
     }
 
     // Canvas helpers: wrap text to a max width and return array of lines.
@@ -2872,12 +2885,11 @@ export function init(): void {
         panel.setAttribute('aria-modal', 'true');
 
         var header = doc.createElement('div');
-        header.className = 'chat-export-preview-header container-header';
+        header.className = 'chat-export-preview-header nk-page-header';
 
         var title = doc.createElement('h2');
-        title.className = 'chat-export-preview-title';
+        title.className = 'chat-export-preview-title nk-page-header__title';
         title.textContent = translateLabel('chat.exportPreviewTitle', 'Export Preview');
-        title.setAttribute('data-text', title.textContent);
 
         var summary = doc.createElement('div');
         summary.className = 'chat-export-preview-summary';
@@ -2937,24 +2949,24 @@ export function init(): void {
         }
 
         var selectionSection = doc.createElement('div');
-        selectionSection.className = 'chat-export-selection-section';
+        selectionSection.className = 'chat-export-selection-section nk-card';
 
         var selectionToolbar = doc.createElement('div');
         selectionToolbar.className = 'chat-export-selection-toolbar';
 
         var selectAllButton = doc.createElement('button');
         selectAllButton.type = 'button';
-        selectAllButton.className = 'chat-export-selection-tool';
+        selectAllButton.className = 'chat-export-selection-tool nk-btn nk-btn--secondary nk-btn--sm';
         selectAllButton.textContent = translateLabel('chat.exportSelectAll', 'Select All');
 
         var selectNoneButton = doc.createElement('button');
         selectNoneButton.type = 'button';
-        selectNoneButton.className = 'chat-export-selection-tool';
+        selectNoneButton.className = 'chat-export-selection-tool nk-btn nk-btn--secondary nk-btn--sm';
         selectNoneButton.textContent = translateLabel('chat.exportSelectNone', 'Clear');
 
         var selectInvertButton = doc.createElement('button');
         selectInvertButton.type = 'button';
-        selectInvertButton.className = 'chat-export-selection-tool';
+        selectInvertButton.className = 'chat-export-selection-tool nk-btn nk-btn--secondary nk-btn--sm';
         selectInvertButton.textContent = translateLabel('chat.exportSelectInvert', 'Invert');
 
         selectionToolbar.appendChild(selectAllButton);
@@ -2971,7 +2983,7 @@ export function init(): void {
         controls.className = 'chat-export-preview-controls';
 
         var formatGroup = doc.createElement('div');
-        formatGroup.className = 'chat-export-format-group';
+        formatGroup.className = 'chat-export-format-group nk-seg';
         controls.appendChild(formatGroup);
 
         var imageOptions = doc.createElement('div');
@@ -3005,17 +3017,17 @@ export function init(): void {
 
         var copyButton = doc.createElement('button');
         copyButton.type = 'button';
-        copyButton.className = 'chat-export-preview-action chat-export-preview-action-copy';
+        copyButton.className = 'chat-export-preview-action chat-export-preview-action-copy nk-btn nk-btn--secondary';
         copyButton.textContent = translateLabel('chat.copyToClipboard', 'Copy to Clipboard');
 
         var openWindowButton = doc.createElement('button');
         openWindowButton.type = 'button';
-        openWindowButton.className = 'chat-export-preview-action chat-export-preview-action-open';
+        openWindowButton.className = 'chat-export-preview-action chat-export-preview-action-open nk-btn nk-btn--secondary';
         openWindowButton.textContent = translateLabel('chat.previewOpenWindow', 'Open In Window');
 
         var downloadButton = doc.createElement('button');
         downloadButton.type = 'button';
-        downloadButton.className = 'chat-export-preview-action chat-export-preview-action-download chat-export-preview-action-primary';
+        downloadButton.className = 'chat-export-preview-action chat-export-preview-action-download chat-export-preview-action-primary nk-btn nk-btn--primary';
         downloadButton.textContent = translateText('chat.confirmExportAs', 'Export {{format}}', {
             format: translateLabel('chat.exportFormatImage', 'Image')
         });
@@ -3118,7 +3130,6 @@ export function init(): void {
             syncPinButtonLocale(pinButton);
             setWindowControlButtonLabel(minimizeButton, 'common.minimize', 'Minimize');
             title.textContent = translateLabel('chat.exportPreviewTitle', 'Export Preview');
-            title.setAttribute('data-text', title.textContent);
             modal.frame.setAttribute('title', translateLabel('chat.exportPreviewTitle', 'Export Preview'));
             previewImage.alt = translateLabel('chat.exportPreviewTitle', 'Export Preview');
             selectAllButton.textContent = translateLabel('chat.exportSelectAll', 'Select All');
@@ -3319,12 +3330,24 @@ export function init(): void {
             body.appendChild(meta);
             body.appendChild(preview);
 
+            // 勾选框的样子（盖爪印）由样式库画，跟在真的 checkbox 后面
+            var mark = doc.createElement('i');
+            mark.className = 'nk-pawmark';
+            mark.setAttribute('aria-hidden', 'true');
+
             row.appendChild(checkbox);
+            row.appendChild(mark);
             row.appendChild(body);
             modal.selectionList.appendChild(row);
         });
 
         updateSummary();
+    }
+
+    // 分段条里选中的那一段：is-active 留给旧选择器，样式库按 aria-pressed 点亮
+    function markChip(chip: HTMLButtonElement, active: boolean) {
+        chip.classList.toggle('is-active', active);
+        chip.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
 
     function renderControls() {
@@ -3343,7 +3366,7 @@ export function init(): void {
             chip.className = 'chat-export-format-chip';
             chip.dataset.formatId = format.id;
             chip.textContent = format.label;
-            if (format.id === state.exportFormat) chip.classList.add('is-active');
+            markChip(chip, format.id === state.exportFormat);
             chip.addEventListener('click', function () {
                 if (state.exportFormat === format.id) return;
                 state.exportFormat = format.id;
@@ -3357,13 +3380,13 @@ export function init(): void {
         modal.imageOptions.innerHTML = '';
         if (state.exportFormat === 'image') {
             var styleGroup = doc.createElement('div');
-            styleGroup.className = 'chat-export-style-group';
+            styleGroup.className = 'chat-export-style-group nk-seg';
             getImageExportStyles().forEach(function (style) {
                 var chip = doc.createElement('button');
                 chip.type = 'button';
                 chip.className = 'chat-export-style-chip';
                 chip.textContent = style.label;
-                if (style.id === state.imageExportStyle) chip.classList.add('is-active');
+                markChip(chip, style.id === state.imageExportStyle);
                 chip.addEventListener('click', function () {
                     if (state.imageExportStyle === style.id) return;
                     state.imageExportStyle = style.id;
@@ -3375,13 +3398,13 @@ export function init(): void {
             modal.imageOptions.appendChild(styleGroup);
 
             var formatGroup2 = doc.createElement('div');
-            formatGroup2.className = 'chat-export-image-format-group';
+            formatGroup2.className = 'chat-export-image-format-group nk-seg';
             getImageExportFormats().forEach(function (format) {
                 var chip = doc.createElement('button');
                 chip.type = 'button';
                 chip.className = 'chat-export-image-format-chip';
                 chip.textContent = format.label;
-                if (format.id === state.imageExportFormat) chip.classList.add('is-active');
+                markChip(chip, format.id === state.imageExportFormat);
                 chip.addEventListener('click', function () {
                     if (state.imageExportFormat === format.id) return;
                     state.imageExportFormat = format.id;
@@ -3554,25 +3577,12 @@ export function init(): void {
         doc.write('<!DOCTYPE html><html lang="' + escapeHtml(document.documentElement.lang || 'en') + '"' + getPreviewThemeAttributesHtml() + '><head><meta charset="utf-8">'
             + '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
             + '<title>' + escapeHtml(previewTitle) + '</title>'
-            + '<link rel="stylesheet" href="/static/css/chat_export_preview.css">'
-            + '<link rel="stylesheet" href="/static/css/index.css">'
+            + buildStylesheetHtml('/static/css/neko-ui.css')
             + buildWindowControlAssetsHtml()
-            + '<link rel="stylesheet" href="/static/css/dark-mode.css">'
-            + '<style>'
-            + 'html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f8fafc;}'
-            + 'body.chat-export-window{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding:0;padding-bottom:0;min-height:100vh;}'
-            + 'body.chat-export-window .chat-export-preview-backdrop{display:none!important;}'
-            + 'body.chat-export-window .chat-export-preview-panel{position:fixed;inset:0;top:0;left:0;transform:none;width:100vw;height:100vh;max-height:none;border-radius:0;box-shadow:none;opacity:1;background:#fff;}'
-            + 'body.chat-export-window .chat-export-preview-header.container-header{position:sticky;top:0;z-index:100;flex-shrink:0;border-bottom:0;}'
-            + 'body.chat-export-window .chat-export-preview-title{white-space:nowrap;}'
-            + 'body.chat-export-window .chat-export-preview-summary{color:rgba(255,255,255,.92);font-weight:600;text-shadow:0 1px 2px rgba(0,80,140,.24);}'
-            + 'body.chat-export-window .chat-export-preview-window-controls{margin-left:8px;}'
-            + 'body.chat-export-window .chat-export-preview-close img{pointer-events:none;}'
-            + 'body.chat-export-window .chat-export-preview-body{max-height:none;}'
-            + 'html[data-theme="dark"],html[data-theme="dark"] body.chat-export-window{background:#0f172a;color:#e2e8f0;}'
-            + 'html[data-theme="dark"] body.chat-export-window .chat-export-preview-panel{background:#1e293b;color:#e2e8f0;}'
-            + 'html[data-theme="dark"] body.chat-export-window .chat-export-preview-body,html[data-theme="dark"] body.chat-export-window .chat-export-preview-frame{background:#0f172a;}'
-            + '</style></head><body class="chat-export-window"></body></html>');
+            + buildStylesheetHtml('/static/css/neko-page.css')
+            + buildStylesheetHtml('/static/css/chat_export_preview.css')
+            + '<script src="' + getVersionedExportAssetUrl('/static/neko-ui.js') + '" defer></script>'
+            + '</head><body class="nk nk-standalone-page chat-export-window"></body></html>');
         doc.close();
         try {
             previewWindow.__nekoChatExportPreviewWindow = true;
@@ -3605,7 +3615,6 @@ export function init(): void {
             var localeHandler = function () {
                 modal.closeButton.setAttribute('aria-label', translateLabel('common.close', 'Close'));
                 modal.title.textContent = translateLabel('chat.exportPreviewTitle', 'Export Preview');
-                modal.title.setAttribute('data-text', modal.title.textContent);
                 modal.frame.setAttribute('title', translateLabel('chat.exportPreviewTitle', 'Export Preview'));
                 modal.previewImage.alt = translateLabel('chat.exportPreviewTitle', 'Export Preview');
                 modal.selectAllButton.textContent = translateLabel('chat.exportSelectAll', 'Select All');
@@ -3855,34 +3864,29 @@ export function init(): void {
         var closeLabel = escapeHtml(translateLabel('chat.previewClose', 'Close'));
         var pinLabel = escapeHtml(translateLabel('common.pinWindow', 'Pin Window'));
         var unpinLabel = escapeHtml(translateLabel('common.unpinWindow', 'Unpin Window'));
+        // 滚动条颜色随正文的文字色走：正文是要导出的文档，底色由它自己定
         var scrollbarCss = '<style>'
-            + '::-webkit-scrollbar{width:8px;height:8px;}'
-            + '::-webkit-scrollbar-track{background:transparent;}'
-            + '::-webkit-scrollbar-thumb{background:rgba(140,140,140,0.4);border-radius:4px;}'
-            + '::-webkit-scrollbar-thumb:hover{background:rgba(140,140,140,0.6);}'
-            + '::-webkit-scrollbar-corner{background:transparent;}'
-            + '@media (prefers-color-scheme:dark){'
-            + 'html:not([data-theme])::-webkit-scrollbar-thumb,html:not([data-theme]) ::-webkit-scrollbar-thumb{background:rgba(200,200,200,0.25);}'
-            + 'html:not([data-theme])::-webkit-scrollbar-thumb:hover,html:not([data-theme]) ::-webkit-scrollbar-thumb:hover{background:rgba(200,200,200,0.4);}'
-            + '}'
+            + 'html,body{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 32%,transparent) transparent;}'
             + '</style>';
         return scrollbarCss
-            + '<div style="position:fixed;top:0;left:0;right:0;height:36px;display:flex;align-items:center;'
-            + 'justify-content:space-between;background:rgba(30,30,30,0.85);-webkit-app-region:drag;z-index:9999;'
-            + 'padding:0 8px;user-select:none;backdrop-filter:blur(6px);">'
-            + '<span style="color:#ccc;font-size:13px;margin-left:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'
-            + escapeHtml(title) + '</span>'
-            + '<div class="neko-window-controls chat-export-child-window-controls" style="margin-left:auto;gap:4px;">'
+            + '<div class="chat-export-child-bar">'
+            + '<span class="chat-export-child-title">' + escapeHtml(title) + '</span>'
+            + '<div class="neko-window-controls chat-export-child-window-controls">'
             + '<button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden '
             + 'data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" '
             + 'data-neko-pin-label="' + pinLabel + '" data-neko-unpin-label="' + unpinLabel + '" title="' + pinLabel
             + '" aria-label="' + pinLabel + '" aria-pressed="false">' + filledWindowControlIconSvg('pin', 'neko-window-pin-icon') + '</button>'
-            + '<button onclick="window.close()" title="' + closeLabel + '" style="-webkit-app-region:no-drag;'
-            + 'background:none;border:none;color:#fff;font-size:20px;cursor:pointer;width:36px;height:36px;'
-            + 'display:flex;align-items:center;justify-content:center;border-radius:4px;flex-shrink:0;" '
-            + 'onmouseover="this.style.background=\'#e81123\'" onmouseout="this.style.background=\'none\'">' + filledWindowControlIconSvg('x', 'neko-window-close-icon') + '</button>'
+            + '<button type="button" class="neko-window-control-btn chat-export-child-close" onclick="window.close()" title="' + closeLabel
+            + '" aria-label="' + closeLabel + '">' + filledWindowControlIconSvg('x', 'neko-window-close-icon') + '</button>'
             + '</div>'
             + '</div>';
+    }
+
+    /** 子窗口的标题栏要用的样式：变量、窗口钮、标题栏。 */
+    function buildChildWindowAssetsHtml() {
+        return buildStylesheetHtml('/static/css/neko-ui.css')
+            + buildWindowControlAssetsHtml()
+            + buildStylesheetHtml('/static/css/chat_export_preview.css');
     }
 
     async function handleOpenWindowClick() {
@@ -3906,21 +3910,21 @@ export function init(): void {
                     showToast('chat.previewOpenBlocked', 'Unable to open a new preview window.', 4000);
                     return;
                 }
-                imgWin.document.write('<!DOCTYPE html><html><head><title>'
+                imgWin.document.write('<!DOCTYPE html><html' + getPreviewThemeAttributesHtml() + '><head><title>'
                     + escapeHtml(previewTitle)
-                    + '</title>' + buildWindowControlAssetsHtml()
-                    + '</head><body style="margin:0;background:#111;display:flex;align-items:center;justify-content:center;min-height:100vh;padding-top:36px;">'
+                    + '</title>' + buildChildWindowAssetsHtml()
+                    + '</head><body class="chat-export-child-image">'
                     + chromeHtml
-                    + '<img src="' + escapeHtml(imgUrl) + '" style="max-width:100%;max-height:calc(100vh - 36px);"/></body></html>');
+                    + '<img src="' + escapeHtml(imgUrl) + '"/></body></html>');
                 imgWin.document.close();
                 return;
             }
             var doc = payload.previewDocument;
             // 写入新窗口前先清理不安全协议
             doc = sanitizeHtmlUrls(doc);
-            doc = doc.replace(/<\/head>/i, buildWindowControlAssetsHtml() + '</head>');
+            doc = doc.replace(/<\/head>/i, buildChildWindowAssetsHtml() + '</head>');
             // 注入自绘标题栏并给正文留出顶部空间
-            doc = doc.replace(/(<body[^>]*>)/, '$1' + chromeHtml + '<div style="padding-top:36px;">');
+            doc = doc.replace(/(<body[^>]*>)/, '$1' + chromeHtml + '<div style="padding-top:44px;">');
             doc = doc.replace(/<\/body>/, '</div></body>');
             var win = window.open('', getExportPreviewWindowName('child'));
             if (!win) {

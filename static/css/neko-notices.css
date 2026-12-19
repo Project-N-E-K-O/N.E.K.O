@@ -61,7 +61,7 @@
 .neko-notice-mark[data-kind="warn"] { color: var(--nk-warn); }
 .neko-notice-mark[data-kind="error"] { color: var(--nk-danger); }
 .neko-notice-mark[data-kind="success"] { color: var(--nk-ok); }
-.neko-notice-mark[data-kind="busy"] { color: var(--nk-icon); }
+.neko-notice-mark:is([data-kind="busy"], [data-kind="info"]) { color: var(--nk-icon); }
 .neko-notice-mark[data-kind="busy"] > svg.nk-icon { animation: neko-notice-spin .9s linear infinite; }
 
 @keyframes neko-notice-spin { to { transform: rotate(360deg); } }

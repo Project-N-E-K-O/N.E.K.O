@@ -30,21 +30,38 @@ def test_export_preview_waits_for_shell_before_rewriting_document():
     assert gate_index < guard_index < stop_index < doc_open_index
 
 
-def test_export_preview_window_brings_its_own_title_bar_style():
+def test_export_preview_window_uses_the_standalone_page_base():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
-    links = ["/static/css/chat_export_preview.css", "/static/css/index.css", "/static/css/dark-mode.css"]
-    positions = [script.index(f'<link rel="stylesheet" href="{link}">') for link in links]
-    assert positions == sorted(positions), "the base sheet comes first, so the later ones still override it"
+    window_doc = script[script.index("async function openExportPreviewWindow()"):script.index("async function openPreviewModal")]
+    parts = [
+        "buildStylesheetHtml('/static/css/neko-ui.css')",
+        "buildWindowControlAssetsHtml()",
+        "buildStylesheetHtml('/static/css/neko-page.css')",
+        "buildStylesheetHtml('/static/css/chat_export_preview.css')",
+    ]
+    positions = [window_doc.index(part) for part in parts]
+    assert positions == sorted(positions), "the page's own sheet comes last, so it overrides the shared base"
+    assert "nk nk-standalone-page chat-export-window" in window_doc
+    # The main window can be moved only because neko-page.css makes the header a drag region and its buttons not.
+    assert "chat-export-preview-header nk-page-header" in script
+    page_css = (PROJECT_ROOT / "static" / "css" / "neko-page.css").read_text(encoding="utf-8")
+    header = page_css[page_css.index("body.nk-standalone-page .nk-page-header {"):]
+    assert "-webkit-app-region: drag;" in header[: header.index("}")]
 
+
+def test_export_child_window_draws_its_own_drag_bar():
+    script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
+    assert script.count("buildChildWindowAssetsHtml()") == 3, "defined once, used by the image and the Markdown child"
     css = (PROJECT_ROOT / "static" / "css" / "chat_export_preview.css").read_text(encoding="utf-8")
-    bar = css[css.index("body .container-header {"):]
+    bar = css[css.index(".chat-export-child-bar {"):]
     bar = bar[: bar.index("}")]
-    # The summary is white text: without the blue bar it disappears. Without the drag region the window cannot be moved.
-    assert "background: linear-gradient(to right, #4BD4FD, #17A7FF);" in bar
     assert "-webkit-app-region: drag;" in bar
-    assert "color:rgba(255,255,255,.92)" in script
-    close = css[css.index(".container-header .close-btn {"):]
-    assert "-webkit-app-region: no-drag;" in close[: close.index("}")]
+    # Both child bodies leave room for the bar.
+    assert "height: 44px;" in bar
+    assert '<div style="padding-top:44px;">' in script
+    controls = (PROJECT_ROOT / "static" / "css" / "window_controls.css").read_text(encoding="utf-8")
+    group = controls[controls.index("\n.neko-window-controls {"):]
+    assert "-webkit-app-region: no-drag;" in group[: group.index("}")]
 
 
 def test_neko_export_group_time_uses_single_send_time():

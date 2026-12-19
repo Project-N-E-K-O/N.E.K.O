@@ -878,9 +878,9 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
         # This page has no icon registry yet: the dialog holds placeholders, and a registry
         # that loads after the dialog was built still draws all of them.
         icons = "[...document.querySelectorAll('#chat-sync-dialog svg[data-nk-icon]')].map(s => [s.dataset.nkIcon, s.childElementCount > 0])"
-        assert page.evaluate(icons) == [['gear', False], ['x', False], ['question', False]]
+        assert page.evaluate(icons) == [['x', False], ['help', False]]
         page.add_script_tag(path=str(ROOT / 'static/avatar/avatar-ui-icons.js'))
-        assert page.evaluate(icons) == [['gear', True], ['x', True], ['question', True]]
+        assert page.evaluate(icons) == [['x', True], ['help', True]]
         assert page.locator('#chat-sync-dialog img').count() == 0
         browser.close()
 
@@ -1336,10 +1336,10 @@ def test_recovery_ignores_late_results_after_its_dialog_context_changes(change):
 
 
 @pytest.mark.parametrize("theme,language,width,needs_recovery", [
-    ("light", "zh-CN", 375, True), ("dark", "zh-CN", 1280, True), ("dark", "ru", 375, False),
+    ("light", "zh-CN", 375, True), ("dark", "zh-CN", 1280, True), ("dark", "ru", 375, True), ("light", "ru", 375, False),
 ])
 def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, language, width, needs_recovery):
-    """Mouse and keyboard help remain usable even while the recovery button is disabled."""
+    """Mouse and keyboard help stay next to the recovery button; both leave when nothing needs recovery."""
     from playwright.sync_api import sync_playwright
 
     labels = json.loads((ROOT / "static/locales" / (language + ".json")).read_text(encoding="utf-8"))["chatSync"]
@@ -1367,15 +1367,18 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
             help_button = modal.get_by_role('button', name=labels['recoverWriterHelp'], exact=True)
             tooltip = modal.get_by_role('tooltip', include_hidden=True)
             assert not tooltip.is_visible()
-            help_button.hover()
-            assert tooltip.is_visible()
-            page.mouse.move(0, 0)
-            help_button.focus()
-            assert tooltip.is_visible()
-            assert help_button.get_attribute('aria-describedby') == tooltip.get_attribute('id')
-            bounds = tooltip.bounding_box()
-            assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
-            assert bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 700
+            if needs_recovery:
+                help_button.hover()
+                assert tooltip.is_visible()
+                page.mouse.move(0, 0)
+                help_button.focus()
+                assert tooltip.is_visible()
+                assert help_button.get_attribute('aria-describedby') == tooltip.get_attribute('id')
+                bounds = tooltip.bounding_box()
+                assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
+                assert bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 700
+            else:
+                assert not modal.locator('.chat-sync-recovery-row').is_visible()
             assert modal.bounding_box()['width'] <= width - 32
             modal.get_by_role('button', name=labels['close'], exact=True).click()
             assert page.locator('dialog[open]').count() == 0

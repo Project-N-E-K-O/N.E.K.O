@@ -939,6 +939,9 @@
 }
 
 .message-delivery-failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   color: #a63a3a;
   background: rgba(223, 91, 91, 0.12);
 }
