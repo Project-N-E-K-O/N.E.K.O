@@ -931,17 +931,20 @@ async def _written_archive_error_fields(
 async def _reload_archive_receipt(
     store: NumericV2ArchiveStore,
     receipt: Mapping[str, Any],
-) -> Mapping[str, Any]:
-    """Read the receipt from disk so error handling trusts a durable write over a stale snapshot."""  # noqa: DOCSTRING_CJK
+) -> Mapping[str, Any] | None:
+    """Read the receipt from disk so error handling trusts a durable write over a stale snapshot.
+
+    Returns the old snapshot when the read itself fails, but returns ``None`` when the receipt is
+    confirmed absent (for example after another window forgot the character).
+    """  # noqa: DOCSTRING_CJK
 
     receipt_id = str(receipt.get("receipt_id") or "")
     if not receipt_id:
         return receipt
     try:
-        fresh = await store.aload(receipt_id)
+        return await store.aload(receipt_id)
     except (NumericV2ArchiveError, NumericV2StoreError, OSError):
         return receipt
-    return fresh if fresh is not None else receipt
 
 
 async def _numeric_payload(
@@ -1037,7 +1040,7 @@ async def get_numeric_cast_state():
 
     try:
         config_manager = get_config_manager()
-        switch = await asyncio.to_thread(numeric_v2_cast_switch, config_manager)
+        switch = await asyncio.to_thread(numeric_v2_cast_switch, config_manager, strict=True)
         return {
             "ok": True,
             "enabled": switch["enabled"],
@@ -1449,27 +1452,41 @@ async def _start_numeric_session(request: Request):
                 previous_receipt = await archive_store.aload_for_session(
                     existing.session.session_id
                 )
-                needs_legacy_archive = (
+                pending_written_archive = (
                     previous_receipt is not None
-                    and previous_receipt.get("status") == "written"
-                ) or await asyncio.to_thread(
-                    archive_store.has_written_receipt_for_session,
-                    existing.session.session_id,
-                )
-                if needs_legacy_archive:
-                    previous_public = (await _numeric_payload(
-                        runtime,
-                        existing,
-                        display_binding=binding,
-                        story_projection_compatible=compatible,
-                    ))
-                    # Support preupgrade Sessions already written to memory but lacking cold archives;
-                    # never delete old recovery slots if cold-archive persistence fails.
-                    await archive_store.awrite_public_archive(
-                        title=str(runtime.engine.story["meta"]["title"]),
-                        session=existing.session,
-                        ending=(previous_public["scene"] or {}).get("ending"),
+                    and await asyncio.to_thread(
+                        archive_store.has_pending_public_archive,
+                        previous_receipt,
                     )
+                )
+                if pending_written_archive:
+                    # Publish the written receipt's own staged copy before replacing the Session;
+                    # rewriting it from the newer Session snapshot would disagree with the summary
+                    # already stored in memory. A failure keeps the old Session, receipt and staged
+                    # copy intact and aborts the replacement.
+                    await archive_store.acommit_staged_public_archive(previous_receipt)
+                else:
+                    needs_legacy_archive = (
+                        previous_receipt is not None
+                        and previous_receipt.get("status") == "written"
+                    ) or await asyncio.to_thread(
+                        archive_store.has_written_receipt_for_session,
+                        existing.session.session_id,
+                    )
+                    if needs_legacy_archive:
+                        previous_public = (await _numeric_payload(
+                            runtime,
+                            existing,
+                            display_binding=binding,
+                            story_projection_compatible=compatible,
+                        ))
+                        # Support preupgrade Sessions already written to memory but lacking cold archives;
+                        # never delete old recovery slots if cold-archive persistence fails.
+                        await archive_store.awrite_public_archive(
+                            title=str(runtime.engine.story["meta"]["title"]),
+                            session=existing.session,
+                            ending=(previous_public["scene"] or {}).get("ending"),
+                        )
                 stored = await runtime.replace_active_session(
                     previous_session_id=existing.session.session_id,
                     session_id=session_id,
@@ -2743,6 +2760,8 @@ async def archive_numeric_session(request: Request):
         except NumericV2ArchiveError as exc:
             if store is not None and receipt is not None:
                 current = await _reload_archive_receipt(store, receipt)
+                if current is None:
+                    return _error("numeric_end_receipt_not_found", 409)
                 if current.get("status") == "written":
                     logger.warning(
                         "Numeric v2 archive retry failed after the memory write: %s",
@@ -2760,6 +2779,8 @@ async def archive_numeric_session(request: Request):
         except MaintenanceModeError as exc:
             if store is not None and receipt is not None:
                 current = await _reload_archive_receipt(store, receipt)
+                if current is None:
+                    return _error("numeric_end_receipt_not_found", 409)
                 if current.get("status") == "written":
                     payload = maintenance_error_payload(exc)
                     payload.update(await _written_archive_error_fields(store, current))
@@ -2772,6 +2793,8 @@ async def archive_numeric_session(request: Request):
             # a retryable conflict.
             if store is not None and receipt is not None:
                 receipt = await _reload_archive_receipt(store, receipt)
+                if receipt is None:
+                    return _error("numeric_end_receipt_not_found", 409)
             if store is not None and receipt is not None and receipt.get("status") == "writing":
                 if not await _reset_writing_archive_receipt(config_manager, store, receipt):
                     return _error("numeric_archive_memory_failed", 502)
@@ -2785,6 +2808,8 @@ async def archive_numeric_session(request: Request):
         except Exception:
             if store is not None and receipt is not None:
                 receipt = await _reload_archive_receipt(store, receipt)
+                if receipt is None:
+                    return _error("numeric_end_receipt_not_found", 409)
             if store is not None and receipt is not None and receipt.get("status") == "writing":
                 await _reset_writing_archive_receipt(config_manager, store, receipt)
                 return _error("numeric_archive_memory_failed", 502)

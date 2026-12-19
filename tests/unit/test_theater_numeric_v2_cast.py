@@ -174,6 +174,46 @@ def test_cast_switch_state_never_reads_the_roster_and_off_options_skip_a_broken_
         assert manager.authoritative_calls == 1
 
 
+def test_cast_state_reports_unreadable_switch_instead_of_confirmed_off(tmp_path, monkeypatch):
+    manager = _FileBackedCastConfigManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+    with client:
+        _enable_file_casting(manager)
+        path.write_text("{not json", encoding="utf-8")
+        state = client.get(f"{_BASE}/cast/state")
+        assert state.status_code == 500, state.text
+        assert state.json() == {"ok": False, "reason": "numeric_cast_state_unavailable"}
+        assert manager.authoritative_calls == 0
+        # Server-side admission keeps treating an unreadable switch as off.
+        assert numeric_v2_identity.numeric_v2_cast_enabled(manager) is False
+        assert numeric_v2_identity.numeric_v2_cast_state(manager) == {
+            "enabled": False,
+            "character_id": "",
+        }
+
+        # A parsed but malformed file is not an explicit off switch either.
+        for malformed in ("[]", json.dumps({"cast_character_id": _CAST_ID})):
+            path.write_text(malformed, encoding="utf-8")
+            state = client.get(f"{_BASE}/cast/state")
+            assert state.status_code == 500, state.text
+            assert state.json() == {"ok": False, "reason": "numeric_cast_state_unavailable"}
+
+        # Explicitly closed and never configured still report a confirmed off switch.
+        path.write_text(
+            json.dumps({"cast_enabled": False, "cast_character_id": ""}),
+            encoding="utf-8",
+        )
+        state = client.get(f"{_BASE}/cast/state")
+        assert state.status_code == 200, state.text
+        assert state.json() == {"ok": True, "enabled": False, "character_id": ""}
+        path.unlink()
+        state = client.get(f"{_BASE}/cast/state")
+        assert state.status_code == 200, state.text
+        assert state.json() == {"ok": True, "enabled": False, "character_id": ""}
+        assert manager.authoritative_calls == 0
+
+
 def test_cast_options_remember_only_a_character_that_can_be_cast(tmp_path, monkeypatch):
     manager, client = _cast_client(tmp_path, monkeypatch)
     with client:

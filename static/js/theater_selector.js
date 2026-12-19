@@ -206,17 +206,20 @@
         var error = $('theater-cast-error');
         var retry = $('theater-cast-retry-btn');
         if (!toggle || !select) return;
-        // 舞台上正在演一场，或还有服务端确认过的结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
-        // 因此控件只在空闲时可用。跨窗口通知带来的候选回执尚未经 /session/active 确认，不锁控件；
-        // 选择剧本时只读取并核对，不会用候选内容改写服务端回执。
+        // 舞台上正在演一场，或当前剧本还有服务端确认过的结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
+        // 因此控件只在空闲时可用。其他剧本留下的回执只属于那个剧本，不能锁住当前剧本的选角控件；
+        // 跨窗口通知带来的候选回执尚未经 /session/active 确认，同样不锁控件；选择剧本时只读取并核对，不会用候选内容改写服务端回执。
         // 选角名册只决定下拉候选：名册读取失败时只停用下拉（无法确认候选），
         // 不阻断开关和原有的开演/继续/遗忘入口。
+        var currentPendingEnd = Boolean(state.pendingEnd)
+            && state.pendingEnd.candidate !== true
+            && String(state.pendingEnd.story_id || '') === String(state.storyId || '');
         var locked = Boolean(state.busy)
             || !bindingReady()
-            || (Boolean(state.pendingEnd) && state.pendingEnd.candidate !== true)
+            || currentPendingEnd
             || Boolean(state.session && state.session.status !== 'ended');
         var interactionLocked = Boolean(state.busy)
-            || (Boolean(state.pendingEnd) && state.pendingEnd.candidate !== true)
+            || currentPendingEnd
             || Boolean(state.session && state.session.status !== 'ended');
         // 正常加载/重载期间开关仍跟随绑定锁定；但剧本列表读取失败时，关闭选角开关不能依赖
         // 绑定恢复，否则玩家会被锁在无法重试也无法退回当前角色的状态。打开或改选仍须绑定就绪。
@@ -405,6 +408,7 @@
     async function retryLoadCastOptions() {
         if (castOptionsRetryInFlight) return;
         castOptionsRetryInFlight = true;
+        var retryManualSelectionEpoch = manualSelectionEpoch;
         renderCast();
         var outcome;
         try {
@@ -417,7 +421,7 @@
             return;
         }
         if (outcome.bindingChanged || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
-            await reloadStoriesForCharacter();
+            await reloadStoriesForCharacter(retryManualSelectionEpoch);
             return;
         }
         renderActions();
@@ -2307,6 +2311,13 @@
             if (storiesCharacterEpoch !== characterEpoch) return false;
         } catch (error) {
             if (listEpoch !== memoryListEpoch) return false;
+            // 失败的是旧绑定的请求时，先按当前已确认的绑定重读，不把旧请求的失败发布成本角色的列表错误。
+            if (
+                storiesCharacterEpoch === characterEpoch
+                && String(listCastCharacterId || '') !== String(state.castCharacterId || '')
+            ) {
+                return loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart);
+            }
             if (storiesCharacterEpoch === characterEpoch) {
                 storiesReadFailed = true;
                 renderActions();
@@ -2414,11 +2425,14 @@
         return characterEpoch;
     }
     // 页面绑定的角色变化后（切换猫娘或改选登台角色），让所有已经发出的同 story_id 请求失效，再按新角色重新读取列表、进度与档案。
-    async function reloadStoriesForCharacter() {
+    async function reloadStoriesForCharacter(manualSelectionEpochAtStart) {
         var switchCharacterEpoch = invalidateCharacterView();
         var selectedStoryId = state.storyId;
+        var reloadManualSelectionEpoch = manualSelectionEpochAtStart === undefined
+            ? manualSelectionEpoch
+            : manualSelectionEpochAtStart;
         try {
-            await loadStories(selectedStoryId, switchCharacterEpoch);
+            await loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch);
         } catch (_) {
             // 只允许当前这次重读发布失败状态；角色再次切换后旧请求的失败不覆盖新状态。
             if (switchCharacterEpoch !== characterEpoch) return;
@@ -2591,8 +2605,10 @@
         // 开关读取与剧本列表并行；若读取带来记忆中的登台角色，按该角色重读一次列表、进度和档案。
         // 判据不能用 state.stories.length：没有已安装剧本时列表为空，但同样已经按旧绑定提交过。
         loadCastOptions().then(function (outcome) {
-            if (!outcome.ok || !outcome.bindingChanged || storiesPublishedCastId === null) return;
+            if (!outcome.ok || !outcome.bindingChanged) return;
             if (storiesPublishedCastId === state.castCharacterId) return;
+            // 首次列表仍在途时由 loadStories 自己发现绑定变化后重读；若首次列表已经失败，没有在途请求接手，要主动按已确认绑定重读。
+            if (storiesPublishedCastId === null && !storiesReadFailed) return;
             return reloadStoriesForCharacter();
         }).catch(function () {});
         loadStories().catch(function () { setStatus('theater.failed', '出错了'); setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true); });

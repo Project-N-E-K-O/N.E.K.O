@@ -148,14 +148,33 @@ def _numeric_v2_cast_options(config_manager: Any) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def numeric_v2_cast_switch(config_manager: Any) -> dict[str, Any]:
+def numeric_v2_cast_switch(config_manager: Any, *, strict: bool = False) -> dict[str, Any]:
     """Read the casting switch from its config file without touching the character roster.
 
     This is the first question the selector page asks: when casting is off it must be able to
     fall back to the baseline current-character flow even if the roster is temporarily unreadable.
-    A malformed or unreadable switch file still means off, matching ``numeric_v2_cast_enabled``.
+    By default a malformed or unreadable switch file still means off, matching
+    ``numeric_v2_cast_enabled``. With ``strict=True`` only a missing file or an explicit
+    ``cast_enabled: false`` means off; other read/parse failures raise so the selector cannot
+    mistake a failed read for a confirmed off switch.
     """
 
+    if strict:
+        try:
+            payload = read_json(numeric_v2_cast_options_path(config_manager))
+        except FileNotFoundError:
+            return {"enabled": False, "character_id": ""}
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("numeric_cast_state_unavailable") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("numeric_cast_state_unavailable")
+        cast_enabled = payload.get("cast_enabled")
+        if cast_enabled is False:
+            return {"enabled": False, "character_id": ""}
+        if cast_enabled is not True:
+            raise ValueError("numeric_cast_state_unavailable")
+        character_id = payload.get("cast_character_id")
+        return {"enabled": True, "character_id": character_id if isinstance(character_id, str) else ""}
     payload = _numeric_v2_cast_options(config_manager)
     if payload.get("cast_enabled") is not True:
         return {"enabled": False, "character_id": ""}
