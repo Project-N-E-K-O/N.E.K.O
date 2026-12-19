@@ -4737,6 +4737,7 @@
     "memoryCheckRetry": "Check again",
     "memoryCheckLater": "Check later",
     "storyListFailed": "Could not load the story list. Reload the page.",
+    "storyListFailedRetry": "Could not load the story list. Please try again.",
     "imagesUnavailable": "Theater performances do not support image input yet.",
     "voiceUnavailable": "Voice chat is unavailable during a theater performance.",
     "chatUnavailable": "Regular chat is unavailable during a theater performance.",

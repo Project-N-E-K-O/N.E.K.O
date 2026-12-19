@@ -4737,6 +4737,7 @@
     "memoryCheckRetry": "重試核對",
     "memoryCheckLater": "稍後核對",
     "storyListFailed": "劇本列表載入失敗，請重新載入。",
+    "storyListFailedRetry": "劇本列表載入失敗，請重試。",
     "imagesUnavailable": "小劇場演繹暫不支援圖片輸入",
     "voiceUnavailable": "小劇場演繹期間暫不支援語音對話",
     "chatUnavailable": "小劇場演繹期間暫不支援一般對話",

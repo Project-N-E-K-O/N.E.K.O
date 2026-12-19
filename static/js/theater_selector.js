@@ -231,10 +231,10 @@
         if (error) error.hidden = !showCastRetry;
         var errorText = $('theater-cast-error-text');
         if (errorText && showCastRetry) {
-            var errorKey = castOptionsReadFailed ? 'theater.castOptionsLoadFailed' : 'theater.storyListFailed';
+            var errorKey = castOptionsReadFailed ? 'theater.castOptionsLoadFailed' : 'theater.storyListFailedRetry';
             var errorFallback = castOptionsReadFailed
                 ? '登台角色设置读取失败，请重试。'
-                : '剧本列表加载失败，请重新加载。';
+                : '剧本列表加载失败，请重试。';
             errorText.setAttribute('data-i18n', errorKey);
             errorText.textContent = t(errorKey, errorFallback);
         }
@@ -416,7 +416,7 @@
             renderActions();
             return;
         }
-        if (outcome.bindingChanged || storiesNeedReloadForConfirmedCharacter()) {
+        if (outcome.bindingChanged || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
             await reloadStoriesForCharacter();
             return;
         }
@@ -2290,7 +2290,7 @@
         }
         if (result.memory_available === false) setFeedback(t('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。'), true);
     }
-    async function loadStories(preferredStoryId, expectedCharacterEpoch) {
+    async function loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart) {
         var listEpoch = ++memoryListEpoch;
         var storiesCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
@@ -2302,8 +2302,11 @@
         try {
             var result = await requestJson(api.stories + castQuery('?'));
             if (!result.ok || !Array.isArray(result.stories)) throw new Error('stories_failed');
+            // 列表请求可能并行（如重试期间导入）：只让最后发出的列表请求提交结果或发布失败。
+            if (listEpoch !== memoryListEpoch) return false;
             if (storiesCharacterEpoch !== characterEpoch) return false;
         } catch (error) {
+            if (listEpoch !== memoryListEpoch) return false;
             if (storiesCharacterEpoch === characterEpoch) {
                 storiesReadFailed = true;
                 renderActions();
@@ -2314,7 +2317,7 @@
             if (pendingStoryIndex >= 0) storiesInFlightRequests.splice(pendingStoryIndex, 1);
         }
         // 读取期间登台角色变化（例如开关读取晚于列表返回），这份列表属于旧绑定，按新绑定重读。
-        if (state.castCharacterId !== listCastCharacterId) return loadStories(preferredStoryId, expectedCharacterEpoch);
+        if (state.castCharacterId !== listCastCharacterId) return loadStories(preferredStoryId, expectedCharacterEpoch, manualSelectionEpochAtStart);
         storiesReadFailed = false;
         state.stories = result.stories;
         state.characterId = String(result.character_id || '');
@@ -2322,6 +2325,14 @@
         storiesPublishedCastId = listCastCharacterId;
         var queryStoryId = new URLSearchParams(window.location.search).get('story_id') || '';
         var requestedStoryId = preferredStoryId || queryStoryId;
+        // 重试/重读期间玩家手动选择了仍在新列表中的剧本时保留该选择；否则沿用原有回退逻辑。
+        if (
+            manualSelectionEpochAtStart !== undefined
+            && manualSelectionEpoch !== manualSelectionEpochAtStart
+            && state.stories.some(function (story) { return String(story.story_id) === String(state.storyId || ''); })
+        ) {
+            requestedStoryId = state.storyId;
+        }
         state.storyId = requestedStoryId || String((state.stories[0] || {}).story_id || '');
         if (!state.stories.some(function (story) { return String(story.story_id) === state.storyId; })) state.storyId = String((state.stories[0] || {}).story_id || '');
         state.sessionLoading = Boolean(state.storyId && !(selectedStory() || {}).memory_only);
@@ -2418,6 +2429,7 @@
     async function retryStoryListLoad() {
         if (storiesRetryInFlight || state.busy) return;
         storiesRetryInFlight = true;
+        var retryManualSelectionEpoch = manualSelectionEpoch;
         var retryCharacterEpoch = invalidateCharacterView();
         var selectedStoryId = state.storyId;
         renderActions();
@@ -2428,7 +2440,7 @@
                 await loadCastOptions();
                 if (retryCharacterEpoch !== characterEpoch) return;
             }
-            await loadStories(selectedStoryId, retryCharacterEpoch);
+            await loadStories(selectedStoryId, retryCharacterEpoch, retryManualSelectionEpoch);
         } catch (_) {
             if (retryCharacterEpoch !== characterEpoch) return;
             setStatus('theater.failed', '出错了');

@@ -4737,6 +4737,7 @@
     "memoryCheckRetry": "再確認",
     "memoryCheckLater": "後で確認",
     "storyListFailed": "シナリオ一覧を読み込めませんでした。再読み込みしてください。",
+    "storyListFailedRetry": "シナリオ一覧を読み込めませんでした。もう一度お試しください。",
     "imagesUnavailable": "小劇場はまだ画像入力に対応していません。",
     "voiceUnavailable": "小劇場の上演中は音声会話を利用できません。",
     "chatUnavailable": "小劇場の上演中は通常の会話を利用できません。",

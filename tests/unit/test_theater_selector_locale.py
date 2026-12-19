@@ -856,7 +856,7 @@ _CAST_STORY_LIST_RETRY_SCENARIO = "async function run() {\n" + _CAST_LOADING + _
   const retry = element('#theater-cast-retry-btn');
   assert.equal(error.hidden, false, '列表读取失败应显示页内错误');
   assert.equal(retry.hidden, false, '列表读取失败应显示页内重试按钮');
-  assert.match(errorText.textContent, /剧本列表/, '选角行错误应说明是剧本列表读取失败');
+  assert.match(errorText.textContent, /剧本列表加载失败，请重试/, '选角行列表错误配页内重试按钮时必须提示重试而非刷新整页');
   assert.equal(toggle.disabled, false, '列表失败时关闭选角开关必须保持可用');
   assert.equal(toggle.checked, true, '已确认的选角开关状态保持不变');
   assert.equal(select.disabled, true, '列表失败期间登台角色下拉保持停用');
@@ -980,6 +980,168 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_ROSTER_RETRY_RECOVERS_FAILED_STORY_LIST_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  const error = element('#theater-cast-error');
+  const retry = element('#theater-cast-retry-btn');
+  const start = element('#theater-start-btn');
+  // 先确认选角开关与绑定，但名册读取失败；首次列表也失败。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: false, reason: 'numeric_cast_options_unavailable' });
+  await respond(/\/stories$/, { ok: false, reason: 'stories_unavailable' });
+  await tick(); await tick();
+  assert.equal(error.hidden, false, '名册与列表都失败时应显示错误');
+  assert.equal(retry.hidden, false, '应显示页内重试按钮');
+  assert.equal(start.disabled, true, '列表未恢复时开演保持停用');
+  // 名册恢复后首次点击重试：绑定没有变化，但列表仍失败的标志必须触发重读。
+  retry.listeners.click();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  for (let i = 0; i < 8 && !requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)); i += 1) await tick();
+  assert.ok(requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)),
+    '名册恢复后的首次点击必须直接重读剧本列表');
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await tick(); await tick();
+  assert.equal(error.hidden, true, '一次点击重试成功后应隐藏错误');
+  assert.equal(retry.hidden, true, '一次点击重试成功后应隐藏重试按钮');
+  assert.equal(toggle.disabled, false, '重试成功后选角开关恢复可用');
+  assert.equal(select.disabled, false, '重试成功后登台角色下拉恢复可用');
+  assert.equal(start.disabled, false, '重试成功后开演入口恢复可用');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_STORY_LIST_RETRY_IMPORT_PREFIX = r"""
+  async function waitFor(pattern) {
+    for (let i = 0; i < 12; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  await respondSave(200, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: false, reason: 'stories_unavailable' });
+  await tick(); await tick();
+  element('#theater-cast-retry-btn').listeners.click();
+  const retryRequest = await waitFor(/\/stories\?character_id=cast_c$/);
+  // 列表重试在途时导入新剧本：后发出的列表请求让旧重试请求过期。
+  const input = element('#theater-import-input');
+  input.files = [{ text: async () => JSON.stringify({ story_id: 'story_imported' }) }];
+  input.listeners.change.call(input);
+  const importRequest = await waitFor(/\/packages\/import$/);
+  await resolveRequest(importRequest, 200, { ok: true, package: { story_id: 'story_imported' } });
+  const importedListRequest = await waitFor(/\/stories\?character_id=cast_c$/);
+  await resolveRequest(importedListRequest, 200, { ok: true, character_id: 'cast_c', stories: [
+    { story_id: 'story_imported', title: 'Imported', revision: 1, display_intro: {} },
+  ] });
+  const activeRequest = await waitFor(/\/session\/active\?story_id=story_imported&character_id=cast_c$/);
+  await resolveRequest(activeRequest, 200, { ok: true, session: null });
+  const archivesRequest = await waitFor(/\/memory\/archives\?story_id=story_imported&character_id=cast_c$/);
+  await resolveRequest(archivesRequest, 200, { ok: true, archives: [] });
+  const memoryRequest = await waitFor(/\/memory\/stories\?character_id=cast_c$/);
+  await resolveRequest(memoryRequest, 200, { ok: true, character_id: 'cast_c', stories: [] });
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(element('#theater-cast-error').hidden, true, '导入成功后列表应正常显示');
+  assert.equal(element('#theater-story-list').children.length, 1, '导入后列表应只有新剧本');
+  assert.equal(element('#theater-story-list').children[0].dataset.storyId, 'story_imported');
+"""
+
+
+_CAST_STORY_LIST_RETRY_STALE_SUCCESS_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + _CAST_STORY_LIST_RETRY_IMPORT_PREFIX + r"""
+  retryRequest.resolve({ status: 200, ok: true, json: async () => ({ ok: true, character_id: 'cast_c', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] }) });
+  for (let i = 0; i < 8; i += 1) await tick();
+  const cards = element('#theater-story-list').children;
+  assert.equal(cards.length, 1, '过期列表响应不得写入旧列表');
+  assert.equal(cards[0].dataset.storyId, 'story_imported', '导入后的新剧本必须保留');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_STORY_LIST_RETRY_STALE_FAILURE_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + _CAST_STORY_LIST_RETRY_IMPORT_PREFIX + r"""
+  retryRequest.resolve({ status: 503, ok: false, json: async () => ({ ok: false, reason: 'stories_unavailable' }) });
+  for (let i = 0; i < 8; i += 1) await tick();
+  assert.equal(element('#theater-cast-error').hidden, true, '过期列表失败不得显示错误');
+  assert.equal(element('#theater-cast-retry-btn').hidden, true, '过期列表失败不得显示重试按钮');
+  assert.match(element('#theater-inline-feedback').textContent, /导入成功/, '过期列表失败不得覆盖导入成功提示');
+  assert.doesNotMatch(element('#theater-inline-feedback').textContent, /剧本列表加载失败/, '过期列表失败不得发布列表错误');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_STORY_LIST_RETRY_PRESERVES_MANUAL_SELECTION_SCENARIO = "async function run() {\n" + _RESPOND_SAVE + r"""
+  async function waitFor(pattern) {
+    for (let i = 0; i < 12; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '三号猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const select = element('#theater-cast-select');
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  await respondSave(200, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: false, reason: 'stories_unavailable' });
+  await tick(); await tick();
+  element('#theater-cast-retry-btn').listeners.click();
+  const retryRequest = await waitFor(/\/stories\?character_id=cast_c$/);
+  const oldCards = element('#theater-story-list').children;
+  assert.equal(oldCards.length, 2, '列表重试期间旧列表应仍可点击');
+  oldCards[1].listeners.click();
+  await tick(); await tick();
+  assert.equal(element('#theater-story-list').children[1].getAttribute('aria-selected'), 'true',
+    '点击后旧列表应选中 Story B');
+  retryRequest.resolve({ status: 200, ok: true, json: async () => ({ ok: true, character_id: 'cast_c', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B', revision: 2, display_intro: {} },
+  ] }) });
+  for (let i = 0; i < 8; i += 1) await tick();
+  assert.equal(element('#theater-story-list').children.length, 2);
+  assert.equal(element('#theater-story-list').children[1].getAttribute('aria-selected'), 'true',
+    '列表重试返回后应保留玩家重试期间选中的 Story B');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 def _run_node(script: str) -> None:
     node = shutil.which("node")
     if node is None:
@@ -1059,3 +1221,19 @@ def test_selector_recovers_cast_state_when_retrying_list_after_an_initial_list_f
 
 def test_selector_can_turn_casting_off_when_the_story_list_for_the_bound_character_fails():
     _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_FAILURE_ALLOWS_TURNING_CAST_OFF_SCENARIO)
+
+
+def test_selector_recovers_a_failed_story_list_with_one_click_when_the_roster_retry_succeeds():
+    _run_node(_OPTIONS_HARNESS + _CAST_ROSTER_RETRY_RECOVERS_FAILED_STORY_LIST_SCENARIO)
+
+
+def test_selector_discards_a_superseded_story_list_success_after_a_concurrent_import():
+    _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_RETRY_STALE_SUCCESS_SCENARIO)
+
+
+def test_selector_discards_a_superseded_story_list_failure_after_a_concurrent_import():
+    _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_RETRY_STALE_FAILURE_SCENARIO)
+
+
+def test_selector_keeps_the_manual_story_selection_made_while_a_list_retry_is_in_flight():
+    _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_RETRY_PRESERVES_MANUAL_SELECTION_SCENARIO)

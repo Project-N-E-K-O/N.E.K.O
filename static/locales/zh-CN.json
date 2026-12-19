@@ -4737,6 +4737,7 @@
     "memoryCheckRetry": "重试核对",
     "memoryCheckLater": "稍后核对",
     "storyListFailed": "剧本列表加载失败，请重新加载。",
+    "storyListFailedRetry": "剧本列表加载失败，请重试。",
     "imagesUnavailable": "小剧场演绎暂不支持图片输入",
     "voiceUnavailable": "小剧场演绎期间暂不支持语音对话",
     "chatUnavailable": "小剧场演绎期间暂不支持普通对话",

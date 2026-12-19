@@ -4737,6 +4737,7 @@
     "memoryCheckRetry": "다시 확인",
     "memoryCheckLater": "나중에 확인",
     "storyListFailed": "극본 목록을 불러오지 못했습니다. 페이지를 새로고침하세요.",
+    "storyListFailedRetry": "극본 목록을 불러오지 못했습니다. 다시 시도해 주세요.",
     "imagesUnavailable": "소극장은 아직 이미지 입력을 지원하지 않습니다.",
     "voiceUnavailable": "소극장 공연 중에는 음성 대화를 사용할 수 없습니다.",
     "chatUnavailable": "소극장 공연 중에는 일반 대화를 사용할 수 없습니다.",

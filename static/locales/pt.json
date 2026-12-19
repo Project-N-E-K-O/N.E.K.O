@@ -4737,6 +4737,7 @@
     "memoryCheckRetry": "Verificar novamente",
     "memoryCheckLater": "Verificar depois",
     "storyListFailed": "Não foi possível carregar a lista. Recarregue a página.",
+    "storyListFailedRetry": "Não foi possível carregar a lista. Tente novamente.",
     "imagesUnavailable": "O teatro ainda não aceita imagens.",
     "voiceUnavailable": "O chat de voz não está disponível durante uma apresentação do teatro.",
     "chatUnavailable": "O chat normal não está disponível durante uma apresentação do teatro.",
