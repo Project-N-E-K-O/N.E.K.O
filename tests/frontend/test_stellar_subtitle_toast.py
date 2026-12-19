@@ -973,6 +973,14 @@ def test_toast_window_nts_override_and_interactions(page: Page):
 
     # Dismiss 1st -> 2nd shows "下一个" because 3rd is queued
     page.click("#prominent-notice-overlay button")
+    # The leaving overlay keeps taking clicks until the script removes it and hands over to the next notice
+    leaving = page.evaluate(
+        """() => {
+            const overlay = document.querySelector('#prominent-notice-overlay.is-leaving');
+            return overlay && [getComputedStyle(overlay).pointerEvents, overlay.contains(document.elementFromPoint(5, 5))];
+        }"""
+    )
+    assert leaving == ["auto", True]
     page.wait_for_timeout(260)
     assert page.locator(".prominent-notice-title").text_content() == "第二条"
     assert page.locator("#prominent-notice-overlay button").text_content().strip() == "下一个"
