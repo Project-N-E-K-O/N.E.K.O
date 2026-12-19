@@ -37,8 +37,8 @@ def pytest_runtest_call(item):
         "cancel_cleanup": (SessionShutdownCoordinator, "end_session", [
             ("await host._wait_session_end(task)", "await task"),
         ]),
-        "slot_detach": (SessionOwnershipMixin, "_retire_session_resources_owned", [
-            ("self.session = None", "pass"),
+        "slot_detach": (SessionShutdownCoordinator, "_drain_retiring_producers", [
+            ("host.session = None", "pass"),
         ]),
         "pcm": (StreamingMixin, "_process_stream_data_internal", [
             ('if input_type == "audio" and any(', 'if False and any('),

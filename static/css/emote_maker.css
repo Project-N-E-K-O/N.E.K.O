@@ -786,8 +786,27 @@ body.is-resizing {
   display: block;
   width: 100%;
   height: auto;
+  /* The artwork canvas paints the sprite. This image only sizes its drag target. */
+  visibility: hidden;
   pointer-events: none;
   user-select: none;
+}
+
+.wardrobe-placement.is-missing {
+  aspect-ratio: 1;
+  border: 1px dashed var(--nk-line-strong);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink);
+}
+
+.wardrobe-placement.is-missing img {
+  display: none;
+}
+
+.wardrobe-placement.is-missing::after {
+  content: "!";
+  font: 700 var(--nk-fs-lg)/1 var(--nk-font);
 }
 
 .wardrobe-placement.is-selected {

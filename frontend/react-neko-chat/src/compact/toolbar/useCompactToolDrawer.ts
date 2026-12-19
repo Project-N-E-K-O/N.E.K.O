@@ -39,8 +39,7 @@ import type { DesktopCompactChoicePlacementLayout } from '../layout/desktop-layo
 type CompactToolDrawerOptions = {
   host: Pick<ChatWindowProps,
     | 'chatSurfaceMode' | 'onStickerOptimisticUpdate' | 'onStickerOptimisticDiscard' | 'onStickerBatchSubmit'
-    | 'avatarToolMenuOpenRequest' | 'compactToolFanOpenRequest'
-    | 'compactToolWheelRotateRequest' | 'compactToolWheelIndexRequest'>;
+    | 'avatarToolMenuOpenRequest' | 'compactToolDrawerOpenRequest'>;
   messages: ChatMessage[];
   assistantName: string;
   isCompactSurface: boolean;
@@ -94,9 +93,7 @@ export function useCompactToolDrawer({
     onStickerOptimisticDiscard,
     onStickerBatchSubmit,
     avatarToolMenuOpenRequest = null,
-    compactToolFanOpenRequest = null,
-    compactToolWheelRotateRequest = null,
-    compactToolWheelIndexRequest = null,
+    compactToolDrawerOpenRequest = null,
   } = host;
   const activeAvatarToolId = avatarToolRuntime.activeToolId;
   const clearActiveAvatarToolSelection = avatarToolRuntime.clearTool;
@@ -124,9 +121,7 @@ export function useCompactToolDrawer({
   }, []);
   const lastCompactToolDrawerToggleAtRef = useRef(0);
   const lastAvatarToolMenuOpenRequestIdRef = useRef('');
-  const lastCompactToolFanOpenRequestIdRef = useRef('');
-  const lastCompactToolWheelRotateRequestIdRef = useRef('');
-  const lastCompactToolWheelIndexRequestIdRef = useRef('');
+  const lastCompactToolDrawerOpenRequestIdRef = useRef('');
 
   // 条有多宽（量它的 effect 在下面）：一排放得下几颗按它算
   const [compactSurfaceMeasuredWidth, setCompactSurfaceMeasuredWidth] = useState(COMPACT_SURFACE_DEFAULT_WIDTH);
@@ -446,9 +441,9 @@ export function useCompactToolDrawer({
   //   壳在 Niri 下把圆钮的点击转成请求（desktop-compact-tool-toggle-click），当成点了一下：开着就收、收着就开；
   //   壳紧跟着补发的同一次点击（:input-ready）不再算一次。其余来源（引导等）就是「打开」。
   useEffect(() => {
-    const request = compactToolFanOpenRequest;
-    if (!request || !request.id || request.id === lastCompactToolFanOpenRequestIdRef.current) return;
-    lastCompactToolFanOpenRequestIdRef.current = request.id;
+    const request = compactToolDrawerOpenRequest;
+    if (!request || !request.id || request.id === lastCompactToolDrawerOpenRequestIdRef.current) return;
+    lastCompactToolDrawerOpenRequestIdRef.current = request.id;
     const reason = typeof request.reason === 'string' ? request.reason : '';
     if (!request.open) {
       closeCompactToolDrawer();
@@ -468,22 +463,7 @@ export function useCompactToolDrawer({
       setCompactToolbarEditing(false);
       setCompactToolbarGuide(resolveCompactToolbarGuide(reason));
     }
-  }, [closeCompactToolDrawer, compactToolFanOpenRequest, openCompactToolDrawer, setCompactToolbarGuide, toggleCompactToolDrawer]);
-
-  // 「转到第几个工具」「转几格」是轮盘时代的请求，现在按钮都摆着：
-  //   「转到第几个」只是恢复轮盘的位置（引导结束时会发），不做事；「转几格」是要让人看到某个工具，当成「打开」。
-  useEffect(() => {
-    const request = compactToolWheelIndexRequest;
-    if (!request || !request.id) return;
-    lastCompactToolWheelIndexRequestIdRef.current = request.id;
-  }, [compactToolWheelIndexRequest]);
-
-  useEffect(() => {
-    const request = compactToolWheelRotateRequest;
-    if (!request || !request.id || request.id === lastCompactToolWheelRotateRequestIdRef.current) return;
-    lastCompactToolWheelRotateRequestIdRef.current = request.id;
-    openCompactToolDrawer({ ignoreDisabled: true });
-  }, [compactToolWheelRotateRequest, openCompactToolDrawer]);
+  }, [closeCompactToolDrawer, compactToolDrawerOpenRequest, openCompactToolDrawer, setCompactToolbarGuide, toggleCompactToolDrawer]);
 
   const compactToolDrawerBlocked = composerHidden || audioMessageActive || catLocalTextOnly || theaterActive;
   const compactDrawerShown = compactToolDrawerOpen && !compactToolDrawerBlocked;

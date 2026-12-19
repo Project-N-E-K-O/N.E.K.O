@@ -266,9 +266,8 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
             case 'yui_guide_set_avatar_tool_menu_open':
             case 'yui_guide_click_avatar_tool_button':
             case 'yui_guide_set_compact_history_open':
+            case 'yui_guide_set_compact_tool_drawer_open':
             case 'yui_guide_set_compact_tool_fan_open':
-            case 'yui_guide_rotate_compact_tool_wheel':
-            case 'yui_guide_set_compact_tool_wheel_index':
             case 'yui_guide_overlay_skip_request':
                 return true;
             default:

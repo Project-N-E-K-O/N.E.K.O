@@ -92,7 +92,7 @@ import NekoIcon from '@/components/common/NekoIcon.vue'
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTranscript, searchTranscript } from '@/api/console'
-import type { TranscriptEntry, TranscriptSearch } from '@/api/console'
+import type { TranscriptEntry, TranscriptPage, TranscriptSearch } from '@/api/console'
 import { clockTime } from '../colony/activity'
 import { describeConsoleError } from '../powerFormat'
 
@@ -126,6 +126,17 @@ function who(entry: Pick<TranscriptEntry, 'role' | 'tool' | 'failed'>): string {
   return te(key) ? t(key) : entry.role
 }
 
+// The record can move or be cleared between a page, a search and opening one result.
+function showUnavailable(page: Pick<TranscriptPage, 'readable' | 'reason'>): boolean {
+  if (page.readable !== false) return false
+  endSearch()
+  unreadable.value = page.reason === 'dsh' ? 'inDsh' : page.reason === 'other_runtime' ? 'inOtherRuntime' : 'empty'
+  entries.value = []
+  before.value = null
+  error.value = ''
+  return true
+}
+
 async function read(from: number | null): Promise<void> {
   const mine = ++turn
   loading.value = true
@@ -133,16 +144,11 @@ async function read(from: number | null): Promise<void> {
     const page = await getTranscript(props.sessionId, { before: from })
     if (mine !== turn) return
     error.value = ''
-    if (!page.readable) {
-      unreadable.value = page.reason === 'dsh' ? 'inDsh' : 'empty'
-      entries.value = []
-      before.value = null
-    } else {
-      unreadable.value = ''
-      // The page before the ones shown goes above them.
-      entries.value = from === null ? page.entries : [...page.entries, ...entries.value]
-      before.value = page.before
-    }
+    if (showUnavailable(page)) return
+    unreadable.value = ''
+    // The page before the ones shown goes above them.
+    entries.value = from === null ? page.entries : [...page.entries, ...entries.value]
+    before.value = page.before
   } catch (failure) {
     if (mine !== turn) return
     error.value = describeConsoleError(failure, t, te)
@@ -164,7 +170,7 @@ async function open(entry: TranscriptEntry) {
   opening.value = entry.at
   try {
     const page = await getTranscript(session, { at: entry.at })
-    if (session !== props.sessionId) return
+    if (session !== props.sessionId || showUnavailable(page)) return
     const whole = page.entries[0]
     if (whole) entries.value = entries.value.map(item => (item.at === entry.at ? whole : item))
     error.value = ''
@@ -186,7 +192,7 @@ async function search() {
   searching.value = true
   try {
     const answer = await searchTranscript(props.sessionId, words)
-    if (mine !== searchTurn) return
+    if (mine !== searchTurn || showUnavailable(answer)) return
     found.value = answer
     shownHit.value = null
     hitEntry.value = null
@@ -221,7 +227,7 @@ async function openHit(at: number) {
   opening.value = at
   try {
     const page = await getTranscript(props.sessionId, { at })
-    if (mine !== hitTurn) return
+    if (mine !== hitTurn || showUnavailable(page)) return
     hitEntry.value = page.entries[0] ?? null
     shownHit.value = hitEntry.value ? at : null
     error.value = ''

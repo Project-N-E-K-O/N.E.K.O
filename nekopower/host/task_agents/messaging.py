@@ -60,7 +60,6 @@ from .types import (
     _Handed,
     _has_second_name,
     _in_builtin,
-    _in_dsh,
 )
 
 # Late-binding read point for symbols that tests rebind on
@@ -1334,11 +1333,12 @@ class MessagingMixin:
         def place() -> Any:
             # Where what was said is, and whether the built-in runtime keeps it there.
             session_dir = self._session_dir_of(target)
-            return session_dir / TRANSCRIPT_NAME, _in_builtin(session_dir), _in_dsh(session_dir)
+            reason = None if _in_builtin(session_dir) else self.external_transcript_reason(target, session_dir)
+            return session_dir / TRANSCRIPT_NAME, reason
 
-        path, in_builtin, in_dsh = await asyncio.to_thread(place)
-        if not in_builtin and in_dsh:
-            return {"text": words.RECORD_IN_DSH}
+        path, reason = await asyncio.to_thread(place)
+        if reason is not None:
+            return {"text": words.RECORD_UNAVAILABLE[reason]}
         try:
             if what == "search":
                 query = str(payload.get("query") or "")
@@ -1944,8 +1944,9 @@ class MessagingMixin:
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
-        if self._runtimes.capabilities(target.runtime).owns_transcript:
-            raise RuntimeError(refusals["dsh"].format(name=target.name))
+        profile = self._runtimes.capabilities(target.runtime)
+        if profile.owns_transcript:
+            raise RuntimeError(refusals[profile.transcript_reason].format(name=target.name))
         # Dialogue sessions run short bounded turns and stay closed on disk between turns:
         # allow ForkCommand against closed dialogue sessions without requiring an active commission.
         if target.kind != "dialogue" and not await self._ledger.select(

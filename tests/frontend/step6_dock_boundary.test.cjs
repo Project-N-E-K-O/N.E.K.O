@@ -64,6 +64,11 @@ function runtime({ minimized = true, avatarGate = false, recording = false } = {
   }, console, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout });
   if (avatarGate) context._isAnyNekoIdleCat1PlaygroundDropActive = () =>
     !!(cat.__nekoIdleCat1PlaygroundPendingEntry || cat.__nekoIdleCat1PlaygroundDropState?.active);
+  // The listener snippets below run outside the module that imports these guards.
+  const { requireBinding, requireHostFields } = runMigratedPartInContext(
+    'frontend/app-shell/src/chat-host/context.ts', context, { repoRoot: root },
+  );
+  Object.assign(context, { requireBinding, requireHostFields });
   chatHostContext(context, I);
   runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', context, { repoRoot: root }).initMinimizeAndIdleDock();
   // The shell animation belongs to the chat host. Delay its completion so the
@@ -253,6 +258,7 @@ function electronRuntime({ collapsed = true } = {}) {
     electronIdleDockCurrentBounds: null, electronIdleDockWorkArea: null,
     electronIdleDockRetryTimer: 0, electronIdleDockPositionFrame: 0,
     coerceChatSurfaceModeForHost: value => value, lastRestorableChatSurfaceMode: 'compact',
+    ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS: 1000,
     isElectronChatWindow: () => true, isElectronLinuxRuntime: () => false,
     isCatLocalChatActive: () => false, getCurrentChatSurfaceMode: () => 'compact',
     getShell: () => null, idleCatPlaygroundYarnSkinActive: false,

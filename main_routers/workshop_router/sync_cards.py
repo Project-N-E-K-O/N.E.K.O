@@ -36,25 +36,32 @@ from .preview_cards import (
 )
 from .ugc import get_subscribed_workshop_items
 
-import os
 import asyncio
+import os
+import stat
 from pathlib import Path
+from typing import NamedTuple
 from fastapi.responses import JSONResponse
 from ..shared_state import get_config_manager, get_initialize_character_data
 from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import MaintenanceModeError, is_write_fence_active
-from utils.file_utils import read_json_async
+from utils.file_utils import read_json_async, read_json_tolerating_replace
 from utils.config_manager import (
     assign_new_character_uid,
     delete_reserved,
     ensure_catgirl_character_id,
+    get_character_uid,
     get_reserved,
     set_reserved,
 )
+from utils.recent_file import capture_recent_generation
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
 from utils.character_memory import (
+    LEGACY_CHARACTER_MEMORY_EXTRA_ENTRIES,
+    LEGACY_CHARACTER_MEMORY_FILE_MAP,
     asave_characters_with_recent_activation,
     character_config_mutation_lock,
+    iter_character_memory_roots,
 )
 from config import CHARACTER_RESERVED_FIELDS
 
@@ -63,7 +70,97 @@ from config import CHARACTER_RESERVED_FIELDS
 _ugc_sync_lock = character_config_mutation_lock
 
 
+class _WorkshopPublication(NamedTuple):
+    uid: str
+    recent_generation: tuple[str, int]
+
+
+_acknowledged_publications: dict[str, _WorkshopPublication] = {}
+
+
+def _publication_identity(manager, name: str, card: dict | None) -> _WorkshopPublication | None:
+    uid = get_character_uid(card) if isinstance(card, dict) else None
+    if not uid:
+        return None
+    return _WorkshopPublication(uid, capture_recent_generation(Path(manager.memory_dir) / name / "recent.json"))
+
+
+async def _notify_workshop_publication(
+    pending: dict[str, _WorkshopPublication], added: list[str],
+) -> bool:
+    from ..characters_router import notify_memory_server_reload
+
+    # A first scan after Main restarts can encounter an already-persisted
+    # card whose publication never reached Memory. Only new additions need
+    # an explicit generation resume. Existing cards ask for a UID check only.
+    confirmed = await notify_memory_server_reload(
+        reason="创意工坊角色卡同步",
+        resume_derived_task_names=[name for name in added if name in pending],
+        workshop_publication_uids={name: identity.uid for name, identity in pending.items()},
+    )
+    if confirmed:
+        _acknowledged_publications.update(pending)
+    return confirmed
+
+
+def _retry_workshop_publication(pending: dict[str, _WorkshopPublication], added: list[str]) -> None:
+    """Deliver a missed publication once, only to the original, still-live cards."""
+    from .unsubscribe import _schedule_memory_retry
+
+    async def recover() -> None:
+        # Serialize revalidation and notification with rename, deletion and
+        # re-import. Sleep/backoff always happens outside the mutation lock.
+        async with _ugc_sync_lock:
+            manager = get_config_manager()
+            path = manager.get_runtime_config_path("characters.json")
+            try:
+                registry = await asyncio.to_thread(read_json_tolerating_replace, path)
+            except FileNotFoundError:
+                return
+            roles = registry.get("猫娘") if isinstance(registry, dict) else None
+            if not isinstance(roles, dict):
+                return
+            for name, identity in list(pending.items()):
+                if (
+                    _publication_identity(manager, name, roles.get(name)) != identity
+                    or _acknowledged_publications.get(name) == identity
+                ):
+                    del pending[name]
+            if pending and not await _notify_workshop_publication(pending, added):
+                raise RuntimeError("Workshop publication not acknowledged")
+
+    _schedule_memory_retry(("publish", tuple(sorted(pending.items()))), recover)
+
+
 # ─── Workshop character-card synchronization ────────────────────────────────────────────────
+
+def _workshop_memory_conflicts(manager, names: tuple[str, ...]) -> set[str]:
+    """New Workshop UIDs cannot adopt files left behind by a failed deletion."""
+    roots = iter_character_memory_roots(manager)
+    patterns = ("{name}", *LEGACY_CHARACTER_MEMORY_FILE_MAP, *LEGACY_CHARACTER_MEMORY_EXTRA_ENTRIES)
+
+    def occupied(path: Path) -> bool:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        # Never follow a link or junction. Plain empty directories can be
+        # created by a previous scan and carry no character data.
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+            return True
+        with os.scandir(path) as entries:
+            return next(entries, None) is not None
+
+    conflicts = set()
+    for name in names:
+        try:
+            if any(occupied(root / pattern.format(name=name)) for root in roots for pattern in patterns):
+                conflicts.add(name)
+        except OSError:
+            # An unreadable path is not evidence of an empty memory slot.
+            conflicts.add(name)
+    return conflicts
+
 
 def _find_casefold_conflict_name(existing_names, candidate_name: str) -> str | None:
     candidate = str(candidate_name or "").strip()
@@ -159,8 +256,12 @@ async def sync_workshop_character_cards(
     existing_character_names: list[str] = []
     deleted_character_names_seen: list[str] = []
     restored_deleted_names: list[str] = []
+    memory_conflicts: set[str] = set()
+    pending_duplicates: set[str] = set()
     tombstone_cleanup_deferred = False
     publish_cancelled = False
+    pending_publications: dict[str, _WorkshopPublication] = {}
+    actually_added_names: list[str] = []
 
     def _append_unique(bucket: list[str], name: str) -> None:
         normalized_name = str(name or "").strip()
@@ -179,6 +280,8 @@ async def sync_workshop_character_cards(
         if tombstone_cleanup_deferred:
             payload["tombstone_cleanup_deferred"] = True
         if target_item_id_str:
+            if memory_conflicts:
+                payload["memory_conflict_names"] = sorted(memory_conflicts)
             payload.update({
                 "target_item_id": target_item_id_str,
                 "target_found": target_found,
@@ -293,6 +396,9 @@ async def sync_workshop_character_cards(
             characters = await config_mgr.aload_characters()
             if '猫娘' not in characters:
                 characters['猫娘'] = {}
+            for name in tuple(_acknowledged_publications):
+                if name not in characters['猫娘']:
+                    _acknowledged_publications.pop(name, None)
             deleted_character_names = _load_deleted_character_names(config_mgr)
             
             pending_added_catgirls = {}
@@ -371,6 +477,12 @@ async def sync_workshop_character_cards(
                                 characters['猫娘'].keys(),
                                 chara_name,
                             )
+                            # A second copy in the scan is not a published role.
+                            # It cannot clear a tombstone or request a UID reload.
+                            if chara_name in pending_added_catgirls or conflict_name in pending_added_catgirls:
+                                pending_duplicates.add(conflict_name or chara_name)
+                                skipped_count += 1
+                                continue
                             if conflict_name is not None:
                                 _append_unique(existing_character_names, conflict_name)
                                 if (
@@ -428,6 +540,13 @@ async def sync_workshop_character_cards(
                             # Existing cards are eligible for asset-path repairs and missing covers.
                             if existing_character:
                                 _append_unique(existing_character_names, chara_name)
+                                if (
+                                    get_reserved(existing_data, "character_origin", "source") == "steam_workshop"
+                                    and str(get_reserved(existing_data, "character_origin", "source_id")) == str(item_id)
+                                ):
+                                    identity = _publication_identity(config_mgr, chara_name, existing_data)
+                                    if identity and _acknowledged_publications.get(chara_name) != identity:
+                                        pending_publications[chara_name] = identity
                                 if existing_matches_item and restore_deleted and chara_name in pending_restore_tombstone_names:
                                     confirmed_recoverable_existing_names[chara_name] = (
                                         pending_restore_tombstone_names[chara_name]
@@ -595,7 +714,6 @@ async def sync_workshop_character_cards(
                     error_count += 1
             
             # 4. Save and reload character configuration
-            actually_added_names = []
             saved_characters = False
             if pending_added_catgirls or pending_model_repairs:
                 # Startup Workshop synchronization is a background task; scans can be slow while users modify cards
@@ -621,6 +739,11 @@ async def sync_workshop_character_cards(
 
                 if pending_added_catgirls:
                     latest_deleted_character_names = _load_deleted_character_names(config_mgr)
+                    # Manual restore revives a card, not the previous UID's
+                    # storage. Check automatic sync too: tombstone writes can fail.
+                    occupied_names = await asyncio.to_thread(
+                        _workshop_memory_conflicts, config_mgr, tuple(pending_added_catgirls),
+                    )
                     actually_added_count = 0
                     skipped_due_to_race_count = 0
                     for pending_name, pending_payload in pending_added_catgirls.items():
@@ -673,6 +796,11 @@ async def sync_workshop_character_cards(
                                     conflict_name,
                                 )
                             continue
+                        if pending_name in occupied_names:
+                            memory_conflicts.add(pending_name)
+                            skipped_count += 1
+                            logger.warning("Workshop import skipped: prior character memory may still be present")
+                            continue
                         latest_catgirls[pending_name] = pending_payload
                         actually_added_count += 1
                         actually_added_names.append(pending_name)
@@ -703,6 +831,12 @@ async def sync_workshop_character_cards(
                                 latest_characters,
                                 *actually_added_names,
                             )
+                            # A later cancellation or missed reload must not
+                            # strand the new identity behind a deletion hold.
+                            for name in actually_added_names:
+                                identity = _publication_identity(config_mgr, name, latest_catgirls[name])
+                                if identity is not None:
+                                    pending_publications[name] = identity
                         else:
                             await await_retirement(config_mgr.asave_characters(latest_characters))
                     except MaintenanceModeError:
@@ -714,6 +848,10 @@ async def sync_workshop_character_cards(
 
                     for added_name in actually_added_names:
                         _append_unique(added_character_names, added_name)
+                        # A second card in the same scan is an existing-name
+                        # conflict only once the first card has been published.
+                        if added_name in pending_duplicates:
+                            _append_unique(existing_character_names, added_name)
 
                     if restore_deleted and actually_added_names:
                         restored_candidates = {
@@ -812,13 +950,6 @@ async def sync_workshop_character_cards(
                         logger.info("sync_workshop_character_cards: 已重新加载角色配置")
                 except Exception as e:
                     logger.warning(f"sync_workshop_character_cards: 重新加载角色配置失败: {e}")
-                if actually_added_names:
-                    from ..characters_router import notify_memory_server_reload
-
-                    await notify_memory_server_reload(
-                        reason="创意工坊角色卡同步",
-                        resume_derived_task_names=actually_added_names,
-                    )
             else:
                 blocked_result = await _clear_restored_existing_tombstones()
                 if blocked_result is not None:
@@ -827,6 +958,8 @@ async def sync_workshop_character_cards(
                     logger.info(f"sync_workshop_character_cards: 无新增角色卡，但已回填 {backfilled_face_count} 个封面")
                 else:
                     logger.info("sync_workshop_character_cards: 无需更新，所有角色卡已存在")
+            if pending_publications and await _notify_workshop_publication(pending_publications, actually_added_names):
+                pending_publications.clear()
         
     except Exception as e:
         # Actual backend exceptions (disk/Steamworks/serialization, etc.) must explicitly indicate synchronization failure,
@@ -838,6 +971,9 @@ async def sync_workshop_character_cards(
         if publish_cancelled:
             raise asyncio.CancelledError
         return _sync_result(code="WORKSHOP_SYNC_FAILED")
+    finally:
+        if pending_publications:
+            _retry_workshop_publication(pending_publications, actually_added_names)
 
     if publish_cancelled:
         raise asyncio.CancelledError

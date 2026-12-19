@@ -583,6 +583,34 @@ def test_app_shell_bundle_manifest_aligned_across_build_packaging_and_router() -
     assert len(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == len(EXPECTED_APP_SHELL_BUNDLES)
 
 
+@pytest.mark.parametrize(
+    "workflow", ["unit-tests", "unit-test-shards", "frontend-app-shell", "build-desktop", "build-desktop-linux"],
+)
+def test_frontend_install_jobs_cache_the_root_lock_once(workflow: str) -> None:
+    path = REPO_ROOT / ".github" / "workflows" / f"{workflow}.yml"
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    checked = []
+    for name, job in jobs.items():
+        if name == "build-electron":  # Separate checkout with its own lock.
+            continue
+        steps = job.get("steps", [])
+        installs = [
+            i for i, step in enumerate(steps)
+            if any(line.strip().startswith(("npm ci", "./build_frontend.sh")) for line in step.get("run", "").splitlines())
+        ]
+        if not installs and not any(step.get("with", {}).get("cache") == "npm" for step in steps):
+            continue
+        checked.append(name)
+        assert len(installs) == 1, name
+        assert "working-directory" not in steps[installs[0]], name
+        caches = [
+            step["with"].get("cache-dependency-path") for step in steps[:installs[0]]
+            if step.get("uses", "").startswith("actions/setup-node@") and step.get("with", {}).get("cache") == "npm"
+        ]
+        assert caches == ["package-lock.json"], name
+    assert checked, workflow
+
+
 def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> None:
     maintain = _load_module("maintain_local_1bc0", "scripts/maintain_local.py")
     assert "static/dist/app-shell" in maintain.BUILD_OUTPUTS
@@ -629,15 +657,10 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
         assert "./build_frontend.sh" in build["run"]
         assert "bash scripts/verify_frontend_build.sh" in build["run"]
         # Linux delegates installation to build_frontend.sh. The cross-platform
-        # job installs once on its other branch and keeps the original order.
+        # job uses the same root build on its Windows and macOS branch.
         commands = [line.strip() for line in build["run"].splitlines() if line.strip().startswith("npm ")]
         if name == "build-desktop.yml":
-            assert commands == [
-                "npm ci",
-                "npm run build-only --workspace=frontend/plugin-manager",
-                "npm run build --workspace=frontend/react-neko-chat",
-                build_shell,
-            ]
+            assert commands == ["npm ci", "npm run build"]
         else:
             assert commands == []
 
@@ -691,7 +714,7 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
         assert "COPY frontend/app-shell /src/frontend/app-shell" in dockerfile_text, (
             f"docker/{dockerfile_name} must copy frontend/app-shell into frontend-builder"
         )
-        assert "npm run build --workspace frontend/app-shell" in dockerfile_text, (
+        assert "RUN --network=none npm run build &&" in dockerfile_text, (
             f"docker/{dockerfile_name} must build frontend/app-shell in frontend-builder"
         )
         assert (

@@ -1,6 +1,6 @@
 import vm from 'node:vm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { readBuiltShell } from '../../test/built-shell';
+import { readBuiltShell, templateScriptSlots } from '../../test/built-shell';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
 import {
@@ -204,6 +204,19 @@ describe('avatar home-extras and desktop-window app-shell domain contracts (1B-C
     petCode = readBuiltShell('neko-pet-shell.iife.js');
     chatCode = readBuiltShell('neko-chat-shell.iife.js');
     initCode = readBuiltShell('init.js');
+  });
+
+  it('keeps home controls after the menu and desktop controls between sensing and UI on Pet only', () => {
+    const expected = [
+      '/static/avatar/avatar-ui-menu-hotkeys.js',
+      'cat-resource-registry', AVATAR_UI_BUTTONS_HOME_EXTRAS_DOMAIN, 'avatar-ui-buttons-base',
+      '/static/app-social-ui.js', '/static/subtitle/subtitle-shared.js',
+      'app-state', 'app-desktop-window-sensing', AVATAR_UI_BUTTONS_DESKTOP_WINDOW_DOMAIN, 'ui',
+    ];
+    expect(templateScriptSlots('index.html').filter(name => expected.includes(name))).toEqual(expected);
+    const chat = templateScriptSlots('chat.html');
+    expect(chat).not.toContain(AVATAR_UI_BUTTONS_HOME_EXTRAS_DOMAIN);
+    expect(chat).not.toContain(AVATAR_UI_BUTTONS_DESKTOP_WINDOW_DOMAIN);
   });
 
   it('declares exact required globals and fails fast on missing idle-playground drag bridge', () => {

@@ -216,7 +216,8 @@ function installMainIdleRestore(f, options = {}) {
     const exportLine = 'window.restoreLive2DIdleAnimationOnMainPage = restoreLive2DIdleAnimationOnMainPage;';
     const end = source.indexOf(exportLine, start);
     assert.ok(start >= 0 && end > start);
-    vm.runInContext(source.slice(start, end + exportLine.length), f.runtime.context);
+    const helper = source.slice(source.indexOf('function getAvatarRuntime('), source.indexOf('function setAvatarRendering('));
+    vm.runInContext(helper + source.slice(start, end + exportLine.length), f.runtime.context);
     f.runtime.context.live2dManager = f.manager;
     f.runtime.context.lanlan_config = { lanlan_name: 'test' };
     const savedFile = options.savedFile || f.native.definitions.Idle[0].File;

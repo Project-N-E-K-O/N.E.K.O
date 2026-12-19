@@ -68,7 +68,9 @@ def _assert_node_ok(node_path: str, harness: str, *, timeout: int = 30) -> None:
 
 
 def _fresh_character_config_lock(monkeypatch, *modules):
-    lock = asyncio.Lock()
+    # Keep the transaction generation used to identify legacy characters
+    # across an unlocked memory-server read.
+    lock = type(preference_router.character_config_mutation_lock)()
     for module in modules:
         monkeypatch.setattr(module, "character_config_mutation_lock", lock)
     return lock

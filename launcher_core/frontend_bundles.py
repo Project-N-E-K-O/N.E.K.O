@@ -75,6 +75,7 @@ CONTRACT_ISSUE_CODES: frozenset[str] = frozenset({
     "template_asset_missing",
     "template_domain_undeclared",
     "template_missing_shell_bundle",
+    "template_host_plan_invalid",
     "template_domain_missing_in_bundle",
 })
 
@@ -85,6 +86,7 @@ SOURCE_CONTRACT_ISSUE_CODES: frozenset[str] = frozenset({
     "manifest_invalid",
     "template_domain_undeclared",
     "template_missing_shell_bundle",
+    "template_host_plan_invalid",
 })
 
 #: Directory names excluded when walking frontend source trees for mtime freshness.
@@ -237,6 +239,10 @@ class _ParsedAssetRef:
     tag: str
     url: str
     init_domains: tuple[str, ...] = ()
+    init_selector: str | None = None
+    in_head: bool = False
+    synchronous: bool = False
+    shell_dependency: bool = False
 
 
 class _HtmlAssetParser(HTMLParser):
@@ -246,11 +252,17 @@ class _HtmlAssetParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.refs: list[_ParsedAssetRef] = []
         self.has_document_shell: bool = False
+        self.in_head = False
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "head":
+            self.in_head = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_lower = tag.lower()
         if tag_lower in {"html", "head", "body"}:
             self.has_document_shell = True
+            self.in_head = tag_lower == "head"
             return
         if tag_lower not in {"script", "link"}:
             return
@@ -261,8 +273,15 @@ class _HtmlAssetParser(HTMLParser):
             domains = tuple(
                 part.strip() for part in raw_domains.split(",") if part.strip()
             )
-            if src or domains:
-                self.refs.append(_ParsedAssetRef(tag="script", url=src, init_domains=domains))
+            if src or "data-init-domain" in attr_map or "data-shell-dependency" in attr_map:
+                # Match the load/error filter in app-shell/src/entries/init.ts.
+                classic = attr_map.get("type", "").lower() in {"", "text/javascript", "application/javascript"}
+                self.refs.append(_ParsedAssetRef(
+                    tag="script", url=src, init_domains=domains, in_head=self.in_head,
+                    init_selector=attr_map.get("data-init-domain"),
+                    synchronous=classic and not {"async", "defer", "nomodule"}.intersection(attr_map),
+                    shell_dependency="data-shell-dependency" in attr_map,
+                ))
         elif tag_lower == "link":
             href = attr_map.get("href", "").strip()
             if href:
@@ -579,61 +598,46 @@ def _source_mtime_bounds_ns(
     return newest_non_future, newest_future
 
 
-def _bundle_registers_domain(bundle_text: str, domain: str) -> bool:
-    """Return True when built JS bundle text registers ``domain`` via ``registerDomain``."""
+def _registered_domains(bundle_text: str) -> frozenset[str]:
+    """Collect the literal and minified registration forms emitted by the shell build."""
+    names: set[str] = set()
     for match in _REGISTER_DOMAIN_CALL_RE.finditer(bundle_text):
         literal = match.group("literal")
         if literal is not None:
-            if literal == domain:
-                return True
+            names.add(literal)
             continue
 
         ident = match.group("ident")
         if ident is not None:
-            assign_re = re.compile(
+            value_re = re.compile(
                 rf"(?:^|[\s,;({{]){re.escape(ident)}\s*=\s*(?P<q>['\"`])(?P<val>[^'\"`\\\r\n]+)(?P=q)(?=$|[\s,;)}}\]])"
             )
-            prefix_text = bundle_text[: match.start()]
-            preceding = list(assign_re.finditer(prefix_text))
-            if preceding:
-                if preceding[-1].group("val") == domain:
-                    return True
-                continue
-            # Fallback for hoisted `var ident = "..."` declared after the call site.
-            for hoisted in assign_re.finditer(bundle_text, match.end()):
-                if hoisted.group("val") == domain:
-                    return True
-            continue
-
-        prop = match.group("prop")
-        if prop is not None:
-            prop_re = re.compile(
+        else:
+            prop = match.group("prop")
+            value_re = re.compile(
                 rf"(?:^|[\s,{{])(?:['\"])?{re.escape(prop)}(?:['\"])?\s*:\s*(?P<q>['\"`])(?P<val>[^'\"`\\\r\n]+)(?P=q)(?=$|[\s,;}}])"
             )
-            prefix_text = bundle_text[: match.start()]
-            preceding_props = list(prop_re.finditer(prefix_text))
-            if preceding_props and preceding_props[-1].group("val") == domain:
-                return True
-            if not preceding_props:
-                for later in prop_re.finditer(bundle_text, match.end()):
-                    if later.group("val") == domain:
-                        return True
-    return False
+        # The nearest preceding assignment wins. Only fall back to hoisted
+        # declarations when no value was bound before this call site.
+        previous = None
+        for assignment in value_re.finditer(bundle_text, 0, match.start()):
+            previous = assignment.group("val")
+        if previous is not None:
+            names.add(previous)
+        else:
+            names.update(item.group("val") for item in value_re.finditer(bundle_text, match.end()))
+    return frozenset(names)
 
 
-def _read_text_cached(path: Path, cache: dict[Path, str]) -> str | None:
+def _bundle_domains(path: Path, cache: dict[Path, frozenset[str]]) -> frozenset[str]:
+    """Scan each built IIFE once per preflight, shared by manifest and template checks."""
     try:
         resolved = path.resolve()
-    except (OSError, ValueError, RuntimeError):
-        return None
-    if resolved in cache:
+        if resolved not in cache:
+            cache[resolved] = _registered_domains(resolved.read_text(encoding="utf-8", errors="replace"))
         return cache[resolved]
-    try:
-        text = resolved.read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError, RuntimeError):
-        return None
-    cache[resolved] = text
-    return text
+        return frozenset()
 
 
 def _extract_manifest_bundle_paths(entry: dict[str, object]) -> list[str] | None:
@@ -656,16 +660,138 @@ def _extract_manifest_bundle_paths(entry: dict[str, object]) -> list[str] | None
     return list(dict.fromkeys(bundles))
 
 
+_HOST_TEMPLATES = {"templates/index.html": "pet-all", "templates/chat.html": "chat-all"}
+_SHELL_INIT = "/static/dist/app-shell/init.js"
+_HostPlan = tuple[tuple[str | None, tuple[str, ...]], ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class _AppShellManifest:
+    domains: dict[str, object]
+    host_plans: dict[str, _HostPlan]
+
+
+def _parse_host_plans(raw: dict[str, object]) -> dict[str, _HostPlan]:
+    if "hostPlans" not in raw:
+        return {}
+    plans = raw["hostPlans"]
+    if not isinstance(plans, dict) or not plans or set(plans) - set(_HOST_TEMPLATES.values()):
+        raise ValueError("hostPlans must map host names to ordered startup steps")
+    result: dict[str, _HostPlan] = {}
+    for host, steps in plans.items():
+        if not isinstance(steps, list) or len(steps) < 2:
+            raise ValueError(f"hostPlans.{host} requires an initial phase followed by dependencies")
+        ordered: list[tuple[str | None, tuple[str, ...]]] = []
+        anchors: set[str] = set()
+        activated: set[str] = set()
+        for index, step in enumerate(steps):
+            where = f"hostPlans.{host}[{index}]"
+            if not isinstance(step, dict) or "after" not in step:
+                raise ValueError(f"{where} must declare 'after'")
+            after = step["after"]
+            if index == 0:
+                if after is not None:
+                    raise ValueError(f"{where} must start synchronously with 'after' set to null")
+            else:
+                # init.ts compares a script's URL.pathname against the literal plan key.
+                if (
+                    not isinstance(after, str)
+                    or not after.startswith("/static/")
+                    or _strip_url_query_and_fragment(after) != after
+                    or any(part in {".", ".."} for part in after.split("/"))
+                    or "\\" in after
+                ):
+                    raise ValueError(f"{where} must name a /static/ script path without query or fragment")
+                if after in anchors:
+                    raise ValueError(f"{where} repeats the script anchor '{after}'")
+                anchors.add(after)
+            names = step.get("domains")
+            if not isinstance(names, list) or not names or not all(
+                isinstance(name, str) and name and name == name.strip() for name in names
+            ):
+                raise ValueError(f"{where}.domains must be a nonempty list of domain names")
+            for name in names:
+                if name in activated:
+                    raise ValueError(f"{where} repeats initialization of '{name}'")
+                activated.add(name)
+            ordered.append((after, tuple(names)))
+        result[host] = tuple(ordered)
+    return result
+
+
+def _host_domain_slots(
+    template: str, refs: list[_ParsedAssetRef], plans: dict[str, _HostPlan],
+) -> dict[int, tuple[str, ...]] | None:
+    """Place immediate activation on init.js and later activations on their dependencies."""
+    expected = _HOST_TEMPLATES.get(template)
+    if not expected:
+        if any(name in plans for ref in refs for name in ref.init_domains):
+            raise ValueError("uses a host plan reserved for index.html or chat.html")
+        return None
+    if expected not in plans:
+        raise ValueError(f"has no hostPlans entry for '{expected}'")
+
+    entries: list[int] = []
+    anchors: dict[str, list[int]] = {}
+    other_host = "chat" if expected == "pet-all" else "pet"
+    for index, ref in enumerate(refs):
+        if ref.tag != "script":
+            continue
+        url = _strip_url_query_and_fragment(ref.url)
+        if url == _SHELL_INIT or ref.init_selector is not None:
+            entries.append(index)
+        if url:
+            # Even an unmarked copy would execute a second time. Count by
+            # path first, then check the unique script against the runtime filter.
+            anchors.setdefault(url, []).append(index)
+        if url.startswith("/static/dist/app-shell/") and url != _SHELL_INIT:
+            if not ref.synchronous or len(anchors[url]) != 1:
+                raise ValueError(f"must load '{url}' exactly once as a synchronous classic script")
+        if url == f"/static/dist/app-shell/neko-{other_host}-shell.iife.js":
+            raise ValueError(f"loads '{url}' for the wrong host '{expected}'")
+
+    if len(entries) != 1:
+        raise ValueError(f"must have exactly one init.js entry for '{expected}' in the head")
+    position = entries[0]
+    entry = refs[position]
+    if (
+        _strip_url_query_and_fragment(entry.url) != _SHELL_INIT
+        or entry.init_selector != expected
+        or not entry.synchronous
+        or not entry.in_head
+        or entry.shell_dependency
+    ):
+        raise ValueError(f"must load synchronous init.js with data-init-domain='{expected}' in the head")
+
+    plan = plans[expected]
+    slots = {position: plan[0][1]}
+    for after, domains in plan[1:]:
+        assert after is not None
+        matches = anchors.get(after, [])
+        if len(matches) != 1:
+            raise ValueError(f"requires exactly one script '{after}' for '{expected}' (found {len(matches)})")
+        dependency = refs[matches[0]]
+        if not dependency.shell_dependency or not dependency.synchronous:
+            raise ValueError(f"requires a synchronous classic script '{after}' marked data-shell-dependency")
+        if matches[0] <= position:
+            raise ValueError(f"loads '{after}' out of order for '{expected}'")
+        position = matches[0]
+        slots[position] = domains
+    for index, ref in enumerate(refs):
+        if ref.shell_dependency and index not in slots:
+            raise ValueError(f"has an unexpected data-shell-dependency marker on '{ref.url}'")
+    return slots
+
+
 def _load_and_validate_app_shell_manifest(
     root: Path,
     spec: FrontendBundleSpec,
-    bundle_text_cache: dict[Path, str],
-) -> tuple[dict[str, object] | None, list[str], list[BundleIssue]]:
+    registration_cache: dict[Path, frozenset[str]],
+) -> tuple[_AppShellManifest | None, list[str], list[BundleIssue]]:
     """Parse ``frontend/app-shell/domain-sources.json`` and verify its declared bundles.
 
-    Returns ``(parsed_domains_map_or_None, extra_source_paths, issues)``.
-    ``parsed_domains_map_or_None`` is ``None`` when the manifest file does not exist
-    or could not be parsed cleanly.
+    Return parsed domains and optional host plans, extra source paths and issues.
+    An absent or unreadable manifest has no parsed value.
     """
     if not spec.domain_manifest:
         return None, [], []
@@ -835,8 +961,7 @@ def _load_and_validate_app_shell_manifest(
                     )
                 )
                 continue
-            text = _read_text_cached(bundle_target, bundle_text_cache)
-            if text is None or not _bundle_registers_domain(text, domain_name):
+            if domain_name not in _bundle_domains(bundle_target, registration_cache):
                 issues.append(
                     BundleIssue(
                         bundle=spec.name,
@@ -892,7 +1017,15 @@ def _load_and_validate_app_shell_manifest(
             if domain_name not in domains:
                 _validate_declared_domain(domain_name, dir_entry, f"directories.{dir_key}")
 
-    return domains, extra_sources, issues
+    try:
+        plans = _parse_host_plans(raw)
+    except ValueError as error:
+        issues.append(BundleIssue(
+            bundle=spec.name, code="manifest_invalid", path=spec.domain_manifest,
+            summary=f"{spec.name} manifest {error}",
+        ))
+        plans = {}
+    return _AppShellManifest(domains, plans), extra_sources, issues
 
 
 def _validate_templates(
@@ -900,8 +1033,8 @@ def _validate_templates(
     *,
     excluded_bundles: set[str],
     manifest_present: bool,
-    manifest_domains: dict[str, object] | None,
-    bundle_text_cache: dict[Path, str],
+    manifest: _AppShellManifest | None,
+    registration_cache: dict[Path, frozenset[str]],
 ) -> list[BundleIssue]:
     """Validate template references to built dist assets and ``data-init-domain`` contracts."""
     templates_dir = root / "templates"
@@ -918,6 +1051,7 @@ def _validate_templates(
 
     app_shell_spec = BUNDLE_SPECS_BY_NAME["app-shell"]
     check_app_shell = "app-shell" not in excluded_bundles
+    manifest_domains = manifest.domains if manifest is not None else None
     issues: list[BundleIssue] = []
     reported_missing_manifest = False
 
@@ -931,13 +1065,26 @@ def _validate_templates(
             continue
 
         parser = _HtmlAssetParser()
-        parser.feed(html_text)
+        # Jinja comments may contain retired script tags and never reach the browser.
+        parser.feed(re.sub(r"\{#.*?#\}", "", html_text, flags=re.DOTALL))
         parser.close()
+
+        slots = None
+        if check_app_shell and manifest and manifest.host_plans:
+            try:
+                slots = _host_domain_slots(template_rel, parser.refs, manifest.host_plans)
+            except ValueError as error:
+                issues.append(BundleIssue(
+                    bundle=app_shell_spec.name, code="template_host_plan_invalid", path=template_rel,
+                    summary=f"Template {template_rel} {error}",
+                ))
+                # Still check dist assets. The host selector itself is not a JS domain.
+                slots = {}
 
         loaded_shell_bundles: list[tuple[str, Path | None]] = []
         reported_missing_assets: set[tuple[str, str]] = set()
 
-        for ref in parser.refs:
+        for index, ref in enumerate(parser.refs):
             cleaned_url = _strip_url_query_and_fragment(ref.url)
             matched_spec: FrontendBundleSpec | None = None
             matched_rel_asset: str | None = None
@@ -983,11 +1130,15 @@ def _validate_templates(
                     matched_spec.name == "app-shell"
                     and ref.tag == "script"
                     and matched_rel_asset != "init.js"
+                    and (slots is None or ref.synchronous)
                     and not ref.init_domains
                 ):
                     loaded_shell_bundles.append((asset_display, target if exists_nonempty else None))
 
-            if check_app_shell and ref.tag == "script" and ref.init_domains:
+            # A dependency may itself register a domain. Check the activation
+            # after accounting for the script at the current position.
+            domains = ref.init_domains if slots is None else slots.get(index, ())
+            if check_app_shell and ref.tag == "script" and domains:
                 if not manifest_present and not reported_missing_manifest and app_shell_spec.domain_manifest:
                     reported_missing_manifest = True
                     issues.append(
@@ -1001,7 +1152,7 @@ def _validate_templates(
                             ),
                         )
                     )
-                for domain in ref.init_domains:
+                for domain in domains:
                     domain_undeclared = manifest_domains is not None and domain not in manifest_domains
                     if domain_undeclared:
                         issues.append(
@@ -1044,8 +1195,7 @@ def _validate_templates(
                     registered = False
                     for _, target in loaded_shell_bundles:
                         assert target is not None
-                        text = _read_text_cached(target, bundle_text_cache)
-                        if text is not None and _bundle_registers_domain(text, domain):
+                        if domain in _bundle_domains(target, registration_cache):
                             registered = True
                             break
                     if not registered:
@@ -1126,17 +1276,17 @@ def validate_frontend_bundles(
 
     issues: list[BundleIssue] = []
     warnings: list[str] = []
-    bundle_text_cache: dict[Path, str] = {}
-    manifest_domains: dict[str, object] | None = None
+    registration_cache: dict[Path, frozenset[str]] = {}
+    manifest: _AppShellManifest | None = None
     manifest_extra_sources: list[str] = []
     app_shell_manifest_rel = BUNDLE_SPECS_BY_NAME["app-shell"].domain_manifest
     manifest_present = bool(app_shell_manifest_rel and _safe_is_file(root / app_shell_manifest_rel))
 
     if check_templates and "app-shell" not in excluded:
-        manifest_domains, manifest_extra_sources, manifest_issues = _load_and_validate_app_shell_manifest(
+        manifest, manifest_extra_sources, manifest_issues = _load_and_validate_app_shell_manifest(
             root,
             BUNDLE_SPECS_BY_NAME["app-shell"],
-            bundle_text_cache,
+            registration_cache,
         )
         issues.extend(manifest_issues)
 
@@ -1180,8 +1330,8 @@ def validate_frontend_bundles(
                 root,
                 excluded_bundles=excluded,
                 manifest_present=manifest_present,
-                manifest_domains=manifest_domains,
-                bundle_text_cache=bundle_text_cache,
+                manifest=manifest,
+                registration_cache=registration_cache,
             )
         )
 

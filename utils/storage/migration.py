@@ -32,6 +32,7 @@ from typing import Any, Callable, Collection
 
 from utils.file_utils import PublishedFileSyncError, _fsync_directory, atomic_write_json, read_json
 from utils.logger_config import get_module_logger
+from .file_metadata import windows_change_time_ns as _windows_change_time_ns
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
     is_runtime_root_available,
@@ -1186,83 +1187,6 @@ def _source_entries_referenced_by_config(*, config_root: Path, source_root: Path
             if relative[: len(entry_parts)] == entry_parts:
                 referenced.add(entry_name)
     return referenced
-
-
-class _FileBasicInfo(ctypes.Structure):
-    _fields_ = [
-        ("CreationTime", ctypes.c_longlong),
-        ("LastAccessTime", ctypes.c_longlong),
-        ("LastWriteTime", ctypes.c_longlong),
-        ("ChangeTime", ctypes.c_longlong),
-        ("FileAttributes", ctypes.c_ulong),
-    ]
-
-
-@functools.lru_cache(maxsize=1)
-def _windows_file_info_api() -> Any:
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    ]
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-    kernel32.GetFileInformationByHandleEx.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-    ]
-    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    return kernel32
-
-
-_BACKSLASH = chr(92)
-
-
-def _windows_extended_path(path: Path) -> str:
-    raw = str(path)
-    extended_prefix = _BACKSLASH * 2 + "?" + _BACKSLASH
-    if raw.startswith(extended_prefix):
-        return raw
-    if raw.startswith(_BACKSLASH * 2):
-        return extended_prefix + "UNC" + _BACKSLASH + raw[2:]
-    return extended_prefix + raw
-
-
-def _windows_change_time_ns(path: Path) -> int:
-    """NTFS change time: updated by every write and every metadata change.
-
-    Unlike the modification time, setting the timestamps back afterwards
-    (SetFileTime) does not restore it -- that is itself a change.
-    """
-    kernel32 = _windows_file_info_api()
-    handle = kernel32.CreateFileW(
-        _windows_extended_path(path),
-        0x0080,  # FILE_READ_ATTRIBUTES: no data access needed
-        0x0001 | 0x0002 | 0x0004,  # share read, write and delete
-        None,
-        3,  # OPEN_EXISTING
-        0x02000000 | 0x00200000,  # BACKUP_SEMANTICS (directories), OPEN_REPARSE_POINT
-        None,
-    )
-    if handle is None or handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        info = _FileBasicInfo()
-        if not kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return int(info.ChangeTime) * 100
-    finally:
-        kernel32.CloseHandle(handle)
 
 
 def _metadata_fingerprint(path: Path, *, across_move: bool = False) -> str:

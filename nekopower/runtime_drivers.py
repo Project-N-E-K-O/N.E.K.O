@@ -23,11 +23,14 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 RUNTIME_BUILTIN = "builtin"
 RUNTIME_DSH = "dsh"
 LEGACY_SESSION_RUNTIMES = frozenset((RUNTIME_BUILTIN, RUNTIME_DSH))
+
+# Public console and model feedback codes, independent of the runtime name.
+TranscriptReason = Literal["other_runtime", "dsh"]
 
 EventSink = Callable[[dict[str, Any]], None]
 RuntimeFactory = Callable[[EventSink, Any], Any]
@@ -55,6 +58,12 @@ class RuntimeCapabilities:
     # A replacement provider may keep its session receipt outside the two
     # shipped transcript formats. The host invokes this only on a worker.
     has_transcript: Callable[[Path], bool] | None = None
+    # Only a driver that owns transcripts uses this code. Keep the shipped
+    # console's legacy reason without naming future providers in UI strings.
+    transcript_reason: TranscriptReason = "other_runtime"
+    # A process-wide system prompt needs explicit role and retained-tool
+    # reminders on the first message, independently of native action auditing.
+    preset_in_message: bool = False
 
 
 BUILTIN_CAPABILITIES = RuntimeCapabilities()
@@ -136,6 +145,18 @@ def recorded_capabilities(name: str | None) -> RuntimeCapabilities:
 
         return CAPABILITIES
     return BUILTIN_CAPABILITIES
+
+
+def legacy_transcript_reason(directory: Path) -> TranscriptReason | None:
+    """Read the shipped receipt when a session predates ledger ownership.
+
+    An optional replacement driver must never claim an untagged session.
+    This is a blocking disk probe, like RuntimeCapabilities.has_transcript.
+    """
+    legacy = recorded_capabilities(RUNTIME_DSH)
+    if legacy.has_transcript is not None and legacy.has_transcript(directory):
+        return legacy.transcript_reason
+    return None
 
 
 def installation_driver(

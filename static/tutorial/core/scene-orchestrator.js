@@ -948,24 +948,18 @@
             };
             const playScenes = async () => {
                 try {
-                    for (let index = 0; index < config.scenes.length; index += 1) {
-                        if (director.isStopping()) {
-                            return false;
+                    const root = typeof window !== 'undefined' ? window : globalThis;
+                    const completed = await root.NekoGuideCore.playGuideSequence(
+                        config.scenes,
+                        () => !director.isStopping(),
+                        (scene, index, total) => {
+                            if (isDay1Round && scene.id === 'day1_capsule_drag_hint') {
+                                startDay1LookAt();
+                            }
+                            return director.playAvatarFloatingScene(scene, roundNumber, index, total, options || {});
                         }
-                        if (isDay1Round && config.scenes[index].id === 'day1_capsule_drag_hint') {
-                            startDay1LookAt();
-                        }
-                        const keepGoing = await director.playAvatarFloatingScene(
-                            config.scenes[index],
-                            roundNumber,
-                            index,
-                            config.scenes.length,
-                            options || {}
-                        );
-                        if (!keepGoing) {
-                            return false;
-                        }
-                    }
+                    );
+                    if (!completed) return false;
                     director.recordExperienceMetric('avatar_floating_round_complete', {
                         round: roundNumber,
                         durationMs: Math.max(0, Date.now() - startedAt)

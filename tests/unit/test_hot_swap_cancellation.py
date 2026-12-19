@@ -140,7 +140,7 @@ async def _drain_task(task):
 
 @pytest.mark.asyncio
 async def test_final_swap_cancelled_at_step1_does_not_promote_zombie():
-    """A swap parked at step 1's wait_for(old listener) then cancelled by
+    """A swap waiting for the old listener in step 1, then cancelled by
     _reset_preparation_state must not survive as a zombie: no promote, the
     new_session gets closed, and no task reference leaks."""
     mgr = _make_swap_manager()
@@ -154,7 +154,7 @@ async def test_final_swap_cancelled_at_step1_does_not_promote_zombie():
 
     async def _stubborn_listener():
         # Absorb the first cancel (models the old listener stuck in recv())
-        # so the swap parks on wait_for's await point waiting for it.
+        # so the swap waits for that listener to finish.
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -168,7 +168,7 @@ async def test_final_swap_cancelled_at_step1_does_not_promote_zombie():
     mgr.final_swap_task = asyncio.create_task(mgr._perform_final_swap_sequence())
     swap_task = mgr.final_swap_task
     # The old listener receiving cancel proves the swap reached step 1 and is
-    # parked on wait_for.
+    # waiting for the listener.
     await asyncio.wait_for(listener_cancelled.wait(), timeout=5)
     await asyncio.sleep(0)
 
@@ -381,7 +381,7 @@ async def test_final_swap_happy_path_still_promotes():
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
-            # Pin the echo path: step 1's wait_for must actually see the old
+            # Pin the echo path: step 1 must actually see the old
             # listener's cancellation surface, otherwise (a)'s "swallow the
             # echo" branch has zero coverage yet the test still passes.
             echo_raised.set()
@@ -394,7 +394,7 @@ async def test_final_swap_happy_path_still_promotes():
     try:
         await mgr._perform_final_swap_sequence()
 
-        assert echo_raised.is_set(), "old listener's cancel echo must reach wait_for (echo-swallow branch coverage)"
+        assert echo_raised.is_set(), "the old listener must return a cancellation echo"
         assert mgr.session is new_session
         assert old_session.closed
         assert not new_session.closed
@@ -1169,6 +1169,129 @@ async def test_final_swap_swallowed_cancel_restores_injected_extras():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("takeover", ["none", "new_session", "reconnect"])
+async def test_swap_bounds_a_listener_that_keeps_swallowing_cancellation(takeover):
+    """A timed-out swap releases its caller but cannot close a new listener's client."""
+    mgr = _make_swap_manager()
+    mgr._init_session_lifecycle_state()
+    mgr._core_voice_listener_cancel_timeout_s = 0.03
+    old = _FakeSession("old")
+    old._connection_generation = 1
+    replacement = _FakeSession("pending")
+    winner = old if takeover == "reconnect" else _FakeSession("winner")
+    mgr.session = old
+    mgr.pending_session = replacement
+    mgr.is_hot_swap_imminent = True
+    mgr.is_active = True
+    mgr.send_status = AsyncMock()
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    closed = asyncio.Event()
+    winner_listener = None
+
+    async def receive():
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+
+    async def close_old():
+        assert listener.done()
+        old.closed = True
+        closed.set()
+
+    old.close = close_old
+    listener = mgr.message_handler_task = asyncio.create_task(receive())
+    await asyncio.sleep(0)
+    swap = mgr.final_swap_task = asyncio.create_task(mgr._perform_final_swap_sequence())
+    try:
+        await asyncio.wait_for(cancelled.wait(), timeout=2)
+        if takeover != "none":
+            if takeover == "reconnect":
+                old._connection_generation += 1
+            else:
+                mgr._session_generation += 1
+            mgr.session = winner
+            winner_listener = mgr.message_handler_task = asyncio.create_task(winner.handle_messages())
+        done, _ = await asyncio.wait({swap}, timeout=3)
+        assert swap in done, "a cancellation-resistant listener pinned the swap past its budget"
+        await swap
+        assert replacement.closed
+        assert not old.closed
+        if takeover == "none":
+            assert mgr.session is None and mgr.message_handler_task is None and not mgr.is_active
+            mgr.send_status.assert_awaited_once()
+        else:
+            assert mgr.session is winner and mgr.is_active
+            assert mgr.message_handler_task is winner_listener and not winner_listener.done()
+            mgr.send_status.assert_not_awaited()
+        release.set()
+        await listener
+        if takeover != "reconnect":
+            await asyncio.wait_for(closed.wait(), timeout=2)
+        else:
+            await asyncio.sleep(0)
+            assert not old.closed
+        if winner_listener is not None:
+            assert not winner.closed and not winner_listener.done()
+    finally:
+        release.set()
+        await asyncio.gather(listener, swap, return_exceptions=True)
+        await _drain_task(winner_listener)
+        await _drain_task(mgr.message_handler_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["listener_exit", "timeout_status"])
+async def test_swap_cannot_retire_a_reconnected_client_during_listener_shutdown(during):
+    """Reconnect can reuse the client and advance its generation before replacing the listener."""
+    mgr = _make_swap_manager()
+    mgr._core_voice_listener_cancel_timeout_s = 0.03
+    old = mgr.session = _FakeSession("old")
+    old._connection_generation = 1
+    candidate = mgr.pending_session = _FakeSession("candidate")
+    successor = _FakeSession("next candidate")
+    mgr.is_hot_swap_imminent = True
+    mgr.is_active = True
+    release = asyncio.Event()
+
+    def reconnect():
+        old._connection_generation += 1
+        mgr.pending_session = successor
+
+    async def receive():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            if during == "listener_exit":
+                reconnect()
+            else:
+                await release.wait()
+
+    async def send_status(message):
+        if during == "timeout_status":
+            reconnect()
+
+    mgr.send_status = AsyncMock(side_effect=send_status)
+    listener = mgr.message_handler_task = asyncio.create_task(receive())
+    await asyncio.sleep(0)
+    swap = mgr.final_swap_task = asyncio.create_task(mgr._perform_final_swap_sequence())
+    try:
+        await asyncio.wait_for(asyncio.shield(swap), timeout=3)
+        assert old._connection_generation == 2
+        assert mgr.session is old and not old.closed
+        assert mgr.is_active and candidate.closed
+        assert mgr.pending_session is successor and not successor.closed
+        assert mgr.message_handler_task is listener
+        assert mgr.send_status.await_count == int(during == "timeout_status")
+    finally:
+        release.set()
+        await asyncio.gather(listener, swap, return_exceptions=True)
+        await _drain_task(mgr.message_handler_task)
+
+
+@pytest.mark.asyncio
 async def test_final_swap_listener_cancel_timeout_restores_injected_extras():
     """Step 1's old-listener cancel timeout aborts via RuntimeError into the
     fail-close path (session cleared). The primed session never speaks — the
@@ -1182,8 +1305,8 @@ async def test_final_swap_listener_cancel_timeout_restores_injected_extras():
     mgr.is_active = True
 
     async def _stubborn_listener():
-        # Absorb the swap's cancel and keep hanging so its 2s wait_for times
-        # out; the second cancel (test teardown) is allowed through.
+        # Absorb the initial cancellation until the listener budget expires.
+        # Let the second cancellation finish the receive loop.
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:

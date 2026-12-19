@@ -37,8 +37,20 @@ def _gated_tools() -> Collection[str]:
     return GATED_TOOLS
 
 
+def _has_transcript(directory: Path) -> bool:
+    from .profile import SESSION_FILE
+
+    try:
+        return (directory / SESSION_FILE).is_file()
+    except OSError:
+        return False
+
+
 CAPABILITIES = RuntimeCapabilities(
     owns_transcript=True,
+    has_transcript=_has_transcript,
+    transcript_reason="dsh",
+    preset_in_message=True,
     counts_requests=False,
     per_session_model=False,
     compaction_is_activity=True,

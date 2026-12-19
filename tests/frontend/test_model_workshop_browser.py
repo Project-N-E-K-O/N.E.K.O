@@ -7,7 +7,6 @@ from urllib.parse import urlsplit
 
 import pytest
 from jinja2 import Environment
-from playwright.sync_api import sync_playwright
 
 from main_routers.pages_router import _vrm_defaults_ctx
 
@@ -17,15 +16,16 @@ OPERATION = '1' * 32
 
 
 @pytest.fixture
-def page():
+def page(browser):
     template = (ROOT / 'templates/model_manager.html').read_text()
     disabled = Environment().from_string(template).render(**_vrm_defaults_ctx())
     assert 'id="model-workshop-panel"' not in disabled
     rendered = Environment().from_string(template).render(model_workshop_enabled=True, **_vrm_defaults_ctx())
     panel = re.search(r'<section id="model-workshop-panel".*?</section>', rendered, re.S).group()
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch()
-        page = browser.new_page()
+    # Reuse pytest-playwright's session browser and keep the workshop's
+    # default context isolated from the other tests and their page settings.
+    with browser.new_context() as context:
+        page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.route('http://127.0.0.1:45899/**', lambda route: route.fulfill(content_type='text/html', body='<title>Workshop fixture</title>'))
@@ -56,8 +56,7 @@ def page():
             });
         }''')
         yield page
-        browser.close()
-        assert not errors, errors
+    assert not errors, errors
 
 
 def mounted(page, locale='en'):

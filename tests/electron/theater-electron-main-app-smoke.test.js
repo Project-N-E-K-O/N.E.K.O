@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { stripTypeScriptTypes } = require('node:module');
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
+const { expandInitDomains } = require('../support/shell-template.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 
@@ -13,8 +14,8 @@ function source(relativePath) {
 }
 
 test('main app hosts theater runtime while selector remains a child page', () => {
-  const index = source('templates/index.html');
-  const chat = source('templates/chat.html');
+  const index = expandInitDomains(source('templates/index.html'));
+  const chat = expandInitDomains(source('templates/chat.html'));
   const selector = source('templates/theater.html');
   const runtime = source('frontend/app-shell/src/features/app-theater-runtime.ts');
 

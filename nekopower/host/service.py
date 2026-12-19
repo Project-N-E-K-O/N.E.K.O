@@ -99,6 +99,7 @@ from nekopower.host.ledger import (
     CronJob,
     Ledger,
     Listener,
+    Session,
     new_commission_id,
 )
 from nekopower.host.model_capabilities import ModelCapabilityStore
@@ -1276,6 +1277,36 @@ class NekoPowerHost:
     # For the console (``app/agent_server/api_console.py``). All of them
     # only read, the two setters apart; no model is called.
 
+    def _missing_transcript_reason(self, session: Session, path: Path) -> str:
+        """Only probe another driver's receipt after local history was ruled out. Blocking."""
+        try:
+            return self.task_agents.external_transcript_reason(session, path.parent) or "empty"
+        except OSError:
+            raise ValueError("record_unreadable") from None
+
+    def _console_transcript_location(self, session: Session) -> tuple[Path, str | None]:
+        """Resolve the same nonempty plain or archived file for pages and search. Blocking."""
+        from nekopower.host.paths import TRANSCRIPT_NAME
+        from nekopower.runtime.transcript_io import resolve_transcript_path
+
+        try:
+            directory = Path(self.task_agents.session_dir_of(session))
+            path = directory / TRANSCRIPT_NAME
+            # A concurrent reopen/compress may swap the two formats between resolve and stat.
+            for _ in range(2):
+                resolved = resolve_transcript_path(directory)
+                if resolved is None:
+                    break
+                try:
+                    if resolved.stat().st_size > 0:
+                        return path, None
+                    break
+                except FileNotFoundError:
+                    continue
+        except OSError:
+            raise ValueError("record_unreadable") from None
+        return path, self._missing_transcript_reason(session, path)
+
     async def transcript(
         self, session_id: str, before: int | None = None, limit: int | None = None, at: int | None = None
     ) -> dict[str, Any] | None:
@@ -1288,8 +1319,8 @@ class NekoPowerHost:
         ``records.read_page`` for an entry. With ``at``, the one entry that
         begins there, within a larger cap. A session the built-in runtime
         keeps no record of comes back as ``{"readable": False, "reason":
-        ...}``: ``"dsh"`` when dsh holds it (it keeps what was said itself,
-        where the host cannot read it), ``"empty"`` when nothing was said
+        ...}``: ``"other_runtime"`` when another driver holds it (the original
+        driver keeps its ``"dsh"`` wire code), ``"empty"`` when nothing was said
         in it yet or what was said was removed. Raises ``ValueError`` with
         a code: ``bad_place`` (no entry begins there), ``too_large`` (the
         one entry asked for is too large to show), ``record_unreadable``
@@ -1297,42 +1328,14 @@ class NekoPowerHost:
         """
         from config import nekopower_settings as settings
         from nekopower.host import records
-        from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
 
         kept = await self.ledger.get_session(session_id)
         if kept is None:
             return None
 
-        def place() -> tuple[Path, bool, bool, bool]:
-            from nekopower.runtime.transcript_io import resolve_transcript_path
-
-            session_dir = Path(self.task_agents.session_dir_of(kept))
-            logical_path = session_dir / TRANSCRIPT_NAME
-            written = False
-            held = False
-            try:
-                # Re-resolve once if a concurrent reopen/compress swapped
-                # transcript.jsonl.gz <-> transcript.jsonl between resolve and stat.
-                for _ in range(2):
-                    resolved = resolve_transcript_path(session_dir)
-                    if resolved is None:
-                        written = False
-                        break
-                    try:
-                        written = resolved.stat().st_size > 0
-                        break
-                    except FileNotFoundError:
-                        continue
-            except OSError:
-                # There, and not to be looked at now: not the same as nothing said.
-                written, held = False, True
-            return logical_path, written, (session_dir / DSH_SESSION_NAME).is_file(), held
-
-        path, in_builtin, in_dsh, held = await asyncio.to_thread(place)
-        if held:
-            raise ValueError("record_unreadable")
-        if not in_builtin:
-            return {"readable": False, "reason": "dsh" if in_dsh else "empty", "entries": [], "before": None}
+        path, reason = await asyncio.to_thread(self._console_transcript_location, kept)
+        if reason is not None:
+            return {"readable": False, "reason": reason, "entries": [], "before": None}
         try:
             if at is not None:
                 entry = await asyncio.to_thread(
@@ -1361,7 +1364,8 @@ class NekoPowerHost:
             raise ValueError("record_unreadable") from None
         except records.RecordError:
             # Gone between the look and the read (cleaned, removed).
-            return {"readable": False, "reason": "empty", "entries": [], "before": None}
+            reason = await asyncio.to_thread(self._missing_transcript_reason, kept, path)
+            return {"readable": False, "reason": reason, "entries": [], "before": None}
         return {"readable": True, **page}
 
     async def search_transcript(self, session_id: str, query: str) -> dict[str, Any] | None:
@@ -1377,7 +1381,6 @@ class NekoPowerHost:
         """
         from config import nekopower_settings as settings
         from nekopower.host import records
-        from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
 
         if not isinstance(query, str) or not query.split():
             raise ValueError("bad_query")
@@ -1385,11 +1388,9 @@ class NekoPowerHost:
         if kept is None:
             return None
 
-        def place() -> tuple[Path, bool]:
-            session_dir = Path(self.task_agents.session_dir_of(kept))
-            return session_dir / TRANSCRIPT_NAME, (session_dir / DSH_SESSION_NAME).is_file()
-
-        path, in_dsh = await asyncio.to_thread(place)
+        path, reason = await asyncio.to_thread(self._console_transcript_location, kept)
+        if reason is not None:
+            return {"readable": False, "reason": reason, "hits": [], "total": 0, "whole": True}
         try:
             found = await asyncio.to_thread(
                 records.search_page,
@@ -1402,8 +1403,8 @@ class NekoPowerHost:
         except records.RecordUnreadable:
             raise ValueError("record_unreadable") from None
         except records.RecordError:
-            # No record (nothing said yet, removed), or one dsh keeps where the host cannot read it.
-            return {"readable": False, "reason": "dsh" if in_dsh else "empty", "hits": [], "total": 0, "whole": True}
+            reason = await asyncio.to_thread(self._missing_transcript_reason, kept, path)
+            return {"readable": False, "reason": reason, "hits": [], "total": 0, "whole": True}
         return {"readable": True, **found}
 
     async def session_usage(self, session_id: str) -> dict[str, Any] | None:

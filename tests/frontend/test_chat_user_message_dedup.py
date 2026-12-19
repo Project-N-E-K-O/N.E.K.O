@@ -44,8 +44,20 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
     root = Path(__file__).resolve().parents[2]
     mock_page.goto('about:blank')
     mock_page.set_content('<div id="live2d-container"></div><div id="vrm-container"></div>'
-                          '<div id="mmd-container"></div><div id="status-toast" style="display:none"></div>'
-                          '<span id="status"></span>')
+                          '<div id="mmd-container"></div>')
+    # Use the actual notice hosts without booting the rest of the home page.
+    # The stylesheet controls visibility through the show/hide classes.
+    mock_page.evaluate("""html => {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        for (const id of ['status', 'status-toast']) {
+            document.body.appendChild(template.content.getElementById(id));
+        }
+    }""", (root / 'templates/index.html').read_text(encoding='utf-8'))
+    for sheet in ('neko-ui.css', 'neko-notices.css'):
+        mock_page.add_style_tag(path=str(root / 'static/css' / sheet))
+    toast = mock_page.locator('#status-toast')
+    expect(toast).to_be_hidden()
     mock_page.evaluate("""({failure,restoration}) => {
         window.candidateFailure=failure;
         window.lanlan_config={lanlan_name:'Neko',model_type:'live2d'};
@@ -62,8 +74,9 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
             return{path,destroy(){}};
         }};
         window.invalidateModelManagerOverlapBounds=()=>{};
-        window.restoreLive2DIdleAnimationOnMainPage=()=>{};
         window.fetch=async(path,options)=>{
+            // Idle animation restoration reads character preferences separately from the receipt.
+            if(path==='/api/characters')return{ok:true,json:async()=>({'猫娘':{Neko:{}}})};
             if(path.startsWith('/api/config/page_config')){
                 window.syncProbe.configReads++;
                 if(restoration==='network')throw new Error('private restoration details');
@@ -104,7 +117,9 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
     }""")
     add_migrated_domain_bundle(mock_page, 'app-chat-sync')
     mock_page.evaluate('window.nekoChatSync.notifyMediaChanged()')
-    expect(mock_page.locator('#status-toast')).to_be_visible()
+    expect(toast).to_be_visible()
+    expect(toast.locator('#status-toast-text')).to_be_visible()
+    expect(toast.locator('#status-toast-text')).to_have_text('Model switch failed')
     expect(mock_page.locator('#status')).to_have_text('Model switch failed')
     probe = mock_page.evaluate('window.syncProbe')
     assert probe['receipts'] == [{'loaded': failure == 'receipt'}]

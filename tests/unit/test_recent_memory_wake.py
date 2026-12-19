@@ -165,6 +165,8 @@ async def test_pending_profile_does_not_keep_waking_a_declined_retry(tmp_path, m
 
 
 def test_write_from_separate_memory_process_reaches_local_host_without_content(tmp_path):
+    from tests.process_isolation import child_process_env
+
     calls = []
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -182,20 +184,35 @@ from types import SimpleNamespace
 sys.modules['config'] = SimpleNamespace(MAIN_SERVER_PORT=int(sys.argv[2]))
 from services.chat_sync.recent_wake import forward_recent_memory_changes
 from utils.recent_file import write_recent_payload
-from utils.internal_http_client import aclose_internal_http_client_current_loop
+from utils.internal_http_client import aclose_internal_http_client_current_loop, get_internal_http_client
 async def main():
-    task = asyncio.create_task(forward_recent_memory_changes())
-    await asyncio.sleep(0)
-    await asyncio.to_thread(write_recent_payload, sys.argv[1], [{'content': 'private memo'}])
-    await asyncio.sleep(0.6)
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    await aclose_internal_http_client_current_loop()
+    delivered = asyncio.Event()
+
+    async def on_response(response):
+        await response.aread()
+        response.raise_for_status()
+        delivered.set()
+
+    get_internal_http_client().event_hooks['response'].append(on_response)
+    try:
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(forward_recent_memory_changes())
+            await asyncio.sleep(0)  # Let the forwarder subscribe before the write.
+            await asyncio.to_thread(write_recent_payload, sys.argv[1], [{'content': 'private memo'}])
+            # Wait for the loopback server's actual acknowledgement before
+            # cancelling the forwarder, even if its debounce timer ran late.
+            await asyncio.wait_for(delivered.wait(), timeout=5)
+            task.cancel()
+    finally:
+        await aclose_internal_http_client_current_loop()
 asyncio.run(main())
 '''
     try:
-        result = subprocess.run([sys.executable, '-c', script, str(tmp_path / 'recent.json'), str(server.server_port)],
-                                capture_output=True, text=True, timeout=5)
+        # Bound interpreter startup/imports separately from the delivery wait.
+        result = subprocess.run(
+            [sys.executable, '-c', script, str(tmp_path / 'recent.json'), str(server.server_port)],
+            env=child_process_env(tmp_path / 'child-runtime'), capture_output=True, text=True, timeout=20,
+        )
         assert result.returncode == 0, result.stderr
         assert calls == [('/api/chat-sync/recent-changed', b'')]
     finally:

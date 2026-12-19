@@ -300,7 +300,7 @@ def test_react_chat_host_can_clear_only_yui_guide_messages():
         1,
     )[0]
 
-    assert "function isYuiGuideChatMessage(message)" in source
+    assert "function isYuiGuideChatMessage(message: HostMessage)" in source
     assert "message.id.indexOf('yui-guide-') === 0" in source
     assert "return !isYuiGuideChatMessage(message);" in clear_block
     assert "clearGuideMessages: clearGuideMessages" in source
@@ -675,10 +675,7 @@ def test_minimized_restore_uses_previous_real_surface_mode():
         )
     )
     assert "compactChatState: 'default'," in source
-    assert re.search(
-        r"return (?:\(COMPACT_CHAT_STATES as readonly string\[\]\)|COMPACT_CHAT_STATES)\.indexOf\(mode\) >= 0 \? mode : 'default';",
-        source,
-    )
+    assert "return COMPACT_CHAT_STATES.find(candidate => candidate === mode) ?? 'default';" in source
     assert "state.compactChatState = 'default';" in source
 
     next_mode_block = source.split("function getNextChatSurfaceMode(mode)", 1)[1].split(
@@ -715,7 +712,7 @@ def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
     react_source = (COMPACT_SOURCE_DIR / "CompactComposerBar.tsx").read_text(encoding="utf-8")
 
     handler_block = script.split("function handleCompactChatStateChange(nextCompactChatState)", 1)[1].split(
-        "function handleMiniGameInviteChoice(option)",
+        "function handleMiniGameInviteChoice(option: PromptOption)",
         1,
     )[0]
     set_state_block = script.split("function setCompactChatState(nextCompactChatState", 1)[1].split(
@@ -787,26 +784,33 @@ def test_home_tutorial_host_wires_avatar_tool_requests():
 
     assert "setHomeTutorialInputLocked: setHomeTutorialInputLocked" in script
     assert "setAvatarToolMenuOpen: setAvatarToolMenuOpen" in script
-    assert "setCompactToolFanOpen: setCompactToolFanOpen" in script
-    assert "rotateCompactToolWheel: rotateCompactToolWheel" in script
-    assert "setCompactToolWheelIndex: setCompactToolWheelIndex" in script
+    assert "setCompactToolDrawerOpen: setCompactToolDrawerOpen" in script
+    assert "setCompactToolFanOpen: setCompactToolDrawerOpen" in script
+    assert "rotateCompactToolWheel: rotateCompactToolWheel" not in script
+    assert "setCompactToolWheelIndex: setCompactToolWheelIndex" not in script
     build_render_block = script.split("function buildRenderProps()", 1)[1].split(
         "function showToast",
         1,
     )[0]
-    assert "avatarToolMenuOpenRequest: state.viewProps.avatarToolMenuOpenRequest || null" in build_render_block
-    assert "compactToolFanOpenRequest: state.viewProps.compactToolFanOpenRequest || null" in build_render_block
-    assert "compactToolWheelRotateRequest" in script
-    assert "compactToolWheelIndexRequest" in script
+    for key, prop in (
+        ("avatarToolMenuOpenRequest", "avatarToolMenuOpenRequest"),
+        ("compactToolDrawerOpenRequest", "compactToolDrawerOpenRequest"),
+        ("compactToolFanOpenRequest", "compactToolDrawerOpenRequest"),
+    ):
+        assert re.search(rf"{key}: state\.viewProps\??\.{prop} \|\| null", build_render_block)
+    assert "compactToolWheelRotateRequest" not in script
+    assert "compactToolWheelIndexRequest" not in script
 
     assert "case 'yui_guide_set_chat_input_locked':" in interpage_source
     assert "case 'yui_guide_set_avatar_tool_menu_open':" in interpage_source
+    assert "case 'yui_guide_set_compact_tool_drawer_open':" in interpage_source
     assert "case 'yui_guide_set_compact_tool_fan_open':" in interpage_source
-    assert "case 'yui_guide_rotate_compact_tool_wheel':" in interpage_source
-    assert "case 'yui_guide_set_compact_tool_wheel_index':" in interpage_source
+    assert "case 'yui_guide_rotate_compact_tool_wheel':" not in interpage_source
+    assert "case 'yui_guide_set_compact_tool_wheel_index':" not in interpage_source
     assert "host.setHomeTutorialInputLocked(locked === true" in interpage_source
     assert "host.setAvatarToolMenuOpen(open === true" in interpage_source
-    assert "host.rotateCompactToolWheel(payload && payload.direction" in interpage_source
+    assert "host?.setCompactToolDrawerOpen ?? host?.setCompactToolFanOpen" in interpage_source
+    assert "command.call(host, open === true" in interpage_source
 
 
 def test_icebreaker_home_template_loads_delivered_daily_guide_scripts():
@@ -831,19 +835,19 @@ def test_idle_cat1_compact_mirror_ignores_pet_window_local_events():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
     assert re.search(r"function shouldIgnoreIdleCat1CompactMirrorState\(detail(?:\s*:\s*[^)]+)?\)", source)
+    ignore_block, after_ignore = re.split(
+        r"function handleIdleCat1CompactMirrorState\(event(?:\s*:\s*[^)]+)?\)", source, maxsplit=1
+    )
     ignore_block = re.split(
         r"function shouldIgnoreIdleCat1CompactMirrorState\(detail(?:\s*:\s*[^)]+)?\)",
-        source,
+        ignore_block,
         maxsplit=1,
-    )[1].split(
-        "function handleIdleCat1CompactMirrorState(event)",
-        1,
-    )[0]
+    )[1]
     assert re.search(r"(?:window|win)\.__LANLAN_IS_ELECTRON_PET__", ignore_block)
     assert "detail.via === 'local'" in ignore_block
     assert "detail.source === 'pet-window'" in ignore_block
 
-    handler_block = source.split("function handleIdleCat1CompactMirrorState(event)", 1)[1].split(
+    handler_block = after_ignore.split(
         "function dispatchCompactSurfaceLayoutChange(rect)",
         1,
     )[0]
@@ -1280,15 +1284,15 @@ def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_
     assert "setInterval(" not in hangers_source
 
 
-def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
+def test_guide_drawer_requests_use_explicit_open_state_across_host_and_react():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     drawer_source = (COMPACT_SOURCE_DIR / "toolbar" / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
+    schema_source = REACT_CHAT_MESSAGE_SCHEMA_PATH.read_text(encoding="utf-8")
 
-    # 引导还在发「转几格」：轮盘没了以后当成「打开」（按钮都摆着，不用转）；入口不能断
-    assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
-    assert "compactToolWheelRotateRequest = null" in drawer_source
-    rotate_effect = drawer_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
-    assert "openCompactToolDrawer({ ignoreDisabled: true });" in rotate_effect
+    for source in (host_source, drawer_source, schema_source):
+        assert "compactToolDrawerOpenRequest" in source
+        assert "compactToolWheelRotateRequest" not in source
+        assert "compactToolWheelIndexRequest" not in source
     assert "rotateCompactInputToolWheelSteps" not in drawer_source
 
     # Check artifacts after source and skip when absent instead of failing:
@@ -1298,7 +1302,10 @@ def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle()
     if not REACT_CHAT_IIFE_PATH.is_file():
         pytest.skip("react chat bundle not built (static/react/ is a gitignored vite output)")
     bundle_source = REACT_CHAT_IIFE_PATH.read_text(encoding="utf-8")
-    assert "compactToolWheelRotateRequest:" in bundle_source
+    assert "compactToolDrawerOpenRequest" in bundle_source
+    assert "compactToolFanOpenRequest" in bundle_source
+    assert "compactToolWheelRotateRequest" not in bundle_source
+    assert "compactToolWheelIndexRequest" not in bundle_source
 
 
 def test_compact_history_open_request_drives_export_panel():
@@ -1307,7 +1314,7 @@ def test_compact_history_open_request_drives_export_panel():
     history_source = (COMPACT_SOURCE_DIR / "history" / "useCompactHistory.ts").read_text(encoding="utf-8")
     schema_source = REACT_CHAT_MESSAGE_SCHEMA_PATH.read_text(encoding="utf-8")
 
-    assert "compactHistoryOpenRequest: state.viewProps.compactHistoryOpenRequest || null" in host_source
+    assert re.search(r"compactHistoryOpenRequest: state\.viewProps\??\.compactHistoryOpenRequest \|\| null", host_source)
     assert "setTutorialChatRequest('compactHistoryOpenRequest'" in host_source
     assert "compactChatState: open === true ? 'history' : 'idle'" not in host_source
     assert "setCompactHistoryOpen: setCompactHistoryOpen" in host_source
@@ -1558,8 +1565,9 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "action === 'yui_guide_arc_chat_cursor'" not in bypass_block
     assert "action === 'yui_guide_set_compact_history_open'" in bypass_block
     assert "action === 'yui_guide_set_compact_chat_fixed_layout'" in bypass_block
-    assert "action === 'yui_guide_rotate_compact_tool_wheel'" in bypass_block
-    assert "action === 'yui_guide_set_chat_spotlight'" in bypass_block
+    assert "action === 'yui_guide_set_compact_tool_drawer_open'" in bypass_block
+    assert "action === 'yui_guide_set_compact_tool_fan_open'" in bypass_block
+    assert "tool_wheel" not in bypass_block
     assert "action === 'yui_guide_set_chat_buttons_disabled'" in bypass_block
     assert "!rt.shouldBypassYuiGuideMessageDedup(message.action, message)" in script
     assert "!rt.shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
@@ -1705,7 +1713,7 @@ def test_icebreaker_choice_prompt_reveal_delay_hides_buttons_not_state():
 
     # Galgame choice fetching yields while icebreaker prompts are active, including staged but unrevealed ones,
     # or turn-end injects galgame A/B/C into the slot before icebreaker choices reveal (Codex P2).
-    galgame_fetch_block = react_host.split("function fetchGalgameOptionsForLatestTurn()", 1)[1].split(
+    galgame_fetch_block = react_host.split("function fetchGalgameOptionsForLatestTurn(options)", 1)[1].split(
         "function ",
         1,
     )[0]
@@ -1715,7 +1723,7 @@ def test_icebreaker_choice_prompt_reveal_delay_hides_buttons_not_state():
 def test_galgame_history_excludes_tutorial_guide_messages():
     react_host = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    history_block = react_host.split("function getRecentGalgameMessageHistory()", 1)[1].split(
+    history_block = react_host.split("function getRecentGalgameMessageHistory(options?: GalgameHandoff)", 1)[1].split(
         "function pickAcceptLanguage",
         1,
     )[0]
@@ -1728,12 +1736,12 @@ def test_galgame_history_excludes_tutorial_guide_messages():
 def test_galgame_history_excludes_new_user_icebreaker_messages():
     react_host = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    history_block = react_host.split("function getRecentGalgameMessageHistory()", 1)[1].split(
+    history_block = react_host.split("function getRecentGalgameMessageHistory(options?: GalgameHandoff)", 1)[1].split(
         "function pickAcceptLanguage",
         1,
     )[0]
 
-    assert "function isNewUserIcebreakerChatMessage(message)" in react_host
+    assert "function isNewUserIcebreakerChatMessage(message: HostMessage)" in react_host
     assert "if (isNewUserIcebreakerChatMessage(m))" in history_block
     assert "if (!collected.length) return [];" in history_block
     append_block = react_host.split("function appendMessage(message)", 1)[1].split(
@@ -1754,11 +1762,11 @@ def test_completed_icebreaker_handoff_seeds_galgame_once():
         )
     )
 
-    history_source = "function isNewUserIcebreakerChatMessage(message)" + react_host_runtime.split(
-        "function isNewUserIcebreakerChatMessage(message)",
+    history_source = "function isNewUserIcebreakerChatMessage(message: HostMessage)" + react_host_runtime.split(
+        "function isNewUserIcebreakerChatMessage(message: HostMessage)",
         1,
     )[1].split("function pickAcceptLanguage", 1)[0]
-    history_block = history_source.split("function getRecentGalgameMessageHistory()", 1)[1]
+    history_block = history_source.split("function getRecentGalgameMessageHistory(options?: GalgameHandoff)", 1)[1]
     assert "icebreakerHandoffMessageId" in history_block
     assert "String(m.id || '') === icebreakerHandoffMessageId" in history_block
     assert "m.role === 'assistant'" in history_block
@@ -1815,9 +1823,10 @@ def test_completed_icebreaker_handoff_seeds_galgame_once():
     script = f"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const {{ transpileTsSource }} = require({utils_path});
-const context = {{}};
-vm.createContext(context);
+const {{ runMigratedPartInContext, transpileTsSource }} = require({utils_path});
+const context = vm.createContext({{}});
+const helpers = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', context);
+context.requireHostFields = helpers.requireHostFields;
 vm.runInContext(transpileTsSource(`
 var I = {{ GALGAME_HISTORY_LIMIT: 6, state: {{ messages: [] }} }};
 function isYuiGuideChatMessage() {{ return false; }}
@@ -1911,7 +1920,7 @@ def test_galgame_option_template_follows_interface_language():
         "navigator.language"
     )
 
-    fetch_block = react_host.split("function fetchGalgameOptionsForLatestTurn()", 1)[1].split(
+    fetch_block = react_host.split("function fetchGalgameOptionsForLatestTurn(options)", 1)[1].split(
         "I.handleGalgameModeToggle",
         1,
     )[0]
@@ -2290,7 +2299,7 @@ def test_compact_minimize_targets_inline_yarn_ball_button_center():
     assert "compactMinimizeBallTargetAnchor = null;" in cancel_block
 
     minimize_block = script.split("function handleCompactMinimizeRequest()", 1)[1].split(
-        "function handleMiniGameInviteChoice(option)",
+        "function handleMiniGameInviteChoice(option: PromptOption)",
         1,
     )[0]
     assert "rememberCompactMinimizeBallTargetAnchor();" in minimize_block
@@ -2334,7 +2343,7 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
     request_block = script.split("function handleCompactMinimizeRequest()", 1)[1].split(
-        "function handleMiniGameInviteChoice(option)",
+        "function handleMiniGameInviteChoice(option: PromptOption)",
         1,
     )[0]
     # React 已经把条收成了小球（拉线头）才调这里：宿主当场换成小球，没有要等的擦除、没有兜底定时器
@@ -2482,7 +2491,7 @@ def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_chan
         "I.noteCompactSurfaceManualDragRelease(compactRect);"
     )
     dispatch_index = stop_drag_block.index(
-        "I.dispatchCompactSurfaceLayoutChange(compactRect);"
+        "requireBinding(I, 'dispatchCompactSurfaceLayoutChange')(compactRect);"
     )
     assert release_index < dispatch_index
     guard_start = handler_block.index(
@@ -3471,7 +3480,7 @@ def test_special_enter_submission_paths_request_auto_collapse_only_after_accepta
         1,
     )[0]
 
-    helper_block = script.split("function requestAutoCollapseAfterAcceptedEnter(detail)", 1)[1].split(
+    helper_block = script.split("function requestAutoCollapseAfterAcceptedEnter(detail: ComposerDetail)", 1)[1].split(
         "function handleComposerSubmit(payload)",
         1,
     )[0]

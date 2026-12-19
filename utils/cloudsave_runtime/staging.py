@@ -27,10 +27,22 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from collections.abc import Iterable
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from utils.archive_layout import (
+    MIGRATION_SENTINEL_FILENAME,
+    REFLECTION_ARCHIVE_LEGACY_FILENAME,
+    archive_row_key,
+    parse_archive_rows,
+    pending_flat_archive,
+    plan_fact_archive_shards,
+    safe_to_export_flat_archive,
+    validate_fact_archive_replacement,
+)
 from utils.file_utils import atomic_write_json
 
 # Late-bound package reference: tests monkeypatch
@@ -225,8 +237,14 @@ def _report_skipped_fact_archive_file(character_dir: Path, src: Path, reason: st
     )
 
 
-def _merge_fact_archive_rows(loaded_files: list[tuple[Path, list[Any]]]) -> list[dict[str, Any]]:
-    """Merge archive rows across files, later copies of an identity replacing earlier ones."""
+def _merge_fact_archive_rows(
+    loaded_files: list[tuple[Path, list[Any]]], *, require_equivalent_copies: bool = False,
+) -> list[dict[str, Any]]:
+    """Keep the last scoped copy, retaining every row without a stable identity.
+
+    Shards have read precedence over older files. Within a legacy snapshot,
+    only identical retry copies can be folded safely.
+    """
     merged: list[dict[str, Any]] = []
     positions: dict[tuple[str, str, str, str], int] = {}
     for _src, loaded in loaded_files:
@@ -236,6 +254,8 @@ def _merge_fact_archive_rows(loaded_files: list[tuple[Path, list[Any]]]) -> list
             ident = _fact_archive_row_identity(row)
             if ident is not None and ident in positions:
                 previous = merged[positions[ident]]
+                if require_equivalent_copies and archive_row_key(previous) != archive_row_key(row):
+                    raise ValueError("conflicting archived fact")
                 replacement = row
                 if previous.get("arbitration_archived_at") and not row.get("arbitration_archived_at"):
                     replacement = dict(row)
@@ -254,14 +274,31 @@ def _dump_fact_archive(rows: list[dict[str, Any]]) -> bytes:
     return json.dumps(rows, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 
+def _read_pending_fact_archive(flat_path: Path, *, mixed: bool) -> list[dict[str, Any]] | bytes:
+    """Fold equivalent retries or return the original bytes for recovery."""
+    from utils.file_utils import read_bytes_tolerating_replace
+
+    raw = read_bytes_tolerating_replace(flat_path)
+    try:
+        rows = parse_archive_rows(raw)
+        return _merge_fact_archive_rows([(flat_path, rows)], require_equivalent_copies=True)
+    except (ValueError, RecursionError):
+        # In a mixed backup, only an array can be joined with the shard view.
+        # Check its shape without re-encoding conflicting rows or duplicate keys.
+        # Truncated and non-array files still follow the damaged-file policy.
+        if mixed and not isinstance(json.loads(raw.decode("utf-8")), list):
+            raise
+        return raw
+
+
 def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[Path]] | None:
     """Materialize canonical flat ``facts_archive.json`` UTF-8 bytes from legacy + shards.
 
-    Used by BOTH cloudsave staging (``_stage_facts_archive_file``) and local
+    Used by BOTH cloudsave staging (``_stage_export_memory_file``) and local
     fingerprint hashing (``_memory_file_hashes_from_root``) so local and cloud
     hashes remain byte-for-byte identical after flat-to-shard migration.
 
-    A source file that cannot be parsed (any ``ValueError`` from the JSON
+    A shard that cannot be parsed (any ``ValueError`` from the JSON
     reader, e.g. truncated JSON or an integer literal over the int-string
     limit), whose top level is not a list, or that holds values strict UTF-8
     JSON cannot write back (``NaN`` / ``Infinity``, lone surrogates such as an
@@ -277,21 +314,32 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
 
     flat_path = character_dir / "facts_archive.json"
     shard_paths = _list_fact_archive_shard_paths(character_dir)
-    if not shard_paths:
-        if not flat_path.is_file():
-            return None
-        return flat_path.read_bytes(), [flat_path]
+    use_flat = safe_to_export_flat_archive(flat_path, character_dir / "fact_archive")
+    if not shard_paths and not use_flat:
+        # An already migrated source may survive an unlink failure. Even
+        # after the final shard is emptied, never upload those rows again
+        # via the per-character mirror's raw-file fallback.
+        return (b"[]", []) if flat_path.is_file() else None
 
-    candidate_files: list[Path] = []
-    if flat_path.is_file():
-        candidate_files.append(flat_path)
-    candidate_files.extend(shard_paths)
-
+    candidates = [flat_path, *shard_paths] if use_flat else shard_paths
     loaded_files: list[tuple[Path, list[Any]]] = []
-    for src in candidate_files:
+    conflicting_flat: bytes | None = None
+    for src in candidates:
         try:
-            loaded = read_json_tolerating_replace(str(src))
+            if src == flat_path:
+                # Resolve retries within the legacy source before giving any
+                # shard precedence, including an unrelated or empty shard.
+                loaded = _read_pending_fact_archive(src, mixed=bool(shard_paths))
+                if isinstance(loaded, bytes):
+                    conflicting_flat = loaded
+                    continue
+                if not shard_paths:
+                    return _dump_fact_archive(loaded), [flat_path]
+            else:
+                loaded = read_json_tolerating_replace(str(src))
         except FileNotFoundError:
+            if not shard_paths:
+                raise
             # Removed between listing and reading (e.g. an emptied shard was unlinked).
             continue
         except (ValueError, RecursionError) as exc:
@@ -323,7 +371,121 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
             writable.append((src, loaded))
         loaded_files = writable
         payload = _dump_fact_archive(_merge_fact_archive_rows(loaded_files))
-    return payload, [src for src, _loaded in loaded_files]
+    sources = [src for src, _loaded in loaded_files]
+    if conflicting_flat is not None:
+        # Keep the original array contents verbatim and append the readable
+        # shard view. The importer sees every conflict and rejects the snapshot
+        # before publishing. Only a verified array can have a nonempty suffix.
+        sources.insert(0, flat_path)
+        if payload == b"[]":
+            return conflicting_flat, sources
+        prefix, bracket, tail = conflicting_flat.rpartition(b"]")
+        payload = prefix + b"," + payload[1:-1] + bracket + tail
+    return payload, sources
+
+
+@dataclass(frozen=True)
+class _StagedFactArchive:
+    directory: Path
+    checksums: dict[str, str]
+
+    def verify(self, directory: Path) -> None:
+        # A valid JSON array can still be incomplete. Compare the exact files
+        # and bytes we planned, not just what survived the previous write.
+        if {child.name for child in directory.iterdir()} != self.checksums.keys() or any(
+            _sha256_file(directory / name) != checksum for name, checksum in self.checksums.items()
+        ):
+            raise OSError("fact archive verification failed")
+
+
+RuntimeTargets = dict[Path, Path | _StagedFactArchive]
+
+
+def _reflection_receipt(legacy_path: Path) -> Path:
+    # Only this migration receipt belongs to the portable archive protocol.
+    # The cold records alongside it are local to their owning device.
+    return legacy_path.parent / "reflection_archive" / MIGRATION_SENTINEL_FILENAME
+
+
+def _stage_imported_archives(
+    stage_root: Path,
+    runtime_targets: RuntimeTargets,
+    character_dirs: Iterable[Path],
+) -> tuple[set[Path], set[Path]]:
+    """Plan archive replacements and return obsolete files and shard directories.
+
+    A whole fact shard directory is one backup target, even on a first import
+    when rollback must remove it entirely. Local cold shards are independent.
+    """
+    obsolete_files: set[Path] = set()
+    obsolete_dirs: set[Path] = set()
+    flats: dict[Path, Path | None] = {directory / "facts_archive.json": None for directory in character_dirs}
+    for target, staged in runtime_targets.items():
+        if isinstance(staged, _StagedFactArchive):
+            raise ValueError("archive replacement was already prepared")
+        if target.name == "facts_archive.json":
+            flats[target] = staged
+        elif target.name == REFLECTION_ARCHIVE_LEGACY_FILENAME:
+            # A pre-fingerprint receipt hides *any* later flat import. Retire
+            # only this obsolete receipt, never the local reflection shards.
+            marker = _reflection_receipt(target)
+            receipt = _load_json_if_exists(marker)
+            if (
+                isinstance(receipt, dict)
+                and receipt.get("source") == target.name
+                and "source_sha256" not in receipt
+                and (not target.is_file() or target.read_bytes() != staged.read_bytes())
+            ):
+                obsolete_files.add(marker)
+
+    for flat, source in sorted(flats.items()):
+        folder = flat.parent / "fact_archive"
+        existing = _list_fact_archive_shard_paths(flat.parent)
+        if pending_flat_archive(flat, folder):
+            validate_fact_archive_replacement(
+                parse_archive_rows(flat.read_bytes()),
+                (parse_archive_rows(path.read_bytes()) for path in existing),
+                identity_fn=_fact_archive_row_identity,
+            )
+        if flat.is_file():
+            obsolete_files.add(flat)
+        if source is None:
+            if folder.exists():
+                obsolete_dirs.add(folder)
+            continue
+        shards = plan_fact_archive_shards(
+            parse_archive_rows(source.read_bytes()),
+            identity_fn=_fact_archive_row_identity,
+            occupied=(path.relative_to(flat.parent).as_posix() for path in existing),
+        )
+        # Only our generated files can enter this private directory, even if
+        # the cloud manifest also contains a path under the staging root.
+        workspace = Path(tempfile.mkdtemp(prefix="archive-", dir=stage_root))
+        checksums = {}
+        for relative, entries in shards.items():
+            data = _dump_fact_archive(entries)
+            checksums[Path(relative).name] = _sha256_bytes(data)
+            _stage_bytes_file(workspace, relative, data)
+        archive = _StagedFactArchive(workspace / "fact_archive", checksums)
+        archive.verify(archive.directory)
+        del runtime_targets[flat]
+        runtime_targets[folder] = archive
+    return obsolete_files, obsolete_dirs
+
+
+def _apply_runtime_targets(runtime_targets: RuntimeTargets) -> None:
+    """Publish a prepared snapshot with the caller's backup and write fence held."""
+    for target, staged in runtime_targets.items():
+        if isinstance(staged, _StagedFactArchive):
+            # Replace the old shards and migration marker together. On failure
+            # the enclosing transaction restores the entire previous directory.
+            if target.exists():
+                shutil.rmtree(target)
+            for name in staged.checksums:
+                _facade._apply_runtime_file(staged.directory / name, target / name)
+            staged.verify(target)
+        else:
+            _facade._apply_runtime_file(staged, target)
 
 
 def _stage_file_copy(stage_root: Path, relative_path: str, source_path: Path) -> Path:
@@ -380,6 +542,30 @@ def _run_sqlite_shadow_copy(source_path: Path, target_path: Path) -> None:
                 raise sqlite3.DatabaseError(
                     f"shadow copy integrity check failed for {source_path}: {quick_check_result or 'unknown'}"
                 )
+
+
+def _memory_export_source(path: Path) -> Path | bytes | None:
+    """Select the same logical input for both cloud mirrors and their hashes.
+
+    Facts are portable as one array. Reflection shards stay local, but an
+    uncommitted legacy reflection file still travels byte for byte. A receipt
+    read failure must abort the export before any cloud file is replaced.
+    """
+    if path.name == "facts_archive.json":
+        materialized = _materialize_facts_archive_bytes(path.parent)
+        return materialized[0] if materialized is not None else None
+    if path.name == REFLECTION_ARCHIVE_LEGACY_FILENAME:
+        return path if safe_to_export_flat_archive(path, _reflection_receipt(path).parent) else None
+    return path if path.is_file() else None
+
+
+def _stage_export_memory_file(stage_root: Path, relative_path: str, path: Path) -> Path | None:
+    source = _memory_export_source(path)
+    if source is None:
+        return None
+    if isinstance(source, bytes):
+        return _stage_bytes_file(stage_root, relative_path, source)
+    return _stage_memory_file(stage_root, relative_path, source)
 
 
 def _stage_memory_file(stage_root: Path, relative_path: str, source_path: Path) -> Path:
