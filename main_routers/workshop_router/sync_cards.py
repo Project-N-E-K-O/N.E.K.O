@@ -37,6 +37,7 @@ from .preview_cards import (
 from .ugc import get_subscribed_workshop_items
 
 import asyncio
+from collections import Counter
 import os
 import stat
 from pathlib import Path
@@ -86,50 +87,57 @@ def _publication_identity(manager, name: str, card: dict | None) -> _WorkshopPub
 
 
 async def _notify_workshop_publication(
-    pending: dict[str, _WorkshopPublication], added: list[str],
-) -> bool:
+    manager, pending: dict[str, _WorkshopPublication], added: list[str],
+) -> None:
+    """Under the mutation lock, send only unique owners and keep unresolved work."""
     from ..characters_router import notify_memory_server_reload
 
-    # A first scan after Main restarts can encounter an already-persisted
-    # card whose publication never reached Memory. Only new additions need
-    # an explicit generation resume. Existing cards ask for a UID check only.
-    confirmed = await notify_memory_server_reload(
+    try:
+        path = manager.get_runtime_config_path("characters.json")
+        registry = await asyncio.to_thread(read_json_tolerating_replace, path)
+    except (OSError, ValueError):
+        return
+    roles = registry.get("猫娘") if isinstance(registry, dict) else None
+    if not isinstance(roles, dict):
+        return
+
+    # Memory rejects a mixed request atomically. Count the entire published
+    # roster, including non-Workshop roles that can share a damaged UID.
+    counts = Counter(get_character_uid(card) for card in roles.values() if isinstance(card, dict))
+    ready = {}
+    for name, identity in list(pending.items()):
+        if _publication_identity(manager, name, roles.get(name)) != identity:
+            del pending[name]
+        elif name not in added and _acknowledged_publications.get(name) == identity:
+            # A later scan only checks persisted UIDs. Its acknowledgement
+            # cannot discharge the original addition's generation resume.
+            del pending[name]
+        elif counts[identity.uid] == 1:
+            ready[name] = identity
+
+    if ready and await notify_memory_server_reload(
         reason="创意工坊角色卡同步",
-        resume_derived_task_names=[name for name in added if name in pending],
-        workshop_publication_uids={name: identity.uid for name, identity in pending.items()},
-    )
-    if confirmed:
-        _acknowledged_publications.update(pending)
-    return confirmed
+        resume_derived_task_names=[name for name in added if name in ready],
+        workshop_publication_uids={name: identity.uid for name, identity in ready.items()},
+    ):
+        _acknowledged_publications.update(ready)
+        for name in ready:
+            del pending[name]
 
 
 def _retry_workshop_publication(pending: dict[str, _WorkshopPublication], added: list[str]) -> None:
     """Deliver a missed publication once, only to the original, still-live cards."""
     from .unsubscribe import _schedule_memory_retry
 
+    resumes = [name for name in added if name in pending]
+
     async def recover() -> None:
-        # Serialize revalidation and notification with rename, deletion and
-        # re-import. Sleep/backoff always happens outside the mutation lock.
         async with _ugc_sync_lock:
-            manager = get_config_manager()
-            path = manager.get_runtime_config_path("characters.json")
-            try:
-                registry = await asyncio.to_thread(read_json_tolerating_replace, path)
-            except FileNotFoundError:
-                return
-            roles = registry.get("猫娘") if isinstance(registry, dict) else None
-            if not isinstance(roles, dict):
-                return
-            for name, identity in list(pending.items()):
-                if (
-                    _publication_identity(manager, name, roles.get(name)) != identity
-                    or _acknowledged_publications.get(name) == identity
-                ):
-                    del pending[name]
-            if pending and not await _notify_workshop_publication(pending, added):
+            await _notify_workshop_publication(get_config_manager(), pending, resumes)
+            if pending:
                 raise RuntimeError("Workshop publication not acknowledged")
 
-    _schedule_memory_retry(("publish", tuple(sorted(pending.items()))), recover)
+    _schedule_memory_retry(("publish", tuple(sorted(pending.items())), tuple(sorted(resumes))), recover)
 
 
 # ─── Workshop character-card synchronization ────────────────────────────────────────────────
@@ -958,8 +966,8 @@ async def sync_workshop_character_cards(
                     logger.info(f"sync_workshop_character_cards: 无新增角色卡，但已回填 {backfilled_face_count} 个封面")
                 else:
                     logger.info("sync_workshop_character_cards: 无需更新，所有角色卡已存在")
-            if pending_publications and await _notify_workshop_publication(pending_publications, actually_added_names):
-                pending_publications.clear()
+            if pending_publications:
+                await _notify_workshop_publication(config_mgr, pending_publications, actually_added_names)
         
     except Exception as e:
         # Actual backend exceptions (disk/Steamworks/serialization, etc.) must explicitly indicate synchronization failure,
