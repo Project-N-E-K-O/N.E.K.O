@@ -231,3 +231,103 @@ async def test_cancellation_during_status_never_turns_into_disconnect():
     manager.send_session_ended_by_server.assert_not_awaited()
     manager.sync_message_queue.put.assert_not_called()
     manager.cleanup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("hold_swap_lock", [False, True])
+@pytest.mark.parametrize("start_successor", [False, True])
+async def test_reconnect_timeout_stop_belongs_to_the_detached_session(
+    monkeypatch, hold_swap_lock, start_successor,
+):
+    """The old ASR close can return after a new client is already recording."""
+    from tests.unit.session_handoff_harness import ProviderClient, drain_manager, make_full_manager
+
+    manager, created, clients = await make_full_manager(monkeypatch)
+    socket = manager.websocket
+    manager._core_voice_listener_cancel_timeout_s = 0.025
+    release_listener = asyncio.Event()
+    closing_asr = asyncio.Event()
+    release_asr = asyncio.Event()
+    original_listen = ProviderClient.handle_messages
+
+    async def listen(client):
+        if client is not clients[0]:
+            return await original_listen(client)
+        client.handler_entered.set()
+        try:
+            await release_listener.wait()
+        except asyncio.CancelledError:
+            await release_listener.wait()
+
+    async def reconnect():
+        if hold_swap_lock:
+            async with manager._core_voice_session_swap_lock:
+                return await manager._restart_message_handler_after_session_reconnect(old)
+        return await manager._restart_message_handler_after_session_reconnect(old)
+
+    monkeypatch.setattr(ProviderClient, "handle_messages", listen)
+    tasks = []
+    try:
+        async with asyncio.timeout(8):
+            starting = asyncio.create_task(manager.start_session(socket, request_id="old"))
+            tasks.append(starting)
+            old = await created.get()
+            old.allow_connect.set()
+            await starting
+            await old.handler_entered.wait()
+            tasks.append(manager.message_handler_task)
+            original_close = manager._asr_runtime.close
+
+            async def close():
+                await original_close()
+                if not closing_asr.is_set():
+                    closing_asr.set()
+                    await release_asr.wait()
+
+            monkeypatch.setattr(manager._asr_runtime, "close", close)
+            restarting = asyncio.create_task(reconnect())
+            tasks.append(restarting)
+            await closing_asr.wait()
+            assert manager.session is None and not manager.is_active
+            if start_successor:
+                second = asyncio.create_task(manager.start_session(socket, request_id="new"))
+                tasks.append(second)
+                successor = await created.get()
+                successor.allow_connect.set()
+                await second
+                await successor.handler_entered.wait()
+                assert manager.session is successor and manager.session_ready
+            received = len(socket.messages)
+            release_asr.set()
+            assert await restarting is False
+            terminal = [m for m in socket.messages[received:] if m.get("type") == "session_ended_by_server"]
+            assert len(terminal) == int(not start_successor)
+            if start_successor:
+                assert manager.session is successor and manager.session_ready
+                assert manager.is_active and not manager.message_handler_task.done()
+    finally:
+        release_asr.set()
+        release_listener.set()
+        await drain_manager(manager, clients, *tasks)
+
+
+@pytest.mark.parametrize("during", ["cleanup", "status", "terminal"])
+async def test_detached_voice_stop_rechecks_a_new_start_before_its_client_is_published(during):
+    manager = _manager()
+    manager.session = None
+    manager._close_independent_asr = AsyncMock()
+
+    async def advance_generation(*args, **kwargs):
+        manager._session_generation += 1
+
+    hooks = {
+        "cleanup": manager._close_independent_asr,
+        "status": manager.send_status,
+        "terminal": manager.send_session_ended_by_server,
+    }
+    hooks[during].side_effect = advance_generation
+    assert not await manager.session_shutdown_coordinator.stop_detached_voice(
+        failure_status={"code": "INTERNAL_UPDATE_FAILED"},
+    )
+    manager._close_independent_asr.assert_awaited_once_with(next_route_mode="blocked")
+    assert manager.send_status.await_count == int(during != "cleanup")
+    assert manager.send_session_ended_by_server.await_count == int(during == "terminal")

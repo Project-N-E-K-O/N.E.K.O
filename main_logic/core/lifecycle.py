@@ -55,7 +55,6 @@ from ._shared import (
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     _HANDSHAKE_OVERRIDE_UNSET,
     _START_LLM_CONCURRENT_ABORTED,
-    _ORPHAN_SESSION_REAPER_TASKS,
     _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S,
     _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
     _MEMORY_FLUSH_WAIT_S,
@@ -72,14 +71,13 @@ from .callback_render import (
 # those names here: a from-import snapshots the value at import time and the
 # facade patch would no longer reach this module's methods.
 from main_logic import core as _core_facade
-from .session_records import start_phase
+from .session_records import SessionIdentity, start_phase
 from .tts_records import register_signal_loop
 from .multimodal_turn import (
     multimodal_turn_after_revocation,
     multimodal_turn_attachment_kwargs,
 )
 # The live client and error callbacks keep the original module bindings.
-from fastapi import WebSocketDisconnect  # noqa: F401
 from main_logic.provider_failure_signals import (  # noqa: F401
     CODES_REQUIRING_MSG_DETAIL,
     classify_provider_failure_text,
@@ -1381,42 +1379,8 @@ class LifecycleMixin:
                                     set_manager_session_active(self, False)
                                     set_manager_session_ready(self, False)
 
-                            stuck_listener = old_listener
-                            orphan_session = expected_session
-
-                            async def _reap_handoff_session_after_listener_exit():
-                                # Close the session first, then wait boundedly for the listener. This path
-                                # means the listener swallowed cancellation and cannot stop; waiting first
-                                # leaves the WebSocket open forever, allowing the runaway listener
-                                # to keep invoking callbacks after Core declares the session ended.
-                                # OmniRealtimeClient.close() synchronously detaches the socket first,
-                                # so starting it immediately stops the damage.
-                                try:
-                                    await self._close_owned_session(orphan_session)
-                                except Exception as reap_err:
-                                    logger.debug(
-                                        '[%s] Offline VLM handoff: orphan close failed: %s',
-                                        self.lanlan_name,
-                                        reap_err,
-                                    )
-                                try:
-                                    await asyncio.wait(
-                                        {stuck_listener},
-                                        timeout=getattr(
-                                            self,
-                                            "_core_voice_listener_cancel_timeout_s",
-                                            2.0,
-                                        ),
-                                    )
-                                except (asyncio.CancelledError, Exception):
-                                    pass
-
-                            reaper = asyncio.create_task(
-                                _reap_handoff_session_after_listener_exit()
-                            )
-                            _ORPHAN_SESSION_REAPER_TASKS.add(reaper)
-                            reaper.add_done_callback(
-                                _ORPHAN_SESSION_REAPER_TASKS.discard
+                            SessionShutdownCoordinator.for_manager(self).reap_disconnected_session(
+                                expected_session, old_listener, stage="Offline VLM handoff",
                             )
                         except Exception as exc:
                             logger.debug(
@@ -1467,18 +1431,9 @@ class LifecycleMixin:
                 finally:
                     session_swap_lock.release()
 
-                if listener_cancel_timed_out:
-                    if listener_timeout_fail_closed:
-                        await self._close_independent_asr(
-                            next_route_mode="blocked",
-                        )
-                        await self.send_session_ended_by_server()
-                    return False
-                if ownership_lost_after_close:
-                    await self._close_independent_asr(
-                        next_route_mode="blocked",
-                    )
-                    await self.send_session_ended_by_server()
+                if listener_cancel_timed_out or ownership_lost_after_close:
+                    if ownership_lost_after_close or listener_timeout_fail_closed:
+                        await SessionShutdownCoordinator.for_manager(self).stop_detached_voice()
                     return False
 
                 self.response_backend = 'offline_vlm'
@@ -2685,6 +2640,7 @@ class LifecycleMixin:
                 set_manager_hot_swap_imminent(self, False)
                 return
 
+        shutdown = SessionShutdownCoordinator.for_manager(self)
         try:
             new_session = None  # Initialize early for safe except access; actual assignment occurs in PERFORM ACTUAL HOT SWAP.
             voice_handoff_ticket = None
@@ -3051,6 +3007,8 @@ class LifecycleMixin:
             logger.info("Final Swap Sequence: Starting actual session swap...")
             old_main_session = self.session
             old_main_message_handler_task = self.message_handler_task
+            self._init_session_lifecycle_state()
+            old_owner = SessionIdentity.capture(self, old_main_session)
 
             begin_voice_handoff = getattr(
                 self,
@@ -3098,15 +3056,6 @@ class LifecycleMixin:
                     )
                 )
 
-            def _settle_owned_handoff_step(step_task: asyncio.Task) -> None:
-                _ORPHAN_SESSION_REAPER_TASKS.discard(step_task)
-                if step_task.cancelled():
-                    return
-                try:
-                    step_task.exception()
-                except (asyncio.CancelledError, Exception):
-                    pass
-
             async def _await_voice_handoff_step(
                 awaitable,
                 *,
@@ -3124,8 +3073,7 @@ class LifecycleMixin:
                         f"voice activation handoff became stale before {stage}"
                     )
                 step_task = asyncio.ensure_future(awaitable)
-                _ORPHAN_SESSION_REAPER_TASKS.add(step_task)
-                step_task.add_done_callback(_settle_owned_handoff_step)
+                shutdown.retain_swap_task(step_task)
                 remaining = max(
                     0.0,
                     voice_handoff_ticket.deadline
@@ -3179,102 +3127,15 @@ class LifecycleMixin:
                         reason=reason,
                     )
 
-            # Provider close implementations are not required to cooperate
-            # with cancellation.  Keep each retirement close in an owned task
-            # and wait only inside the handoff's absolute budget; a close that
-            # swallows CancelledError must never pin the swap past five seconds.
-            _replacement_close_tasks: dict[int, asyncio.Task] = {}
+            # The map is private to this swap. A later swap may reuse the client.
+            replacement_closes: dict[int, asyncio.Task] = {}
 
-            def _settle_owned_replacement_close(close_task: asyncio.Task) -> None:
-                _ORPHAN_SESSION_REAPER_TASKS.discard(close_task)
-                if close_task.cancelled():
-                    return
-                try:
-                    close_task.exception()
-                except (asyncio.CancelledError, Exception):
-                    pass
-
-            def _start_replacement_close(session_to_close):
-                close_task = _replacement_close_tasks.get(id(session_to_close))
-                if close_task is None:
-                    close_task = asyncio.create_task(
-                        self._close_owned_session(session_to_close)
-                    )
-                    _replacement_close_tasks[id(session_to_close)] = close_task
-                    _ORPHAN_SESSION_REAPER_TASKS.add(close_task)
-                    close_task.add_done_callback(
-                        _settle_owned_replacement_close
-                    )
-                return close_task
-
-            async def _retire_replacement_session(
-                session_to_close,
-                *,
-                stage: str,
-            ) -> None:
-                if session_to_close is None:
-                    return
-                close_task = _start_replacement_close(session_to_close)
-                if voice_handoff_ticket is None:
-                    try:
-                        # The reaper retains the task until physical close,
-                        # even if this swap times out or is cancelled.
-                        done, _ = await asyncio.wait(
-                            {close_task}, timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS
-                        )
-                        if not done:
-                            logger.warning("Final Swap Sequence: %s close still running", stage)
-                            return
-                        close_task.result()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as close_err:
-                        logger.debug(
-                            "Final Swap Sequence: %s close failed (ignored): %s",
-                            stage,
-                            close_err,
-                        )
-                    return
-                remaining = max(
-                    0.0,
-                    voice_handoff_ticket.deadline
-                    - asyncio.get_running_loop().time(),
+            async def _retire_replacement_session(session_to_close, *, stage: str) -> None:
+                await shutdown.retire_replacement_session(
+                    session_to_close, replacement_closes, stage=stage,
+                    start_timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS,
+                    handoff_ticket=voice_handoff_ticket,
                 )
-                # Even after the transaction deadline, give an ordinary close
-                # one scheduler slice before cancellation.  This is bounded
-                # cleanup (10 ms), not an extension of the handoff itself.
-                done, _pending = await asyncio.wait(
-                    {close_task},
-                    timeout=remaining if remaining > 0.0 else 0.01,
-                )
-                if not done:
-                    close_task.cancel()
-                    done, _pending = await asyncio.wait(
-                        {close_task},
-                        timeout=0.1,
-                    )
-                if not done:
-                    # A provider that swallows cancellation cannot be forcibly
-                    # killed by asyncio.  Keep the task in the module registry
-                    # for ownership/diagnostics, issue one final cancellation,
-                    # and let the handoff return on its bounded path.
-                    close_task.cancel()
-                    logger.warning(
-                        "Final Swap Sequence: %s close ignored cancellation; "
-                        "retained in the owned cleanup registry",
-                        stage,
-                    )
-                    return
-                if close_task.cancelled():
-                    return
-                try:
-                    close_task.result()
-                except Exception as close_err:
-                    logger.debug(
-                        "Final Swap Sequence: %s close failed (ignored): %s",
-                        stage,
-                        close_err,
-                    )
 
             if voice_handoff_ticket is not None:
                 mark_irreversible = getattr(
@@ -3307,34 +3168,22 @@ class LifecycleMixin:
             if old_main_message_handler_task and not old_main_message_handler_task.done():
                 old_main_message_handler_task.cancel()
                 try:
-                    if voice_handoff_ticket is None:
-                        listener_wait = asyncio.wait_for(
-                            old_main_message_handler_task,
-                            timeout=2.0,
-                        )
-                        await _await_voice_handoff_step(
-                            listener_wait,
-                            stage="old listener stop",
-                        )
-                    else:
+                    # wait_for would join cancellation indefinitely if recv() ignored it.
+                    listener_timeout = getattr(self, "_core_voice_listener_cancel_timeout_s", 2.0)
+                    if voice_handoff_ticket is not None:
                         listener_timeout = min(
-                            2.0,
-                            max(
-                                0.0,
-                                voice_handoff_ticket.deadline
-                                - asyncio.get_running_loop().time(),
-                            ),
+                            listener_timeout,
+                            max(0.0, voice_handoff_ticket.deadline - asyncio.get_running_loop().time()),
                         )
-                        done, _pending = await _await_voice_handoff_step(
-                            asyncio.wait(
-                                {old_main_message_handler_task},
-                                timeout=listener_timeout,
-                            ),
-                            stage="old listener stop",
-                        )
-                        if not done:
-                            raise asyncio.TimeoutError
-                        old_main_message_handler_task.result()
+                    done, _pending = await _await_voice_handoff_step(
+                        asyncio.wait({old_main_message_handler_task}, timeout=listener_timeout),
+                        stage="old listener stop",
+                    )
+                    if not done:
+                        if voice_handoff_ticket is None:
+                            old_main_message_handler_task.cancel()
+                        raise asyncio.TimeoutError
+                    old_main_message_handler_task.result()
                     logger.info("Final Swap Sequence: Old message handler task stopped")
                 except asyncio.TimeoutError:
                     # Old task still owns recv(); proceeding to close() repeats the concurrent-recv conflict.
@@ -3356,6 +3205,8 @@ class LifecycleMixin:
                     # the outer CancelledError handler closes new_session and resets state.
                     _swap_task = asyncio.current_task()
                     if _swap_task is not None and _swap_task.cancelling() > 0:
+                        if voice_handoff_ticket is None and not old_main_message_handler_task.done():
+                            old_main_message_handler_task.cancel()
                         raise
                 except Exception as e:
                     if voice_handoff_ticket is not None:
@@ -3399,12 +3250,25 @@ class LifecycleMixin:
                                 )
                             yield
 
+            def _owns_old_slot() -> bool:
+                # Closing a transport can itself advance its connection generation.
+                # Check the connection before close, then fence publication by the
+                # manager generation and listener that this swap actually stopped.
+                return (
+                    self.session is old_main_session
+                    and self._session_generation == old_owner.generation
+                    and (self.message_handler_task is None or self.message_handler_task is old_main_message_handler_task)
+                )
+
             async with _hold_core_voice_session_lock():
                 _abort_if_passive_claim_retracted(
                     "while waiting for core voice swap lock"
                 )
                 # ── Step 2: old task stopped; safely close the old session ──
-                if old_main_session:
+                reused = self.session is old_main_session and (
+                    not old_owner.is_current(self) or not _owns_old_slot()
+                )
+                if old_main_session and not reused:
                     try:
                         if voice_handoff_ticket is None:
                             # Bound only this caller. _close_owned_session shields
@@ -3426,7 +3290,7 @@ class LifecycleMixin:
                         # A retiring connection can still own callbacks. Never
                         # promote over it or restart its listener. A concurrent
                         # winner keeps both its session and its listener.
-                        if self.session is old_main_session:
+                        if _owns_old_slot():
                             self.session = None
                             self.message_handler_task = None
                             set_manager_session_active(self, False)
@@ -3447,9 +3311,8 @@ class LifecycleMixin:
                 _abort_if_passive_claim_retracted("before promote")
 
                 # ── Cooperative cancellation checkpoint before promotion ──
-                # Python 3.11 asyncio.wait_for (step 1) and some session.close()
-                # implementations (step 2) swallow outer cancellation as a normal return when it arrives just after
-                # their inner await completes. Any unacknowledged cancellation request must reach the
+                # A session.close() implementation may swallow cancellation as
+                # its inner await completes. Any pending cancellation must reach the
                 # CancelledError handler below, closing new_session and resetting state.
                 _swap_task = asyncio.current_task()
                 if _swap_task is not None and _swap_task.cancelling() > 0:
@@ -3463,7 +3326,7 @@ class LifecycleMixin:
                         _abort_if_passive_claim_retracted(
                             "while waiting for promote lock"
                         )
-                        _promote_allowed = self.session is old_main_session
+                        _promote_allowed = not reused and _owns_old_slot()
                         if _promote_allowed:
                             self.session = new_session
                 else:
@@ -3484,7 +3347,7 @@ class LifecycleMixin:
                             _abort_if_passive_claim_retracted(
                                 "while waiting for promote lock"
                             )
-                            _promote_allowed = self.session is old_main_session
+                            _promote_allowed = not reused and _owns_old_slot()
                             if _promote_allowed:
                                 self.session = new_session
                 if voice_handoff_ticket is not None and not _voice_handoff_is_current(
@@ -3612,22 +3475,14 @@ class LifecycleMixin:
                             "Final Swap Sequence: rejected passive media replacement lost ownership during retirement; preserving concurrent session"
                         )
                         return
-                    await self._close_independent_asr(
-                        next_route_mode="blocked",
-                    )
-                    await self.send_status(json.dumps({
+                    if await shutdown.stop_detached_voice(failure_status={
                         "code": "INTERNAL_UPDATE_FAILED",
-                        "details": {
-                            "error": (
-                                "passive media session-update barrier failed"
-                            ),
-                        },
-                    }))
-                    await self.send_session_ended_by_server()
-                    await self._reset_preparation_state(
-                        clear_main_cache=True,
-                        from_final_swap=True,
-                    )
+                        "details": {"error": "passive media session-update barrier failed"},
+                    }):
+                        await self._reset_preparation_state(
+                            clear_main_cache=True,
+                            from_final_swap=True,
+                        )
                     return
             # Promotion succeeded: the injected session is active and its next reply necessarily delivers
             # injected content. Only now remove _selected by object identity: items already removed by concurrent
@@ -3848,6 +3703,9 @@ class LifecycleMixin:
                         voice_handoff_ticket,
                         reason="final_swap_failed",
                     )
+            if old_listener_cancel_timed_out:
+                await shutdown.finish_listener_timeout(old_owner, old_main_message_handler_task, e)
+                return
             if timed_out_audio_generation is not None:
                 # We detached this generation's audio session under the swap
                 # lock. ASR detaches synchronously and owns its shielded cleanup.
@@ -3855,7 +3713,7 @@ class LifecycleMixin:
                 # recovery await. Register without waiting so ASR detaches
                 # before a new start can take over.
                 if new_session is not None and new_session is not self.session:
-                    _start_replacement_close(new_session)
+                    shutdown.start_replacement_close(new_session, replacement_closes)
                 try:
                     async with asyncio.timeout(FRONTEND_START_SESSION_TIMEOUT_SECONDS):
                         await self._close_independent_asr(next_route_mode="blocked")
@@ -3875,37 +3733,6 @@ class LifecycleMixin:
                 )
             await self._cleanup_pending_session_resources()
             await self._reset_preparation_state(clear_main_cache=True)
-            if old_listener_cancel_timed_out:
-                # Old-listener cancellation timed out: the task may exit only after this function returns,
-                # making task.done() and replacement-listener creation unsafe and potentially leaving active-without-listener state.
-                # Fail closed directly: clear session state for frontend reconnection rather than deadlocking later input.
-                # Pre-promotion exit: queue unchanged, _selected still queued, no restoration needed.
-                # Old session cannot close in place because recv() is stuck, causing concurrent conflicts (step 1),
-                # but dropping references leaks WebSockets. Spawn detached reaping to await actual old-listener
-                # exit and then best-effort close. If it never exits, behavior matches bare reference clearing
-                # without regression; otherwise the WebSocket is reclaimed.
-                _stuck_listener_task = old_main_message_handler_task
-                _orphan_old_session = old_main_session
-
-                async def _reap_old_session_after_listener_exit():
-                    if _stuck_listener_task is not None:
-                        try:
-                            await _stuck_listener_task
-                        except (asyncio.CancelledError, Exception):
-                            pass  # Reaping cares only that it exited, regardless of how.
-                    if _orphan_old_session is not None:
-                        try:
-                            await self._close_owned_session(_orphan_old_session)
-                        except Exception as _reap_err:
-                            logger.debug(f"Final Swap Sequence: 收尸关闭旧 session 失败（可忽略）: {_reap_err}")
-
-                _reaper = asyncio.create_task(_reap_old_session_after_listener_exit())
-                _ORPHAN_SESSION_REAPER_TASKS.add(_reaper)
-                _reaper.add_done_callback(_ORPHAN_SESSION_REAPER_TASKS.discard)
-                self.session = None
-                self.message_handler_task = None
-                set_manager_session_active(self, False)
-                return
             # If self.session is dead (post-promotion realtime ws invalid / offline llm
             # cleared, or cancellation after old-session close), clear session state,
             # preventing is_active=True with dead connections from accepting later input.
@@ -3921,52 +3748,11 @@ class LifecycleMixin:
             if self.is_active and self.session and hasattr(self.session, 'handle_messages') and (not self.message_handler_task or self.message_handler_task.done()):
                 self.message_handler_task = asyncio.create_task(self.session.handle_messages())
         finally:
-            # Keep paired objects through all failure-recovery awaits. An extra
-            # restored by an abort is still pending; a primed extra in a
-            # surviving promoted session has actually completed this delivery,
-            # whether the swap removed it or a concurrent path (a text drain)
-            # took it out of the queue inside the prime→promote window.
-            if (
-                _prime_extra_callbacks
-                and _prime_selected_extras
-                and not _swap_cancelled
-                and new_session is not None
-                and self.session is new_session
-                and not self._swap_session_is_dead(new_session)
-            ):
-                # Nuitka 4.2.x cannot clone comprehension scopes inside this
-                # async finally block. Keep the same snapshots and ordering
-                # with ordinary loops so all desktop targets can compile it.
-                queued_extra_objects = set(map(id, self.pending_extra_replies))
-                delivered_ids = set()
-                for delivered_extra in _prime_selected_extras:
-                    if isinstance(delivered_extra, dict) and id(delivered_extra) not in queued_extra_objects:
-                        delivered_ids.add(delivered_extra.get("_callback_delivery_id"))
-                delivered_cbs = []
-                for delivered_cb in _prime_extra_callbacks:
-                    if delivered_cb.get("_callback_delivery_id") in delivered_ids:
-                        delivered_cbs.append(delivered_cb)
-                queued_cb_objects = set(map(id, self.pending_agent_callbacks))
-                queued_delivered_cbs = []
-                for delivered_cb in delivered_cbs:
-                    if id(delivered_cb) in queued_cb_objects:
-                        queued_delivered_cbs.append(delivered_cb)
-                self._remove_swap_delivered_callbacks(queued_delivered_cbs)
-                # A paired callback outside the queue is held by a text turn
-                # that drained it. Retract it so a precommit failure there does
-                # not restore it (and its mirror) after the swap delivered them.
-                for cb in delivered_cbs:
-                    if id(cb) not in queued_cb_objects:
-                        cb[DELIVERY_RETRACTED_KEY] = True
-            self._release_swap_prime_passive_claims(_prime_extra_claimed)
-            self._release_swap_prime_passive_claims(_passive_sel)
-            self._purge_undeliverable_callbacks()
-            set_manager_hot_swap_imminent(self, False)  # Always reset this flag
-            notify_lifecycle = getattr(self, "_notify_lifecycle_changed", None)
-            if callable(notify_lifecycle):
-                notify_lifecycle()
-            if self.final_swap_task and self.final_swap_task.done():
-                self.final_swap_task = None
+            shutdown.finish_hot_swap(
+                new_session, cancelled=_swap_cancelled,
+                selected_extras=_prime_selected_extras, extra_callbacks=_prime_extra_callbacks,
+                claimed_extras=_prime_extra_claimed, passive_selection=_passive_sel,
+            )
 
     async def disconnected_by_server(self, *, expected_session=None, announce_disconnect=True):
         return await SessionShutdownCoordinator.for_manager(self).disconnected_by_server(
