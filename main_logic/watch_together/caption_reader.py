@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Callable
 
 from config.prompts.prompts_watch_together import WATCH_TOGETHER_CAPTION_DIRECTOR
-from utils.tokenize import atruncate_to_tokens
+from utils.tokenize import _INTRA_WORD_CHARS, atruncate_to_tokens
 
 from .caption_text import CAPTION_TOKENS, caption_payload, citation_width, unsupported
 from .engine import structured_json_completion
@@ -38,10 +38,23 @@ def _words(text: str) -> str:
 
 
 def _word_char(char: str) -> bool:
-    # Cased letters and digits have visible word boundaries. A short quote
-    # inside an unsegmented script (e.g. a Japanese subtitle) is still valid.
-    return (char.isdecimal() or char.lower() != char.upper() or char == "_"
-            or unicodedata.category(char).startswith("M"))
+    # Include uncased alphabets, but allow short excerpts within Han, kana
+    # and Hangul runs. Full-width Latin letters and digits still form tokens.
+    return (char.isdecimal() or char == "_" or unicodedata.category(char).startswith("M")
+            or (char.isalpha() and unicodedata.east_asian_width(char) not in ("W", "H")))
+
+
+def _numeric_separator(text: str, pos: int) -> bool:
+    if not (0 < pos < len(text) - 1 and text[pos - 1].isdecimal() and text[pos + 1].isdecimal()):
+        return False
+    char = text[pos]
+    # Look at the original space before compatibility folding would erase
+    # the distinction. Only join a complete group of three after a gap.
+    if char in _INTRA_WORD_CHARS or unicodedata.category(char) == "Zs":
+        group = text[pos + 1:pos + 4]
+        return char != " " and len(group) == 3 and group.isdecimal() and not text[pos + 4:pos + 5].isdecimal()
+    # Common separators and Arabic numeric separators between decimal digits.
+    return unicodedata.bidirectional(char) in ("CS", "AN")
 
 
 def _cuts_token(text: str, at: int) -> bool:
@@ -50,14 +63,9 @@ def _cuts_token(text: str, at: int) -> bool:
     left, right = text[at - 1], text[at]
     if _word_char(left) and _word_char(right):
         return True
-    # A cut on either side of a decimal separator still splits the number.
     if right.isdecimal() and unicodedata.normalize("NFKC", left) in "+-−":
-        return True
-    for pos in (at - 1, at):
-        if (0 < pos < len(text) - 1 and text[pos - 1].isdecimal() and text[pos + 1].isdecimal()
-                and unicodedata.normalize("NFKC", text[pos]) in ".,:/"):
-            return True
-    return False
+        return at == 1 or not text[at - 2].isdecimal()
+    return _numeric_separator(text, at - 1) or _numeric_separator(text, at)
 
 
 def _quoted(quote: str, caption: str) -> bool:

@@ -341,6 +341,30 @@ async def test_literal_quote_boundary(monkeypatch, caption, quote, accepted):
     client.ainvoke.assert_awaited_once()
 
 
+@pytest.mark.parametrize("caption,quote,accepted", [
+    ("ابتسم أحمد.", "حمد", False), ("ابتسم أحمد.", "أحمد", True),
+    ("أحمد ثم حمد.", "حمد", True), ("אביבה הגיעה", "אביב", False),
+    ("Ａｎｎａ says hi.", "Ａｎｎ", False), ("新しい朝に", "しい朝", True),
+    ("민지는 웃었다.", "민지", True), ("明天去上海", "上海", True),
+    ("2٫50 s", "50", False), ("٢٫٥٠ s", "٢٫٥٠", True), ("٢٫٥٠ s", "٥٠", False),
+    ("١٬٢٣٤", "١", False), ("١٬٢٣٤", "٢٣٤", False),
+    ("12 345", "345", True), ("12\n345", "345", True), ("12;345", "345", True),
+    ("12-345", "345", True), ("12、345", "345", True), ("12！345", "345", True),
+    ("12\u200934", "34", True), ("12\u2009345", "12", False),
+])
+async def test_unicode_citation_boundaries(caption, quote, accepted):
+    assert _valid({**_RESULT, "now": quote}, (_LINES[0], caption), 32) is accepted
+
+
+@pytest.mark.parametrize("separator", ["\u202f", "\u00a0", "\u2009", "'", "’"])
+async def test_grouped_number_citation_preserves_each_part(separator):
+    number = f"1{separator}234"
+    captions = (_LINES[0], number + " people")
+    assert not _valid({**_RESULT, "now": "234"}, captions, 32)
+    assert _valid({**_RESULT, "now": number}, captions, 32)
+    assert _valid({**_RESULT, "now": "234"}, (captions[0], captions[1] + " / 234"), 32)
+
+
 @pytest.mark.parametrize("line,accepted", [
     ("我不饿。再来两碗。", False), ("我不饿，再来两碗！", False),
     ("再来两碗，我不饿。", False), ("我不饿，还能再来两碗呢！", True),
