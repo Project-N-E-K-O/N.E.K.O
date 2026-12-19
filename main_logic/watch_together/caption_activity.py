@@ -441,11 +441,18 @@ class CaptionActivity:
             and previous.text == result.text and result.end_s is not None
         )
         repeat = identical and silent == (previous, activity_stamp(self._manager))
-        kind = None if repeat else _candidate(lines, continuation=continuation)
+        if repeat:
+            # The previous ID ended without a gap. Its unspent turn belongs
+            # to the final fragment, never to the first copy.
+            kind = "deferred" if draft and draft.cue is previous and draft.on_end == "deferred" else None
+        else:
+            kind = _candidate(lines, continuation=continuation)
         if ended and draft is not None and draft.on_end == "highlight" and kind != "highlight":
             return None
-        if ended and kind == "deferred":
-            kind = "context"
+        if ended and kind is not None:
+            # Adjacent copies cannot turn a deferred answer into a highlight.
+            if kind == "deferred" or (draft and draft.on_end == "deferred" and draft.confirm_after is None):
+                kind = "context"
         if kind in (None, "deferred") or (kind == "context" and not self._budget.available(context=True)):
             # A live native cue may grow from a fragment into a payoff.
             # Only a purely local miss can be reconsidered. No deferred
@@ -563,8 +570,12 @@ class CaptionActivity:
             return
         # Only _finished frees the old slot. Reclassify the latest text once
         # the player confirms it, never from a cancellation callback.
-        if self._task is None and (draft.confirm_after is None or position > draft.confirm_after):
-            self.offer(cue, until_s=until_s, ended=ended)
+        if draft.confirm_after is not None and position <= draft.confirm_after:
+            return
+        if self._task is not None:
+            self._draft = replace(draft, confirm_after=position)
+            return
+        self.offer(cue, until_s=until_s, ended=ended)
 
     def withdraw(self) -> None:
         """Cancel obsolete work. Only _finished may release the shared slot."""

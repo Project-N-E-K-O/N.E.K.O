@@ -407,6 +407,62 @@ async def test_normal_end_cannot_restore_ineligible_short_exchanges(player, boun
     assert not p.host.read()
 
 
+@pytest.mark.parametrize("ending, count, outcome", [
+    ("左", 2, "read"), ("B?", 3, "read"), ("左边", 2, "read"),
+    ("左", 2, "interrupted"), ("左", 3, "paced"), ("左", 2, "early"),
+    ("左", 2, "expired"), ("左", 3, "no_setup"),
+])
+async def test_deferred_caption_split_across_native_ids(player, ending, count, outcome):
+    p = player
+    p.release.set()
+    setup = ending if outcome == "no_setup" else "选哪个"
+    p.send(0, dict(p.a, text=setup), "resume")
+    for i in range(count):
+        start = .5 + i * .5
+        p.send(start, dict(key=str(i + 2), start=start, end=start + .5, text=ending))
+        await asyncio.sleep(0)
+        assert not p.calls and not p.budget.attempts
+
+    if outcome == "interrupted":
+        p.host.interrupt()
+    if outcome == "paced":
+        assert p.budget.spend(context=True)
+    end = start + .5
+    if outcome == "early":
+        p.send(end - .25)
+        assert p.host.closed
+    else:
+        p.send(end)
+        if outcome == "expired":
+            for offset in (.5, 1, 1.25):
+                p.send(end + offset)
+        await asyncio.sleep(0)
+        if outcome != "expired":
+            p.send(end + .125)
+        await asyncio.sleep(0)
+    if outcome == "read":
+        assert len(p.calls) == 1
+        assert p.calls[0][0] == setup and p.calls[0][-1] == ending
+        assert not p.budget.available(context=True)
+        assert p.host.read()
+    else:
+        assert not p.calls and p.host.read() is None
+    assert p.budget.attempts == int(outcome in {"read", "paced"})
+
+
+async def test_edited_fragment_can_qualify_as_one_character_at_its_end(player):
+    p = player
+    p.release.set()
+    p.send(0, dict(p.a, text="选哪个"), "resume")
+    p.send(.5, dict(p.b, text="……"))
+    p.send(.75, dict(p.b, text="左"))
+    assert p.budget.attempts == 0
+    p.send(1)
+    await asyncio.sleep(0)
+    assert p.calls == [("选哪个", "左")]
+    assert not p.budget.available(context=True)
+
+
 @pytest.mark.parametrize("revision", ["stable", "updated", "paced", "punctuation"])
 async def test_single_character_on_third_cue_waits_for_actual_end(player, revision):
     p = player
@@ -973,8 +1029,15 @@ async def test_highlight_after_context_cleanup_needs_a_live_player_observation(
             p.send(1.375, correction)
             await asyncio.sleep(0)
         p.send(1.5)
-    elif boundary == "end_during_cleanup":
-        p.send(1.75)
+    elif boundary in {"end_during_cleanup", "advance_during_cleanup"}:
+        # A duplicate position is not new playback evidence after cleanup.
+        if boundary == "end_during_cleanup":
+            p.send(1.5)
+        else:
+            p.send(1.25, replacement)
+        await asyncio.sleep(0)
+        assert not p.calls and not p.budget.attempts
+        p.send(1.75 if boundary == "end_during_cleanup" else 1.5)
     elif boundary not in {"no_observation", "paused", "new_start"}:
         p.send(1.5)
     await asyncio.sleep(0)
