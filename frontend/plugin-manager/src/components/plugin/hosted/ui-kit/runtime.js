@@ -912,7 +912,7 @@ function normalizeFormErrors(result) {
     result.forEach((item, index) => {
       if (!item) return;
       if (typeof item === 'string') errors[index] = item;
-      else if (item && typeof item === 'object' && item.name) errors[item.name] = item.message || item.error || uiText('invalid');
+      else if (typeof item === 'object' && item.name) errors[item.name] = item.message || item.error || uiText('invalid');
     });
     return errors;
   }
