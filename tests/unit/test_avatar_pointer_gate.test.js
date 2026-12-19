@@ -566,6 +566,50 @@ test('avatar runtimes do not introduce new inline pointer overrides', () => {
     }
 });
 
+for (const kind of ['vrm', 'mmd']) {
+    test(kind + ' scene setup leaves the main avatar container click-through and respects preview hosts', async () => {
+        const { window: win, body, byId, ctx, getRules } = createGateSandbox();
+        const container = createFakeElement('div', { id: kind + '-container' });
+        const canvas = createFakeElement('canvas', { id: kind + '-canvas' });
+        body.appendChild(container);
+        container.appendChild(canvas);
+        byId.set(container.id, container);
+        byId.set(canvas.id, canvas);
+        const file = path.join(PROJECT_ROOT, 'static', kind, kind + '-core.js');
+        vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+        // Both cores set up the host before allocating any scene or WebGL resources.
+        const stop = new Error('stop before scene allocation');
+        win.THREE = {
+            WebGLRenderer: class {}, Scene: class {}, PerspectiveCamera: class {},
+            Clock: class { constructor() { throw stop; } },
+            PCFSoftShadowMap: 1, SRGBColorSpace: 'srgb',
+        };
+        const core = Object.create(win[kind.toUpperCase() + 'Core'].prototype);
+        core.manager = {};
+        const init = (options = {}) => assert.rejects(
+            kind === 'vrm' ? core.init(canvas.id, container.id, null, options)
+                : core.init(canvas.id, container.id, options),
+            error => error === stop,
+        );
+        container.style.pointerEvents = 'none';
+        await init({ embed: true });
+        assert.equal(container.style.pointerEvents, 'none', 'the embed owner keeps control');
+        await init();
+        assert.equal(container.style.pointerEvents, 'auto', 'standalone previews retain their input');
+
+        container.setAttribute('data-neko-avatar-passthrough', '');
+        await init();
+        assert.equal(container.style.pointerEvents, '', 'release stale preview styles on the main surface');
+        assert.equal(computePointerEvents(container, getRules()), 'none');
+        canvas.style.pointerEvents = 'auto';
+        win.NekoPointerGate.blockElement(canvas, 'tutorial');
+        assert.equal(computePointerEvents(canvas, getRules()), 'none');
+        win.NekoPointerGate.unblockElement(canvas, 'tutorial');
+        assert.equal(computePointerEvents(canvas, getRules()), 'auto');
+        assert.equal(computePointerEvents(container, getRules()), 'none');
+    });
+}
+
 test('VRM recovery releases old inline suppression without lifting tutorial or goodbye blocks', () => {
     const { body, window: { NekoPointerGate: gate }, getRules } = createGateSandbox();
     const canvas = createFakeElement('canvas', { id: 'vrm-canvas' });
@@ -1631,7 +1675,7 @@ test('Goodbye pointer blocks clear on character-switch event (neko:goodbye-state
     // preserves unrelated tokens, and preserves #pngtuber-container passthrough
     blockAllForGoodbye();
     gate.blockElement(mmdCanvas, 'custom-lock');
-    // Simulate app-character.js writing normal inline pointerEvents='auto' on character switch:
+    // Simulate stale inline pointerEvents='auto' left by an older character switch:
     // while 'goodbye' token is still held, CSS [data-neko-pe-blocked="true"] keeps them 'none'.
     vrmContainer.style.pointerEvents = 'auto';
     vrmCanvas.style.pointerEvents = 'auto';

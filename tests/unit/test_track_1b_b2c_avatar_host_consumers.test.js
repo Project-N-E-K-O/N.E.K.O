@@ -432,6 +432,25 @@ for (const kind of ['live2d', 'vrm', 'mmd', 'pngtuber']) {
     });
 }
 
+test('VRM reload and repeated show release stale inline input suppression without clearing independent blocks', async t => {
+    const { doc, rt } = createReloadHarness(t, 'vrm');
+    const canvas = doc.getElementById('vrm-canvas');
+    const container = doc.getElementById('vrm-container');
+    container.style.pointerEvents = 'auto';
+    canvas.style.pointerEvents = 'none';
+    canvas.setAttribute('data-neko-pe-blocked', 'true');
+    await rt.handleModelReload('Neko', { skipIdleRestore: true, throwOnError: true });
+    assert.equal(container.style.pointerEvents, '');
+    assert.equal(canvas.style.pointerEvents, '');
+    assert.equal(canvas.getAttribute('data-neko-pe-blocked'), 'true');
+    rt.handleHideMainUI();
+    canvas.style.pointerEvents = 'none';
+    rt.handleShowMainUI();
+    assert.equal(container.style.pointerEvents, '');
+    assert.equal(canvas.style.pointerEvents, '');
+    assert.equal(canvas.getAttribute('data-neko-pe-blocked'), 'true');
+});
+
 for (const kind of ['live2d', 'vrm', 'mmd']) {
     test('interpage drops a retired ' + kind + ' manager before committing or touching its replacement', async t => {
         const { win, rt, refs, calls, host, toasts } = createReloadHarness(t, kind);
@@ -707,11 +726,13 @@ test('1. Issue #4960 Item 1: app-character.js routes 4-runtime switch commits vi
         vrmRef.current._failWithLoadSuperseded = false;
         win._simulateNewSocketOnConnect = true;
         const beforeVrmCalls = pngReg.calls.unmount.length;
+        doc.getElementById('vrm-container').style.pointerEvents = 'auto';
         await win.handleCatgirlSwitch('BobVrm', 'Alice');
         assert.equal(win.lanlan_config.lanlan_name, 'BobVrm');
         assert.equal(host.getActiveKind(), 'vrm', 'VRM switch commit must mark vrm active on AvatarRuntimeHost');
         assert.ok(l2dReg.calls.unmount.length >= 1 || pngReg.calls.unmount.length > beforeVrmCalls, 'VRM commit must coordinate unmountOthers through AvatarRuntimeHost');
         assert.equal(doc.getElementById('vrm-container').style.display, 'block');
+        assert.equal(doc.getElementById('vrm-container').style.pointerEvents, '', 'direct switches must restore the CSS click-through default');
 
         // (C) Healthy VRM -> PNGTuber switch commits pngtuber on AvatarRuntimeHost and unmounts VRM.
         const markActiveCalls = [];
