@@ -4731,6 +4731,7 @@
     "memoryOutcomeUnknownTitle": "Couldn't confirm save status",
     "memoryOutcomeUnknown": "Couldn't confirm whether this performance was saved. Check again.",
     "memoryCheckRetry": "Check again",
+    "memoryCheckLater": "Check later",
     "storyListFailed": "Could not load the story list. Reload the page.",
     "imagesUnavailable": "Theater performances do not support image input yet.",
     "voiceUnavailable": "Voice chat is unavailable during a theater performance.",

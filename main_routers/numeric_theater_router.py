@@ -736,6 +736,16 @@ def _admitted_through_casting(config_manager: Any, binding: Mapping[str, str]) -
         return True
 
 
+def _retraction_cast_authorized(
+    config_manager: Any,
+    binding: Mapping[str, str],
+    cast_authorized: bool,
+) -> bool:
+    """Re-check the identity fields for every by-name retraction request."""  # noqa: DOCSTRING_CJK
+
+    return cast_authorized or _admitted_through_casting(config_manager, binding)
+
+
 def _require_casting_still_on(config_manager: Any, cast_admitted: bool) -> None:
     """Stop issuing by-name memory requests for a cast character once casting is switched off."""
 
@@ -907,6 +917,22 @@ async def _written_archive_error_fields(
     return {"archive_status": "written", "archive_public_pending": public_pending}
 
 
+async def _reload_archive_receipt(
+    store: NumericV2ArchiveStore,
+    receipt: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    """Read the receipt from disk so error handling trusts a durable write over a stale snapshot."""  # noqa: DOCSTRING_CJK
+
+    receipt_id = str(receipt.get("receipt_id") or "")
+    if not receipt_id:
+        return receipt
+    try:
+        fresh = await store.aload(receipt_id)
+    except (NumericV2ArchiveError, NumericV2StoreError, OSError):
+        return receipt
+    return fresh if fresh is not None else receipt
+
+
 async def _numeric_payload(
     runtime: NumericV2Runtime,
     stored: Any,
@@ -929,6 +955,7 @@ async def _numeric_payload(
         }
         if end_receipt:
             payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
+            payload["end_receipt_revision"] = int(end_receipt.get("revision") or 0)
             payload["archive_status"] = str(end_receipt.get("status") or "pending")
             payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
             payload["archive_public_pending"] = bool(archive_public_pending)
@@ -957,6 +984,7 @@ async def _numeric_payload(
     }
     if end_receipt:
         payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
+        payload["end_receipt_revision"] = int(end_receipt.get("revision") or 0)
         payload["archive_status"] = str(end_receipt.get("status") or "pending")
         payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
         payload["archive_public_pending"] = bool(archive_public_pending)
@@ -1621,6 +1649,7 @@ async def _submit_numeric_input_once(
                     current,
                     end_receipt=replay_receipt,
                     display_binding=current_binding,
+                    archive_public_pending=await _archive_public_pending(config_manager, replay_receipt),
                 )),
             }
         forget_scope = (
@@ -1719,6 +1748,7 @@ async def _submit_numeric_input_once(
             stored,
             end_receipt=end_receipt,
             display_binding=current_binding,
+            archive_public_pending=await _archive_public_pending(config_manager, end_receipt),
         )),
     }
 
@@ -1798,6 +1828,7 @@ async def end_numeric_session(request: Request):
                 config_manager,
                 stored.session,
             )
+            archive_public_pending = await _archive_public_pending(config_manager, receipt)
         if idempotent_replay:
             return {
                 "ok": True,
@@ -1808,6 +1839,7 @@ async def end_numeric_session(request: Request):
                     end_receipt=receipt,
                     display_binding=current_binding,
                     story_projection_compatible=story_projection_compatible,
+                    archive_public_pending=archive_public_pending,
                 )),
             }
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
@@ -1828,6 +1860,7 @@ async def end_numeric_session(request: Request):
             end_receipt=receipt,
             display_binding=current_binding,
             story_projection_compatible=story_projection_compatible,
+            archive_public_pending=archive_public_pending,
         )),
     }
 
@@ -2338,44 +2371,44 @@ async def archive_numeric_session(request: Request):
                 return _error("numeric_theater_memory_forget_pending", 409)
             if receipt.get("status") == "written":
                 receipt_id = str(receipt.get("receipt_id") or "")
-                if await asyncio.to_thread(store.has_staged_public_archive, receipt_id):
-                    # Publishing a cold archive and a story forget share the memory-operation,
-                    # character-lifecycle and story locks. Re-read under all three so a forget
-                    # or a newer receipt that landed after the first read is observed before any
-                    # public archive is written.
-                    async with _memory_operation_lock(config_manager, receipt["story_id"]):
-                        async with (
-                            character_config_mutation_lock,
-                            numeric_v2_story_session_guard(
-                                _numeric_root(config_manager), receipt["story_id"],
-                            ),
-                        ):
-                            receipt = await _validated_receipt(store, payload)
-                            if await asyncio.to_thread(
-                                store.pending_forget,
-                                receipt["story_id"],
-                                receipt.get("character_id", ""),
+                try:
+                    if await asyncio.to_thread(store.has_staged_public_archive, receipt_id):
+                        # Publishing a cold archive and a story forget share the memory-operation,
+                        # character-lifecycle and story locks. Re-read under all three so a forget
+                        # or a newer receipt that landed after the first read is observed before any
+                        # public archive is written.
+                        async with _memory_operation_lock(config_manager, receipt["story_id"]):
+                            async with (
+                                character_config_mutation_lock,
+                                numeric_v2_story_session_guard(
+                                    _numeric_root(config_manager), receipt["story_id"],
+                                ),
                             ):
-                                return _error("numeric_theater_memory_forget_pending", 409)
-                            if receipt.get("status") != "written":
-                                return _error("numeric_archive_state_changed", 409)
-                            await _assert_numeric_writable(config_manager, "archives")
-                            if await asyncio.to_thread(
-                                store.has_staged_public_archive,
-                                str(receipt.get("receipt_id") or ""),
-                            ):
-                                try:
+                                receipt = await _validated_receipt(store, payload)
+                                if await asyncio.to_thread(
+                                    store.pending_forget,
+                                    receipt["story_id"],
+                                    receipt.get("character_id", ""),
+                                ):
+                                    return _error("numeric_theater_memory_forget_pending", 409)
+                                if receipt.get("status") != "written":
+                                    return _error("numeric_archive_state_changed", 409)
+                                await _assert_numeric_writable(config_manager, "archives")
+                                if await asyncio.to_thread(
+                                    store.has_staged_public_archive,
+                                    str(receipt.get("receipt_id") or ""),
+                                ):
                                     await store.acommit_staged_public_archive(receipt)
-                                except MaintenanceModeError as exc:
-                                    payload = maintenance_error_payload(exc)
-                                    payload.update(await _written_archive_error_fields(store, receipt))
-                                    return JSONResponse(payload, status_code=409)
-                            await store.areconcile_written_receipt(receipt)
-                else:
-                    # A prior process may stop between atomic written-receipt and Session-watermark writes;
-                    # repair the watermark before returning idempotent success, preventing duplicate old-turn archival after continuation.
-                    await _assert_numeric_writable(config_manager, "archives")
-                    await store.areconcile_written_receipt(receipt)
+                                await store.areconcile_written_receipt(receipt)
+                    else:
+                        # A prior process may stop between atomic written-receipt and Session-watermark writes;
+                        # repair the watermark before returning idempotent success, preventing duplicate old-turn archival after continuation.
+                        await _assert_numeric_writable(config_manager, "archives")
+                        await store.areconcile_written_receipt(receipt)
+                except MaintenanceModeError as exc:
+                    payload = maintenance_error_payload(exc)
+                    payload.update(await _written_archive_error_fields(store, receipt))
+                    return JSONResponse(payload, status_code=409)
                 return {"ok": True, "status": "already_written"}
             if receipt.get("status") == "skipped":
                 return _error("numeric_archive_already_skipped", 409)
@@ -2645,13 +2678,21 @@ async def archive_numeric_session(request: Request):
             return _domain_value_error(exc, 409)
         except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
             return _package_error(exc)
-        except MaintenanceModeError:
+        except MaintenanceModeError as exc:
+            if store is not None and receipt is not None:
+                current = await _reload_archive_receipt(store, receipt)
+                if current.get("status") == "written":
+                    payload = maintenance_error_payload(exc)
+                    payload.update(await _written_archive_error_fields(store, current))
+                    return JSONResponse(payload, status_code=409)
             raise
         except _CastingRevokedError:
             # Casting was switched off mid-flight. Nothing is committed locally, and the receipt
             # stays retryable with the same archive_request_id. A receipt that could not be
             # returned to pending still says "writing", so report the storage failure instead of
             # a retryable conflict.
+            if store is not None and receipt is not None:
+                receipt = await _reload_archive_receipt(store, receipt)
             if store is not None and receipt is not None and receipt.get("status") == "writing":
                 if not await _reset_writing_archive_receipt(config_manager, store, receipt):
                     return _error("numeric_archive_memory_failed", 502)
@@ -2663,9 +2704,12 @@ async def archive_numeric_session(request: Request):
                 )
             return _error("catgirl_changed_requires_new_session", 409)
         except Exception:
+            if store is not None and receipt is not None:
+                receipt = await _reload_archive_receipt(store, receipt)
             if store is not None and receipt is not None and receipt.get("status") == "writing":
                 await _reset_writing_archive_receipt(config_manager, store, receipt)
-            elif store is not None and receipt is not None and receipt.get("status") == "written":
+                return _error("numeric_archive_memory_failed", 502)
+            if store is not None and receipt is not None and receipt.get("status") == "written":
                 logger.warning(
                     "Unexpected numeric v2 archive failure after the memory write: %s",
                     receipt.get("receipt_id"),
@@ -2857,7 +2901,11 @@ async def skip_numeric_session_archive(request: Request):
                                 return _error("numeric_end_receipt_character_mismatch", 409)
                             retraction_binding = refreshed
                             outcome = await _retract_archived_episode(
-                                retraction_binding, receipt, cast_authorized=cast_admitted
+                                retraction_binding,
+                                receipt,
+                                cast_authorized=_retraction_cast_authorized(
+                                    config_manager, retraction_binding, cast_admitted
+                                ),
                             )
                             if outcome == "failed":
                                 return _error("numeric_archive_memory_failed", 502)
@@ -3044,7 +3092,9 @@ async def _retract_carried_episodes(
                 return None
             settled = refreshed
             outcome = await _retract_archived_episode(
-                settled, payload, cast_authorized=cast_authorized
+                settled,
+                payload,
+                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
             )
             if outcome == "failed":
                 return False
@@ -3139,7 +3189,9 @@ async def _drain_queued_retractions(
                 return None
             settled = refreshed
             outcome = await _retract_archived_episode(
-                settled, intent, cast_authorized=cast_authorized
+                settled,
+                intent,
+                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
             )
             if outcome == "failed":
                 logger.warning(
@@ -3232,7 +3284,9 @@ async def _retract_forgotten_attempts(
                 return
             settled = refreshed
             outcome = await _retract_archived_episode(
-                settled, obligation, cast_authorized=cast_authorized
+                settled,
+                obligation,
+                cast_authorized=_retraction_cast_authorized(config_manager, settled, cast_authorized),
             )
             if outcome == "failed":
                 logger.warning(

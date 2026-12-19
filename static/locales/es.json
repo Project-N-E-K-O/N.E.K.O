@@ -4731,6 +4731,7 @@
     "memoryOutcomeUnknownTitle": "No se pudo confirmar el estado del guardado",
     "memoryOutcomeUnknown": "No se pudo confirmar si se guardó esta actuación. Vuelve a comprobarlo.",
     "memoryCheckRetry": "Comprobar de nuevo",
+    "memoryCheckLater": "Comprobar más tarde",
     "storyListFailed": "No se pudo cargar la lista. Recarga la página.",
     "imagesUnavailable": "El teatro todavía no admite imágenes.",
     "voiceUnavailable": "El chat de voz no está disponible durante una función del teatro.",

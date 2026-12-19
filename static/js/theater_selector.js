@@ -759,10 +759,11 @@
                     && state.pendingEnd.end_receipt_id === active.end_receipt_id
                     && state.pendingEnd.archive_request_id
                 ) ? state.pendingEnd.archive_request_id : '';
+                var activeReceiptRevision = active.end_receipt_revision != null ? active.end_receipt_revision : active.session.revision;
                 state.pendingEnd = {
                     story_id: expectedStoryId,
                     session_id: active.session.session_id,
-                    revision: active.session.revision,
+                    revision: activeReceiptRevision,
                     end_receipt_id: active.end_receipt_id,
                     archive_request_id: active.archive_request_id || existingArchiveRequestId,
                     public_pending: active.archive_status === 'written' && active.archive_public_pending === true
@@ -921,11 +922,12 @@
                 if (result.ok && result.session) {
                     nextSession = result.session;
                     if (result.session.status === 'ended' && result.end_receipt_id) {
+                        var resultReceiptRevision = result.end_receipt_revision != null ? result.end_receipt_revision : result.session.revision;
                         if (result.archive_status === 'pending' || result.archive_status === 'writing') {
                             nextPendingEnd = {
                                 story_id: storyId,
                                 session_id: result.session.session_id,
-                                revision: result.session.revision,
+                                revision: resultReceiptRevision,
                                 end_receipt_id: result.end_receipt_id,
                                 archive_request_id: result.archive_request_id || '',
                                 public_pending: false
@@ -935,7 +937,7 @@
                             nextPendingEnd = {
                                 story_id: storyId,
                                 session_id: result.session.session_id,
-                                revision: result.session.revision,
+                                revision: resultReceiptRevision,
                                 end_receipt_id: result.end_receipt_id,
                                 archive_request_id: result.archive_request_id || '',
                                 public_pending: true
@@ -1371,12 +1373,13 @@
             if (targetCharacterEpoch !== characterEpoch || !selectedSessionMatches(targetStoryId, targetSessionId)) return;
             if (!result.ok || !result.session) throw new Error(result.reason || 'end_failed');
             state.session = result.session;
-            state.pendingEnd = result.end_receipt_id && result.archive_status !== 'skipped' && result.archive_status !== 'written' ? {
+            state.pendingEnd = result.end_receipt_id && result.archive_status !== 'skipped' && (result.archive_status !== 'written' || result.archive_public_pending === true) ? {
                 story_id: targetStoryId,
                 session_id: result.session.session_id,
-                revision: result.session.revision,
+                revision: result.end_receipt_revision != null ? result.end_receipt_revision : result.session.revision,
                 end_receipt_id: result.end_receipt_id || '',
-                archive_request_id: result.archive_request_id || ''
+                archive_request_id: result.archive_request_id || '',
+                public_pending: result.archive_status === 'written' && result.archive_public_pending === true
             } : null;
             postMessage({ action: 'theater:external-end', story_id: targetStoryId, session_id: result.session.session_id });
             renderDetail();
@@ -1552,10 +1555,11 @@
                 return active && active._status === 404 ? 'gone' : 'unknown';
             }
             if (!active.session) return 'gone';
+            var activeReceiptRevision = active.end_receipt_revision != null ? active.end_receipt_revision : active.session.revision;
             if (
                 active.session.status !== 'ended'
                 || String(active.session.session_id || '') !== String(receipt.session_id || '')
-                || String(active.session.revision) !== String(receipt.revision)
+                || String(activeReceiptRevision) !== String(receipt.revision)
                 || String(active.end_receipt_id || '') !== String(receipt.end_receipt_id || '')
             ) return 'stale';
             if (active.archive_status === 'written' && active.archive_public_pending === true) {
@@ -1565,7 +1569,8 @@
                 return 'written-pending';
             }
             if (active.archive_status === 'written') return 'written';
-            if (active.archive_status === 'pending' || active.archive_status === 'writing') return 'not-written';
+            if (active.archive_status === 'writing') return 'writing';
+            if (active.archive_status === 'pending') return 'pending';
             if (active.archive_status === 'skipped') return 'skipped';
             return 'unknown';
         }
@@ -1617,16 +1622,24 @@
                     return;
                 }
                 if (verifyOnly) {
-                    // 保存结果尚未核对清楚前只允许重试核对，不重新提供会与 written 回执冲突的跳过选项。
-                    await showModal({
+                    // 保存结果尚未核对清楚前不重新提供会与 written 回执冲突的跳过选项；
+                    // 玩家可以先「稍后核对」退出，不清本地回执状态也不发送跳过，重新打开剧本后再核对。
+                    var retryCheck = await showModal({
                         title: t('theater.memoryOutcomeUnknownTitle', '无法确认记录状态'),
                         body: t('theater.memoryOutcomeUnknown', '暂时无法确认本次演绎是否已记录，请重试核对。'),
+                        cancelLabel: t('theater.memoryCheckLater', '稍后核对'),
                         confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
-                        singleAction: true, persistent: true
+                        persistent: true
                     });
                     if (state.pendingEnd !== receipt) {
                         hideModal();
                         break;
+                    }
+                    if (!retryCheck) {
+                        if (state.pendingEnd === receipt) state.pendingEnd = null;
+                        renderActions();
+                        hideModal();
+                        return;
                     }
                     setModalBusy(true);
                     $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
@@ -1649,7 +1662,7 @@
                         await finishDecidedReceipt(false);
                         return;
                     }
-                    if (verifiedOutcome === 'not-written') {
+                    if (verifiedOutcome === 'pending') {
                         verifyOnly = false;
                         archiveFailed = true;
                         $('theater-modal-error').hidden = false;
@@ -1700,6 +1713,32 @@
                         await finishDecidedReceipt(true);
                         return;
                     }
+                    if (!remember && result && result.reason === 'numeric_archive_already_written') {
+                        // 跳过时发现摘要其实已写入：重新核对并结束旧询问，绝不重新提供跳过。
+                        $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
+                        setModalBusy(true);
+                        var skipOutcome = await readArchiveOutcome();
+                        setModalBusy(false);
+                        if (state.pendingEnd !== receipt) {
+                            hideModal();
+                            break;
+                        }
+                        if (skipOutcome === 'written-pending') {
+                            receipt.public_pending = true;
+                            hideModal();
+                            continue;
+                        }
+                        if (skipOutcome === 'written') {
+                            await finishDecidedReceipt(true);
+                            return;
+                        }
+                        if (skipOutcome === 'skipped' || skipOutcome === 'stale' || skipOutcome === 'gone') {
+                            await finishDecidedReceipt(false);
+                            return;
+                        }
+                        verifyOnly = true;
+                        continue;
+                    }
                     if (remember) {
                         // 保存结果不明（网络中断或响应未带写入状态）：先回读同一会话与回执，再决定是否恢复保存/跳过。
                         $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
@@ -1723,7 +1762,7 @@
                             await finishDecidedReceipt(false);
                             return;
                         }
-                        if (outcome === 'not-written') {
+                        if (outcome === 'pending') {
                             archiveFailed = true;
                             $('theater-modal-error').hidden = false;
                             $('theater-modal-error').textContent = t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。');

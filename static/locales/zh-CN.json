@@ -4731,6 +4731,7 @@
     "memoryOutcomeUnknownTitle": "无法确认记录状态",
     "memoryOutcomeUnknown": "暂时无法确认本次演绎是否已记录，请重试核对。",
     "memoryCheckRetry": "重试核对",
+    "memoryCheckLater": "稍后核对",
     "storyListFailed": "剧本列表加载失败，请重新加载。",
     "imagesUnavailable": "小剧场演绎暂不支持图片输入",
     "voiceUnavailable": "小剧场演绎期间暂不支持语音对话",

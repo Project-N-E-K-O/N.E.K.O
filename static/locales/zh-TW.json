@@ -4731,6 +4731,7 @@
     "memoryOutcomeUnknownTitle": "無法確認記錄狀態",
     "memoryOutcomeUnknown": "暫時無法確認本次演繹是否已記錄，請重試核對。",
     "memoryCheckRetry": "重試核對",
+    "memoryCheckLater": "稍後核對",
     "storyListFailed": "劇本列表載入失敗，請重新載入。",
     "imagesUnavailable": "小劇場演繹暫不支援圖片輸入",
     "voiceUnavailable": "小劇場演繹期間暫不支援語音對話",

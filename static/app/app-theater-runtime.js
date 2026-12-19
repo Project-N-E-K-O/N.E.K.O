@@ -1538,7 +1538,8 @@
         applySnapshot(snapshot, { resumed: message.launch_action === 'continue', userLaunch: true });
         state.history = buildCommittedHistory(snapshot);
         if (snapshot.end_receipt_id) state.pendingEnd = {
-            story_id: state.storyId, session_id: state.sessionId, revision: state.revision,
+            story_id: state.storyId, session_id: state.sessionId,
+            revision: snapshot.end_receipt_revision != null ? snapshot.end_receipt_revision : state.revision,
             end_receipt_id: snapshot.end_receipt_id, archive_request_id: snapshot.archive_request_id || ''
         };
         state.active = true;
@@ -1824,7 +1825,8 @@
                 state.history = buildCommittedHistory(refreshed);
                 if (refreshed.end_receipt_id) {
                     state.pendingEnd = {
-                        story_id: state.storyId, session_id: state.sessionId, revision: state.revision,
+                        story_id: state.storyId, session_id: state.sessionId,
+                        revision: refreshed.end_receipt_revision != null ? refreshed.end_receipt_revision : state.revision,
                         end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || ''
                     };
                 }
@@ -1846,7 +1848,7 @@
         if (result.end_receipt_id) state.pendingEnd = {
             story_id: state.storyId,
             session_id: state.sessionId,
-            revision: state.revision,
+            revision: result.end_receipt_revision != null ? result.end_receipt_revision : state.revision,
             end_receipt_id: result.end_receipt_id,
             archive_request_id: result.archive_request_id || ''
         };
@@ -2132,7 +2134,8 @@
             if (state.sessionStatus === 'ended') {
                 state.endInFlight = null;
                 var endedReceipt = refreshed.end_receipt_id ? {
-                    story_id: state.storyId, session_id: state.sessionId, revision: state.revision,
+                    story_id: state.storyId, session_id: state.sessionId,
+                    revision: refreshed.end_receipt_revision != null ? refreshed.end_receipt_revision : state.revision,
                     end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || ''
                 } : state.pendingEnd;
                 endSelectorElsewhere = selectorElsewhere;
@@ -2168,7 +2171,7 @@
         var receipt = {
             story_id: state.storyId,
             session_id: state.sessionId,
-            revision: result.session.revision,
+            revision: result.end_receipt_revision != null ? result.end_receipt_revision : result.session.revision,
             end_receipt_id: result.end_receipt_id,
             archive_request_id: result.archive_request_id || ''
         };
@@ -2203,7 +2206,7 @@
             if (snapshot.end_receipt_id) state.pendingEnd = {
                 story_id: state.storyId,
                 session_id: state.sessionId,
-                revision: state.revision,
+                revision: snapshot.end_receipt_revision != null ? snapshot.end_receipt_revision : state.revision,
                 end_receipt_id: snapshot.end_receipt_id,
                 archive_request_id: snapshot.archive_request_id || ''
             };

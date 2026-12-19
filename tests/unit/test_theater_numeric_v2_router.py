@@ -4848,17 +4848,21 @@ def test_numeric_archive_written_retry_respects_cloudsave_write_fence(
             "assert_cloudsave_writable",
             _blocked,
         )
-        with pytest.raises(MaintenanceModeError):
-            client.post(
-                "/api/theater-numeric/session/archive",
-                json={
-                    "story_id": "numeric_v2_contract",
-                    "session_id": "archive_fence_replay",
-                    "revision": 0,
-                    "end_receipt_id": ended["end_receipt_id"],
-                    "archive_request_id": ended["archive_request_id"],
-                },
-            )
+        blocked_response = client.post(
+            "/api/theater-numeric/session/archive",
+            json={
+                "story_id": "numeric_v2_contract",
+                "session_id": "archive_fence_replay",
+                "revision": 0,
+                "end_receipt_id": ended["end_receipt_id"],
+                "archive_request_id": ended["archive_request_id"],
+            },
+        )
+        assert blocked_response.status_code == 409
+        blocked_body = blocked_response.json()
+        assert blocked_body["archive_status"] == "written"
+        assert blocked_body["archive_public_pending"] is False
+        assert blocked_body["retryable"] is True
 
     pointer = archive_store._read(session_pointer_path)
     assert fence_calls == [("save", "theater/numeric_v2/archives")]
@@ -5740,8 +5744,10 @@ def test_resumed_session_takeover_waits_for_previous_cold_archive_publish(tmp_pa
 
     monkeypatch.setattr(store, "commit_staged_public_archive", flaky_commit)
     third = session(3, "新版本开场。")
-    with pytest.raises(PermissionError):
-        store.create_or_get(third)
+    retryable = store.create_or_get(third)
+    assert retryable["receipt_id"] == second_receipt["receipt_id"]
+    assert retryable["revision"] == 2
+    assert retryable["status"] == "written"
 
     assert commit_calls == 1
     pointer = store._read(store._session_path(third.session_id))
@@ -5756,6 +5762,55 @@ def test_resumed_session_takeover_waits_for_previous_cold_archive_publish(tmp_pa
     assert "待补发版本开场" in published["opening"]["performance"]
     assert not store.has_staged_public_archive(second_receipt["receipt_id"])
     assert store.load_for_session(third.session_id)["receipt_id"] == third_receipt["receipt_id"]
+
+
+def test_commit_staged_keeps_staged_copy_when_retention_scan_is_incomplete(tmp_path):
+    """A retention scan that skipped an unreadable archive cannot prove cleanup is complete."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_retention_incomplete",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(session_id: str, revision: int):
+        return SimpleNamespace(
+            story_package_id="story_retention_incomplete",
+            session_id=session_id,
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=(),
+        )
+
+    for index in range(4):
+        current = session(f"session_retention_{index}", index + 1)
+        receipt = store.create_or_get(current)
+        store.stage_public_archive(receipt=receipt, title="档案", session=current, ending=None)
+        store.update(receipt, status="written")
+        store.commit_staged_public_archive(receipt)
+
+    sample_path = store._public_archive_path("session_retention_0")
+    older_payload = store._read(sample_path)
+    older_payload["session_id"] = "session_retention_unreadable"
+    older_payload.update({"created_at": "2000-01-01T00:00:00+00:00", "updated_at": "2000-01-01T00:00:00+00:00", "pinned": False})
+    unreadable_path = store._public_archive_path("session_retention_unreadable")
+    unreadable_path.write_text("{not valid json", encoding="utf-8")
+
+    target = session("session_retention_target", 5)
+    target_receipt = store.create_or_get(target)
+    store.stage_public_archive(receipt=target_receipt, title="新档案", session=target, ending=None)
+    store.update(target_receipt, status="written")
+
+    assert store.commit_staged_public_archive(target_receipt) == 0
+    assert store.has_staged_public_archive(target_receipt["receipt_id"])
+    assert unreadable_path.is_file()
+
+    store._write(unreadable_path, older_payload)
+    assert store.commit_staged_public_archive(target_receipt) == 1
+    assert not store.has_staged_public_archive(target_receipt["receipt_id"])
+    assert not unreadable_path.exists()
 
 
 def test_commit_staged_quarantines_an_unparseable_public_archive(tmp_path):
@@ -6744,6 +6799,154 @@ def test_archive_publish_failure_after_written_reports_written_status(
     assert body["archive_public_pending"] is expected_pending
 
 
+def test_archive_written_update_failure_reads_durable_receipt_and_keeps_retryable_status(
+    tmp_path, monkeypatch
+):
+    """Error handling must trust a receipt already persisted as written even if its return path raised."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_aupdate = NumericV2ArchiveStore.aupdate
+    failed_once = False
+
+    async def fail_after_receipt_write(self, receipt, *, status, archive_request_id="", archive_attempt=None):
+        nonlocal failed_once
+        if status == "written" and not failed_once:
+            failed_once = True
+            updated = dict(receipt)
+            updated["status"] = "written"
+            if archive_request_id:
+                updated["archive_request_id"] = archive_request_id
+            await asyncio.to_thread(self._write, self._receipt_path(str(updated["receipt_id"])), updated)
+            raise OSError("session pointer update interrupted")
+        return await original_aupdate(
+            self,
+            receipt,
+            status=status,
+            archive_request_id=archive_request_id,
+            archive_attempt=archive_attempt,
+        )
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "aupdate", fail_after_receipt_write)
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        failed = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert failed.status_code == 502, failed.text
+        body = failed.json()
+        assert body["archive_status"] == "written"
+        assert body["archive_public_pending"] is True
+        assert store.load(payload["end_receipt_id"])["status"] == "written"
+        assert store.has_staged_public_archive(payload["end_receipt_id"])
+
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "already_written"
+    assert not store.has_staged_public_archive(payload["end_receipt_id"])
+    assert list(store.public_archive_root.glob("*.json"))
+    pointer = store._read(store._session_path("gap_session"))
+    assert pointer["archived_through_revision"] == 0
+
+
+def test_resumed_end_returns_previous_written_receipt_when_cold_archive_publish_fails(tmp_path, monkeypatch):
+    """A cold-archive retry failure must not hide the real ended Session or its old retryable receipt."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = True
+
+    def flaky_commit(self, receipt):
+        if fail_commit:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    scope = {"story_id": "numeric_v2_contract", "session_id": "resumed_publish_failure"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        first_end = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        first_payload = {
+            **scope,
+            "revision": 0,
+            "end_receipt_id": first_end["end_receipt_id"],
+            "archive_request_id": first_end["archive_request_id"],
+        }
+        archived = client.post("/api/theater-numeric/session/archive", json=first_payload)
+        assert archived.status_code == 502, archived.text
+        assert archived.json()["archive_status"] == "written"
+        assert archived.json()["archive_public_pending"] is True
+        assert store.load(first_payload["end_receipt_id"])["status"] == "written"
+        assert store.has_staged_public_archive(first_payload["end_receipt_id"])
+
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": first_end["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert store.has_staged_public_archive(first_payload["end_receipt_id"]), "resume removed staged"
+        turn = client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "continued_after_failed_cold_archive",
+            "base_revision": 0,
+            "message": "我们接着刚才的话说。",
+        })
+        assert turn.status_code == 200, turn.text
+        assert store.has_staged_public_archive(first_payload["end_receipt_id"]), "turn removed staged"
+        assert store._read(store._session_path(scope["session_id"]))["receipt_id"] == first_payload["end_receipt_id"], "turn moved pointer"
+        second_end = client.post("/api/theater-numeric/session/end", json={
+            **scope,
+            "base_revision": 1,
+            "base_lifecycle_revision": resumed.json()["session"]["lifecycle_revision"],
+        })
+        assert second_end.status_code == 200, second_end.text
+        body = second_end.json()
+        assert body["session"]["status"] == "ended"
+        assert body["session"]["revision"] == 1
+        assert body["end_receipt_id"] == first_end["end_receipt_id"]
+        assert body["end_receipt_revision"] == 0
+        assert body["archive_status"] == "written"
+        assert body["archive_public_pending"] is True
+        assert body["archive_request_id"] == first_end["archive_request_id"]
+
+        active = client.get("/api/theater-numeric/session/active", params={"story_id": scope["story_id"]})
+        assert active.status_code == 200, active.text
+        active_body = active.json()
+        assert active_body["session"]["status"] == "ended"
+        assert active_body["session"]["revision"] == 1
+        assert active_body["end_receipt_id"] == first_end["end_receipt_id"]
+        assert active_body["end_receipt_revision"] == 0
+        assert active_body["archive_public_pending"] is True
+
+        fail_commit = False
+        retried = client.get("/api/theater-numeric/session/active", params={"story_id": scope["story_id"]})
+        assert retried.status_code == 200, retried.text
+        retried_body = retried.json()
+        assert retried_body["end_receipt_id"] != first_end["end_receipt_id"]
+        assert retried_body["end_receipt_revision"] == 1
+        assert retried_body["archive_status"] == "pending"
+        assert store._read(store._public_archive_path(scope["session_id"]))["revision"] == 0
+
+
 def test_archive_memory_call_releases_character_lock_and_keeps_concurrent_rename(tmp_path, monkeypatch):
     """A rename that lands during the memory round trip must survive the final receipt write."""
     store = NumericV2ArchiveStore(tmp_path / "theater")
@@ -7271,3 +7474,76 @@ def test_story_forget_drains_queued_retractions(tmp_path, monkeypatch):
     # still on disk and unresolved, so forget fences it once more (idempotent).
     assert calls == ["retract", "retract", "forget"]
     assert store.pending_retract_intents(character_id="character_" + "1" * 32) == []
+
+
+@pytest.mark.asyncio
+async def test_queued_retraction_rechecks_cast_identity_before_each_send(monkeypatch):
+    binding = {"character_id": "character_" + "1" * 32, "catgirl_name": "小葵"}
+    intents = [
+        {"archive_request_id": "queued_1", "archive_attempt": 1},
+        {"archive_request_id": "queued_2", "archive_attempt": 1},
+    ]
+    seen = []
+    admitted = iter([False, True])
+
+    class _Store:
+        def pending_retract_intents(self, **kwargs):
+            return list(intents)
+
+        def complete_retract_intent(self, intent):
+            return True
+
+        async def mutate(self, operation, intent):
+            operation(intent)
+
+    async def noop(*args, **kwargs):
+        return None
+
+    async def fake_retract(current, receipt, *, cast_authorized):
+        seen.append(cast_authorized)
+        return "ok"
+
+    monkeypatch.setattr(numeric_theater_router, "_assert_numeric_writable", noop)
+    monkeypatch.setattr(numeric_theater_router, "_refreshed_retraction_binding", lambda _cm, value: dict(value))
+    monkeypatch.setattr(
+        numeric_theater_router,
+        "_resolved_retraction_binding",
+        lambda _cm, value: {**binding, **value},
+    )
+    monkeypatch.setattr(numeric_theater_router, "_admitted_through_casting", lambda _cm, _binding: next(admitted))
+    monkeypatch.setattr(numeric_theater_router, "_retract_archived_episode", fake_retract)
+
+    drained = await numeric_theater_router._drain_queued_retractions(
+        None, _Store(), binding, cast_authorized=False,
+    )
+    assert drained == binding
+    assert seen == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_forgotten_attempt_retraction_rechecks_cast_identity_before_each_send(monkeypatch):
+    binding = {"character_id": "character_" + "2" * 32, "catgirl_name": "小葵"}
+    obligations = [
+        {"archive_request_id": "forgotten_1", "archive_attempt": 1},
+        {"archive_request_id": "forgotten_2", "archive_attempt": 2},
+    ]
+    seen = []
+    admitted = iter([False, True])
+
+    async def fake_retract(current, receipt, *, cast_authorized):
+        seen.append(cast_authorized)
+        return "ok"
+
+    monkeypatch.setattr(numeric_theater_router, "_refreshed_retraction_binding", lambda _cm, value: dict(value))
+    monkeypatch.setattr(
+        numeric_theater_router,
+        "_resolved_retraction_binding",
+        lambda _cm, value: {**binding, **value},
+    )
+    monkeypatch.setattr(numeric_theater_router, "_admitted_through_casting", lambda _cm, _binding: next(admitted))
+    monkeypatch.setattr(numeric_theater_router, "_retract_archived_episode", fake_retract)
+
+    await numeric_theater_router._retract_forgotten_attempts(
+        None, binding, obligations, cast_authorized=False,
+    )
+    assert seen == [False, True]

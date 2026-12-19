@@ -4731,6 +4731,7 @@
     "memoryOutcomeUnknownTitle": "Não foi possível confirmar o status do salvamento",
     "memoryOutcomeUnknown": "Não foi possível confirmar se esta apresentação foi salva. Verifique novamente.",
     "memoryCheckRetry": "Verificar novamente",
+    "memoryCheckLater": "Verificar depois",
     "storyListFailed": "Não foi possível carregar a lista. Recarregue a página.",
     "imagesUnavailable": "O teatro ainda não aceita imagens.",
     "voiceUnavailable": "O chat de voz não está disponível durante uma apresentação do teatro.",

@@ -4731,6 +4731,7 @@
     "memoryOutcomeUnknownTitle": "記録状況を確認できません",
     "memoryOutcomeUnknown": "今回の演技が記録されたか確認できません。もう一度確認してください。",
     "memoryCheckRetry": "再確認",
+    "memoryCheckLater": "後で確認",
     "storyListFailed": "シナリオ一覧を読み込めませんでした。再読み込みしてください。",
     "imagesUnavailable": "小劇場はまだ画像入力に対応していません。",
     "voiceUnavailable": "小劇場の上演中は音声会話を利用できません。",
