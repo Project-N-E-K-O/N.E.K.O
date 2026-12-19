@@ -9,6 +9,11 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
+try:
+    import pytest
+except ModuleNotFoundError:  # Running directly only requires Playwright.
+    pytest = None
+
 
 ROOT = Path(__file__).resolve().parents[2]
 PANEL = '.neko-social-hub-panel'
@@ -24,27 +29,39 @@ BODY = {
 }
 
 
-class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
-    """Exercise the real first-reveal deadline with browser fetch scheduling."""
+class _SocialHubBrowserCase(unittest.TestCase):
+    browser = None
 
     @classmethod
     def setUpClass(cls):
-        cls.playwright = sync_playwright().start()
-        cls.browser = cls.playwright.chromium.launch(headless=True)
+        super().setUpClass()
+        if cls.browser is None:
+            # Standalone unittest owns both resources. Register each cleanup
+            # immediately so a failed launch still stops the driver.
+            playwright = cls.enterClassContext(sync_playwright())
+            cls.browser = cls.enterClassContext(playwright.chromium.launch(headless=True))
+            cls.addClassCleanup(delattr, cls, 'browser')
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.playwright.stop()
+
+if pytest is not None:
+    @pytest.fixture(scope='module', autouse=True)
+    def _use_session_browser(browser):
+        # Module fixtures run before unittest's class setup. Only pytest's
+        # session fixture may close this browser or stop its Playwright loop.
+        _SocialHubBrowserCase.browser = browser
+        try:
+            yield
+        finally:
+            _SocialHubBrowserCase.browser = None
+
+
+class SocialHubAccountSwitchBrowserTests(_SocialHubBrowserCase):
+    """Exercise the real first-reveal deadline with browser fetch scheduling."""
 
     def test_global_presence_recovery_uses_one_compact_read_on_all_desktop_routes(self):
         for entry in ['/', '/chat', '/chat_full']:
             with self.subTest(entry=entry):
-                context = self.browser.new_context()
-                page = context.new_page()
-                page.clock.install()
                 reads, errors = [], []
-                page.on('pageerror', lambda error: errors.append(str(error)))
 
                 def route(request_route):
                     path = urlparse(request_route.request.url).path
@@ -72,7 +89,10 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                             body=asset.read_bytes() if asset.is_file() else b'',
                             content_type=(mimetypes.guess_type(asset.name)[0] or 'application/octet-stream') + '; charset=utf-8')
 
-                try:
+                with self.browser.new_context() as context:
+                    page = context.new_page()
+                    page.clock.install()
+                    page.on('pageerror', lambda error: errors.append(str(error)))
                     page.route('**/*', route)
                     page.goto('http://neko.test' + entry)
                     self.assertEqual(errors, [])
@@ -96,16 +116,11 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                     page.wait_for_timeout(600)
                     self.assertEqual(reads.count('compact'), 2)
                     self.assertEqual(errors, [])
-                finally:
-                    context.close()
 
     def test_account_switch_before_first_reveal_does_not_leave_hidden_or_reopen_closed_panel(self):
         for outcome in ['fast', 'slow', 'closed']:
             with self.subTest(outcome=outcome):
-                context = self.browser.new_context(viewport={'width': 1280, 'height': 800})
-                page = context.new_page()
                 pending, errors = [], []
-                page.on('pageerror', lambda error: errors.append(str(error)))
 
                 def route(request_route):
                     path = urlparse(request_route.request.url).path
@@ -128,7 +143,9 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                             body=asset.read_bytes() if asset.is_file() else b'',
                             content_type=mimetypes.guess_type(asset.name)[0] or 'application/octet-stream')
 
-                try:
+                with self.browser.new_context(viewport={'width': 1280, 'height': 800}) as context:
+                    page = context.new_page()
+                    page.on('pageerror', lambda error: errors.append(str(error)))
                     page.route('**/*', route)
                     page.goto('http://neko.test/')
                     page.wait_for_function('window.__changeOwner && window.nekoSocialHub')
@@ -160,24 +177,13 @@ class SocialHubAccountSwitchBrowserTests(unittest.TestCase):
                         expect(page.locator(PANEL)).to_be_visible()
                         page.wait_for_function("nekoSocialHub._state.accountId === 'account-b' && !nekoSocialHub._state.loading")
                     self.assertEqual(errors, [])
-                finally:
-                    context.close()
 
 
-class SocialHubPresenceBrowserTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.playwright = sync_playwright().start()
-        cls.browser = cls.playwright.chromium.launch(headless=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.playwright.stop()
-
+class SocialHubPresenceBrowserTests(_SocialHubBrowserCase):
     def setUp(self):
         self.context = self.browser.new_context(viewport={'width': 1280, 'height': 800},
                                                 screen={'width': 1280, 'height': 800}, reduced_motion='reduce')
+        self.addCleanup(self.context.close)
         self.page = self.context.new_page()
         self.pending = []
         self.reads = 0
@@ -191,13 +197,10 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         expect(self.page.locator(PANEL)).to_be_visible()
 
     def tearDown(self):
-        try:
-            for route in self.pending:
-                route.abort()
-            self.page.unroute_all(behavior='wait')
-            self.assertEqual(self.errors, [])
-        finally:
-            self.context.close()
+        for route in self.pending:
+            route.abort()
+        self.page.unroute_all(behavior='wait')
+        self.assertEqual(self.errors, [])
 
     def route(self, route):
         path = urlparse(route.request.url).path
