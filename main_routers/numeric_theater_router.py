@@ -2675,6 +2675,19 @@ async def archive_numeric_session(request: Request):
                         )
                     return {"ok": True, "status": "written", "count": data.get("count")}
         except NumericV2ArchiveError as exc:
+            if store is not None and receipt is not None:
+                current = await _reload_archive_receipt(store, receipt)
+                if current.get("status") == "written":
+                    logger.warning(
+                        "Numeric v2 archive retry failed after the memory write: %s",
+                        current.get("receipt_id"),
+                        exc_info=True,
+                    )
+                    return _error(
+                        "numeric_archive_memory_failed",
+                        502,
+                        **(await _written_archive_error_fields(store, current)),
+                    )
             return _domain_value_error(exc, 409)
         except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
             return _package_error(exc)

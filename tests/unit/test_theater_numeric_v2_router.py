@@ -6799,6 +6799,67 @@ def test_archive_publish_failure_after_written_reports_written_status(
     assert body["archive_public_pending"] is expected_pending
 
 
+@pytest.mark.parametrize(
+    ("failure_kind", "expected_pending"),
+    [
+        ("stage_missing", False),
+        ("receipt_mismatch", True),
+    ],
+)
+def test_archive_error_during_written_retry_still_reports_written_status(
+    tmp_path, monkeypatch, failure_kind, expected_pending
+):
+    """A domain error while retrying cold publish must not fall back to a bare 409 without written fields."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    commit_calls = 0
+
+    async def fail_commit(self, receipt):
+        nonlocal commit_calls
+        commit_calls += 1
+        if commit_calls == 1:
+            raise PermissionError("cold archive storage is busy")
+        if failure_kind == "stage_missing":
+            await asyncio.to_thread(
+                self._staged_archive_path(receipt["receipt_id"]).unlink,
+                missing_ok=True,
+            )
+            raise NumericV2ArchiveError("numeric_public_archive_stage_missing")
+        raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    monkeypatch.setattr(
+        numeric_theater_router.NumericV2ArchiveStore,
+        "acommit_staged_public_archive",
+        fail_commit,
+    )
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        assert first.json()["archive_status"] == "written"
+        assert first.json()["archive_public_pending"] is True
+
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert retried.status_code == 502, retried.text
+    body = retried.json()
+    assert body["reason"] == "numeric_archive_memory_failed"
+    assert body["archive_status"] == "written"
+    assert body["archive_public_pending"] is expected_pending
+    assert commit_calls == 2
+
+
 def test_archive_written_update_failure_reads_durable_receipt_and_keeps_retryable_status(
     tmp_path, monkeypatch
 ):
