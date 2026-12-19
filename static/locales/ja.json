@@ -4714,6 +4714,7 @@
     "sessionHintEnded": "今回の演技は終了しました。「開始」で新しい演技を作成できます。",
     "loadingSession": "進行状況を読み込み中...",
     "sessionLoadFailed": "進行状況を読み込めませんでした。再試行してください。",
+    "memoryArchivesLoadFailed": "アーカイブ一覧を読み込めませんでした。再試行してください。",
     "connectingNeko": "準備完了。N.E.K.O に接続中...",
     "connectNekoFailed": "N.E.K.O に接続できません。メイン画面を開いたまま再試行してください。",
     "startFailed": "開始できませんでした。再試行してください。",

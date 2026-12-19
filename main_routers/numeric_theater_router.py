@@ -2750,6 +2750,24 @@ async def archive_numeric_session(request: Request):
                         status="written",
                         archive_request_id=archive_request_id,
                     )
+                    # A confirmed hot-memory write does not depend on the switch staying on,
+                    # but publishing the cold archive is a new disclosure of that character's
+                    # performance. Apply the same admission rule as the written-receipt retry
+                    # branch: re-check under the locks and keep the written receipt plus staged
+                    # copy for when casting is re-enabled or the character is current again.
+                    try:
+                        _current_catgirl_binding(
+                            config_manager,
+                            str(receipt.get("character_id") or "") or None,
+                        )
+                    except ValueError as exc:
+                        if str(exc) != "catgirl_changed_requires_new_session":
+                            raise
+                        return _error(
+                            "catgirl_changed_requires_new_session",
+                            409,
+                            **(await _written_archive_error_fields(store, receipt)),
+                        )
                     try:
                         commit_result = await store.acommit_staged_public_archive(receipt)
                     except MaintenanceModeError as exc:

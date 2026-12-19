@@ -4713,6 +4713,7 @@
     "sessionHintEnded": "This performance has ended. Select Start to create a new one.",
     "loadingSession": "Loading performance progress...",
     "sessionLoadFailed": "Could not load performance progress. Try again.",
+    "memoryArchivesLoadFailed": "Could not load the archive list. Try again.",
     "connectingNeko": "The performance is ready. Connecting to N.E.K.O...",
     "connectNekoFailed": "Could not connect to N.E.K.O. Keep the main app open and try again.",
     "startFailed": "Could not start the performance. Try again.",

@@ -4714,6 +4714,7 @@
     "sessionHintEnded": "Esta apresentação terminou. Selecione “Iniciar” para criar uma nova.",
     "loadingSession": "Carregando o progresso...",
     "sessionLoadFailed": "Não foi possível carregar o progresso. Tente novamente.",
+    "memoryArchivesLoadFailed": "Não foi possível carregar a lista de arquivos. Tente novamente.",
     "connectingNeko": "A apresentação está pronta. Conectando ao N.E.K.O...",
     "connectNekoFailed": "Não foi possível conectar ao N.E.K.O. Mantenha o app principal aberto e tente novamente.",
     "startFailed": "Não foi possível iniciar a apresentação. Tente novamente.",

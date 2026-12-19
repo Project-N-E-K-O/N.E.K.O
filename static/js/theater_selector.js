@@ -39,6 +39,7 @@
     var modalCloseToken = 0;
     var modalQueue = [];
     var feedbackClearTimer = 0;
+    var feedbackEpoch = 0;
 
     function prefersReducedMotion() {
         return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -120,6 +121,7 @@
     function setFeedback(text, isError) {
         var node = $('theater-inline-feedback');
         if (!node) return;
+        feedbackEpoch += 1;
         if (feedbackClearTimer) { window.clearTimeout(feedbackClearTimer); feedbackClearTimer = 0; }
         if (text) {
             node.dataset.tone = isError ? 'error' : 'info';
@@ -995,7 +997,10 @@
     var memoryArchivesRequestEpoch = 0;
     var storyArchiveScopeEpoch = 0;
     var lastMemoryArchivesRequest = null;
-    async function loadMemoryArchives(storyId, expectedCharacterEpoch) {
+    // selectStory 的首次详情档案读取失败会留下可清除的档案列表错误；之后的补读或收藏刷新成功时，
+    // 只在错误仍对应当前详情且反馈未被其他消息替换时清除，不误清进度读取错误。
+    var archiveListError = null;
+    async function loadMemoryArchives(storyId, expectedCharacterEpoch, requestSource) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
             : expectedCharacterEpoch;
@@ -1006,7 +1011,8 @@
             characterEpoch: loadCharacterEpoch,
             archiveScopeEpoch: archiveScopeEpoch,
             requestEpoch: archiveRequestEpoch,
-            failed: false
+            failed: false,
+            source: requestSource || 'selection'
         };
         lastMemoryArchivesRequest = requestRecord;
         var result;
@@ -1018,7 +1024,7 @@
                 || archiveScopeEpoch !== storyArchiveScopeEpoch
                 || state.storyId !== storyId
                 || loadCharacterEpoch !== characterEpoch
-            ) return;
+            ) return false;
             requestRecord.failed = true;
             throw error;
         }
@@ -1027,8 +1033,8 @@
             || archiveScopeEpoch !== storyArchiveScopeEpoch
             || state.storyId !== storyId
             || loadCharacterEpoch !== characterEpoch
-        ) return;
-        // 后端读取失败不能伪装成空归档；交给 selectStory 的错误链路显示可重试反馈。
+        ) return false;
+        // 后端读取失败不能伪装成空归档；交给调用方显示可重试反馈。
         if (!result.ok || !Array.isArray(result.archives)) {
             requestRecord.failed = true;
             throw new Error('archive_list_load_failed');
@@ -1038,6 +1044,27 @@
         if (!detailEl || !detailEl.classList || !detailEl.classList.contains('is-leaving')) {
             renderMemoryArchives();
         }
+        if (archiveListError && archiveListError.storyId === storyId
+            && archiveListError.characterEpoch === loadCharacterEpoch
+            && archiveListError.archiveScopeEpoch === archiveScopeEpoch
+            && archiveListError.feedbackEpoch === feedbackEpoch
+            && state.storyId === storyId
+            && loadCharacterEpoch === characterEpoch) {
+            archiveListError = null;
+            setFeedback('');
+            setStatus('theater.ready', '就绪');
+        }
+        return true;
+    }
+    function showArchiveListLoadError() {
+        setStatus('theater.failed', '出错了');
+        setFeedback(t('theater.memoryArchivesLoadFailed', '档案列表读取失败，请重试。'), true);
+        archiveListError = {
+            storyId: state.storyId,
+            characterEpoch: characterEpoch,
+            archiveScopeEpoch: storyArchiveScopeEpoch,
+            feedbackEpoch: feedbackEpoch
+        };
     }
     function syncStoryUrl(storyId) {
         var url = new URL(window.location.href);
@@ -1191,6 +1218,7 @@
             var detailRendered = false;
             state.storyId = storyId;
             setFeedback('');
+            archiveListError = null;
             renderStories(storyChanged ? storyId : '');
             var leaveDone = Promise.resolve();
             var isMemoryOnly = Boolean((selectedStory() || {}).memory_only);
@@ -1387,14 +1415,13 @@
                 }
                 syncStoryUrl(storyId);
                 try {
-                    await loadMemoryArchives(storyId, selectionCharacterEpoch);
+                    await loadMemoryArchives(storyId, selectionCharacterEpoch, 'selection');
                 } catch (_) {
                     // 记忆列表同属详情快照；请求失败时结束 loading 状态并保留当前可重试选择。
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     state.archives = [];
                     renderMemoryArchives();
-                    setStatus('theater.failed', '出错了');
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    showArchiveListLoadError();
                     // 待处理回执（尤其是 written 后只缺冷档发布）与档案列表是独立链路；
                     // 列表读取失败不能阻止补发或把选角控件留在停用状态。
                     if (state.pendingEnd && state.pendingEnd.story_id === storyId) maybePromptMemory().catch(function () {
@@ -1908,9 +1935,13 @@
             }});
             if (pinCharacterEpoch !== characterEpoch) return;
             if (!result.ok) throw new Error('pin_failed');
-            await loadMemoryArchives(state.storyId);
+            try {
+                await loadMemoryArchives(state.storyId, undefined, 'pin');
+            } catch (_) {
+                if (pinCharacterEpoch === characterEpoch) showArchiveListLoadError();
+            }
         } catch (_) {
-            setFeedback(t('theater.memoryPinFailed', '收藏状态更新失败，请重试。'), true);
+            if (pinCharacterEpoch === characterEpoch) setFeedback(t('theater.memoryPinFailed', '收藏状态更新失败，请重试。'), true);
         } finally { setBusy(false); }
     }
     // 选角打开后，本页操作的是所选角色而不是本体当前角色：破坏性操作的确认框要写清目标角色名。
@@ -2063,7 +2094,8 @@
         async function announceDecidedSaved() {
             if (!promptScopeMatches()) return;
             try {
-                await loadMemoryArchives(receipt.story_id, promptCharacterEpoch);
+                var refreshed = await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
+                if (refreshed === false) return;
             } catch (_) {
                 // The archive itself is already confirmed saved; a list refresh outage
                 // must not turn into a failed end/save prompt or discard that result.
@@ -2191,10 +2223,12 @@
                             // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表按需静默刷新。
                             await finishDecidedReceipt(false);
                             if (promptScopeMatches()) {
-                                // 当前详情已按同一故事/角色/档案作用域发出且仍有效（在途或已成功）的档案请求时，
-                                // 交给它完成并采用结果；只有当前详情的档案读取失败或尚未发出时才这里补读，且不得覆盖较新的错误提示。
+                                // 当前详情已按同一故事/角色/档案作用域发出且仍有效（在途或已成功）的选剧档案请求时，
+                                // 交给它完成并采用结果；收藏刷新不算当前详情的选剧读取，已失败或尚未发出时这里补读，
+                                // 且不得覆盖进度未知等较新的错误提示。
                                 var currentSelectionArchiveRequested = Boolean(
                                     lastMemoryArchivesRequest
+                                    && lastMemoryArchivesRequest.source === 'selection'
                                     && lastMemoryArchivesRequest.failed !== true
                                     && lastMemoryArchivesRequest.storyId === receipt.story_id
                                     && lastMemoryArchivesRequest.characterEpoch === promptCharacterEpoch
@@ -2203,8 +2237,10 @@
                                 );
                                 if (!currentSelectionArchiveRequested) {
                                     try {
-                                        await loadMemoryArchives(receipt.story_id, promptCharacterEpoch);
-                                    } catch (_) {}
+                                        await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
+                                    } catch (_) {
+                                        if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
+                                    }
                                 }
                             }
                             return;
@@ -2627,8 +2663,14 @@
         if (storiesRetryInFlight || state.busy) return;
         storiesRetryInFlight = true;
         var retryManualSelectionEpoch = manualSelectionEpoch;
-        var retryCharacterEpoch = invalidateCharacterView();
+        var retryCharacterEpoch = characterEpoch;
         var selectedStoryId = state.storyId;
+        // 同一已确认绑定下的列表重试只重读列表，保留已加载的会话与详情；只有绑定尚未确认时才作废旧角色视图，
+        // 避免列表再次失败时把原本可继续或结束的会话入口一起清掉。
+        if (!bindingReady()) {
+            retryCharacterEpoch = invalidateCharacterView();
+            selectedStoryId = state.storyId;
+        }
         renderActions();
         try {
             // 列表重试会开启新的角色世代，首次加载仍在途的选角状态读取会作为旧响应被丢弃；

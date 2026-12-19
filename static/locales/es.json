@@ -4714,6 +4714,7 @@
     "sessionHintEnded": "Esta actuación terminó. Pulsa «Comenzar» para crear una nueva.",
     "loadingSession": "Cargando el progreso...",
     "sessionLoadFailed": "No se pudo cargar el progreso. Inténtalo de nuevo.",
+    "memoryArchivesLoadFailed": "No se pudo cargar la lista de archivos. Inténtalo de nuevo.",
     "connectingNeko": "La actuación está lista. Conectando con N.E.K.O...",
     "connectNekoFailed": "No se pudo conectar con N.E.K.O. Mantén abierta la aplicación principal e inténtalo de nuevo.",
     "startFailed": "No se pudo iniciar la actuación. Inténtalo de nuevo.",

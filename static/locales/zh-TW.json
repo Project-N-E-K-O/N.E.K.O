@@ -4713,6 +4713,7 @@
     "sessionHintEnded": "本次演繹已結束，點擊「開始」建立新的演繹。",
     "loadingSession": "正在讀取演繹進度...",
     "sessionLoadFailed": "演繹進度讀取失敗，請重試。",
+    "memoryArchivesLoadFailed": "檔案列表讀取失敗，請重試。",
     "connectingNeko": "演出已準備好，正在連接 N.E.K.O 本體",
     "connectNekoFailed": "無法連接 N.E.K.O 本體，請保持本體開啟後重試。",
     "startFailed": "啟動演出失敗，請重試。",

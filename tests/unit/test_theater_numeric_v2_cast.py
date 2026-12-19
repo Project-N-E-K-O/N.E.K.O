@@ -647,6 +647,62 @@ def test_archiving_a_cast_session_after_the_switch_turns_off_reports_a_character
     assert posted == []
 
 
+def test_cast_archive_defers_cold_archive_publication_when_switch_turns_off_during_memory_write(tmp_path, monkeypatch):
+    """A confirmed hot-memory write settles as written, but cold publication re-checks admission."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    store = numeric_theater_router.NumericV2ArchiveStore(tmp_path / "theater")
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(unquote(url))
+        if "/cache/" in url:
+            # Switching casting off while /cache is in flight stops further requests, not this write.
+            options_path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+            settings = json.loads(options_path.read_text(encoding="utf-8"))
+            settings["cast_enabled"] = False
+            options_path.write_text(json.dumps(settings), encoding="utf-8")
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1})
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={"story_id": _STORY_ID, "session_id": "cast_session", "base_revision": 0, "base_lifecycle_revision": 0},
+        ).json()
+        payload = {
+            "story_id": _STORY_ID,
+            "session_id": "cast_session",
+            "revision": 0,
+            "end_receipt_id": ended["end_receipt_id"],
+            "archive_request_id": ended["archive_request_id"],
+        }
+        blocked = client.post(f"{_BASE}/session/archive", json=payload)
+
+        assert blocked.status_code == 409, blocked.text
+        body = blocked.json()
+        assert body["reason"] == "catgirl_changed_requires_new_session"
+        assert body["archive_status"] == "written"
+        assert body["archive_public_pending"] is True
+        assert posted and "/cache/新猫娘" in posted[0]
+        assert store.load(payload["end_receipt_id"])["status"] == "written"
+        assert store.has_staged_public_archive(payload["end_receipt_id"])
+        assert not store.has_valid_public_archive(session_id="cast_session", story_id=_STORY_ID)
+
+        # The written receipt keeps the same cold-publication admission as a retry: re-enable and publish.
+        _enable_casting(client, True)
+        retried = client.post(f"{_BASE}/session/archive", json=payload)
+        assert retried.status_code == 200, retried.text
+        retried_body = retried.json()
+        assert retried_body["status"] == "already_written"
+        assert retried_body["archive_status"] == "written"
+        assert retried_body["archive_public_pending"] is False
+        assert len(posted) == 1, "cold-archive retry must publish the staged copy without rewriting memory"
+        assert store.has_valid_public_archive(session_id="cast_session", story_id=_STORY_ID)
+
+
 def test_a_cast_session_does_not_speak_through_the_cast_characters_player(tmp_path, monkeypatch):
     """A cast Session stays read-only even if another window makes its character current."""
 
