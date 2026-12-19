@@ -894,6 +894,65 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_STORY_LIST_RETRY_AFTER_INITIAL_FAILURE_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  const error = element('#theater-cast-error');
+  const retry = element('#theater-cast-retry-btn');
+  const start = element('#theater-start-btn');
+  async function resolveLast(pattern, data) {
+    const indexes = requests.map((request, idx) => pattern.test(request.url) ? idx : -1).filter(idx => idx >= 0);
+    assert.ok(indexes.length, '缺少请求 ' + pattern);
+    const [request] = requests.splice(indexes[indexes.length - 1], 1);
+    request.resolve({ status: 200, ok: true, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  // 首次列表先失败，而 /cast/state 尚未返回：此时页面给出列表重试入口。
+  await respond(/\/stories$/, { ok: false, reason: 'stories_unavailable' });
+  assert.equal(error.hidden, false, '首次列表失败应显示错误');
+  assert.equal(retry.hidden, false, '首次列表失败应显示重试按钮');
+  assert.equal(retry.disabled, false, '首次列表失败时重试按钮应可点击');
+  assert.equal(toggle.disabled, true, '选角状态未确认时开关保持停用');
+  assert.equal(start.disabled, true, '列表未加载成功时开演保持停用');
+  // 点击列表重试：它会开启新的角色世代，因此必须在当前世代重新读取 /cast/state。
+  retry.listeners.click();
+  for (let i = 0; i < 8 && requests.filter(r => /\/cast\/state$/.test(r.url)).length < 2; i += 1) await tick();
+  assert.equal(requests.filter(r => /\/cast\/state$/.test(r.url)).length, 2,
+    '列表重试必须在新世代补读选角状态，而不是让旧读取被作废后无人补读');
+  // 先返回新世代的 /cast/state 与候选名册；旧世代的 /cast/state 稍后返回，必须被丢弃。
+  await resolveLast(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  for (let i = 0; i < 8 && !requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)); i += 1) await tick();
+  assert.ok(requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)),
+    '补读选角状态后应按新确认的 cast_b 读取列表');
+  const oldStateIndex = requests.findIndex(r => /\/cast\/state$/.test(r.url));
+  assert.ok(oldStateIndex >= 0, '旧世代的 /cast/state 应答应仍在途');
+  const [oldState] = requests.splice(oldStateIndex, 1);
+  oldState.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: false, character_id: '' }) });
+  for (let i = 0; i < 4; i += 1) await tick();
+  assert.equal(toggle.checked, true, '旧世代 /cast/state 响应不得覆盖新确认的开关状态');
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await tick(); await tick();
+  assert.equal(error.hidden, true, '重试成功后隐藏错误');
+  assert.equal(retry.hidden, true, '重试成功后隐藏重试按钮');
+  assert.equal(toggle.disabled, false, '重试成功后选角开关恢复可用');
+  assert.equal(toggle.checked, true, '选角开关保持已确认的打开状态');
+  assert.equal(select.disabled, false, '重试成功后登台角色下拉恢复可用');
+  assert.equal(select.value, 'cast_b', '下拉应使用重试补读确认的 cast_b');
+  assert.equal(start.disabled, false, '列表重试成功后开演恢复可用');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_STORY_LIST_FAILURE_ALLOWS_TURNING_CAST_OFF_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + r"""
   select.value = 'cast_c';
   select.listeners.change.call(select);
@@ -992,6 +1051,10 @@ def test_selector_offers_retry_when_the_post_enable_reread_fails():
 
 def test_selector_retries_the_story_list_after_a_cast_switch_failure_and_can_start():
     _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_RETRY_SCENARIO)
+
+
+def test_selector_recovers_cast_state_when_retrying_list_after_an_initial_list_failure():
+    _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_RETRY_AFTER_INITIAL_FAILURE_SCENARIO)
 
 
 def test_selector_can_turn_casting_off_when_the_story_list_for_the_bound_character_fails():

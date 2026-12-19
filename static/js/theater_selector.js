@@ -2422,6 +2422,12 @@
         var selectedStoryId = state.storyId;
         renderActions();
         try {
+            // 列表重试会开启新的角色世代，首次加载仍在途的选角状态读取会作为旧响应被丢弃；
+            // 若开关状态尚未确认，必须在本世代补读，否则列表成功后页面仍会因绑定未确认而锁住。
+            if (!castOptionsLoaded) {
+                await loadCastOptions();
+                if (retryCharacterEpoch !== characterEpoch) return;
+            }
             await loadStories(selectedStoryId, retryCharacterEpoch);
         } catch (_) {
             if (retryCharacterEpoch !== characterEpoch) return;
