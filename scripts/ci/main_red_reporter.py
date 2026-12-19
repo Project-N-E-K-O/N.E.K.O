@@ -398,9 +398,10 @@ def mark_timeouts(gh: GitHub, run: dict, runs: list[dict]) -> None:
     """Turn the conclusion of the newest run after ``run`` into "timed_out" if a timeout is what cancelled it.
 
     Stops at the newest run that is decisive already: what main looked like
-    before that does not change the report, so older runs cost no requests. A
-    run whose reason cannot be read is passed over: ``run`` has a conclusion of
-    its own, and that report must not depend on another run's annotations.
+    before that does not change the report, so older runs cost no requests. When
+    a newer run's reason cannot be read, a failed ``run`` is still reported (it
+    is known to be red), but a green one raises: it would close the issue
+    although that newer run may have timed out.
     """
     for other in sorted(runs, key=_order, reverse=True):
         if _order(other) <= _order(run) or other.get("conclusion") in DECISIVE:
@@ -410,6 +411,8 @@ def mark_timeouts(gh: GitHub, run: dict, runs: list[dict]) -> None:
         try:
             timed_out = hit_time_limit(gh, other)
         except (RuntimeError, OSError) as exc:
+            if run.get("conclusion") == "success":
+                raise
             print(f"warning: could not tell why run {other['id']} was cancelled: {exc}", file=sys.stderr)
             continue
         if timed_out:

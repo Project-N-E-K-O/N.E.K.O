@@ -480,6 +480,24 @@ def test_known_failure_is_reported_when_annotations_cannot_be_read(error):
     assert created["labels"] == ["main-red"]
 
 
+def test_green_run_closes_nothing_when_a_newer_cancellation_cannot_be_explained():
+    current = _run(5, "success", "2026-01-05T00:00:00Z")
+    newer = _run(9, "cancelled", "2026-01-09T00:00:00Z")
+    issue = {"number": 8, "body": mr.issue_marker("Unit Tests"), "labels": [], "html_url": "u"}
+    gh = FakeGitHub(current, [newer, *_history(current)], issues=[issue], failed_jobs=[_job(98, "electron", "cancelled")])
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/" in path:
+            raise RuntimeError("HTTP 502")
+        return original(path)
+
+    gh.get = broken_annotations
+    with pytest.raises(RuntimeError):
+        mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    assert gh.writes == []
+
+
 @pytest.mark.parametrize("annotations, expected", [(TIMED_OUT, "true"), (SUPERSEDED, "false")])
 def test_check_timeout_answers_through_the_step_output(tmp_path, monkeypatch, annotations, expected):
     current = _run(5, "cancelled", "2026-01-05T00:00:00Z")
