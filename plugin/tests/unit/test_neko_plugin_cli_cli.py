@@ -3444,6 +3444,33 @@ def test_release_check_runs_out_of_tree_tests_like_ci(tmp_path: Path) -> None:
     assert not (neko_plugin_cli.resolve_default_paths().plugins_root / "pytest_demo").exists()
 
 
+@pytest.mark.parametrize("location", ["plugins_root", "own_directory"])
+def test_plugin_tests_import_their_own_vendor_wherever_the_plugin_is(tmp_path, monkeypatch, location):
+    plugin_root = tmp_path / "checkout" / "plugin"
+    plugins_root = plugin_root / "plugins"
+    defaults = CliDefaults(plugin_root, tmp_path / "target", plugins_root, tmp_path / "profiles")
+    parent = plugins_root if location == "plugins_root" else tmp_path / "elsewhere"
+    plugin_dir = parent / "vendor_demo"
+    for owner, package in ((plugin_dir, "neko_vendored_probe"), (plugins_root / "sibling", "neko_sibling_probe")):
+        (owner / "vendor").mkdir(parents=True)
+        (owner / "vendor" / f"{package}.py").write_text(f"OWNER = {owner.name!r}\n", encoding="utf-8")
+    tests_dir = plugin_dir / "tests"
+    tests_dir.mkdir()
+    # Already while conftest.py loads, as a plugin module may import it at the top.
+    (tests_dir / "conftest.py").write_text("import neko_vendored_probe  # noqa: F401\n", encoding="utf-8")
+    (tests_dir / "test_vendor.py").write_text(
+        "import importlib.util\n\nimport neko_vendored_probe\n\n\n"
+        "def test_only_the_own_vendor_is_importable():\n"
+        "    assert neko_vendored_probe.OWNER == 'vendor_demo'\n"
+        "    assert importlib.util.find_spec('neko_sibling_probe') is None\n",
+        encoding="utf-8",
+    )
+    # The stand-in checkout holds no N.E.K.O code; the test run finds it here.
+    monkeypatch.setenv("PYTHONPATH", str(neko_plugin_cli.resolve_default_paths().repo_root))
+
+    assert release_cmd._run_tests(plugin_dir, plugin_id="vendor_demo", defaults=defaults, skip_tests=False) == "passed"
+
+
 def test_external_repository_can_use_a_plugin_plugins_subdirectory(tmp_path):
     from plugin.neko_plugin_cli.commands import release_cmd
     root = tmp_path / "external"
@@ -3516,6 +3543,28 @@ def test_test_import_hook_exposes_the_plugin_vendor_directory(tmp_path, monkeypa
     plugin_import_alias.pytest_load_initial_conftests()
 
     assert sys.path[0] == str(vendor)
+
+
+def test_test_import_hook_leaves_a_mounted_plugin_to_the_ordinary_import(tmp_path, monkeypatch):
+    import sys
+
+    from plugin.neko_plugin_cli import plugin_import_alias
+
+    source = tmp_path / "plugin" / "plugins" / "demo"
+    (source / "vendor").mkdir(parents=True)
+    hook = tmp_path / "plugin" / "neko_plugin_cli" / "plugin_import_alias.py"
+    monkeypatch.setattr(plugin_import_alias, "__file__", str(hook))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_SOURCE_ENV, str(source))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_ID_ENV, "demo")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    finders = list(sys.meta_path)
+
+    plugin_import_alias.pytest_load_initial_conftests()
+
+    assert sys.path[0] == str(source / "vendor")
+    # plugin.plugins.demo is already this directory, as in the plugin process.
+    assert sys.meta_path == finders
 
 
 def _validate_with_extra_toml(tmp_path: Path, extra: str) -> list[tuple[str, str]]:

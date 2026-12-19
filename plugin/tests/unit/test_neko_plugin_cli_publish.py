@@ -16,6 +16,7 @@ from plugin.utils.github_release import release_asset_is_downloadable
 from plugin.neko_plugin_cli.commands import publish_cmd
 from plugin.neko_plugin_cli.core.lint import ruff_command
 from plugin.neko_plugin_cli.paths import CliDefaults
+from plugin.neko_plugin_cli.repo_action_migration import release_package_name
 from plugin.neko_plugin_cli.templates.generator import (
     PluginSpec,
     render_release_workflow,
@@ -204,9 +205,9 @@ def _market_pending(code: str = "release_verification_pending", *, retry_after: 
     )
 
 
-def _ready_release(release_url: str) -> httpx.Response:
+def _ready_release(release_url: str, package_name: str = "publish_demo.neko-plugin") -> httpx.Response:
     assets = [
-        "publish_demo.neko-plugin",
+        package_name,
         "publish_demo.market-release-check.txt",
         "market-evidence.json",
     ]
@@ -1363,6 +1364,105 @@ def test_publish_github_stops_before_tag_when_release_workflow_is_not_standard(
     assert f"neko-plugin setup-repo {target} --upgrade-github-actions" in error
 
 
+def _commit_release_workflow(plugin_dir: Path, content: str) -> None:
+    (plugin_dir / ".github" / "workflows" / "release.yml").write_text(content, encoding="utf-8")
+    _run_git(plugin_dir, "commit", "-am", "change the release workflow")
+    _run_git(plugin_dir, "push", f"file://{plugin_dir.parent / 'publish-demo.git'}", "main")
+    _run_git(plugin_dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+def test_publish_waits_for_the_package_name_set_in_the_release_workflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plugin_dir, remote = _make_publish_repo(tmp_path, monkeypatch)
+    package_name = "publish_demo-1.2.0.neko-plugin"
+    _commit_release_workflow(
+        plugin_dir,
+        render_release_workflow(PluginSpec(plugin_id="publish_demo"), package_name=package_name),
+    )
+    release_url = "https://github.com/neko/n.e.k.o_plugin_publish_demo/releases/tag/v1.2.0"
+    client = _RecordingClient(
+        _ready_release(release_url, package_name),
+        _ready_release(release_url),
+    )
+    monkeypatch.setattr(publish_cmd.httpx, "Client", lambda **_: client)
+    monkeypatch.setattr(publish_cmd.release_cmd, "handle_release_check", lambda _: 0)
+
+    assert neko_plugin_cli.main(["publish", "github", str(plugin_dir), "--timeout", "0"]) == 0
+    assert _run_git(remote, "tag", "--list") == "v1.2.0"
+    capsys.readouterr()
+
+    # A Release with the default name lacks the package this workflow builds.
+    assert neko_plugin_cli.main(["publish", "github", str(plugin_dir), "--timeout", "0"]) == 1
+    assert f"timed out waiting for GitHub Release assets: {package_name};" in capsys.readouterr().err
+
+
+def test_publish_takes_the_package_name_from_the_commit_it_tags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin_dir, remote = _make_publish_repo(tmp_path, monkeypatch)
+    package_name = "publish_demo-1.2.0.neko-plugin"
+
+    def checks_during_which_head_moves(_: object) -> int:
+        _commit_release_workflow(
+            plugin_dir,
+            render_release_workflow(PluginSpec(plugin_id="publish_demo"), package_name=package_name),
+        )
+        return 0
+
+    release_url = "https://github.com/neko/n.e.k.o_plugin_publish_demo/releases/tag/v1.2.0"
+    client = _RecordingClient(_ready_release(release_url, package_name))
+    monkeypatch.setattr(publish_cmd.httpx, "Client", lambda **_: client)
+    monkeypatch.setattr(publish_cmd.release_cmd, "handle_release_check", checks_during_which_head_moves)
+
+    assert neko_plugin_cli.main(["publish", "github", str(plugin_dir), "--timeout", "0"]) == 0
+    assert _run_git(remote, "rev-parse", "v1.2.0") == _run_git(plugin_dir, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        '      plugin-id: publish_demo\n      package-name: "demo.neko-plugin"\n',
+        "      plugin-id: publish_demo\n      package-name: demo-${{ github.ref_name }}.neko-plugin\n",
+        "      plugin-id: publish_demo\n      package-name: demo.neko-plugin # renamed\n",
+        "      package-name: demo.neko-plugin\n      plugin-id: publish_demo\n",
+    ],
+    ids=["quoted", "expression", "comment", "above-plugin-id"],
+)
+def test_publish_says_how_to_write_a_package_name_it_cannot_read(
+    inputs: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plugin_dir, remote = _make_publish_repo(tmp_path, monkeypatch)
+    standard = render_release_workflow(PluginSpec(plugin_id="publish_demo"))
+    _commit_release_workflow(plugin_dir, standard.replace("      plugin-id: publish_demo\n", inputs))
+    client = _RecordingClient()
+    monkeypatch.setattr(publish_cmd.httpx, "Client", lambda **_: client)
+
+    assert neko_plugin_cli.main(["publish", "github", str(plugin_dir)]) == 1
+
+    # Refused at once: nothing is tagged and GitHub is not polled.
+    assert _run_git(remote, "tag", "--list") == ""
+    assert client.requests == client.github_reads == []
+    error = capsys.readouterr().err
+    assert "cannot read package-name in .github/workflows/release.yml" in error
+    assert "package-name: publish_demo-1.0.0.neko-plugin" in error
+    # The workflow update refuses such a file, so it is not offered as the way out.
+    assert "--upgrade-github-actions" not in error
+
+
+def test_a_commented_out_package_name_keeps_the_default() -> None:
+    standard = render_release_workflow(PluginSpec(plugin_id="publish_demo"))
+    assert release_package_name(standard, "publish_demo") == "publish_demo.neko-plugin"
+    commented = standard + "      # package-name: demo.neko-plugin\n"
+    assert release_package_name(commented, "publish_demo") == "publish_demo.neko-plugin"
+
+
 def test_release_workflow_hint_names_the_directory_behind_a_placeholder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1722,6 +1822,7 @@ def test_wait_for_release_only_hides_expected_polling_404s(
         assert publish_cmd._wait_for_release(
             _PUBLISH_REPOSITORY,
             plugin_id="publish_demo",
+            package_name="publish_demo.neko-plugin",
             tag=tag,
             head="a" * 40,
             headers={},
@@ -1760,6 +1861,7 @@ def test_wait_for_release_waits_out_a_rate_limit_inside_the_deadline(
         publish_cmd._wait_for_release(
             _PUBLISH_REPOSITORY,
             plugin_id="publish_demo",
+            package_name="publish_demo.neko-plugin",
             tag="v1.2.0",
             head="a" * 40,
             headers={},
@@ -1788,6 +1890,7 @@ def test_wait_for_release_reports_a_rate_limit_that_outlasts_the_deadline(
         publish_cmd._wait_for_release(
             _PUBLISH_REPOSITORY,
             plugin_id="publish_demo",
+            package_name="publish_demo.neko-plugin",
             tag="v1.2.0",
             head="a" * 40,
             headers={},

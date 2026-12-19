@@ -15,7 +15,7 @@ from typing import Literal, NamedTuple, TypedDict
 from urllib.parse import quote
 
 from plugin.neko_plugin_cli.core.plugin_source import load_plugin_source
-from plugin.neko_plugin_cli.repo_state import RepoState, read_repo_state, read_workspace_log
+from plugin.neko_plugin_cli.repo_state import RepoState, git_output, read_repo_state, read_workspace_log
 from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.domain.plugin_project_errors import ProjectErrorCode as Code
 from plugin.server.domain.plugin_project_errors import project_error
@@ -80,6 +80,9 @@ class LocalStatus(NamedTuple):
     repository: RepoState
     # Relative workflow path -> ``ActionFileStatus`` value.
     actions: dict[str, str]
+    # The package's file name as the working tree's release.yml sets it; None
+    # when that cannot be read.
+    package_name: str | None
 
 
 def push_command(state: RepoState) -> str | None:
@@ -142,7 +145,10 @@ def read_local_status(project_id: str) -> LocalStatus:
     """Local facts of a registered project; shared with the publish gate."""
     # The template generator pulls in the build rules (pydantic); keep it out
     # of server startup, like the other authoring entry points do.
-    from plugin.neko_plugin_cli.repo_action_migration import migrate_github_actions
+    from plugin.neko_plugin_cli.repo_action_migration import (
+        migrate_github_actions,
+        read_release_package_name,
+    )
     from plugin.neko_plugin_cli.templates.generator import PluginSpec
 
     record = next((item for item in store.list_records() if item.project_id == project_id), None)
@@ -153,11 +159,30 @@ def read_local_status(project_id: str) -> LocalStatus:
         changes = migrate_github_actions(
             PluginSpec(plugin_id=source.plugin_id), record.source_dir, dry_run=True
         )
+        package_name = read_release_package_name(record.source_dir, source.plugin_id)
     except (OSError, TypeError, KeyError, ValueError) as exc:
         raise project_error(Code.INVALID_PROJECT_DIRECTORY, str(exc), 400) from exc
     state = read_repo_state(record.source_dir, version=source.version)
     actions = {change.relative_path.as_posix(): change.status.value for change in changes}
-    return LocalStatus(record.source_dir, source.plugin_id, source.version, state, actions)
+    return LocalStatus(
+        record.source_dir, source.plugin_id, source.version, state, actions, package_name
+    )
+
+
+def _built_package_name(source_dir: Path, commit: str, plugin_id: str) -> str | None:
+    """The package's file name in the Release GitHub built from ``commit``; None when not known here.
+
+    ``commit`` is the one the remote tag names. The working tree or a local tag
+    of the same name may say something else, and a Release made from another
+    clone may come from a commit this one does not have.
+    """
+    from plugin.neko_plugin_cli.repo_action_migration import (
+        RELEASE_WORKFLOW_PATH,
+        release_package_name,
+    )
+
+    workflow = git_output(source_dir, "show", f"{commit}:{RELEASE_WORKFLOW_PATH.as_posix()}")
+    return None if workflow is None else release_package_name(workflow, plugin_id)
 
 
 def _json_object(response) -> dict[str, object]:
@@ -204,7 +229,7 @@ def _shared_client(httpx):
 
 
 async def _read(
-    repository: str, head: str | None, tag: str, plugin_id: str,
+    repository: str, head: str | None, tag: str, plugin_id: str, source_dir: Path,
     *, headers: dict[str, str] | None = None,
 ) -> RemoteGithubState:
     httpx = await ensure_httpx()
@@ -271,11 +296,15 @@ async def _read(
                 "state": "missing", "missing_assets": [], "workflow": "unknown", "ready": False,
             }
             return
-        missing = missing_release_assets(_json_object(response), plugin_id)
+        payload = _json_object(response)
+        package_name: str | None = None
         workflow: WorkflowState = "unknown"
         # The existing Release belongs to its remote tag, even if local HEAD moved on.
         tag_commit = await tag_read
         if tag_commit:
+            package_name = await asyncio.to_thread(
+                _built_package_name, source_dir, tag_commit, plugin_id
+            )
             response = await get(
                 f"/repos/{repository}/actions/workflows/release.yml/runs?head_sha={tag_commit}"
             )
@@ -284,6 +313,7 @@ async def _read(
                     "missing" if response.status_code == 404
                     else _run_state(select_release_run(_json_object(response), tag))
                 )
+        missing = missing_release_assets(payload, plugin_id, package_name)
         result["release"] = {
             "state": "published",
             "missing_assets": missing,
@@ -324,10 +354,13 @@ async def _read(
 
 
 async def read_remote_github(
-    repository: str, head: str | None, tag: str, plugin_id: str, *, fresh: bool = False
+    repository: str, head: str | None, tag: str, plugin_id: str, source_dir: Path,
+    *, fresh: bool = False,
 ) -> RemoteGithubState:
     """Public GitHub reads for one release; shared with the publish tasks.
 
+    ``source_dir`` is the project's clone of ``repository``; it tells the name
+    of the package a Release should hold.
     ``fresh`` skips the cache but still joins a read already in flight and
     still waits out a known rate limit.
     """
@@ -344,7 +377,9 @@ async def read_remote_github(
             return _unknown(rate_limited=True)
     pending = _inflight.get(key)
     if pending is None or pending.get_loop() is not asyncio.get_running_loop():
-        pending = asyncio.ensure_future(_read(repository, head, tag, plugin_id, headers=headers))
+        pending = asyncio.ensure_future(
+            _read(repository, head, tag, plugin_id, source_dir, headers=headers)
+        )
         _inflight[key] = pending
 
         def forget(done: asyncio.Future[RemoteGithubState]) -> None:
@@ -365,7 +400,8 @@ async def get_publish_status(project_id: str, *, fresh: bool = False) -> dict[st
     if state.github_repository:
         remote, workspace = await asyncio.gather(
             read_remote_github(
-                state.github_repository, state.head, state.tag, local.plugin_id, fresh=fresh
+                state.github_repository, state.head, state.tag, local.plugin_id, local.source_dir,
+                fresh=fresh,
             ),
             workspace_read,
         )

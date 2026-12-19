@@ -18,6 +18,8 @@ from .templates.generator import (
     render_verify_workflow,
 )
 
+RELEASE_WORKFLOW_PATH = Path(".github/workflows/release.yml")
+
 # Exact normalized fingerprints of the inline workflows emitted at PR base
 # d5f4b36, the first thin callers emitted at a250623, and the managed verify
 # and release callers emitted before they requested attestation permissions.
@@ -207,6 +209,35 @@ def _extract_preserved_workflow_inputs(
         else:
             break
     return plugin_directory, package_name
+
+
+def release_package_name(content: str, plugin_id: str) -> str | None:
+    """The file name this ``release.yml`` gives the package in the GitHub Release.
+
+    None when it sets ``package-name`` in a form that setup-repo does not
+    write and nothing here resolves, such as an expression or a quoted value.
+    """
+    _, name = _extract_preserved_workflow_inputs(
+        RELEASE_WORKFLOW_PATH, content, PluginSpec(plugin_id=plugin_id)
+    )
+    if name:
+        return name
+    if any("package-name" in line.partition("#")[0] for line in content.splitlines()):
+        return None
+    return f"{plugin_id}.neko-plugin"
+
+
+def read_release_package_name(plugin_dir: Path, plugin_id: str) -> str | None:
+    """:func:`release_package_name` of the plugin directory's own ``release.yml``.
+
+    A missing or unreadable file sets no name; :func:`migrate_github_actions`
+    reports that file itself.
+    """
+    try:
+        content = (plugin_dir / RELEASE_WORKFLOW_PATH).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        content = ""
+    return release_package_name(content, plugin_id)
 
 
 def _strip_preserved_workflow_inputs(content: str, spec: PluginSpec) -> str:
