@@ -399,6 +399,7 @@ export function init(): void {
         'proactiveChatInterval',
         'proactiveVisionInterval',
         'avatarReactionBubbleEnabled',
+        'avatarBubbleTextEnabled',
         'slopFilterEnabled',
         'captureSelfUiMaskEnabled',
         'visitEnabled',
@@ -433,6 +434,7 @@ export function init(): void {
         'proactiveChatInterval',
         'proactiveVisionInterval',
         'avatarReactionBubbleEnabled',
+        'avatarBubbleTextEnabled',
         'slopFilterEnabled',
         'captureSelfUiMaskEnabled',
         'visitEnabled',
@@ -1481,6 +1483,9 @@ export function init(): void {
         },
         avatarReactionBubbleEnabled: flag('avatarReactionBubbleEnabled', true, (next) => {
             emit('neko-avatar-reaction-bubble-setting-changed', { enabled: next, timestamp: Date.now() });
+        }),
+        avatarBubbleTextEnabled: flag('avatarBubbleTextEnabled', true, (next) => {
+            emit('neko-avatar-bubble-text-setting-changed', { enabled: next, timestamp: Date.now() });
         }),
         mouseTrackingEnabled: {
             get: () => (has(boundManager, '_getMouseTrackingState')

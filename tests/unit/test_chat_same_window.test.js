@@ -171,7 +171,8 @@ function installWindowApi(w, page) {
 // adapter: true 时连 app-chat-adapter.js 一起加载：它在页面加载完 100 毫秒后自己打开聊天。
 async function createPage(t, { flag = { enabled: true }, web = false, host = true, adapter = false, barrier = null } = {}) {
   const dom = new JSDOM(`<!doctype html><head><style>
-      .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
+      .neko-minimized-message-frame { --message-max-block-size: 280px; }
+      .neko-minimized-card { padding: 12px 0; border: 1px solid; }
       .neko-minimized-message-frame button { margin: 0; }
     </style></head><body class="${web ? '' : 'electron-chat-window'}">${OVERLAY}</body>`, {
     url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true,

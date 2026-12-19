@@ -303,6 +303,217 @@
 }
 
 /* ---------- 调试覆盖层（仅在显式调试启用时挂载，全量走 --nk-* 变量） ---------- */
+/* ---------- 写着她说的话（avatar-speech-words.js） ----------
+   聊天条收成球时，这一轮的气泡换成能拉长的那一张猫形外壳：字写在里面，表情猫缩小趴在上沿。
+   颜色、描边、情绪换色都沿用上面那几个变量。 */
+.avatar-speech-words {
+  grid-area: 1 / 1;
+  position: relative;
+  align-self: end;
+  justify-self: end;
+  transition: width var(--nk-t-base) var(--nk-ease), height var(--nk-t-base) var(--nk-ease),
+    translate var(--nk-t-base) var(--nk-ease), scale var(--nk-t-base) var(--nk-ease);
+}
+
+#avatar-reaction-bubble[data-side="right"] .avatar-speech-words {
+  justify-self: start;
+}
+
+.avatar-speech-words[hidden] {
+  display: none;
+}
+
+#avatar-reaction-bubble.has-words .avatar-reaction-bubble-shell,
+#avatar-reaction-bubble.has-words .avatar-reaction-bubble-stage {
+  display: none;
+}
+
+/* 收：往尾巴尖那里缩回去 */
+#avatar-reaction-bubble.is-fading .avatar-speech-words {
+  scale: .12;
+}
+
+.avatar-speech-words-shell {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--nk-ink) 14%, transparent));
+}
+
+.avatar-speech-words-shell path {
+  transition: d var(--nk-t-base) var(--nk-ease), stroke var(--nk-t-base) ease, fill var(--nk-t-base) ease, opacity var(--nk-t-fast) ease;
+}
+
+#avatar-reaction-bubble .avatar-speech-words .avatar-reaction-bubble-outline { stroke-width: 5.12; }
+#avatar-reaction-bubble .avatar-speech-words .avatar-reaction-bubble-whisker { stroke-width: 4.64; }
+
+.avatar-speech-words-body {
+  position: absolute;
+  color: var(--nts-ai-bubble-text, var(--nk-ink));
+  font-size: var(--nk-fs-lg);
+  font-weight: 400;
+  line-height: 26px;
+  letter-spacing: var(--nk-track);
+  transition: left var(--nk-t-base) var(--nk-ease), top var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-speech-words-page {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-speech-words-page.is-leaving {
+  opacity: 0;
+  translate: 0 -6px;
+  transition-duration: var(--nk-t-fast);
+}
+
+.avatar-speech-words-line { white-space: pre; }
+.avatar-speech-words-rest { opacity: 0; }
+.avatar-speech-words-new { animation: avatar-speech-words-in var(--nk-t-base) var(--nk-ease) both; }
+
+@keyframes avatar-speech-words-in {
+  from { opacity: 0; }
+}
+
+/* 在想：三个点 */
+.avatar-speech-words-dots {
+  position: absolute;
+  top: 13px;
+  left: 23px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  opacity: 0;
+  translate: -50% -50%;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-speech-words[data-kind="thinking"] .avatar-speech-words-dots { opacity: 1; }
+
+.avatar-speech-words-dots > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .35;
+}
+
+.avatar-speech-words[data-kind="thinking"] .avatar-speech-words-dots > i { animation: avatar-speech-words-dot calc(var(--nk-t-slow) * 2.6) var(--nk-ease) infinite; }
+.avatar-speech-words-dots > i:nth-child(2) { animation-delay: calc(var(--nk-t-slow) * .33); }
+.avatar-speech-words-dots > i:nth-child(3) { animation-delay: calc(var(--nk-t-slow) * .66); }
+
+@keyframes avatar-speech-words-dot {
+  0%, 60%, 100% { opacity: .35; translate: 0 0; }
+  30% { opacity: 1; translate: 0 -2px; }
+}
+
+/* 表情猫：和大的那张同一张图，裁出猫脸那一块（540,880 起 1120×780，原图 2480），爪子搭在气泡上沿 */
+.avatar-speech-words-face {
+  position: absolute;
+  top: 22px;
+  left: 0;
+  width: 86px;
+  height: 60px;
+  margin: -54px 0 0 -44px;
+  background-image: var(--bubble-emotion-image);
+  background-repeat: no-repeat;
+  background-position: -41.5px -67.6px;
+  background-size: 190.4px;
+  opacity: 0;
+  translate: var(--speech-face-x, 0) 0;
+  transform-origin: 50% 88%;
+  scale: .3;
+  transition: translate var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) ease, scale var(--nk-t-base) var(--nk-ease);
+}
+
+#avatar-reaction-bubble.has-words[data-face="on"]:not([data-theme="thinking"]) .avatar-speech-words[data-kind="words"] .avatar-speech-words-face {
+  opacity: 1;
+  scale: 1;
+}
+
+/* 话很短时猫会压到小星芒 */
+#avatar-reaction-bubble.has-words[data-face="on"]:not([data-theme="thinking"]) .avatar-speech-words.is-narrow[data-kind="words"] .avatar-speech-words-star-small {
+  opacity: 0;
+}
+
+/* 刚换脸时动两下，然后安静待着 */
+#avatar-reaction-bubble.has-words[data-theme="happy"] .avatar-speech-words-face { animation: avatar-speech-face-happy .95s ease-in-out 2; }
+#avatar-reaction-bubble.has-words[data-theme="sad"] .avatar-speech-words-face { animation: avatar-speech-face-sad 1.15s ease-in-out 2; }
+#avatar-reaction-bubble.has-words[data-theme="angry"] .avatar-speech-words-face { animation: avatar-speech-face-angry .3s ease-in-out 4; }
+#avatar-reaction-bubble.has-words[data-theme="surprised"] .avatar-speech-words-face { animation: avatar-speech-face-surprised .45s cubic-bezier(.175, .885, .32, 1.275) 1; }
+
+@keyframes avatar-speech-face-happy {
+  0%, 100% { transform: none; }
+  20% { transform: translateY(2px) scale(1.05, .92); }
+  42% { transform: translateY(-2px) scale(.98, 1.08); }
+  60% { transform: scale(1.02, .98); }
+  80% { transform: translateY(1px) scale(1.04, .94); }
+}
+
+@keyframes avatar-speech-face-sad {
+  0%, 100% { transform: none; }
+  22% { transform: translate(-1px, 1px); }
+  48% { transform: translate(1px, 0) scale(.98); }
+  74% { transform: translate(-1px, 0); }
+}
+
+@keyframes avatar-speech-face-angry {
+  0%, 100% { transform: none; }
+  15%, 75% { transform: translate(-1.5px, 1px) rotate(-3deg); }
+  45% { transform: translate(1.5px, -1px) rotate(3deg); }
+}
+
+@keyframes avatar-speech-face-surprised {
+  0% { transform: scale(.7); }
+  50% { transform: translateY(-4px) scale(1.18); }
+  72% { transform: translateY(1px) scale(.96); }
+  100% { transform: none; }
+}
+
+/* 说完以后飞回毛线球上的那颗星 */
+.avatar-speech-star {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 99991;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.avatar-speech-star-trail {
+  fill: none;
+  stroke: var(--nk-yarn);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.avatar-speech-star-body {
+  fill: var(--nk-yarn-pin);
+  stroke: var(--nk-surface-solid);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+
+.avatar-speech-star[data-night="1"] .avatar-speech-star-trail { stroke: var(--nk-chart-lit-star); stroke-width: 2; }
+.avatar-speech-star[data-night="1"] .avatar-speech-star-body { fill: var(--nk-chart-lit-star); stroke: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-speech-words,
+  .avatar-speech-words *,
+  #avatar-reaction-bubble.has-words .avatar-speech-words-face {
+    animation: none;
+    transition-duration: .01ms;
+  }
+}
+
 #avatar-reaction-bubble-debug-overlay {
   position: fixed;
   inset: 0;

@@ -713,6 +713,7 @@ export function init(): void {
         'independentAsrProviderPreference',
         'voiceInputResourceOptimizationEnabled',
         'avatarReactionBubbleEnabled',
+        'avatarBubbleTextEnabled',
         'slopFilterEnabled',
         'captureSelfUiMaskEnabled',
         'visitEnabled',
@@ -760,6 +761,7 @@ export function init(): void {
             independentAsrProviderPreference: 'auto',
             voiceInputResourceOptimizationEnabled: true,
             avatarReactionBubbleEnabled: true,
+            avatarBubbleTextEnabled: true,
             slopFilterEnabled: true,
             captureSelfUiMaskEnabled: true,
             visitEnabled: false,
@@ -828,6 +830,7 @@ export function init(): void {
             ),
             voiceInputResourceOptimizationEnabled: S.voiceInputResourceOptimizationEnabled,
             avatarReactionBubbleEnabled: S.avatarReactionBubbleEnabled,
+            avatarBubbleTextEnabled: S.avatarBubbleTextEnabled,
             slopFilterEnabled: S.slopFilterEnabled,
             captureSelfUiMaskEnabled: S.captureSelfUiMaskEnabled,
             visitEnabled: S.visitEnabled,
@@ -3079,6 +3082,9 @@ export function init(): void {
         const currentAvatarReactionBubble = typeof window.avatarReactionBubbleEnabled !== 'undefined'
             ? window.avatarReactionBubbleEnabled
             : S.avatarReactionBubbleEnabled;
+        const currentAvatarBubbleText = typeof window.avatarBubbleTextEnabled !== 'undefined'
+            ? window.avatarBubbleTextEnabled
+            : S.avatarBubbleTextEnabled;
         const currentSlopFilter = typeof window.slopFilterEnabled !== 'undefined'
             ? window.slopFilterEnabled
             : S.slopFilterEnabled;
@@ -3158,6 +3164,7 @@ export function init(): void {
             independentAsrProviderPreference: currentIndependentAsrProviderPreference,
             voiceInputResourceOptimizationEnabled: currentVoiceResourceOptimization,
             avatarReactionBubbleEnabled: currentAvatarReactionBubble,
+            avatarBubbleTextEnabled: currentAvatarBubbleText,
             slopFilterEnabled: currentSlopFilter,
             captureSelfUiMaskEnabled: currentCaptureSelfUiMask,
             visitEnabled: currentVisitEnabled,
@@ -3210,6 +3217,7 @@ export function init(): void {
         S.independentAsrProviderPreference = currentIndependentAsrProviderPreference;
         S.voiceInputResourceOptimizationEnabled = currentVoiceResourceOptimization;
         S.avatarReactionBubbleEnabled = currentAvatarReactionBubble;
+        S.avatarBubbleTextEnabled = currentAvatarBubbleText;
         S.slopFilterEnabled = currentSlopFilter;
         S.captureSelfUiMaskEnabled = currentCaptureSelfUiMask;
         S.visitEnabled = currentVisitEnabled;
@@ -3431,6 +3439,7 @@ export function init(): void {
                         settings.independentAsrProviderPreference
                     );
                 S.avatarReactionBubbleEnabled = settings.avatarReactionBubbleEnabled ?? true;
+                S.avatarBubbleTextEnabled = settings.avatarBubbleTextEnabled ?? true;
                 S.slopFilterEnabled = settings.slopFilterEnabled ?? true;
                 S.captureSelfUiMaskEnabled = settings.captureSelfUiMaskEnabled ?? true;
                 S.visitEnabled = settings.visitEnabled ?? false;
@@ -3584,6 +3593,7 @@ export function init(): void {
         // 同理：自然表达开关也镜像到 window，避免设置弹窗在 reload 后误显示为开。
         window.slopFilterEnabled = S.slopFilterEnabled;
         window.captureSelfUiMaskEnabled = S.captureSelfUiMaskEnabled;
+        window.avatarBubbleTextEnabled = S.avatarBubbleTextEnabled;
         window.visitEnabled = S.visitEnabled;
         window.visitVoiceEnabled = S.visitVoiceEnabled;
 
@@ -3857,6 +3867,7 @@ export function init(): void {
                     window.focusCognitionEnabled = S.focusCognitionEnabled;
                     window.autoMemoryRecallEnabled = S.autoMemoryRecallEnabled;
                     window.avatarReactionBubbleEnabled = S.avatarReactionBubbleEnabled;
+                    window.avatarBubbleTextEnabled = S.avatarBubbleTextEnabled;
                     window.slopFilterEnabled = S.slopFilterEnabled;
                     window.captureSelfUiMaskEnabled = S.captureSelfUiMaskEnabled;
                     window.visitEnabled = S.visitEnabled;

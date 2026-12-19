@@ -62,6 +62,7 @@ VALUES = {
     "proactiveVisionInterval": 15,
     "captureSelfUiMaskEnabled": True,
     "avatarReactionBubbleEnabled": True,
+    "avatarBubbleTextEnabled": True,
     "mouseTrackingEnabled": True,
     "live2dFullscreenTrackingEnabled": False,
     "lockedHoverFadeEnabled": True,
