@@ -2828,8 +2828,10 @@ export function init(): void {
                     previewDocument: buildMarkdownPreviewDocument(exportData.content)
                 };
             }
-            // 等图片的时候缓存可能已经清过（换了日夜）：那这份就不是这个键该有的内容，不写回去
+            // 等图片的时候缓存可能已经清过（换了日夜）：那这份就不是这个键该有的内容，不写回去。
+            // 清缓存的地方都会同时让旧的渲染作废，这份的图片地址没人再用，当场释放
             if (state.previewCache.get(cacheKey) === building) state.previewCache.set(cacheKey, { payload: payload });
+            else revokePreviewPayload(payload);
             return { cacheKey, ...payload, fromCache: false };
         })();
 
