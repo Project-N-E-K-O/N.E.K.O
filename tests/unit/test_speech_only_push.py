@@ -262,12 +262,18 @@ async def test_a_directive_already_sent_is_not_asked_for_again():
     assert len(client.requests) == 1
 
 
-@pytest.mark.parametrize("text, requests", [("", 2), ("[play_music:x]", 1)])
-async def test_a_push_answered_with_calls_only_is_not_queued_again(text, requests):
+@pytest.mark.parametrize("text, then, requests", [
+    ("", None, 2), ("[play_music:x]", None, 1),
+    # Asked again, the model answers with nothing at all.
+    ("", "", 2),
+])
+async def test_a_push_answered_with_calls_only_is_not_queued_again(text, then, requests):
     """Queued again, each later trigger would ask again and run the directive again."""
     client = _seeded(_client(handler=_recording_handler([])))
     manager = _make_mgr(session=client)
     client.script = [_round_step("openai", "c1", text=text)]
+    if then is not None:
+        client.script.append(_text_step("openai", then))
     manager.enqueue_agent_callback(_cb(speech_only=True))
     for _ in range(3):
         await manager.trigger_agent_callbacks()

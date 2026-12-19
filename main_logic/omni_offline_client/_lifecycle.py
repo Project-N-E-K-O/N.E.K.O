@@ -1409,9 +1409,15 @@ class _LifecycleMixin:
             # or with a directive beside them. The plugin asked for a line and
             # none came; asked again on every later trigger, the model would
             # mostly call again, and a [play_music:...] it sent would run twice.
+            # (The second answer may hold neither: it did come, unlike one whose
+            # request was held back because the push had expired meanwhile.)
             only_dropped_calls = (
-                bool(_dropped_tool_calls)
+                bool(
+                    _dropped_tool_calls
+                    or (_asked_again_for_speech and getattr(self, "_last_finish_reason", None))
+                )
                 and observation_completed
+                and not observation_failed
                 and not response_cancelled
                 and not task_cancelled
             )
