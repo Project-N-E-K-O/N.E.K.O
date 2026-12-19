@@ -289,6 +289,74 @@ def test_repeated_if_none_match_fields_are_combined(plugin_env) -> None:
     assert resp.status_code == 304
 
 
+
+def test_full_response_uses_send_time_stat_when_file_replaced(plugin_env, monkeypatch) -> None:
+    """A file replaced after the route's early stat must not get the old length."""
+    client: TestClient = plugin_env["client"]
+    js_path: Path = plugin_env["static_dir"] / "main.js"
+    replacement = "console.log('replaced with a longer body');\n"
+    real_conditional_response = plugin_ui.conditional_response
+
+    def _replace_then_check(request, response):
+        js_path.write_text(replacement, encoding="utf-8", newline="\n")
+        _bump_mtime(js_path)
+        return real_conditional_response(request, response)
+
+    monkeypatch.setattr(plugin_ui, "conditional_response", _replace_then_check)
+    resp = client.get("/plugin/demo/ui/main.js")
+    assert resp.status_code == 200
+    assert resp.text == replacement
+    assert resp.headers["content-length"] == str(len(replacement.encode()))
+
+
+def _i18n_etag(path: Path) -> str:
+    stat = path.stat()
+    return f'W/"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+
+
+def test_i18n_bundle_replaced_during_read_gets_matching_etag(plugin_env, monkeypatch) -> None:
+    client: TestClient = plugin_env["client"]
+    bundle: Path = plugin_env["i18n_dir"] / "en.json"
+    real_read_bytes = Path.read_bytes
+    replaced = []
+
+    def _read_then_replace(self: Path) -> bytes:
+        data = real_read_bytes(self)
+        if self == bundle.resolve() and not replaced:
+            replaced.append(True)
+            bundle.write_text('{"k": "v2-replaced"}', encoding="utf-8", newline="\n")
+            _bump_mtime(bundle)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", _read_then_replace)
+    resp = client.get("/plugin/demo/ui-api/i18n/en.json")
+    assert resp.status_code == 200
+    assert resp.json() == {"k": "v2-replaced"}
+    assert resp.headers["etag"] == _i18n_etag(bundle)
+    cached = plugin_ui._I18N_BUNDLE_CACHE[bundle.resolve()]
+    assert cached[1] == b'{"k": "v2-replaced"}'
+
+
+def test_i18n_bundle_that_keeps_changing_is_not_cached_or_tagged(plugin_env, monkeypatch) -> None:
+    client: TestClient = plugin_env["client"]
+    bundle: Path = plugin_env["i18n_dir"] / "en.json"
+    real_read_bytes = Path.read_bytes
+
+    def _read_then_touch(self: Path) -> bytes:
+        data = real_read_bytes(self)
+        if self == bundle.resolve():
+            _bump_mtime(bundle, seconds=1)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", _read_then_touch)
+    resp = client.get("/plugin/demo/ui-api/i18n/en.json")
+    assert resp.status_code == 200
+    assert resp.json() == {"k": "v1"}
+    assert "etag" not in resp.headers
+    assert resp.headers["cache-control"] == "no-store"
+    assert bundle.resolve() not in plugin_ui._I18N_BUNDLE_CACHE
+
+
 # ---- helper ------------------------------------------------------------------
 
 

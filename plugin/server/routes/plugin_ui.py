@@ -71,6 +71,34 @@ def _get_cached_i18n_bundle(bundle_file: Path, version: tuple[int, int]) -> byte
     return None
 
 
+_I18N_STABLE_READ_ATTEMPTS = 3
+
+
+def _read_stable_i18n_bundle(
+    bundle_file: Path, version: tuple[int, int], locale: str
+) -> tuple[bytes, tuple[int, int] | None]:
+    """Read a bundle and confirm its fingerprint did not change across the read.
+
+    Returns (payload, version) and caches the payload when the stat taken after
+    the read matches the one before it (retrying with the newer fingerprint
+    otherwise). If the file keeps changing, returns the last bytes with None so
+    the caller does not pair them with a fingerprint they may not match.
+    """
+    payload = b""
+    for _ in range(_I18N_STABLE_READ_ATTEMPTS):
+        try:
+            payload = bundle_file.read_bytes()
+            after = bundle_file.stat()
+        except OSError:
+            raise HTTPException(status_code=500, detail=f"Failed to read locale bundle '{locale}'")
+        after_version = (after.st_mtime_ns, after.st_size)
+        if after_version == version:
+            _put_cached_i18n_bundle(bundle_file, version, payload)
+            return payload, version
+        version = after_version
+    return payload, None
+
+
 def _put_cached_i18n_bundle(bundle_file: Path, version: tuple[int, int], payload: bytes) -> None:
     with _I18N_BUNDLE_CACHE_LOCK:
         _I18N_BUNDLE_CACHE[bundle_file] = (version, payload)
@@ -467,11 +495,12 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str, request: Reques
 
     payload = _get_cached_i18n_bundle(bundle_file, version)
     if payload is None:
-        try:
-            payload = bundle_file.read_bytes()
-        except OSError:
-            raise HTTPException(status_code=500, detail=f"Failed to read locale bundle '{locale}'")
-        _put_cached_i18n_bundle(bundle_file, version, payload)
+        payload, stable_version = _read_stable_i18n_bundle(bundle_file, version, locale)
+        if stable_version is None:
+            # The file kept changing while being read: no validator, no caching.
+            headers = {"Cache-Control": "no-store"}
+        else:
+            headers["ETag"] = f'W/"{stable_version[0]:x}-{stable_version[1]:x}"'
 
     return Response(
         content=payload,
@@ -658,18 +687,25 @@ async def plugin_ui_file(plugin_id: str, file_path: str, request: Request):
             detail=f"File not found: {file_path}"
         )
 
+    response_headers = {
+        "Cache-Control": cache_control,
+        "X-Frame-Options": "SAMEORIGIN",
+    }
     # Passing stat_result makes Starlette fill ETag / Last-Modified up front
     # (same mtime+size validators as before) so they can be compared here.
-    response = FileResponse(
+    probe = FileResponse(
         str(target_file),
         media_type=mime_type,
-        headers={
-            "Cache-Control": cache_control,
-            "X-Frame-Options": "SAMEORIGIN",
-        },
+        headers=response_headers,
         stat_result=file_stat,
     )
-    return conditional_response(request, response)
+    not_modified = conditional_response(request, probe)
+    if not_modified is not probe:
+        return not_modified
+    # For a full body, let FileResponse stat the file itself when sending, so
+    # Content-Length / ETag come from the same snapshot as the bytes it streams
+    # (the probe's early stat could be stale if the file was just replaced).
+    return FileResponse(str(target_file), media_type=mime_type, headers=response_headers)
 
 
 @router.get("/plugin/{plugin_id}/ui-info")
