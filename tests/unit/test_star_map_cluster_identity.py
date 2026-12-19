@@ -298,6 +298,12 @@ async def test_erasing_another_subject_drops_the_names_it_took_part_in(host):
     host.save_facts(facts[:-1])
     assert _by_topic(host.build())[1]["label"] == "电影之夜"
 
+    # An edited memory has no vector until it is embedded again, but it still exists.
+    host.save_facts([{**facts[0], "embedding": None}, *facts[1:]])
+    assert _by_topic(host.build())[0]["label"] == "咖啡日常"
+    res = await host.label({}, force=False, now=T0 + timedelta(days=8))
+    assert res["reason"] == "all_labeled"
+
     # The guest's memory may be what the name is about, so its cluster has none now,
     # even after the guest is remembered again.
     again = {**_fact(0, 20), **guest}

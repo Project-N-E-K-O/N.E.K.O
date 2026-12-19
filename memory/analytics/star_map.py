@@ -465,7 +465,7 @@ def build_star_map(
     cached_names = _match_cached_clusters(
         label_cache,
         {cid: [usable[i][0]["uid"] for i in idxs] for cid, idxs in cluster_members.items()},
-        {item["uid"] for item, _ in usable},
+        {item["uid"] for item in all_items},
         corpus_hash,
     )
 
@@ -752,8 +752,10 @@ async def alabel_star_map_clusters(
             except (ValueError, TypeError):
                 pass
         if existing_cache.get("language") == prompt_lang:
+            # Every live memory, with or without a vector: the points miss the latter.
+            live_items = await asyncio.to_thread(_collect_memory_entries, char_dir, now_dt)
             kept = _match_cached_clusters(
-                existing_cache, members, {point["uid"] for point in points}, corpus_hash,
+                existing_cache, members, {item["uid"] for item in live_items}, corpus_hash,
             )
 
     pending = [c for c in clusters if c["id"] not in kept]
