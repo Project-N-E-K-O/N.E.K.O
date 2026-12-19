@@ -666,6 +666,7 @@ _CAST_PUBLIC_PENDING_RECEIPT_LIST_FAILURE_SCENARIO = r"""async function run() {
   const publishIndex = requests.findIndex(r => /\/session\/archive$/.test(r.url));
   assert.ok(publishIndex >= 0, '档案列表失败时仍应自动补发冷档');
   assert.match(element('#theater-inline-feedback').textContent, /演绎进度读取失败/, '列表错误仍应显示');
+  assert.equal(element('#theater-inline-feedback').hidden, false, '列表错误必须保持可见');
   assert.doesNotMatch(element('#theater-modal-confirm').textContent, /记下本次演绎/, '摘要已写入时不得再次询问');
   const [publish] = requests.splice(publishIndex, 1);
   const payload = JSON.parse(publish.options.body);
@@ -681,6 +682,7 @@ _CAST_PUBLIC_PENDING_RECEIPT_LIST_FAILURE_SCENARIO = r"""async function run() {
   assert.equal(toggle.disabled, false, '补发完成后开关必须恢复可用');
   assert.equal(select.disabled, false, '补发完成后下拉框必须恢复可用');
   assert.match(element('#theater-inline-feedback').textContent, /演绎进度读取失败/, '列表读取失败的错误不得被吞掉');
+  assert.equal(element('#theater-inline-feedback').hidden, false, '刷新失败时错误反馈必须保持可见');
   assert.ok(!requests.some(r => /\/session\/archive\/skip$/.test(r.url)), '不得发送跳过请求');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
@@ -917,6 +919,301 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_ARCHIVE_WRITTEN_WITHOUT_PENDING_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/options$/, { ok: true });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+    archive_request_id: 'archive_a',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  element('#theater-modal-confirm').listeners.click();
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const [archive] = requests.splice(requests.findIndex(r => /\/session\/archive$/.test(r.url)), 1);
+  archive.resolve({ status: 502, ok: false, json: async () => ({
+    ok: false,
+    reason: 'numeric_archive_memory_failed',
+    archive_status: 'written',
+    archive_public_pending: false,
+  }) });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  assert.equal(element('#theater-modal').hidden, true, 'written 回执不得再提供保存/跳过');
+  assert.match(element('#theater-inline-feedback').textContent, /已记下/);
+  assert.ok(!requests.some(r => /\/session\/archive\/skip$/.test(r.url)), '不得发送跳过请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_ARCHIVE_OUTCOME_VERIFY_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+    archive_request_id: 'archive_a',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  element('#theater-modal-confirm').listeners.click();
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const firstIndex = requests.findIndex(r => /\/session\/archive$/.test(r.url));
+  assert.ok(firstIndex >= 0, '玩家确认后应发出归档请求');
+  const [firstArchive] = requests.splice(firstIndex, 1);
+  const firstPayload = JSON.parse(firstArchive.options.body);
+  // 网络异常中断：保存结果不明，必须先回读 /session/active，不能直接恢复保存/跳过询问。
+  firstArchive.resolve(Promise.reject(new Error('network dropped')));
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/active\?/.test(r.url)); i += 1) await tick();
+  const checkIndex = requests.findIndex(r => /\/session\/active\?/.test(r.url));
+  assert.ok(checkIndex >= 0, '保存结果不明时应回读当前会话');
+  const [check] = requests.splice(checkIndex, 1);
+  check.resolve({ status: 200, ok: true, json: async () => ({
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'written',
+    archive_request_id: 'archive_a',
+    archive_public_pending: true,
+  }) });
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const retryIndex = requests.findIndex(r => /\/session\/archive$/.test(r.url));
+  assert.ok(retryIndex >= 0, '确认摘要已写入后应转入冷档补发');
+  assert.equal(element('#theater-modal').hidden, true, '确认 written 后不得恢复保存/跳过询问');
+  const [retry] = requests.splice(retryIndex, 1);
+  assert.deepEqual(JSON.parse(retry.options.body), firstPayload, '补发必须复用同一回执与归档请求 ID');
+  retry.resolve({ status: 200, ok: true, json: async () => ({ ok: true, status: 'already_written' }) });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  assert.equal(toggle.disabled, false, '补发完成后开关恢复可用');
+  assert.equal(select.disabled, false, '补发完成后下拉框恢复可用');
+  assert.match(element('#theater-inline-feedback').textContent, /已记下/);
+  assert.ok(!requests.some(r => /\/session\/archive\/skip$/.test(r.url)), '不得发送跳过请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_ARCHIVE_OUTCOME_RESTORES_PROMPT_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/options$/, { ok: true });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+    archive_request_id: 'archive_a',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  element('#theater-modal-confirm').listeners.click();
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const [firstArchive] = requests.splice(requests.findIndex(r => /\/session\/archive$/.test(r.url)), 1);
+  const firstPayload = JSON.parse(firstArchive.options.body);
+  firstArchive.resolve({ status: 502, ok: false, json: async () => ({ ok: false, reason: 'numeric_archive_memory_failed' }) });
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/active\?/.test(r.url)); i += 1) await tick();
+  const checkIndex = requests.findIndex(r => /\/session\/active\?/.test(r.url));
+  assert.ok(checkIndex >= 0, '保存响应缺少状态时必须回读当前会话');
+  const [check] = requests.splice(checkIndex, 1);
+  check.resolve({ status: 200, ok: true, json: async () => ({
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+    archive_request_id: 'archive_a',
+  }) });
+  for (let i = 0; i < 12 && element('#theater-modal-error').hidden; i += 1) await tick();
+  assert.equal(element('#theater-modal').hidden, false, '确认仍为 pending 后应恢复询问');
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/);
+  assert.equal(element('#theater-modal-cancel').hidden, false, '确认未写入后应重新提供暂不记录');
+  assert.match(element('#theater-modal-cancel').textContent, /暂不记录/);
+  assert.equal(element('#theater-modal-error').hidden, false, '恢复询问时应显示保存失败提示');
+  element('#theater-modal-confirm').listeners.click();
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const retryIndex = requests.findIndex(r => /\/session\/archive$/.test(r.url));
+  assert.ok(retryIndex >= 0, '恢复询问后再次确认应重新发送归档');
+  const [retry] = requests.splice(retryIndex, 1);
+  assert.deepEqual(JSON.parse(retry.options.body), firstPayload, '重试必须复用同一归档请求 ID');
+  retry.resolve({ status: 200, ok: true, json: async () => ({ ok: true, status: 'written' }) });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  assert.match(element('#theater-inline-feedback').textContent, /已记下/);
+  assert.ok(!requests.some(r => /\/session\/archive\/skip$/.test(r.url)), '不得发送跳过请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_ARCHIVE_OUTCOME_RETRY_CHECK_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/options$/, { ok: true });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'pending',
+    archive_request_id: 'archive_a',
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  element('#theater-modal-confirm').listeners.click();
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const [firstArchive] = requests.splice(requests.findIndex(r => /\/session\/archive$/.test(r.url)), 1);
+  const firstPayload = JSON.parse(firstArchive.options.body);
+  firstArchive.resolve(Promise.reject(new Error('network dropped')));
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/active\?/.test(r.url)); i += 1) await tick();
+  let checkIndex = requests.findIndex(r => /\/session\/active\?/.test(r.url));
+  assert.ok(checkIndex >= 0, '保存结果不明时应回读当前会话');
+  const [firstCheck] = requests.splice(checkIndex, 1);
+  // 核对请求暂时失败：不得先恢复跳过选项，只能提供重试核对。
+  firstCheck.resolve({ status: 200, ok: true, json: async () => ({ ok: false }) });
+  for (let i = 0; i < 12 && !/重试核对/.test(element('#theater-modal-confirm').textContent); i += 1) await tick();
+  assert.match(element('#theater-modal-confirm').textContent, /重试核对/);
+  assert.equal(element('#theater-modal-cancel').hidden, true, '核对失败时不得提供暂不记录');
+  assert.ok(!requests.some(r => /\/session\/archive\/skip$/.test(r.url)), '核对失败时不得发送跳过请求');
+  element('#theater-modal-confirm').listeners.click();
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/active\?/.test(r.url)); i += 1) await tick();
+  checkIndex = requests.findIndex(r => /\/session\/active\?/.test(r.url));
+  assert.ok(checkIndex >= 0, '点击重试核对后应再次回读当前会话');
+  const [secondCheck] = requests.splice(checkIndex, 1);
+  secondCheck.resolve({ status: 200, ok: true, json: async () => ({
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'written',
+    archive_request_id: 'archive_a',
+    archive_public_pending: true,
+  }) });
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const retryIndex = requests.findIndex(r => /\/session\/archive$/.test(r.url));
+  assert.ok(retryIndex >= 0, '核对确认 written 后应转入冷档补发');
+  const [retry] = requests.splice(retryIndex, 1);
+  assert.deepEqual(JSON.parse(retry.options.body), firstPayload, '补发必须复用同一回执与归档请求 ID');
+  retry.resolve({ status: 200, ok: true, json: async () => ({ ok: true, status: 'already_written' }) });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  assert.equal(element('#theater-modal').hidden, true, '补发完成后弹窗收起');
+  assert.match(element('#theater-inline-feedback').textContent, /已记下/);
+  assert.ok(!requests.some(r => /\/session\/archive\/skip$/.test(r.url)), '不得发送跳过请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_PUBLIC_PUBLISH_KEEPS_OTHER_MODAL_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/options$/, { ok: true });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 6 },
+    end_receipt_id: 'receipt_a',
+    archive_status: 'written',
+    archive_request_id: 'archive_a',
+    archive_public_pending: true,
+  });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const publishIndex = requests.findIndex(r => /\/session\/archive$/.test(r.url));
+  assert.ok(publishIndex >= 0, '刷新后应自动补发冷档');
+  // 补发请求在途时玩家打开忘记剧本确认框；补发完成不得误关这个确认框。
+  element('#theater-forget-memory-btn').listeners.click();
+  await tick(); await tick();
+  assert.match(element('#theater-modal-title').textContent, /忘记该剧本/);
+  assert.equal(element('#theater-modal').hidden, false);
+  const [publish] = requests.splice(publishIndex, 1);
+  publish.resolve({ status: 200, ok: true, json: async () => ({ ok: true, status: 'already_written' }) });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+  assert.equal(element('#theater-modal').hidden, false, '冷档补发不得关闭其他确认框');
+  assert.match(element('#theater-modal-title').textContent, /忘记该剧本/, '其他确认框内容必须保持不变');
+  element('#theater-modal-cancel').listeners.click();
+  await tick(); await tick();
+  assert.equal(element('#theater-modal').hidden, true, '取消后确认框正常收起');
+  assert.ok(!requests.some(r => /\/memory\/forget$/.test(r.url)), '取消遗忘不得发送删除请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 def _run_node(script: str) -> None:
     node = shutil.which("node")
     if node is None:
@@ -984,6 +1281,26 @@ def test_selector_retries_a_pending_public_archive_when_the_archive_list_fails()
 
 def test_selector_switches_to_cold_archive_publish_when_the_save_reports_a_written_receipt():
     _run_node(_OPTIONS_HARNESS + _CAST_ARCHIVE_WRITTEN_TRANSITION_SCENARIO)
+
+
+def test_selector_finishes_a_written_receipt_reported_without_a_pending_public_archive():
+    _run_node(_OPTIONS_HARNESS + _CAST_ARCHIVE_WRITTEN_WITHOUT_PENDING_SCENARIO)
+
+
+def test_selector_verifies_an_ambiguous_save_before_offering_save_or_skip():
+    _run_node(_OPTIONS_HARNESS + _CAST_ARCHIVE_OUTCOME_VERIFY_SCENARIO)
+
+
+def test_selector_restores_save_and_skip_only_after_verification_confirms_pending():
+    _run_node(_OPTIONS_HARNESS + _CAST_ARCHIVE_OUTCOME_RESTORES_PROMPT_SCENARIO)
+
+
+def test_selector_only_offers_retry_check_when_save_outcome_verification_fails():
+    _run_node(_OPTIONS_HARNESS + _CAST_ARCHIVE_OUTCOME_RETRY_CHECK_SCENARIO)
+
+
+def test_selector_cold_archive_publish_does_not_close_another_confirmation_modal():
+    _run_node(_OPTIONS_HARNESS + _CAST_PUBLIC_PUBLISH_KEEPS_OTHER_MODAL_SCENARIO)
 
 
 def test_selector_names_the_cast_character_in_the_forget_confirmation():

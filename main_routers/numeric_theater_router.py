@@ -93,6 +93,7 @@ from utils.cloudsave_runtime import (
     MaintenanceModeError,
     assert_cloudsave_writable,
     cloudsave_writable_transaction,
+    maintenance_error_payload,
 )
 from utils.character_memory import character_config_mutation_lock
 from utils.file_utils import atomic_write_json
@@ -888,6 +889,22 @@ async def _archive_public_pending(
         store.has_staged_public_archive,
         str(end_receipt.get("receipt_id") or ""),
     ))
+
+
+async def _written_archive_error_fields(
+    store: NumericV2ArchiveStore,
+    receipt: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Mark any failure after the receipt became written so the page never offers skip again."""  # noqa: DOCSTRING_CJK
+
+    try:
+        public_pending = bool(await asyncio.to_thread(
+            store.has_staged_public_archive,
+            str(receipt.get("receipt_id") or ""),
+        ))
+    except Exception:
+        public_pending = True
+    return {"archive_status": "written", "archive_public_pending": public_pending}
 
 
 async def _numeric_payload(
@@ -2347,7 +2364,12 @@ async def archive_numeric_session(request: Request):
                                 store.has_staged_public_archive,
                                 str(receipt.get("receipt_id") or ""),
                             ):
-                                await store.acommit_staged_public_archive(receipt)
+                                try:
+                                    await store.acommit_staged_public_archive(receipt)
+                                except MaintenanceModeError as exc:
+                                    payload = maintenance_error_payload(exc)
+                                    payload.update(await _written_archive_error_fields(store, receipt))
+                                    return JSONResponse(payload, status_code=409)
                             await store.areconcile_written_receipt(receipt)
                 else:
                     # A prior process may stop between atomic written-receipt and Session-watermark writes;
@@ -2595,6 +2617,15 @@ async def archive_numeric_session(request: Request):
                     )
                     try:
                         await store.acommit_staged_public_archive(receipt)
+                    except MaintenanceModeError as exc:
+                        logger.warning(
+                            "Numeric v2 cold archive publish blocked by maintenance mode: %s",
+                            receipt.get("receipt_id"),
+                            exc_info=True,
+                        )
+                        payload = maintenance_error_payload(exc)
+                        payload.update(await _written_archive_error_fields(store, receipt))
+                        return JSONResponse(payload, status_code=409)
                     except (NumericV2ArchiveError, NumericV2StoreError, OSError):
                         # The memory write is already durable and the receipt says written. Report
                         # that explicitly so the page can continue with a cold-archive publish
@@ -2604,18 +2635,11 @@ async def archive_numeric_session(request: Request):
                             receipt.get("receipt_id"),
                             exc_info=True,
                         )
-                        public_pending = await asyncio.to_thread(
-                            store.has_staged_public_archive,
-                            str(receipt.get("receipt_id") or ""),
+                        return _error(
+                            "numeric_archive_memory_failed",
+                            502,
+                            **(await _written_archive_error_fields(store, receipt)),
                         )
-                        if public_pending:
-                            return _error(
-                                "numeric_archive_memory_failed",
-                                502,
-                                archive_status="written",
-                                archive_public_pending=True,
-                            )
-                        return _error("numeric_archive_memory_failed", 502)
                     return {"ok": True, "status": "written", "count": data.get("count")}
         except NumericV2ArchiveError as exc:
             return _domain_value_error(exc, 409)
@@ -2631,10 +2655,27 @@ async def archive_numeric_session(request: Request):
             if store is not None and receipt is not None and receipt.get("status") == "writing":
                 if not await _reset_writing_archive_receipt(config_manager, store, receipt):
                     return _error("numeric_archive_memory_failed", 502)
+            if store is not None and receipt is not None and receipt.get("status") == "written":
+                return _error(
+                    "catgirl_changed_requires_new_session",
+                    409,
+                    **(await _written_archive_error_fields(store, receipt)),
+                )
             return _error("catgirl_changed_requires_new_session", 409)
         except Exception:
             if store is not None and receipt is not None and receipt.get("status") == "writing":
                 await _reset_writing_archive_receipt(config_manager, store, receipt)
+            elif store is not None and receipt is not None and receipt.get("status") == "written":
+                logger.warning(
+                    "Unexpected numeric v2 archive failure after the memory write: %s",
+                    receipt.get("receipt_id"),
+                    exc_info=True,
+                )
+                return _error(
+                    "numeric_archive_memory_failed",
+                    502,
+                    **(await _written_archive_error_fields(store, receipt)),
+                )
             return _error("numeric_archive_memory_failed", 502)
 
 
@@ -3455,6 +3496,11 @@ async def forget_numeric_story_memory(request: Request):
                     return _error("catgirl_changed_requires_refresh", 409)
                 retraction_binding = refreshed
                 binding = refreshed
+                if _admitted_through_casting(config_manager, binding):
+                    # The unlocked path was chosen while this was the current character. If the
+                    # user switched characters during the drain/round trip, address the same
+                    # character id through the cast roster check instead of a bare by-name write.
+                    cast_admitted = True
             await _retract_forgotten_attempts(
                 config_manager,
                 retraction_binding,
@@ -3473,6 +3519,8 @@ async def forget_numeric_story_memory(request: Request):
                     return _error("catgirl_changed_requires_refresh", 409)
                 retraction_binding = refreshed
                 binding = refreshed
+                if _admitted_through_casting(config_manager, binding):
+                    cast_admitted = True
             response = await get_internal_http_client().post(
                 f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/"
                 f"{quote(retraction_binding['catgirl_name'], safe='')}/theater/forget",

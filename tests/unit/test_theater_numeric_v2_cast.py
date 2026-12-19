@@ -2804,9 +2804,11 @@ def test_forget_of_the_current_character_survives_switching_after_local_cleanup(
 
     manager, client = _cast_client(tmp_path, monkeypatch)
     posted: list[str] = []
+    payloads: list[dict] = []
 
     async def post(url, **kwargs):
         posted.append(unquote(url))
+        payloads.append(kwargs["json"])
         return SimpleNamespace(
             is_success=True, content=b"{}", json=lambda: {"ok": True, "forget_marker": "marker_1"}
         )
@@ -2832,6 +2834,7 @@ def test_forget_of_the_current_character_survives_switching_after_local_cleanup(
     assert forgotten.status_code == 200, forgotten.text
     assert len(posted) == 1, posted
     assert posted[0].endswith("/internal/memory/测试猫娘/theater/forget"), posted
+    assert payloads[0].get("theater_character_id") == _CURRENT_ID, payloads
 
 
 def test_skipping_cast_session_without_retractions_rechecks_the_switch_before_finish(

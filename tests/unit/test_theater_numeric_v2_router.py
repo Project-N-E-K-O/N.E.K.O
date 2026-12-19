@@ -5627,10 +5627,9 @@ def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_arch
         ending=None,
     )
     store.update(first_receipt, status="written")
+    store.commit_staged_public_archive(first_receipt)
     second = session(2, "新版本开场。")
     second_receipt = store.create_or_get(second)
-    # The old written receipt and its staged copy survive replacement while no public archive exists yet.
-    assert store.has_staged_public_archive(first_receipt["receipt_id"])
     store.stage_public_archive(
         receipt=second_receipt,
         title="替身档案",
@@ -5644,8 +5643,192 @@ def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_arch
     assert published["revision"] == 2
     assert "新版本开场" in published["opening"]["performance"]
 
+    # Legacy leftover staged copies belong to the superseded receipt and must not overwrite the newer archive.
+    store._write(store._staged_archive_path(first_receipt["receipt_id"]), {
+        "session_id": second.session_id,
+        "story_id": second.story_package_id,
+        "revision": 1,
+    })
     assert store.commit_staged_public_archive(first_receipt) == 0
     assert store._read(public_path) == published
+
+
+def test_resumed_session_publishes_previous_written_staged_archive_before_takeover(tmp_path):
+    """A successor receipt cannot take over the Session pointer while an earlier confirmed cold archive is still staged."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_takeover_publish",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int, opening: str):
+        return SimpleNamespace(
+            story_package_id="story_takeover_publish",
+            session_id="session_takeover_publish",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": opening},
+            performance_history=(),
+        )
+
+    first = session(1, "旧版本开场。")
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(receipt=first_receipt, title="替身档案", session=first, ending=None)
+    store.update(first_receipt, status="written")
+    store.commit_staged_public_archive(first_receipt)
+
+    second = session(2, "待补发版本开场。")
+    second_receipt = store.create_or_get(second)
+    store.stage_public_archive(receipt=second_receipt, title="替身档案", session=second, ending=None)
+    store.update(second_receipt, status="written")
+    assert store.has_staged_public_archive(second_receipt["receipt_id"])
+    assert store._read(store._public_archive_path(second.session_id))["revision"] == 1
+
+    third = session(3, "新版本开场。")
+    third_receipt = store.create_or_get(third)
+
+    published = store._read(store._public_archive_path(third.session_id))
+    assert published["revision"] == 2
+    assert "待补发版本开场" in published["opening"]["performance"]
+    assert not store.has_staged_public_archive(second_receipt["receipt_id"])
+    assert store.load(second_receipt["receipt_id"]) is None
+    assert store.load_for_session(third.session_id)["receipt_id"] == third_receipt["receipt_id"]
+
+
+def test_resumed_session_takeover_waits_for_previous_cold_archive_publish(tmp_path, monkeypatch):
+    """If publishing the previous written archive fails, the old pointer and staged copy remain for retry."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_takeover_retry",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int, opening: str):
+        return SimpleNamespace(
+            story_package_id="story_takeover_retry",
+            session_id="session_takeover_retry",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": opening},
+            performance_history=(),
+        )
+
+    first = session(1, "旧版本开场。")
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(receipt=first_receipt, title="替身档案", session=first, ending=None)
+    store.update(first_receipt, status="written")
+    store.commit_staged_public_archive(first_receipt)
+
+    second = session(2, "待补发版本开场。")
+    second_receipt = store.create_or_get(second)
+    store.stage_public_archive(receipt=second_receipt, title="替身档案", session=second, ending=None)
+    store.update(second_receipt, status="written")
+
+    original_commit = store.commit_staged_public_archive
+    commit_calls = 0
+
+    def flaky_commit(receipt):
+        nonlocal commit_calls
+        commit_calls += 1
+        if commit_calls == 1:
+            raise PermissionError("cold archive publish blocked")
+        return original_commit(receipt)
+
+    monkeypatch.setattr(store, "commit_staged_public_archive", flaky_commit)
+    third = session(3, "新版本开场。")
+    with pytest.raises(PermissionError):
+        store.create_or_get(third)
+
+    assert commit_calls == 1
+    pointer = store._read(store._session_path(third.session_id))
+    assert pointer["receipt_id"] == second_receipt["receipt_id"]
+    assert store.has_staged_public_archive(second_receipt["receipt_id"])
+    assert store._read(store._public_archive_path(third.session_id))["revision"] == 1
+
+    third_receipt = store.create_or_get(third)
+    assert commit_calls == 2
+    published = store._read(store._public_archive_path(third.session_id))
+    assert published["revision"] == 2
+    assert "待补发版本开场" in published["opening"]["performance"]
+    assert not store.has_staged_public_archive(second_receipt["receipt_id"])
+    assert store.load_for_session(third.session_id)["receipt_id"] == third_receipt["receipt_id"]
+
+
+def test_commit_staged_quarantines_an_unparseable_public_archive(tmp_path):
+    """A corrupt visible archive is moved aside so the staged confirmed copy can still be published."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_corrupt_public",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    session = SimpleNamespace(
+        story_package_id="story_corrupt_public",
+        session_id="session_corrupt_public",
+        revision=1,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="替身档案", session=session, ending=None)
+    store.update(receipt, status="written")
+    public_path = store._public_archive_path(session.session_id)
+    public_path.parent.mkdir(parents=True, exist_ok=True)
+    public_path.write_text("{not valid json", encoding="utf-8")
+
+    assert store.commit_staged_public_archive(receipt) == 0
+    published = store._read(public_path)
+    assert published["revision"] == 1
+    assert "开场。" in published["opening"]["performance"]
+    assert not store.has_staged_public_archive(receipt["receipt_id"])
+    quarantined = list(store.public_archive_quarantine_root.glob("*.json"))
+    assert len(quarantined) == 1
+    assert quarantined[0].name.startswith("invalid-")
+    assert quarantined[0].name.endswith(public_path.name)
+    assert quarantined[0].read_text(encoding="utf-8") == "{not valid json"
+
+
+def test_commit_staged_propagates_oserror_reading_public_archive(tmp_path, monkeypatch):
+    """Transient read failures are not treated as corrupt archives and stay retryable."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_unreadable_public",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    session = SimpleNamespace(
+        story_package_id="story_unreadable_public",
+        session_id="session_unreadable_public",
+        revision=1,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="替身档案", session=session, ending=None)
+    store.update(receipt, status="written")
+    public_path = store._public_archive_path(session.session_id)
+    original_read_text = Path.read_text
+
+    def fail_public_read(path, *args, **kwargs):
+        if path == public_path:
+            raise PermissionError("public archive temporarily busy")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_public_read)
+    with pytest.raises(NumericV2ArchiveError, match="numeric_end_receipt_read_failed") as exc_info:
+        store.commit_staged_public_archive(receipt)
+
+    assert isinstance(exc_info.value.__cause__, OSError)
+    assert store.has_staged_public_archive(receipt["receipt_id"])
+    assert not list(store.public_archive_quarantine_root.glob("*.json"))
 
 
 def test_failed_public_archive_prune_keeps_the_staged_copy_for_retry(tmp_path, monkeypatch):
@@ -6454,6 +6637,111 @@ def _ended_archive_payload(client):
     }).json()
     return {**scope, "revision": 0, "end_receipt_id": ended["end_receipt_id"],
             "archive_request_id": ended["archive_request_id"]}
+
+
+def test_archive_maintenance_failure_during_cold_publish_reports_written_pending(tmp_path, monkeypatch):
+    """A write-fence refusal while publishing the cold archive keeps the maintenance 409 payload and reports the written receipt."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = numeric_theater_router.NumericV2ArchiveStore.acommit_staged_public_archive
+    commit_calls = 0
+
+    async def fail_first_commit(self, receipt):
+        nonlocal commit_calls
+        commit_calls += 1
+        if commit_calls == 1:
+            raise MaintenanceModeError(
+                "applying_snapshot", operation="save", target="theater/public_archives"
+            )
+        return await original_commit(self, receipt)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    monkeypatch.setattr(
+        numeric_theater_router.NumericV2ArchiveStore,
+        "acommit_staged_public_archive",
+        fail_first_commit,
+    )
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        response = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert response.status_code == 409, response.text
+        body = response.json()
+        assert body["success"] is False
+        assert body["code"] == "CLOUDSAVE_WRITE_FENCE_ACTIVE"
+        assert body["mode"] == "applying_snapshot"
+        assert body["operation"] == "save"
+        assert body["target"] == "theater/public_archives"
+        assert body["retryable"] is True
+        assert body["archive_status"] == "written"
+        assert body["archive_public_pending"] is True
+        assert store.load(payload["end_receipt_id"])["status"] == "written"
+        assert store.has_staged_public_archive(payload["end_receipt_id"])
+
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "already_written"
+    assert commit_calls == 2
+    assert not store.has_staged_public_archive(payload["end_receipt_id"])
+    assert list(store.public_archive_root.glob("*.json"))
+
+
+@pytest.mark.parametrize(
+    ("failure_kind", "expected_pending"),
+    [
+        ("stage_missing", False),
+        ("unexpected", True),
+    ],
+)
+def test_archive_publish_failure_after_written_reports_written_status(
+    tmp_path, monkeypatch, failure_kind, expected_pending
+):
+    """Every failure after the written receipt update must still identify the summary as written."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def fail_commit(self, receipt):
+        if failure_kind == "stage_missing":
+            staged = store._staged_archive_path(receipt["receipt_id"])
+            await asyncio.to_thread(staged.unlink, missing_ok=True)
+            raise NumericV2ArchiveError("numeric_public_archive_stage_missing")
+        raise RuntimeError("unexpected cold archive failure")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    monkeypatch.setattr(
+        numeric_theater_router.NumericV2ArchiveStore,
+        "acommit_staged_public_archive",
+        fail_commit,
+    )
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        response = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert response.status_code == 502, response.text
+    body = response.json()
+    assert body["reason"] == "numeric_archive_memory_failed"
+    assert body["archive_status"] == "written"
+    assert body["archive_public_pending"] is expected_pending
 
 
 def test_archive_memory_call_releases_character_lock_and_keeps_concurrent_rename(tmp_path, monkeypatch):

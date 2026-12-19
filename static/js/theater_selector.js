@@ -1537,14 +1537,54 @@
         if (!receipt.archive_request_id) receipt.archive_request_id = createId('theater_archive_');
         state.memoryPromptActive = true;
         var archiveFailed = false;
+        var verifyOnly = false;
         // 完成提示属于弹出询问时的角色与剧本：处理期间切换了页面绑定，这条提示不能盖掉新页面的反馈。
         var promptCharacterEpoch = characterEpoch;
         var promptStoryId = state.storyId;
+        async function readArchiveOutcome() {
+            var active;
+            try {
+                active = await requestJson(api.active + '?story_id=' + encodeURIComponent(receipt.story_id) + castQuery('&'));
+            } catch (_) {
+                return 'unknown';
+            }
+            if (!active || active.ok !== true) {
+                return active && active._status === 404 ? 'gone' : 'unknown';
+            }
+            if (!active.session) return 'gone';
+            if (
+                active.session.status !== 'ended'
+                || String(active.session.session_id || '') !== String(receipt.session_id || '')
+                || String(active.session.revision) !== String(receipt.revision)
+                || String(active.end_receipt_id || '') !== String(receipt.end_receipt_id || '')
+            ) return 'stale';
+            if (active.archive_status === 'written' && active.archive_public_pending === true) {
+                if (!receipt.archive_request_id && active.archive_request_id) {
+                    receipt.archive_request_id = active.archive_request_id;
+                }
+                return 'written-pending';
+            }
+            if (active.archive_status === 'written') return 'written';
+            if (active.archive_status === 'pending' || active.archive_status === 'writing') return 'not-written';
+            if (active.archive_status === 'skipped') return 'skipped';
+            return 'unknown';
+        }
+        async function finishDecidedReceipt(showSaved) {
+            if (state.pendingEnd === receipt) state.pendingEnd = null;
+            renderActions();
+            hideModal();
+            if (showSaved) {
+                await loadMemoryArchives(receipt.story_id);
+                if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
+                    setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+                }
+            }
+        }
         try {
             while (state.pendingEnd === receipt) {
                 if (receipt.public_pending === true) {
                     // 摘要已确认写入，只重试被中断的冷档发布；同一回执的归档接口只补发暂存副本，
-                    // 不重发摘要，也不会把 written 降回 pending。
+                    // 不重发摘要，也不会把 written 降回 pending。自动补发不持有弹窗，完成后不得关闭其他确认框。
                     var publishResult;
                     try {
                         publishResult = await requestJson(api.archive, {
@@ -1563,7 +1603,6 @@
                     if (state.pendingEnd !== receipt) return;
                     state.pendingEnd = null;
                     renderActions();
-                    if (!$('theater-modal').hidden) hideModal();
                     if (!publishResult.ok) {
                         // 不锁住选角控件：下次重新打开剧本时 /session/active 会再次带回可补发状态。
                         if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
@@ -1576,6 +1615,48 @@
                         setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
                     }
                     return;
+                }
+                if (verifyOnly) {
+                    // 保存结果尚未核对清楚前只允许重试核对，不重新提供会与 written 回执冲突的跳过选项。
+                    await showModal({
+                        title: t('theater.memoryOutcomeUnknownTitle', '无法确认记录状态'),
+                        body: t('theater.memoryOutcomeUnknown', '暂时无法确认本次演绎是否已记录，请重试核对。'),
+                        confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
+                        singleAction: true, persistent: true
+                    });
+                    if (state.pendingEnd !== receipt) {
+                        hideModal();
+                        break;
+                    }
+                    setModalBusy(true);
+                    $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
+                    var verifiedOutcome = await readArchiveOutcome();
+                    setModalBusy(false);
+                    if (state.pendingEnd !== receipt) {
+                        hideModal();
+                        break;
+                    }
+                    if (verifiedOutcome === 'written-pending') {
+                        receipt.public_pending = true;
+                        hideModal();
+                        continue;
+                    }
+                    if (verifiedOutcome === 'written') {
+                        await finishDecidedReceipt(true);
+                        return;
+                    }
+                    if (verifiedOutcome === 'skipped' || verifiedOutcome === 'stale' || verifiedOutcome === 'gone') {
+                        await finishDecidedReceipt(false);
+                        return;
+                    }
+                    if (verifiedOutcome === 'not-written') {
+                        verifyOnly = false;
+                        archiveFailed = true;
+                        $('theater-modal-error').hidden = false;
+                        $('theater-modal-error').textContent = t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。');
+                        continue;
+                    }
+                    continue;
                 }
                 var remember = await showModal({
                     title: t('theater.rememberPerformanceTitle', '是否让 N.E.K.O 记下本次演绎内容？'),
@@ -1607,11 +1688,48 @@
                     hideModal();
                     break;
                 }
-                if (!result.ok) {
-                    if (remember && result.archive_status === 'written' && result.archive_public_pending === true) {
-                        // 摘要已经写入，只缺冷档发布：不再提供会与 written 回执冲突的保存/跳过。
-                        receipt.public_pending = true;
-                        hideModal();
+                if (!result || !result.ok) {
+                    if (remember && result && result.archive_status === 'written') {
+                        // 摘要已经确认写入，只缺冷档发布时继续补发；没有待发布副本则直接按已完成处理，
+                        // 不再提供会与 written 回执冲突的保存/跳过。
+                        if (result.archive_public_pending === true) {
+                            receipt.public_pending = true;
+                            hideModal();
+                            continue;
+                        }
+                        await finishDecidedReceipt(true);
+                        return;
+                    }
+                    if (remember) {
+                        // 保存结果不明（网络中断或响应未带写入状态）：先回读同一会话与回执，再决定是否恢复保存/跳过。
+                        $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
+                        setModalBusy(true);
+                        var outcome = await readArchiveOutcome();
+                        setModalBusy(false);
+                        if (state.pendingEnd !== receipt) {
+                            hideModal();
+                            break;
+                        }
+                        if (outcome === 'written-pending') {
+                            receipt.public_pending = true;
+                            hideModal();
+                            continue;
+                        }
+                        if (outcome === 'written') {
+                            await finishDecidedReceipt(true);
+                            return;
+                        }
+                        if (outcome === 'skipped' || outcome === 'stale' || outcome === 'gone') {
+                            await finishDecidedReceipt(false);
+                            return;
+                        }
+                        if (outcome === 'not-written') {
+                            archiveFailed = true;
+                            $('theater-modal-error').hidden = false;
+                            $('theater-modal-error').textContent = t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。');
+                            continue;
+                        }
+                        verifyOnly = true;
                         continue;
                     }
                     archiveFailed = true;

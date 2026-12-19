@@ -620,6 +620,16 @@ class NumericV2ArchiveStore:
                 # A Session can exit and resume repeatedly; only matching revisions identify the same exit receipt.
                 if existing is not None and existing.get("revision") == int(session.revision):
                     return existing
+                if (
+                    existing is not None
+                    and existing.get("status") == "written"
+                    and self.has_staged_public_archive(previous_receipt_id)
+                ):
+                    # A successor receipt taking over the Session pointer must not orphan the
+                    # previous written receipt's still-staged cold archive. Finish publishing it
+                    # while the pointer still names that receipt; if publishing fails, keep the
+                    # old pointer and staged copy intact so the next attempt retries both.
+                    self.commit_staged_public_archive(existing)
             archived_through_revision = -1
             if pointer is not None:
                 raw_archived_revision = pointer.get("archived_through_revision")
@@ -877,7 +887,24 @@ class NumericV2ArchiveStore:
             # cold archive (or publish an obsolete version before that archive exists).
             return 0
         public_path = self._public_archive_path(session_id)
-        existing = self._read(public_path)
+        try:
+            existing = self._read(public_path)
+        except NumericV2ArchiveError as exc:
+            if isinstance(exc.__cause__, OSError):
+                raise
+            # Unparseable JSON no longer blocks publishing the staged copy: move the broken
+            # file aside (never delete it) and treat the slot as empty. Transient OS errors
+            # propagate so the route reports the cold archive as still pending for retry.
+            quarantine_root = self.public_archive_quarantine_root
+            quarantine_root.mkdir(parents=True, exist_ok=True)
+            try:
+                os.replace(
+                    public_path,
+                    quarantine_root / quarantined_file_name("invalid", public_path.name),
+                )
+            except FileNotFoundError:
+                pass
+            existing = None
         if (
             existing is not None
             and str(existing.get("session_id") or "") == session_id
