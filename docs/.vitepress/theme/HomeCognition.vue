@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useData, withBase } from 'vitepress'
-import yui from '../../../static/assets/ui/yui-lean.png'
+import yui from './assets/yui-lean.png'
 
 const { frontmatter } = useData()
 </script>

@@ -67,7 +67,7 @@
   --nk-ease: cubic-bezier(.45, .05, .25, 1);
   --nk-star-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.7 6.9 17.1 11.3 24 12C17.1 12.7 12.7 17.1 12 24C11.3 17.1 6.9 12.7 0 12C6.9 11.3 11.3 6.9 12 0Z'/%3E%3C/svg%3E");
   --nk-glass-sky: linear-gradient(180deg, #d0edff 20%, #f9e1f1 90%);
-  --nk-refraction: url('../../../static/assets/ui/refract-day.webp');
+  --nk-refraction: url('./assets/refract-day.webp');
   --nk-rim: rgb(255 255 255 / .88);
   --nk-shadow: rgb(43 77 112 / .19);
   --nk-surface: rgb(255 255 255 / .8);
