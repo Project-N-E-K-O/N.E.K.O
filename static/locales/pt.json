@@ -368,6 +368,7 @@
         "characterCardAlreadyExistsMessage": "O cartão de personagem já existe: {{names}}",
         "workshopCharacterAdded": "Cartão de personagem adicionado: {{names}}",
         "workshopCharacterNotFound": "Nenhum cartão de personagem foi encontrado nesta inscrição. Verifique se o conteúdo terminou de baixar.",
+        "workshopMemoryConflict": "Não foi possível adicionar {{names}}. Pode haver memórias de um personagem com o mesmo nome. Confira os arquivos e faça uma cópia de segurança antes de limpá-los. Depois, tente novamente.",
         "workshopCharacterAddFailed": "Falha ao adicionar cartão de personagem: {{error}}",
         "configurePath": "Configurar caminho",
         "localModPathConfig": "Configuração do caminho do mod local",

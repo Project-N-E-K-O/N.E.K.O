@@ -368,6 +368,7 @@
         "characterCardAlreadyExistsMessage": "キャラクターカードは既に存在します：{{names}}",
         "workshopCharacterAdded": "キャラクターカードを追加しました：{{names}}",
         "workshopCharacterNotFound": "このサブスクリプション内に追加できるキャラクターカードが見つかりません。コンテンツのダウンロード完了を確認してください。",
+        "workshopMemoryConflict": "「{{names}}」を追加できませんでした。同名のキャラクターの記憶が残っている可能性があります。内容を確認してバックアップを取り、整理してから再度お試しください。",
         "workshopCharacterAddFailed": "キャラクターカードの追加に失敗しました: {{error}}",
         "configurePath": "パス設定",
         "localModPathConfig": "ローカルMODパス設定",

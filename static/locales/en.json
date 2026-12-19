@@ -368,6 +368,7 @@
         "characterCardAlreadyExistsMessage": "Character card already exists: {{names}}",
         "workshopCharacterAdded": "Character card added: {{names}}",
         "workshopCharacterNotFound": "No character card was found in this subscription. Make sure the content has finished downloading.",
+        "workshopMemoryConflict": "Could not add {{names}}. A character with the same name may still have saved memories. Check and back up those files before clearing them, then try again.",
         "workshopCharacterAddFailed": "Failed to add character card: {{error}}",
         "configurePath": "Configure Path",
         "localModPathConfig": "Local Mod Path Configuration",
