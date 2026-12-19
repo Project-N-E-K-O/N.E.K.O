@@ -49,7 +49,7 @@ from tests.node_harness import (
     run_node_script,
     run_node_stdin,
 )
-from tests.repo_ast_cache import parse_source_file
+from tests.repo_ast_cache import parse_source_file, read_source_file, source_mentions
 
 TESTS_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = TESTS_ROOT.parent
@@ -119,11 +119,15 @@ def test_node_harnesses_go_through_the_shared_launcher():
     for path in sorted(TESTS_ROOT.rglob("*.py")):
         if path in EXEMPT:
             continue
+        scanned += 1
+        # Every offending call needs both names: the module (or an import from
+        # it) and something called node.
+        if not source_mentions(path, "subprocess") or "node" not in read_source_file(path).lower():
+            continue
         try:
             tree = parse_source_file(path)
         except SyntaxError:  # pragma: no cover - a broken test file fails elsewhere
             continue
-        scanned += 1
         for call in _subprocess_run_calls(tree):
             if _mentions_node(call):
                 offenders.append(f"{path.relative_to(TESTS_ROOT).as_posix()}:{call.lineno}")

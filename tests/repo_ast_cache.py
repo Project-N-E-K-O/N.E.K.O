@@ -62,6 +62,19 @@ def read_source_file(path: Path | str) -> str:
     return _read(str(Path(path).resolve()))
 
 
+def source_mentions(path: Path | str, *words: str) -> bool:
+    """Whether ``path``'s text contains at least one of ``words``.
+
+    For a guard that looks for a construct few files hold: when every hit needs
+    one of ``words`` (a called name, an import, a keyword), a file without them
+    can be skipped unparsed. Searching the text takes microseconds; parsing
+    and walking the trees of the whole repository takes most of a minute on a
+    CI runner. Only pass words the detector cannot do without.
+    """
+    text = read_source_file(path)
+    return any(word in text for word in words)
+
+
 def clear() -> None:
     """Drop everything cached so far.
 

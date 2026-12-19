@@ -806,6 +806,20 @@ def test_cli_falls_back_to_the_full_suite_when_the_diff_fails(git_repo, tmp_path
     assert sorted(path for shard in files for path in shard) == ALL_CANDIDATES
 
 
+def test_cli_splits_a_requested_full_run_over_the_given_number_of_shards(git_repo, tmp_path):
+    out = tmp_path / "out"
+    gh_output = tmp_path / "gh_output"
+    proc = _run_cli(git_repo, out, "--full", "--max-shards", "3", "--github-output", str(gh_output))
+    assert proc.returncode == 0, proc.stderr
+    outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
+    assert outputs["mode"] == "full"
+    matrix = json.loads(outputs["matrix"])
+    assert matrix == [1, 2, 3]
+    files = [(out / f"shard-{i}.args").read_text(encoding="utf-8").splitlines() for i in matrix]
+    assert all(files)
+    assert sorted(path for shard in files for path in shard) == ALL_CANDIDATES
+
+
 def test_cli_reports_nothing_to_run_for_a_docs_change(git_repo, tmp_path):
     (git_repo / "docs" / "guide.md").write_bytes(b"# changed\n")
     _git(git_repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "docs")
@@ -838,8 +852,9 @@ def _step_runs(job: dict) -> str:
 
 def test_full_suite_no_longer_runs_on_pull_requests(workflow):
     job = workflow["jobs"]["unit-pytest"]
-    assert job["name"] == "Unit pytest (Windows)"
+    assert job["name"].startswith("Unit pytest (Windows, shard ")
     assert job["if"] == "github.event_name != 'pull_request'"
+    assert workflow["jobs"]["plan-full"]["if"] == job["if"]
     triggers = _triggers(workflow)
     assert set(triggers) >= {"push", "workflow_dispatch", "pull_request"}
 
@@ -870,6 +885,21 @@ def test_related_shards_run_exactly_like_the_full_job(workflow):
     assert '"@related-tests/shard-${{ matrix.shard }}.args"' in shard
 
 
+def test_every_full_run_shard_follows_the_one_plan(workflow):
+    job = workflow["jobs"]["unit-pytest"]
+    plan = workflow["jobs"]["plan-full"]
+    assert job["needs"] == "plan-full"
+    assert "plan-full.outputs.matrix" in job["strategy"]["matrix"]["shard"]
+    assert job["strategy"]["fail-fast"] is False
+    assert "--full" in _step_runs(plan)
+    uploaded = next(step["with"] for step in plan["steps"] if "upload-artifact" in step.get("uses", ""))
+    downloaded = next(step["with"] for step in job["steps"] if "download-artifact" in step.get("uses", ""))
+    assert uploaded["name"] == downloaded["name"]
+    # The suite and its flaky check, and nothing that would run every file in every shard.
+    assert _step_runs(job).count(f'"@{downloaded["path"]}/shard-${{{{ matrix.shard }}}}.args"') == 2
+    assert "pytest tests/unit " not in _step_runs(job)
+
+
 def test_powershell_steps_have_no_scope_qualified_variable_typos(workflow):
     # In a PowerShell string "$rc:" parses as a drive/scope-qualified variable
     # and the whole script fails to parse before its first command runs.
@@ -885,11 +915,15 @@ def test_powershell_steps_have_no_scope_qualified_variable_typos(workflow):
 
 def test_full_run_durations_feed_the_pr_shard_plan(workflow):
     full = workflow["jobs"]["unit-pytest"]
-    upload = next(step for step in full["steps"] if step.get("with", {}).get("name") == "unit-durations")
+    upload = next(step for step in full["steps"] if step.get("with", {}).get("name", "").startswith("unit-durations-"))
     assert upload["if"].startswith("always()")
     assert upload["with"]["path"] in _step_runs(full)
     select_job = workflow["jobs"]["select-related"]
     fetch = next(step for step in select_job["steps"] if "unit-durations" in step.get("run", ""))
+    assert '-p "unit-durations*"' in fetch["run"]
+    plan = workflow["jobs"]["plan-full"]
+    assert fetch in plan["steps"], "the full run's shards are balanced by the same durations"
+    assert plan["permissions"]["actions"] == "read"
     assert fetch["continue-on-error"] is True
     assert "--branch main --event push" in fetch["run"]
     assert "--durations" in _step_runs(select_job)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pick the tests/unit files a pull request can plausibly affect.
 
-The full ``Unit pytest (Windows)`` job runs every unmarked file under
-tests/unit and takes 30+ minutes, so pull requests run only the files this
+The full ``Unit pytest (Windows, shard N)`` jobs run every unmarked file under
+tests/unit and take an hour of runner time, so pull requests run only the files this
 script selects; the full suite still runs after every merge to main.
 
 Static analysis only: the repository is read as text and parsed with ``ast``.
@@ -1201,6 +1201,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", help="base revision; the diff is taken from merge-base(base, head)")
     parser.add_argument("--head", default="HEAD", help="head revision")
     parser.add_argument("--changed-files", help="read changed paths from this file (one per line) instead of git")
+    parser.add_argument("--full", action="store_true", help="select every unmarked file, whatever changed")
+    parser.add_argument("--max-shards", type=int, default=MAX_SHARDS, help="shards of a full selection")
     parser.add_argument("--out-dir", default="related-tests", help="where selection.json and shard-*.args go")
     parser.add_argument("--github-output", help="append step outputs to this file ($GITHUB_OUTPUT)")
     parser.add_argument("--summary", help="append a Markdown summary to this file ($GITHUB_STEP_SUMMARY)")
@@ -1210,7 +1212,10 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     changed: list[str] | None
     fallback_reason = ""
-    if args.changed_files:
+    if args.full:
+        changed = None
+        fallback_reason = "full run requested"
+    elif args.changed_files:
         raw = Path(args.changed_files).read_bytes().decode("utf-8")
         changed = [line.strip().replace("\\", "/") for line in raw.splitlines() if line.strip()]
     elif args.base:
@@ -1220,7 +1225,7 @@ def main(argv: list[str] | None = None) -> int:
             changed = None
             fallback_reason = f"could not diff {args.base}...{args.head}: {exc}"
     else:
-        parser.error("either --base or --changed-files is required")
+        parser.error("one of --full, --base or --changed-files is required")
 
     extra = {}
     for rel in changed or []:
@@ -1242,8 +1247,10 @@ def main(argv: list[str] | None = None) -> int:
     costs, basis = shard_costs(index, durations)
     # Four full-suite shards have reached 28 minutes of measured work each
     # before setup. Keep the existing partial-selection thresholds.
-    share = 1 / MAX_SHARDS if selection.mode == "full" else SHARD_SHARE
-    shards = plan_shards(selection.files, costs, sum(costs.values()), share=share)
+    full = selection.mode == "full"
+    share = 1 / args.max_shards if full else SHARD_SHARE
+    max_shards = args.max_shards if full else MAX_SHARDS
+    shards = plan_shards(selection.files, costs, sum(costs.values()), share=share, max_shards=max_shards)
     report = write_outputs(
         index,
         selection,

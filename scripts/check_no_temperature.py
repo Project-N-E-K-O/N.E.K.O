@@ -86,6 +86,7 @@ import argparse
 import ast
 import os
 import subprocess
+import symtable
 import sys
 import tokenize
 import warnings
@@ -452,7 +453,26 @@ def _iter_python_files(paths: Iterable[Path]) -> Iterator[Path]:
                     yield Path(dirpath) / filename
 
 
+def _parses(source: str, filename: str) -> bool:
+    """Whether ``source`` is valid Python, without building a tree.
+
+    ``symtable`` runs the same parser in a fraction of the time. It also
+    rejects a little code that does parse, so False means "ask ``ast.parse``".
+    """
+    try:
+        symtable.symtable(source, filename, "exec")
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return True
+
+
 def _parse_file(path: Path) -> ast.Module | None:
+    """The tree of ``path``, or None when there is nothing to look at in it.
+
+    A file that cannot be read or parsed is reported. One without the word
+    ``temperature`` cannot hold a violation, so its tree is not built: that is
+    nearly every file, and the trees are what makes a whole-repository run slow.
+    """
     try:
         # Decode the way Python does: the file's coding declaration, else UTF-8.
         # An unknown declared encoding raises SyntaxError here.
@@ -466,6 +486,8 @@ def _parse_file(path: Path) -> ast.Module | None:
         # this check's business.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
+            if FIELD not in source and _parses(source, str(path)):
+                return None
             return ast.parse(source, filename=str(path))
     except SyntaxError as e:
         print(f"{path}:{e.lineno}: syntax error — {e.msg}", file=sys.stderr)

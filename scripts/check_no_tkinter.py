@@ -111,6 +111,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import symtable
 import sys
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -244,11 +245,31 @@ def _iter_python_files(paths: Iterable[Path]) -> Iterator[Path]:
                     yield f
 
 
+def _parses(source: str, filename: str) -> bool:
+    """Whether ``source`` is valid Python, without building a tree.
+
+    ``symtable`` runs the same parser in a fraction of the time. It also
+    rejects a little code that does parse, so False means "ask ``ast.parse``".
+    """
+    try:
+        symtable.symtable(source, filename, "exec")
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return True
+
+
 def _parse_file(path: Path) -> ast.Module | None:
+    """The tree of ``path``, or None when there is nothing to look at in it.
+
+    A file that cannot be read or parsed is reported. One that never mentions
+    a banned package cannot import it, so its tree is not built.
+    """
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         print(f"{path}: skipped — {e}", file=sys.stderr)
+        return None
+    if not any(package in source for package in BANNED_PACKAGES) and _parses(source, str(path)):
         return None
     try:
         return ast.parse(source, filename=str(path))

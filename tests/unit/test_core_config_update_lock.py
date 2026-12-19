@@ -837,6 +837,8 @@ def _core_config_writes(source: str) -> list[int]:
     assigned that literal anywhere in the module.  A path assembled from a loop
     variable is beyond a static scan.
     """
+    if FILENAME not in source:
+        return []  # no literal and no alias of it, so nothing can count
     tree = ast.parse(source)
     aliases = {
         target.id

@@ -238,7 +238,10 @@ def _discover_emitted_status_codes() -> dict[str, list[str]]:
     discovered: dict[str, list[str]] = {}
 
     for path in _iter_status_source_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        source = path.read_text(encoding="utf-8")
+        if not any(sink in source for sink in STATUS_MESSAGE_SINKS):
+            continue  # no sink is called here, so there is nothing to collect
+        tree = ast.parse(source, filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -532,6 +535,8 @@ def test_error_placeholder_i18n_calls_pass_error_params():
     for key in sorted(baseline):
         pattern = re.compile(r"(?:window\.)?t\s*\(\s*['\"`]" + re.escape(key) + r"['\"`]")
         for path, source in source_texts:
+            if key not in source:
+                continue  # the pattern spells the key out
             for match in pattern.finditer(source):
                 call = _extract_call(source, match.start())
                 line = source.count("\n", 0, match.start()) + 1

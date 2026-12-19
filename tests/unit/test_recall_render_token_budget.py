@@ -633,6 +633,8 @@ def _files_calling(sources: dict[str, str], func_name: str) -> set[str]:
     """
     out: set[str] = set()
     for rel, source in sources.items():
+        if func_name not in source:
+            continue
         try:
             tree = ast.parse(source)
         except SyntaxError:  # pragma: no cover — a broken file fails elsewhere
@@ -665,6 +667,8 @@ def _files_with_url_literal(sources: dict[str, str], needle: str) -> set[str]:
     """
     out: set[str] = set()
     for rel, source in sources.items():
+        if needle not in source:
+            continue
         try:
             tree = ast.parse(source)
         except SyntaxError:  # pragma: no cover — a broken file fails elsewhere

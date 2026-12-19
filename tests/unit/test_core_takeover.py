@@ -138,7 +138,10 @@ def test_only_the_takeover_mixin_writes_the_takeover_attributes():
             if path in allowed or "node_modules" in path.parts:
                 continue
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
+                source = path.read_text(encoding="utf-8")
+                if not any(name in source for name in watched):
+                    continue
+                tree = ast.parse(source)
             except (SyntaxError, UnicodeDecodeError):
                 continue
             for node in ast.walk(tree):

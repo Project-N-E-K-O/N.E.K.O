@@ -30,6 +30,7 @@ import ast
 import importlib
 import json
 import logging
+import re
 import subprocess
 import sys
 import threading
@@ -263,8 +264,8 @@ def _harvest_facade_patch_targets(
             continue
         scanned += 1
         raw = path.read_bytes()
-        if b"ledger" not in raw:
-            continue
+        if b"nekopower" not in raw or not re.search(rb"\bledger\b", raw):
+            continue  # no way to reach the facade without both names
         try:
             tree = ast.parse(raw, filename=str(path))
         except (SyntaxError, ValueError):

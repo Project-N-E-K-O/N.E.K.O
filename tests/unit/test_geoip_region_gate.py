@@ -1698,7 +1698,10 @@ def test_paths_that_pick_a_voice_and_build_a_tts_url_settle_first():
     for base in ('plugin', 'main_routers'):
         for source in (root / base).rglob('*.py'):
             try:
-                tree = ast.parse(source.read_text(encoding='utf-8'))
+                text = source.read_text(encoding='utf-8')
+                if 'get_voices_for_current_api' not in text or '_adjust_free_tts_url' not in text:
+                    continue  # a match calls both
+                tree = ast.parse(text)
             except (SyntaxError, UnicodeDecodeError):
                 continue
             for node in ast.walk(tree):

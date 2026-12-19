@@ -158,6 +158,7 @@ from __future__ import annotations
 import argparse
 import ast
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -257,7 +258,17 @@ def collect_patch_targets(tests_dir: Path):
     def add(name, path, node, exempt):
         targets.setdefault(name, []).append((path, node.lineno, exempt))
 
+    # Every rebind form below spells out the package, ``core`` (in the dotted
+    # string, an import or an attribute) and one of these calls. The thousands
+    # of test files without all three need no tree.
+    rebind_words = [word.encode() for word in PATCH_CALL_NAMES]
+    core_word = re.compile(rb"\bcore\b")
     for path in sorted(tests_dir.rglob("*.py")):
+        raw = path.read_bytes()
+        if b"main_logic" not in raw or not core_word.search(raw):
+            continue
+        if not any(word in raw for word in rebind_words):
+            continue
         try:
             tree = parse(path)
         except (SyntaxError, ValueError):
