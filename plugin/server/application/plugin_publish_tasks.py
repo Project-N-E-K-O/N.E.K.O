@@ -39,7 +39,6 @@ from plugin.server.application.plugin_publish_status import (
     RemoteGithubState,
     literal_argument,
     plugin_dir_status,
-    published_package_name,
     push_command,
     read_local_status,
     read_remote_github,
@@ -128,8 +127,6 @@ class _Gate(NamedTuple):
     repository: str
     head: str | None
     tag: str
-    # See published_package_name.
-    package_name: str | None
 
 
 def _push_blockers(state: RepoState) -> list[str]:
@@ -233,7 +230,6 @@ def _local_gate(project_id: str, mode: PublishMode) -> _Gate:
         repository=state.github_repository,
         head=state.head,
         tag=state.tag,
-        package_name=published_package_name(local),
     )
 
 
@@ -306,13 +302,13 @@ async def start_publish(project_id: str, mode: PublishMode) -> dict[str, object]
     release_url = ""
     if mode == "market_notify":
         remote = await read_remote_github(
-            gate.repository, gate.head, gate.tag, gate.plugin_id, gate.package_name, fresh=True
+            gate.repository, gate.head, gate.tag, gate.plugin_id, gate.source_dir, fresh=True
         )
         release_url = _verified_release_url(gate, remote)
         argv += ["market", release_url]
     else:
         remote = await read_remote_github(
-            gate.repository, gate.head, gate.tag, gate.plugin_id, gate.package_name
+            gate.repository, gate.head, gate.tag, gate.plugin_id, gate.source_dir
         )
         reasons = _remote_release_blockers(gate, remote)
         if reasons:
@@ -518,7 +514,7 @@ async def _timeout_message(task: _Task, gate: _Gate, budget: float) -> str:
     if task.mode == "market_notify":
         return message
     remote = await read_remote_github(
-        gate.repository, gate.head, gate.tag, gate.plugin_id, gate.package_name, fresh=True
+        gate.repository, gate.head, gate.tag, gate.plugin_id, gate.source_dir, fresh=True
     )
     if remote["tag"] != "at_head":
         return message

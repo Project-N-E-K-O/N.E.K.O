@@ -439,7 +439,7 @@ def _publish_github(
     plugin_dir = resolve_plugin_dir_candidate(plugin, defaults=defaults)
     source = load_plugin_source(plugin_dir)
     _ensure_clean_worktree(plugin_dir)
-    package_name = _ensure_standard_release_workflow(plugin_dir, plugin_id=source.plugin_id)
+    _ensure_standard_release_workflow(plugin_dir, plugin_id=source.plugin_id)
     repository = _github_repository(plugin_dir)
     tag = f"v{source.version}"
 
@@ -492,6 +492,9 @@ def _publish_github(
     _ensure_clean_worktree(plugin_dir)
 
     head = _git(plugin_dir, "rev-parse", "HEAD")
+    # Again, now that the slow checks are done: the workflow that names the
+    # package is the one in the commit that gets the tag.
+    package_name = _ensure_standard_release_workflow(plugin_dir, plugin_id=source.plugin_id)
     _ensure_head_pushed(plugin_dir, head=head)
     _ensure_release_ruff_passes(plugin_dir)
     headers = _github_headers()

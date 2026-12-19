@@ -41,9 +41,8 @@ _CONNECT_TIMEOUT_SECONDS = 4.0
 # kept for a minute, answers that can still change for a few seconds, and an
 # answer GitHub did not give definitively (error, timeout) is never kept.
 # The value is (monotonic expiry, result).
-_RemoteKey = tuple[str, str, str, str, str | None]
-_cache: dict[_RemoteKey, tuple[float, RemoteGithubState]] = {}
-_inflight: dict[_RemoteKey, asyncio.Future[RemoteGithubState]] = {}
+_cache: dict[tuple[str, str, str, str], tuple[float, RemoteGithubState]] = {}
+_inflight: dict[tuple[str, str, str, str], asyncio.Future[RemoteGithubState]] = {}
 # Monotonic time until which GitHub said the quota is spent.
 _rate_limited_until = 0.0
 _rate_limit_credential: int | None = None
@@ -170,25 +169,20 @@ def read_local_status(project_id: str) -> LocalStatus:
     )
 
 
-def published_package_name(local: LocalStatus) -> str | None:
-    """The package's file name in Release ``v<version>``; None when it is not known here.
+def _built_package_name(source_dir: Path, commit: str, plugin_id: str) -> str | None:
+    """The package's file name in the Release GitHub built from ``commit``; None when not known here.
 
-    GitHub built the Release from the release.yml at its tag, so the working
-    tree never answers this: the Release may come from another clone, and the
-    file may have changed since.
+    ``commit`` is the one the remote tag names. The working tree or a local tag
+    of the same name may say something else, and a Release made from another
+    clone may come from a commit this one does not have.
     """
     from plugin.neko_plugin_cli.repo_action_migration import (
         RELEASE_WORKFLOW_PATH,
         release_package_name,
     )
 
-    state = local.repository
-    if not state.tag_exists:
-        return None
-    workflow = git_output(
-        local.source_dir, "show", f"refs/tags/{state.tag}:{RELEASE_WORKFLOW_PATH.as_posix()}"
-    )
-    return None if workflow is None else release_package_name(workflow, local.plugin_id)
+    workflow = git_output(source_dir, "show", f"{commit}:{RELEASE_WORKFLOW_PATH.as_posix()}")
+    return None if workflow is None else release_package_name(workflow, plugin_id)
 
 
 def _json_object(response) -> dict[str, object]:
@@ -235,7 +229,7 @@ def _shared_client(httpx):
 
 
 async def _read(
-    repository: str, head: str | None, tag: str, plugin_id: str, package_name: str | None,
+    repository: str, head: str | None, tag: str, plugin_id: str, source_dir: Path,
     *, headers: dict[str, str] | None = None,
 ) -> RemoteGithubState:
     httpx = await ensure_httpx()
@@ -302,11 +296,15 @@ async def _read(
                 "state": "missing", "missing_assets": [], "workflow": "unknown", "ready": False,
             }
             return
-        missing = missing_release_assets(_json_object(response), plugin_id, package_name)
+        payload = _json_object(response)
+        package_name: str | None = None
         workflow: WorkflowState = "unknown"
         # The existing Release belongs to its remote tag, even if local HEAD moved on.
         tag_commit = await tag_read
         if tag_commit:
+            package_name = await asyncio.to_thread(
+                _built_package_name, source_dir, tag_commit, plugin_id
+            )
             response = await get(
                 f"/repos/{repository}/actions/workflows/release.yml/runs?head_sha={tag_commit}"
             )
@@ -315,6 +313,7 @@ async def _read(
                     "missing" if response.status_code == 404
                     else _run_state(select_release_run(_json_object(response), tag))
                 )
+        missing = missing_release_assets(payload, plugin_id, package_name)
         result["release"] = {
             "state": "published",
             "missing_assets": missing,
@@ -350,22 +349,22 @@ async def _read(
     await asyncio.gather(*reads)
     if definitive:
         ttl = _CACHE_SECONDS if _is_final(result) else _CHANGING_CACHE_SECONDS
-        key = (repository.casefold(), head or "", tag, plugin_id, package_name)
-        _cache[key] = (time.monotonic() + ttl, result)
+        _cache[(repository.casefold(), head or "", tag, plugin_id)] = (time.monotonic() + ttl, result)
     return result
 
 
 async def read_remote_github(
-    repository: str, head: str | None, tag: str, plugin_id: str, package_name: str | None,
+    repository: str, head: str | None, tag: str, plugin_id: str, source_dir: Path,
     *, fresh: bool = False,
 ) -> RemoteGithubState:
     """Public GitHub reads for one release; shared with the publish tasks.
 
-    ``package_name``: see :func:`published_package_name`.
+    ``source_dir`` is the project's clone of ``repository``; it tells the name
+    of the package a Release should hold.
     ``fresh`` skips the cache but still joins a read already in flight and
     still waits out a known rate limit.
     """
-    key = (repository.casefold(), head or "", tag, plugin_id, package_name)
+    key = (repository.casefold(), head or "", tag, plugin_id)
     if not fresh:
         cached = _cache.get(key)
         if cached is not None and time.monotonic() < cached[0]:
@@ -379,7 +378,7 @@ async def read_remote_github(
     pending = _inflight.get(key)
     if pending is None or pending.get_loop() is not asyncio.get_running_loop():
         pending = asyncio.ensure_future(
-            _read(repository, head, tag, plugin_id, package_name, headers=headers)
+            _read(repository, head, tag, plugin_id, source_dir, headers=headers)
         )
         _inflight[key] = pending
 
@@ -399,10 +398,9 @@ async def get_publish_status(project_id: str, *, fresh: bool = False) -> dict[st
     remote = None
     workspace_read = asyncio.to_thread(read_workspace_log, local.source_dir, state)
     if state.github_repository:
-        package_name = await asyncio.to_thread(published_package_name, local)
         remote, workspace = await asyncio.gather(
             read_remote_github(
-                state.github_repository, state.head, state.tag, local.plugin_id, package_name,
+                state.github_repository, state.head, state.tag, local.plugin_id, local.source_dir,
                 fresh=fresh,
             ),
             workspace_read,

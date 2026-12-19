@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import subprocess
 
 import pytest
 
@@ -55,8 +54,7 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
         detached=False,
         dirty_paths=("notes.txt",),
     )
-    local = publish_status.LocalStatus(tmp_path, "demo", "0.1.0", state, {}, "demo-0.2.0.neko-plugin")
-    monkeypatch.setattr(publish_status, "published_package_name", lambda _local: "demo-0.1.0.neko-plugin")
+    local = publish_status.LocalStatus(tmp_path, "demo", "0.1.0", state, {}, "demo.neko-plugin")
     monkeypatch.setattr(publish_status, "read_local_status", lambda _id: local)
     calls = []
 
@@ -66,7 +64,7 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
 
     monkeypatch.setattr(publish_status, "read_remote_github", remote)
     result = asyncio.run(publish_status.get_publish_status("p1", fresh=True))
-    assert calls == [(("owner/repo", "a" * 40, "v0.1.0", "demo", "demo-0.1.0.neko-plugin"), True)]
+    assert calls == [(("owner/repo", "a" * 40, "v0.1.0", "demo", tmp_path), True)]
     assert result["repository"]["dirty_paths"] == ("notes.txt",)
     assert result["repository"]["detached"] is False
     # The page shows the server's quoted push command rather than building one.
@@ -76,40 +74,22 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
     assert isinstance(result["plugin_dir_argument"], str)
 
 
-def test_a_release_keeps_the_package_name_its_own_tag_set(monkeypatch, tmp_path):
-    def git(*args):
-        subprocess.run(
-            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
-            cwd=tmp_path, check=True, capture_output=True,
-        )
-
-    def write_workflow(package_name):
-        workflow.write_text(
-            render_release_workflow(PluginSpec(plugin_id="demo"), package_name=package_name),
-            encoding="utf-8",
-        )
-
-    from plugin.neko_plugin_cli.templates.generator import PluginSpec, render_release_workflow
-
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("", "demo.neko-plugin"),
+        ("      package-name: demo-0.1.0.neko-plugin\n", "demo-0.1.0.neko-plugin"),
+        ('      package-name: "demo-0.1.0.neko-plugin"\n', None),
+    ],
+    ids=["default", "custom", "unreadable"],
+)
+def test_local_status_names_the_package_release_yml_sets(monkeypatch, tmp_path, line, expected):
     workflow = tmp_path / ".github" / "workflows" / "release.yml"
     workflow.parent.mkdir(parents=True)
+    workflow.write_text(f"    with:\n      plugin-id: demo\n{line}      neko-ref: main\n", encoding="utf-8")
     (tmp_path / "plugin.toml").write_text(
         '[plugin]\nid = "demo"\nname = "Demo"\nversion = "0.1.0"\n', encoding="utf-8"
     )
-    write_workflow("demo-0.1.0.neko-plugin")
-    git("init", "-b", "main")
-    git("add", "-A")
-    git("commit", "-m", "v0.1.0")
     record = store.ProjectRecord("p1", tmp_path, "2026-11-05T00:00:00+00:00")
     monkeypatch.setattr(store, "list_records", lambda: [record])
-
-    # No such tag here: a Release made from another clone may use another name.
-    local = publish_status.read_local_status("p1")
-    assert local.package_name == "demo-0.1.0.neko-plugin"
-    assert publish_status.published_package_name(local) is None
-
-    git("tag", "v0.1.0")
-    write_workflow("demo-0.2.0.neko-plugin")
-    local = publish_status.read_local_status("p1")
-    assert local.package_name == "demo-0.2.0.neko-plugin"
-    assert publish_status.published_package_name(local) == "demo-0.1.0.neko-plugin"
+    assert publish_status.read_local_status("p1").package_name == expected

@@ -1399,6 +1399,29 @@ def test_publish_waits_for_the_package_name_set_in_the_release_workflow(
     assert f"timed out waiting for GitHub Release assets: {package_name};" in capsys.readouterr().err
 
 
+def test_publish_takes_the_package_name_from_the_commit_it_tags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin_dir, remote = _make_publish_repo(tmp_path, monkeypatch)
+    package_name = "publish_demo-1.2.0.neko-plugin"
+
+    def checks_during_which_head_moves(_: object) -> int:
+        _commit_release_workflow(
+            plugin_dir,
+            render_release_workflow(PluginSpec(plugin_id="publish_demo"), package_name=package_name),
+        )
+        return 0
+
+    release_url = "https://github.com/neko/n.e.k.o_plugin_publish_demo/releases/tag/v1.2.0"
+    client = _RecordingClient(_ready_release(release_url, package_name))
+    monkeypatch.setattr(publish_cmd.httpx, "Client", lambda **_: client)
+    monkeypatch.setattr(publish_cmd.release_cmd, "handle_release_check", checks_during_which_head_moves)
+
+    assert neko_plugin_cli.main(["publish", "github", str(plugin_dir), "--timeout", "0"]) == 0
+    assert _run_git(remote, "rev-parse", "v1.2.0") == _run_git(plugin_dir, "rev-parse", "HEAD")
+
+
 @pytest.mark.parametrize(
     "inputs",
     [

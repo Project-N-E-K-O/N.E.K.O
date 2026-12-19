@@ -206,7 +206,7 @@ async def test_authoring_reservations_wait_for_lifecycle_lock(project, monkeypat
         if operation == "build":
             return await builder.build(mode="all")
         task = publish._Task("runtime-fence-publish", project.project_id, "github")
-        gate = publish._Gate(project.source_dir.parent, project.source_dir, "runtime_demo", "owner/repo", None, "v1", "runtime_demo.neko-plugin")
+        gate = publish._Gate(project.source_dir.parent, project.source_dir, "runtime_demo", "owner/repo", None, "v1")
         return await publish._queue_publish(task, [], gate, 30)
 
     request = None
@@ -400,7 +400,7 @@ async def test_removed_project_is_rechecked_after_waiting_for_lease(project, mon
         if operation == "precheck":
             return await projects.precheck_project(project.project_id)
         task = publish._Task("removed-project-publish", project.project_id, "github")
-        gate = publish._Gate(project.source_dir.parent, project.source_dir, "runtime_demo", "owner/repo", None, "v1", "runtime_demo.neko-plugin")
+        gate = publish._Gate(project.source_dir.parent, project.source_dir, "runtime_demo", "owner/repo", None, "v1")
         return await publish._queue_publish(task, [], gate, 30)
 
     request = None

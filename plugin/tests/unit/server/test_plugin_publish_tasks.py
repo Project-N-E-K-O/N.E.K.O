@@ -102,10 +102,7 @@ _REMOTE = {
 }
 
 
-def _ready_gate(
-    monkeypatch, tmp_path, *, actions=None, remote=None,
-    package_name="demo.neko-plugin", published_name="demo.neko-plugin", **state,
-):
+def _ready_gate(monkeypatch, tmp_path, *, actions=None, remote=None, package_name="demo.neko-plugin", **state):
     """Stub the gate's inputs so a plain directory looks publishable."""
     monkeypatch.setattr(
         tasks,
@@ -121,7 +118,6 @@ def _ready_gate(
         package_name,
     )
     monkeypatch.setattr(tasks, "read_local_status", lambda _id: local)
-    monkeypatch.setattr(tasks, "published_package_name", lambda _local: published_name)
     reads = []
 
     async def read_remote(*args, fresh=False):
@@ -222,7 +218,7 @@ async def test_canceling_the_worker_before_stream_start_prevents_cli_spawn(tmp_p
     task = tasks._Task("delayed", "delayed-project", "github")
     gate = tasks._Gate(
         ToolEnvironment(Path(sys.executable), tmp_path, {}),
-        tmp_path, "demo", "owner/repo", "a" * 40, "v0.1.0", "demo.neko-plugin",
+        tmp_path, "demo", "owner/repo", "a" * 40, "v0.1.0",
     )
     entered, release = threading.Event(), threading.Event()
     terminated = asyncio.Event()
@@ -742,7 +738,6 @@ async def test_market_notify_skips_local_checks_and_reads_the_release_fresh(
         worktree_clean=False,
         dirty_paths=("wip.py",),
         head_pushed=False,
-        published_name="demo-0.1.0.neko-plugin",
         remote={"release": {"state": "published", "missing_assets": [], 'workflow': 'success', 'ready': True}},
     )
     monkeypatch.setattr(tasks.subprocess, "Popen", _scripted_process(["[OK] Market published"]))
@@ -753,8 +748,8 @@ async def test_market_notify_skips_local_checks_and_reads_the_release_fresh(
     assert response.status_code == 202, response.text
     await _wait_terminal(record.project_id)
     assert reads and all(fresh for _args, fresh in reads)
-    # The Release is checked for the file name its own release.yml set.
-    assert all(args[-1] == "demo-0.1.0.neko-plugin" for args, _fresh in reads)
+    # Its clone tells the name of the package the Release should hold.
+    assert all(args[-1] == tmp_path for args, _fresh in reads)
 
 
 async def test_market_notify_on_an_unreachable_github_says_so(app, tmp_path, monkeypatch):
@@ -853,7 +848,7 @@ async def test_timeout_after_the_tag_was_pushed_says_the_release_may_follow(
     app, tmp_path, monkeypatch, no_psutil
 ):
     record = store.add_record(tmp_path)
-    reads = _ready_gate(monkeypatch, tmp_path, published_name="demo-0.1.0.neko-plugin")
+    reads = _ready_gate(monkeypatch, tmp_path)
     monkeypatch.setenv("NEKO_PLUGIN_PUBLISH_BUDGET", "1")
     monkeypatch.setattr(tasks.subprocess, "Popen", _blocking_process())
     async with client(app) as http:
@@ -869,7 +864,6 @@ async def test_timeout_after_the_tag_was_pushed_says_the_release_may_follow(
     assert "after tag v0.1.0 was pushed" in finished["message"]
     assert "Notify the Market once it appears" in finished["message"]
     assert reads[-1][1] is True
-    assert {args[-1] for args, _fresh in reads} == {"demo-0.1.0.neko-plugin"}
 
 
 async def test_publish_waits_for_a_precheck_of_the_same_project(
@@ -968,7 +962,7 @@ async def test_request_cancellation_drains_inflight_project_claim(
     monkeypatch.setattr(tasks, "_run_task", worker)
     if operation == "publish":
         task = tasks._Task("cancel-claim-task", project_id, "github")
-        gate = tasks._Gate(isolated_state, isolated_state, "demo", "owner/repo", None, "v1", "demo.neko-plugin")
+        gate = tasks._Gate(isolated_state, isolated_state, "demo", "owner/repo", None, "v1")
         invocation = tasks._queue_publish(task, [], gate, 30)
     else:
         invocation = commands.acquire_project(project_id, "precheck")

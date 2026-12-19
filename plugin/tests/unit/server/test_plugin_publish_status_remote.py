@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import time
+from pathlib import Path
 
 import httpx
 import pytest
 
+from plugin.neko_plugin_cli.templates.generator import PluginSpec, render_release_workflow
 from plugin.server.application import plugin_publish_status as publish_status
 from plugin.utils import github_auth
 from tests.fake_clock import patch_module_clock
@@ -73,10 +76,10 @@ def _serve(monkeypatch, routes):
     return github
 
 
-def _read(head=HEAD, *, package_name='demo.neko-plugin', fresh=False):
+def _read(head=HEAD, *, source_dir=None, fresh=False):
     return asyncio.run(
         publish_status.read_remote_github(
-            'owner/repo', head, 'v1.0.0', 'demo', package_name, fresh=fresh
+            'owner/repo', head, 'v1.0.0', 'demo', source_dir or Path('not-a-clone'), fresh=fresh
         )
     )
 
@@ -140,37 +143,64 @@ def test_release_workflow_uses_the_remote_tag_commit(monkeypatch, local_head):
     assert request.url.params['head_sha'] == HEAD
 
 
-def test_release_requires_downloadable_assets_and_a_matching_tag_run(monkeypatch):
+def test_release_requires_downloadable_assets_and_a_matching_tag_run(monkeypatch, tmp_path):
     asset = {**_asset(ASSETS[0]), 'browser_download_url': ''}
-    _serve(monkeypatch, {**FINAL, RELEASE: _release(asset, *[_asset(n) for n in ASSETS[1:]])})
-    assert _read()['release']['missing_assets'] == [ASSETS[0]]
+    released = _clone_with_release_workflow(tmp_path, '')
+    _serve(monkeypatch, {
+        **FINAL, TAG_REF: _tag_ref(released), RELEASE: _release(asset, *[_asset(n) for n in ASSETS[1:]]),
+    })
+    assert _read(source_dir=tmp_path)['release']['missing_assets'] == [ASSETS[0]]
     _reset()
     _serve(monkeypatch, {**FINAL, RELEASE_WORKFLOW: (200, {'workflow_runs': []}, None)})
     assert _read()['release']['ready'] is False
 
 
-def test_release_is_checked_for_the_package_name_release_yml_sets(monkeypatch):
+def _clone_with_release_workflow(path, package_name):
+    """A clone whose HEAD commit names the package; returns that commit."""
+    def git(*args):
+        return subprocess.run(
+            ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', *args],
+            cwd=path, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    workflow = path / '.github' / 'workflows' / 'release.yml'
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text(
+        render_release_workflow(PluginSpec(plugin_id='demo'), package_name=package_name), encoding='utf-8'
+    )
+    if not (path / '.git').exists():
+        git('init', '-b', 'main')
+    git('add', '-A')
+    git('commit', '-m', package_name or 'default name')
+    return git('rev-parse', 'HEAD')
+
+
+def test_release_is_checked_for_the_package_name_at_its_remote_tag(monkeypatch, tmp_path):
     custom = 'demo-1.0.0.neko-plugin'
-    github = _serve(monkeypatch, {
-        **FINAL, RELEASE: _release(*[_asset(name) for name in (custom, *ASSETS[1:])]),
-    })
-    assert _read()['release']['missing_assets'] == [ASSETS[0]]
-    # Another name is another question, even right after the first answer.
-    first = len(github.requests)
-    assert _read(package_name=custom)['release'] == {
+    released = _clone_with_release_workflow(tmp_path, custom)
+    # Later commits, the working tree and a stale local tag do not rename it.
+    later = _clone_with_release_workflow(tmp_path, 'demo-2.0.0.neko-plugin')
+    subprocess.run(['git', 'tag', 'v1.0.0', later], cwd=tmp_path, check=True, capture_output=True)
+    assets = {**FINAL, TAG_REF: _tag_ref(released)}
+    _serve(monkeypatch, {**assets, RELEASE: _release(*[_asset(name) for name in (custom, *ASSETS[1:])])})
+    assert _read(source_dir=tmp_path)['release'] == {
         'state': 'published', 'missing_assets': [], 'workflow': 'success', 'ready': True,
     }
-    assert len(github.requests) == 2 * first
+    _reset()
+    _serve(monkeypatch, assets)
+    assert _read(source_dir=tmp_path)['release']['missing_assets'] == [custom]
 
 
-def test_an_unreadable_package_name_accepts_whatever_package_the_release_has(monkeypatch):
+def test_a_release_of_a_commit_missing_here_needs_some_package(monkeypatch, tmp_path):
+    _clone_with_release_workflow(tmp_path, 'demo-1.0.0.neko-plugin')
+    # HEAD of FINAL is not a commit of this clone: another one made the Release.
     _serve(monkeypatch, {
         **FINAL, RELEASE: _release(*[_asset(name) for name in ('renamed.neko-plugin', *ASSETS[1:])]),
     })
-    assert _read(package_name=None)['release']['ready'] is True
+    assert _read(source_dir=tmp_path)['release']['ready'] is True
     _reset()
     _serve(monkeypatch, {**FINAL, RELEASE: _release(*[_asset(name) for name in ASSETS[1:]])})
-    assert _read(package_name=None)['release']['missing_assets'] == ['*.neko-plugin']
+    assert _read(source_dir=tmp_path)['release']['missing_assets'] == ['*.neko-plugin']
 
 
 def test_missing_repository_workflow_release_and_tag_are_reported_as_such(monkeypatch):
@@ -350,8 +380,8 @@ def test_concurrent_reads_of_one_release_share_one_set_of_requests(monkeypatch):
 
     async def both():
         return await asyncio.gather(
-            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo', ASSETS[0]),
-            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo', ASSETS[0], fresh=True),
+            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo', Path('not-a-clone')),
+            publish_status.read_remote_github('owner/repo', HEAD, 'v1.0.0', 'demo', Path('not-a-clone'), fresh=True),
         )
 
     first, second = asyncio.run(both())
