@@ -6901,8 +6901,10 @@
     // 后端没有这套接口时一切照旧：存副本失败提示一句，重开退回"请重新定位"。
     const TEMPLATE_LIBRARY_API = '/api/emote-maker/library';
     const builtinTemplates = new Map();
-    // Acknowledgement lasts only for this editor page, including restored templates.
-    let builtinLicenseAcknowledged = false;
+    const BUILTIN_LICENSE_KEY = 'neko-emote-maker-builtin-license';
+    // 与 templates/emote_template_license.html 中的许可修订日期同步。
+    const BUILTIN_LICENSE_VERSION = '2026-11-23';
+    let builtinLicenseAcknowledged = hasAcknowledgedBuiltinLicense();
     let builtinLicensePrompt = null;
     let builtinLicenseStartupPending = false;
     const pendingTemplateWrites = new Map();
@@ -6914,6 +6916,14 @@
 
     function isBuiltinTemplate(key, pkg) {
         return String(key || '').startsWith('builtin:') || builtinTemplates.has(key) || pkg?.source?.builtIn === true;
+    }
+
+    function hasAcknowledgedBuiltinLicense() {
+        try {
+            return localStorage.getItem(BUILTIN_LICENSE_KEY) === BUILTIN_LICENSE_VERSION;
+        } catch (_) {
+            return false;
+        }
     }
 
     function showPendingBuiltinTemplateLicense() {
@@ -6941,6 +6951,9 @@
         builtinLicensePrompt = new Promise((resolve) => {
             const accept = () => {
                 builtinLicenseAcknowledged = true;
+                try {
+                    localStorage.setItem(BUILTIN_LICENSE_KEY, BUILTIN_LICENSE_VERSION);
+                } catch (_) { /* 存储不可用时，本页内的确认仍然有效。 */ }
                 dialog.close();
             };
             acknowledge.addEventListener('click', accept);
