@@ -415,3 +415,68 @@ def test_retired_recent_display_does_not_read_chat_history(local_client):
     result = client.get(f'/api/chat-sync/characters/{UID}/recent-display')
     assert result.status_code == 404
     assert runtime.calls == []
+
+
+def test_cloud_characters_annotates_bound_and_locally_deleted_roles(local_client):
+    """Cloud directory annotations distinguish bound local roles from tombstoned local-deleted roles."""
+    client, runtime = local_client
+    deleted_uid = "e" * 32
+    unbound_uid = "f" * 32
+    runtime.state = SimpleNamespace(
+        binding=lambda _uid: None,
+        bindings=lambda: [
+            {"character_uid": UID, "owner_id": OWNER, "local_deleted_at": None},
+            {"character_uid": deleted_uid, "owner_id": OWNER, "local_deleted_at": 1700000000000},
+        ],
+    )
+    runtime.profiles = SimpleNamespace(
+        cloud_roles=AsyncMock(return_value={"characters": [
+            {"characterSyncId": UID, "displayName": "Neko"},
+            {"characterSyncId": deleted_uid, "displayName": "DeletedLocally"},
+            {"characterSyncId": unbound_uid, "displayName": "CloudOnly"},
+        ]}),
+    )
+    response = client.get("/api/chat-sync/cloud/characters")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {"characters": [
+        {"characterSyncId": UID, "displayName": "Neko", "boundLocally": True, "locallyDeleted": False},
+        {"characterSyncId": deleted_uid, "displayName": "DeletedLocally", "boundLocally": False, "locallyDeleted": True},
+        {"characterSyncId": unbound_uid, "displayName": "CloudOnly", "boundLocally": False, "locallyDeleted": False},
+    ]}
+
+
+def test_delete_cloud_character_enforces_local_access_uid_format_and_error_mapping(local_client):
+    """DELETE /api/chat-sync/cloud/characters/{uid} stays local-only and maps adapter error codes."""
+    client, runtime = local_client
+    cloud_uid = "f" * 32
+    runtime.profiles = SimpleNamespace(
+        delete_cloud_role=AsyncMock(return_value={"characterSyncId": cloud_uid, "deleted": True}),
+    )
+    # Cross-origin request is blocked with 403.
+    blocked = client.delete(
+        f"/api/chat-sync/cloud/characters/{cloud_uid}",
+        headers={"Origin": "https://evil.test"},
+    )
+    assert blocked.status_code == 403
+    assert blocked.headers["Cache-Control"] == "no-store"
+    runtime.profiles.delete_cloud_role.assert_not_awaited()
+
+    # Invalid UID format fails fast with 400.
+    bad = client.delete("/api/chat-sync/cloud/characters/not-a-hex-uid")
+    assert bad.status_code == 400
+    assert bad.json() == {"detail": "invalid_chat_sync_character"}
+    runtime.profiles.delete_cloud_role.assert_not_awaited()
+
+    # Valid unbound deletion succeeds.
+    ok = client.delete(f"/api/chat-sync/cloud/characters/{cloud_uid}")
+    assert ok.status_code == 200
+    assert ok.headers["Cache-Control"] == "no-store"
+    assert ok.json() == {"characterSyncId": cloud_uid, "deleted": True}
+    runtime.profiles.delete_cloud_role.assert_awaited_once_with(cloud_uid)
+
+    # Bound deletion rejection maps to 409.
+    runtime.profiles.delete_cloud_role = AsyncMock(side_effect=ValueError("chat_sync_delete_bound_forbidden"))
+    conflict = client.delete(f"/api/chat-sync/cloud/characters/{UID}")
+    assert conflict.status_code == 409
+    assert conflict.json() == {"detail": "chat_sync_delete_bound_forbidden"}

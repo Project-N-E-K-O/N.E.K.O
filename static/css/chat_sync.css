@@ -151,6 +151,9 @@
 #character-profile-sync-dialog .chat-sync-status:not(:empty) + .chat-sync-role-list { margin-top: 12px; }
 #character-profile-sync-dialog .chat-sync-role-list:empty { display: none; }
 #character-profile-sync-dialog [data-profile-preview] { flex: none; margin-top: 12px; }
+#character-profile-sync-dialog .chat-sync-preview-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+#character-profile-sync-dialog [data-profile-preview] .chat-sync-status + *,
+#character-profile-sync-dialog [data-profile-preview] .chat-sync-preview-actions + .chat-sync-status { margin-top: 10px; }
 @media (max-width: 600px) {
     #character-profile-sync-dialog .chat-sync-versions { grid-template-columns: minmax(0, 1fr); }
     #character-profile-sync-dialog .chat-sync-versions .chat-sync-profile-preview { max-height: 24vh; }
