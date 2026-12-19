@@ -256,7 +256,7 @@
                                 </div>
                                 <div class="group-action-row">
                                     <button id="new-group-btn" class="nk-btn nk-btn--secondary nk-btn--sm group-create-btn" type="button" data-i18n="emoteMaker.newGroupFromCurrent">按当前配置创建组</button>
-                                    <button id="new-group-help" class="group-help" type="button" data-i18n-aria="emoteMaker.newGroupHelpAria" aria-label="按当前配置创建组是什么意思">?</button>
+                                    <button id="new-group-help" class="group-help" type="button" data-i18n-aria="emoteMaker.newGroupHelpAria" aria-label="按当前配置创建组是什么意思"><svg class="nk-icon nk-icon--xs nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg></button>
                                 </div>
                                 <p class="panel-note" data-i18n="emoteMaker.groupContextHint">右键中间的动作列表，就能加入当前组。</p>
                             </div>
@@ -282,10 +282,10 @@
                             <button id="open-state-stage-btn" class="nk-btn nk-btn--tonal pack-editor-button" type="button" data-i18n="emoteMaker.stageOpen">打开进阶设置</button>
                         </div>
 
-                        <label class="select-row" for="pack-name"><span class="select-row-label"><span data-i18n="emoteMaker.packNameLabel">形象包名称</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packNameHint" data-i18n-aria="emoteMaker.packNameHint" aria-label="提示">?</button></span><input id="pack-name" type="text" maxlength="48" autocomplete="off" spellcheck="false"></label>
+                        <label class="select-row" for="pack-name"><span class="select-row-label"><span data-i18n="emoteMaker.packNameLabel">形象包名称</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packNameHint" data-i18n-aria="emoteMaker.packNameHint" aria-label="提示"><svg class="nk-icon nk-icon--xs nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg></button></span><input id="pack-name" type="text" maxlength="48" autocomplete="off" spellcheck="false"></label>
 
                         <label class="select-row" for="pack-format"><span data-i18n="emoteMaker.packFormatLabel">包格式</span><select id="pack-format"><option value="flat" data-i18n="emoteMaker.packFormatFlat">平铺（GIF，通用兼容）</option><option value="layered" data-i18n="emoteMaker.packFormatLayered">分层（多状态，可驱动）</option></select></label>
-                        <label class="select-row" for="pack-priority"><span class="select-row-label"><span data-i18n="emoteMaker.packPriorityLabel">状态优先级</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packPriorityHint" data-i18n-aria="emoteMaker.packPriorityHint" aria-label="提示">?</button></span><select id="pack-priority"><option value="talking" data-i18n="emoteMaker.packPriorityTalking">说话优先（情绪等话说完）</option><option value="emotion" data-i18n="emoteMaker.packPriorityEmotion">情绪优先（说话不覆盖）</option></select></label>
+                        <label class="select-row" for="pack-priority"><span class="select-row-label"><span data-i18n="emoteMaker.packPriorityLabel">状态优先级</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packPriorityHint" data-i18n-aria="emoteMaker.packPriorityHint" aria-label="提示"><svg class="nk-icon nk-icon--xs nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg></button></span><select id="pack-priority"><option value="talking" data-i18n="emoteMaker.packPriorityTalking">说话优先（情绪等话说完）</option><option value="emotion" data-i18n="emoteMaker.packPriorityEmotion">情绪优先（说话不覆盖）</option></select></label>
                         <p class="panel-note" id="pack-status" role="status" aria-live="polite"></p>
                         <div class="pack-actions">
                             <button id="pack-export-btn" class="nk-btn nk-btn--tonal nk-btn--sm tool-button" type="button" data-i18n="emoteMaker.packExportZip">导出形象包</button>

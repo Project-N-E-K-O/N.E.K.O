@@ -55,8 +55,9 @@ function renderMasterForm(master) {
     renameBtn.className = 'btn sm row-action-btn rename-action nk-btn nk-btn--secondary';
     const renameText = window.t ? window.t('character.rename') : '修改名称';
     const renameTitle = window.t ? window.t('character.renameMasterTitle') : '重命名我的档案';
-    renameBtn.innerHTML = '<img src="/static/icons/edit.png" alt="" class="edit-icon" aria-hidden="true">'
-        + ' <span data-i18n="character.rename">' + renameText + '</span>';
+    renameBtn.innerHTML = '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg>'
+        + '<span data-i18n="character.rename">' + renameText + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(renameBtn);
     renameBtn.title = renameTitle;
     renameBtn.setAttribute('aria-label', renameTitle);
     renameBtn.disabled = !hasMasterProfileName;

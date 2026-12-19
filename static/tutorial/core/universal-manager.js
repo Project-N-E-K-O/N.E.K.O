@@ -1791,7 +1791,7 @@ class UniversalTutorialManager {
                 <div class="neko-day1-systray-layout">
                     <div class="neko-day1-systray-media">
                         <div class="neko-day1-systray-location-copy">
-                            <h2 id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '📍 托盘图标位置', macFallback: '📍 菜单栏图标位置' })}</h2>
+                            <h2 id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '托盘图标位置', macFallback: '菜单栏图标位置' })}</h2>
                             <p>${platformEscape({ key: 'tutorial.systray.location.desc', fallback: 'N.E.K.O 的图标会出现在屏幕右下角的系统托盘里，点击一下就能找到它。', macFallback: 'N.E.K.O 的图标位于屏幕顶部的 macOS 菜单栏。' })}</p>
                             <p class="neko-day1-systray-note">${platformEscape({ key: 'tutorial.systray.location.note', fallback: '如果看不到，可以先展开托盘的小箭头，查看全部图标。', macFallback: '在顶部菜单栏找到图中的 N.E.K.O 图标。' })}</p>
                         </div>
@@ -1802,7 +1802,7 @@ class UniversalTutorialManager {
                     </div>
                     <div class="neko-day1-systray-content">
                         <section class="neko-day1-systray-menu" aria-labelledby="neko-day1-systray-menu-title">
-                            <h3 id="neko-day1-systray-menu-title">${platformEscape({ key: 'tutorial.systray.menu.title', fallback: '📋 托盘菜单', macFallback: '📋 菜单栏菜单' })}</h3>
+                            <h3 id="neko-day1-systray-menu-title">${platformEscape({ key: 'tutorial.systray.menu.title', fallback: '托盘菜单', macFallback: '菜单栏菜单' })}</h3>
                             <p>${platformEscape({ key: 'tutorial.systray.menu.desc', fallback: '右键点击系统托盘（见上一步提示）中的 N.E.K.O 图标即可打开菜单。以下是一些常用功能：', macFallback: '点击菜单栏中的 N.E.K.O 图标即可打开菜单。以下是一些常用功能：' })}</p>
                             <div class="neko-day1-systray-menu-panel">
                                 <div class="neko-day1-systray-menu-item">

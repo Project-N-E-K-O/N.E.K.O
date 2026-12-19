@@ -2053,20 +2053,36 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
     page.clock.pause_at((page.evaluate("Date.now()") + 1000) / 1000)
     page.evaluate("""() => {
         window.hissFrames = 0;
+        // art.src names the hiss before its image has loaded; until then the last idle frame stays
+        // painted, and some idle frames end on the same row as a hiss frame. The swap brings a new canvas.
+        const idleCanvas = layer.querySelector('canvas');
+        window.hissCanvas = () => {
+            const canvas = layer.querySelector('canvas');
+            return art.src.includes('cat1-hiss.webp') && art.hasAttribute('data-neko-cat-frame-rendered') &&
+                canvas !== idleCanvas ? canvas : null;
+        };
         new MutationObserver(() => {
-            if (art.src.includes('cat1-hiss.webp') && art.hasAttribute('data-neko-cat-frame-rendered')) {
-                hissFrames++;
-            }
+            if (hissCanvas()) hissFrames++;
         }).observe(art, {attributes: true, attributeFilter: ['data-neko-cat-frame-rendered']});
     }""")
+    # Hold the hiss image back to cover the moment between the request and its first frame.
+    held_images = []
+    release_images = False
+
+    def hold_hiss_image(route):
+        if release_images:
+            route.fallback()
+        else:
+            held_images.append(route)
+
+    page.route("https://neko.test/static/assets/**/cat-idle-cat1-hiss.webp*", hold_hiss_image)
     assert page.evaluate("NekoCatIdlePresentation.requestCat1Hiss()")
     # Sample the decoded image, independently of its registered collision bounds.
     page.evaluate("""() => {
         window.hissSample = () => {
-            const canvas = layer.querySelector('canvas');
+            const canvas = hissCanvas();
             const path = layer.querySelector('path');
-            if (!canvas || !path || !art.src.includes('cat1-hiss.webp') ||
-                !art.hasAttribute('data-neko-cat-frame-rendered')) return null;
+            if (!canvas || !path) return null;
             const {width, height} = canvas;
             const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
             let i = pixels.length - 1;
@@ -2080,6 +2096,15 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
     # The asset alternates 40/50 ms frames. Let ImageDecoder finish the
     # previous paint before advancing the clock by another frame.
     frame_ms = 50
+    page.wait_for_function("art.src.includes('cat1-hiss.webp')")
+    for _ in range(4):
+        page.clock.run_for(frame_ms)
+        assert page.evaluate("[hissFrames, hissSample()]") == [0, None]
+    release_images = True
+    for route in held_images:
+        route.fallback()
+    # Loading takes real time, so finish it before spending the action's fake time.
+    page.wait_for_function("art.complete && art.naturalWidth")
     previous = 0
     for raw_bottom in (245, 231, 245):
         for _ in range(6000 // frame_ms):

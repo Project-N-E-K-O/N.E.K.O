@@ -392,6 +392,19 @@ jobs:
         with:
           python-version: '3.11'
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/app-shell/package-lock.json
+
+      # The page loads its scripts from static/dist/app-shell, which is not in the repository.
+      - name: Build app-shell bundles
+        working-directory: frontend/app-shell
+        run: |
+          npm ci
+          npm run build
+
       - name: Install locked browser test dependencies
         run: |
           python - <<'PY'
@@ -518,6 +531,13 @@ jobs:
         with:
           node-version: '22'
 
+      # The pages load scripts from static/dist/app-shell, which is not in the repository.
+      - name: Build app-shell bundles
+        working-directory: frontend/app-shell
+        run: |
+          npm ci
+          npm run build
+
       - name: Install Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死：npm ci 与
         # npx --no-install 读的是同一份 node_modules，不会对不上。
@@ -612,6 +632,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+
+      # The pages load scripts from static/dist/app-shell, which is not in the repository.
+      - name: Build app-shell bundles
+        working-directory: frontend/app-shell
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed ($LASTEXITCODE)." }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "App-shell build failed ($LASTEXITCODE)." }
 
       - name: Install isolated fixed Electron test runtime
         shell: pwsh

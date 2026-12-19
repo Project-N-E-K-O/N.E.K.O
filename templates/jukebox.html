@@ -252,7 +252,7 @@
             function syncNoticePreview() {
                 var previewEl = container.querySelector('.jukebox-notice-preview');
                 if (!previewEl) return;
-                var noticeItems = container.querySelectorAll('.jukebox-notice .jukebox-notice-item');
+                var noticeItems = container.querySelectorAll('.jukebox-notice .jukebox-notice-text');
                 var firstItem = noticeItems[0] || null;
                 var rawText = firstItem ? firstItem.textContent : '';
                 if (typeof window.t === 'function') {
@@ -268,7 +268,7 @@
                         }
                     }
                 }
-                var previewText = String(rawText || '').trim().replace(/^[^\p{L}\p{N}]+/u, '').trim();
+                var previewText = String(rawText || '').trim();
                 previewEl.textContent = previewText || (typeof window.t === 'function' ? window.t('Jukebox.ready', '准备就绪') : '准备就绪');
             }
 

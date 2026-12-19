@@ -3159,9 +3159,9 @@ Object.assign(window.Jukebox, {
     }
 
     // --- Notice ---
-    var notices = c.querySelectorAll('.jukebox-notice-item');
-    if (notices[0]) notices[0].textContent = window.t('Jukebox.noticeDance', '💃 伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动');
-    if (notices[1]) notices[1].textContent = window.t('Jukebox.noticeMusic', '⚠️ 当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入');
+    var notices = c.querySelectorAll('.jukebox-notice-text');
+    if (notices[0]) notices[0].textContent = window.t('Jukebox.noticeDance', '伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动');
+    if (notices[1]) notices[1].textContent = window.t('Jukebox.noticeMusic', '当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入');
 
     // --- Table headers ---
     var ths = c.querySelectorAll('.jukebox-table thead th');

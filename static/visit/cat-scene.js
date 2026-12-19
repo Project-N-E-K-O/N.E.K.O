@@ -228,10 +228,12 @@
     scene.returnButton = makeElement('button', 'neko-visit-cat-return nk-btn nk-btn--secondary nk-btn--sm');
     scene.returnButton.type = 'button';
     scene.returnButton.setAttribute('data-visit-cat-return', '');
-    var returnIcon = makeElement('span', 'neko-visit-cat-return-icon');
-    returnIcon.setAttribute('aria-hidden', 'true');
+    // The home page loads the icon registry before this script; without it the button keeps its label only.
+    var icons = global.NekoIcons;
+    if (icons && typeof icons.create === 'function') {
+      scene.returnButton.appendChild(icons.create('return', { className: 'nk-icon--sm neko-visit-cat-return-icon' }));
+    }
     var returnLabel = makeElement('span', '', t('visit.catScene.returnModel', '返回模型'));
-    scene.returnButton.appendChild(returnIcon);
     scene.returnButton.appendChild(returnLabel);
     scene.returnButton.addEventListener('click', function () { requestModelReturn(); });
     header.appendChild(meta);

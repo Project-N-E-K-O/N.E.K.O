@@ -113,7 +113,8 @@ body.nk-standalone-page .nk-page-header {
   justify-content: space-between;
   gap: var(--nk-s-4);
   min-height: 58px;
-  padding: 12px 24px;
+  /* 顶上比底下多 1px：底边线占掉 1px，剩下的内容高是偶数（32px），30px、32px 的按钮居中才落在整像素上，不发糊 */
+  padding: 13px 24px 12px;
   background: var(--nk-page-sky-layers);
   background-blend-mode: normal, multiply, normal;
   border-bottom: 1px solid var(--nk-line);
@@ -245,7 +246,7 @@ body.nk-standalone-page .neko-window-controls .close-page-btn:focus-visible {
 
 @media (max-width: 520px) {
   body.nk-standalone-page .nk-page-header {
-    padding: 10px 14px;
+    padding: 11px 14px 10px;
     gap: var(--nk-s-2);
   }
 

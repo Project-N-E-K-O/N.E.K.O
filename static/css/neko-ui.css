@@ -919,7 +919,7 @@ body.nk-standalone-page,
      --nk-sticker-hover  宿主悬停时的透明度。默认晴窗 .35、星辉 .45
    两种摆法：
      .nk-sticker--corner  贴在卡片右上角。卡片自己要 position: relative（或别的定位），再加 nk-sticker-host，悬停时贴纸亮一档、放大一点
-     .nk-sticker--stage   空状态、页头里的大号，留在文档流里 */
+     .nk-sticker--stage   空状态、页头里的大号，留在文档流里。画面本来偏右（给卡片右上角画的），这里按每款量好的数挪回正中 */
 .nk-sticker {
   --nk-sticker-day-mix: clamp(0, calc(var(--nk-refract-opacity, 0) / .78), 1);
   --nk-sticker-o-rest: var(--nk-sticker-rest, calc(.31 - var(--nk-sticker-day-mix) * .075));
@@ -978,6 +978,7 @@ body.nk-standalone-page,
   --nk-sticker-o-rest: var(--nk-sticker-rest, var(--nk-sticker-o-hover));
   width: var(--nk-sticker-w, 132px);
 }
+.nk-sticker--stage > .nk-sticker__svg { translate: var(--nk-sticker-center, none); }
 @media (prefers-reduced-motion: reduce) {
   .nk-sticker, .nk-sticker__svg { transition: none; }
   .nk-sticker-host:hover > .nk-sticker--corner { transform: none; }

@@ -1406,6 +1406,12 @@ body {
   font: var(--nk-type-row);
 }
 
+.silence-success-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .silence-md5 {
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);

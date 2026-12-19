@@ -680,12 +680,75 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .card-avatar-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--nk-s-1);
+  box-sizing: border-box;
+  width: 100%;
   padding: var(--nk-s-2);
   text-align: center;
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
   color: var(--nk-ink-3);
 }
+
+.card-avatar-placeholder > .nk-sticker {
+  --nk-sticker-w: 112px;
+  --nk-sticker-rest: calc(.62 + var(--nk-sticker-day-mix) * .04);
+}
+
+/* 空相片（empty-photo.js）。晴窗是调淡的平涂，星辉是细线；--ep-day 晴窗 1、星辉 0，和贴纸用同一个量分，别的配色跟着自己建在哪一边走。
+   每个颜色写成 color-mix(晴窗的 , 星辉的)，都从样式库的变量来 */
+.empty-photo {
+  --ep-day: clamp(0, calc(var(--nk-refract-opacity, 0) / .78), 1);
+  --ep-on-day: calc(var(--ep-day) * 100%);
+  --ep-paper: var(--nk-surface-solid);
+  --ep-line: color-mix(in srgb, var(--nk-icon) calc(100% - var(--ep-day) * 68%), var(--ep-paper));
+  --ep-accent: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 88%, var(--ep-paper)) var(--ep-on-day), var(--nk-lit-a));
+  position: relative;
+  flex: 0 1 auto;
+  width: min(150px, 100%);
+  min-height: 0;
+  aspect-ratio: 168 / 172;
+  pointer-events: none;
+}
+
+.empty-photo > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; stroke-linecap: round; stroke-linejoin: round; }
+
+.ep-paper { fill: color-mix(in srgb, var(--nk-icon) calc(8% - var(--ep-day) * 8%), var(--ep-paper)); stroke: color-mix(in srgb, var(--nk-line-strong) calc(80% - var(--ep-day) * 42%), var(--ep-paper)); stroke-width: 1.2; }
+.ep-shadow { fill: color-mix(in srgb, var(--nk-pink) calc(24% + var(--ep-day) * 22%), var(--ep-paper)); }
+.ep-sky-top { stop-color: color-mix(in srgb, var(--nk-lit-a) calc(var(--ep-day) * 17%), var(--ep-paper)); }
+.ep-sky-mid { stop-color: color-mix(in srgb, var(--nk-lit-a) calc(var(--ep-day) * 8%), var(--ep-paper)); }
+.ep-sky-low { stop-color: color-mix(in srgb, var(--nk-pink) calc(16% + var(--ep-day) * 6%), var(--ep-paper)); }
+
+.ep-hair-top { stop-color: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-a) 44%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 10%, var(--ep-paper))); }
+.ep-hair-low { stop-color: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-b) 64%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 8%, var(--ep-paper))); }
+.ep-hair, .ep-hair-back { fill: var(--ep-hair); stroke: color-mix(in srgb, transparent var(--ep-on-day), var(--nk-icon)); stroke-width: 1; }
+.ep-hair-back { filter: brightness(.965); }
+.ep-strand, .ep-shine { fill: none; stroke: color-mix(in srgb, var(--ep-paper) var(--ep-on-day), var(--nk-icon)); }
+.ep-strand { stroke-opacity: .45; stroke-width: .85; }
+.ep-shine { stroke-opacity: calc(.16 + var(--ep-day) * .64); stroke-width: 2.6; }
+
+.ep-skin { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 4%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 18%, var(--ep-paper))); }
+.ep-neck { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 12%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 14%, var(--ep-paper))); }
+.ep-skin, .ep-neck { stroke: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-b) 40%, var(--ep-paper)) var(--ep-on-day), var(--nk-icon)); stroke-width: .8; }
+.ep-cloth { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-a) 12%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 14%, var(--ep-paper))); stroke: var(--ep-line); stroke-width: .9; }
+.ep-bow { fill: color-mix(in srgb, var(--nk-icon) calc(22% - var(--ep-day) * 22%), var(--ep-paper)); stroke: var(--ep-line); stroke-width: .9; }
+.ep-fold { fill: none; stroke: var(--ep-line); stroke-width: .8; }
+.ep-ear { fill: color-mix(in srgb, var(--nk-pink) 34%, var(--ep-paper)); }
+
+.ep-eye, .ep-lash { fill: none; stroke: color-mix(in srgb, color-mix(in srgb, var(--nk-icon) 82%, var(--ep-paper)) var(--ep-on-day), var(--nk-ink)); }
+.ep-eye { stroke-width: 1.5; }
+.ep-lash { stroke-width: 1.1; }
+.ep-mouth { fill: none; stroke: color-mix(in srgb, var(--nk-pink) 86%, var(--nk-ink)); stroke-width: 1.2; }
+.ep-blush { fill: var(--nk-pink); opacity: .45; }
+.ep-rose { fill: color-mix(in srgb, var(--nk-pink) 74%, var(--ep-paper)); }
+.ep-rose-line { fill: none; stroke: var(--ep-paper); stroke-width: .8; }
+.ep-clip { fill: none; stroke: var(--ep-accent); stroke-width: 1.7; }
+.ep-star { fill: var(--ep-accent); }
+.ep-star-far { fill: color-mix(in srgb, var(--nk-lit-a) calc(70% - var(--ep-day) * 12%), var(--ep-paper)); }
+.ep-rule { fill: none; stroke: color-mix(in srgb, var(--nk-line-strong) 42%, var(--ep-paper)); stroke-width: 1.2; }
 
 .card-header-row {
   display: flex;
@@ -1226,6 +1289,20 @@ body.nk-standalone-page.character-card-manager-page {
 .catgirl-panel-card-image:focus-within .catgirl-panel-card-actions {
   opacity: 1;
   transform: translateY(0);
+}
+
+/* 窄窗口的封面矮，字又可能排到三行：先把字放全，剩多高相片就缩到多高 */
+.catgirl-panel-card-image .card-avatar-placeholder {
+  max-height: 100%;
+}
+
+/* 两颗按钮出来时正好盖在「暂未设置卡面」上，字先让开 */
+.catgirl-panel-card-image .card-avatar-placeholder > [data-i18n] {
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.catgirl-panel-card-image:is(:hover, :focus-within) .card-avatar-placeholder > [data-i18n] {
+  opacity: 0;
 }
 
 .catgirl-panel-card-action.nk-btn {
@@ -2465,13 +2542,15 @@ body.nk-standalone-page.character-card-manager-page {
   border: 1px solid var(--nk-edge);
   background: var(--nk-surface-2);
   color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xs);
-  font-weight: 500;
-  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.language-preference-help-button > .nk-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .language-preference-tooltip {
@@ -2970,6 +3049,40 @@ body.nk-standalone-page.character-card-manager-page {
   margin-top: var(--nk-s-2);
 }
 
+/* 标签区：标签自己会折行，只有一个标签比整行还宽时才要左右滚，两颗钮那时才出来 */
+.character-card-tags-scroll-shell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: var(--nk-s-2);
+}
+
+.character-card-tags-scroll-shell .tags-container {
+  margin-top: 0;
+}
+
+#character-card-tags-wrapper {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tag-scroll-button.nk-iconbtn {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.tag-scroll-button.is-hidden {
+  display: none;
+}
+
+.tag-scroll-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .tag {
   display: inline-flex;
   align-items: center;
@@ -3272,6 +3385,13 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink-2);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ccm-modal-warning-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--nk-warn);
 }
 
 .ccm-modal-accent-hint {
@@ -3821,12 +3941,21 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .card-companion-bubble-system {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
   align-self: center;
   padding: 4px 10px;
   border-radius: var(--nk-r-pill);
   background: var(--nk-surface-sunken);
   color: var(--nk-ink-2);
   font: var(--nk-type-note);
+}
+
+/* 图标对着第一行字的中线：盒子高取一行的行高，图标在里面居中 */
+.card-companion-bubble-system > .nk-icon,
+.ccm-modal-warning-line > .nk-icon {
+  height: 1lh;
 }
 
 .card-companion-bubble-system.card-companion-error {
@@ -3850,6 +3979,9 @@ body.nk-standalone-page.character-card-manager-page {
 
 .card-companion-chip,
 .card-companion-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   appearance: none;
   padding: 4px 10px;
   border-radius: var(--nk-r-pill);
@@ -4105,6 +4237,12 @@ body.nk-standalone-page.character-card-manager-page {
   /* 悬停时封面上要放下「模型设置」「编辑卡面」两颗按钮，不能再窄 */
   .catgirl-panel-card-image {
     width: 96px;
+  }
+
+  /* 长的语言在这么小的封面里要排三四行，字收紧一点，高度留给相片 */
+  .catgirl-panel-card-image .card-avatar-placeholder {
+    padding: var(--nk-s-1);
+    line-height: 1.25;
   }
 
   .catgirl-panel-card-action.nk-btn {

@@ -476,8 +476,8 @@ Object.assign(window.Jukebox, {
         </div>
       </div>
       <div class="jukebox-notice">
-        <div class="jukebox-notice-item">${window.t('Jukebox.noticeDance', '💃 伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动')}</div>
-        <div class="jukebox-notice-item">${window.t('Jukebox.noticeMusic', '⚠️ 当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入')}</div>
+        <div class="jukebox-notice-item">${Jukebox.iconSvg('info')}<span class="jukebox-notice-text">${window.t('Jukebox.noticeDance', '伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动')}</span></div>
+        <div class="jukebox-notice-item">${Jukebox.iconSvg('warning')}<span class="jukebox-notice-text">${window.t('Jukebox.noticeMusic', '当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入')}</span></div>
       </div>
       <div class="jukebox-content">
         <table class="jukebox-table">
@@ -1347,9 +1347,22 @@ Object.assign(window.Jukebox, {
       }
 
       .jukebox-notice-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
         padding: 2px 0;
         min-width: 0;
         overflow-wrap: anywhere;
+      }
+
+      /* 图标对着第一行字的中线：盒子高取一行的行高，图标在里面居中 */
+      .jukebox-notice-item > .nk-icon {
+        width: 16px;
+        height: 1lh;
+      }
+
+      .jukebox-notice-text {
+        min-width: 0;
       }
 
       .jukebox-settings {
