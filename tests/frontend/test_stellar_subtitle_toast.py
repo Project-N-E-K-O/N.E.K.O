@@ -972,15 +972,17 @@ def test_toast_window_nts_override_and_interactions(page: Page):
     assert styled["symbolStroke"] == "rgb(180, 70, 210)"
 
     # Dismiss 1st -> 2nd shows "下一个" because 3rd is queued
-    page.click("#prominent-notice-overlay button")
-    # The leaving overlay keeps taking clicks until the script removes it and hands over to the next notice
-    leaving = page.evaluate(
-        """() => {
+    # The leaving overlay keeps taking clicks until the script removes it and hands over to the next notice.
+    # Read it inside the click itself: the overlay only lives for another 200 ms.
+    page.evaluate(
+        """() => document.addEventListener('click', () => {
             const overlay = document.querySelector('#prominent-notice-overlay.is-leaving');
-            return overlay && [getComputedStyle(overlay).pointerEvents, overlay.contains(document.elementFromPoint(5, 5))];
-        }"""
+            window.__leaving = overlay
+                && [getComputedStyle(overlay).pointerEvents, overlay.contains(document.elementFromPoint(5, 5))];
+        }, { once: true })"""
     )
-    assert leaving == ["auto", True]
+    page.click("#prominent-notice-overlay button")
+    assert page.evaluate("() => window.__leaving") == ["auto", True]
     page.wait_for_timeout(260)
     assert page.locator(".prominent-notice-title").text_content() == "第二条"
     assert page.locator("#prominent-notice-overlay button").text_content().strip() == "下一个"
