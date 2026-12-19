@@ -519,12 +519,24 @@ class SessionShutdownCoordinator(SessionCollaborator):
         await host.send_session_ended_by_server()
         return detached.is_current(host)
 
-    async def finish_listener_timeout(self, owner: SessionIdentity, listener, error: Exception) -> None:
+    def owns_stopping_listener(self, owner: SessionIdentity, listener, *, operation) -> bool:
+        """A new start or an accepted retirement can reserve the slot before detaching it."""
+        host = self._host
+        record = host._connection_record(owner.session)
+        return (
+            owner.is_current(host)
+            and host.is_active
+            and host.message_handler_task is listener
+            and host._start_operation is operation
+            and (record is None or not record.retired)
+        )
+
+    async def finish_listener_timeout(self, owner: SessionIdentity, listener, error: Exception, *, operation) -> None:
         """Recover from a stalled final swap without taking over a successor's client."""
         host = self._host
 
         def still_current():
-            return owner.is_current(host) and host.message_handler_task is listener
+            return self.owns_stopping_listener(owner, listener, operation=operation)
 
         async def close_after_exit():
             # A final swap must let the old recv() exit before the close handshake.
@@ -533,6 +545,9 @@ class SessionShutdownCoordinator(SessionCollaborator):
             except (asyncio.CancelledError, Exception):
                 pass
             if owner.session is None or host.session is owner.session:
+                return
+            record = host._connection_record(owner.session)
+            if record is not None and record.retired:
                 return
             if getattr(owner.session, "_connection_generation", None) != owner.connection_generation:
                 return
@@ -556,7 +571,13 @@ class SessionShutdownCoordinator(SessionCollaborator):
                 host.session = None
                 host.message_handler_task = None
                 set_manager_session_active(host, False)
-            self.retain_swap_task(asyncio.create_task(close_after_exit()))
+                set_manager_session_ready(host, False)
+            # A different installed client can leave us its detached predecessor.
+            # A reservation or retirement still owning that client cannot.
+            record = host._connection_record(owner.session)
+            if (host.session is not owner.session and host._start_operation is operation
+                    and (record is None or not record.retired)):
+                self.retain_swap_task(asyncio.create_task(close_after_exit()))
 
     def start_replacement_close(self, session, close_tasks: dict[int, asyncio.Task]) -> asyncio.Task:
         """Each swap owns one close per candidate, including repeated error paths."""

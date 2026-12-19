@@ -2580,6 +2580,43 @@ class LifecycleMixin:
             # Restoration is best-effort; queue accounting must never interrupt abort cleanup.
             logger.warning(f"Final Swap Sequence: failed to restore undelivered passive callbacks: {e}")
 
+    async def _finish_interrupted_listener_stop(
+        self, owner: SessionIdentity, listener, *, operation, deadline, candidate_close,
+    ) -> None:
+        """Settle an interrupted, pre-promotion listener stop within its original budget."""
+        # A multimodal handoff can cancel a speculative swap and then fail
+        # before it publishes a client. The old receiver must finish unwinding
+        # before we can decide whether to resume that connection.
+        waiting = {listener}
+        if candidate_close is not None:
+            waiting.add(candidate_close)
+        try:
+            await asyncio.wait(waiting, timeout=max(0.0, deadline - asyncio.get_running_loop().time()))
+        finally:
+            # A further cancel must not leave an active client with a dead
+            # receiver. Check all ownership before touching the shared slot.
+            if listener.done() and not listener.cancelled():
+                listener.exception()
+            shutdown = self.session_shutdown_coordinator
+            if shutdown.owns_stopping_listener(owner, listener, operation=operation):
+                if not listener.done():
+                    # Keep the existing close-after-recv ordering. Even a slow
+                    # status send must not extend this cancellation's deadline.
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await shutdown.finish_listener_timeout(
+                                owner, listener, TimeoutError("interrupted listener stop"), operation=operation,
+                            )
+                    except TimeoutError:
+                        pass
+                elif self._swap_session_is_dead(owner.session):
+                    self.session = None
+                    self.message_handler_task = None
+                    set_manager_session_active(self, False)
+                    set_manager_session_ready(self, False)
+                elif hasattr(owner.session, "handle_messages"):
+                    self.message_handler_task = asyncio.create_task(owner.session.handle_messages())
+
     async def _perform_final_swap_sequence(self):
         """[Hot-swap related] Perform the final swap sequence"""
         logger.info("Final Swap Sequence: Starting...")
@@ -2644,6 +2681,7 @@ class LifecycleMixin:
         try:
             new_session = None  # Initialize early for safe except access; actual assignment occurs in PERFORM ACTUAL HOT SWAP.
             voice_handoff_ticket = None
+            interrupted_listener_stop = False
             old_listener_cancel_timed_out = False  # Old-listener cancellation-timeout flag for except's fail-close decisions.
             timed_out_audio_generation = None
             # References to _selected entries injected into pending_session (still queued in place until
@@ -3009,6 +3047,7 @@ class LifecycleMixin:
             old_main_message_handler_task = self.message_handler_task
             self._init_session_lifecycle_state()
             old_owner = SessionIdentity.capture(self, old_main_session)
+            listener_operation = self._start_operation
 
             begin_voice_handoff = getattr(
                 self,
@@ -3170,6 +3209,7 @@ class LifecycleMixin:
                 try:
                     # wait_for would join cancellation indefinitely if recv() ignored it.
                     listener_timeout = getattr(self, "_core_voice_listener_cancel_timeout_s", 2.0)
+                    listener_deadline = asyncio.get_running_loop().time() + listener_timeout
                     if voice_handoff_ticket is not None:
                         listener_timeout = min(
                             listener_timeout,
@@ -3205,8 +3245,10 @@ class LifecycleMixin:
                     # the outer CancelledError handler closes new_session and resets state.
                     _swap_task = asyncio.current_task()
                     if _swap_task is not None and _swap_task.cancelling() > 0:
-                        if voice_handoff_ticket is None and not old_main_message_handler_task.done():
-                            old_main_message_handler_task.cancel()
+                        if voice_handoff_ticket is None:
+                            interrupted_listener_stop = True
+                            if not old_main_message_handler_task.done():
+                                old_main_message_handler_task.cancel()
                         raise
                 except Exception as e:
                     if voice_handoff_ticket is not None:
@@ -3657,6 +3699,17 @@ class LifecycleMixin:
                         voice_handoff_ticket,
                         reason="final_swap_cancelled",
                     )
+            if interrupted_listener_stop:
+                # Register the private candidate before another cancel can land.
+                # No callback or queued extra has been consumed at this point.
+                candidate_close = None
+                if new_session is not None and new_session is not self.session:
+                    candidate_close = shutdown.start_replacement_close(new_session, replacement_closes)
+                await self._finish_interrupted_listener_stop(
+                    old_owner, old_main_message_handler_task, operation=listener_operation,
+                    deadline=listener_deadline, candidate_close=candidate_close,
+                )
+                return
             # After self.pending_session = None, only a local variable holds new_session.
             # If swap is canceled before promotion, _cleanup_pending_session_resources no longer owns it;
             # close manually here to prevent WebSocket leaks.
@@ -3704,7 +3757,9 @@ class LifecycleMixin:
                         reason="final_swap_failed",
                     )
             if old_listener_cancel_timed_out:
-                await shutdown.finish_listener_timeout(old_owner, old_main_message_handler_task, e)
+                await shutdown.finish_listener_timeout(
+                    old_owner, old_main_message_handler_task, e, operation=listener_operation,
+                )
                 return
             if timed_out_audio_generation is not None:
                 # We detached this generation's audio session under the swap
