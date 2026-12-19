@@ -7,6 +7,8 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+import regex
+
 from config.prompts.prompts_watch_together import WATCH_TOGETHER_CAPTION_DIRECTOR
 from utils.tokenize import _INTRA_WORD_CHARS, atruncate_to_tokens
 
@@ -37,11 +39,15 @@ def _words(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
+# Unicode SA scripts have no reliable word breaks from spaces alone. Use the
+# property of one letter to allow a short excerpt without guessing its words.
+_COMPLEX_CONTEXT = regex.compile(r"\p{Line_Break=Complex_Context}")
+
+
 def _word_char(char: str) -> bool:
-    # Include uncased alphabets, but allow short excerpts within Han, kana
-    # and Hangul runs. Full-width Latin letters and digits still form tokens.
-    return (char.isdecimal() or char == "_" or unicodedata.category(char).startswith("M")
-            or (char.isalpha() and unicodedata.east_asian_width(char) not in ("W", "H")))
+    if char.isalpha():
+        return unicodedata.east_asian_width(char) not in ("W", "H") and not _COMPLEX_CONTEXT.fullmatch(char)
+    return char.isdecimal() or char == "_" or unicodedata.category(char).startswith("M")
 
 
 def _numeric_separator(text: str, pos: int) -> bool:
@@ -61,7 +67,7 @@ def _cuts_token(text: str, at: int) -> bool:
     if at == 0 or at == len(text):
         return False
     left, right = text[at - 1], text[at]
-    if _word_char(left) and _word_char(right):
+    if unicodedata.category(right).startswith("M") or (_word_char(left) and _word_char(right)):
         return True
     if right.isdecimal() and unicodedata.normalize("NFKC", left) in "+-−":
         return at == 1 or not text[at - 2].isdecimal()

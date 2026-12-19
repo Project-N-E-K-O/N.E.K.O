@@ -342,6 +342,10 @@ async def test_literal_quote_boundary(monkeypatch, caption, quote, accepted):
 
 
 @pytest.mark.parametrize("caption,quote,accepted", [
+    ("เห็นแมวแล้ว", "แมว", True), ("ເຫັນແມວແລ້ວ", "ແມວ", True),
+    ("เห็นแมวนี้", "แมวน", False), ("เห็นแมวนี้", "แมวนี้", True),
+    ("वह कमल है", "मल", False), ("वह कमल है", "कमल", True),
+    ("Cafe\u0301 noir", "Cafe", False), ("Cafe\u0301 noir", "Cafe\u0301", True),
     ("ابتسم أحمد.", "حمد", False), ("ابتسم أحمد.", "أحمد", True),
     ("أحمد ثم حمد.", "حمد", True), ("אביבה הגיעה", "אביב", False),
     ("Ａｎｎａ says hi.", "Ａｎｎ", False), ("新しい朝に", "しい朝", True),
