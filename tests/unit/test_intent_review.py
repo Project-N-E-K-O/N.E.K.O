@@ -34,15 +34,18 @@ async def test_unknown_turn_does_not_cancel_or_expose_pending_review(create):
     owner.manager.session = object()
     try:
         first, ask = _ask(owner, "这一盘通常十二分钟，不过再有五分钟我就得去开会。")
+        assert not ask.focus and ask.event is None
         result = await ask.apply("review_time", {"minutes": 12, "leave_in": 5}, "request")
         assert "300" in result and "12" in result
         item = host.last
         assert "advice" not in json.loads(first())
         blank, unknown = _ask(owner, "嗯……")
         assert "review_follow" in unknown.options
+        assert unknown.focus and unknown.event is not None
         assert first() is None and blank() is None
         assert host.last is item and host.valid(item)
         again, current = _ask(owner, "所以你权衡后的主意是？")
+        assert current.event == unknown.event
         assert await unknown.apply("review_withdraw", {}, "request") is None
         await current.apply("review_follow", {}, "request")
         assert host.last is item
@@ -55,7 +58,8 @@ async def test_unknown_turn_does_not_cancel_or_expose_pending_review(create):
         await withdraw.apply("review_withdraw", {}, "request")
         assert not host.last and not host.read(item)
         assert stop() is None and again() is None
-        assert "review_follow" not in _ask(owner, "那你说呢？")[1].options
+        _, after = _ask(owner, "那你说呢？")
+        assert "review_follow" not in after.options and after.event is None
     finally:
         release.set()
 

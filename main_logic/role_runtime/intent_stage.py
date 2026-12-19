@@ -122,4 +122,8 @@ def capture(turn: Turn) -> Offer | None:
             return None
         return _receipt(_language(owner), work.kind, action, args, facts)
 
-    return Offer(options, context, apply, slots)
+    # Time accrual and switching back to this desk do not change the user's decision.
+    event = None
+    if goal.pending:
+        event = (goal.work_id, goal.version, work.budget.revision if work.budget else None)
+    return Offer(options, context, apply, slots, focus=True, event=event)

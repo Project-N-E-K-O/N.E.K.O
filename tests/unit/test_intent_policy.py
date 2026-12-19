@@ -25,8 +25,8 @@ def scene(monkeypatch):
     desk = SimpleNamespace(mode="work", timer=timer, revision=1, quiet=False, _work_input=None,
                            can_leave_work=lambda: timer.bookmark is None,
                            input_for=lambda turn: object())
-    draft = SimpleNamespace(kind="cover", goal=SimpleNamespace(stage=2, target=3, pending=True),
-                            complete=False, budget=SimpleNamespace(minutes=10))
+    goal = SimpleNamespace(stage=2, target=3, pending=True, work_id="draft", version=1)
+    draft = SimpleNamespace(kind="cover", goal=goal, complete=False, budget=SimpleNamespace(minutes=10, revision="v1"))
     studio = SimpleNamespace(desk=desk, _closed=False, shown_cover=lambda turn: None,
                              preference_view=lambda: PreferenceView({}, None),
                              last_cover_state=lambda: (None, None), settled_draft=lambda: draft)
@@ -34,7 +34,7 @@ def scene(monkeypatch):
     view = SimpleNamespace(selection=1, reader=lambda *args, **kw: lambda: "seen")
     reviews = SimpleNamespace(input_epoch=object(), resolvers={"appointment": object(), "stage_time": object()},
                               selected=lambda turn: SimpleNamespace(purpose="appointment"), last=object(),
-                              valid=lambda item: True)
+                              valid=lambda item: True, last_question=lambda purpose: None)
     monkeypatch.setattr(intent_review.stage_time, "issue", lambda *args, **kw: object())
     games = SimpleNamespace(ingress=None, guess=SimpleNamespace(conflict=True),
                             handbook=SimpleNamespace(target=lambda *args: (1, (), "mark", None, None, "open")))

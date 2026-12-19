@@ -63,4 +63,7 @@ def capture(turn: Turn) -> Offer | None:
         minutes, seconds = divmod(int(fact["last_reported_video_position_s"]), 60)
         return f"⏱ {minutes:02d}:{seconds:02d}"
 
-    return Offer(options, "", apply)
+    # Both players bind a readable quip to the turn immediately after display.
+    # Progress reports may help with context, but do not buy another decision.
+    event = (selection, turn.revision - 1) if "viewing_replay" in readers else None
+    return Offer(options, "", apply, focus=bool(readers), event=event)

@@ -137,4 +137,10 @@ def capture(turn) -> Offer | None:
         return stage_time_result(current.key[5], stage_time.stage_settlement(
             {k: v for k, _, v in current.facts}), display=True)
 
-    return Offer(options, "; ".join(context), apply, slots=slots or None)
+    # A topic may remain selected after its evidence expires. Only a live
+    # selection earns an opportunity, never each new turn or clock sample.
+    event = None
+    if subject is not None and host.last_question(subject.purpose) is subject:
+        event = (id(subject),)
+    return Offer(options, "; ".join(context), apply, slots=slots or None,
+                 focus=event is not None or snapshot is not None, event=event)

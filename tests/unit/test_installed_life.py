@@ -1458,6 +1458,7 @@ async def test_life_choices_and_queries_use_one_real_role_ledger(desk, monkeypat
         monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
         offer = intent_life.capture(turn)
         assert "life_choose" in offer.options and "life_feedback" not in offer.options
+        assert not offer.focus and offer.event is None
         assert await offer.apply("life_choose", {"kind": "journal"}, "context") is None
         assert not ledger.path.exists()
         result = await offer.apply("life_choose", {"kind": "journal"}, "request")
@@ -1553,7 +1554,12 @@ async def test_shown_cover_can_apply_two_explicit_scopes_without_rewriting_it(de
         if future:
             text += "，以后标题也用俏皮的风格"
             args["future_title"] = expected["cover_title"] = "playful"
-        receipt = await _decide(owner, text, "life_feedback", args)
+        _say(owner, text)
+        turn = expression.Turn(owner, text, "text", owner.input_revision)
+        offer = intent_life.capture(turn)
+        assert offer.focus and offer.event == (turn.revision - 1,)
+        assert intent_life.capture(turn).event == offer.event
+        receipt = await offer.apply("life_feedback", args, "request")
         assert "插画下方" in receipt and "蓝色" in receipt
         assert ("俏皮" in receipt) is future
         assert studio._ledger.preferences() == expected
