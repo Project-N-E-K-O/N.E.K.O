@@ -1064,6 +1064,10 @@
     // selectStory 的首次详情档案读取失败会留下可清除的档案列表错误；之后的补读或收藏刷新成功时，
     // 只在错误仍对应当前详情、进度状态已确认且反馈未被其他消息替换时清除，不误清进度读取错误。
     var archiveListError = null;
+    // 记录“补读成功清掉哪一条档案列表错误”及清除后的反馈世代；仅看 archiveListError === null
+    // 无法区分补读清除与选剧等流程直接清空，也可能在后续新错误提示出现后误放行旧提示。
+    var clearedArchiveListError = null;
+    var clearedArchiveListErrorFeedbackEpoch = -1;
     function loadMemoryArchives(storyId, expectedCharacterEpoch, requestSource) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
@@ -1116,8 +1120,11 @@
                 && archiveListError.feedbackEpoch === feedbackEpoch
                 && state.storyId === storyId
                 && loadCharacterEpoch === characterEpoch) {
+                var clearedError = archiveListError;
                 archiveListError = null;
                 setFeedback('');
+                clearedArchiveListError = clearedError;
+                clearedArchiveListErrorFeedbackEpoch = feedbackEpoch;
                 setStatus('theater.ready', '就绪');
             }
             return true;
@@ -2247,8 +2254,14 @@
             var decisionArchiveListError = archiveListError;
             settlePublishedArchiveList(publishedArchiveRequestEpoch).then(function (loaded) {
                 if (!loaded || !promptScopeMatches() || state.sessionLoading || state.sessionStatusUnknown) return;
-                // 后台补读期间玩家可能已经看到新的反馈；仅允许补读自行清除旧档案列表错误后的提示接续。
-                if (feedbackEpoch !== decisionFeedbackEpoch && !(decisionArchiveListError && archiveListError === null)) return;
+                // 后台补读期间玩家可能已经看到新的反馈；仅允许补读自行清除同一条档案列表错误、
+                // 且清除后未再出现任何新反馈时，接续显示“较新演绎尚未核对”。
+                var clearedDecisionError = Boolean(
+                    decisionArchiveListError
+                    && clearedArchiveListError === decisionArchiveListError
+                    && feedbackEpoch === clearedArchiveListErrorFeedbackEpoch
+                );
+                if (feedbackEpoch !== decisionFeedbackEpoch && !clearedDecisionError) return;
                 setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
             }).catch(function () {
                 // settlePublishedArchiveList handles its request failures and reports them through archiveListError.

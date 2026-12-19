@@ -6175,3 +6175,123 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_check_later_keeps_progress_unknown_feedback():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _CHECK_LATER_PRESERVES_PROGRESS_UNKNOWN_FEEDBACK_SCENARIO)
+
+
+_CHECK_LATER_PRESERVES_NEW_START_ERROR_AFTER_RESELECT_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  function findPin() {
+    const archiveNodes = [];
+    (function walk(node) {
+      for (const child of node.children || []) {
+        archiveNodes.push(child);
+        walk(child);
+      }
+    })(element('#theater-memory-list'));
+    return archiveNodes.find(child => child.dataset && child.dataset.theaterPinSession);
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [
+    { session_id: 'session_old', revision: 6, episode_status: 'completed', pinned: false },
+  ] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  // 先制造一条现存档案列表错误，并让它的反馈世代早于稍后核对的决策。
+  const pin = findPin();
+  assert.ok(pin, '场景前提：应显示可收藏的档案行');
+  pin.listeners.click.call(pin);
+  const pinRequest = await waitFor(/\/memory\/archive\/pin$/);
+  resolveRequest(pinRequest, 200, { ok: true });
+  const pinRefresh = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(pinRefresh, 503, { ok: false, reason: 'archives_unavailable' });
+  await settle();
+  assert.match(element('#theater-inline-feedback').textContent, /档案列表读取失败/, '场景前提：应保留既有档案列表错误');
+
+  // 后台恢复若立刻补读就会被后续选剧淘汰；先占住一个发布前发出的有效档案读取。
+  const api = window.__theaterInternals;
+  const heldRequest = api.loadMemoryArchives('story_a', undefined, 'selection');
+  const heldArchives = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_old', revision: 5,
+    end_receipt_id: 'receipt_old', archive_status: 'written',
+    public_pending: true, archive_request_id: 'archive_old',
+  };
+  const promptPromise = api.maybePromptMemory();
+  const publish = await waitFor(/\/session\/archive$/);
+  resolveRequest(publish, 200, { ok: true });
+  const verifyNewer = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(verifyNewer, 503, { ok: false, reason: 'active_unavailable' });
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '较新演绎核对失败后应显示旧档核对弹窗');
+
+  // 决策时旧档案列表错误仍存在，随后选择稍后核对进入后台恢复（此时会等待发布前的 heldArchives）。
+  element('#theater-modal-cancel').listeners.click.call(element('#theater-modal-cancel'));
+  await settle();
+  await promptPromise;
+
+  // 玩家重新选择同一剧本：selectStory 直接清空 archiveListError，再完成一次新的档案读取。
+  const card = element('#theater-story-list').children[0];
+  card.listeners.click.call(card);
+  const reselectActive = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(reselectActive, 200, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  const reselectArchives = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(reselectArchives, 200, { ok: true, archives: [] });
+  await settle();
+  assert.equal(element('#theater-inline-feedback').hidden, true, '重新选剧后旧档案错误应已清空（场景前提）');
+
+  // 玩家重新开始失败：新反馈出现，旧档案列表错误保持为空。
+  element('#theater-start-btn').listeners.click();
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '重新开始应弹出确认框');
+  element('#theater-modal-confirm').listeners.click();
+  const restartActive = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(restartActive, 200, { ok: true, session: null });
+  const started = await waitFor(/\/session\/start\?claim_activity=false$/);
+  resolveRequest(started, 500, { ok: false, reason: 'start_failed' });
+  await settle();
+  const feedback = element('#theater-inline-feedback');
+  assert.match(feedback.textContent, /启动演出失败/, '场景前提：应显示新的启动失败反馈');
+
+  // 旧 held 请求返回使后台恢复采纳新的选剧读取成功；不得用旧回执提示覆盖启动失败。
+  resolveRequest(heldArchives, 200, { ok: true, archives: [] });
+  await settle();
+  assert.match(feedback.textContent, /启动演出失败/, '后台档案恢复不得覆盖新的启动失败反馈');
+  assert.doesNotMatch(feedback.textContent, /暂时无法核对较新演绎/, '旧档案错误已被选剧清空时不得放行较新演绎提示');
+  assert.equal(element('#theater-selector-status').textContent, '出错了', '新的启动失败状态应保留');
+  assert.equal(await heldRequest, false, '被后续选剧取代的发布前档案读取应返回失效');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_check_later_does_not_overwrite_start_error_after_reselect():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CHECK_LATER_PRESERVES_NEW_START_ERROR_AFTER_RESELECT_SCENARIO)
