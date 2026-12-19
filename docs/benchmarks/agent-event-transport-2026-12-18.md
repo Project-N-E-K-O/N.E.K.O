@@ -6,7 +6,7 @@ These measurements led to keeping ZeroMQ as the default on December 18. The opt-
 
 ## Reproduction
 
-Run from the repository root.
+Check out [revision `ee4027ae3f`](https://github.com/Project-N-E-K-O/N.E.K.O/tree/ee4027ae3fb228fd86f272af46546f501fdb1455) and run the command below from the root of that checkout. At that revision, the direct transport encoded and decoded the entire event as JSON. The [December 19 implementation](./merged-service-transport-2026-12-19) uses a scalar snapshot for this payload.
 
 ```powershell
 uv run python -m scripts.benchmark_agent_event_transport --pairs 8 --samples 500

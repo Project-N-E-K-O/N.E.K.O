@@ -27,7 +27,7 @@ Main  ↔ Agent    イベント  セッション配信、ターン後チェッ�
 
 この 3 つの変数は、未設定、空文字列、`auto`、`inprocess` のいずれでも条件を満たせばプロセス内配信を許可します。それ以外の値では対応する通信にネットワークを使います。全体の HTTP 設定が Memory の設定に優先します。
 
-測定条件と制約は[長いメッセージとメモリ読み書きの測定結果](../../benchmarks/merged-service-transport-2026-12-19)を参照してください。
+測定条件と制約は[長いメッセージとメモリ読み書きの測定結果](/benchmarks/merged-service-transport-2026-12-19)を参照してください。
 
 ## Main Server（`app/main_server/`、ポート 48911）
 

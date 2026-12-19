@@ -27,7 +27,7 @@ Main  ↔ Agent    事件    会话广播、轮次检查、ACK 与汇报
 
 这三个传输变量未设置、留空或取值为 `auto`、`inprocess` 时，均允许在满足条件后直连。其他取值让对应通道走网络。全局 HTTP 设置优先于 Memory 设置。
 
-[长消息和记忆读写实测](../../benchmarks/merged-service-transport-2026-12-19)记录了具体场景、样本量和测量限制。
+[长消息和记忆读写实测](/benchmarks/merged-service-transport-2026-12-19)记录了具体场景、样本量和测量限制。
 
 ## 主服务器（`app/main_server/`，端口 48911）
 

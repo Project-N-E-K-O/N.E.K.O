@@ -27,7 +27,7 @@ Set these overrides before starting the launcher.
 
 For each transport setting, unset, empty, `auto` and `inprocess` allow direct delivery when eligible. Other values select the network for that setting. The global HTTP override takes precedence over the Memory setting.
 
-See [large-message latency and Memory workload measurements](../benchmarks/merged-service-transport-2026-12-19) for the workload, sample sizes and limitations.
+See [large-message latency and Memory workload measurements](/benchmarks/merged-service-transport-2026-12-19) for the workload, sample sizes and limitations.
 
 ## Main Server (`app/main_server/`, port 48911)
 
