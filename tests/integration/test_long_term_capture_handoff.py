@@ -707,7 +707,7 @@ def judgment(window, monkeypatch):
     return w
 
 
-def _judge_tick(w, monkeypatch, path):
+def _judge_tick(w, monkeypatch, path, *, legacy=False):
     if path == 'pending':
         return w.signal._judge_pending(NAME)
 
@@ -716,14 +716,15 @@ def _judge_tick(w, monkeypatch, path):
 
     signal = w.signal
     monkeypatch.setattr(signal, '_signal_check_state', {NAME: {'turns_since': 1, 'last_check_ts': None}})
-    monkeypatch.setattr(signal, '_signal_check_should_run', lambda *args: True)
+    monkeypatch.setattr(signal.gates, '_is_idle', lambda: True)
     monkeypatch.setattr(signal.gates, '_ais_powerful_memory_enabled', AsyncMock(return_value=True))
     monkeypatch.setattr(signal.outbox_infra, '_cache_index_ready', AsyncMock(return_value=True))
-    monkeypatch.setattr(signal, '_extract_user_messages_from_rows', lambda rows: [ENTRY['text']])
-    monkeypatch.setattr(signal, '_extract_role_tagged_messages_from_rows',
-                        lambda rows: received_messages.message_dicts([ENTRY]))
     monkeypatch.setattr(signal, '_run_signal_check_with_character_locale', lambda name, operation: operation(name))
-    rows = AsyncMock(return_value=[(datetime.now().isoformat(), 'synthetic')])
+    # No shared ID on a legacy desktop row. A repeated window would pay for Stage-1 again.
+    msg = received_messages.message_dicts([ENTRY])[0]
+    if legacy:
+        msg['data'].pop('metadata')
+    rows = AsyncMock(return_value=[(datetime.now().isoformat(), 'synthetic', msg)])
     monkeypatch.setattr(signal.runtime, 'time_manager', SimpleNamespace(aretrieve_original_by_timeframe=rows))
     monkeypatch.setattr(w.store, '_allm_extract_facts', AsyncMock(return_value=[]))
     return signal._periodic_signal_extraction_loop(single_tick=True)
@@ -780,7 +781,7 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
     success = when_waiting == 'unchanged'
     assert _judgment_state(w) == ((True, 1.5, 1.5, 2) if success else (False, 1, 1, 0))
     if path == 'a':
-        assert bool(w.signal._signal_check_state[NAME].get('last_check_ts')) == success
+        assert bool(w.signal._signal_check_state[NAME].get('last_check_ts')) == (success or when_waiting == 'busy')
     if success:
         assert w.owed.exists()
     if when_waiting in ('marker', 'busy'):
@@ -796,6 +797,124 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
         pending = local_state(w)['pending']['document']
         fact = next(e for e in pending['entries'] if e['id'] == 'shared')
         assert fact['metadata']['signalJudged']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('busy', ['persist', 'persist_scoped', 'writer', 'writer_empty'])
+@pytest.mark.parametrize('bound', [True, False])
+async def test_busy_judgment_leaves_only_stage_two_for_the_next_tick(judgment, monkeypatch, busy, bound):
+    from app.memory_server.extraction_handoff import ExtractionHandoff
+    from services.chat_sync.writer import WriterBusy
+
+    w = judgment
+    if not bound:
+        await w.runtime.pause(UID)
+    if busy == 'persist_scoped':
+        from memory.scopes import MemorySubject
+
+        scoped = dict(w.row, text='Group tea', signal_processed=False,
+                      **MemorySubject.group_chat('qq', '1234').as_entry_fields())
+        atomic_write_json(w.facts, [w.row, scoped])
+    if busy == 'writer_empty':
+        w.store._allm_detect_signals.return_value = []
+    busy_writer = busy in ('writer', 'writer_empty')
+    persist = w.store._get_persist_alock(NAME)
+    tick = _judge_tick(w, monkeypatch, 'a', legacy=True)
+
+    async def before_dispatch(*args):
+        await persist.acquire()
+        return w.store._allm_detect_signals.return_value
+
+    with monkeypatch.context() as patch:
+        if not busy_writer:
+            patch.setattr(w.store._allm_detect_signals, 'side_effect', before_dispatch)
+        else:
+            blocked = AsyncMock(side_effect=WriterBusy)
+            patch.setattr(ExtractionHandoff, 'commit_judgment', blocked)
+        try:
+            await asyncio.wait_for(tick, 10)
+            if busy == 'persist_scoped':
+                # Another writer saves after A advanced. The group's flag must stay local.
+                assert [r['signal_processed'] for r in json.loads(w.facts.read_bytes())] == [False, True]
+                assert w.signal._signal_check_state[NAME]['last_check_ts']
+                await w.store.asave_facts(NAME)
+        finally:
+            if not busy_writer:
+                assert persist.locked()
+                persist.release()
+    if busy_writer:
+        blocked.assert_awaited_once_with()
+    assert _judgment_state(w) == (False, 1, 1, 0)
+    assert w.owed.exists() == bound
+    assert not (await w.store.aextraction_progress(NAME))['a']
+    promote = w.signal.runtime.reflection_engine.aauto_promote_stale
+    promote.assert_not_awaited()
+    state = w.signal._signal_check_state[NAME]
+    assert state['last_check_ts'] and state['turns_since'] == 0
+    assert state['last_a_msg_ts'] and state['b_tick_counter'] == 1
+    w.store._facts.clear()
+    await w.signal._periodic_signal_extraction_loop(single_tick=True)
+    assert w.store._allm_extract_facts.await_count == 1
+    assert w.store._allm_detect_signals.await_count == 2
+    assert _judgment_state(w) == ((True, 1, 1, 0) if busy == 'writer_empty' else (True, 1.5, 1.5, 2))
+    assert state['b_tick_counter'] == 1
+    promote.assert_awaited_once_with(NAME)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [
+    'cache_only', 'cache_same_id', 'cache_other_entity', 'cache_other_entity_empty',
+    'local_replaced', 'registration', 'after_votes',
+])
+async def test_busy_judgment_cannot_skip_a_window_without_a_safe_handoff(judgment, monkeypatch, failure):
+    from app.memory_server import routes
+    from app.memory_server.extraction_handoff import ExtractionHandoff
+    from services.chat_sync.writer import WriterBusy
+
+    w = judgment
+    if failure.startswith('cache_'):
+        # Another writer's hot pool can still roll back. A bare ID cannot identify the entity.
+        rows = await w.store.aload_facts(NAME)
+        extra = ('volatile', 'master') if failure == 'cache_only' else ('shared', 'neko')
+        if failure.startswith('cache_other_entity'):
+            rows[0]['entity'] = 'neko'
+            if failure == 'cache_other_entity_empty':
+                w.store._allm_detect_signals.return_value = []
+        else:
+            rows.append(dict(w.row, id=extra[0], entity=extra[1], text='Not on disk'))
+    if failure == 'local_replaced':
+        await w.runtime.pause(UID)
+
+    def blocked():
+        if failure == 'local_replaced':
+            routes._replace_locale_identity(NAME)
+        raise WriterBusy
+
+    if failure == 'after_votes':
+        hit = AsyncMock(side_effect=WriterBusy)
+        monkeypatch.setattr(w.store, 'amark_signal_processed', hit)
+    else:
+        hit = AsyncMock(side_effect=blocked)
+        monkeypatch.setattr(ExtractionHandoff, 'commit_judgment', hit)
+    if failure == 'registration':
+        from unittest.mock import Mock
+        no_space = Mock(side_effect=OSError('synthetic marker failure'))
+        monkeypatch.setattr(DesktopLongTermAdapter, 'mark_capture_owed', no_space)
+    await _judge_tick(w, monkeypatch, 'a', legacy=True)
+    hit.assert_awaited_once()
+    if failure == 'registration':
+        no_space.assert_called_once()
+    if failure.startswith('cache_'):
+        batch = w.store._allm_detect_signals.await_args.args[1]
+        expected = [extra] if failure.startswith('cache_other_entity') else [('shared', 'master'), extra]
+        assert sorted((r['id'], r['entity']) for r in batch) == sorted(expected)
+        assert [(r['id'], r['entity']) for r in json.loads(w.facts.read_bytes())] == [('shared', 'master')]
+    state = w.signal._signal_check_state[NAME]
+    assert state['last_check_ts'] is None and state['turns_since'] == 1
+    assert not state.get('b_tick_counter') and not state.get('last_a_msg_ts')
+    w.signal.runtime.reflection_engine.aauto_promote_stale.assert_not_awaited()
+    assert _judgment_state(w) == ((False, 1.5, 1.5, 2) if failure == 'after_votes' else (False, 1, 1, 0))
+    w.runtime.writer.check()
 
 
 @pytest.mark.asyncio

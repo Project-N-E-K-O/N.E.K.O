@@ -642,6 +642,52 @@ async def test_a_merge_that_drops_nothing_this_device_held_leaves_no_notice(owne
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('fail_at', [1, 2], ids=['initial-read', 'locked-recheck'])
+async def test_unreadable_organizer_skips_legacy_judgment_without_quarantining_writer(
+    owner, monkeypatch, fail_at,  # noqa: F811
+):
+    """The second read runs under the real writer lock after settlement."""
+    from pathlib import Path
+    from app.memory_server import signal_extraction
+
+    _synced(owner)
+    assert owner.native._tend_organizer_state('Neko', organizer.RANK_DESKTOP_EVIDENCE)
+    assert owner.native._capture('Neko', False)
+    await PublishingServer().exchange(owner)
+    assert owner.native.organizes('Neko')
+    monkeypatch.setattr(organizer, '_gate', owner.native.organizes)
+    store = owner.native.runtime.fact_store
+    store.aload_facts = AsyncMock(return_value=[{'id': 'mine', 'signal_processed': False}])
+    store.amark_signal_processed = AsyncMock()
+    dispatch = AsyncMock(return_value=True)
+    monkeypatch.setattr(signal_extraction, '_adispatch_evidence_signals', dispatch)
+
+    local = owner.adapter.local_path(owner.binding)
+    original_stat = Path.stat
+    reads = 0
+
+    def deny_once(path, *args, **kwargs):
+        nonlocal reads
+        if path == local:
+            reads += 1
+            if reads == fail_at:
+                raise PermissionError('synthetic snapshot read failure')
+        return original_stat(path, *args, **kwargs)
+
+    args = ('Neko', [{'source_fact_id': 'mine'}], ['mine'])
+    with patch.object(Path, 'stat', deny_once):
+        assert not await signal_extraction._commit_fact_judgments(*args)
+    assert reads == fail_at
+    dispatch.assert_not_awaited()
+    store.amark_signal_processed.assert_not_awaited()
+    assert owner.runtime.writer.check()['quarantined'] is False
+
+    assert await signal_extraction._commit_fact_judgments(*args)
+    dispatch.assert_awaited_once()
+    store.amark_signal_processed.assert_awaited_once_with('Neko', ['mine'])
+
+
+@pytest.mark.asyncio
 async def test_snapshot_hold_arriving_after_model_reply_cancels_the_desktop_vote(monkeypatch):
     from app.memory_server import signal_extraction, long_term_sync
     from types import SimpleNamespace

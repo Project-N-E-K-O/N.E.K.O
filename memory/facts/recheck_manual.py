@@ -22,7 +22,7 @@ import os
 import threading
 from datetime import datetime
 from config import MEMORY_SCHEMA_VERSION_CURRENT
-from memory.scopes import MemorySubject, entry_matches_subject, subject_from_entry
+from memory.scopes import MemorySubject, entry_matches_subject, is_legacy_private_entry, subject_from_entry
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.file_utils import robust_json_loads
 from utils.token_tracker import set_call_type
@@ -192,12 +192,16 @@ class RecheckManualMixin:
         facts = self.load_facts(name)
         return [f for f in facts if isinstance(f, dict) and f.get('entity') == entity]
 
-    def _mark_fact_flag(self, name: str, fact_ids: list[str], flag: str) -> None:
+    def _mark_fact_flag(
+        self, name: str, fact_ids: list[str], flag: str, *, legacy_private: bool | None = None,
+    ) -> None:
         facts = self.load_facts(name)
         id_set = _marker_target_ids(fact_ids)
         changed = False
         for f in facts:
             if not isinstance(f, dict):
+                continue
+            if legacy_private is not None and is_legacy_private_entry(f) != legacy_private:
                 continue
             if _readable_fact_id(f) in id_set and not f.get(flag):
                 f[flag] = True
@@ -309,7 +313,7 @@ class RecheckManualMixin:
 
         return await self._run_shielded_async(lambda: _facts_facade.asyncio.to_thread(check))
 
-    def mark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
+    def mark_signal_processed(self, name: str, fact_ids: list[str], *, legacy_private: bool = True) -> None:
         """Mark facts as having gone through Stage-2 signal detection.
 
         Mirrors `mark_absorbed`'s shape so the drain loop in
@@ -318,11 +322,15 @@ class RecheckManualMixin:
         treated as already processed (default=True) at read time, so
         re-flipping them here is a no-op.
         """
-        self._mark_fact_flag(name, fact_ids, 'signal_processed')
+        # Old group rows may reuse a private fact's ID. Dequeuing a stray
+        # must never mark the private fact before its votes are committed.
+        self._mark_fact_flag(name, fact_ids, 'signal_processed', legacy_private=legacy_private)
 
-    async def amark_signal_processed(self, name: str, fact_ids: list[str], *, commit=None) -> None:
+    async def amark_signal_processed(
+        self, name: str, fact_ids: list[str], *, commit=None, legacy_private: bool = True,
+    ) -> None:
         submit = commit if commit is not None else _facts_facade.asyncio.to_thread
-        await submit(self.mark_signal_processed, name, fact_ids)
+        await submit(self.mark_signal_processed, name, fact_ids, legacy_private=legacy_private)
 
     async def _amark_weak_clues_signal_processed(
         self, name: str, fact_ids: list[str], *, commit=None,
@@ -355,6 +363,7 @@ class RecheckManualMixin:
                         if (
                             fid is not None
                             and fid in id_set
+                            and is_legacy_private_entry(f)
                             and not f.get('signal_processed', False)
                             and not f.get('_near_dup_pending')
                             and safe_importance(f, 5) < 5
