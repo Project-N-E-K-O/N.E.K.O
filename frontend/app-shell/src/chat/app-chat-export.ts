@@ -141,6 +141,7 @@ export function init(): void {
         isCopying: boolean;
         previewModal: PreviewModal | null;
         previewWindow: PreviewWindow | null;
+        childWindows: Window[];
         previewEscHandler: ((event: KeyboardEvent) => void) | null;
         previewCache: Map<string, PreviewCacheEntry>;
         previewCurrentCacheKey: string;
@@ -160,6 +161,7 @@ export function init(): void {
         allMessages: [],            // latest snapshot of messages from host
         previewModal: null,         // { backdrop, panel, frame, img, ... }
         previewWindow: null,        // independent export window
+        childWindows: [],           // 「在新窗口打开」开出来的成品窗口，换主题时标题栏要跟着换
         previewEscHandler: null,
         previewCache: new Map(),    // cacheKey -> { payload }
         previewCurrentCacheKey: '',
@@ -3167,6 +3169,15 @@ export function init(): void {
                 applyPreviewThemeToDocument(getPreviewModalDocument(state.previewModal));
             }
         } catch (_) {}
+        state.childWindows = state.childWindows.filter(function (child) { return !child.closed; });
+        state.childWindows.forEach(function (child) {
+            try { applyPreviewThemeToDocument(child.document); } catch (_) {}
+        });
+    }
+
+    function rememberChildWindow(child: Window) {
+        state.childWindows = state.childWindows.filter(function (known) { return !known.closed && known !== child; });
+        state.childWindows.push(child);
     }
 
     function detachPreviewHandlers(modal: PreviewModal | null) {
@@ -3917,6 +3928,7 @@ export function init(): void {
                     + chromeHtml
                     + '<img src="' + escapeHtml(imgUrl) + '"/></body></html>');
                 imgWin.document.close();
+                rememberChildWindow(imgWin);
                 return;
             }
             var doc = payload.previewDocument;
@@ -3933,6 +3945,7 @@ export function init(): void {
             }
             win.document.write(doc);
             win.document.close();
+            rememberChildWindow(win);
         } catch (error) {
             logExportError('handleOpenWindowClick', error);
             showToast('chat.previewOpenFailed', 'Failed to open the preview window.', 4000);
@@ -4002,14 +4015,14 @@ export function init(): void {
             schedulePreviewRender();
         });
 
-        // 只换配色、不换日夜时发的是这一条；成品的内容只分日夜，跟着换的是窗口
-        window.addEventListener('neko-palette-changed', function () { syncPreviewWindowTheme(); });
-
-        window.addEventListener('neko-theme-changed', function () {
-            syncPreviewWindowTheme();
-            if (!state.previewModal || state.previewModal.panel.hidden) return;
-            clearPreviewCache();
-            schedulePreviewRender();
+        // 只换配色、不换日夜时发的是 neko-palette-changed；缓存的成品里也写着配色，一并作废
+        ['neko-theme-changed', 'neko-palette-changed'].forEach(function (name) {
+            window.addEventListener(name, function () {
+                syncPreviewWindowTheme();
+                clearPreviewCache();
+                if (!state.previewModal || state.previewModal.panel.hidden) return;
+                schedulePreviewRender();
+            });
         });
     }
 

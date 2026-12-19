@@ -1169,16 +1169,19 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
         const box = document.createElement('div');
         box.setAttribute('role', 'dialog');
         box.setAttribute('aria-modal', 'true');
-        box.setAttribute('aria-label', displayText || 'Notice');
+        box.setAttribute('aria-labelledby', 'prominent-notice-title');
+        box.setAttribute('aria-describedby', 'prominent-notice-body');
         box.tabIndex = -1;
         box.className = 'prominent-notice-dialog nk-glass--sky' + (isChangelogNotice ? ' is-changelog' : '');
 
         const header = document.createElement('div');
         header.className = 'prominent-notice-header';
         const titleEl = document.createElement('h2');
+        titleEl.id = 'prominent-notice-title';
         titleEl.className = 'prominent-notice-title';
 
         const textDiv = document.createElement('div');
+        textDiv.id = 'prominent-notice-body';
         textDiv.className = 'prominent-notice-body nk-card';
 
         if (isChangelogNotice) {
