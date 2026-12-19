@@ -25,12 +25,13 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
     const I: any = getChatHostContext(window);
     const LONG_PRESS_MS = 500;
     const MOVE_TOLERANCE = 8;
-    const HOVER_EXIT_MS = 100;
+    // 球和玻璃之间隔着一截毛线，鼠标斜着移过去会有一小会儿两边都不在。
+    const HOVER_EXIT_MS = 160;
     const READ_KEY_LIMIT = 20;
     // 气泡最大的外框（static/css/minimized-chat-message.css 的 --message-bubble-max-inline-size 和
     // --message-max-block-size，再加两边影子）；同窗时打开前先按这么大给它腾地方。
-    const SAME_WINDOW_PREVIEW_MAX_WIDTH = 328 + 28;
-    const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 280 + 28;
+    const SAME_WINDOW_PREVIEW_MAX_WIDTH = 352 + 28;
+    const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 440 + 28;
     // 同窗：视图改大小是同步的，本页视口异步跟上。进入等待后由 ResizeObserver +
     // visualViewport.resize + window.resize 事件驱动就绪，配单一 150ms 安全兜底。
     const SAME_WINDOW_VIEWPORT_FALLBACK_MS = 150;
@@ -678,6 +679,19 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         };
     }
 
+    // 现在的内容有多高。还没打开时面板是藏着的，先放出来排一次版再藏回去，都在这一拍里，不会画到屏幕上。
+    function measureContentHeight() {
+        if (!panel || !view) return SAME_WINDOW_PREVIEW_MAX_HEIGHT;
+        const wasHidden = panel.hidden;
+        if (wasHidden) {
+            panel.style.setProperty('--message-available-inline-size', SAME_WINDOW_PREVIEW_MAX_WIDTH + 'px');
+            panel.hidden = false;
+        }
+        const height = view.preferredHeight();
+        if (wasHidden) panel.hidden = true;
+        return Number.isFinite(height) && height > 0 ? height : SAME_WINDOW_PREVIEW_MAX_HEIGHT;
+    }
+
     // 返回同窗腾地方后的几何与视口变化状态（含 DIP bounds / zoomFactor / viewportRevision）。
     function reserveSameWindowPreviewRoom() {
         if (!isSameWindowHost() || !handle || !I.minimized) {
@@ -708,7 +722,8 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const below = workArea && viewBounds
             ? (workArea.y + workArea.height - viewBounds.y) / zoomFactor - ball.bottom
             : 0;
-        const showAbove = above >= height || above >= below;
+        // 内容没有最大的样子那么高时，上方放得下它就放上方。
+        const showAbove = above >= Math.min(height, measureContentHeight() + 28 + 2 * gap) || above >= below;
         const ballCenter = (ball.left + ball.right) / 2;
         const room = {
             left: ballCenter - width / 2,
@@ -1176,7 +1191,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         placedPreferredHeight = view.preferredHeight();
         const naturalHeight = Math.min(Math.max(1, height - 2 * gap), placedPreferredHeight);
         const showAbove = above >= naturalHeight || above >= below;
-        panel.style.height = Math.min(naturalHeight, Math.max(72, showAbove ? above : below)) + 'px';
+        panel.style.height = Math.min(naturalHeight, Math.max(80, showAbove ? above : below)) + 'px';
         const panelWidth = panel.offsetWidth;
         placedPanelWidth = panelWidth;
         const panelHeight = panel.offsetHeight;
@@ -1185,7 +1200,12 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const top = showAbove ? ball.top - panelHeight - gap : ball.bottom + gap;
         panel.style.left = x + 'px';
         panel.style.top = Math.max(topEdge + gap, Math.min(top, topEdge + height - panelHeight - gap)) + 'px';
-        view.setPlacement(showAbove ? 'above' : 'below', ballCenter - x);
+        const panelTop = parseFloat(panel.style.top);
+        view.setPlacement(showAbove ? 'above' : 'below', ballCenter - x, {
+            ballX: ballCenter - x,
+            ballY: (ball.top + ball.bottom) / 2 - panelTop,
+            ballRadius: (ball.right - ball.left) / 2,
+        });
         view.syncCopyOverflow();
     }
 
@@ -1210,6 +1230,16 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
                     else if (action === 'leave' && view.isOpen() && panel.dataset.pinned !== 'true' && !hovering) scheduleClose();
                 },
                 onAction: handlePreviewAction,
+                // 球由本页画：开合时球跟着转一圈放线、收线；没看过的小星就是飞出去的那一颗；有记号时线从另一边出来。
+                getBall: () => {
+                    const shell = I.getShell();
+                    const yarnBall = shell?.getAttribute?.('data-neko-yarn-skin') === 'yarn';
+                    return {
+                        picture: yarnBall ? shell.querySelector('.react-chat-minimized-icon') : null,
+                        unread: yarnBall && shell.hasAttribute('data-minimized-message-unread'),
+                        marked: Boolean(shell?.getAttribute?.('data-neko-ball-badge-mode')),
+                    };
+                },
             });
             panel = view.frame;
             // 摆好之前先藏着：等视口期间桌面端重量视图时，不把还没摆的气泡算进去。

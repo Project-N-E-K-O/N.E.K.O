@@ -1110,8 +1110,10 @@ test('hover preview opens with zero chat text when tasks_preview is non-empty an
     // Screen-reader accessible status distinguishes running vs completed even when line is empty
     const rows = oldFrame.querySelectorAll('.neko-minimized-task-item');
     assert.equal(rows.length, 2);
-    assert.equal(rows[0].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
-    assert.equal(rows[1].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[0].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[1].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    // With nothing to add, the second line says the state itself, so the two rows read differently on screen too.
+    assert.notEqual(rows[0].querySelector('.neko-minimized-task-detail').textContent, rows[1].querySelector('.neko-minimized-task-detail').textContent);
     const runSr = rows[0].querySelector('.neko-minimized-task-status-sr').textContent;
     const doneSr = rows[1].querySelector('.neko-minimized-task-status-sr').textContent;
     assert.ok(runSr && doneSr && runSr !== doneSr, 'sr status labels must be non-empty and distinct');
