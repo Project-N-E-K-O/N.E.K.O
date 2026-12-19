@@ -36,8 +36,8 @@ def scene(monkeypatch):
                               selected=lambda turn: SimpleNamespace(purpose="appointment"), last=object(),
                               valid=lambda item: True, last_question=lambda purpose: None)
     monkeypatch.setattr(intent_review.stage_time, "issue", lambda *args, **kw: object())
-    games = SimpleNamespace(ingress=None, guess=SimpleNamespace(conflict=True),
-                            handbook=SimpleNamespace(target=lambda *args: (1, (), "mark", None, None, "open")))
+    games = SimpleNamespace(ingress=None, guess=SimpleNamespace(conflict=True, scene="round1"),
+                            handbook=SimpleNamespace(shown=None, target=lambda *args: (1, (), "mark", None, None, "open")))
     match = {"game_type": "badminton", "_route_activation_id": "round1", "last_state": {}}
     monkeypatch.setattr(install_game, "_live", lambda _: match or None)
     monkeypatch.setattr(install_game, "_score", lambda *args, **kw: True)

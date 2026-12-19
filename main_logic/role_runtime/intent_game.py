@@ -204,5 +204,6 @@ def capture(turn) -> Offer | None:
     # New rounds and a verified result are distinct opportunities. Neither
     # heartbeat updates nor intermediate score changes start another one.
     scene = guess.scene if game == "drawing_guess" and guess else None
-    event = ("game", activation, game, scene, last is not None)
+    shown = games.handbook.shown
+    event = ("game", activation, game, scene, last is not None, shown[0] if shown else None)
     return Offer(options, context, apply, slots=slots, focus=True, event=event)

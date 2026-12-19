@@ -152,6 +152,8 @@ class Expression:
         self.sources: dict[str, _Source] = {}
         self.pending_voice: Turn | None = None
         self.intent_revision = -1
+        self.intent_events: dict[str, tuple] = {}
+        self.intent_recent: tuple[str, ...] = ()
         self.last_receipt = None
         self.intent_task: asyncio.Task | None = None
         self.intent_session = None
@@ -162,12 +164,16 @@ class Expression:
             self.intent_task = self.intent_session = None
 
     def session_ended(self, session) -> None:
+        self.intent_events.clear()
+        self.intent_recent = ()
         self.last_receipt = None
         if self.intent_session is session:
             self.interrupt()
 
     def revoke(self) -> None:
         self.interrupt()
+        self.intent_events.clear()
+        self.intent_recent = ()
         self.last_receipt = None
         self.pending_voice = None
         self.sources.clear()
