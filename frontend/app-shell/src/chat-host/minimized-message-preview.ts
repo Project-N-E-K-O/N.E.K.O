@@ -749,11 +749,13 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         // 内容没有最大的样子那么高时，上方放得下它就放上方。
         const showAbove = above >= Math.min(height, measureContentHeight() + 28 + 2 * gap) || above >= below;
         const ballCenter = (ball.left + ball.right) / 2;
+        // 这一边没有最大的样子那么高时，只要到工作区边上为止（最少留多少和 placePreview 一样）。
+        const roomHeight = Math.min(height, Math.max(80, showAbove ? above : below));
         const room = {
             left: ballCenter - width / 2,
-            top: showAbove ? ball.top - height : ball.bottom,
+            top: showAbove ? ball.top - roomHeight : ball.bottom,
             width,
-            height,
+            height: roomHeight,
         };
         return fitSameWindowView('preview-room', [room]);
     }

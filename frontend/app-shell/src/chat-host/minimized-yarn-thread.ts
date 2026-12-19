@@ -185,6 +185,7 @@ export function createYarnThread(host: HTMLElement, pack: HTMLElement) {
     let running: {
         name: 'open' | 'close';
         back: boolean;
+        options: YarnThreadPlayOptions;
         animations: Animation[];
         settle: (finished: boolean) => void;
     } | null = null;
@@ -229,7 +230,6 @@ export function createYarnThread(host: HTMLElement, pack: HTMLElement) {
     }
 
     function draw(next: YarnThreadLayout) {
-        clearRunning(false);
         for (const node of drawings) node.remove();
         drawings = [];
         layout = next;
@@ -544,23 +544,62 @@ export function createYarnThread(host: HTMLElement, pack: HTMLElement) {
         return tracks;
     }
 
+    const rateOf = (name: 'open' | 'close', back: boolean) => (!back ? 1 : name === 'open' ? -1.7 : -1);
+
+    /** Put it in motion from `at` milliseconds on. */
+    function start(name: 'open' | 'close', back: boolean, options: YarnThreadPlayOptions, at: number) {
+        const yarn = isYarn();
+        const duration = (yarn ? THREAD_FEEL.yarn : THREAD_FEEL.chart)[name];
+        const tracks = yarn ? yarnTracks(scene!, name, options) : chartTracks(scene!, name);
+        host.setAttribute('data-thread-motion', name);
+        const animations = tracks.map(([node, frames]) => {
+            const animation = node.animate(frames, { duration, fill: 'both' });
+            if (back) animation.playbackRate = rateOf(name, back);
+            if (at > 0) animation.currentTime = at;
+            return animation;
+        });
+        const current = { name, back, options, animations, settle: (_: boolean) => {} };
+        const lead = animations[0];
+        lead.onfinish = () => {
+            // Turned around right after it arrived: the event of the old direction may still be on its way.
+            if (running === current && lead.playState !== 'running') clearRunning(true);
+        };
+        running = current;
+    }
+
     function finished(): Promise<boolean> {
         const current = running!;
         return new Promise(resolve => {
             current.settle(false);
             current.settle = resolve;
-            const lead = current.animations[0];
-            lead.onfinish = () => {
-                // Turned around right after it arrived: the event of the old direction may still be on its way.
-                if (running === current && lead.playState !== 'running') clearRunning(true);
-            };
         });
     }
 
     return {
-        /** Draw it hanging still. Stops whatever was moving. */
+        /** Draw it hanging still. What was moving goes on from where it was, along the new drawing. */
         layout(next: YarnThreadLayout) {
+            const was = running;
+            const at = Number(was?.animations[0].currentTime) || 0;
+            running = null;
+            for (const animation of was?.animations || []) animation.cancel();
             scene = draw(next);
+            if (!was) return;
+            if (scene) {
+                start(was.name, was.back, was.options, at);
+                running!.settle = was.settle;
+            } else {
+                host.removeAttribute('data-thread-motion');
+                was.settle(false);
+            }
+        },
+        /** Run `measure` with everything where it hangs still (nothing turned or scaled), then go on as if nothing happened. */
+        atRest(measure: () => void) {
+            const current = running;
+            const times = current?.animations.map(animation => animation.currentTime) || [];
+            const rest = current?.name === 'open' ? THREAD_FEEL.yarn.open + THREAD_FEEL.chart.open : 0;
+            for (const animation of current?.animations || []) animation.currentTime = rest;
+            measure();
+            current?.animations.forEach((animation, i) => { animation.currentTime = times[i]; });
         },
         /** The browser can move the drawings (jsdom and very old engines cannot). */
         canPlay() {
@@ -577,21 +616,12 @@ export function createYarnThread(host: HTMLElement, pack: HTMLElement) {
                 const heading = (running.name === 'open') !== running.back ? 'open' : 'close';
                 if (heading !== name) {
                     running.back = !running.back;
-                    const rate = running.name === 'open' && running.back ? -1.7 : running.back ? -1 : 1;
+                    const rate = rateOf(running.name, running.back);
                     for (const animation of running.animations) animation.updatePlaybackRate(rate);
                 }
                 return finished();
             }
-            const yarn = isYarn();
-            const total = (yarn ? THREAD_FEEL.yarn : THREAD_FEEL.chart)[name];
-            const tracks = yarn ? yarnTracks(scene, name, options) : chartTracks(scene, name);
-            host.setAttribute('data-thread-motion', name);
-            running = {
-                name,
-                back: false,
-                animations: tracks.map(([node, frames]) => node.animate(frames, { duration: total, fill: 'both' })),
-                settle: () => {},
-            };
+            start(name, false, options, 0);
             return finished();
         },
         moving() {

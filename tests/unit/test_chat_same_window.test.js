@@ -883,6 +883,24 @@ test('the bubble opens once the viewport has caught up, then the view is tighten
   assert.deepEqual(page.fits, [], 'same size: the view is not opened up for nothing');
 });
 
+test('a short message over a ball near the top asks for no room outside the work area', async (t) => {
+  for (const ballY of [150, 760]) {
+    const page = await openChat(t);
+    const rooms = [];
+    const fit = page.w.__nekoSameWindowChat.fitMinimized;
+    page.w.__nekoSameWindowChat.fitMinimized = (options) => {
+      for (const rect of options.extraRects || []) rooms.push({ top: page.view.y + rect.top, bottom: page.view.y + rect.top + rect.height });
+      return fit(options);
+    };
+    await openBubbleOn(page, { text: { width: 200, height: 26 }, ballY });
+    const ballTop = ballY + VIEW_PAD;
+    assert.equal(rooms.length, 1);
+    assert.ok(rooms[0].bottom < ballTop + BALL / 2, 'above the ball: the message fits there');
+    assert.ok(rooms[0].top >= page.workArea.y, JSON.stringify(rooms));
+    assert.ok(rooms[0].bottom - rooms[0].top >= 26 + 28, 'and still holds the bubble');
+  }
+});
+
 test('the bubble still opens at the 150ms safety fallback when the viewport never reports, whatever the refresh rate', async (t) => {
   for (const frameMs of [16, 4]) {
     const page = await openChat(t);

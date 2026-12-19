@@ -570,6 +570,7 @@
         ensureWords();
         wordsDoneTurnId = null;
         wordsDodgedAt = 0;
+        wordsAnnouncedAt = 0;
         bubbleEl.classList.add('has-words');
         words.begin(turnId);
         words.setSide(state.side);

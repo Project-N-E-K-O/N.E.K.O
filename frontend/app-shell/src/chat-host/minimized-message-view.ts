@@ -99,12 +99,8 @@ export function initMinimizedMessageView(): void {
         let visibilityAnimation: Animation | undefined;
         let thread: YarnThread | null = null;
         if (pack && typeof document.createElementNS === 'function') thread = createYarnThread(frame, pack);
-        // Placing the bubble again where it already is must not cut the yarn's motion short.
+        // Placing the bubble again where it already is must not draw the yarn again.
         let arrangedAs = '';
-        // While it moves the text is scaled and tilted and cannot be measured; measure again once it is still.
-        let fittedFor = '';
-        let fitPostponed = false;
-        let onLayoutChange: (() => void) | null = null;
 
         const STATUS_FALLBACKS: Record<string, [string, string]> = {
             waiting_user: ['agent.taskHud.statusWaitingUser', '等你回话'],
@@ -290,10 +286,7 @@ export function initMinimizedMessageView(): void {
             }
             if (thread?.canPlay()) {
                 const ball = getBall?.() || {};
-                return thread.play(open ? 'open' : 'close', { fromStar: ball.unread === true, ball: ball.picture }).then(there => {
-                    if (there && open && fitPostponed) onLayoutChange?.();
-                    return there;
-                });
+                return thread.play(open ? 'open' : 'close', { fromStar: ball.unread === true, ball: ball.picture });
             }
             const end = { opacity: style.opacity };
             visibilityAnimation = frame.animate([start, end], {
@@ -378,6 +371,27 @@ export function initMinimizedMessageView(): void {
             thread.layout({ side: side === 'below' ? 'below' : 'above', ball, ballRadius: radius, avoidMark, cards: shown });
         }
 
+        function fitWidthAtRest() {
+            frame.style.removeProperty('--message-fit-inline-size');
+            if (copy.hidden || typeof document.createRange !== 'function') return;
+            const range = document.createRange();
+            range.selectNodeContents(textBlock);
+            // The open animation scales the cards; layout sizes are unscaled.
+            const scale = textBlock.offsetWidth ? textBlock.getBoundingClientRect().width / textBlock.offsetWidth : 0;
+            if (!(scale > 0)) return;
+            let left = Infinity;
+            let right = -Infinity;
+            const lineTops = new Set();
+            for (const rect of range.getClientRects()) {
+                if (!rect.width) continue;
+                left = Math.min(left, rect.left);
+                right = Math.max(right, rect.right);
+                lineTops.add(Math.round(rect.top / scale));
+            }
+            if (lineTops.size < 2) return;
+            frame.style.setProperty('--message-fit-inline-size', Math.ceil((right - left) / scale) + 'px');
+        }
+
         close.addEventListener('click', () => onGesture('dismiss'));
         frame.addEventListener('pointerenter', event => {
             if (event.pointerType === 'mouse') onGesture('hover');
@@ -404,34 +418,9 @@ export function initMinimizedMessageView(): void {
             // Shrink her card to its widest line. CSS alone keeps a wrapped (and balanced)
             // paragraph as wide as the max width, leaving a gap beside every line.
             fitWidth() {
-                const fitFor = `${frame.style.getPropertyValue?.('--message-available-inline-size') || ''}|${textBlock.textContent}`;
-                if (thread?.moving()) {
-                    if (fitFor === fittedFor) {
-                        fitPostponed = true;
-                        return;
-                    }
-                    thread.stop();
-                }
-                fittedFor = fitFor;
-                fitPostponed = false;
-                frame.style.removeProperty('--message-fit-inline-size');
-                if (copy.hidden || typeof document.createRange !== 'function') return;
-                const range = document.createRange();
-                range.selectNodeContents(textBlock);
-                // The open animation scales the cards; layout sizes are unscaled.
-                const scale = textBlock.offsetWidth ? textBlock.getBoundingClientRect().width / textBlock.offsetWidth : 0;
-                if (!(scale > 0)) return;
-                let left = Infinity;
-                let right = -Infinity;
-                const lineTops = new Set();
-                for (const rect of range.getClientRects()) {
-                    if (!rect.width) continue;
-                    left = Math.min(left, rect.left);
-                    right = Math.max(right, rect.right);
-                    lineTops.add(Math.round(rect.top / scale));
-                }
-                if (lineTops.size < 2) return;
-                frame.style.setProperty('--message-fit-inline-size', Math.ceil((right - left) / scale) + 'px');
+                // While it moves the text is scaled and tilted and cannot be measured.
+                if (thread) thread.atRest(fitWidthAtRest);
+                else fitWidthAtRest();
             },
             preferredHeight() {
                 const style = getComputedStyle(frame);
@@ -449,7 +438,6 @@ export function initMinimizedMessageView(): void {
             },
             syncCopyOverflow,
             observeLayout(onLayout: () => void) {
-                onLayoutChange = onLayout;
                 const observer = new ResizeObserver(() => onLayout());
                 observer.observe(tasksWrap);
                 observer.observe(textBlock);
@@ -534,12 +522,11 @@ export function initMinimizedMessageView(): void {
             }
             previewSide = message.previewSide;
             tailOffset = Number.isFinite(message.tailOffset) ? message.tailOffset : 0;
-            view.setPlacement(previewSide, tailOffset);
             view.update(message);
             hasMessage = true;
             reportLayout();
             if (open !== view.isOpen()) {
-                // A resize can cut the closing motion short; it is closed all the same. Only being opened again calls it off.
+                // Closed is closed, also when the motion was cut short. Only being opened again calls it off.
                 void view.setOpen(open).then(() => {
                     if (!view.isOpen() && message.closeId) desktop.gesture('closed', { closeId: message.closeId });
                 });

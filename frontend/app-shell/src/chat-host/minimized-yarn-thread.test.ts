@@ -14,6 +14,8 @@ interface FakeAnimation {
   options: KeyframeAnimationOptions;
   rates: number[];
   cancelled: boolean;
+  currentTime: number | null;
+  playbackRate: number;
   onfinish: (() => void) | null;
 }
 
@@ -25,7 +27,7 @@ beforeEach(() => {
   Element.prototype.animate = function animate(this: Element, frames: unknown, options: unknown) {
     const animation: FakeAnimation = {
       target: this, frames: frames as Keyframe[], options: options as KeyframeAnimationOptions,
-      rates: [], cancelled: false, onfinish: null,
+      rates: [], cancelled: false, currentTime: 0, playbackRate: 1, onfinish: null,
     };
     animations.push(animation);
     return Object.assign(animation, {
@@ -159,12 +161,33 @@ describe('the thread between the ball and the bubble', () => {
     expect(rim.every((v, i) => i === 0 || v <= rim[i - 1])).toBe(true);
   });
 
-  it('gives way when the bubble is laid out again while it moves', async () => {
-    const { thread, layout } = scene();
-    const opened = thread.play('open');
-    thread.layout({ ...layout });
-    await expect(opened).resolves.toBe(false);
-    expect(animations.every(a => a.cancelled)).toBe(true);
+  it('goes on from where it was when the bubble is laid out again while it moves', async () => {
+    for (const back of [false, true]) {
+      animations = [];
+      const { thread, layout, host } = scene();
+      let arriving = thread.play('open');
+      if (back) arriving = thread.play('close');
+      animations.forEach(a => { a.currentTime = 300; });
+      const before = animations.splice(0);
+      thread.layout({ ...layout });
+      expect(before.every(a => a.cancelled)).toBe(true);
+      expect(animations).toHaveLength(before.length);
+      expect(animations.every(a => a.currentTime === 300 && a.playbackRate === (back ? -1.7 : 1))).toBe(true);
+      expect(host.getAttribute('data-thread-motion')).toBe('open');
+      finish();
+      await expect(arriving).resolves.toBe(true);
+      expect(thread.moving()).toBe(false);
+    }
+  });
+
+  it('holds still for a measurement and then goes on', () => {
+    const { thread } = scene();
+    void thread.play('open');
+    animations.forEach(a => { a.currentTime = 300; });
+    let during: (number | null)[] = [];
+    thread.atRest(() => { during = animations.map(a => a.currentTime); });
+    expect(during.every(t => t! >= THREAD_FEEL.yarn.open)).toBe(true);
+    expect(animations.every(a => a.currentTime === 300 && !a.cancelled)).toBe(true);
   });
 
   it('moves the star chart at night, not the yarn or the ball', () => {

@@ -416,14 +416,48 @@ def test_the_reply_button_answers_the_pointer(page: Page, theme):
 def test_desktop_closing_cut_short_by_a_resize_is_still_reported(page: Page):
     _open_desktop(page, TWO_LINES)
     size = page.viewport_size
-    page.evaluate(
-        """([text, shadowInset]) => window.__sendPreview({ key: 'reply-1', text, previewSide: 'above', tailOffset: 120, shadowInset,
-            dark: false, previewOpen: false, closeId: 7, chatLabel: 'Chat', closeLabel: 'Close', tasks_preview: [] })""",
-        [TWO_LINES, SHADOW_INSET],
-    )
+    _desktop_says(page, TWO_LINES, previewOpen=False, closeId=7)
     page.set_viewport_size({"width": size["width"] - 90, "height": size["height"]})
     page.wait_for_function("() => window.__gestures.some((g) => g[0] === 'closed')")
     assert page.evaluate("() => window.__gestures.filter((g) => g[0] === 'closed').map((g) => g[1].closeId)") == [7]
+
+
+def _desktop_says(page: Page, text, **more):
+    page.evaluate(
+        """([text, shadowInset, more]) => window.__sendPreview({ key: 'reply-1', text, previewSide: 'above', tailOffset: 120, shadowInset,
+            dark: false, chatLabel: 'Chat', closeLabel: 'Close', tasks_preview: [], ...more })""",
+        [text, SHADOW_INSET, more],
+    )
+
+
+def test_words_arriving_while_it_opens_or_closes_do_not_cut_the_motion_short(page: Page):
+    _open_desktop(page, SHORT)
+    progress = """() => { const f = document.querySelector('.neko-minimized-message-frame');
+        const a = document.querySelector('.neko-minimized-pack').getAnimations()[0];
+        return { motion: f.dataset.threadMotion || null, at: a ? a.currentTime : null,
+                 card: document.querySelector('.neko-minimized-card-copy').offsetWidth,
+                 closed: window.__gestures.filter((g) => g[0] === 'closed').map((g) => g[1].closeId) }; }"""
+    _desktop_says(page, SHORT, previewOpen=False, closeId=3)
+    page.wait_for_timeout(120)
+    _desktop_says(page, TWO_LINES, previewOpen=False, closeId=3)
+    m = page.evaluate(progress)
+    assert m["motion"] == "close" and m["at"] >= 60 and m["closed"] == [], m
+    page.wait_for_function("() => window.__gestures.some((g) => g[0] === 'closed')")
+    page.wait_for_timeout(100)
+    assert page.evaluate(progress)["closed"] == [3]
+
+    _desktop_says(page, SHORT, previewOpen=True, openId=2)
+    page.wait_for_timeout(250)
+    _desktop_says(page, TWO_LINES, previewOpen=True, openId=2)
+    m = page.evaluate(progress)
+    assert m["motion"] == "open" and 150 <= m["at"] < 900, m
+    _settle(page)
+    wide = page.evaluate(progress)["card"]
+    # The card was fitted while it was tilted and scaled: it has the width it would have standing still.
+    _desktop_says(page, SHORT, previewOpen=True, openId=2)
+    _desktop_says(page, TWO_LINES, previewOpen=True, openId=2)
+    page.wait_for_timeout(100)
+    assert page.evaluate(progress)["card"] == wide == m["card"]
 
 
 def test_desktop_bubble_keeps_its_height_in_a_taller_window(page: Page):
