@@ -15,9 +15,10 @@
 """
 Event bus for main_server <-> agent_server communication.
 
-ZeroMQ remains the default and always serves session broadcasts and external
-plugin events. A launcher-owned merged loop can opt into local handoff for
-point-to-point turn checks and Agent replies.
+On a launcher-owned merged loop, Main and Agent exchange events directly.
+Main still publishes session events to external subscribers and accepts
+independent plugin pushes. Standalone services and the ZeroMQ override use
+the original sockets for all three lanes.
 
 Important: this uses the **synchronous** zmq.Context + zmq.Socket, running
 recv on a background daemon thread. The reason is that zmq.asyncio.Socket.recv
@@ -66,7 +67,7 @@ AGENT_PUSH_ADDR   = _zmq_addr("NEKO_ZMQ_AGENT_PUSH_PORT", 48962)    # agent -> m
 ANALYZE_PUSH_ADDR = _zmq_addr("NEKO_ZMQ_ANALYZE_PUSH_PORT", 48963)  # main -> agent (PUSH/PULL, reliable analysis queue).
 
 # Declared here rather than beside its publisher below because the agent-side
-# receive thread needs it to tell a frame apart from every other session event.
+# handoff needs it to tell a frame apart from every other session event.
 PROVIDER_FRAME_OBSERVED_EVENT = "provider_frame_observed"
 
 
@@ -79,7 +80,7 @@ def _int_env(env_key: str, default: int, *, minimum: int) -> int:
 
 
 # How many provider-frame handoffs may sit in flight -- submitted to the agent
-# loop from the receive thread, not yet finished -- before new frames are
+# loop by either transport, not yet finished -- before new frames are
 # refused at the handoff itself.
 #
 # This bounds a gap neither neighbouring limit covers. The PUB high-water mark
@@ -205,8 +206,8 @@ class MainServerAgentBridge:
             self.analyze_push.setsockopt(zmq.LINGER, 1000)
             self.analyze_push.bind(ANALYZE_PUSH_ADDR)
 
-        # plugin.server.messaging.proactive_bridge is a separate process
-        # even in merged mode. Keep its receiver and normal dispatch intact.
+        # plugin.server.messaging.proactive_bridge always pushes over ZeroMQ,
+        # including when the plugin server runs on its own loop in this process.
         self.pull = self.ctx.socket(zmq.PULL)
         self.pull.setsockopt(zmq.LINGER, 1000)
         self.pull.setsockopt(zmq.RCVTIMEO, 1000)
@@ -248,13 +249,37 @@ class MainServerAgentBridge:
     # -- Sending helpers (called in the asyncio thread) -------------------------------
 
     async def publish_session_event(self, event: Dict[str, Any]) -> bool:
-        if not self.ready or self.pub is None:
+        """Offer one snapshot to each lane. Either admission is enough for best effort.
+
+        A local Agent never subscribes to the PUB. A late or overloaded peer
+        misses this event, just like a slow subscriber. Never replay the other
+        lane to compensate for a rejected copy.
+        """
+        if not self.ready or not isinstance(event, dict):
             return False
+        # PUB.send can release the GIL. Freeze the scalar fields before it
+        # does so local and external subscribers see the same event.
+        if self._direct is not None and type(event) is dict:
+            event = event.copy()
         try:
-            self.pub.send(orjson.dumps(event), zmq.NOBLOCK)
-            return True
+            payload = orjson.dumps(event)
         except Exception:
             return False
+
+        published = False
+        if self.pub is not None:
+            try:
+                self.pub.send(payload, zmq.NOBLOCK)
+                published = True
+            except Exception:
+                pass
+        if self._direct is None:
+            return published
+        try:
+            accepted = await self._direct.send(event, wire=payload)
+        except Exception:
+            return published
+        return published or accepted
 
     async def publish_analyze_request(self, event: Dict[str, Any]) -> bool:
         if not self.ready:
@@ -333,9 +358,8 @@ class AgentServerEventBridge:
         # its coroutine finishes, which is also when the loop stops retaining
         # that frame's payload -- so the set's size is the live count of frames
         # this hop is holding, and capping it caps the bytes. Only frames are
-        # tracked: they are lossy by contract, while everything else arriving on
-        # these sockets (acks, lifecycle signals, analyze requests, conversation
-        # turns) is small and must not be dropped.
+        # tracked here. A backlog of frames must not prevent other events
+        # from reaching the Agent loop.
         self._inflight_frames: set[_Handoff] = set()
         self._inflight_lock = threading.Lock()
         self.frame_handoff_drops = 0
@@ -345,16 +369,15 @@ class AgentServerEventBridge:
             logger.warning("pyzmq not installed, event bus disabled on agent_server")
             return
 
-        self.ctx = zmq.Context()
-
-        self.sub = self.ctx.socket(zmq.SUB)
-        self.sub.setsockopt(zmq.LINGER, 1000)
-        self.sub.setsockopt(zmq.RCVTIMEO, 1000)
-        self.sub.connect(SESSION_PUB_ADDR)
-        self.sub.setsockopt_string(zmq.SUBSCRIBE, "")
-
         direct_bus = merged_event_bus()
         if direct_bus is None:
+            self.ctx = zmq.Context()
+            self.sub = self.ctx.socket(zmq.SUB)
+            self.sub.setsockopt(zmq.LINGER, 1000)
+            self.sub.setsockopt(zmq.RCVTIMEO, 1000)
+            self.sub.connect(SESSION_PUB_ADDR)
+            self.sub.setsockopt_string(zmq.SUBSCRIBE, "")
+
             self.analyze_pull = self.ctx.socket(zmq.PULL)
             self.analyze_pull.setsockopt(zmq.LINGER, 1000)
             self.analyze_pull.setsockopt(zmq.RCVTIMEO, 1000)
@@ -369,10 +392,11 @@ class AgentServerEventBridge:
         self._owner_loop = asyncio.get_running_loop()
         self.ready = True
 
-        self._recv_thread = threading.Thread(
-            target=self._recv_sub_fn, name="zmq-agent-sub", daemon=True,
-        )
-        self._recv_thread.start()
+        if self.sub is not None:
+            self._recv_thread = threading.Thread(
+                target=self._recv_sub_fn, name="zmq-agent-sub", daemon=True,
+            )
+            self._recv_thread.start()
 
         if self.analyze_pull is not None:
             self._analyze_recv_thread = threading.Thread(
@@ -427,7 +451,7 @@ class AgentServerEventBridge:
             self._inflight_frames.clear()
         logger.debug("[EventBus] Agent bridge stopped")
 
-    # -- Cross-thread delivery (receive thread -> agent event loop) ---------------------------
+    # -- Delivery from a socket thread or a local endpoint to the Agent loop -------------------
 
     def _discard_inflight_frame(
         self, fut: _Handoff,
@@ -438,11 +462,10 @@ class AgentServerEventBridge:
     def _submit_to_loop(self, msg: Dict[str, Any], submit: Submit | None = None) -> bool:
         """Hand one received event to the agent loop. ``False`` means dropped.
 
-        Frames are capped and everything else is not, and that asymmetry is the
-        contract talking: ``frames`` promises "the last few the provider
-        received", never a reliable log, so shedding one under pressure is
-        correct -- while shedding an analyze ack or a lifecycle signal would
-        strand the sender waiting on a reply that is never coming.
+        Only frames face an additional cap here. The ``frames`` store promises
+        the last few frames the provider received, so dropping a frame under
+        pressure is acceptable. Other events use their normal transport
+        limits and never compete for a frame slot.
 
         The cap drops the NEWEST frame rather than evicting an older queued one.
         That is not a preference for stale pixels: cancelling an already
@@ -957,14 +980,14 @@ async def publish_provider_frame_observed_best_effort(
     main_server cannot write to the message plane itself: the ingest
     credential is minted inside the plugin-server process and the runner's
     port fallback only lands in agent_server's own environment. So this rides
-    the existing session PUB channel and agent_server forwards it into the
-    ``frames`` store (see ``api_runtime._on_session_event``). No new socket.
+    the session broadcast and agent_server forwards it into the ``frames``
+    store (see ``api_runtime._on_session_event``). No new socket.
 
     Best effort in the strong sense. PUB/SUB drops for a slow joiner and at
-    HWM, the send is NOBLOCK, the far side's receive thread refuses a frame once
-    AGENT_FRAME_HANDOFF_MAX_IN_FLIGHT of them are already waiting on its event
-    loop, and its bridge refuses it again whenever the plane send queue is
-    behind. ``True`` means "handed to the socket", never "a plugin will see it".
+    HWM, the send is NOBLOCK, and either transport refuses a frame once
+    AGENT_FRAME_HANDOFF_MAX_IN_FLIGHT are waiting on the Agent loop. The
+    plane send queue may also be behind. ``True`` means a transport took the
+    event, never that a plugin will see it.
 
     The payload bound is asserted on the agent side against the same constant
     ingest enforces (MESSAGE_PLANE_PAYLOAD_MAX_BYTES). It is not re-derived
@@ -1190,10 +1213,9 @@ async def publish_conversation_turn_observed_best_effort(
     request is made, and a half-streamed reply that was discarded was never
     said.
 
-    Same transport and the same reason for it: main_server cannot write to the
-    message plane (the ingest credential is minted inside the plugin-server
-    process), so this rides the session PUB channel and agent_server forwards
-    it into the ``conversations`` store (see
+    As with frames, only the plugin server owns the message-plane ingest
+    credential. The session broadcast reaches agent_server, which forwards
+    the turn into the ``conversations`` store (see
     ``api_runtime._forward_conversation_turn``).
 
     What ``conversation_id`` and ``message_count`` promise depends on the
@@ -1224,7 +1246,7 @@ async def publish_conversation_turn_observed_best_effort(
     time for both.
 
     Best effort in the same strong sense as the frame publisher: ``True`` means
-    "handed to the socket", never "a plugin will see it".
+    "accepted by a transport", never "a plugin will see it".
 
     ``event_id`` may be supplied when the same observation is also delivered
     locally, so consumers can deduplicate the two paths.
