@@ -47,6 +47,8 @@ async def _change_exemptions(add: list[str], remove: list[str]) -> None:
         await asyncio.to_thread(ensure_plugin_known, plugin_id)
     for plugin_id, value in {**dict.fromkeys(add, True), **dict.fromkeys(remove, False)}.items():
         await asyncio.to_thread(set_exempt, plugin_id, value)
+        # Each on its own: a later one may fail with the earlier ones in force.
+        logger.warning("push exemption set: plugin={} exempt={}", plugin_id, value)
 
 
 @router.get("/tool-scope")

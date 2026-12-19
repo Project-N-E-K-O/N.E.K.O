@@ -20,6 +20,7 @@ import functools
 import inspect
 import time
 import uuid
+from collections import Counter
 
 from main_logic.agent_event_bus import (
     conversation_reply_observation,
@@ -978,14 +979,19 @@ class _LifecycleMixin:
         segment_round = None
         # Names of the calls ``may_call`` turned away, per attempt.
         _dropped_tool_calls: list = []
+        # Names of those it let through that never ran: the tool had gone when
+        # their turn came. They stay in history, answered with that.
+        _never_ran: list = []
         _asked_again_for_speech = False
 
         def _acted() -> bool:
             """Whether a tool ran that did more than look something up."""
-            return any(
-                call["function"]["name"] not in lookup_tools
+            called = Counter(
+                call["function"]["name"]
                 for round_ in _turn_tool_rounds for call in round_.get("tool_calls") or ()
             )
+            called.subtract(_never_ran)
+            return any(times > 0 and name not in lookup_tools for name, times in called.items())
 
         # A non-user reply never begins over another reply that is live,
         # guard-paused or waiting on its completion: it would displace (cut)
@@ -1132,7 +1138,7 @@ class _LifecycleMixin:
                         _turn_messages,
                         _instruction=_ephemeral_msg,
                         _allow_tools=allow_tools,
-                        **({"_call_gate": (may_call, _dropped_tool_calls)} if may_call is not None else {}),
+                        **({"_call_gate": (may_call, _dropped_tool_calls, _never_ran)} if may_call is not None else {}),
                         **({
                             # Before the attempt, not between its tool rounds, and
                             # not any more once a tool acted.
