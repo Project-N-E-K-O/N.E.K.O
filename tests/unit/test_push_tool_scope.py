@@ -92,6 +92,15 @@ def test_a_change_touches_only_what_it_names(config):
     assert scope.unrestricted("anyone")
 
 
+def test_an_uninstalled_plugin_leaves_no_exemption_to_its_successor(config):
+    setting.change_push_tool_scope(add=["diary"])
+    setting.forget_plugin("diary")
+    assert setting.get_push_tool_scope().exempt == ("memo_reminder",)
+    written = config.stored
+    setting.forget_plugin("never_exempt")
+    assert config.stored is written, "nothing to forget, nothing to write"
+
+
 def test_a_page_opened_earlier_does_not_put_a_withdrawn_exemption_back():
     setting.change_push_tool_scope(add=["chat"])
     # One page takes it off; another, which still shows it, adds something else.
@@ -237,7 +246,11 @@ def test_a_plugin_holding_a_lookups_name_is_no_lookup():
         name="recall_memory", description="x", parameters={"type": "object", "properties": {}},
         handler=lambda _args: None, metadata={"source": "plugin:other"},
     ))
-    assert scopes.push_scope([_cb()], registry).may_call("recall_memory") is False
+    scope = scopes.push_scope([_cb()], registry)
+    assert scope.may_call("recall_memory") is False
+    # Nor when the pushing plugin itself holds it: it may be called, and it acts.
+    held = scopes.push_scope([_cb("other")], registry)
+    assert held.may_call("recall_memory") is True and held.lookups == frozenset()
 
 
 # ── Delivery ────────────────────────────────────────────────────────────────

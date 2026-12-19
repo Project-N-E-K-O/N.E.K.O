@@ -78,7 +78,7 @@ from .callback_render import (
     _select_callbacks_within_token_budget,
     call_select_callbacks_within_token_budget,
 )
-from .push_scope import LOOKUP_TOOLS, push_scope
+from .push_scope import push_scope
 from .task_outcome import ManagerTaskOutcomeHost, TaskOutcomeCoordinator
 from .proactive_context import ProactiveContextAssembler
 from .proactive_stream import ProactiveDeliveryCoordinator
@@ -2210,7 +2210,7 @@ class ProactiveMixin:
                         **({"allow_tools": False, "_before_request": _report_can_send} if speech_only else {}),
                         **({
                             "may_call": tool_scope.may_call,
-                            "lookup_tools": LOOKUP_TOOLS,
+                            "lookup_tools": tool_scope.lookups,
                             "_before_request": _push_can_send,
                         } if tool_scope.may_call is not None else {}),
                     )

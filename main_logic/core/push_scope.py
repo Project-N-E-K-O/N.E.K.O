@@ -25,14 +25,13 @@ the scope is dropped before it runs (``prompt_ephemeral``'s ``may_call``).
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from main_logic import public_knowledge
 
-# Built-in tools that only look something up, for any push turn. Running one
-# alone does nothing about the push: she still has to say something.
-LOOKUP_TOOLS = ("recall_memory", public_knowledge.TOOL_NAME)
+# Built-in tools that only look something up, for any push turn.
+_LOOKUP_TOOLS = ("recall_memory", public_knowledge.TOOL_NAME)
 
 # What the prompt has to say about tools (``callback_render``).
 OPEN = "open"
@@ -46,6 +45,9 @@ class PushScope:
     kind: str
     # None: every tool.
     may_call: Callable[[str], bool] | None
+    # Those of the tools above that are the built-in ones here (a plugin may hold
+    # a name). Running one alone does nothing about the push.
+    lookups: frozenset[str] = field(default_factory=frozenset)
 
 
 def push_scope(callbacks: list, tool_registry: Any) -> PushScope:
@@ -73,11 +75,12 @@ def push_scope(callbacks: list, tool_registry: Any) -> PushScope:
         tool = tool_registry.get(name) if tool_registry is not None else None
         return str((getattr(tool, "metadata", None) or {}).get("source") or "")
 
+    lookups = frozenset(name for name in _LOOKUP_TOOLS if source_of(name) == "builtin")
+
     def may_call(name: str) -> bool:
-        source = source_of(name)
-        return source in sources or (name in LOOKUP_TOOLS and source == "builtin")
+        return source_of(name) in sources or name in lookups
 
     has_own = tool_registry is not None and any(
         str((tool.metadata or {}).get("source") or "") in sources for tool in tool_registry.all()
     )
-    return PushScope(OWN_TOOLS if has_own else NO_TOOLS, may_call)
+    return PushScope(OWN_TOOLS if has_own else NO_TOOLS, may_call, lookups)

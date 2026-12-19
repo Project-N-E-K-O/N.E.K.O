@@ -644,7 +644,7 @@ class _LifecycleMixin:
         persist_response: bool = True,
         allow_tools: bool = True,
         may_call: Optional[Callable[[str], bool]] = None,
-        lookup_tools: tuple = (),
+        lookup_tools: frozenset = frozenset(),
         on_committed: Optional[Callable[[], None]] = None,
         on_committed_text: Optional[Callable[[str], None]] = None,
         response_done_callback: Optional[Callable[[], Awaitable[None]]] = None,

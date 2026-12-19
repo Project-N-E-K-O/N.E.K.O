@@ -24,6 +24,8 @@ owns it and stamps each push it forwards, so the main server reads no setting.
 While the file is there and cannot be read the limit holds for every plugin,
 the bundled reminders included: the user may have taken them off the list. It
 is read again at the next push, and is not written over until it can be read.
+Once read, the setting is held in memory: this process is its only writer, so
+what it holds is what the user last set, whatever becomes of the file.
 """
 from __future__ import annotations
 
@@ -149,6 +151,12 @@ def change_push_tool_scope(
         with _lock:
             _held = scope
     return scope
+
+
+def forget_plugin(plugin_id: str) -> None:
+    """Drop the exemption of an uninstalled plugin: one installed later under its id was not exempted. Blocking."""
+    if plugin_id in load_push_tool_scope().exempt:
+        change_push_tool_scope(remove=[plugin_id])
 
 
 def reset_cache_for_testing() -> None:
