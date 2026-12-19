@@ -171,6 +171,11 @@ def test_builtin_template_opens_without_upload_and_keeps_wardrobe_selection(page
     expect(hair_tint).to_have_value("#6095DE")
     color_picker.get_by_role("button", name="#B92E94").click()
     expect(hair_tint).to_have_value("#B92E94")
+    # Recent colors commit immediately, but the picker stays above the changed-part swatches.
+    hair_tint.press("Escape")
+    expect(color_picker).to_have_count(0)
+    expect(color_trigger).to_be_focused()
+    expect(color_trigger.locator("code")).to_have_text("#B92E94")
     expect(changed_top).to_be_visible()
     top_swatch = changed_top.locator('button[data-color-field="tintColor"]')
     floating_picker = page.locator('.changed-part-color-editor[data-color-field="tintColor"]:popover-open')
@@ -664,14 +669,34 @@ def test_wardrobe_spritesheet_selects_multiple_crops_and_places_sprites(
     minimap = page.locator("#wardrobe-minimap-image")
     expect(minimap.locator("img")).to_have_js_property("naturalWidth", 200)
     view_box = page.locator("#wardrobe-minimap-window")
-    expect(view_box).to_have_css("width", f'{minimap.bounding_box()["width"]:.0f}px')
+    expect(view_box).to_be_visible()
+    # Fit covers the inner map. Its border is outside the image, and the
+    # main viewport can clip a fraction of a minimap pixel on either side.
+    def assert_minimap_fits():
+        edges = view_box.evaluate("""node => {
+            const frame = node.parentElement;
+            const map = frame.getBoundingClientRect();
+            const box = node.getBoundingClientRect();
+            const left = map.left + frame.clientLeft;
+            const top = map.top + frame.clientTop;
+            return [box.left - left, box.top - top,
+                    left + frame.clientWidth - box.right, top + frame.clientHeight - box.bottom];
+        }""")
+        assert all(abs(edge) < 1 for edge in edges), edges
+
+    assert_minimap_fits()
     viewport = page.locator("#wardrobe-annotation-viewport")
     initial_viewport = viewport.bounding_box()
     toolbar = page.locator(".wardrobe-annotation-tools")
-    assert toolbar.bounding_box()["y"] > initial_viewport["y"] + initial_viewport["height"] / 2
+    tools = toolbar.bounding_box()
     counter = page.locator("#wardrobe-annotation-count").bounding_box()
-    assert counter["x"] > initial_viewport["x"] + initial_viewport["width"] / 2
-    assert counter["y"] < initial_viewport["y"] + 48
+    clear = page.locator("#wardrobe-annotation-clear").bounding_box()
+    # Zoom and selection controls occupy their own rows above the crop surface.
+    assert tools["y"] + tools["height"] <= counter["y"]
+    assert counter["y"] + counter["height"] <= initial_viewport["y"]
+    assert clear["y"] + clear["height"] <= initial_viewport["y"]
+    assert abs(counter["x"] - initial_viewport["x"]) < 1
+    assert abs(clear["x"] + clear["width"] - initial_viewport["x"] - initial_viewport["width"]) < 1
     for _ in range(4):
         page.locator("#wardrobe-annotation-zoom-in").click()
     expect(page.locator("#wardrobe-annotation-scale")).to_have_text("244%")
@@ -694,6 +719,7 @@ def test_wardrobe_spritesheet_selects_multiple_crops_and_places_sprites(
     page.locator("#wardrobe-annotation-pan").click()
     page.locator("#wardrobe-annotation-fit").click()
     expect(page.locator("#wardrobe-annotation-scale")).to_have_text("100%")
+    assert_minimap_fits()
     expect(submit).to_be_disabled()
     prompt_field = page.locator("#wardrobe-prompt")
     expect(prompt_field).to_be_hidden()

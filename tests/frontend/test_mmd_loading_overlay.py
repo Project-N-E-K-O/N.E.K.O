@@ -10,9 +10,9 @@ def test_model_manager_mmd_loading_overlay(mock_page: Page, running_server: str)
     mock_page.wait_for_function(
         """
         () => {
-            const select = document.querySelector('#mmd-model-select');
+            const select = document.querySelector('#model-type-select');
             return !!window.MMDLoadingOverlay
-                && !!select
+                && !!select && !select.disabled && !isModelManagerSettingsWaiting()
                 && typeof window.initMMDModel === 'function';
         }
         """,
@@ -66,14 +66,10 @@ def test_model_manager_mmd_loading_overlay(mock_page: Page, running_server: str)
                     loadModel(_modelPath, options = {}) {
                         window.__capturedMmdLoadOptions = options;
                         return new Promise((resolve) => {
-                            setTimeout(() => {
-                                if (options.loadingSessionId) {
-                                    window.MMDLoadingOverlay.update(options.loadingSessionId, {
-                                        stage: 'physics'
-                                    });
-                                }
+                            window.__finishFakeMmdLoad = () => {
+                                window.MMDLoadingOverlay.update(options.loadingSessionId, { stage: 'physics' });
                                 resolve({ name: 'Fake MMD Model' });
-                            }, 120);
+                            };
                         });
                     },
                     loadAnimation() {
@@ -84,19 +80,21 @@ def test_model_manager_mmd_loading_overlay(mock_page: Page, running_server: str)
                 return fakeManager;
             };
 
-            const select = document.getElementById('mmd-model-select');
-            select.innerHTML = `
-                <option value="">请选择</option>
-                <option value="/static/mmd/Miku/Miku.pmx">Fake MMD</option>
-            `;
-            select.value = '/static/mmd/Miku/Miku.pmx';
-            select.dispatchEvent(new Event('change', { bubbles: true }));
+            // The active 3D picker now owns both VRM and MMD. Enter it with the
+            // saved MMD preference so its normal selection loads the default PMX.
+            localStorage.setItem('live3dSubType', 'mmd');
         }
         """
     )
 
+    mock_page.locator("#model-type-select").select_option("live3d", force=True)
+    mock_page.wait_for_function("() => typeof window.__finishFakeMmdLoad === 'function'", timeout=15000)
+    expect(mock_page.locator("#vrm-model-select option:checked")).to_have_attribute("data-sub-type", "mmd")
     overlay = mock_page.locator("#neko-mmd-loading-overlay")
     expect(overlay).to_have_class("is-visible", timeout=5000)
+    expect(overlay).to_be_visible()
+    expect(overlay).to_have_attribute("data-stage", "model")
+    mock_page.evaluate("() => window.__finishFakeMmdLoad()")
     mock_page.wait_for_function(
         """
         () => {
@@ -125,8 +123,6 @@ def test_model_manager_mmd_loading_overlay(mock_page: Page, running_server: str)
 
     events = mock_page.evaluate("window.__mmdOverlayEvents")
     stages = [entry["stage"] for entry in events if entry["stage"]]
-    assert stages[0] == "engine"
-    assert "physics" in stages
-    assert "idle" in stages
-    assert "done" in stages
+    assert stages == ["engine", "settings", "model", "physics", "idle", "done"]
+    assert events[-1]["type"] == "end"
     assert not any(entry["type"] == "fail" for entry in events)
