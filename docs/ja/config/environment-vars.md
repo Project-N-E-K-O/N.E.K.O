@@ -68,7 +68,7 @@ launcher は foreground プロセスです。daemon 化して親から離脱す�
 | 変数 | デフォルト | 説明 |
 | --- | --- | --- |
 | `NEKO_PLUGIN_STARTUP_TIMEOUT` | `10` | プラグインひとつの起動。プラグインに `[plugin_runtime].timeout` があれば、そちらが使われます。 |
-| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `30` | `timeout` のないエントリーを、プラグイン管理画面やパネルから呼んだとき。 |
+| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `300` | `timeout` のないエントリーを、プラグイン管理画面、ページ、パネル、チャットカードから呼んだとき。 |
 | `NEKO_RUN_EXECUTION_TIMEOUT` | `300` | `timeout` のないエントリーを、Agent が呼んだとき。 |
 | `NEKO_PLUGIN_SHUTDOWN_TIMEOUT` | `1.5` | プラグインひとつの停止。過ぎると強制終了します。 |
 

@@ -64,7 +64,7 @@ class SummaryPlugin(NekoPluginBase):
 - `get_client()` は公式の `AsyncOpenAI` クライアントを返します。`openai` は N.E.K.O に含まれているので、自分でインストールしないでください。
 - `model` には `plugin.toml` に書いた用途の名前を渡します。実際のモデル名を渡しても動きません。
 - `get_client()` は、使う関数の中で呼んでください。クライアントを `self` に取っておいてはいけません。クライアントは一つの[イベントループ](./runtime-model#do-not-keep-async-objects-for-later)に属していて、別のループから呼ぶと「Connection error」で失敗します。クライアントを自分で閉じることもしないでください。
-- エントリーには `timeout=` を付けてください。付けないと、パネルやプラグイン管理画面からの呼び出しは 30 秒で打ち切られます。モデルに与えられる時間は、ユーザーが延ばさない限り 60 秒なので、90 くらいがちょうどよい値です。[タイムアウト](./runtime-model#timeouts)も参照してください。
+- エントリーには `timeout=` を付けてください。付けないと、一回の呼び出しに 300 秒かかることがあります。モデルに与えられる時間は、ユーザーが延ばさない限り 60 秒なので、90 くらいがちょうどよい値です。[タイムアウト](./runtime-model#timeouts)も参照してください。
 - 使えるのは `client.chat.completions.create()` だけです。埋め込み、ファイル、音声、画像生成、Responses API は使えません。
 - `create()` が受け取るのは、`model`、`messages`、`stream`、`stream_options`、`tools`、`tool_choice`、`parallel_tool_calls`、`max_completion_tokens` または `max_tokens`、`top_p`、`stop`、`response_format` です。`seed` など、それ以外の引数を渡すと `unsupported_parameter` で失敗します。
 - `system` メッセージは、`user` と `assistant` のメッセージより前にまとめて置きます。

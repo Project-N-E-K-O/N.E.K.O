@@ -75,7 +75,7 @@ launcher 是前台进程：绝不守护化脱管，属主进程一消失就把�
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NEKO_PLUGIN_STARTUP_TIMEOUT` | `10` | 启动一个插件。插件写了 `[plugin_runtime].timeout` 时，以插件的为准。 |
-| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `30` | 没写 `timeout` 的入口，从插件管理器或面板调用时。 |
+| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `300` | 没写 `timeout` 的入口，从插件管理器、页面、面板或聊天卡片调用时。 |
 | `NEKO_RUN_EXECUTION_TIMEOUT` | `300` | 没写 `timeout` 的入口，由 Agent 调用时。 |
 | `NEKO_PLUGIN_SHUTDOWN_TIMEOUT` | `1.5` | 停止一个插件。超过后强制结束。 |
 

@@ -214,8 +214,7 @@ class FeedPlugin(NekoPluginBase):
 | 什么 | 时限 | 怎么改 |
 |---|---|---|
 | 启动：导入、`__init__`、`startup` 和 `unfreeze` 加在一起 | 10 秒 | `[plugin_runtime]` 里的 `timeout`，最多 300 |
-| 没写 `timeout=` 的入口，从插件管理器、页面或面板调用 | 30 秒 | `@plugin_entry(timeout=...)` |
-| 没写 `timeout=` 的入口，由 Agent 调用 | 300 秒 | `@plugin_entry(timeout=...)` |
+| 没写 `timeout=` 的入口，由用户或 Agent 调用 | 300 秒 | `@plugin_entry(timeout=...)` |
 | 由其他插件调用的入口 | 看调用方的 `timeout=`：默认 10 秒，最多 60 秒。入口自己的 `timeout=` 更短时，以入口的为准 | `call_entry(..., timeout=...)` |
 | 聊天工具 | 30 秒 | [`@llm_tool(timeout=...)`](./tool-calling#limits)，最多 300 |
 | 给面板提供数据的 `@ui.context` | 约 4 秒 | - |
@@ -224,13 +223,15 @@ class FeedPlugin(NekoPluginBase):
 | `freeze` 加上保存状态 | 约 1.5 秒 | - |
 | 停止：先结束正在运行的调用，再运行 `shutdown` | 约 1.5 秒 | - |
 
-`@plugin_entry(timeout=0)` 会去掉用户和 Agent 调用时的时限。这样一来，调用一旦卡住，除了用户，谁也结束不了它。其他插件发起的调用，仍然受调用方的时限约束。Hosted UI 面板也有[自己的时限](./hosted-ui#time-limits)。
+`@plugin_entry(timeout=0)` 会去掉用户和 Agent 调用时的时限。这样一来，调用一旦卡住，除了用户，谁也结束不了它。其他插件发起的调用，仍然受调用方的时限约束。Hosted UI 面板和[聊天卡片](./chat-cards#work-that-takes-minutes)也有[自己的时限](./hosted-ui#time-limits)。
 
 到了时限，你的方法会在当时的 `await` 处被取消，调用方会收到一个错误。用户取消任务时也是这样。
 
 - 收尾工作写在 `finally` 里。
 - 让 `asyncio.CancelledError` 照常抛出去。如果你捕获它又返回一个值，这次调用就算成功了。
 - 入口向 N.E.K.O 或其他插件发起的调用，不可能比入口本身跑得更久。
+
+等着的只有发起调用的那一方。只要你的代码[不阻塞循环](#do-not-block-the-loop)，插件的其他调用照常同时运行。
 
 要跑几分钟的工作，请启动一个[后台任务](#background-work)，然后马上返回。
 

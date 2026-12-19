@@ -64,7 +64,7 @@ class SummaryPlugin(NekoPluginBase):
 - `get_client()` returns the official `AsyncOpenAI` client. It comes with N.E.K.O; do not install `openai` yourself.
 - `model` is the usage name from `plugin.toml`. The name of a real model does not work here.
 - Call `get_client()` inside the function that uses it. Do not keep the client in `self`: it belongs to one [event loop](./runtime-model#do-not-keep-async-objects-for-later), and a call from another one fails with "Connection error". Do not close it.
-- Set `timeout=` on the entry. Without it, a call from a panel or the plugin manager is stopped after 30 seconds. A model gets 60 seconds unless the user allows more, so 90 is a good value. See [Timeouts](./runtime-model#timeouts).
+- Set `timeout=` on the entry. Without it, a call may take 300 seconds. A model gets 60 seconds unless the user allows more, so 90 is a good value. See [Timeouts](./runtime-model#timeouts).
 - Only `client.chat.completions.create()` works. Embeddings, files, audio, image generation and the Responses API do not.
 - `create()` takes `model`, `messages`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls`, `max_completion_tokens` or `max_tokens`, `top_p`, `stop` and `response_format`. Any other argument, for example `seed`, fails with `unsupported_parameter`.
 - `system` messages come first, before all `user` and `assistant` messages.

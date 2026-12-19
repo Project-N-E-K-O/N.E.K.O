@@ -64,7 +64,7 @@ class SummaryPlugin(NekoPluginBase):
 - `get_client()` 返回官方的 `AsyncOpenAI` 客户端。它随 N.E.K.O 自带，不要自己安装 `openai`。
 - `model` 填 `plugin.toml` 里的用途名。填真实的模型名不起作用。
 - 在用到它的函数里调用 `get_client()`。不要把客户端存进 `self`：它只属于一个[事件循环](./runtime-model#do-not-keep-async-objects-for-later)，从另一个循环调用会失败，报「Connection error」。也不要关闭它。
-- 给入口设置 `timeout=`。不设的话，从面板或插件管理器发起的调用 30 秒后就会被停掉。模型默认有 60 秒，用户可以放宽，所以设成 90 比较合适。见[超时](./runtime-model#timeouts)。
+- 给入口设置 `timeout=`。不设的话，一次调用可能要等 300 秒。模型默认有 60 秒，用户可以放宽，所以设成 90 比较合适。见[超时](./runtime-model#timeouts)。
 - 只有 `client.chat.completions.create()` 能用。向量、文件、音频、图片生成和 Responses API 都不行。
 - `create()` 接受 `model`、`messages`、`stream`、`stream_options`、`tools`、`tool_choice`、`parallel_tool_calls`、`max_completion_tokens` 或 `max_tokens`、`top_p`、`stop` 和 `response_format`。传了其他参数，比如 `seed`，调用就会失败，错误码是 `unsupported_parameter`。
 - `system` 消息放在最前面，排在所有 `user` 和 `assistant` 消息之前。

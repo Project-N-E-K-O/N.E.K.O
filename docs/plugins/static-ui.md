@@ -110,7 +110,7 @@ Start an entry with `POST /runs`, wait until it ends, then read the result. Any 
 
 `callEntry()` returns the value inside your `Ok(...)`. If the entry returns `Err(...)`, raises, or the plugin is off, the run ends as `failed` with the reason in `run.error.message`. Your own error text comes after a technical prefix there: `Plugin '...' entry '...' execution failed: ...`. To show a clean sentence, return it in `Ok({...})`. A plugin on [standby](./runtime-model#start-on-demand) is started by the call.
 
-An entry without its own `timeout` is stopped after 30 seconds, and the run ends as `timeout`. See [Timeouts](./runtime-model#timeouts).
+An entry without its own `timeout` is stopped after 300 seconds, and the run ends as `timeout`. See [Timeouts](./runtime-model#timeouts).
 
 ### Requests the page can send
 

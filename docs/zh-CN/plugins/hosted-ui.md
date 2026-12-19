@@ -220,12 +220,12 @@ export default function Panel(props: PluginSurfaceProps) {
 
 | 对象 | 上限 | 怎么改 |
 |------|-------|----------------|
-| `ActionButton`、`ActionForm` | 30 秒 | 不能改 |
-| `api.call()` | 30 秒 | `{ timeoutMs: 120000 }` |
-| 入口本身 | 30 秒 | `@plugin_entry(timeout=120)` |
+| `ActionButton`、`ActionForm` | 315 秒 | 不能改 |
+| `api.call()` | 315 秒 | `{ timeoutMs: 600000 }` |
+| 入口本身 | 300 秒 | `@plugin_entry(timeout=600)` |
 | `confirm` 打开的对话框 | 2 分钟，到时间就不运行这个动作 | 不能改 |
 
-调用超时或中止时，正在运行的 `async` 入口会被取消。工作要花 30 秒以上的话，`timeoutMs` 和 `timeout` 两个都要改。更好的办法是启动一个[后台任务](./runtime-model#background-work)，入口立刻返回，再把进度放进 `@ui.context` 的返回值。面板每次调用 `props.api.refresh()` 之后就能看到。在面板调用的入口里，`run_update()` 和 `export_push()` 会抛出异常：[不是每次调用都算一次运行](./sdk-reference#run-update)。
+调用超时或中止时，正在运行的 `async` 入口会被取消。在那之前，按钮一直处于忙碌状态。所以要花几分钟的工作，应该启动一个[后台任务](./runtime-model#background-work)，入口立刻返回，再把进度放进 `@ui.context` 的返回值。面板每次调用 `props.api.refresh()` 之后就能看到。在面板调用的入口里，`run_update()` 和 `export_push()` 会抛出异常：[不是每次调用都算一次运行](./sdk-reference#run-update)。
 
 ### 调用失败时 {#when-a-call-fails}
 

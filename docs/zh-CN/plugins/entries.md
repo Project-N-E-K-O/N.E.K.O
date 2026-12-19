@@ -194,7 +194,7 @@ async def search(self, query: str, **_):
 | `llm_result_model`、`fields` | `None` | 同上，用模型来写。三个里只能用一个 |
 | `output_schema` | 取自返回注解 | 结果的 JSON Schema。见[输出契约](#output-contract) |
 | `strict_output` | `False` | 设成 `True` 后，结果不符合契约时调用失败 |
-| `timeout` | `None` | 一次调用最多能跑多少秒。`None` 表示用户或面板调用时是 30 秒，Agent 调用时是 300 秒。`0` 表示不限时。见[超时](./runtime-model#timeouts) |
+| `timeout` | `None` | 一次调用最多能跑多少秒。`None` 表示 300 秒。`0` 表示不限时。见[超时](./runtime-model#timeouts) |
 | `permissions` | `None` | 这个入口需要哪些权限 id，从插件声明过的里面选。见[收窄某个入口或工具](./permissions#narrow-one-entry-or-tool) |
 | `persist` | `None` | 设成 `True` 或 `False`，单独决定这次调用之后要不要保存 `__freezable__` 里的状态。`persist_mode` 是 `off` 时不起作用。见[冻结后仍保留的状态](./storage#state-kept-across-a-freeze) |
 | `quick_action` | `False` | 在聊天工具栏里为这个入口提供一个按钮。见 [`@quick_action`](./decorators#quick-action) |
@@ -377,7 +377,7 @@ async def whoami(self, _ctx: dict | None = None):
 | `run_id` | 这次调用的 id | 所有调用，其他插件发起的除外 |
 | `lanlan_name` | 这次调用属于哪个角色 | Agent 或卡片 |
 | `conversation_id` | 对话的 id，有对话时才有 | Agent |
-| `entry_timeout` | 入口的 `timeout`，单位是秒。`None` 表示入口没有设置，但运行到 300 秒仍会结束 | Agent |
+| `entry_timeout` | 入口的 `timeout`，单位是秒。`None` 表示入口没有设置，运行到 300 秒会结束 | Agent |
 | `latest_user_request` | 用户的原话。绝对不要写进日志 | Agent |
 
 卡片上的按钮还会多带[几个键](./chat-cards#what-the-button-entry-receives)。

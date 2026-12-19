@@ -77,8 +77,7 @@ not something to fix.
 
 | Limit | Value |
 |---|---|
-| Entry without `timeout=`, called from the plugin manager or a panel | 30 s |
-| Entry without `timeout=`, called by the Agent | 300 s |
+| Entry without `timeout=`, called by the user or the Agent | 300 s |
 | `self.plugins.call_entry(...)` without `timeout=` | 10 s; any value is capped at 60 s |
 | `@plugin_entry(timeout=...)` together with a caller's timeout | the smaller one |
 | `@plugin_entry(timeout=0)` | no limit, except that of a calling plugin |
@@ -86,7 +85,7 @@ not something to fix.
 | Whole start | 10 s |
 | Stop | about 1.5 s |
 
-Set `timeout=` for anything slower than a few seconds. For work that takes
+Set `timeout=` so that a call that hangs fails early. For work that takes
 minutes, start the job in the entry and return at once:
 
 ```python

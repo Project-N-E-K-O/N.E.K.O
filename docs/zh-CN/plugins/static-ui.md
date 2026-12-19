@@ -110,7 +110,7 @@ async def startup(self, **_):
 
 `callEntry()` 返回你的 `Ok(...)` 里的值。如果入口返回 `Err(...)`、抛出异常，或者插件关着，这次运行会以 `failed` 结束，原因在 `run.error.message` 里。你自己写的错误文本前面会带一段技术性的前缀：`Plugin '...' entry '...' execution failed: ...`。想显示一句干净的话，就把它放进 `Ok({...})` 返回。[待命](./runtime-model#start-on-demand)中的插件会被这次调用启动。
 
-没有自己设置 `timeout` 的入口，30 秒后会被停掉，这次运行以 `timeout` 结束。见[超时](./runtime-model#timeouts)。
+没有自己设置 `timeout` 的入口，300 秒后会被停掉，这次运行以 `timeout` 结束。见[超时](./runtime-model#timeouts)。
 
 ### 页面能发送的请求 {#requests-the-page-can-send}
 

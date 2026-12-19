@@ -220,12 +220,12 @@ export default function Panel(props: PluginSurfaceProps) {
 
 | 対象 | 上限 | 変え方 |
 |------|-------|----------------|
-| `ActionButton`、`ActionForm` | 30 秒 | 変えられません |
-| `api.call()` | 30 秒 | `{ timeoutMs: 120000 }` |
-| エントリー自体 | 30 秒 | `@plugin_entry(timeout=120)` |
+| `ActionButton`、`ActionForm` | 315 秒 | 変えられません |
+| `api.call()` | 315 秒 | `{ timeoutMs: 600000 }` |
+| エントリー自体 | 300 秒 | `@plugin_entry(timeout=600)` |
 | `confirm` で開くダイアログ | 2 分。過ぎるとアクションは実行されません | 変えられません |
 
-呼び出しが時間切れになるか中止されると、実行中の `async` エントリーはキャンセルされます。30 秒より長くかかる処理では、`timeoutMs` と `timeout` の両方を変えてください。もっとよいのは、[バックグラウンドタスク](./runtime-model#background-work)を始めてすぐに結果を返し、進捗を `@ui.context` の値に入れる方法です。パネルは `props.api.refresh()` のたびにそれを受け取ります。パネルから呼ばれたエントリーの中では、`run_update()` と `export_push()` はエラーになります。[「実行」になる呼び出しは一部だけ](./sdk-reference#run-update)だからです。
+呼び出しが時間切れになるか中止されると、実行中の `async` エントリーはキャンセルされます。それまでボタンは処理中のままです。何分もかかる処理では、[バックグラウンドタスク](./runtime-model#background-work)を始めてすぐに結果を返し、進捗を `@ui.context` の値に入れてください。パネルは `props.api.refresh()` のたびにそれを受け取ります。パネルから呼ばれたエントリーの中では、`run_update()` と `export_push()` はエラーになります。[「実行」になる呼び出しは一部だけ](./sdk-reference#run-update)だからです。
 
 ### 呼び出しが失敗したとき {#when-a-call-fails}
 

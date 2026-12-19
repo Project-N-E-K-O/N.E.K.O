@@ -105,9 +105,8 @@ Details: `.agents/skills/neko-plugin/references/runtime-model.md`.
   started there may be cancelled when `startup` returns.
 - `startup`, `freeze`, and `unfreeze` must be `async def`. The whole start has
   10 s by default.
-- Set `timeout=` on slow entries. Without it, a call from the app or a panel has
-  30 s and a call from the Agent 300 s. A call from another plugin has 10 s, at
-  most 60 s.
+- Set `timeout=` on entries that can hang. Without it, a call from the user or the
+  Agent has 300 s. A call from another plugin has 10 s, at most 60 s.
 - Periodic work: `@timer_interval(id=..., seconds=...)`, `async def`.
 - A reload or a crash loses everything in memory: save with `data_path` when it
   changes, not in `shutdown`.

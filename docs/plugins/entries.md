@@ -194,7 +194,7 @@ So put one finished sentence into a string field and list that field. Do not lis
 | `llm_result_model`, `fields` | `None` | The same, as a model. Use only one of the three |
 | `output_schema` | from the return annotation | JSON Schema of the result. See [Output contract](#output-contract) |
 | `strict_output` | `False` | `True` fails the call when the result breaks the contract |
-| `timeout` | `None` | Seconds the call may take. `None` means 30 s when the user or a panel calls it, and 300 s when the Agent does. `0` means no limit. See [Timeouts](./runtime-model#timeouts) |
+| `timeout` | `None` | Seconds the call may take. `None` means 300 s. `0` means no limit. See [Timeouts](./runtime-model#timeouts) |
 | `permissions` | `None` | Ids this entry needs, out of those the plugin declares. See [Narrow one entry or tool](./permissions#narrow-one-entry-or-tool) |
 | `persist` | `None` | `True` or `False` overrides whether `__freezable__` state is saved after the call. No effect while `persist_mode` is `off`. See [State kept across a freeze](./storage#state-kept-across-a-freeze) |
 | `quick_action` | `False` | Offer the entry as a button in the chat toolbar. See [`@quick_action`](./decorators#quick-action) |
@@ -377,7 +377,7 @@ async def whoami(self, _ctx: dict | None = None):
 | `run_id` | Id of this call | Anywhere, except another plugin |
 | `lanlan_name` | The character the call belongs to | The Agent or a card |
 | `conversation_id` | Id of the conversation, when there is one | The Agent |
-| `entry_timeout` | The entry's `timeout` in seconds. `None`: the entry sets none, and the run still ends after 300 s | The Agent |
+| `entry_timeout` | The entry's `timeout` in seconds. `None`: the entry sets none, and the run ends after 300 s | The Agent |
 | `latest_user_request` | The user's own words. Never log them | The Agent |
 
 A button on a card adds [a few more keys](./chat-cards#what-the-button-entry-receives).

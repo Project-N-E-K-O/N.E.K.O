@@ -90,7 +90,7 @@ Time limits, in seconds:
 | Variable | Default | Description |
 | --- | --- | --- |
 | `NEKO_PLUGIN_STARTUP_TIMEOUT` | `10` | One plugin start. `[plugin_runtime].timeout` of a plugin takes its place. |
-| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `30` | An entry without a `timeout`, called from the plugin manager or a panel. |
+| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `300` | An entry without a `timeout`, called from the plugin manager, a page, a panel or a chat card. |
 | `NEKO_RUN_EXECUTION_TIMEOUT` | `300` | An entry without a `timeout`, called by the Agent. |
 | `NEKO_PLUGIN_SHUTDOWN_TIMEOUT` | `1.5` | Stopping one plugin. Then it is ended by force. |
 

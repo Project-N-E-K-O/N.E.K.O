@@ -220,12 +220,12 @@ export default function Panel(props: PluginSurfaceProps) {
 
 | What | Limit | Change it with |
 |------|-------|----------------|
-| `ActionButton`, `ActionForm` | 30 seconds | Cannot be changed |
-| `api.call()` | 30 seconds | `{ timeoutMs: 120000 }` |
-| The entry itself | 30 seconds | `@plugin_entry(timeout=120)` |
+| `ActionButton`, `ActionForm` | 315 seconds | Cannot be changed |
+| `api.call()` | 315 seconds | `{ timeoutMs: 600000 }` |
+| The entry itself | 300 seconds | `@plugin_entry(timeout=600)` |
 | The dialog opened by `confirm` | 2 minutes, then the action is not run | Cannot be changed |
 
-When a call times out or is aborted, the running `async` entry is cancelled. For work that takes longer than 30 seconds, change both `timeoutMs` and `timeout`. Better: start a [background task](./runtime-model#background-work), return at once, and put the progress into the value of `@ui.context`. The panel sees it after each `props.api.refresh()`. `run_update()` and `export_push()` raise an error in an entry that a panel called: [only some calls are runs](./sdk-reference#run-update).
+When a call times out or is aborted, the running `async` entry is cancelled. Until then, the button stays busy. So for work that takes minutes, start a [background task](./runtime-model#background-work), return at once, and put the progress into the value of `@ui.context`. The panel sees it after each `props.api.refresh()`. `run_update()` and `export_push()` raise an error in an entry that a panel called: [only some calls are runs](./sdk-reference#run-update).
 
 ### When a call fails
 

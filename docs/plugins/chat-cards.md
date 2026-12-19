@@ -99,9 +99,9 @@ A button can be clicked again in another window. Make the entry safe to run twic
 
 `run_update()` and `export_push()` raise an error in an entry that a button called: [only some calls are runs](./sdk-reference#run-update). Show progress with `update()` instead.
 
-## Work that takes longer than 30 seconds
+## Work that takes minutes
 
-A button waits 30 seconds at most. Then the card says that the request timed out, and the running `async` entry is cancelled. You cannot change this limit. Start a background task, return at once, and update the view from the task:
+A button stays busy until the entry ends, for about 5 minutes at most. Then the running `async` entry is cancelled, even if it has a longer `timeout`. Do not let the user wait that long. Start a background task, return at once, and update the view from the task:
 
 ```python
 import asyncio

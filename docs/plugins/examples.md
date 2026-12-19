@@ -145,7 +145,7 @@ dependencies = ["httpx==0.28.1"]
 
 Then run `uv run neko-plugin sync outdoor_temperature --clean`. In the installed app, add the package in the **Dependencies** tab of the project instead. Reload the plugin afterwards.
 
-- Always set a timeout, shorter than the entry's own. Without `timeout=`, the entry has 30 s when the user calls it.
+- Always set a timeout, shorter than the entry's own. Without one, the user may wait 300 s for a server that does not answer.
 - Use an async library, and create the client inside the entry. See [Event loops and blocking calls](./runtime-model#event-loops-and-blocking-calls).
 - Return a short `Err` message. Do not put the raw response into it.
 
@@ -253,7 +253,7 @@ label = "Summarize text"
 ```
 
 - For a plugin you are developing, choose the model once under **Models** on the plugin's page. Until then the call fails with `model_usage_not_bound`. After an installation, N.E.K.O chooses one by itself.
-- A model can need more than the default 30 s, so the entry sets `timeout`.
+- The entry sets `timeout`, so a model that does not answer does not keep the user waiting for the default 300 s.
 - If the request fails, the client raises, and the entry fails with that error. [Call the model](./models#call-the-model) shows how to catch it and return a message of your own.
 
 More: [Call an AI model](./models).

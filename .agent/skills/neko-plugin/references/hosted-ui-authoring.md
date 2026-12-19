@@ -121,7 +121,7 @@ export default function Panel(props: PluginSurfaceProps<State>) {
 - This is not React: use the hooks of `@neko/plugin-ui`. `onChange` of `Input`,
   `Select`, and the other controls gets the value, not an event.
 - Prefer `ActionButton` and `ActionForm`. They ask when the action has
-  `confirm`, and they reload `props.state` afterwards. They wait at most 30 s.
+  `confirm`, and they reload `props.state` afterwards. They wait at most 315 s.
 - `await props.api.call("<id>", args)` does neither. Ask first with
   `useConfirm()`, then call `props.api.refresh()`. It resolves to
   `{ plugin_id, action_id, result }`; the value from `Ok(...)` is in `result`.

@@ -214,8 +214,7 @@ class FeedPlugin(NekoPluginBase):
 | 対象 | 上限 | 変え方 |
 |---|---|---|
 | 起動：インポート、`__init__`、`startup`、`unfreeze` の合計 | 10 秒 | `[plugin_runtime]` の `timeout`。最大 300 |
-| `timeout=` のないエントリーを、プラグイン管理画面、ページ、パネルから呼んだとき | 30 秒 | `@plugin_entry(timeout=...)` |
-| `timeout=` のないエントリーを、Agent が呼んだとき | 300 秒 | `@plugin_entry(timeout=...)` |
+| `timeout=` のないエントリーを、ユーザーか Agent が呼んだとき | 300 秒 | `@plugin_entry(timeout=...)` |
 | ほかのプラグインから呼ばれたエントリー | 呼び出し側の `timeout=`。既定は 10 秒、最大 60 秒。エントリー自身の `timeout=` の方が短ければ、そちらが効きます | `call_entry(..., timeout=...)` |
 | チャットツール | 30 秒 | [`@llm_tool(timeout=...)`](./tool-calling#limits)。最大 300 |
 | パネルのデータ、`@ui.context` | 約 4 秒 | - |
@@ -224,13 +223,15 @@ class FeedPlugin(NekoPluginBase):
 | `freeze` と状態の保存 | 約 1.5 秒 | - |
 | 停止：実行中の呼び出しを終わらせ、`shutdown` を実行するまで | 約 1.5 秒 | - |
 
-`@plugin_entry(timeout=0)` にすると、ユーザーと Agent からの呼び出しには上限がなくなります。応答しなくなった呼び出しを終わらせられるのは、ユーザーだけです。ほかのプラグインからの呼び出しには、呼び出し側の上限がそのまま効きます。Hosted UI のパネルにも[独自の上限](./hosted-ui#time-limits)があります。
+`@plugin_entry(timeout=0)` にすると、ユーザーと Agent からの呼び出しには上限がなくなります。応答しなくなった呼び出しを終わらせられるのは、ユーザーだけです。ほかのプラグインからの呼び出しには、呼び出し側の上限がそのまま効きます。Hosted UI のパネルと[チャットカード](./chat-cards#work-that-takes-minutes)にも[独自の上限](./hosted-ui#time-limits)があります。
 
 上限に達すると、メソッドはそのとき待っている `await` の位置でキャンセルされ、呼び出し側にはエラーが返ります。ユーザーがタスクをキャンセルしたときも同じです。
 
 - 後始末は `finally` で行います。
 - `asyncio.CancelledError` は握りつぶさず、そのまま通してください。捕まえて値を返すと、呼び出しは成功したことになります。
 - エントリーから N.E.K.O やほかのプラグインを呼び出すとき、その呼び出しがエントリー自身より長く続くことはありません。
+
+待つのは呼び出した側だけです。コードが[ループをふさがない](#do-not-block-the-loop)かぎり、プラグインへのほかの呼び出しは同時に動きます。
 
 何分もかかる処理は、[バックグラウンド処理](#background-work)として始めて、すぐに戻ってください。
 

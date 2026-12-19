@@ -194,7 +194,7 @@ async def search(self, query: str, **_):
 | `llm_result_model`、`fields` | `None` | 同じことをモデルで指定します。三つのうち使えるのは一つだけ |
 | `output_schema` | 戻り値の型注釈から | 結果の JSON Schema。[出力契約](#output-contract)を参照 |
 | `strict_output` | `False` | `True` にすると、結果が契約に合わないとき呼び出しを失敗させます |
-| `timeout` | `None` | 呼び出しにかけてよい秒数。`None` なら、ユーザーやパネルからの呼び出しは 30 秒、Agent からは 300 秒。`0` は無制限。[タイムアウト](./runtime-model#timeouts)を参照 |
+| `timeout` | `None` | 呼び出しにかけてよい秒数。`None` なら 300 秒。`0` は無制限。[タイムアウト](./runtime-model#timeouts)を参照 |
 | `permissions` | `None` | プラグインが宣言した権限のうち、このエントリーに必要なものの ID。[エントリーやツールの権限を絞り込む](./permissions#narrow-one-entry-or-tool)を参照 |
 | `persist` | `None` | `True` か `False` で、呼び出しのあとに `__freezable__` の状態を保存するかどうかを上書きします。`persist_mode` が `off` の間は効きません。[スリープをまたいで残す状態](./storage#state-kept-across-a-freeze)を参照 |
 | `quick_action` | `False` | エントリーをチャットのツールバーにボタンとして出します。[`@quick_action`](./decorators#quick-action) を参照 |

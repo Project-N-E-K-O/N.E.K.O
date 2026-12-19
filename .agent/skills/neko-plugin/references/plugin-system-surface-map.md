@@ -256,7 +256,7 @@ Page: [Permissions](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/pl
 | `static/index.html` | an own HTML page, shown without any code | [Static pages](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/static-ui.md) |
 | `[plugin.service]` with `@service.asgi()` | an own web app at `/plugin/<id>/service/` | same |
 
-A button of a card or a view is cut off after 30 s and calls only entries that
+A button of a card or a view is cut off after about 5 minutes and calls only entries that
 have `@ui.action`.
 
 ## Adapters

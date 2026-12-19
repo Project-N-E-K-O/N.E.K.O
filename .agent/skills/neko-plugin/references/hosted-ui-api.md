@@ -52,7 +52,7 @@ type HostedApi = {
 - `call`: runs an entry that has `@ui.action`. Needs `action:call` and a running
   plugin. Resolves to `{ plugin_id, action_id, result }`: the value from
   `Ok(...)` is in `result`. It does not refresh `props.state`.
-  - Waits `timeoutMs` (default 30 s) or the entry's own timeout, whichever ends
+  - Waits `timeoutMs` (default 315 s) or the entry's own timeout, whichever ends
     first. At the limit the running entry is cancelled.
   - Rejects with an error that has `message`, `code`, and `status`:
     `PLUGIN_NOT_RUNNING` (409), `PLUGIN_UI_ACTION_FORBIDDEN` (403: no

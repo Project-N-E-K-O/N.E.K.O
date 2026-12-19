@@ -110,7 +110,7 @@ async def startup(self, **_):
 
 `callEntry()` は `Ok(...)` の中の値を返します。エントリーが `Err(...)` を返したとき、例外を送出したとき、プラグインがオフのときは、実行は `failed` で終わり、理由は `run.error.message` に入ります。そこでは、自分で書いたエラー文の前に、`Plugin '...' entry '...' execution failed: ...` という技術的な前置きが付きます。自分の文章だけを見せたいときは、`Ok({...})` に入れて返してください。[待機](./runtime-model#start-on-demand)中のプラグインは、この呼び出しで起動します。
 
-`timeout` を指定していないエントリーは 30 秒で止められ、実行は `timeout` で終わります。[タイムアウト](./runtime-model#timeouts)を参照してください。
+`timeout` を指定していないエントリーは 300 秒で止められ、実行は `timeout` で終わります。[タイムアウト](./runtime-model#timeouts)を参照してください。
 
 ### ページから送れるリクエスト {#requests-the-page-can-send}
 

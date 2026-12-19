@@ -99,9 +99,9 @@ Agent、其他插件和你的面板也能调用同一个入口。像例子里那
 
 入口由按钮调用时，里面的 `run_update()` 和 `export_push()` 会报错：[不是每次调用都算一次运行](./sdk-reference#run-update)。要显示进度，改用 `update()`。
 
-## 超过 30 秒的任务 {#work-that-takes-longer-than-30-seconds}
+## 要花几分钟的任务 {#work-that-takes-minutes}
 
-按钮最多等 30 秒。到了时间，卡片会提示请求超时，还在运行的 `async` 入口会被取消。这个上限改不了。做法是：启动一个后台任务，马上返回，再由任务来更新视图：
+入口结束之前，按钮一直处于忙碌状态，最多大约 5 分钟。到了时间，还在运行的 `async` 入口会被取消，`timeout` 写得更长也一样。别让用户等这么久。做法是：启动一个后台任务，马上返回，再由任务来更新视图：
 
 ```python
 import asyncio

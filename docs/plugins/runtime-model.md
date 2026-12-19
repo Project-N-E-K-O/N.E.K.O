@@ -214,8 +214,7 @@ class FeedPlugin(NekoPluginBase):
 | What | Limit | How to change it |
 |---|---|---|
 | Start: import, `__init__`, `startup` and `unfreeze` together | 10 s | `[plugin_runtime]` `timeout`, up to 300 |
-| Entry without `timeout=`, called from the plugin manager or a page or panel | 30 s | `@plugin_entry(timeout=...)` |
-| Entry without `timeout=`, called by the Agent | 300 s | `@plugin_entry(timeout=...)` |
+| Entry without `timeout=`, called by the user or the Agent | 300 s | `@plugin_entry(timeout=...)` |
 | Entry called by another plugin | The caller's `timeout=`: 10 s by default, 60 s at most. The entry's own `timeout=` applies if it is shorter | `call_entry(..., timeout=...)` |
 | Chat tool | 30 s | [`@llm_tool(timeout=...)`](./tool-calling#limits), up to 300 |
 | Data for a panel, `@ui.context` | About 4 s | - |
@@ -224,13 +223,15 @@ class FeedPlugin(NekoPluginBase):
 | `freeze` with saving the state | About 1.5 s | - |
 | Stop: ending running calls, then `shutdown` | About 1.5 s | - |
 
-`@plugin_entry(timeout=0)` removes the limit for calls from the user and the Agent. Then nothing ends a call that hangs, except the user. A call from another plugin keeps the caller's limit. A Hosted UI panel also has [a limit of its own](./hosted-ui#time-limits).
+`@plugin_entry(timeout=0)` removes the limit for calls from the user and the Agent. Then nothing ends a call that hangs, except the user. A call from another plugin keeps the caller's limit. A Hosted UI panel and a [chat card](./chat-cards#work-that-takes-minutes) also have [a limit of their own](./hosted-ui#time-limits).
 
 At the limit, your method is cancelled at its current `await`, and the caller gets an error. The same happens when the user cancels a task.
 
 - Clean up in `finally`.
 - Let `asyncio.CancelledError` pass. If you catch it and return a value, the call counts as a success.
 - A call your entry makes to N.E.K.O or to another plugin cannot last longer than the entry itself.
+
+Only the caller waits. Other calls to your plugin run at the same time, as long as your code [does not block](#do-not-block-the-loop).
 
 For work that takes minutes, start a [background job](#background-work) and return at once.
 
