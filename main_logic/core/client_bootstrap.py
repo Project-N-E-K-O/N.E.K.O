@@ -18,6 +18,8 @@ and promotion still belong to the caller, including its cancellation checks.
 """
 
 import asyncio
+import json
+import os
 
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
@@ -25,6 +27,44 @@ from main_logic.omni_realtime_client import OmniRealtimeClient
 from ._collaborator import SessionCollaborator
 from ._shared import logger
 from .session_shutdown import SessionShutdownCoordinator
+
+
+def _voice_model(provider, model):
+    """Only opt in a known built-in preset. Respect a custom model or proxy."""
+    if (provider == "openai" and model == "gpt-realtime-2.1"
+            and os.getenv("NEKO_OPENAI_LIVE") == "1"):
+        return "gpt-live-1.2"
+    if (provider == "gemini" and model == "gemini-3.8-live"
+            and os.getenv("NEKO_GEMINI_LIVE_1") == "1"):
+        return "gemini-live-1"
+    return model
+
+
+def _live_delegate(host, session):
+    """Read only current, role-owned facts. Delegation metadata is never a tool call."""
+    from main_logic.omni_realtime_client._live_dialogue import LiveResult
+
+    async def delegate(request):
+        if host.session is not session or not request.transcript:
+            return None
+        owner = getattr(host, "_role_runtime", None)
+        if owner is None or not owner.current():
+            return None
+        connection = session.ws
+        if connection is None or not connection.current():
+            return None
+        reader = connection.dialogue.advice
+        if reader is not None:
+            fact = reader.project(500)
+            return LiveResult(fact) if fact else None
+        desk = owner.component("work")
+        if desk is None:
+            return None
+        state = desk.read()
+        fact = {"mode": state["mode"], "timer": state["work"], "action_confirmed": False}
+        return LiveResult(json.dumps(fact, separators=(",", ":")))
+
+    return delegate
 
 
 class ClientBootstrapCoordinator(SessionCollaborator):
@@ -219,10 +259,14 @@ class ClientBootstrapCoordinator(SessionCollaborator):
         from . import lifecycle as bridge
 
         host = self._host
-        return client_type(
+        livestream = host._is_livestream_active()
+        model = realtime_config["model"]
+        if not livestream:
+            model = _voice_model(host.core_api_type, model)
+        session = client_type(
             base_url=realtime_config.get('base_url', ''),
             api_key=realtime_config['api_key'],
-            model=realtime_config['model'],
+            model=model,
             voice=host._resolve_realtime_voice(realtime_config),
             # Copied frames are shared across characters and need owner attribution.
             lanlan_name=host.lanlan_name,
@@ -246,7 +290,10 @@ class ClientBootstrapCoordinator(SessionCollaborator):
             api_type=host.core_api_type,
             on_tool_call=None,
             tool_definitions=tool_definitions,
-            livestream_mode=host._is_livestream_active(),
+            livestream_mode=livestream,
             noise_reduction_enabled=noise_reduction_enabled,
             turn_admission_lock=host._voice_proactive_inject_lock,
         )
+        if getattr(session, "_is_openai_live", False) is True:
+            session.on_live_delegation = _live_delegate(host, session)
+        return session

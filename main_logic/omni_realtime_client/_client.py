@@ -508,6 +508,13 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
 
         # Gemini Live API specific attributes
         self._is_gemini = self._api_type.strip().lower() == 'gemini'
+        self._is_openai_live = (
+            self._api_type.strip().lower() == "openai"
+            and self._model_lower == "gpt-live-1.2" and not livestream_mode
+        )
+        self.on_live_delegation = None
+        self.live_usage_seconds = 0.0
+        self.live_usage_final = False
         # ``api_type`` is the provider-ownership signal. The model name is
         # user-configurable, so an arbitrary local model such as
         # ``freeform-realtime`` must not inherit Lanlan's image wire protocol.
@@ -530,6 +537,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # on_new_message path, sid never rotates across turns, and TTS goes silent from turn 2.
         self._has_server_vad = (
             not self._is_gemini
+            and not self._is_openai_live
             and not self._is_free_proxy
             and not bool(livestream_mode)
         )
@@ -538,7 +546,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # qwen/glm/gpt/gemini and every Lanlan free route have native vision.
         # Standard StepFun is the sole realtime provider that still needs the
         # external VISION_MODEL description path.
-        self._supports_native_image = (
+        self._supports_native_image = not self._is_openai_live and (
             self._realtime_dialect in ("qwen", "glm", "gpt")
             or self._is_gemini
             or self._is_free_provider
@@ -572,7 +580,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Share apply_tools_to_session's dialect vocabulary: this previously compared api_type directly,
         # but 'gpt' was never valid (the real value is 'openai'), and 'qwen_intl'
         # never matched 'qwen'. The field has no readers currently, but retaining a wrong criterion invites future misuse.
-        self._supports_tools_wire = self._realtime_dialect in (
+        self._supports_tools_wire = not self._is_openai_live and self._realtime_dialect in (
             'gpt', 'glm', 'qwen', 'step', 'free', 'gemini', 'grok'
         )
         # Per-call accumulator for OpenAI-Realtime / StepFun delta arguments

@@ -187,7 +187,21 @@ class _ResponseMixin(
             logger.info("prime_context: skipping empty content")
             return
 
+        if getattr(self, "_is_openai_live", False) is True:
+            if self.ws is None or not await self.ws.append(text, announce=not skipped):
+                raise RuntimeError("Live context unavailable or too long for one update")
+            return
         if self._is_gemini:
+            if skipped and self.model.removeprefix("models/") == "gemini-live-1":
+                # A passive handoff must not elicit a synthetic user turn on
+                # older Bidi SDKs. The host retains the original session on error.
+                update = getattr(self._gemini_session, "send_context_update", None)
+                if not callable(update):
+                    raise RuntimeError("Gemini Live 1 passive updates unavailable with this SDK")
+                instructions = f"{self.instructions}\n{text}"
+                await update(system_instruction=instructions)
+                self.instructions = instructions
+                return
             # Gemini Live API lacks session.update; inject context only via
             # send_client_content (creates a user turn).
             # _handle_messages_gemini naturally triggers on_response_done.
@@ -259,11 +273,23 @@ class _ResponseMixin(
         ``prompt_ephemeral()`` (guarded proactive text turn) for the other two
         injection channels.
         """
+        if getattr(self, "_is_openai_live", False) is True:
+            if not instructions or not instructions.strip():
+                return
+            if starts_user_turn and not skipped:
+                if self.ws is None or not await self.ws.typed_input(instructions):
+                    raise RuntimeError("Live input unavailable or too long")
+                return
+            if self.ws is None or not await self.ws.append(instructions, announce=not skipped):
+                raise RuntimeError("Live update unavailable or too long")
+            return
         # Gemini sends text through send_client_content.
         if self._is_gemini:
             if not instructions or not instructions.strip():
                 logger.info("Gemini: skipping empty content in create_response")
                 return
+            if skipped and self.model.removeprefix("models/") == "gemini-live-1":
+                return await self.prime_context(instructions, skipped=True)
             await self._create_response_gemini_with_skip_guard(
                 instructions,
                 skipped=skipped,
@@ -327,6 +353,8 @@ class _ResponseMixin(
             "_realtime_protocol_capabilities",
             STRICT_REALTIME_PROTOCOL_CAPABILITIES,
         )
+        if getattr(self, "_is_openai_live", False) is True:
+            return MultimodalTurnDelivery.HANDOFF_REQUIRED
         return capabilities.multimodal_turn_delivery
 
     def supports_separate_passive_swap_prime(self) -> bool:

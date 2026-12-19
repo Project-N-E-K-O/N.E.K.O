@@ -199,7 +199,10 @@ class _GeminiMixin:
 
         try:
             # Create the Gemini client.
-            self._gemini_client = genai.Client(api_key=self.api_key, http_options={"api_version": "v1alpha"})
+            minimal = self.model.removeprefix("models/") == "gemini-live-1"
+            self._gemini_client = genai.Client(
+                api_key=self.api_key, http_options={"api_version": "v1beta" if minimal else "v1alpha"},
+            )
 
             # Configure the session. Gemini Live accepts multiple Tool instances simultaneously,
             # one for google_search and another for custom function_declarations.
@@ -233,6 +236,9 @@ class _GeminiMixin:
                     )
                 ),
             }
+            if minimal:
+                # Bidi minimal preserves one turn_complete per interaction.
+                config["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
             if gemini_tools:
                 config["tools"] = gemini_tools
 
@@ -350,6 +356,8 @@ class _GeminiMixin:
         - OpenAI / Qwen / GLM / Step / Free: ``input_audio_buffer.commit``
           followed by ``response.create``.
         """
+        if getattr(self, "_is_openai_live", False) is True:
+            return
         if self.turn_detection_mode != TurnDetectionMode.MANUAL:
             return
         if self._fatal_error_occurred:

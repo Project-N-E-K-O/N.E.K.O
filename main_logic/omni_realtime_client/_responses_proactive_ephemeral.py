@@ -115,6 +115,12 @@ class _ResponseProactiveEphemeralMixin:
             )
             return False
 
+        if getattr(self, "_is_openai_live", False) is True:
+            # A successful write is submission only, never a playback receipt.
+            if not instruction.strip() or (callable(session_owned) and not session_owned()):
+                return False
+            return await self.ws.append(instruction, announce=True)
+
         outcome_observed = _responses_facade.asyncio.Event()
         delivery_rejected = False
         visual_delivery_rejected = False

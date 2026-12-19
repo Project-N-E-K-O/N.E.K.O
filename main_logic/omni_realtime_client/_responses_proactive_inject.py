@@ -96,6 +96,11 @@ class _ResponseProactiveInjectMixin:
         if not text or not text.strip():
             return None
 
+        if getattr(self, "_is_openai_live", False) is True:
+            # A commentary receipt cannot prove completion of a particular
+            # callback. Keep it in the host's pending-context fallback.
+            raise NotImplementedError("Live does not provide per-response completion")
+
         if self._is_gemini:
             # Symmetric with create_response → _create_response_gemini.
             # send_client_content(turn_complete=True) injects a user turn and

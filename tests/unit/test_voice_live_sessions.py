@@ -1,0 +1,637 @@
+# -- coding: utf-8 --
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Offline replay of Live wire events through the production voice client."""
+
+import asyncio
+import base64
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from main_logic.core.client_bootstrap import _live_delegate, _voice_model
+from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.omni_realtime_client import _gemini_support, _openai_live
+from main_logic.omni_realtime_client._live_dialogue import LiveResult
+from main_logic.omni_realtime_client._transport_contract import RealtimeTransportKind
+
+
+class Socket:
+    def __init__(self, *, ready=True):
+        self.sent = []
+        self.incoming = asyncio.Queue()
+        self.closed = False
+        self.incoming.put_nowait({"type": "session.started" if ready else "error"})
+
+    async def send(self, raw):
+        event = json.loads(raw)
+        self.sent.append(event)
+        if event["type"] == "session.close":
+            self.incoming.put_nowait(
+                {"type": "session.closed", "usage": {"seconds": 15}}
+            )
+
+    async def recv(self):
+        return json.dumps(await self.incoming.get())
+
+    async def close(self):
+        self.closed = True
+
+
+def make_client(model="gpt-live-1.2", provider="openai"):
+    return OmniRealtimeClient(
+        "wss://example.invalid/v1/realtime",
+        "synthetic",
+        model=model,
+        api_type=provider,
+        noise_reduction_enabled=False,
+        on_audio_delta=AsyncMock(),
+        on_audio_done=AsyncMock(),
+        on_response_done=AsyncMock(),
+        on_new_message=AsyncMock(),
+        on_input_transcript=AsyncMock(),
+        on_output_transcript=AsyncMock(),
+        on_connection_error=AsyncMock(),
+    )
+
+
+async def open_client(monkeypatch):
+    sock = Socket()
+    connect = AsyncMock(return_value=sock)
+    monkeypatch.setattr(_openai_live.websockets, "connect", connect)
+    client = make_client()
+    await client.connect("test persona")
+    assert connect.await_args.args == ("wss://example.invalid/v1/live/sessions",)
+    return client, sock
+
+
+def caption(text, start=0, *, user=True):
+    speaker = "input" if user else "output"
+    return {
+        "type": f"session.{speaker}_transcript.delta",
+        "delta": text,
+        "start_ms": start,
+        "end_ms": start + 100,
+    }
+
+
+def delegation(name="a", offset=100):
+    return {
+        "type": "session.delegation.created",
+        "offset_ms": offset,
+        "delegation": {"target": "client", "id": name},
+    }
+
+
+def test_model_opt_in_and_other_providers(monkeypatch):
+    monkeypatch.delenv("NEKO_OPENAI_LIVE", raising=False)
+    monkeypatch.delenv("NEKO_GEMINI_LIVE_1", raising=False)
+    assert _voice_model("openai", "gpt-realtime-2.1") == "gpt-realtime-2.1"
+    assert _voice_model("gemini", "gemini-3.8-live") == "gemini-3.8-live"
+    monkeypatch.setenv("NEKO_OPENAI_LIVE", "1")
+    monkeypatch.setenv("NEKO_GEMINI_LIVE_1", "1")
+    assert _voice_model("openai", "gpt-realtime-2.1") == "gpt-live-1.2"
+    assert _voice_model("gemini", "gemini-3.8-live") == "gemini-live-1"
+    assert _voice_model("free", "free-model") == "free-model"
+    assert _voice_model("openai", "my-proxy") == "my-proxy"
+    assert (
+        make_client(provider="local")._realtime_transport().kind
+        == RealtimeTransportKind.WEBSOCKET
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-live-1", "gemini-3.8-live"])
+async def test_gemini_bidi_only_new_model_explicit_minimal(monkeypatch, model):
+    assert _gemini_support._ensure_gemini_sdk()
+    monkeypatch.setattr(_gemini_support.genai, "Client", Mock())
+    client = make_client(model, "gemini")
+    session = AsyncMock()
+    client._open_gemini_live_session = AsyncMock(return_value=session)
+    try:
+        await client.connect("same persona")
+        cfg = client._open_gemini_live_session.await_args.args[0]
+        assert cfg["system_instruction"] == "same persona"
+        if model == "gemini-live-1":
+            assert cfg["thinking_config"].thinking_level.value == "MINIMAL"
+        else:
+            assert "thinking_config" not in cfg
+        _gemini_support.types.LiveConnectConfig(**cfg)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_connect_media_and_close(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    try:
+        assert not client.uses_response_arbiter()
+        assert sock.sent[0]["type"] == "session.start"
+        session = sock.sent[0]["session"]
+        assert session["delegation"] == {"type": "client"} and session["store"] is False
+        assert session["instructions"] == "test persona" and "tools" not in session
+        assert session["audio"]["format"]["rate"] == 24000
+        await client.stream_audio(b"\0" * 8192)
+        assert sock.sent[-1]["type"] == "session.input_audio.append"
+        await client.prime_context("local facts", skipped=True)
+        assert sock.sent[-1]["type"] == "session.thinking.append"
+        assert not await client.send_event({"type": "response.create"})
+        assert [item["type"] for item in sock.sent] == [
+            "session.start",
+            "session.input_audio.append",
+            "session.thinking.append",
+        ]
+    finally:
+        await client.close()
+    assert sock.sent[-1]["type"] == "session.close" and sock.closed
+    assert client.live_usage_final and client.live_usage_seconds == 15
+
+
+@pytest.mark.asyncio
+async def test_handshake_failure_never_sends_audio_or_opens_fallback(monkeypatch):
+    sock = Socket(ready=False)
+    connect = AsyncMock(return_value=sock)
+    monkeypatch.setattr(_openai_live.websockets, "connect", connect)
+    client = make_client()
+    with pytest.raises(ConnectionError, match="not acknowledged"):
+        await client.connect("test")
+    assert sock.closed and client.ws is None and connect.await_count == 1
+    assert [e["type"] for e in sock.sent] == ["session.start"]
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_conversation_groups_overlapping_captions_and_does_not_stall_audio(
+    monkeypatch,
+):
+    client, sock = await open_client(monkeypatch)
+    clock = [1.0]
+    live = client.ws
+    live.dialogue.clock = lambda: clock[0]
+    pcm = b"\x13\x00" * 480
+    try:
+        await live.handle(caption("我今天"))
+        await live.handle(caption("嗯。", 120, user=False))
+        await live.handle(
+            {
+                "type": "session.output_audio.delta",
+                "delta": base64.b64encode(pcm).decode(),
+            }
+        )
+        client.on_audio_delta.assert_awaited_once_with(pcm)
+        clock[0] += 0.4
+        await live.dialogue.settle()
+        client.on_response_done.assert_not_called()
+        await live.handle(caption("去医院了。", 360))
+        await live.handle(caption("怎么样？", 590, user=False))
+        clock[0] += 1
+        await live.dialogue.settle()
+        await live.dialogue.settle()
+        client.on_input_transcript.assert_awaited_once_with("我今天去医院了。")
+        client.on_output_transcript.assert_awaited_once_with("嗯。怎么样？", True)
+        client.on_audio_done.assert_awaited_once()
+        client.on_response_done.assert_awaited_once()
+        assert len(sock.sent) == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_receive_loop_and_usage_are_session_bound(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    client.ws.dialogue.QUIET_S = 0.01
+    done = asyncio.Event()
+    client.on_response_done = AsyncMock(side_effect=done.set)
+    task = asyncio.create_task(client.handle_messages())
+    try:
+        for seconds in (5, 8, 8):
+            sock.incoming.put_nowait(
+                {"type": "session.usage.updated", "usage": {"seconds": seconds}}
+            )
+        sock.incoming.put_nowait(caption("你好"))
+        sock.incoming.put_nowait(caption("你好呀", 300, user=False))
+        await asyncio.wait_for(done.wait(), 1)
+        assert client.live_usage_seconds == 8 and not client.live_usage_final
+        assert not client.is_active_response()
+    finally:
+        await client.close()
+        await asyncio.wait_for(task, 1)
+    assert client.live_usage_seconds == 15 and client.live_usage_final
+    client.on_connection_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["complete", "cancel", "replace", "rephrase"])
+async def test_one_delegation_does_not_block_media_or_outlive_its_turn(
+    monkeypatch, boundary
+):
+    client, sock = await open_client(monkeypatch)
+    live = client.ws
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(request):
+        assert request.transcript == "还有多久"
+        started.set()
+        await release.wait()
+        return LiveResult("15 min remaining", announce=True)
+
+    client.on_live_delegation = AsyncMock(side_effect=lookup)
+    try:
+        await live.handle(caption("还有多久"))
+        await live.handle(delegation())
+        await live.handle(delegation())
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(started.wait(), 1)
+        await live.handle({"type": "session.output_audio.delta", "delta": "AQI="})
+        client.on_audio_delta.assert_awaited_once()
+        pending = tuple(live.pending)
+        if boundary == "cancel":
+            await client.cancel_response()
+        elif boundary == "replace":
+            client._connection_generation += 1
+        elif boundary == "rephrase":
+            await live.handle(caption("算了", 500))
+        release.set()
+        await asyncio.gather(*pending)
+        client.on_live_delegation.assert_awaited_once()
+        replies = [
+            event for event in sock.sent if event["type"] == "session.commentary.append"
+        ]
+        if boundary == "complete":
+            assert len(replies) == 1 and replies[0]["delegation_id"] == "a"
+        else:
+            assert not replies
+    finally:
+        release.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_delegate_uses_current_work_facts_only(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    state = {"mode": "work", "work": {"remaining_s": 45}, "other": "not for the model"}
+    owner = SimpleNamespace(
+        current=lambda: True, component=lambda _: SimpleNamespace(read=lambda: state)
+    )
+    host = SimpleNamespace(session=client, _role_runtime=owner)
+    client.on_live_delegation = _live_delegate(host, client)
+    try:
+        await client.ws.handle(caption("还有多久"))
+        await client.ws.dialogue.commit_input()
+        await client.ws.handle(delegation())
+        await asyncio.gather(*client.ws.pending)
+        reply = sock.sent[-1]
+        assert (
+            reply["type"] == "session.thinking.append" and reply["delegation_id"] == "a"
+        )
+        assert json.loads(reply["content"]) == {
+            "mode": "work",
+            "timer": {"remaining_s": 45},
+            "action_confirmed": False,
+        }
+        client.ws.dialogue.advice = SimpleNamespace(project=lambda _: None)
+        await client.ws.handle(delegation("expired"))
+        await asyncio.gather(*client.ws.pending)
+        assert sock.sent[-1] == reply
+        client.ws.dialogue.advice = None
+        host.session = object()
+        await client.ws.handle(delegation("other"))
+        await asyncio.gather(*client.ws.pending)
+        assert sock.sent[-1] == reply
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accept", [True, False])
+async def test_early_delegation_uses_only_accepted_input_and_ready_advice(
+    monkeypatch, accept
+):
+    client, sock = await open_client(monkeypatch)
+    host = SimpleNamespace(
+        session=client, _role_runtime=SimpleNamespace(current=lambda: True)
+    )
+    client.on_live_delegation = AsyncMock(side_effect=_live_delegate(host, client))
+
+    async def transcript(text, *, source_game_route_identity, on_role_advice):
+        assert text == "时钟"
+        on_role_advice(SimpleNamespace(project=lambda _: "remaining_s=120"))
+        return accept
+
+    client.on_input_transcript_with_route = transcript
+    try:
+        await client.ws.handle(delegation(offset=320))
+        await asyncio.sleep(0)
+        client.on_live_delegation.assert_not_called()
+        await client.ws.handle(caption("钟", 100))
+        await client.ws.handle(caption("时", 0))
+        await client.ws.dialogue.commit_input()
+        await asyncio.wait_for(asyncio.gather(*client.ws.pending), 1)
+        if accept:
+            client.on_live_delegation.assert_awaited_once()
+            assert sock.sent[-1]["content"] == "remaining_s=120"
+        else:
+            client.on_live_delegation.assert_not_called()
+            assert len(sock.sent) == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_interruption_and_explicit_input_never_create_realtime_events(
+    monkeypatch,
+):
+    client, sock = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        await live.handle(caption("old output", user=False))
+        await live.handle({"type": "session.output_audio.delta", "delta": "AQI="})
+        await client.handle_interruption()
+        await live.handle({"type": "session.output_audio.delta", "delta": "AwQ="})
+        client.on_audio_delta.assert_awaited_once_with(b"\1\2")
+        await client.submit_external_voice_turn("改成十五分钟", turn_id="second")
+        assert sock.sent[-1]["type"] == "session.thinking.append"
+        assert "改成十五分钟" in sock.sent[-1]["content"]
+        await client.create_response("新问题")
+        assert "新问题" in sock.sent[-1]["content"]
+        await client.prime_context("已确认", skipped=False)
+        assert sock.sent[-1]["type"] == "session.commentary.append"
+        assert all(event["type"].startswith("session.") for event in sock.sent)
+        client.on_input_transcript.assert_not_called()
+        client.on_response_done.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_gemini_live_one_never_submits_passive_facts_as_user(monkeypatch):
+    client = make_client("gemini-live-1", "gemini")
+    session = SimpleNamespace(send_client_content=AsyncMock())
+    client._gemini_session = session
+    client.instructions = "persona"
+    with pytest.raises(RuntimeError, match="passive updates unavailable"):
+        await client.prime_context("background", skipped=True)
+    session.send_client_content.assert_not_awaited()
+    with pytest.raises(RuntimeError, match="passive updates unavailable"):
+        await client.create_response("another fact", skipped=True)
+    session.send_client_content.assert_not_awaited()
+    session.send_context_update = AsyncMock()
+    await client.prime_context("background", skipped=True)
+    session.send_context_update.assert_awaited_once_with(
+        system_instruction="persona\nbackground"
+    )
+    session.send_client_content.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider,default,flag,expected",
+    [
+        ("gemini", "gemini-3.8-live", "NEKO_GEMINI_LIVE_1", "gemini-live-1"),
+        ("openai", "gpt-realtime-2.1", "NEKO_OPENAI_LIVE", "gpt-live-1.2"),
+    ],
+)
+async def test_actual_bootstrap_selects_provider_without_changing_saved_config(
+    monkeypatch, provider, default, flag, expected
+):
+    from main_logic.core.client_bootstrap import ClientBootstrapCoordinator
+
+    monkeypatch.setenv(flag, "1")
+    host = Mock(core_api_type=provider, lanlan_name="Test")
+    host._resolve_realtime_voice.return_value = None
+    host._is_livestream_active.return_value = False
+    host._voice_proactive_inject_lock = asyncio.Lock()
+    cfg = {
+        "model": default,
+        "api_key": "synthetic",
+        "base_url": "wss://example.invalid/v1/realtime",
+    }
+    client = ClientBootstrapCoordinator(host).create_realtime_client(
+        OmniRealtimeClient,
+        realtime_config=cfg,
+        tool_definitions=[],
+        noise_reduction_enabled=False,
+    )
+    try:
+        assert cfg["model"] == default and client.model == expected
+        assert (client.on_live_delegation is not None) == (provider == "openai")
+    finally:
+        await client.close()
+
+    host._is_livestream_active.return_value = True
+    streaming = ClientBootstrapCoordinator(host).create_realtime_client(
+        OmniRealtimeClient,
+        realtime_config=cfg,
+        tool_definitions=[],
+        noise_reduction_enabled=False,
+    )
+    try:
+        assert streaming.model == default
+        assert streaming.on_live_delegation is None
+    finally:
+        await streaming.close()
+
+
+@pytest.mark.asyncio
+async def test_local_live_websocket_round_trip():
+    """Real loopback socket and client, with a deterministic provider peer."""
+    from websockets.asyncio.server import serve
+
+    received = []
+    completed = asyncio.Event()
+    audio = asyncio.Event()
+
+    async def peer(ws):
+        assert ws.request.path == "/v1/live/sessions"
+        start = json.loads(await ws.recv())
+        received.append(start["type"])
+        await ws.send(
+            json.dumps({"type": "session.started", "session": {"id": "local"}})
+        )
+        async for raw in ws:
+            packet = json.loads(raw)
+            received.append(packet["type"])
+            if packet["type"] == "session.input_audio.append":
+                assert base64.b64decode(packet["audio"])
+                for item in (
+                    caption("还剩多久"),
+                    delegation(offset=120),
+                    {"type": "session.output_audio.delta", "delta": "AQI="},
+                    caption("嗯", 100, user=False),
+                ):
+                    await ws.send(json.dumps(item))
+            elif packet["type"] == "session.thinking.append":
+                assert packet["delegation_id"] == "a"
+                await ws.send(json.dumps(caption("还有五分钟", 450, user=False)))
+                completed.set()
+            elif packet["type"] == "session.close":
+                await ws.send(
+                    json.dumps({"type": "session.closed", "usage": {"seconds": 4}})
+                )
+                return
+
+    async with serve(peer, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = make_client()
+        client.base_url = f"ws://127.0.0.1:{port}/v1/realtime"
+        client.on_live_delegation = AsyncMock(return_value=LiveResult("300 seconds"))
+        client.on_audio_delta = AsyncMock(side_effect=lambda _: audio.set())
+        await client.connect("test")
+        task = asyncio.create_task(client.handle_messages())
+        try:
+            await client.stream_audio(b"\x09\x00" * 3200)
+            await asyncio.wait_for(audio.wait(), 1)
+            await asyncio.wait_for(completed.wait(), 3)
+            client.on_input_transcript.assert_awaited_once_with("还剩多久")
+        finally:
+            await client.close()
+            await asyncio.wait_for(task, 2)
+        assert client.live_usage_final and client.live_usage_seconds == 4
+        assert received == [
+            "session.start",
+            "session.input_audio.append",
+            "session.thinking.append",
+            "session.close",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_no_final_usage_without_close_receipt(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    await client.ws.handle({"type": "session.usage.updated", "usage": {"seconds": 8}})
+    sock.recv = AsyncMock(side_effect=OSError("offline"))
+    await client.close()
+    assert (
+        sock.closed and client.live_usage_seconds == 8 and not client.live_usage_final
+    )
+
+
+@pytest.mark.asyncio
+async def test_replaced_connection_cannot_overwrite_active_cost_or_deliver(monkeypatch):
+    client, first = await open_client(monkeypatch)
+    old = client.ws
+    second = Socket()
+    monkeypatch.setattr(
+        _openai_live.websockets, "connect", AsyncMock(return_value=second)
+    )
+    try:
+        await client.connect("second")
+        await old.handle({"type": "session.output_audio.delta", "delta": "AQI="})
+        await client.ws.handle(
+            {"type": "session.usage.updated", "usage": {"seconds": 1}}
+        )
+        await old.close()
+        assert first.closed and not second.closed
+        assert client.live_usage_seconds == 1 and not client.live_usage_final
+        client.on_audio_delta.assert_not_called()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_installed_voice_path_records_user_once_and_reads_a_scoped_fact(
+    monkeypatch,
+):
+    from main_logic import core
+    from main_logic.role_runtime import expression
+    from tests.unit.test_core_game_route_memory_contract import _make_transcript_manager
+    from tests.unit.test_role_expression import _owner
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    host = _make_transcript_manager()
+    client, sock = await open_client(monkeypatch)
+    host.session = client
+    host._fire_task = lambda coroutine: coroutine.close()
+    owner = _owner(monkeypatch, host)
+    prepared = []
+
+    def fact(turn):
+        prepared.append((turn.source, turn.text, turn.can_read_advice))
+        return lambda: "current fact"
+
+    expression.register(owner, "test_fact", fact, priority=100)
+    client.on_input_transcript_with_route = host.handle_input_transcript
+    client.on_live_delegation = _live_delegate(host, client)
+    try:
+        live = client.ws
+        await live.handle(caption("我想问"))
+        await live.handle(caption("今天的进度", 130))
+        await live.handle(delegation("request", 260))
+        await live.handle(delegation("request", 260))
+        await live.dialogue.commit_input()
+        await asyncio.wait_for(asyncio.gather(*live.pending), 1)
+        assert prepared == [("voice", "我想问今天的进度", True)]
+        assert host._session_turn_count == 1
+        assert host.sync_message_queue.messages == [
+            {
+                "type": "user",
+                "data": {"input_type": "transcript", "data": "我想问今天的进度"},
+            }
+        ]
+        assert [e["type"] for e in sock.sent] == [
+            "session.start",
+            "session.thinking.append",
+        ]
+        assert sock.sent[-1]["content"] == "current fact"
+    finally:
+        owner.revoke()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_caption_stream_preserves_spaces_and_zero_pcm_does_not_delay_end(
+    monkeypatch,
+):
+    client, _ = await open_client(monkeypatch)
+    try:
+        live = client.ws
+        clock = [0.0]
+        live.dialogue.clock = lambda: clock[0]
+        await live.handle(caption("I am", user=False))
+        await live.handle(caption(" here.", 300, user=False))
+        assert [c.args for c in client.on_output_transcript.await_args_list] == [
+            ("I am", True),
+            (" here.", False),
+        ]
+        await live.handle({"type": "session.output_audio.delta", "delta": "AQI="})
+        clock[0] += 0.5
+        await live.handle({"type": "session.output_audio.delta", "delta": "AAA="})
+        clock[0] += 0.4
+        await live.dialogue.settle()
+        client.on_audio_done.assert_awaited_once()
+        client.on_response_done.assert_awaited_once()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_reliable_callbacks_and_images_handoff_before_sending(monkeypatch):
+    client, sock = await open_client(monkeypatch)
+    try:
+        sent = list(sock.sent)
+        with pytest.raises(NotImplementedError, match="per-response completion"):
+            await client.inject_text_and_request_response(
+                "task done", on_completed=lambda: pytest.fail()
+            )
+        with pytest.raises(RuntimeError, match="VLM handoff"):
+            await client.submit_multimodal_turn("image", "AQI=", turn_id="t")
+        assert sock.sent == sent
+        await client.submit_external_text_turn("ask", turn_id="t")
+        assert len(sock.sent) == len(sent) + 1
+        assert sock.sent[-1]["type"] == "session.thinking.append"
+    finally:
+        await client.close()
