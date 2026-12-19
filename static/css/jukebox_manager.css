@@ -56,8 +56,9 @@ html div.jukebox-sam-panel.nk-jukebox-embed {
   --nk-ink-2: var(--nk-ink-ice-2);
   --nk-ink-3: var(--nk-ink-ice-3);
   --nk-primary-ink: var(--nk-primary-ink-base);
-  width: 560px;
-  min-width: min(480px, calc(100vw - 24px));
+  width: 680px;
+  height: min(760px, calc(100vh - 24px));
+  min-width: min(560px, calc(100vw - 24px));
   border: var(--nk-stroke) solid var(--nk-line-strong);
   border-radius: var(--nk-r-panel);
   background: var(--nk-glass-ice);
@@ -701,6 +702,12 @@ html :is(body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel, div.ju
   padding-top: 6px;
 }
 
+/* 标签按自己的字数占宽，放不下才收（收了鼠标移上去会滚动）；原来几张平分宽度，短的空着、长的被切 */
+html :is(body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel, div.jukebox-sam-panel.nk-jukebox-embed) .sam-binding-item-tags > .sam-binding-tag-small {
+  flex: 0 1 auto;
+  max-width: 180px;
+}
+
 html :is(body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel, div.jukebox-sam-panel.nk-jukebox-embed) .sam-add-binding-btn {
   width: 22px;
   height: 22px;
@@ -1007,6 +1014,18 @@ html :is(body.nk-standalone-page.jukebox-manager-page, div.jukebox-sam-panel.nk-
 }
 
 /* ---------- 7. 响应式 ---------- */
+/* 开在首页里的面板能拖着缩放，窄的时候页签居中会压住长语言的标题：标题先占够自己的宽度，页签在剩下的地方居中。
+   绑定页两张列表宽了并排、窄了上下叠。类名写两遍是为了和上面的规则一样重 */
+html div.jukebox-sam-panel.nk-jukebox-embed.nk-jukebox-embed .sam-header {
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr) !important;
+}
+html div.jukebox-sam-panel.nk-jukebox-embed.nk-jukebox-embed .sam-tab { padding: 0 12px !important; }
+html div.jukebox-sam-panel.nk-jukebox-embed.nk-jukebox-embed .sam-bindings-container {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  grid-auto-rows: minmax(168px, 1fr);
+  overflow-y: auto;
+}
+
 @media (max-width: 760px) {
   html :is(body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel, div.jukebox-sam-panel.nk-jukebox-embed) .sam-header {
     grid-template-columns: auto minmax(0, 1fr) auto !important;

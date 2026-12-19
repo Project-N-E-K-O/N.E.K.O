@@ -1,7 +1,7 @@
 /**
- * 点歌台外壳的整理：提示收成一条能展开的、歌单上面带数目和排序锁、底部多一块「正在播放」。
- * 桌面端的独立窗口（templates/jukebox.html）和首页里直接打开的点歌台（shell.js 的 buildUI）共用，
- * 样子在 static/css/jukebox_window.css。只动外壳的 DOM，不碰播放逻辑。
+ * 点歌台外壳的整理：提示收成一条能展开的、歌单上面带数目和排序锁、底部多一块「正在播放」；管理面板的按钮和上传条。
+ * 桌面端的独立窗口（templates/jukebox.html、jukebox_manager.html）和首页里直接打开的点歌台（shell.js、manager.js）共用，
+ * 样子在 static/css/jukebox_window.css、jukebox_manager.css。只动外壳的 DOM，不碰播放逻辑。
  */
 (function() {
   'use strict';
@@ -264,11 +264,93 @@
       syncNowPlaying();
   }
 
+  // 管理面板（manager.js 的 create 建出来的那一块）：页签、关闭钮、导出和删除按钮、上传条
+  function applyManager(panel) {
+      if (!panel || panel.dataset.stellarEnhanced === 'true') return;
+      panel.dataset.stellarEnhanced = 'true';
+
+      var header = panel.querySelector('.sam-header');
+      if (header) header.classList.add('nk-page-header');
+
+      var title = panel.querySelector('.sam-title');
+      if (title) title.classList.add('nk-page-header__title');
+
+      var tabs = panel.querySelector('.sam-tabs');
+      if (tabs) {
+          tabs.classList.add('nk-seg');
+          tabs.setAttribute('role', 'tablist');
+          tabs.querySelectorAll('.sam-tab').forEach(function(tab) {
+              var active = tab.classList.contains('active');
+              tab.setAttribute('role', 'tab');
+              tab.setAttribute('aria-selected', active ? 'true' : 'false');
+              tab.setAttribute('tabindex', active ? '0' : '-1');
+          });
+      }
+
+      var closeBtn = panel.querySelector('.sam-close-btn');
+      if (closeBtn && window.NekoIcons) {
+          // 和别的窗口关闭钮一样：登记表 x，16px。登记表没加载到就留着原来的叉
+          closeBtn.replaceChildren(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
+      }
+
+      panel.querySelectorAll('.sam-btn-export-all, .sam-btn-export-selected').forEach(function(btn) {
+          btn.classList.add('nk-btn', 'nk-btn--secondary', 'nk-btn--sm');
+      });
+
+      var dangerBtn = panel.querySelector('.sam-btn-song-danger');
+      if (dangerBtn) {
+          dangerBtn.classList.add('nk-btn', 'nk-btn--danger', 'nk-btn--sm');
+      }
+
+      // Reorder DOM so upload strip precedes action buttons (visual order == Tab focus order).
+      var footer = panel.querySelector('.sam-footer');
+      var unifiedHint = footer && footer.querySelector('.sam-unified-hint');
+      var footerButtons = footer && footer.querySelector('.sam-footer-buttons');
+      if (footer && unifiedHint && footerButtons && unifiedHint.compareDocumentPosition(footerButtons) & Node.DOCUMENT_POSITION_PRECEDING) {
+          footer.insertBefore(unifiedHint, footerButtons);
+      }
+
+      var hintNormal = panel.querySelector('.sam-hint-normal');
+      var clickAdd = panel.querySelector('.sam-click-add');
+      if (clickAdd) {
+          clickAdd.classList.add('nk-btn', 'nk-btn--primary', 'nk-btn--sm');
+          clickAdd.setAttribute('role', 'button');
+          clickAdd.setAttribute('tabindex', '0');
+          clickAdd.addEventListener('keydown', function(ev) {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault();
+                  clickAdd.click();
+              }
+          });
+      }
+      if (hintNormal && clickAdd) {
+          var leadTexts = [];
+          var toRemove = [];
+          Array.prototype.forEach.call(hintNormal.childNodes, function(node) {
+              if (node === clickAdd) return;
+              if (node.nodeType === 3) {
+                  var cleaned = String(node.textContent || '').replace(/\s*[·•]\s*$/, '').trim();
+                  if (cleaned) leadTexts.push(cleaned);
+                  toRemove.push(node);
+              }
+          });
+          toRemove.forEach(function(node) {
+              if (node.parentNode) node.parentNode.removeChild(node);
+          });
+          if (leadTexts.length && !hintNormal.querySelector('.sam-hint-copy')) {
+              var copyEl = document.createElement('span');
+              copyEl.className = 'sam-hint-copy';
+              copyEl.textContent = leadTexts.join(' ');
+              hintNormal.insertBefore(copyEl, clickAdd);
+          }
+      }
+  }
+
   function sync() {
     if (view) view.nowPlaying();
   }
 
-  window.NekoJukeboxDress = { apply: apply, sync: sync };
+  window.NekoJukeboxDress = { apply: apply, applyManager: applyManager, sync: sync };
 
   if (window.i18n && typeof window.i18n.on === 'function') window.i18n.on('languageChanged', sync);
   window.addEventListener('localechange', sync);

@@ -884,3 +884,19 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(chat.locator(".chat-body")).to_have_css("backdrop-filter", "none")
             assert panel.bounding_box() == box
             chat.close()
+
+
+def test_theme_settings_title_bar_stays_while_scrolling(page: Page, theme_settings_app):
+    app, _store = theme_settings_app
+    page.set_viewport_size({"width": 720, "height": 240})
+    with _serve_app(app) as origin:
+        page.goto(origin + "/settings/theme-packages")
+        expect(page.locator(".theme-intro")).to_be_visible()
+        top = page.evaluate(
+            """() => {
+                window.scrollTo(0, 120);
+                return [window.scrollY, document.querySelector('.theme-heading').getBoundingClientRect().top];
+            }"""
+        )
+    assert top[0] > 0
+    assert top[1] == 0

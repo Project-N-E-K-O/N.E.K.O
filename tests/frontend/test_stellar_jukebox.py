@@ -1387,3 +1387,62 @@ def test_jukebox_manager_lists_keep_a_row_in_a_low_window(page: Page, viewport):
     box = page.locator(".sam-btn-export-all").last.bounding_box()
     assert box["y"] + box["height"] <= viewport[1] + 1, box
     assert page.locator(".sam-close-btn").bounding_box()["y"] >= 0
+
+
+HOME_JUKEBOX_HARNESS_HTML = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<link rel="stylesheet" href="/static/css/neko-ui.css">
+<script>window.t = (key, fallback) => (typeof fallback === 'string' ? fallback : key);</script>
+<script src="/static/avatar/avatar-ui-icons.js"></script>
+</head><body class="nk-dialogs">
+<script src="/static/jukebox/jukebox-loader.js"></script>
+</body></html>"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(
+    ("viewport", "beside"),
+    [((1440, 900), True), ((1180, 860), True), ((1000, 860), False)],
+)
+def test_home_jukebox_manager_is_roomy_and_wears_the_window_look(page: Page, viewport, beside: bool):
+    """The manager opened inside the home page: same controls as its own window, never squeezed.
+
+    It stands beside the jukebox while there is room for it, and floats centred at its full
+    size when there is not.
+    """
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_function("() => window.Jukebox?.SongActionManager?.element", timeout=15000)
+    page.wait_for_function(
+        "() => ['jukebox-window-css', 'jukebox-manager-css'].every((id) => document.getElementById(id)?.sheet)"
+    )
+    page.evaluate("() => window.Jukebox.SongActionManager.show()")
+    page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    seen = page.evaluate(
+        """() => {
+            const panel = document.querySelector('.jukebox-sam-panel.nk-jukebox-embed');
+            const box = panel.getBoundingClientRect();
+            const player = document.querySelector('.jukebox-container').getBoundingClientRect();
+            const has = (selector, name) => [...panel.querySelectorAll(selector)].every((el) => el.classList.contains(name));
+            return {
+                width: box.width, left: box.left, right: box.right, height: box.height,
+                player: player.left, view: [innerWidth, innerHeight],
+                secondary: has('.sam-btn-export-all', 'nk-btn--secondary'),
+                danger: has('.sam-btn-song-danger', 'nk-btn--danger'),
+                primary: has('.sam-click-add', 'nk-btn--primary'),
+                closeIcon: Boolean(panel.querySelector('.sam-close-btn > svg[data-nk-icon="x"]')),
+                uploadFirst: panel.querySelector('.sam-footer').firstElementChild.classList.contains('sam-unified-hint'),
+            };
+        }"""
+    )
+    assert seen["secondary"] and seen["danger"] and seen["primary"] and seen["closeIcon"] and seen["uploadFirst"]
+    assert seen["width"] >= 560
+    assert seen["height"] >= min(760, seen["view"][1] - 24) - 1
+    assert seen["left"] >= 0 and seen["right"] <= seen["view"][0]
+    if beside:
+        assert seen["right"] <= seen["player"]
+    else:
+        assert seen["width"] == 680
+        assert abs((seen["left"] + seen["right"]) / 2 - seen["view"][0] / 2) <= 1

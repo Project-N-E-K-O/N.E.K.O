@@ -881,7 +881,7 @@ Object.assign(window.Jukebox, {
     const handles = panel.querySelectorAll('.sam-resize-handle');
     if (!handles.length) return;
 
-    const MIN_WIDTH = 420;
+    const MIN_WIDTH = Math.min(560, window.innerWidth - 24);   // 和 jukebox_manager.css 里的 min-width 一致
     const MIN_HEIGHT = 360;
     const VIEWPORT_MARGIN = 12;
 

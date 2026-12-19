@@ -8833,7 +8833,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 719259,
+  "source_bytes": 718166,
   "source_files": [
     ".github/workflows/release.yml",
     ".github/workflows/verify.yml",
@@ -8911,5 +8911,5 @@
     "tests/test_smoke.py",
     "ui/panel.tsx"
   ],
-  "source_sha256": "e51a7b436b527a77ab998bd11fe6ca84a60dd5eafa478988c496aca50fd2b68d"
+  "source_sha256": "9417068c2ab69f1e2b5628ba0322ff80acd99a9e1eab4040a1a4f507a02cd485"
 }

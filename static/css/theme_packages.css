@@ -10,7 +10,8 @@ body.theme-packages-page { min-height: 100vh; }
 .theme-packages-page [hidden] { display: none !important; }
 .theme-packages-page :is(h1, h2, h3, p, figure) { margin: 0; }
 
-.theme-heading { position: sticky; top: 0; z-index: 1; user-select: none; -webkit-app-region: drag; }
+/* neko-page.css 给页头写了 relative，这里要压过它，滚动时标题和关闭钮才留在顶上 */
+body.nk-standalone-page .theme-heading.nk-page-header { position: sticky; top: 0; z-index: 1; user-select: none; -webkit-app-region: drag; }
 
 .theme-settings {
   width: min(100%, 720px);
