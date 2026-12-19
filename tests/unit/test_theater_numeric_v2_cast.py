@@ -2516,12 +2516,20 @@ def test_archive_retry_commits_a_staged_copy_left_by_a_failed_written_receipt_co
 
     original_commit = numeric_theater_router.NumericV2ArchiveStore.acommit_staged_public_archive
     commit_calls = 0
+    retry_lock_state: dict[str, bool] = {}
 
     async def fail_first_commit(self, receipt):
         nonlocal commit_calls
         commit_calls += 1
         if commit_calls == 1:
             raise OSError("cold archive publish failed")
+        if commit_calls == 2:
+            retry_lock_state["memory"] = numeric_theater_router._memory_operation_lock(
+                manager, _STORY_ID
+            ).locked()
+            retry_lock_state["character"] = (
+                numeric_theater_router.character_config_mutation_lock.locked()
+            )
         return await original_commit(self, receipt)
 
     monkeypatch.setattr(
@@ -2553,13 +2561,117 @@ def test_archive_retry_commits_a_staged_copy_left_by_a_failed_written_receipt_co
         store = numeric_theater_router._archive_store(manager)
         assert _receipt_of(tmp_path, ended)["status"] == "written"
         assert store.has_staged_public_archive(ended["end_receipt_id"])
+        active_pending = client.get(
+            f"{_BASE}/session/active", params={"story_id": _STORY_ID, "character_id": _CAST_ID}
+        )
+        assert active_pending.status_code == 200, active_pending.text
+        assert active_pending.json()["archive_status"] == "written"
+        assert active_pending.json()["archive_public_pending"] is True
         retried = client.post(f"{_BASE}/session/archive", json=body)
+        active_done = client.get(
+            f"{_BASE}/session/active", params={"story_id": _STORY_ID, "character_id": _CAST_ID}
+        )
 
     assert retried.status_code == 200, retried.text
     assert retried.json()["status"] == "already_written"
     assert commit_calls == 2
+    assert retry_lock_state == {"memory": True, "character": True}
     assert not store.has_staged_public_archive(ended["end_receipt_id"])
     assert list(store.public_archive_root.glob("*.json"))
+    assert active_done.status_code == 200, active_done.text
+    assert active_done.json()["archive_status"] == "written"
+    assert active_done.json()["archive_public_pending"] is False
+
+
+def test_written_archive_retry_rechecks_forget_inside_the_memory_lock(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    original_commit = numeric_theater_router.NumericV2ArchiveStore.acommit_staged_public_archive
+    original_lock = numeric_theater_router._memory_operation_lock
+    commit_calls = 0
+    injected = {"forget": False}
+
+    async def fail_first_commit(self, receipt):
+        nonlocal commit_calls
+        commit_calls += 1
+        if commit_calls == 1:
+            raise OSError("cold archive publish failed")
+        return await original_commit(self, receipt)
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    monkeypatch.setattr(
+        numeric_theater_router.NumericV2ArchiveStore,
+        "acommit_staged_public_archive",
+        fail_first_commit,
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_retry_commit_forget_race").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        first = client.post(f"{_BASE}/session/archive", json=body)
+        assert first.status_code == 502, first.text
+        store = numeric_theater_router._archive_store(manager)
+
+        class _ForgetAfterMemoryLock:
+            def __init__(self, inner):
+                self.inner = inner
+
+            async def __aenter__(self):
+                await self.inner.__aenter__()
+                if not injected["forget"]:
+                    injected["forget"] = True
+                    # The forget intent lands after this retry read pending_forget but
+                    # before it re-reads inside the shared memory lock.
+                    store._write(
+                        store._forget_path(_STORY_ID, _CAST_ID),
+                        {
+                            "schema": "neko.theater.forget.v1",
+                            "story_id": _STORY_ID,
+                            "character_id": _CAST_ID,
+                        },
+                    )
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return await self.inner.__aexit__(exc_type, exc, tb)
+
+        monkeypatch.setattr(
+            numeric_theater_router,
+            "_memory_operation_lock",
+            lambda config_manager, story_id: _ForgetAfterMemoryLock(
+                original_lock(config_manager, story_id)
+            ),
+        )
+        retried = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert injected["forget"] is True
+    assert retried.status_code == 409, retried.text
+    assert retried.json().get("reason") == "numeric_theater_memory_forget_pending", retried.json()
+    assert commit_calls == 1
+    assert store.has_staged_public_archive(ended["end_receipt_id"])
+    assert not store._public_archive_path("cast_session").is_file()
 
 
 def test_forget_decides_cast_authorization_from_the_binding_admitted_under_the_lock(
@@ -2679,3 +2791,88 @@ def test_retraction_binding_does_not_treat_an_unreadable_roster_as_a_removed_cha
     manager.load_characters = with_broken_cast_card
     with pytest.raises(ValueError, match="numeric_character_config_unavailable"):
         numeric_theater_router._resolved_retraction_binding(manager, {"character_id": _CAST_ID})
+
+
+def test_forget_of_the_current_character_survives_switching_after_local_cleanup(
+    tmp_path, monkeypatch
+):
+    """Switching to another character mid-forget must not interrupt a request already admitted by id."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(unquote(url))
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"ok": True, "forget_marker": "marker_1"}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    draining = numeric_theater_router._drain_queued_retractions
+
+    async def switching_drain(config_manager, store, binding, **kwargs):
+        drained = await draining(config_manager, store, binding, **kwargs)
+        # Current switches from A to the other installed character with casting off after the
+        # local history cleanup and before the by-name forget request.
+        manager.current_name = "新猫娘"
+        return drained
+
+    monkeypatch.setattr(numeric_theater_router, "_drain_queued_retractions", switching_drain)
+    with client:
+        forgotten = client.post(
+            f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
+        )
+
+    assert forgotten.status_code == 200, forgotten.text
+    assert len(posted) == 1, posted
+    assert posted[0].endswith("/internal/memory/测试猫娘/theater/forget"), posted
+
+
+def test_skipping_cast_session_without_retractions_rechecks_the_switch_before_finish(
+    tmp_path, monkeypatch
+):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(url)
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    draining = numeric_theater_router._drain_queued_retractions
+
+    async def switch_off_during_drain(config_manager, store, binding, **kwargs):
+        drained = await draining(config_manager, store, binding, **kwargs)
+        # The empty queue returns without calling guard; casting turns off right here, before
+        # the final locked receipt update.
+        numeric_v2_identity.numeric_v2_cast_options_path(manager).write_text(
+            json.dumps({"cast_enabled": False, "cast_character_id": ""}), encoding="utf-8"
+        )
+        return drained
+
+    monkeypatch.setattr(numeric_theater_router, "_drain_queued_retractions", switch_off_during_drain)
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 409, skipped.text
+    assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
+    assert posted == []
+    assert _receipt_of(tmp_path, ended)["status"] == "pending"

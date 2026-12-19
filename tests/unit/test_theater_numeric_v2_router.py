@@ -5598,6 +5598,96 @@ def test_numeric_public_archive_stage_can_commit_or_discard(tmp_path):
     assert not store._staged_archive_path(receipt["receipt_id"]).exists()
 
 
+def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_archive(tmp_path):
+    """A resumed Session's newer written receipt owns the public archive; an old retry must not replace it."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_superseded_archive",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int, opening: str):
+        return SimpleNamespace(
+            story_package_id="story_superseded_archive",
+            session_id="session_superseded_archive",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": opening},
+            performance_history=(),
+        )
+
+    first = session(1, "旧版本开场。")
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(
+        receipt=first_receipt,
+        title="替身档案",
+        session=first,
+        ending=None,
+    )
+    store.update(first_receipt, status="written")
+    second = session(2, "新版本开场。")
+    second_receipt = store.create_or_get(second)
+    # The old written receipt and its staged copy survive replacement while no public archive exists yet.
+    assert store.has_staged_public_archive(first_receipt["receipt_id"])
+    store.stage_public_archive(
+        receipt=second_receipt,
+        title="替身档案",
+        session=second,
+        ending=None,
+    )
+    store.update(second_receipt, status="written")
+    store.commit_staged_public_archive(second_receipt)
+    public_path = store._public_archive_path(second.session_id)
+    published = store._read(public_path)
+    assert published["revision"] == 2
+    assert "新版本开场" in published["opening"]["performance"]
+
+    assert store.commit_staged_public_archive(first_receipt) == 0
+    assert store._read(public_path) == published
+
+
+def test_failed_public_archive_prune_keeps_the_staged_copy_for_retry(tmp_path, monkeypatch):
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_prune_retry",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    session = SimpleNamespace(
+        story_package_id="story_prune_retry",
+        session_id="session_prune_retry",
+        revision=1,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="替身档案", session=session, ending=None)
+    store.update(receipt, status="written")
+    original_prune = store.prune_public_archives
+    prune_calls = 0
+
+    def flaky_prune(**kwargs):
+        nonlocal prune_calls
+        prune_calls += 1
+        if prune_calls == 1:
+            raise PermissionError("retention file is busy")
+        return original_prune(**kwargs)
+
+    monkeypatch.setattr(store, "prune_public_archives", flaky_prune)
+    with pytest.raises(PermissionError):
+        store.commit_staged_public_archive(receipt)
+    assert prune_calls == 1
+    assert store.has_staged_public_archive(receipt["receipt_id"])
+
+    assert store.commit_staged_public_archive(receipt) == 0
+    assert prune_calls == 2
+    assert not store.has_staged_public_archive(receipt["receipt_id"])
+    assert store._public_archive_path(session.session_id).is_file()
+
+
 def test_numeric_public_archive_detail_rejects_other_character(tmp_path):
     """Knowing a Session ID cannot grant cross-character access to full performance details."""  # noqa: DOCSTRING_CJK
 

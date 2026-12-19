@@ -869,16 +869,25 @@ class NumericV2ArchiveStore:
         session_id = str(receipt.get("session_id") or "")
         if str(archive.get("session_id") or "") != session_id:
             raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
+        pointer = self._read(self._session_path(session_id)) or {}
+        pointed_receipt_id = str(pointer.get("receipt_id") or "")
+        if pointed_receipt_id and pointed_receipt_id != receipt_id:
+            # A resumed Session produced a newer receipt while this older written receipt kept its
+            # staged copy for pre-upgrade compatibility. Its retry must not overwrite the newer
+            # cold archive (or publish an obsolete version before that archive exists).
+            return 0
         self._write(self._public_archive_path(session_id), archive)
-        try:
-            staged_path.unlink()
-        except FileNotFoundError:
-            pass
-        return self.prune_public_archives(
+        removed = self.prune_public_archives(
             story_id=str(archive.get("story_id") or ""),
             character_id=str(archive.get("character_id") or ""),
             legacy_catgirl_name=str(archive.get("catgirl_name") or ""),
         )
+        # Keep the staged copy until retention succeeds so a failed prune is retried with the commit.
+        try:
+            staged_path.unlink()
+        except FileNotFoundError:
+            pass
+        return removed
 
     def has_staged_public_archive(self, receipt_id: str) -> bool:
         """True once an archive attempt staged its copy, i.e. a memory write may exist.

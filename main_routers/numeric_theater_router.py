@@ -873,6 +873,21 @@ def _public_session(session: Any) -> dict[str, Any]:
     }
 
 
+async def _archive_public_pending(
+    config_manager: Any,
+    end_receipt: Mapping[str, Any] | None,
+) -> bool:
+    """Report a written summary whose cold archive is still staged for publication."""  # noqa: DOCSTRING_CJK
+
+    if not end_receipt or str(end_receipt.get("status") or "") != "written":
+        return False
+    store = _archive_store(config_manager)
+    return bool(await asyncio.to_thread(
+        store.has_staged_public_archive,
+        str(end_receipt.get("receipt_id") or ""),
+    ))
+
+
 async def _numeric_payload(
     runtime: NumericV2Runtime,
     stored: Any,
@@ -880,6 +895,7 @@ async def _numeric_payload(
     end_receipt: Mapping[str, Any] | None = None,
     display_binding: Mapping[str, str] | None = None,
     story_projection_compatible: bool = True,
+    archive_public_pending: bool = False,
 ) -> dict[str, Any]:
     binding = display_binding or stored.session.catgirl_binding
     if not story_projection_compatible:
@@ -896,6 +912,7 @@ async def _numeric_payload(
             payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
             payload["archive_status"] = str(end_receipt.get("status") or "pending")
             payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
+            payload["archive_public_pending"] = bool(archive_public_pending)
         return payload
 
     latest = stored.session.performance_history[-1] if stored.session.performance_history else stored.session.opening_performance
@@ -923,6 +940,7 @@ async def _numeric_payload(
         payload["end_receipt_id"] = str(end_receipt.get("receipt_id") or "")
         payload["archive_status"] = str(end_receipt.get("status") or "pending")
         payload["archive_request_id"] = str(end_receipt.get("archive_request_id") or "")
+        payload["archive_public_pending"] = bool(archive_public_pending)
     return payload
 
 
@@ -1439,6 +1457,7 @@ async def get_active_numeric_session(story_id: str, character_id: str = ""):
                 if stored.session.status == "ended"
                 else None
             )
+            archive_public_pending = await _archive_public_pending(config_manager, receipt)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except NumericV2StoreError as exc:
@@ -1454,6 +1473,7 @@ async def get_active_numeric_session(story_id: str, character_id: str = ""):
             end_receipt=receipt,
             display_binding=binding,
             story_projection_compatible=compatible,
+            archive_public_pending=archive_public_pending,
         )),
     }
 
@@ -1479,6 +1499,7 @@ async def get_numeric_session(request: Request, session_id: str, story_id: str, 
                 if stored.session.status == "ended"
                 else None
             )
+            archive_public_pending = await _archive_public_pending(config_manager, receipt)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except NumericV2StoreError as exc:
@@ -1492,6 +1513,7 @@ async def get_numeric_session(request: Request, session_id: str, story_id: str, 
             stored,
             end_receipt=receipt,
             display_binding=binding,
+            archive_public_pending=archive_public_pending,
         )),
     }
 
@@ -2296,17 +2318,40 @@ async def archive_numeric_session(request: Request):
             if await asyncio.to_thread(store.pending_forget, receipt["story_id"], receipt.get("character_id", "")):
                 return _error("numeric_theater_memory_forget_pending", 409)
             if receipt.get("status") == "written":
-                # A prior process may stop between atomic written-receipt and Session-watermark writes;
-                # repair the watermark before returning idempotent success, preventing duplicate old-turn archival after continuation.
-                await _assert_numeric_writable(config_manager, "archives")
-                # A failed cold-archive commit leaves the staged copy behind for this retry to
-                # publish and remove; do not report idempotent success while it is still pending.
-                if await asyncio.to_thread(
-                    store.has_staged_public_archive,
-                    str(receipt.get("receipt_id") or ""),
-                ):
-                    await store.acommit_staged_public_archive(receipt)
-                await store.areconcile_written_receipt(receipt)
+                receipt_id = str(receipt.get("receipt_id") or "")
+                if await asyncio.to_thread(store.has_staged_public_archive, receipt_id):
+                    # Publishing a cold archive and a story forget share the memory-operation,
+                    # character-lifecycle and story locks. Re-read under all three so a forget
+                    # or a newer receipt that landed after the first read is observed before any
+                    # public archive is written.
+                    async with _memory_operation_lock(config_manager, receipt["story_id"]):
+                        async with (
+                            character_config_mutation_lock,
+                            numeric_v2_story_session_guard(
+                                _numeric_root(config_manager), receipt["story_id"],
+                            ),
+                        ):
+                            receipt = await _validated_receipt(store, payload)
+                            if await asyncio.to_thread(
+                                store.pending_forget,
+                                receipt["story_id"],
+                                receipt.get("character_id", ""),
+                            ):
+                                return _error("numeric_theater_memory_forget_pending", 409)
+                            if receipt.get("status") != "written":
+                                return _error("numeric_archive_state_changed", 409)
+                            await _assert_numeric_writable(config_manager, "archives")
+                            if await asyncio.to_thread(
+                                store.has_staged_public_archive,
+                                str(receipt.get("receipt_id") or ""),
+                            ):
+                                await store.acommit_staged_public_archive(receipt)
+                            await store.areconcile_written_receipt(receipt)
+                else:
+                    # A prior process may stop between atomic written-receipt and Session-watermark writes;
+                    # repair the watermark before returning idempotent success, preventing duplicate old-turn archival after continuation.
+                    await _assert_numeric_writable(config_manager, "archives")
+                    await store.areconcile_written_receipt(receipt)
                 return {"ok": True, "status": "already_written"}
             if receipt.get("status") == "skipped":
                 return _error("numeric_archive_already_skipped", 409)
@@ -2779,6 +2824,7 @@ async def skip_numeric_session_archive(request: Request):
                     _numeric_root(config_manager),
                     story_id,
                 ):
+                    _require_casting_still_on(config_manager, cast_admitted)
                     receipt, rejected, _binding = await receipt_for_finish()
                     if rejected is not None:
                         return rejected
@@ -3373,16 +3419,15 @@ async def forget_numeric_story_memory(request: Request):
             if retraction_binding is None:
                 # No name to address now; the durable intent keeps the forget retryable.
                 return _error("catgirl_changed_requires_refresh", 409)
-            # The identity check belongs *before* the in-flight retractions, not only before the
-            # forget itself: the drain may await local storage after settling its binding, so a
-            # rename that landed since would otherwise already have been addressed under the old
-            # name, and the later 409 could not unsend it. Resolve the current character by id
-            # again right here, and use this one binding for the check, the retractions and the
-            # forget request: a rename keeps the id, so an operation that follows it must not be
-            # refused afterwards with the name from before the rename.
+            # Resolve the character by id before retractions and again before the forget request:
+            # a rename keeps the id, so the bound name can move while this unlocked round trip
+            # waits and an old name may then belong to a successor. Switching the current
+            # character away does not by itself revoke this already admitted request: while the
+            # id still resolves to an installed character, address that character's current name;
+            # a removed character returns None and leaves the durable intent retryable with 409.
             if not character_lock_held:
                 refreshed = _refreshed_retraction_binding(config_manager, retraction_binding)
-                if refreshed is None or not _still_the_current_character(refreshed):
+                if refreshed is None:
                     return _error("catgirl_changed_requires_refresh", 409)
                 retraction_binding = refreshed
                 binding = refreshed
@@ -3397,9 +3442,10 @@ async def forget_numeric_story_memory(request: Request):
             # service may wait behind /settle compression for it); a cast target holds it.
             if not character_lock_held:
                 refreshed = _refreshed_retraction_binding(config_manager, retraction_binding)
-                if refreshed is None or not _still_the_current_character(refreshed):
+                if refreshed is None:
                     # Re-checked right before the by-name request; the retractions above may
-                    # have waited, so the character can have been renamed again or switched.
+                    # have waited, so the character can have been renamed or removed. A rename
+                    # is followed by id; only an unresolvable character blocks the request.
                     return _error("catgirl_changed_requires_refresh", 409)
                 retraction_binding = refreshed
                 binding = refreshed

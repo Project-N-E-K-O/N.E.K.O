@@ -721,10 +721,15 @@ def test_cast_controls_stay_outside_the_story_dependent_detail_panel():
     assert "theater-library-heading" in ancestor_classes
     assert "hidden" not in parser.attributes["theater-cast-field"]
     assert "hidden" in parser.attributes["theater-detail-content"]
+    assert "hidden" not in parser.attributes["theater-cast-toggle"]
+    assert "hidden" in parser.attributes["theater-cast-select"]
     for control_id in ("theater-cast-toggle", "theater-cast-select"):
+        ancestors = parser.ancestors[control_id]
         assert "theater-cast-field" in [
-            item.get("id") for item in parser.ancestors[control_id]
+            item.get("id") for item in ancestors
         ]
+        # A hidden checkbox or wrapping label would leave both controls reachable in the tree yet invisible.
+        assert all("hidden" not in item for item in ancestors), control_id
 
 
 def test_selector_title_bar_has_shared_window_controls():
