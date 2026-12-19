@@ -29,6 +29,8 @@
     var requestJson = transport.requestJson;
     // pendingEnd 跨窗口保存结束回执，确保返回选剧页后才询问是否写入记忆。
     var state = { stories: [], storyId: '', characterId: '', session: null, sessionLoading: false, sessionStatusUnknown: false, archives: [], busy: false, channel: null, pendingEnd: null, memoryPromptActive: false, castEnabled: false, castCharacters: [], castCharacterId: '' };
+    // 询问所有权令牌：释放后旧流程的档案恢复仍可继续，但不能清掉新剧本已取得的询问所有权。
+    var memoryPromptOwnerToken = null;
     // 同一剧本在切换猫娘后仍保持相同 story_id，单独世代号用于拦截旧角色的迟到响应。
     var characterEpoch = 0;
     var modalResolve = null;
@@ -2114,10 +2116,12 @@
     async function maybePromptMemory() {
         var receipt = state.pendingEnd;
         // 绑定尚未确认时只保留服务端回执，待选角设置落地后按确认角色重读并询问。
-        if (!bindingReady() || state.memoryPromptActive || !receipt || receipt.candidate === true || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
+        if (!bindingReady() || state.memoryPromptActive || memoryPromptOwnerToken !== null || !receipt || receipt.candidate === true || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
         // 同一次结束归档的重试必须复用稳定 ID；旧回执没有服务端 ID 时只在首次询问生成一次。
         if (!receipt.archive_request_id) receipt.archive_request_id = createId('theater_archive_');
         state.memoryPromptActive = true;
+        var promptOwnerToken = {};
+        memoryPromptOwnerToken = promptOwnerToken;
         var archiveFailed = false;
         var promptCharacterEpoch = characterEpoch;
         var promptStoryId = state.storyId;
@@ -2160,18 +2164,47 @@
         function receiptClearedForSelectionHandoff() {
             return state.pendingEnd == null && pendingReceiptClearedBySelection === receipt;
         }
+        function releasePromptOwnership() {
+            if (memoryPromptOwnerToken !== promptOwnerToken) return false;
+            memoryPromptOwnerToken = null;
+            state.memoryPromptActive = false;
+            // 旧回执已结算后立即放行等待中的新回执，不让档案恢复阻塞新剧本的归档询问。
+            if (state.pendingEnd && state.pendingEnd !== receipt) {
+                maybePromptMemory().catch(function () {
+                    setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
+                });
+            }
+            return true;
+        }
+        function hasValidArchiveSuccessorRequest(handedOffRequest) {
+            var latest = lastMemoryArchivesRequest;
+            return Boolean(
+                latest
+                && latest !== handedOffRequest
+                && latest.promise
+                && latest.failed !== true
+                && latest.storyId === receipt.story_id
+                && latest.characterEpoch === promptCharacterEpoch
+                && latest.archiveScopeEpoch === storyArchiveScopeEpoch
+                && latest.requestEpoch === memoryArchivesRequestEpoch
+            );
+        }
         async function awaitHandedOffArchiveRequest(handedOffRequest) {
             if (!handedOffRequest || !handedOffRequest.promise) return;
+            var requestOutcome;
             try {
-                await handedOffRequest.promise;
+                requestOutcome = await handedOffRequest.promise;
+                if (requestOutcome === true) return;
+                if (!promptScopeMatches()) return;
+                if (requestOutcome === false && hasValidArchiveSuccessorRequest(handedOffRequest)) return;
             } catch (_) {
                 // 交接时请求仍在途；若它随后失败，旧档发布已确认，必须补读一次避免列表停留在发布前。
                 if (!promptScopeMatches()) return;
-                try {
-                    await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
-                } catch (_) {
-                    if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
-                }
+            }
+            try {
+                await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
+            } catch (_) {
+                if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
             }
         }
         async function readArchiveOutcome() {
@@ -2245,7 +2278,7 @@
                     } catch (_) {
                         publishResult = { ok: false };
                     }
-                    if (state.pendingEnd !== receipt) return;
+                    if (state.pendingEnd !== receipt && !receiptClearedForSelectionHandoff()) return;
                     if (clearStalePublishedPrompt()) return;
                     if (!publishResult || publishResult.ok !== true || publishResult.archive_public_pending === true) {
                         // 只有服务端明确返回 ok 且 archive_public_pending=true 才可断言待发布；
@@ -2285,6 +2318,43 @@
                         return;
                     }
                     publishedArchiveRequestEpoch = memoryArchivesRequestEpoch;
+                    if (receiptClearedForSelectionHandoff()) {
+                        // 旧回执已被选剧确认替换/不存在：不恢复询问或显示成功提示，只让当前详情看到刚发布的档案。
+                        renderActions();
+                        if (promptModalOwned()) hideModal();
+                        releasePromptOwnership();
+                        if (!promptScopeMatches()) return;
+                        var pendingClearedSelection = pendingStorySelection;
+                        if (
+                            pendingClearedSelection
+                            && String(pendingClearedSelection.storyId || '') === String(receipt.story_id || '')
+                            && pendingClearedSelection.characterEpoch === promptCharacterEpoch
+                        ) {
+                            try { await pendingClearedSelection.promise; } catch (_) {}
+                            if (!promptScopeMatches()) return;
+                        }
+                        var postPublishArchiveRequest = lastMemoryArchivesRequest;
+                        var postPublishArchiveRequestValid = Boolean(
+                            postPublishArchiveRequest
+                            && postPublishArchiveRequest.promise
+                            && postPublishArchiveRequest.failed !== true
+                            && postPublishArchiveRequest.requestEpoch > publishedArchiveRequestEpoch
+                            && postPublishArchiveRequest.storyId === receipt.story_id
+                            && postPublishArchiveRequest.characterEpoch === promptCharacterEpoch
+                            && postPublishArchiveRequest.archiveScopeEpoch === storyArchiveScopeEpoch
+                            && postPublishArchiveRequest.requestEpoch === memoryArchivesRequestEpoch
+                        );
+                        if (postPublishArchiveRequestValid) {
+                            await awaitHandedOffArchiveRequest(postPublishArchiveRequest);
+                        } else {
+                            try {
+                                await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
+                            } catch (_) {
+                                if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
+                            }
+                        }
+                        return;
+                    }
                     if (!state.session) {
                         // 发布成功但同剧本重选正在读取进度：此时无法确认回执是否已是最新，先保留回执，
                         // 不调用 finishDecidedReceipt/announceDecidedSaved 清回执或覆盖进度错误。
@@ -2373,6 +2443,7 @@
                         if (publishedSelectionStale) {
                             // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表按需静默刷新。
                             await finishDecidedReceipt(false);
+                            releasePromptOwnership();
                             if (promptScopeMatches()) {
                                 // 当前详情已按同一故事/角色/档案作用域发出且仍有效（在途或已成功）的选剧档案请求时，
                                 // 交给它完成并采用结果；在途的收藏刷新也先等待并采用其结果，只有它失败、缺失或
@@ -2712,12 +2783,15 @@
                 break;
             }
         } finally {
-            state.memoryPromptActive = false;
-            // 处理旧回执期间若收到更新回执，释放串行闸门后继续消费新事实。
-            if (state.pendingEnd && state.pendingEnd !== receipt) {
-                maybePromptMemory().catch(function () {
-                    setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
-                });
+            if (memoryPromptOwnerToken === promptOwnerToken) {
+                memoryPromptOwnerToken = null;
+                state.memoryPromptActive = false;
+                // 处理旧回执期间若收到更新回执，释放串行闸门后继续消费新事实。
+                if (state.pendingEnd && state.pendingEnd !== receipt) {
+                    maybePromptMemory().catch(function () {
+                        setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
+                    });
+                }
             }
         }
     }
