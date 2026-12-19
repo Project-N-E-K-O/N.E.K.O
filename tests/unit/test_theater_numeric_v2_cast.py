@@ -235,6 +235,34 @@ def test_cast_state_reports_unreadable_switch_instead_of_confirmed_off(tmp_path,
         assert manager.authoritative_calls == 0
 
 
+def test_story_list_confirms_current_character_path_when_cast_switch_is_unreadable(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+    with client:
+        _enable_file_casting(manager)
+        path.write_text("{not json", encoding="utf-8")
+        state = client.get(f"{_BASE}/cast/state")
+        assert state.status_code == 500, state.text
+        assert state.json() == {"ok": False, "reason": "numeric_cast_state_unavailable"}
+
+        listed = client.get(f"{_BASE}/stories")
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["character_id"] == _CURRENT_ID
+        assert listed.json()["current_character"] is True
+
+        # A non-current cast request is still rejected; an unreadable switch never opens that path.
+        cast_list = client.get(f"{_BASE}/stories", params={"character_id": _CAST_ID})
+        assert cast_list.status_code == 409, cast_list.text
+        assert cast_list.json()["reason"] == "catgirl_changed_requires_new_session"
+
+        started = client.post(
+            f"{_BASE}/session/start",
+            json={"story_id": _STORY_ID, "session_id": "current_under_unreadable_switch", "character_id": _CURRENT_ID},
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["participants"]["catgirl_name"] == "测试猫娘"
+
+
 def test_cast_options_reports_unreadable_switch_instead_of_confirmed_off(tmp_path, monkeypatch):
     manager = _FileBackedCastConfigManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager)
@@ -360,8 +388,10 @@ def test_cast_session_is_bound_to_the_selected_character(tmp_path, monkeypatch):
         cast_list = client.get(f"{_BASE}/stories", params={"character_id": _CAST_ID})
         assert cast_list.status_code == 200, cast_list.text
         assert cast_list.json()["character_id"] == _CAST_ID
+        assert cast_list.json()["current_character"] is False
         current_list = client.get(f"{_BASE}/stories")
         assert current_list.json()["character_id"] == _CURRENT_ID
+        assert current_list.json()["current_character"] is True
         archives = client.get(
             f"{_BASE}/memory/archives", params={"story_id": _STORY_ID, "character_id": _CAST_ID},
         )

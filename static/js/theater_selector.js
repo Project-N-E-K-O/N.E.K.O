@@ -239,6 +239,7 @@
             && state.pendingEnd.candidate !== true
             && String(state.pendingEnd.story_id || '') === String(state.storyId || '');
         var locked = Boolean(state.busy)
+            || !castOptionsLoaded
             || !bindingReady()
             || Boolean(state.sessionLoading)
             || Boolean(state.sessionStatusUnknown)
@@ -272,7 +273,7 @@
         }
         if (retry) {
             retry.hidden = !showCastRetry;
-            retry.disabled = Boolean(state.busy) || castOptionsRetryInFlight || storiesRetryInFlight;
+            retry.disabled = Boolean(state.busy) || castOptionsRetryInFlight || storiesRetryBlocksDetailCommit();
         }
         toggle.checked = Boolean(state.castEnabled);
         select.hidden = !state.castEnabled;
@@ -330,6 +331,7 @@
     var castOptionsRetryInFlight = false;
     var storiesReadFailed = false;
     var storiesRetryInFlight = false;
+    var storiesRetryOwner = null;
     var storiesRetryCharacterEpoch = 0;
     // 重试当前对应的列表世代；null 表示还在准备请求。只有角色世代未变且仍是当前列表请求时，
     // 重试才仍可能提交当前详情并清掉会话，才需要阻止开始/继续/结束入口。
@@ -343,6 +345,8 @@
     var castOptionsReadsInFlight = 0;
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
     var storiesPublishedCastId = null;
+    // 最近一次成功列表是否获服务端独立确认走当前角色路径；选角配置不可读时用它恢复当前角色操作。
+    var currentCharacterPathConfirmed = false;
     // 仍在途的列表请求各自按哪一版绑定发出，用于保存完成后作废乐观绑定请求。
     // 每个在途请求保存独立条目，角色切换时整批失效，旧请求晚归也不能清除新请求的记录。
     var storiesInFlightRequests = [];
@@ -364,7 +368,7 @@
     // 依赖页面绑定的操作（开演、继续、改选角、收藏/遗忘记忆）必须等开关状态确认落地，
     // 且列表/进度已经按同一个确认绑定提交后才可用。候选名册只决定下拉选项，不参与这里的判定。
     function bindingReady() {
-        return castOptionsLoaded
+        return (castOptionsLoaded || currentCharacterPathConfirmed === true)
             && Boolean(state.characterId)
             && storiesPublishedCastId !== null
             && String(storiesPublishedCastId) === String(state.castCharacterId || '')
@@ -2160,12 +2164,34 @@
                     if (state.pendingEnd !== receipt) return;
                     if (clearStalePublishedPrompt()) return;
                     if (!publishResult || publishResult.ok !== true || publishResult.archive_public_pending === true) {
-                        // 补发仍失败或服务端仍报告待发布：释放本地回执和选角控件，不循环补发；
-                        // 下次重新打开剧本时 /session/active 会再次带回可补发状态。
+                        // 只有服务端明确返回 ok 且 archive_public_pending=true 才可断言待发布；
+                        // 请求失败或结果未知只提示重新打开剧本核对，不断言“尚未发布”。
+                        var publishPendingConfirmed = Boolean(
+                            publishResult
+                            && publishResult.ok === true
+                            && publishResult.archive_public_pending === true
+                        );
+                        var receiptBehindCurrentSession = Number(receipt.revision || 0) < Number((state.session || {}).revision || 0);
+                        // 补发仍失败/待发布或结果未知：释放本地回执和选角控件，不循环补发；
+                        // 下次重新打开剧本时 /session/active 会再次带回可补发状态或已发布结果。
                         state.pendingEnd = null;
                         renderActions();
                         if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                            setFeedback(t('theater.memorySavedPublishPending', '本次演绎已记下，但公开档案尚未发布，请稍后重新打开剧本补发。'), true);
+                            if (publishPendingConfirmed) {
+                                setFeedback(
+                                    receiptBehindCurrentSession
+                                        ? t('theater.memoryOlderSavedPublishPending', '较早的演绎已记下，但公开档案尚未发布，且较新的演绎尚未核对，请稍后重新打开剧本补发并核对。')
+                                        : t('theater.memorySavedPublishPending', '本次演绎已记下，但公开档案尚未发布，请稍后重新打开剧本补发。'),
+                                    true
+                                );
+                            } else {
+                                setFeedback(
+                                    receiptBehindCurrentSession
+                                        ? t('theater.memoryOlderSavedPublishUnverified', '较早的演绎已记下，但暂时无法确认公开档案是否已发布，且较新的演绎尚未核对，请重新打开剧本核对。')
+                                        : t('theater.memorySavedPublishUnverified', '本次演绎已记下，但暂时无法确认公开档案是否已发布，请重新打开剧本核对。'),
+                                    true
+                                );
+                            }
                         }
                         return;
                     }
@@ -2289,15 +2315,33 @@
                                     }
                                     // 发布确认前发出的收藏刷新即使成功也不包含刚发布的档案，必须等它完成后补读。
                                     var pinRefreshAdopted = Boolean(pinRefreshSucceeded && pinRefreshIssuedAfterPublish);
-                                    // 等待期间已有更新的档案请求接管时由它负责结果，不再额外补读；
-                                    // 只推进世代而未发出新档案请求（例如选剧进度读取失败）不算接管。
-                                    var pinRefreshSuperseded = Boolean(
-                                        pinRefreshTracked
-                                        && pinRefreshRequest.requestEpoch !== memoryArchivesRequestEpoch
-                                        && lastMemoryArchivesRequest
-                                        && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
-                                    );
-                                    if (!pinRefreshAdopted && !pinRefreshSuperseded) {
+                                    if (!pinRefreshAdopted && pinRefreshTracked) {
+                                        // 等待期间已有更新的档案请求时，只复用确实成功的结果；
+                                        // 后继请求失败，或只推进世代而没有新请求时，都必须补读。
+                                        var successorRequest = (
+                                            pinRefreshRequest.requestEpoch !== memoryArchivesRequestEpoch
+                                            && lastMemoryArchivesRequest
+                                            && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
+                                        ) ? lastMemoryArchivesRequest : null;
+                                        for (var successorAttempt = 0; successorRequest && successorAttempt < 3; successorAttempt += 1) {
+                                            if (successorRequest.failed === true || !successorRequest.promise) break;
+                                            try {
+                                                pinRefreshAdopted = await successorRequest.promise === true;
+                                            } catch (_) {
+                                                pinRefreshAdopted = false;
+                                            }
+                                            if (!promptScopeMatches()) return;
+                                            if (pinRefreshAdopted) break;
+                                            var latestArchiveRequest = lastMemoryArchivesRequest;
+                                            if (
+                                                !latestArchiveRequest
+                                                || latestArchiveRequest === successorRequest
+                                                || latestArchiveRequest.requestEpoch !== memoryArchivesRequestEpoch
+                                            ) break;
+                                            successorRequest = latestArchiveRequest;
+                                        }
+                                    }
+                                    if (!pinRefreshAdopted) {
                                         try {
                                             await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
                                         } catch (_) {
@@ -2616,6 +2660,7 @@
         storiesReadFailed = false;
         state.stories = result.stories;
         state.characterId = String(result.character_id || '');
+        currentCharacterPathConfirmed = result.current_character === true;
         // 列表已按 listCastCharacterId 提交过：空列表同样算提交，调用方据此判断是否要按新绑定重读。
         storiesPublishedCastId = listCastCharacterId;
         var queryStoryId = new URLSearchParams(window.location.search).get('story_id') || '';
@@ -2695,6 +2740,7 @@
         // 旧角色世代的列表请求已经作废，不能再让它们把新绑定挡在未就绪状态。
         storiesInFlightRequests.splice(0);
         state.characterId = '';
+        currentCharacterPathConfirmed = false;
         state.pendingEnd = null;
         state.session = null;
         state.sessionLoading = false;
@@ -2727,7 +2773,9 @@
         }
     }
     async function retryStoryListLoad() {
-        if (storiesRetryInFlight || state.busy) return;
+        if (state.busy || storiesRetryBlocksDetailCommit()) return;
+        var ownRetry = {};
+        storiesRetryOwner = ownRetry;
         storiesRetryInFlight = true;
         storiesRetryCharacterEpoch = characterEpoch;
         storiesRetryListEpoch = null;
@@ -2755,8 +2803,11 @@
             setStatus('theater.failed', '出错了');
             setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
         } finally {
-            storiesRetryInFlight = false;
-            storiesRetryListEpoch = null;
+            if (storiesRetryOwner === ownRetry) {
+                storiesRetryOwner = null;
+                storiesRetryInFlight = false;
+                storiesRetryListEpoch = null;
+            }
             renderActions();
         }
     }

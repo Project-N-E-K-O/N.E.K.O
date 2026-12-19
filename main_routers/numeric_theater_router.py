@@ -608,6 +608,28 @@ async def _runtime_for_story(config_manager: Any, story_id: str) -> NumericV2Run
     return NumericV2Runtime(engine, root, write_transaction=_numeric_write_transaction(config_manager, root))
 
 
+def _resolve_catgirl_binding(
+    config_manager: Any,
+    character_id: str | None = None,
+) -> tuple[dict[str, str], bool]:
+    """Resolve the binding and report whether it took the current-character path.
+
+    The current-character path does not depend on the casting switch, so callers can expose it
+    even when the switch file is unreadable. Other characters require the casting switch and are
+    always reported as non-current.
+    """  # noqa: DOCSTRING_CJK
+
+    current_binding = numeric_v2_catgirl_binding(config_manager)
+    if character_id is None or character_id == current_binding["character_id"]:
+        return current_binding, True
+    if not numeric_v2_cast_enabled(config_manager):
+        raise ValueError("catgirl_changed_requires_new_session")
+    try:
+        return numeric_v2_cast_binding(config_manager, character_id), False
+    except ValueError as exc:
+        raise ValueError("catgirl_changed_requires_new_session") from exc
+
+
 def _current_catgirl_binding(
     config_manager: Any,
     character_id: str | None = None,
@@ -619,15 +641,7 @@ def _current_catgirl_binding(
     that character is installed; the binding is then built server-side from the installed card.
     """  # noqa: DOCSTRING_CJK
 
-    current_binding = numeric_v2_catgirl_binding(config_manager)
-    if character_id is None or character_id == current_binding["character_id"]:
-        return current_binding
-    if not numeric_v2_cast_enabled(config_manager):
-        raise ValueError("catgirl_changed_requires_new_session")
-    try:
-        return numeric_v2_cast_binding(config_manager, character_id)
-    except ValueError as exc:
-        raise ValueError("catgirl_changed_requires_new_session") from exc
+    return _resolve_catgirl_binding(config_manager, character_id)[0]
 
 
 def _surface_player_name(binding: Mapping[str, str], *, known: bool) -> str:
@@ -1128,13 +1142,15 @@ async def list_numeric_stories(character_id: str = ""):
     try:
         config_manager = get_config_manager()
         registry = await _registry(config_manager)
-        binding = _current_catgirl_binding(config_manager, character_id or None)
+        binding, current_character = _resolve_catgirl_binding(config_manager, character_id or None)
         stories = await asyncio.to_thread(_list_story_summaries, registry, binding)
         return {
             "ok": True,
             "stories": stories,
             # Bind destructive operations to the character displayed on the selection page, not merely the global character when requests arrive.
             "character_id": binding["character_id"],
+            # Confirm that this list was served through the current-character path, independently of reading the cast switch.
+            "current_character": current_character,
         }
     except MaintenanceModeError:
         raise
