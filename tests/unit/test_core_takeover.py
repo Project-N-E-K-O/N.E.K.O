@@ -15,6 +15,8 @@ from main_logic.core.takeover import (
     TakeoverToken,
 )
 
+from scripts.source_words import may_name
+
 from .game_route_test_helpers import TakeoverManagerDouble
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -138,7 +140,10 @@ def test_only_the_takeover_mixin_writes_the_takeover_attributes():
             if path in allowed or "node_modules" in path.parts:
                 continue
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
+                source = path.read_text(encoding="utf-8")
+                if not may_name(source, *watched):
+                    continue
+                tree = ast.parse(source)
             except (SyntaxError, UnicodeDecodeError):
                 continue
             for node in ast.walk(tree):

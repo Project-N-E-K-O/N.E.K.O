@@ -30,6 +30,7 @@ import ast
 import importlib
 import json
 import logging
+import re
 import subprocess
 import sys
 import threading
@@ -39,6 +40,7 @@ from typing import Any
 
 import pytest
 
+from scripts.source_words import decode_source, spelled_out
 from tests.process_isolation import child_process_env
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -263,8 +265,12 @@ def _harvest_facade_patch_targets(
             continue
         scanned += 1
         raw = path.read_bytes()
-        if b"ledger" not in raw:
+        try:
+            text = spelled_out(decode_source(raw))
+        except (SyntaxError, ValueError):
             continue
+        if "nekopower" not in text or not re.search(r"\bledger\b", text):
+            continue  # no way to reach the facade without both names
         try:
             tree = ast.parse(raw, filename=str(path))
         except (SyntaxError, ValueError):
