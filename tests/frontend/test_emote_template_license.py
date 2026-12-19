@@ -195,6 +195,46 @@ def test_only_explicit_acknowledgement_persists_across_editor_windows(page, runn
     expect(review.locator("form button")).to_have_attribute("data-i18n", "common.close")
 
 
+def test_previous_license_version_requires_new_acknowledgement(page, running_server):
+    _builtin(page)
+    page.add_init_script("""localStorage.setItem('neko-emote-maker-builtin-license', '2025-01-01');""")
+    page.goto(running_server + "/emote_maker", wait_until="networkidle")
+    dialog = page.locator("#builtin-template-license")
+    expect(dialog).to_be_visible()
+    page.locator("#builtin-license-acknowledge").click()
+    expect(dialog).to_be_hidden()
+    version = page.evaluate("localStorage.getItem('neko-emote-maker-builtin-license')")
+    assert version and version != "2025-01-01"
+
+
+@pytest.mark.parametrize("method", ["getItem", "setItem"])
+def test_license_storage_failure_still_allows_activation_on_this_page(page, running_server, method):
+    downloads = _builtin(page)
+    page.add_init_script(f"""
+        const method = '{method}';
+        const original = Storage.prototype[method];
+        Storage.prototype[method] = function(key, ...args) {{
+            if (key === 'neko-emote-maker-builtin-license') {{
+                window.licenseStorageFailed = true;
+                throw new DOMException('Storage unavailable', 'SecurityError');
+            }}
+            return original.call(this, key, ...args);
+        }};
+    """)
+    page.goto(running_server + "/emote_maker", wait_until="networkidle")
+    dialog = page.locator("#builtin-template-license")
+    expect(dialog).to_be_visible()
+    page.locator("#builtin-license-acknowledge").click()
+    expect(dialog).to_be_hidden()
+    assert page.evaluate("window.licenseStorageFailed")
+    page.locator('[data-template-built-in="true"] .template-lib-open').click()
+    expect(page.locator("body")).to_have_class(re.compile(r"\beditor-has-template\b"), timeout=30000)
+    assert len(downloads) == 1
+    if method == "setItem":
+        page.reload(wait_until="networkidle")
+        expect(dialog).to_be_visible()
+
+
 def _multi_resource_zip():
     stream = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(spine_zip())) as old, zipfile.ZipFile(stream, "w") as new:
