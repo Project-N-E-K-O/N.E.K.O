@@ -91,6 +91,11 @@ async function runCaptureCase(origin, mobile, fallback = false, flip = false) {
 }
 
 app.whenReady().then(async () => {
+    // Without the bundle the page never reports its permission probe, and the run only ends at a timeout.
+    for (const name of ['neko-pet-shell.iife.js', 'init.js']) {
+        assert.ok(fs.existsSync(path.join(root, 'static/dist/app-shell', name)),
+            `Missing static/dist/app-shell/${name}: run npm ci and npm run build in frontend/app-shell first`);
+    }
     server = http.createServer((request, response) => {
         const url = new URL(request.url, 'http://localhost');
         if (url.pathname === '/') {
