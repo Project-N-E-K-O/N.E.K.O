@@ -255,6 +255,40 @@ def test_i18n_bundle_returns_200_after_change(plugin_env) -> None:
     assert resp.headers["etag"] != etag
 
 
+
+def test_i18n_bundle_size_change_with_preserved_mtime_serves_new_bytes(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    bundle: Path = plugin_env["i18n_dir"] / "en.json"
+    original = bundle.stat()
+    first = client.get("/plugin/demo/ui-api/i18n/en.json")
+    assert first.json() == {"k": "v1"}
+
+    # Rewrite with a different size, then restore the original mtime (as an
+    # unpacker that preserves timestamps would): the in-memory cache must not
+    # hand back the old bytes under the new ETag.
+    bundle.write_text('{"k": "v2-longer"}', encoding="utf-8", newline="\n")
+    os.utime(bundle, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+    resp = client.get("/plugin/demo/ui-api/i18n/en.json")
+    assert resp.status_code == 200
+    assert resp.json() == {"k": "v2-longer"}
+    assert resp.headers["etag"] != first.headers["etag"]
+
+    revalidated = client.get("/plugin/demo/ui-api/i18n/en.json", headers={"If-None-Match": resp.headers["etag"]})
+    assert revalidated.status_code == 304
+
+
+def test_repeated_if_none_match_fields_are_combined(plugin_env) -> None:
+    client: TestClient = plugin_env["client"]
+    etag = client.get("/plugin/demo/ui/main.js").headers["etag"]
+
+    resp = client.get(
+        "/plugin/demo/ui/main.js",
+        headers=[("If-None-Match", '"other"'), ("If-None-Match", etag)],
+    )
+    assert resp.status_code == 304
+
+
 # ---- helper ------------------------------------------------------------------
 
 
@@ -272,6 +306,15 @@ def test_i18n_bundle_returns_200_after_change(plugin_env) -> None:
         ({"if-modified-since": "Sun, 31 Dec 2023 23:59:59 GMT"}, False),
         ({"if-modified-since": "garbage"}, False),
         ({"if-none-match": '"x"', "if-modified-since": "Mon, 01 Jan 2024 00:00:00 GMT"}, False),
+        # Commas inside a quoted tag belong to the tag; "*" there is not a wildcard.
+        ({"if-none-match": '"a,*,b"'}, False),
+        ({"if-none-match": '"a,abc"'}, False),
+        ({"if-none-match": '"a,*,b", "abc"'}, True),
+        # asctime() and RFC 850 dates are valid HTTP dates in UTC.
+        ({"if-modified-since": "Mon Jan  1 00:00:00 2024"}, True),
+        ({"if-modified-since": "Sunday, 31-Dec-23 23:59:59 GMT"}, False),
+        # A date later than the server clock is invalid and ignored.
+        ({"if-modified-since": "Fri, 01 Jan 2100 00:00:00 GMT"}, False),
     ],
 )
 def test_is_not_modified(request_headers: dict[str, str], expected: bool) -> None:

@@ -52,26 +52,28 @@ logger = get_logger("server.routes.plugin_ui")
 plugin_ui_query_service = PluginUiQueryService()
 
 _I18N_LOCALE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_\-]{0,15}$")
-# (mtime, payload) keyed by absolute file path. Bundles are typically <100KB
-# and only change when the plugin author edits a translation file, so we keep
-# the parsed bytes in a bounded LRU cache and revalidate via mtime on each hit.
+# (version, payload) keyed by absolute file path, where version is
+# (st_mtime_ns, st_size) -- the same fingerprint as the bundle's ETag, so a
+# 200 body and a later 304 always refer to the same bytes. Bundles are
+# typically <100KB and only change when the plugin author edits a translation
+# file, so we keep them in a bounded LRU cache and revalidate on each hit.
 _I18N_BUNDLE_CACHE_MAXSIZE = 64
 _I18N_BUNDLE_CACHE_LOCK = threading.Lock()
-_I18N_BUNDLE_CACHE: OrderedDict[Path, tuple[float, bytes]] = OrderedDict()
+_I18N_BUNDLE_CACHE: OrderedDict[Path, tuple[tuple[int, int], bytes]] = OrderedDict()
 
 
-def _get_cached_i18n_bundle(bundle_file: Path, mtime: float) -> bytes | None:
+def _get_cached_i18n_bundle(bundle_file: Path, version: tuple[int, int]) -> bytes | None:
     with _I18N_BUNDLE_CACHE_LOCK:
         cached = _I18N_BUNDLE_CACHE.get(bundle_file)
-        if cached is not None and cached[0] == mtime:
+        if cached is not None and cached[0] == version:
             _I18N_BUNDLE_CACHE.move_to_end(bundle_file)
             return cached[1]
     return None
 
 
-def _put_cached_i18n_bundle(bundle_file: Path, mtime: float, payload: bytes) -> None:
+def _put_cached_i18n_bundle(bundle_file: Path, version: tuple[int, int], payload: bytes) -> None:
     with _I18N_BUNDLE_CACHE_LOCK:
-        _I18N_BUNDLE_CACHE[bundle_file] = (mtime, payload)
+        _I18N_BUNDLE_CACHE[bundle_file] = (version, payload)
         _I18N_BUNDLE_CACHE.move_to_end(bundle_file)
         while len(_I18N_BUNDLE_CACHE) > _I18N_BUNDLE_CACHE_MAXSIZE:
             _I18N_BUNDLE_CACHE.popitem(last=False)
@@ -415,7 +417,7 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str, request: Reques
     Generic endpoint independent of `register_static_ui()`; only an `i18n/` directory
     is needed. i18n.js usually tries several locales in `_localeCandidates` order,
     making an HTTP request for each until fallback succeeds. Therefore:
-      - Use `_I18N_BUNDLE_CACHE` (by file mtime) to avoid repeated disk reads;
+      - Use `_I18N_BUNDLE_CACHE` (by file mtime + size) to avoid repeated disk reads;
       - Add `max-age=300` to 200 responses for browser cache sharing across iframes;
       - Answer `If-None-Match` revalidation with 304 (weak ETag from mtime + size);
       - Regex-allowlist locale to block path traversal.
@@ -453,23 +455,23 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str, request: Reques
         bundle_stat = bundle_file.stat()
     except OSError:
         raise HTTPException(status_code=404, detail=f"Locale bundle '{locale}' not readable")
-    mtime = bundle_stat.st_mtime
+    version = (bundle_stat.st_mtime_ns, bundle_stat.st_size)
     headers = {
         "Cache-Control": "public, max-age=300",
-        "ETag": f'W/"{bundle_stat.st_mtime_ns:x}-{bundle_stat.st_size:x}"',
+        "ETag": f'W/"{version[0]:x}-{version[1]:x}"',
     }
     # Revalidate before touching the bundle bytes; a match needs no body.
     not_modified = conditional_response(request, Response(headers=headers))
     if not_modified.status_code == 304:
         return not_modified
 
-    payload = _get_cached_i18n_bundle(bundle_file, mtime)
+    payload = _get_cached_i18n_bundle(bundle_file, version)
     if payload is None:
         try:
             payload = bundle_file.read_bytes()
         except OSError:
             raise HTTPException(status_code=500, detail=f"Failed to read locale bundle '{locale}'")
-        _put_cached_i18n_bundle(bundle_file, mtime, payload)
+        _put_cached_i18n_bundle(bundle_file, version, payload)
 
     return Response(
         content=payload,

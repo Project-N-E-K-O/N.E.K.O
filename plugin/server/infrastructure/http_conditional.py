@@ -8,8 +8,11 @@ These helpers let a route answer ``304`` like a regular static file server.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
-from email.utils import parsedate_to_datetime
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_tz
+
 
 from fastapi import Request
 from fastapi.responses import Response
@@ -29,6 +32,11 @@ _NOT_MODIFIED_HEADERS = (
 )
 
 
+# An entity tag is an optionally weak quoted string; commas inside the quotes
+# belong to the tag, so the list must be tokenised rather than split on ",".
+_ENTITY_TAG_RE = re.compile(r'(?:[Ww]/)?"[^"]*"')
+
+
 def _opaque_tag(entity_tag: str) -> str:
     """Return the quoted opaque part of an entity tag, dropping a weak prefix."""
     tag = entity_tag.strip()
@@ -39,27 +47,42 @@ def _opaque_tag(entity_tag: str) -> str:
 
 def _etag_matches(if_none_match: str, etag: str | None) -> bool:
     """Weak comparison of ``If-None-Match`` against the current ETag."""
-    candidates = [part.strip() for part in if_none_match.split(",") if part.strip()]
-    if "*" in candidates:
+    if any(field.strip() == "*" for field in if_none_match.split("\n")):
         # "*" matches any current representation; the route only gets here for
         # an existing file.
         return True
     if not etag:
         return False
     current = _opaque_tag(etag)
-    return any(_opaque_tag(candidate) == current for candidate in candidates)
+    return any(_opaque_tag(candidate) == current for candidate in _ENTITY_TAG_RE.findall(if_none_match))
+
+
+def _parse_http_date(value: str) -> datetime | None:
+    try:
+        parsed = parsedate_tz(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if parsed is None:
+        return None
+    # asctime() dates carry no zone; HTTP dates are always UTC (RFC 9110 5.6.7).
+    offset = parsed[9] or 0
+    try:
+        naive = datetime(*parsed[:6])
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return naive.replace(tzinfo=timezone.utc) - timedelta(seconds=offset)
 
 
 def _not_modified_since(if_modified_since: str, last_modified: str | None) -> bool:
     if not last_modified:
         return False
-    try:
-        since = parsedate_to_datetime(if_modified_since)
-        modified = parsedate_to_datetime(last_modified)
-    except (TypeError, ValueError, IndexError, OverflowError):
+    since = _parse_http_date(if_modified_since)
+    modified = _parse_http_date(last_modified)
+    if since is None or modified is None:
         return False
-    if since.tzinfo is None or modified.tzinfo is None:
-        # HTTP dates are always GMT; naive results come from malformed input.
+    if since > datetime.now(timezone.utc):
+        # A date later than the server's clock is invalid; ignore it so a
+        # skewed client cannot pin a stale copy until that date arrives.
         return False
     return modified <= since
 
@@ -88,7 +111,16 @@ def conditional_response(request: Request, response: Response) -> Response:
     """
     if request.method not in ("GET", "HEAD"):
         return response
-    if not is_not_modified(request.headers, response.headers):
+    # Repeated If-None-Match fields form one list; Headers.get() returns only
+    # the first. Fields are joined with "\n" so a lone "*" field stays distinct.
+    request_headers: dict[str, str] = {}
+    if_none_match = request.headers.getlist("if-none-match")
+    if if_none_match:
+        request_headers["if-none-match"] = "\n".join(if_none_match)
+    if_modified_since = request.headers.get("if-modified-since")
+    if if_modified_since is not None:
+        request_headers["if-modified-since"] = if_modified_since
+    if not is_not_modified(request_headers, response.headers):
         return response
     headers = {
         name: response.headers[name]
