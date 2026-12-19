@@ -323,7 +323,7 @@ if (pcRoot) {
       expect(api.getCapabilities()).toEqual(contract.surface.capabilities);
       expect((await api.reportClientCapabilities()).accepted).toBe(true);
       expect(store.getClientCapabilities(sender.senderId, sender.senderRole)).toEqual({
-        protocolVersionSupported: contract.surface.version, managesOwnAutoOpen: true,
+        protocolVersionSupported: contract.surface.version, managesOwnAutoOpen: true, usesChatSurfaceGeometry: true,
       });
       const reply = await api.dispatchCommand({ kind: 'request-surface-mode', mode: 'minimized', source: 'user-button' });
       expect(reply.accepted).toBe(true);

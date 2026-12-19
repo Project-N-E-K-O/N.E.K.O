@@ -18,7 +18,7 @@
  * - Enforces A6.2: consumes accompanying `snapshot` from command replies
  *   regardless of whether `accepted` is true or false, forwarding into
  *   `ChatShellStateMachine.applyAuthoritativeSnapshot()`.
- * - Reports `client-capabilities({ protocolVersionSupported: 1, managesOwnAutoOpen: true })`.
+ * - Reports startup ownership and view geometry support independently on protocol v1.
  *
  * Strictly zero top-level side effects: `I.surfaceProtocol` and
  * `window.nekoChatSurfaceProtocol` are attached only when
@@ -682,6 +682,9 @@ export function createChatSurfaceProtocol(
             kind: 'client-capabilities',
             protocolVersionSupported: PROTOCOL_VERSION,
             managesOwnAutoOpen: true,
+            // Older v1 clients also own startup, but anchor compact resize
+            // to the native window origin. Only this client reads the view bounds.
+            usesChatSurfaceGeometry: true,
         }).then(function (reply: any) {
             if (capabilitiesReportInFlight === request) {
                 capabilitiesReportInFlight = null;

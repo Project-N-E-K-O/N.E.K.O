@@ -273,7 +273,8 @@
     "clientCapabilities": {
       "kind": "client-capabilities",
       "protocolVersionSupported": 1,
-      "managesOwnAutoOpen": true
+      "managesOwnAutoOpen": true,
+      "usesChatSurfaceGeometry": true
     },
     "snapshotExample": {
       "protocolVersion": 1,
