@@ -967,6 +967,47 @@ async def test_overlapping_legacy_reads_do_not_invalidate_each_other(delayed_pre
     assert first["language"] == second["language"] == "ja"
 
 
+async def test_preference_transactions_keep_existing_release_signals():
+    lock = character_config_mutation_lock
+    initial = lock.generation
+    roster = lock.roster_generation
+    async with lock.language_preference():
+        waiter = asyncio.create_task(lock.wait_for_release(initial))
+        await asyncio.sleep(0)
+        assert not waiter.done()
+    await asyncio.wait_for(waiter, 2)
+    assert lock.generation == initial + 1
+    assert lock.roster_generation == roster
+    async with lock:
+        pass
+    assert lock.generation == initial + 2
+    assert lock.roster_generation == roster + 1
+
+
+@pytest.mark.parametrize("other", ["GET", "PUT", "same-name-put"])
+@pytest.mark.parametrize("legacy_uid", [None, "broken"])
+async def test_legacy_read_only_rejects_competing_writes_to_the_same_card(
+    delayed_preference, legacy_uid, other,
+):
+    state = delayed_preference
+    state.character = {"_reserved": {"character_uid": legacy_uid}}
+    pending = await _start_read(state)
+    try:
+        if other == "GET":
+            second = await preference_router.get_character_language_preference("Another")
+            assert second["language"] == "ja"
+        else:
+            name = "Mimi" if other == "same-name-put" else "Another"
+            await preference_router.apply_character_language_preference(name, "ja")
+    finally:
+        state.release.set()
+        first = await pending
+    if other == "same-name-put":
+        assert first.status_code == 409
+    else:
+        assert first["language"] == "ja" and "character_uid" not in first
+
+
 async def test_new_legacy_read_cannot_revalidate_a_preceding_identity(delayed_preference):
     state = delayed_preference
     state.character = {"name": "Mimi"}

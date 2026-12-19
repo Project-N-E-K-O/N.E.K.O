@@ -243,3 +243,153 @@ async def test_legacy_card_without_uid_is_writable_only_when_identity_is_unconte
         assert allowed.status_code == 200
         assert "character_uid" not in allowed.json()
         persist.assert_awaited_once_with("PUT", "Lan", language="ja")
+
+
+async def _legacy_card(tmp_path, monkeypatch):
+    manager, _, _ = _install_sync(tmp_path, monkeypatch, ["Lan"])
+    data = manager.load_characters()
+    data["猫娘"]["Lan"] = {"昵称": "Lan"}
+    await manager.asave_characters(data)
+    assert not get_character_uid(manager.load_characters()["猫娘"]["Lan"])
+    monkeypatch.setattr(preference, "get_config_manager", lambda: manager)
+    monkeypatch.setattr(preference, "get_session_manager", dict)
+    monkeypatch.setattr(preference, "aload_ui_language_override", AsyncMock(return_value="en"))
+    writes = []
+
+    async def memory(method, name, *, language=None):
+        if method == "PUT":
+            writes.append((name, language))
+        return {"success": True, "language": language or "en", "changed": False}
+
+    monkeypatch.setattr(preference, "_request_memory_prompt_locale", memory)
+    return manager, writes
+
+
+@pytest.mark.parametrize("action", ["read", "failed_read", "cancel_read", "cancel_put", "recreate"])
+async def test_legacy_put_queued_during_a_preference_read(tmp_path, monkeypatch, card_window, action):
+    manager, writes = await _legacy_card(tmp_path, monkeypatch)
+    lock = character_memory.character_config_mutation_lock
+    started, resume, inspected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    load = preference._load_existing_character
+    capture = preference._queued_write_identity
+
+    async def pause_read(name):
+        result = await load(name)
+        if name == "Current" and not started.is_set():
+            assert lock.locked()
+            started.set()
+            await resume.wait()
+            if action == "failed_read":
+                raise OSError("unavailable")
+        return result
+
+    async def observe_queue(name):
+        result = await capture(name)
+        inspected.set()
+        return result
+
+    async def recreate():
+        # Same name, identical bytes and unchanged recent generation. The
+        # intervening roster transaction still invalidates a queued write.
+        async with lock:
+            data = manager.load_characters()
+            entry = data["猫娘"].pop("Lan")
+            await manager.asave_characters(data)
+            data["猫娘"]["Lan"] = dict(entry)
+            await manager.asave_characters(data)
+
+    monkeypatch.setattr(preference, "_load_existing_character", pause_read)
+    monkeypatch.setattr(preference, "_queued_write_identity", observe_queue)
+    async with card_window:
+        reading = asyncio.create_task(card_window.get(URL.replace("Lan", "Current")))
+        tasks = [reading]
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            if action == "recreate":
+                tasks.append(asyncio.create_task(recreate()))
+                await asyncio.sleep(0)
+            writing = asyncio.create_task(card_window.put(URL, json={"language": "ja"}))
+            tasks.append(writing)
+            await asyncio.wait_for(inspected.wait(), 5)
+            if action == "cancel_read":
+                reading.cancel()
+            if action == "cancel_put":
+                writing.cancel()
+            resume.set()
+            if action == "cancel_read":
+                with pytest.raises(asyncio.CancelledError):
+                    await reading
+            else:
+                assert (await reading).status_code == (503 if action == "failed_read" else 200)
+            if action == "cancel_put":
+                with pytest.raises(asyncio.CancelledError):
+                    await writing
+                assert writes == []
+            elif action == "recreate":
+                await tasks[1]
+                _assert_conflict(await writing)
+                assert writes == []
+            else:
+                assert (await writing).status_code == 200
+                assert writes == [("Lan", "ja")]
+        finally:
+            resume.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        # A failed/cancelled language transaction cannot exempt the next owner.
+        assert not lock.locked()
+        async with lock:
+            _assert_conflict(await asyncio.wait_for(card_window.put(URL, json={"language": "ja"}), 2))
+
+
+async def test_name_only_put_during_handoff_to_an_older_language_reader(tmp_path, monkeypatch, card_window):
+    _, writes = await _legacy_card(tmp_path, monkeypatch)
+    lock = character_memory.character_config_mutation_lock
+    async with card_window:
+        async with lock:
+            older = asyncio.create_task(card_window.get(URL.replace("Lan", "Current")))
+            await asyncio.sleep(0)
+        assert not lock.locked() and not older.done()
+        response = await card_window.put(URL, json={"language": "ja"})
+        assert (await older).status_code == response.status_code == 200
+    assert writes == [("Lan", "ja")]
+
+
+@pytest.mark.parametrize("hold_roster_lock", [False, True])
+async def test_queued_legacy_put_does_not_adopt_a_uid_published_during_capture(
+    tmp_path, monkeypatch, card_window, hold_roster_lock,
+):
+    manager, writes = await _legacy_card(tmp_path, monkeypatch)
+    lock = character_memory.character_config_mutation_lock
+    started, resume, inspected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    to_thread = asyncio.to_thread
+    capture = preference._queued_write_identity
+
+    async def pause_file_read(func, *args, **kwargs):
+        if func is preference.read_json_tolerating_replace and not started.is_set():
+            started.set()
+            await resume.wait()
+        return await to_thread(func, *args, **kwargs)
+
+    async def observe_queue(name):
+        result = await capture(name)
+        inspected.set()
+        return result
+
+    monkeypatch.setattr(asyncio, "to_thread", pause_file_read)
+    monkeypatch.setattr(preference, "_queued_write_identity", observe_queue)
+    async with card_window:
+        async with lock.language_preference():
+            pending = asyncio.create_task(card_window.put(URL, json={"language": "ja"}))
+            await asyncio.wait_for(started.wait(), 5)
+        try:
+            async with lock:
+                data = manager.load_characters()
+                data["猫娘"]["Lan"] = {"_reserved": {"character_uid": "b" * 32}}
+                await manager.asave_characters(data)
+                if hold_roster_lock:
+                    resume.set()
+                    await asyncio.wait_for(inspected.wait(), 5)
+        finally:
+            resume.set()
+        _assert_conflict(await pending)
+        assert writes == []

@@ -89,7 +89,7 @@ class _LocaleReads:
     def legacy_identity_changed(self) -> bool:
         return (
             self.legacy_generation is not None
-            and self.legacy_generation != character_config_mutation_lock.generation
+            and self.legacy_generation != character_config_mutation_lock.roster_generation
         )
 
 
@@ -189,9 +189,17 @@ def _extract_character_uid(char_entry: object) -> str | None:
     return None
 
 
-async def _queued_write_identity(name: str) -> _ReadIdentity | None:
+@dataclass(frozen=True)
+class _QueuedWriteIdentity:
+    identity: _ReadIdentity
+    roster_generation: int | None = None
+
+
+async def _queued_write_identity(name: str) -> _QueuedWriteIdentity | None:
     """Bind an older client's name-only write before waiting for a roster change."""
     manager = get_config_manager()
+    lock = character_config_mutation_lock
+    preference_generation = lock.blocking_preference_generation
     # Capture the generation before the file read yields. The read itself
     # could complete after a same-name replacement has already committed.
     generation = capture_recent_generation(Path(manager.memory_dir) / name / "recent.json")
@@ -204,8 +212,22 @@ async def _queued_write_identity(name: str) -> _ReadIdentity | None:
     except (OSError, ValueError):
         return None
     roles = registry.get("猫娘") if isinstance(registry, dict) else None
-    uid = _extract_character_uid(roles.get(name)) if isinstance(roles, dict) else None
-    return (generation, uid) if is_valid_character_uid(uid) else None
+    entry = roles.get(name) if isinstance(roles, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    uid = _extract_character_uid(entry)
+    if preference_generation is not None and (
+        preference_generation != lock.roster_generation
+        or (lock.locked() and lock.blocking_preference_generation is None)
+    ):
+        # The file read itself may have observed a replacement, even one
+        # with a valid UID. Do not bind the earlier request to that new card.
+        return None
+    if is_valid_character_uid(uid):
+        return _QueuedWriteIdentity((generation, uid))
+    if preference_generation is None:
+        return None
+    return _QueuedWriteIdentity((generation, uid), preference_generation)
 
 
 async def apply_character_language_preference(
@@ -215,7 +237,7 @@ async def apply_character_language_preference(
     expected_language: object = _UNSET_EXPECTED_LANGUAGE,
     expected_character_uid: str | None = None,
     retry_cleanup_only: bool = False,
-    queued_identity: _ReadIdentity | None = None,
+    queued_identity: _QueuedWriteIdentity | None = None,
 ) -> dict:
     """Persist one template locale and isolate the next turn from old context.
 
@@ -258,16 +280,22 @@ async def apply_character_language_preference(
     # handoff locked() can already be false while an older waiter has
     # priority. Never bind a name-only write after such an unseen transaction.
     immediate = expected_uid is None and queued_identity is None and not character_config_mutation_lock.locked()
-    transaction = character_config_mutation_lock.generation if immediate else None
-    async with character_config_mutation_lock:
-        if transaction is not None and transaction != character_config_mutation_lock.generation:
+    transaction = character_config_mutation_lock.roster_generation if immediate else None
+    async with character_config_mutation_lock.language_preference():
+        if transaction is not None and transaction != character_config_mutation_lock.roster_generation:
             raise LanguagePreferenceConflictError("character transaction overtook a name-only write")
         config_manager, _characters = await _load_existing_character(name)
         char_entry = (_characters.get("猫娘") or {}).get(name)
         current_uid = _extract_character_uid(char_entry)
         recent_path = Path(config_manager.memory_dir) / name / "recent.json"
         admission_generation = capture_recent_generation(recent_path)
-        if queued_identity is not None and queued_identity != (admission_generation, current_uid):
+        if queued_identity is not None and (
+            queued_identity.identity != (admission_generation, current_uid)
+            or (
+                queued_identity.roster_generation is not None
+                and queued_identity.roster_generation != character_config_mutation_lock.roster_generation
+            )
+        ):
             raise LanguagePreferenceConflictError("unconfirmed character identity after waiting for a write")
         if expected_uid is not None and current_uid != expected_uid:
             try:
@@ -455,7 +483,7 @@ async def _reconcile_after_language_change(
         # One uniform path now that the caller no longer holds the config lock:
         # whoever runs this callback (this request's fallback, or the connector
         # task after a late settlement) takes the transaction itself.
-        async with recent_clear_lock, character_config_mutation_lock:
+        async with recent_clear_lock, character_config_mutation_lock.language_preference():
             try:
                 await _load_existing_character(name)
             except LookupError:
@@ -695,7 +723,7 @@ async def _finalize_freshness(name: str, normalized: str, result: dict) -> None:
     # not proof the character is still there, since a delete or rename can
     # commit after the memory server read prompt_locale.json.  Nothing may
     # await between these two and the return.
-    async with character_config_mutation_lock:
+    async with character_config_mutation_lock.language_preference():
         try:
             matches = await _durable_language_still_ours(name, normalized)
         except LanguagePreferenceConflictError:
@@ -740,27 +768,28 @@ async def _load_read_identity(name: str) -> _ReadIdentity:
 
 
 async def _read_language_preference(name: str) -> dict:
-    async with character_config_mutation_lock:
+    async with character_config_mutation_lock.language_preference():
         identity = await _load_read_identity(name)
         generation, uid = identity
         reads = _locale_reads.get(identity)
         if reads is None or reads.legacy_identity_changed():
-            reads = _locale_reads[identity] = _LocaleReads()
+            # A legacy name and recent generation are insufficient to distinguish
+            # an identical replacement. Only roster-preserving preference work
+            # can overlap this snapshot without invalidating it.
+            reads = _locale_reads[identity] = _LocaleReads(
+                legacy_generation=(
+                    None if is_valid_character_uid(uid) else character_config_mutation_lock.roster_generation
+                ),
+            )
         reads.active += 1
         reads.issued += 1
         ticket = reads.issued
     try:
-        # The lock advances on every release, including other GETs. Share the
-        # post-release generation only among reads of this same legacy identity.
-        # No task can interleave between release and this synchronous assignment.
-        if not is_valid_character_uid(uid):
-            reads.legacy_generation = character_config_mutation_lock.generation
-
         # Resolve the fallback first: a delayed UI read must not postpone an
         # already-obsolete response to a new-dialog locale change in memory.
         ui_language = await aload_ui_language_override()
         payload = await _request_memory_prompt_locale("GET", name)
-        async with character_config_mutation_lock:
+        async with character_config_mutation_lock.language_preference():
             current = await _load_read_identity(name)
             if current != identity or _locale_reads.get(identity) is not reads or reads.legacy_identity_changed():
                 raise LanguagePreferenceConflictError("character or preference changed during read")
@@ -788,8 +817,6 @@ async def _read_language_preference(name: str) -> dict:
                     reads.last_unordered = (ticket, payload.get("language"), payload["effective_language"])
                 elif previous[1:] != (payload.get("language"), payload["effective_language"]):
                     raise LanguagePreferenceConflictError("newer legacy preference already observed")
-        if reads.legacy_generation is not None:
-            reads.legacy_generation = character_config_mutation_lock.generation
         return payload
     finally:
         # No await here: cancellation must also drop the last reader, without
