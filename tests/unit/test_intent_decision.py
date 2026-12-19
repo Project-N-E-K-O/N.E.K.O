@@ -91,7 +91,7 @@ async def test_native_argument_admission_matches_role_route(setup, monkeypatch, 
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_INTENT_DECISIONS", "1")
     monkeypatch.setenv("NEKO_INTENT_LIMIT", "2")
-    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget(max_concurrent=1))
     setup.native.return_value = _native(action, source)
     args = {"length": "brief"} if action == "work_feedback" else {"operation": "focus", "duration_s": 600}
     setup.chat.return_value.content = json.dumps(dict(REPORT, action=action, source=source, args=args))
@@ -112,6 +112,35 @@ async def test_native_argument_admission_matches_role_route(setup, monkeypatch, 
             setup.factory.assert_not_awaited()
     finally:
         await owner.aclose()
+
+
+@pytest.mark.parametrize("limit", [0, 1, 2])
+async def test_preflight_skips_config_and_warmup_when_out_of_budget(setup, limit):
+    result = await engine.decide("input", available=lambda: setup.reserve.call_count < limit, **setup.request)
+    assert result == (REPORT if limit == 2 else None)
+    assert setup.reserve.call_count == limit
+    assert setup.native.await_count == int(limit > 0)
+    assert setup.reader.await_count == limit
+    assert setup.factory.await_count == setup.chat.await_count == int(limit == 2)
+
+
+@pytest.mark.parametrize("reason", ["expired", "budget"])
+async def test_config_lookup_can_outlive_the_turn_or_budget(setup, reason):
+    setup.configs["decision"] = {}
+    setup.request["current" if reason == "expired" else "available"] = lambda: setup.reader.await_count < 2
+    assert await engine.decide("input", **setup.request) is None
+    setup.reader.assert_any_await("recognition")
+    setup.factory.assert_not_awaited()
+    setup.reserve.assert_not_called()
+
+
+async def test_warm_client_must_still_obtain_its_slot_before_sending(setup):
+    setup.configs["decision"] = {}
+    setup.request["available"] = lambda: setup.factory.await_count == 0
+    assert await engine.decide("input", **setup.request) is None
+    setup.factory.assert_awaited_once()
+    setup.reserve.assert_not_called()
+    setup.chat.assert_not_awaited()
 
 
 async def test_native_then_extract_only_the_selected_schema(setup):
