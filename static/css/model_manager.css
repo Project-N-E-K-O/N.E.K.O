@@ -41,7 +41,7 @@ body.model-manager-page .mm-page-header {
   z-index: calc(var(--nk-z-dock) + 10);
   height: var(--mm-header-h);
   min-height: var(--mm-header-h);
-  padding: 0 20px;
+  padding: 1px 20px 0;   /* 顶上让 1px 的原因见 neko-page.css 的页头 */
 }
 
 .mm-header-lead {
@@ -126,7 +126,7 @@ body.model-manager-page .mm-page-header:has(
 ) {
   height: auto;
   min-height: var(--mm-header-h);
-  padding-block: 6px;
+  padding-block: 7px 6px;
 }
 
 .mm-header-actions {

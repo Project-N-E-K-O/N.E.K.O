@@ -213,6 +213,7 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 :root .plugin-model-settings-link {
   color: var(--nk-primary-ink); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--nk-line-strong);
   font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  display: inline-flex; align-items: center; gap: 4px;
 }
 :root .plugin-model-settings-link:hover { text-decoration-color: var(--nk-primary); }
 

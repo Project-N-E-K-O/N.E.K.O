@@ -935,8 +935,7 @@
                     <!-- data-in-app-window：本地插件面板入口，由 api_key_settings.js 以应用内窗口
                          （neko_plugin_dashboard）打开，不走外链拦截器的系统浏览器路径 -->
                     <a class="plugin-model-settings-link" href="/api/agent/user_plugin/dashboard?page=model-api" target="_blank" rel="noopener"
-                        id="plugin-api-settings-link" data-in-app-window="true"
-                        data-i18n="api.pluginApiSettings">Plugin API 设置 ↗</a>
+                        id="plugin-api-settings-link" data-in-app-window="true"><span data-i18n="api.pluginApiSettings">Plugin API 设置</span><svg class="nk-icon nk-icon--sm" data-nk-icon="external" aria-hidden="true"></svg></a>
                         </div>
                     </div>
                 </div>
@@ -1012,9 +1011,9 @@
         <!-- 清空自定义API确认弹窗 -->
         <div id="clear-custom-api-modal" class="modal-overlay" onclick="closeClearCustomApiModal()">
             <div class="modal-warning" onclick="event.stopPropagation()">
-                <h3 data-i18n="api.clearCustomApiConfirmTitle">⚠️ 确认清空</h3>
+                <h3 class="modal-warning__title"><svg class="nk-icon" data-nk-icon="warning" aria-hidden="true"></svg><span data-i18n="api.clearCustomApiConfirmTitle">确认清空</span></h3>
                 <p data-i18n="api.clearCustomApiConfirm">确定要清空所有按功能单独指定的模型吗？这会清除这里填写的所有 API Key、模型 ID、URL，并取消勾选 GPT-SoVITS。</p>
-                <p class="modal-warning__caution" data-i18n="api.clearCustomApiSaveHint">⚠ 此操作仅清空页面上的配置内容，保存清空结果仍需点击下方的「保存设置」按钮。</p>
+                <p class="modal-warning__caution" data-i18n="api.clearCustomApiSaveHint">此操作仅清空页面上的配置内容，保存清空结果仍需点击下方的「保存设置」按钮。</p>
                 <div class="modal-buttons">
                     <button type="button" class="btn secondary" onclick="closeClearCustomApiModal()"
                         data-i18n="common.cancel">取消</button>

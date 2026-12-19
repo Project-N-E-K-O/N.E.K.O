@@ -2029,13 +2029,19 @@ function _showMoliliImportDialog(preview, archiveB64) {
                 `道具 ${ownedItemCount} 个不会迁移`,
                 { count: ownedItemCount }));
         }
-        if ((preview.warning_count || 0) > 0) {
-            summaryLines.push(_moliliT('character.moliliWarnings',
-                `⚠ 检测到 ${preview.warning_count} 条可疑指令模式，确认导入即代表知悉`,
-                { count: preview.warning_count }));
-        }
         summary.textContent = summaryLines.join('\n');
         dialog.appendChild(summary);
+        if ((preview.warning_count || 0) > 0) {
+            const warningLine = document.createElement('div');
+            warningLine.className = 'ccm-modal-desc ccm-modal-warning-line';
+            if (window.NekoIcons) warningLine.appendChild(window.NekoIcons.create('warning', { className: 'nk-icon--sm' }));
+            const warningText = document.createElement('span');
+            warningText.textContent = _moliliT('character.moliliWarnings',
+                `检测到 ${preview.warning_count} 条可疑指令模式，确认导入即代表知悉`,
+                { count: preview.warning_count });
+            warningLine.appendChild(warningText);
+            dialog.appendChild(warningLine);
+        }
 
         // ── 主人身份区：Molili 的身份字段（昵称等）与全局主人卡是两回事。
         // 用户可选把身份同步进全局「我的档案」（全局生效）；不勾则完全不迁移身份。

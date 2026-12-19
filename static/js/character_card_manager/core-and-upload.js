@@ -1151,8 +1151,8 @@ function createCharacterCardTagScrollButton(direction) {
 
     button.type = 'button';
     button.id = isLeft ? 'character-card-tags-scroll-left' : 'character-card-tags-scroll-right';
-    button.className = 'tag-scroll-button is-hidden';
-    button.textContent = isLeft ? '<' : '>';
+    button.className = 'nk-iconbtn tag-scroll-button is-hidden';
+    if (window.NekoIcons) button.appendChild(window.NekoIcons.create(isLeft ? 'chev-left' : 'chev-right', { className: 'nk-icon--xs' }));
     button.setAttribute('data-i18n-title', labelKey);
     button.setAttribute('data-i18n-aria', labelKey);
     button.setAttribute('title', window.t ? window.t(labelKey) : fallbackLabel);

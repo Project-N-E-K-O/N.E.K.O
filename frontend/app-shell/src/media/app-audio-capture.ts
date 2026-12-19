@@ -1457,7 +1457,7 @@ export function init(): void {
         // 启动5秒定时器
         S.silenceDetectionTimer = setTimeout(() => {
             if (!S.hasSoundDetected && S.isRecording) {
-                window.showStatusToast(window.t ? window.t('app.micNoSound') : '⚠️ 麦克风无声音，请检查麦克风设置', 5000);
+                window.showStatusToast(window.t ? window.t('app.micNoSound') : '麦克风无声音，请检查麦克风设置', 5000);
                 console.warn('麦克风静音检测：5秒内未检测到声音');
             }
         }, 5000);

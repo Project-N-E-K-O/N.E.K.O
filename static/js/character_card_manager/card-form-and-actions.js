@@ -505,9 +505,10 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         renameBtn.className = 'btn sm row-action-btn rename-action nk-btn nk-btn--secondary';
         renameBtn.id = 'rename-catgirl-btn';
         const renameText = (window.t && typeof window.t === 'function')
-            ? '<img src="/static/icons/edit.png" alt="" class="edit-icon"> <span data-i18n="character.rename">' + window.t('character.rename') + '</span>'
-            : '<img src="/static/icons/edit.png" alt="" class="edit-icon"> 修改名称';
+            ? '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg><span data-i18n="character.rename">' + window.t('character.rename') + '</span>'
+            : '<svg class="nk-icon nk-icon--sm edit-icon" data-nk-icon="edit" aria-hidden="true"></svg><span>修改名称</span>';
         renameBtn.innerHTML = renameText;
+        if (window.NekoIcons) window.NekoIcons.hydrate(renameBtn);
         renameBtn.addEventListener('click', async function () {
             let newName;
             if (typeof showPrompt === 'function') {
@@ -587,7 +588,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const languageHelpButton = document.createElement('button');
         languageHelpButton.type = 'button';
         languageHelpButton.className = 'language-preference-help-button';
-        languageHelpButton.textContent = '?';
+        if (window.NekoIcons) languageHelpButton.appendChild(window.NekoIcons.create('question', { className: 'nk-icon--bold' }));
         languageHelpButton.dataset.i18nAria = 'character.languagePreferenceDescription';
         languageHelpButton.setAttribute(
             'aria-label',
