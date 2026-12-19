@@ -2201,7 +2201,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /async runOpenScreenPopup\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenMicPopup\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenCompactHistoryDuringNarration\(scene,\s*narrationStartedAt\) \{/);
-    assert.match(operationRegistryBlock, /async runOpenCompactToolFan\(primaryTarget\) \{/);
+    assert.match(operationRegistryBlock, /async runOpenCompactToolDrawer\(primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runOpenAvatarToolMenu\(scene,\s*primaryTarget\) \{/);
     assert.match(operationRegistryBlock, /async runShowAvatarToolsThenHideAfterNarration\(scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\) \{/);
     assert.match(operationRegistryBlock, /async runToggleAvatarToolAfterNarration\(scene,\s*narrationStartedAt\) \{/);
@@ -2271,7 +2271,7 @@ test('day2 Galgame guide moves straight to the drawer tool and holds the target 
     assert.match(day2EntryBlock, /cursorTarget:\s*'chat-galgame'/);
     assert.match(day2EntryBlock, /cursorAction:\s*'move'/);
     assert.doesNotMatch(day2EntryBlock, /operation:/);
-    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolFanOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
+    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolDrawerOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
 
     assert.doesNotMatch(externalizedSetCursorBlock, /isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
@@ -3360,7 +3360,7 @@ test('director consumes phase two target registry and chat adapter boundaries', 
         '        clickChatAvatarToolButton',
         1
     )[0];
-    const toolFanBlock = source.split('        setCompactToolFanOpen(open, reason) {')[1].split(
+    const drawerBlock = source.split('        setCompactToolDrawerOpen(open, reason) {')[1].split(
         '        setCompactHistoryOpen(open, reason) {',
         1
     )[0];
@@ -3386,13 +3386,14 @@ test('director consumes phase two target registry and chat adapter boundaries', 
     assert.match(avatarMenuBlock, /this\.chatWindowAdapter\.setAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(avatarMenuBlock, /this\.interactionTakeover\.setExternalizedChatAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(avatarMenuBlock, /reactHost\.setAvatarToolMenuOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /const desiredOpen = open === true;/);
-    assert.match(toolFanBlock, /this\.chatWindowAdapter\.setCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /this\.interactionTakeover\.setExternalizedChatCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
-    assert.match(toolFanBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
-    // 工具抽屉没有槽位、不能转：导演不再转轮盘，开关抽屉只走 setCompactToolFanOpen
+    assert.match(drawerBlock, /const desiredOpen = open === true;/);
+    assert.match(drawerBlock, /this\.chatWindowAdapter\?\.setCompactToolDrawerOpen\s*\?\? this\.chatWindowAdapter\?\.setCompactToolFanOpen/);
+    assert.match(drawerBlock, /command\?\.call\(this\.chatWindowAdapter, desiredOpen, actionReason\)/);
+    assert.match(drawerBlock, /this\.interactionTakeover\?\.setExternalizedChatCompactToolDrawerOpen\s*\?\? this\.interactionTakeover\?\.setExternalizedChatCompactToolFanOpen/);
+    assert.match(drawerBlock, /send\.call\(this\.interactionTakeover, desiredOpen, actionReason\)/);
+    assert.match(drawerBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
     assert.doesNotMatch(source, /rotateCompactToolWheelForGuide|setCompactToolWheelIndexForGuide/);
-    assert.doesNotMatch(toolFanBlock, /window\.reactChatWindowHost/);
+    assert.doesNotMatch(drawerBlock, /window\.reactChatWindowHost/);
     assert.match(historyBlock, /this\.chatWindowAdapter\.setCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.interactionTakeover\.setExternalizedChatCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.resolveAvatarFloatingSelector\('chat-history-handle'\)/);

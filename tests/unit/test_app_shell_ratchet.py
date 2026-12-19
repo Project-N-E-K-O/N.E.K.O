@@ -2,6 +2,7 @@
 
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -46,6 +47,17 @@ def test_rendered_shell_script_budget_and_sync_boundaries(template, host, limit,
     entries = [tag for tag in parser.tags if "data-init-domain" in tag]
     assert [entry["data-init-domain"] for entry in entries] == [host]
     assert entries[0].get("src") == INIT
-    assert sum(src.split("?", 1)[0] == INIT.split("?", 1)[0] for src in sources) == 1
+    assert sum(urlsplit(src).path == urlsplit(INIT).path for src in sources) == 1
+    # The startup cursor ignores stale static queries. The React release uses
+    # its own version even when the rest of the app has not been rebuilt.
+    for tag in parser.tags:
+        if "data-shell-dependency" not in tag:
+            continue
+        url = urlsplit(tag["src"])
+        assert not url.scheme and not url.netloc
+        if url.path == "/static/react/neko-chat/neko-chat-window.iife.js":
+            assert url.query == "v=react-test"
+        else:
+            assert url.query == urlsplit(INIT).query
     # The rendered page must still carry each real blocking dependency.
     assert 'data-init-domain="websocket"' in expand_init_domains(html)

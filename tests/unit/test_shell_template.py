@@ -44,9 +44,11 @@ BROKEN = [
     ENTRY + LAST + FIRST,
     ENTRY + FIRST + FIRST + LAST,
     ENTRY + FIRST + LAST + ENTRY,
+    ENTRY.replace("<script ", "<script async ") + FIRST + LAST,
     ENTRY.replace("pet-all", "pet-all,extra") + FIRST + LAST,
     ENTRY.replace("pet-all", "chat-all") + FIRST + LAST,
     ENTRY + "<!--" + FIRST + "-->" + LAST,
+    ENTRY + FIRST.replace("data-shell-dependency", "") + LAST,
     ENTRY + FIRST.replace("data-shell-dependency", 'data-note="data-shell-dependency"') + LAST,
     ENTRY + FIRST.replace("/first.js", "https://other.invalid/first.js") + LAST,
     *[ENTRY + FIRST.replace("<script ", f"<script {attr} ") + LAST

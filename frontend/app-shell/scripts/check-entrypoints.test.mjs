@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Script } from 'node:vm';
-import { JSDOM } from 'jsdom';
+import { JSDOM, ResourceLoader, VirtualConsole } from 'jsdom';
 import ts from 'typescript';
 import { PACKAGE_ROOT, REPO_ROOT } from './build.mjs';
 import { checkEntrypoints, flatPaths, pageOrder } from './check-entrypoints.mjs';
@@ -102,7 +102,10 @@ function fixture(t) {
     '@visit-world': 'static/visit/cat-world.js',
     '@curtain': 'static/theater/curtain/loader.js',
   };
-  const script = (src, attr = '') => `<script src="/${src}?v={{ version }}"${attr}></script>`;
+  const script = (src, attr = '') => {
+    const version = src === markers['@react'] ? '{{ react_chat_asset_version }}' : '{{ static_asset_version }}';
+    return `<script src="/${src}?v=${version}"${attr}></script>`;
+  };
   for (const [page, text] of Object.entries(pageOrder)) {
     const order = text.split(/\s+/);
     const names = order.filter(name => !name.startsWith('@') && !early.includes(name));
@@ -123,6 +126,9 @@ function fixture(t) {
           while (order.length && !markers[order[0]]) group.push(order.shift());
           hostPlans[plan].push({ after: '/' + src, domains: group });
         } else html += script(src);
+        if (src === markers[host]) {
+          html += '<script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>';
+        }
       } else {
         const group = [];
         while (order.length && !markers[order[0]]) group.push(order.shift());
@@ -131,7 +137,7 @@ function fixture(t) {
       }
     }
     if (page === minimizedPreview) {
-      html = `<meta http-equiv="Content-Security-Policy" content="script-src 'self'">` + html.replaceAll('?v={{ version }}', '');
+      html = `<meta http-equiv="Content-Security-Policy" content="script-src 'self'">` + html.replaceAll('?v={{ static_asset_version }}', '');
     }
     write(page, html);
   }
@@ -182,6 +188,15 @@ test('app-shell entry guard accepts grouped slots, independent hosts, lazy ES an
     ['unmarked dependency', chat, s => s.replace(' data-shell-dependency', ''), /unmarked dependency/],
     ['unexpected marker', chat, s => s.replace('src="/static/debug', 'data-shell-dependency src="/static/debug'), /unexpected dependency/],
     ['duplicate path with different query', chat, s => s + '<script src="/static/js/microphone-input.js?v=2"></script>', /duplicate script/],
+    ['mismatched static version', chat,
+      s => s.replace('?v={{ static_asset_version }}" data-shell-dependency', '?v=old" data-shell-dependency'), /init.js dispatch/],
+    ['same static version with an extra query parameter', chat,
+      s => s.replace('?v={{ static_asset_version }}" data-shell-dependency',
+        '?v={{ static_asset_version }}&copy=1" data-shell-dependency'), /init.js dispatch/],
+    ['mismatched React version', chat,
+      s => s.replace('?v={{ react_chat_asset_version }}', '?v=old'), /init.js dispatch/],
+    ['missing React version', chat,
+      s => s.replace('__NEKO_REACT_CHAT_ASSET_VERSION__', '__WRONG_REACT_VERSION__'), /missing React version/],
     ['async dependency', chat, s => s.replace('data-shell-dependency', 'async data-shell-dependency'), /synchronously/],
     ['module dependency', chat, s => s.replace('data-shell-dependency', 'type="module" data-shell-dependency'), /synchronously/],
     ['deferred dependency', chat, s => s.replace('data-shell-dependency', 'defer data-shell-dependency'), /synchronously/],
@@ -216,6 +231,12 @@ test('app-shell entry guard accepts grouped slots, independent hosts, lazy ES an
     ['scheduler no-op', init, () => 'void 0;', /init.js dispatch/],
     ['one-shot scheduler', init, s => s.replace("document.addEventListener('load', onDependency, true);",
       "document.addEventListener('load', onDependency, { capture: true, once: true });"), /init.js dispatch/],
+    ['untrusted event steals slot', init, s => s.replace('!event.isTrusted', 'false'), /init.js dispatch/],
+    ['foreign static query steals slot', init, s => s.replace('url.search !== assetQuery', 'false'), /init.js dispatch/],
+    ['checking only v instead of the full static query', init,
+      s => s.replace('url.search !== assetQuery', "url.searchParams.get('v') !== new URL(entry.src).searchParams.get('v')"),
+      /init.js dispatch/],
+    ['foreign React query steals slot', init, s => s.replace("url.searchParams.get('v') !== version", 'false'), /init.js dispatch/],
     ['unmarked dynamic copy steals slot', init,
       s => s.replace("!script.hasAttribute('data-shell-dependency')", 'false'), /init.js dispatch/],
     ['replaced registry', dist + 'neko-chat-shell.iife.js',
@@ -282,36 +303,76 @@ test('external preview scripts bind the real controls and resolve local assets',
   assert.ok(petals.body.classList.contains('is-dark'));
 });
 
-test('one startup script handles failed resources, ignores foreign copies and detects missing slots', () => {
+test('native script completion advances the host exactly once, never a page event or a stale copy', async () => {
   const after = '/static/example.js';
   const plan = [{ after: null, domains: ['early'] }, { after, domains: ['later'] }];
-  const script = new Script(scheduler({ 'pet-all': plan }));
-  for (const phase of ['error', 'missing']) {
-    const dom = new JSDOM(`<script data-init-domain="pet-all"></script>
-      <script data-shell-dependency src="https://other.invalid${after}"></script>
-      <script data-shell-dependency src="${after}?v=local"></script>`, { url: 'https://local.invalid/' });
+  const code = scheduler({ 'pet-all': plan });
+  for (const phase of ['load', 'error', 'missing']) {
+    const calls = [];
+    const errors = [];
+    const signals = [];
+    // The only executable inputs are the transpiled entry and this tiny
+    // fixture. No template code runs and no fetch is forwarded to the network.
+    class LocalScripts extends ResourceLoader {
+      fetch(url) {
+        if (url === 'https://local.invalid/init.js?v=local') return Promise.resolve(Buffer.from(code));
+        if (url === 'https://local.invalid' + after + '?v=local') {
+          if (phase === 'error') return Promise.reject(new Error('synthetic resource error'));
+          return Promise.resolve(Buffer.from(`
+            document.currentScript.dispatchEvent(new Event('load'));
+            document.currentScript.dispatchEvent(new Event('error'));
+            window.finishedBody();
+          `));
+        }
+        return Promise.resolve(Buffer.from(''));
+      }
+    }
+    const local = phase === 'missing' ? '' : `<script data-shell-dependency src="${after}?v=local"></script>`;
+    const dom = new JSDOM(`<script data-init-domain="pet-all" src="/init.js?v=local"></script>
+      <script data-shell-dependency src="https://other.invalid${after}?v=local"></script>
+      <script data-shell-dependency src="${after}?v=wrong"></script>
+      ${local}`, {
+      url: 'https://local.invalid/', resources: new LocalScripts(), runScripts: 'dangerously',
+      virtualConsole: new VirtualConsole(),
+      beforeParse(window) {
+        window.__NEKO_APP_SHELL__ = { initDomain(name) { calls.push(name); } };
+        window.finishedBody = () => calls.push('end of script body');
+        window.addEventListener('error', event => {
+          if (!event.error) return;
+          event.preventDefault();
+          errors.push(event.error.message);
+        });
+        for (const type of ['load', 'error']) {
+          window.document.addEventListener(type, event => {
+            if (event.target.src === 'https://local.invalid' + after + '?v=local') {
+              signals.push([event.type, event.isTrusted]);
+            }
+          }, true);
+        }
+      },
+    });
     try {
-      const { document, Event } = dom.window;
-      const [initTag, foreign, local] = document.scripts;
-      const calls = [];
-      const errors = [];
-      dom.window.addEventListener('error', event => {
-        if (!event.error) return;
-        event.preventDefault();
-        errors.push(event.error.message);
-      });
-      Object.defineProperty(document, 'currentScript', { writable: true, value: initTag });
-      const window = { __NEKO_APP_SHELL__: { initDomain: name => calls.push(name) } };
-      script.runInNewContext({ window, document, URL });
-      document.currentScript = null;
-      foreign.dispatchEvent(new Event('load'));
-      assert.deepEqual(calls, ['early']);
-      if (phase === 'error') local.dispatchEvent(new Event('error'));
-      document.dispatchEvent(new Event('DOMContentLoaded'));
-      local.dispatchEvent(new Event('load'));
-      assert.deepEqual(calls, phase === 'error' ? ['early', 'later'] : ['early']);
-      if (phase === 'error') assert.deepEqual(errors, []);
-      else assert.match(errors[0], /missing startup dependency/);
+      await new Promise(resolve => dom.window.addEventListener('load', resolve, { once: true }));
+      if (phase === 'missing') {
+        assert.deepEqual(calls, ['early']);
+        assert.equal(errors.length, 1);
+        assert.match(errors[0], /missing startup dependency/);
+        // Even a real completion after DOMContentLoaded must be ignored.
+        const late = dom.window.document.createElement('script');
+        late.src = after + '?v=local';
+        late.setAttribute('data-shell-dependency', '');
+        await new Promise((resolve, reject) => {
+          late.onload = event => { if (event.isTrusted) resolve(); };
+          late.onerror = event => { if (event.isTrusted) reject(new Error('late script failed')); };
+          dom.window.document.body.append(late);
+        });
+        assert.deepEqual(calls, ['early', 'end of script body']);
+      } else {
+        assert.deepEqual(errors, []);
+        assert.deepEqual(calls, phase === 'load' ? ['early', 'end of script body', 'later'] : ['early', 'later']);
+      }
+      assert.deepEqual(signals, phase === 'error'
+        ? [['error', true]] : [['load', false], ['error', false], ['load', true]]);
     } finally {
       dom.window.close();
     }

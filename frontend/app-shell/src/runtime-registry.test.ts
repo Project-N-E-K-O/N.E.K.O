@@ -3,7 +3,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { appShellTestBuild, hostDocument, readExpandedTemplate, repoPath, runHostInit, templateScriptSlots } from '../test/built-shell';
+import { appShellTestBuild, hostDocument, prepareHostInit, readExpandedTemplate, repoPath, templateScriptSlots } from '../test/built-shell';
 import {
   APP_SHELL_REGISTRY_GLOBAL,
   createAppShellRegistry,
@@ -394,22 +394,26 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       const hostBundle = plan === 'pet-all' ? 'neko-pet-shell.iife.js' : 'neko-chat-shell.iife.js';
       browser.addEventListener('error', event => { event.preventDefault(); errors.push(event.message); });
       const detach = vi.spyOn(doc, 'removeEventListener');
+      const init = prepareHostInit(doc, name => {
+        const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+        if (!registry.hasDomain(name)) unregistered.push(name);
+        actual.push(name);
+        return true;
+      });
       for (const script of scripts) {
         if (script === entries[0]) {
           const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
           expect(registry.listRegisteredDomains()).toEqual(terminalDomains);
-          runHostInit(doc, name => {
-            if (!registry.hasDomain(name)) unregistered.push(name);
-            actual.push(name);
-            return true;
-          });
+          init.run();
           expect(actual.slice(-3)).toEqual(terminalDomains);
           expect(doc.currentScript).toBeNull();
           // Same path and query do not authorize an unmarked dynamic copy,
           // a cross-origin script, a non-classic script or an early successor.
           for (const change of [
             (copy: HTMLScriptElement) => copy.removeAttribute('data-shell-dependency'),
-            (copy: HTMLScriptElement) => { copy.src = 'https://other.test' + first; },
+            (copy: HTMLScriptElement) => { copy.src = 'https://other.test' + first + '?v=a%2Bb%26c'; },
+            (copy: HTMLScriptElement) => { copy.src = first + '?v=different'; },
+            (copy: HTMLScriptElement) => { copy.src += '&copy=1'; },
             (copy: HTMLScriptElement) => { copy.type = 'module'; },
             (copy: HTMLScriptElement) => { copy.defer = true; },
             (copy: HTMLScriptElement) => { copy.async = true; },
@@ -418,10 +422,10 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
             const copy = dependencies[0].cloneNode(true) as HTMLScriptElement;
             change(copy);
             doc.head.append(copy);
-            copy.dispatchEvent(new browser.Event('load'));
+            init.complete(copy);
             copy.remove();
           }
-          dependencies[1].dispatchEvent(new browser.Event('error'));
+          init.complete(dependencies[1], 'error');
           expect(actual.slice(-3)).toEqual(terminalDomains);
           continue;
         }
@@ -433,8 +437,19 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
         }
         // A failed classic script must release its slot just like a successful
         // one. Dispatch a second signal to catch duplicate activation.
-        script.dispatchEvent(new browser.Event(script === dependencies[0] ? 'error' : 'load'));
-        script.dispatchEvent(new browser.Event('load'));
+        if (script.hasAttribute('data-shell-dependency')) {
+          const before = actual.length;
+          script.dispatchEvent(new browser.Event('load'));
+          script.dispatchEvent(new browser.Event('error'));
+          const wrongVersion = script.cloneNode() as HTMLScriptElement;
+          wrongVersion.src = src + '?v=wrong';
+          script.after(wrongVersion);
+          init.complete(wrongVersion);
+          wrongVersion.remove();
+          expect(actual.length, src).toBe(before);
+        }
+        init.complete(script, script === dependencies[0] ? 'error' : 'load');
+        init.complete(script);
       }
       expect(actual).toEqual(templateScriptSlots(template));
       expect(unregistered).toEqual([]);
@@ -457,14 +472,15 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       const calls: string[] = [];
       const errors: string[] = [];
       browser.addEventListener('error', event => { event.preventDefault(); errors.push(event.message); });
-      expect(() => runHostInit(doc, name => {
+      const init = prepareHostInit(doc, name => {
         calls.push(name);
         if (name === 'app-readonly-lock' || name === 'app-state') throw new Error('failed ' + name);
         return true;
-      })).toThrow('failed app-readonly-lock');
+      });
+      expect(init.run).toThrow('failed app-readonly-lock');
       expect(calls).toEqual(terminalDomains);
       for (const script of doc.querySelectorAll('script[data-shell-dependency]')) {
-        script.dispatchEvent(new browser.Event('load'));
+        init.complete(script);
       }
       doc.dispatchEvent(new browser.Event('DOMContentLoaded'));
       expect(errors).toEqual(['failed app-state']);
@@ -483,13 +499,14 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       const calls: string[] = [];
       const errors: string[] = [];
       browser.addEventListener('error', event => { event.preventDefault(); errors.push(event.message); });
-      runHostInit(doc, name => { calls.push(name); return true; });
+      const init = prepareHostInit(doc, name => { calls.push(name); return true; });
+      init.run();
       doc.dispatchEvent(new browser.Event('DOMContentLoaded'));
       expect(errors).toHaveLength(1);
       expect(errors[0]).toContain(plan);
       expect(errors[0]).toContain(first);
       for (const script of doc.querySelectorAll('script[data-shell-dependency]')) {
-        script.dispatchEvent(new browser.Event('load'));
+        init.complete(script);
       }
       doc.dispatchEvent(new browser.Event('DOMContentLoaded'));
       expect(calls).toEqual(terminalDomains);

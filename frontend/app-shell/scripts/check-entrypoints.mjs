@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createContext, Script } from 'node:vm';
 import { JSDOM } from 'jsdom';
+import { scriptResourceEvents } from '../test/script-resource-events.cjs';
 import { APP_SHELL_ENTRIES, REPO_ROOT } from './build.mjs';
 
 const SHELL = 'frontend/app-shell/';
@@ -290,7 +291,9 @@ function hostSlots(page, scripts, plans, base) {
 }
 
 function checkPage(page, html, bundles, used, initialized, domains, plans) {
-  const source = html.replace(/\{#[\s\S]*?#\}/g, '');
+  const source = html.replace(/\{#[\s\S]*?#\}/g, '')
+    .replace(/\{\{\s*static_asset_version\s*\}\}/g, 'static-build')
+    .replace(/\{\{\s*react_chat_asset_version\s*\}\}/g, 'react-build');
   const base = new URL('https://local.invalid/' + (page.startsWith('static/') ? page : ''));
   // Keep real tag URLs for host events. Fragment parsing also drops head/body
   // elements and would hide an inline body.onload in a preview.
@@ -302,7 +305,8 @@ function checkPage(page, html, bundles, used, initialized, domains, plans) {
   const loaded = new Set();
   const order = [];
   const errors = [];
-  const host = { document: dom?.window.document ?? {}, URL };
+  const resources = hostLimits.has(page) ? scriptResourceEvents(dom.window.document) : null;
+  const host = { document: resources?.document ?? dom?.window.document ?? {}, URL };
   Object.defineProperty(host.document, 'currentScript', { writable: true, value: null });
   host.window = host;
   const context = createContext(host);
@@ -382,20 +386,35 @@ function checkPage(page, html, bundles, used, initialized, domains, plans) {
       const url = tag.getAttribute('src') ?? '';
       const src = decodeURIComponent(new URL(url, base).pathname).slice(1);
       assert.ok(!/^static\/app(?:\/|$)/i.test(src) && !/url_for\([^)]*['"]\/?app\//.test(url), `${page}: classic script ${url}`);
+      // The page defines this independently after init.js and before React.
+      if (slots && !url && /window\.__NEKO_REACT_CHAT_ASSET_VERSION__\s*=\s*\{\{\s*react_chat_asset_version\s*\|\s*tojson\s*\}\}/.test(tag.textContent)) {
+        host.__NEKO_REACT_CHAT_ASSET_VERSION__ = 'react-build';
+      }
       host.document.currentScript = tag;
       runScript(tag, src, slots);
       host.document.currentScript = null;
       if (!slots || !url) continue;
       const dependency = tag.hasAttribute('data-shell-dependency');
       if (dependency) {
-        // A dynamic copy must not consume the next parser slot.
-        const copy = tag.cloneNode();
-        copy.removeAttribute('data-shell-dependency');
-        tag.after(copy);
-        observe([], () => copy.dispatchEvent(new dom.window.Event('load')));
-        copy.remove();
+        const react = src === 'static/react/neko-chat/neko-chat-window.iife.js';
+        if (react) {
+          assert.equal(host.__NEKO_REACT_CHAT_ASSET_VERSION__, 'react-build', page + ': missing React version');
+        }
+        // Page-dispatched events must not consume the real resource's slot.
+        for (const type of ['load', 'error']) {
+          observe([], () => tag.dispatchEvent(new dom.window.Event(type)));
+        }
+        for (const mismatch of react ? ['unmarked', 'version'] : ['unmarked', 'version', 'query']) {
+          const copy = tag.cloneNode();
+          if (mismatch === 'unmarked') copy.removeAttribute('data-shell-dependency');
+          else if (mismatch === 'query') copy.src = tag.src + '&duplicate=1';
+          else copy.src = '/' + src + '?v=different';
+          tag.after(copy);
+          observe([], () => resources.complete(copy));
+          copy.remove();
+        }
       }
-      observe(dependency ? slots.get(tag) : [], () => tag.dispatchEvent(new dom.window.Event('load')));
+      observe(dependency ? slots.get(tag) : [], () => resources.complete(tag));
     }
     if (slots) observe([], () => host.document.dispatchEvent(new dom.window.Event('DOMContentLoaded')));
     assert.deepEqual(order, expected, `${page}: domain order`);

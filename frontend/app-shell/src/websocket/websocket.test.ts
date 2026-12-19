@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import { createAssistantTurn } from './assistant-turn';
-import { appShellTestBuild, hostDocument, readBuiltShell, readExpandedTemplate, repoPath, runHostInit } from '../../test/built-shell';
+import { appShellTestBuild, hostDocument, prepareHostInit, readBuiltShell, readExpandedTemplate, repoPath } from '../../test/built-shell';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const bundles = new Map<string, string>();
@@ -109,13 +109,13 @@ function renderer(pathname: string, initSrc?: string, hostDoc?: Document) {
     const registry = host.__NEKO_APP_SHELL__;
     const init = () => {
         if (hostDoc) {
-            const browser = hostDoc.defaultView!;
             // Isolate WebSocket side effects, but let the built entry decide
             // exactly when to install it in the real Pet / Chat document.
-            runHostInit(hostDoc, name => name === 'websocket' && registry.initDomain(name));
+            const entry = prepareHostInit(hostDoc, name => name === 'websocket' && registry.initDomain(name));
+            entry.run();
             expect(registry.isDomainInitialized('websocket')).toBe(false);
             for (const dependency of hostDoc.querySelectorAll('script[data-shell-dependency]')) {
-                dependency.dispatchEvent(new browser.Event('load'));
+                entry.complete(dependency);
             }
             expect(registry.isDomainInitialized('websocket')).toBe(true);
             return;

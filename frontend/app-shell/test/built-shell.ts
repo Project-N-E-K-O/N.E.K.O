@@ -44,23 +44,39 @@ export function templateScriptSlots(template: string): string[] {
 }
 
 // No HTML scripts run automatically and no resources are downloaded. The
-// tests dispatch non-bubbling load/error events on the original script nodes.
+// tests drive non-bubbling resource events on the original script nodes.
 export function hostDocument(template: 'index.html' | 'chat.html', pathname: string): Document {
   const { JSDOM } = requireTestModule('jsdom');
   const html = fs.readFileSync(repoPath('templates', template), 'utf8')
-    .replace(/\{\{\s*static_asset_version\s*\}\}/g, 'a%2Bb%26c');
+    .replace(/\{\{\s*static_asset_version\s*\}\}/g, 'a%2Bb%26c')
+    .replace(/\{\{\s*react_chat_asset_version\s*\}\}/g, 'react-build');
   return new JSDOM(html, { url: 'https://neko.test' + pathname }).window.document;
 }
 
-export function runHostInit(document: Document, initDomain: (name: string) => boolean): void {
+type ScriptCompletion = (script: Element, type?: 'load' | 'error') => void;
+
+export function prepareHostInit(document: Document, initDomain: (name: string) => boolean) {
+  const { scriptResourceEvents }: {
+    scriptResourceEvents(doc: Document): { document: Document; complete: ScriptCompletion };
+  } = requireTestModule('./script-resource-events.cjs');
+  const resources = scriptResourceEvents(document);
+  const window = {
+    __NEKO_APP_SHELL__: { initDomain },
+    __NEKO_REACT_CHAT_ASSET_VERSION__: 'react-build',
+  };
   const entry = document.querySelector('script[data-init-domain]');
   if (!entry) throw new Error('Missing host entry in ' + document.URL);
-  Object.defineProperty(document, 'currentScript', { configurable: true, value: entry });
-  try {
-    vm.runInNewContext(readBuiltShell('init.js'), {
-      document, URL, window: { __NEKO_APP_SHELL__: { initDomain } },
-    }, { filename: 'init.js' });
-  } finally {
-    Reflect.deleteProperty(document, 'currentScript');
-  }
+  return {
+    complete: resources.complete,
+    run() {
+      Object.defineProperty(document, 'currentScript', { configurable: true, value: entry });
+      try {
+        vm.runInNewContext(readBuiltShell('init.js'), {
+          document: resources.document, URL, window,
+        }, { filename: 'init.js' });
+      } finally {
+        Reflect.deleteProperty(document, 'currentScript');
+      }
+    },
+  };
 }
