@@ -4546,4 +4546,9 @@ def test_market_check_reads_origin_of_a_plugin_in_the_builtin_root(
         ["git", "remote", "add", "origin", "https://github.com/alice/n.e.k.o_plugin_builtin_demo.git"],
         cwd=plugin_dir, check=True, capture_output=True,
     )
+    _commit_all(plugin_dir)
+    # The opt-in scan reads that repository as well, not only the package.
+    monkeypatch.setenv("NEKO_PLUGIN_MARKET_SECURITY_CHECKS", "1")
+    capsys.readouterr()
     assert neko_plugin_cli.main(check) == 0
+    assert "market_check_mode=source-security" in capsys.readouterr().out

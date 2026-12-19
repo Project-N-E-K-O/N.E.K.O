@@ -139,13 +139,13 @@ def handle_release_check(args: argparse.Namespace) -> int:
         market_security_checks = _market_security_checks_enabled()
         source_scanned = False
         if getattr(args, "market_release", False):
-            repository_root = _repository_root(plugin_dir, defaults)
+            # The plugin's own checkout counts under the built-in root too: that
+            # is where the tutorial puts it.
+            repository_root = _repository_root(plugin_dir, defaults) or _own_checkout(plugin_dir)
             issues.extend(
                 _diagnose_market_release(
                     plugin_dir,
-                    # origin is read from the plugin's own checkout under the
-                    # built-in root too: that is where the tutorial puts it.
-                    repository_root=repository_root or _own_checkout(plugin_dir),
+                    repository_root=repository_root,
                     plugin_id=source.plugin_id,
                     version=source.version,
                     github_repository=getattr(args, "_release_repository", None),
