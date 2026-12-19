@@ -65,7 +65,7 @@ class CurrencyRouter(PluginRouter):
 
         # Push the card
         blocks = [
-            {"type": "text", "text": f"💱 {result['amount']} {fr_label} → {result['result']} {to_label}"},
+            {"type": "text", "text": f"{result['amount']} {fr_label} → {result['result']} {to_label}"},
         ]
         if result.get("rate") and result["rate"] != 1.0:
             blocks.append({"type": "text", "text": i18n.t(

@@ -111,7 +111,7 @@ def test_spanish_rain_forecast_formats_multiple_dates_naturally() -> None:
         "advice.rain_forecast",
         locale="es",
         dates="lunes, martes",
-    ) == "📅 Se espera lluvia: lunes, martes"
+    ) == "Se espera lluvia: lunes, martes"
 
 
 def test_settings_and_geocoders_expose_every_supported_locale() -> None:
