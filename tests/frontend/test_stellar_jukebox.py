@@ -380,6 +380,8 @@ def _mount_jukebox(
     page.goto("http://neko.test/jukebox", wait_until="domcontentloaded")
     page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=10000)
     page.wait_for_selector(".jukebox-notice-disclosure", timeout=10000)
+    # The cover stickers load on their own, after the player may already be up.
+    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", state="attached", timeout=10000)
     _apply_theme(page, theme=theme, palette=palette)
 
 
@@ -1420,6 +1422,7 @@ def test_home_jukebox_manager_is_roomy_and_wears_the_window_look(page: Page, vie
     )
     page.evaluate("() => window.Jukebox.SongActionManager.show()")
     page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", state="attached", timeout=10000)
     seen = page.evaluate(
         """() => {
             const panel = document.querySelector('.jukebox-sam-panel.nk-jukebox-embed');
@@ -1529,7 +1532,6 @@ def test_jukebox_now_playing_sleeve_and_record(page: Page):
             titleLines: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)),
         };
     }"""
-    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", timeout=10000)
     idle = page.evaluate(look)
     assert idle["sleeve"] and idle["sticker"] and idle["width"] == 104
     assert idle["cover"] == "cat-headphones"
