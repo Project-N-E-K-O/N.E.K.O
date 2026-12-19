@@ -129,9 +129,9 @@ async def startup(self, **_):
 | `GET /plugin/{plugin_id}/ui-api/locale` | `{ "locale": "zh-TW" }`：N.E.K.O 当前的语言，是 `zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`ru`、`es`、`pt` 之一 |
 | `GET /plugin/{plugin_id}/ui-api/i18n/{locale}.json` | 你的插件里的文件 `i18n/{locale}.json`。没有这种语言时返回 404，这时就加载你的基准语言。浏览器会把结果保留 5 分钟 |
 
-`POST /runs` 中途丢了、需要重发时，用同一个 `idempotency_key`。你会拿到第一次的那次运行，入口不会跑两遍。每个新的动作都要换一个新的 `idempotency_key`，因为 `args` 不参与比较。
+`POST /runs` 中途丢了、需要重发时，用同一个 `idempotency_key`。只要 N.E.K.O 还留着第一次的那次运行，你就会拿到它，入口不会跑两遍。每个新的动作都要换一个新的 `idempotency_key`，因为 `args` 不参与比较。
 
-N.E.K.O 只保留最近结束的 500 次运行，所有插件加在一起算。
+N.E.K.O 默认只保留最近结束的 500 次运行，所有插件加在一起算。
 
 如果数据一直在变，就用[本地 HTTP 服务](#local-http-service)，自己提供事件流。
 
@@ -148,7 +148,7 @@ N.E.K.O 只保留最近结束的 500 次运行，所有插件加在一起算。
 
 不用辅助脚本的话，从 `GET /security/csrf-token` 读出 `csrf_token`，作为 `X-CSRF-Token` 发送。如果返回 `403`，并且响应头里有 `X-CSRF-Failure: token`，就取一个新 token，再试一次。
 
-在普通安装的 N.E.K.O 上，不发 token 的页面也能用，因为这时 N.E.K.O 只检查请求从哪里来。公开服务器的管理员可以要求必须带 token。这样的服务器会拒绝不带 token 的页面，返回 `403` 和错误码 `csrf_validation_failed`。错误的 token 在哪里都会被拒绝。
+在普通安装的 N.E.K.O 上，由 N.E.K.O 自己提供的页面不发 token 也能用，因为这时 N.E.K.O 只检查请求从哪里来。别的地址或端口上的页面需要带 token。公开服务器的管理员可以要求必须带 token。这样的服务器会拒绝不带 token 的页面，返回 `403` 和错误码 `csrf_validation_failed`。错误的 token 在哪里都会被拒绝。
 
 TSX 面板和聊天卡片不用管这个，N.E.K.O 会替它们发送 token。
 
