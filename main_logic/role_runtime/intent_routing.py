@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib import import_module
 from uuid import uuid4
+from weakref import ref
 
 from . import resources, settings
 from .expression import Turn
@@ -20,26 +21,59 @@ _INTENT = Partition("intent", priority=10, ttl=10, max_bytes=512)
 _log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True, slots=True)
+# Only a validated question category can cross a turn. Never reuse the
+# proposed operation, identity, values, text or answer as model input.
+_SUBJECTS = {
+    "stage_budget": "milestone allowance",
+    "stage_adopt": "milestone", "stage_cancel": "milestone",
+    "work_length": "reply length",
+    "bookmark_clear": "bookmark", "bookmark_reminder": "bookmark reminder",
+    "game_hints": "game hints", "game_book": "game handbook",
+    "life_prefer": "creative preference", "life_feedback": "cover preference",
+}
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class _Receipt:
-    """One hint for the next input. No user text, arguments or card contents."""
+    """A local reference for one adjacent input. No user text or permission."""
 
     scope: SessionScope
     revision: int
     generation: int
     deadline: float
     domain: str
-    action: str | None
+    controller: object
+    target: tuple | None
+    hint: str
+    trigger: bool
 
     @classmethod
-    def from_turn(cls, turn, action, *, declined=False):
+    def from_turn(cls, turn, offer, action, *, question=None, deadline=None):
+        if question is not None:
+            if offer.target is None or action not in _SUBJECTS:
+                return None
+            subject = _SUBJECTS[action]
+            hint = (f"Question declined: {subject}. Nothing pending." if question == "declined"
+                    else f"Question sent: {subject}. Unconfirmed.")
+        else:
+            hint = f"Notice sent about {action}."
         return cls(
             SessionScope(turn.owner), turn.revision, turn.owner.reload_generation,
-            asyncio.get_running_loop().time() + 60, action.partition("_")[0], None if declined else action,
+            deadline if deadline is not None else asyncio.get_running_loop().time() + 60,
+            action.partition("_")[0], SessionScope._hold(getattr(turn.owner.manager, "websocket", None)),
+            offer.target, hint, question != "sent",
         )
 
-    def current(self, turn):
-        return (self.revision + 1 == turn.revision and asyncio.get_running_loop().time() < self.deadline
+    def current(self, turn, offers):
+        controller = getattr(turn.owner.manager, "websocket", None)
+        if isinstance(self.controller, ref):
+            if controller is None or self.controller() is not controller:
+                return False
+        elif self.controller is not controller:
+            return False
+        offer = offers.get(self.domain)
+        return (offer is not None and self.target == offer.target and self.revision + 1 == turn.revision
+                and asyncio.get_running_loop().time() < self.deadline and (not offer.bound or offer.bound())
                 and self.scope.current(turn.owner, turn.revision, self.generation))
 
 
@@ -104,20 +138,21 @@ async def _route(turn, expression, domain, language, deadline, emotion_task):
         with turn.guard_action(active):
             question = confirmation(turn, action, args)
             if question is not None:
-                if source != "request" or not isinstance(question, str) or not question.strip():
+                if (source != "request" or not isinstance(question, str) or not question.strip()
+                        or (offer.bound and not offer.bound())):
                     return
                 from .intent_confirm import ask
 
-                def declined():
-                    # Remember only which domain showed a card, never the
-                    # rejected operation, its arguments or any authority.
-                    expression.last_receipt = _Receipt.from_turn(turn, action, declined=True)
+                def observe(state, expires):
+                    expression.last_receipt = _Receipt.from_turn(
+                        turn, offer, action, question=state, deadline=expires,
+                    ) if state else None
 
                 deadline = loop.time() + 62  # 60s to answer plus card cleanup
                 async with asyncio.timeout_at(deadline):
-                    if await ask(turn, question, on_decline=declined) is not True or not turn.current():
+                    if await ask(turn, question, observe=observe) is not True or not turn.current():
                         return
-                    if confirmation(turn, action, args) != question:
+                    if (offer.bound and not offer.bound()) or confirmation(turn, action, args) != question:
                         return
             if not turn.current():
                 return
@@ -159,9 +194,10 @@ def _opportunities(turn, expression, domain):
 
     previous, expression.last_receipt = expression.last_receipt, None
     anchor = None
-    if previous and previous.current(turn) and previous.domain in offers:
-        anchor = previous.action
-        events.insert(0, previous.domain)
+    if previous and previous.current(turn, offers):
+        anchor = previous
+        if previous.trigger:
+            events.insert(0, previous.domain)
 
     # Preserve the current interaction and general controls. A long-running
     # task can hold one place, never all remaining places indefinitely.
@@ -169,7 +205,9 @@ def _opportunities(turn, expression, domain):
     fair = sorted(offers, key=lambda name: recent.get(name, -1))
     controls = ["work"] if "work" in offers else []
     focus = [name for name in fair if offers[name].focus and name not in controls and name not in events]
-    order = list(dict.fromkeys(controls + events + focus[:1] + fair))
+    # An unanswered card may focus an existing opportunity but never create one.
+    adjacent = [anchor.domain] if anchor else []
+    order = list(dict.fromkeys(controls + events + adjacent + focus[:1] + fair))
     return {name: offers[name] for name in order[:3]}, anchor, bool(events)
 
 
@@ -196,9 +234,11 @@ async def _resolve(turn, expression, domain, current, language, emotion_task=Non
             context.append(f"{name}: {offer.context}")
     state = "\n".join(context)
     if anchor:
-        extra = f"{state}\nLast shown action: {anchor}"
-        if valid_inputs(turn.text, options, extra, slots):
+        extra = f"{state}\n{anchor.hint}"
+        if anchor.current(turn, offers) and valid_inputs(turn.text, options, extra, slots):
             state = extra
+        else:
+            anchor = None
     if not valid_inputs(turn.text, options, state, slots):
         return None  # Never cut a competing option or a displayed target in half.
 
@@ -206,7 +246,8 @@ async def _resolve(turn, expression, domain, current, language, emotion_task=Non
     with _INTENT.work(owner, preemptible=True) as branch:
         def live():
             info = owner.kernel.query(branch)
-            return current() and info is not None and info.status == "active"
+            return (current() and info is not None and info.status == "active"
+                    and (anchor is None or anchor.current(turn, offers)))
 
         expression.intent_recent = tuple(
             name for name in expression.intent_recent if name not in offers
@@ -232,12 +273,13 @@ async def _apply(turn, expression, offer, action, args, source):
     owner = turn.owner
     receipt = await offer.apply(action, args, source)
     if source == "request" and turn.current() and isinstance(receipt, str) and receipt.strip():
+        controller = getattr(owner.manager, "websocket", None)
         sent = await owner.manager.render_chat_blocks(
             [{"type": "text", "plain_text": True, "text": receipt}],
             request_id="role-intent:" + uuid4().hex, source="system", source_name="N.E.K.O.",
         )
-        if sent is True and turn.current():
-            expression.last_receipt = _Receipt.from_turn(turn, action)
+        if sent is True and turn.current() and getattr(owner.manager, "websocket", None) is controller:
+            expression.last_receipt = _Receipt.from_turn(turn, offer, action)
 
 
 async def _choose(turn, options, state, slots, current, language, *, explore=False):

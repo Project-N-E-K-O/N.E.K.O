@@ -137,6 +137,7 @@ class Studio:
         self._last = self._read_receipt = self._recent = None
         self.work = self.result = None
         self._prefs = self._skills = self._cover_draft = None
+        self.preference_version = object()
 
     @property
     def writing(self) -> bool:
@@ -558,8 +559,11 @@ class Studio:
             if state is None:
                 self._write_failed(change)
             else:
+                previous = self._prefs, self._cover_draft
                 (self.work, self._skills, self._prefs, self.result, self._outcome,
                  self._stage_changed, self._cover_draft) = state
+                if previous != (self._prefs, self._cover_draft):
+                    self.preference_version = object()
                 self._confirm_clock(change, self.work)
             if not local or self._closed or not change.card_current():
                 return
@@ -611,6 +615,7 @@ class Studio:
             self._stop_clock()
         self._outcome = status
         self.work = self.result = self._skills = self._prefs = self._shown = None
+        self.preference_version = object()
         self._ledger = self._recent = self._cover_draft = None
 
     def _defer_write(self, writer):

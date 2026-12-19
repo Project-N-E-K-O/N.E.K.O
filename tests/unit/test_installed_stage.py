@@ -241,6 +241,115 @@ async def test_confirmed_stage_through_real_typed_entry(project, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["revise", "decline", "connection", "budget", "during", "expired", "not_sent", "cold"])
+async def test_only_a_delivered_question_about_this_draft_can_frame_a_revision(project, monkeypatch, change):
+    from main_logic import core, intent_decision, public_knowledge
+    from main_logic.role_runtime import intent_confirm
+
+    owner, life, _ = project
+    await _start(owner, ADOPT_REQUEST)
+    book = HobbyLedger(*life.identity, create=False)
+    manager = owner.manager
+    manager._start_turn_context = Mock(return_value=None)
+    manager._collect_turn_context = AsyncMock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    manager.render_chat_blocks = AsyncMock(return_value=True)
+    manager.session.stream_text = AsyncMock()
+    monkeypatch.setattr(public_knowledge, "tool_available", lambda: False)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    frames, closing = asyncio.Queue(), asyncio.Event()
+    hold = asyncio.Event()
+    contexts = []
+
+    async def send(frame):
+        if frame.get("question"):
+            if change == "not_sent":
+                raise OSError("not delivered")
+            frames.put_nowait(frame)
+        elif change == "decline":
+            closing.set()
+            await hold.wait()
+
+    manager.websocket = SimpleNamespace(send_json=send)
+    managers = {manager.lanlan_name: manager}
+
+    async def decide(_, *, context, reserve, options, **kwargs):
+        assert reserve()
+        contexts.append(context)
+        if len(contexts) == 2 and change == "during":
+            life.work = replace(life.work, budget=replace(life.work.budget, revision="new-during"))
+        if len(contexts) == 1 or change in ("revise", "decline", "during"):
+            assert "stage_budget" in options
+            return dict(action="stage_budget", source="request", confidence=1.0,
+                        args={"op": "set", "minutes": 37 if len(contexts) == 1 else 15})
+        return None
+
+    monkeypatch.setattr(intent_decision, "decide", decide)
+
+    async def message(text):
+        await manager._process_stream_input({"input_type": "text", "source": "react-chat-window", "data": text})
+        return owner.component("expression").intent_task
+
+    def answer(frame, choice):
+        return intent_confirm.answer(frame["task_id"], {"question_id": frame["question_id"], "choice": choice}, managers)
+
+    if change == "cold":
+        with resources.inference_budget.intent_attempt("peer", explore=True, continuation=False) as used:
+            assert used
+    first = await message("暂给这份作品三十七分钟。")
+    if change == "not_sent":
+        if first:
+            await first
+    else:
+        question = await asyncio.wait_for(frames.get(), 2)
+        assert "37" in question["question"]["question"]
+    if change == "decline":
+        assert answer(question, "no")
+        await asyncio.wait_for(closing.wait(), 2)
+    elif change == "connection":
+        manager.websocket = SimpleNamespace(send_json=send)
+    elif change == "budget":
+        life.work = replace(life.work, budget=replace(life.work.budget, revision="different"))
+    elif change == "expired":
+        view = owner.component("expression")
+        view.last_receipt = replace(view.last_receipt, deadline=0)
+
+    try:
+        second = await message("好啊，改成十五分钟。")
+    finally:
+        hold.set()
+    if first:
+        await asyncio.gather(first, return_exceptions=True)
+    if change in ("revise", "decline"):
+        revised = await asyncio.wait_for(frames.get(), 2)
+        assert revised["question_id"] != question["question_id"] and "15" in revised["question"]["question"]
+        assert not answer(question, "yes")
+        assert book.saved_stage_budget().minutes is None
+        assert answer(revised, "yes")
+    if second:
+        await asyncio.wait_for(second, 3)
+    assert manager.session.stream_text.await_count == 2
+    assert resources.inference_budget.snapshot()["intent"]["attempts"] == 2
+    if change == "cold":
+        assert len(contexts) == 1
+        return
+    assert len(contexts) == 2
+    context = contexts[1]
+    assert "37" not in context and "三十七" not in context
+    if change == "during":
+        assert "milestone allowance" in context and frames.empty()
+        assert book.saved_stage_budget().minutes is None
+    elif change in ("revise", "decline"):
+        assert "milestone allowance" in context
+        assert ("declined" if change == "decline" else "unconfirmed") in context.lower()
+        assert book.saved_stage_budget().minutes == 15
+    else:
+        assert "unconfirmed" not in context.lower() and "declined" not in context
+        assert book.saved_stage_budget().minutes is None
+
+
+@pytest.mark.asyncio
 async def test_questions_quotes_and_voice_never_write(project):
     owner, life, _ = project
     _say(owner, "/neko work")

@@ -105,14 +105,17 @@ def capture(turn: Turn) -> Offer | None:
 
     used = False
 
+    def bound():
+        return (stage.scope is scope and settings.intent_enabled() and stage.current(turn, work)
+                and stage.life.desk.revision == desk_revision)
+
     async def apply(action, args, source):
         nonlocal used
-        if used or stage.scope is not scope or not settings.intent_enabled():
+        if used or not bound():
             return None
         used = True
         if (source != "request" or type(action) is not str or action not in options
-                or not _valid(action, args) or not stage.current(turn, work)
-                or stage.life.desk.revision != desk_revision):
+                or not _valid(action, args)):
             return None
         if action == "stage_budget" and args["op"] == "clear" and work.budget.minutes is None:
             return None
@@ -126,4 +129,5 @@ def capture(turn: Turn) -> Offer | None:
     event = None
     if goal.pending:
         event = (goal.work_id, goal.version, work.budget.revision if work.budget else None)
-    return Offer(options, context, apply, slots, focus=True, event=event)
+    target = (desk_revision, work.kind, goal, work.budget.revision if work.budget else None)
+    return Offer(options, context, apply, slots, focus=True, event=event, target=target, bound=bound)

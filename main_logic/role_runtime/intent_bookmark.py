@@ -94,6 +94,7 @@ def capture(turn: Turn) -> Offer | None:
     return Offer(
         options, "Local work bookmark.", apply, slots or None, focus=True,
         event=("bookmark", note.stuck_id) if note.on_stuck else None,
+        target=(note.identity, revision, state), bound=bound,
     )
 
 
