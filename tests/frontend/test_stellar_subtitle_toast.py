@@ -3,7 +3,7 @@
 Covers the three upgraded standalone surfaces plus the web-embedded subtitle host:
   - /subtitle (templates/subtitle.html + static/css/subtitle.css + static/subtitle/*)
   - /static/subtitle-settings.html (static Electron subtitle settings window)
-  - /toast (templates/toast.html + static/css/toast_window.css, including is_avatar_drag_hint)
+  - /toast (templates/toast.html + static/css/neko-notices.css + static/css/toast_window.css, including is_avatar_drag_hint)
   - web-embedded subtitle host compatibility (index.html markup with dark-mode.css loaded)
 """
 
@@ -828,8 +828,8 @@ def test_toast_window_stellar_contract_across_three_themes(
             const tRect = title ? title.getBoundingClientRect() : null;
             const sRect = ring ? ring.getBoundingClientRect() : null;
             const gRect = svg ? svg.getBoundingClientRect() : null;
-            const spinner = document.querySelector('#voice-preparing-toast > svg.voice-status-spinner[data-nk-icon="spinner"]');
-            const check = document.querySelector('#voice-ready-toast .voice-status-badge > svg[data-nk-icon="check"]');
+            const spinner = document.querySelector('#voice-preparing-toast > .neko-notice-mark > svg[data-nk-icon="spinner"]');
+            const check = document.querySelector('#voice-ready-toast > .neko-notice-mark > svg[data-nk-icon="check"]');
             const unclipped = Boolean(
                 hRect && sRect
                 && sRect.width >= 22 && sRect.width <= 26
@@ -919,7 +919,7 @@ def test_niri_status_toast_owns_layout_only_in_the_native_host(page: Page, width
 
 
 def test_toast_window_css_uses_design_motion_tokens_without_entry_scaling():
-    css = (ROOT / "static" / "css" / "toast_window.css").read_text(encoding="utf-8")
+    css = (ROOT / "static" / "css" / "neko-notices.css").read_text(encoding="utf-8")
     assert "scale(0.98)" not in css
     assert "scale(0.96)" not in css
     assert "var(--nk-rise-shift" in css
@@ -972,7 +972,17 @@ def test_toast_window_nts_override_and_interactions(page: Page):
     assert styled["symbolStroke"] == "rgb(180, 70, 210)"
 
     # Dismiss 1st -> 2nd shows "下一个" because 3rd is queued
+    # The leaving overlay keeps taking clicks until the script removes it and hands over to the next notice.
+    # Read it inside the click itself: the overlay only lives for another 200 ms.
+    page.evaluate(
+        """() => document.addEventListener('click', () => {
+            const overlay = document.querySelector('#prominent-notice-overlay.is-leaving');
+            window.__leaving = overlay
+                && [getComputedStyle(overlay).pointerEvents, overlay.contains(document.elementFromPoint(5, 5))];
+        }, { once: true })"""
+    )
     page.click("#prominent-notice-overlay button")
+    assert page.evaluate("() => window.__leaving") == ["auto", True]
     page.wait_for_timeout(260)
     assert page.locator(".prominent-notice-title").text_content() == "第二条"
     assert page.locator("#prominent-notice-overlay button").text_content().strip() == "下一个"
@@ -1015,7 +1025,7 @@ def test_toast_window_nts_override_and_interactions(page: Page):
     assert page.locator("#status-toast.hide").count() == 1
 
 
-def test_toast_window_avatar_drag_hint_branch_unchanged(page: Page):
+def test_toast_window_avatar_drag_hint_branch_stays_transparent(page: Page):
     _mount_toast_window(page, theme="light", query="?nekoToastHost=avatar-drag-hint")
 
     branch = page.evaluate(
@@ -1031,7 +1041,7 @@ def test_toast_window_avatar_drag_hint_branch_unchanged(page: Page):
     )
     assert branch == {
         "hasStatusToast": False,
-        "hasNekoUiCss": False,
+        "hasNekoUiCss": True,
         "hasToastWindowCss": False,
         "hasDragHintScript": True,
         "htmlBg": "rgba(0, 0, 0, 0)",

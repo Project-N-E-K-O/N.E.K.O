@@ -83,26 +83,25 @@ export function init(): void {
             profile.persona.fields.forEach(function (field) { lines.push(field.key + ': ' + field.value); });
         }
         var node = document.createElement('pre'); node.textContent = lines.join('\n\n');
-        node.className = 'chat-sync-profile-preview';
+        node.className = 'chat-sync-profile-preview nk-card';
         parent.appendChild(node);
     }
     function createPanel(titleKey: string, id: string) {
         var panel = document.createElement('dialog'); panel.id = id;
         // Pet and Chat use these selectors to route desktop input to the panel only.
-        panel.className = 'neko-dialog';
+        panel.className = 'neko-dialog nk-popup nk-glass--sky nk-surface-enter';
         panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-labelledby', id + '-title');
-        var header = document.createElement('div'); header.className = 'chat-sync-dialog-header';
-        // Icons are registry placeholders, filled below; a registry that loads later
+        var header = document.createElement('div'); header.className = 'chat-sync-dialog-header nk-popup__head';
+        var star = document.createElement('i'); star.className = 'nk-star nk-star--mark'; star.setAttribute('aria-hidden', 'true');
+        var title = document.createElement('h2'); title.id = id + '-title'; title.className = 'nk-popup__title'; title.textContent = text(titleKey);
+        // The close icon is a registry placeholder, filled below; a registry that loads later
         // fills every placeholder already in the document by itself.
-        var icon = document.createElement('span'); icon.className = 'chat-sync-dialog-mark';
-        icon.innerHTML = '<svg class="nk-icon nk-icon--lg" data-nk-icon="gear" data-nk-entry aria-hidden="true"></svg>';
-        var title = document.createElement('h2'); title.id = id + '-title'; title.textContent = text(titleKey);
-        var close = document.createElement('button'); close.type = 'button'; close.className = 'chat-sync-close';
+        var close = document.createElement('button'); close.type = 'button'; close.className = 'chat-sync-close nk-popup__close';
         close.setAttribute('aria-label', text('close'));
         close.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
         close.addEventListener('click', function () { panel.close(); });
-        header.appendChild(icon); header.appendChild(title); header.appendChild(close); panel.appendChild(header);
+        header.appendChild(star); header.appendChild(title); header.appendChild(close); panel.appendChild(header);
         window.NekoIcons?.hydrate(header);
         return panel;
     }
@@ -117,12 +116,12 @@ export function init(): void {
         var panel = createPanel('title', 'character-profile-sync-prompt'), accepted = false;
         var body = document.createElement('p'); body.className = 'chat-sync-status'; body.textContent = message;
         panel.appendChild(body);
-        var actions = document.createElement('div'); actions.className = 'chat-sync-actions'; panel.appendChild(actions);
-        var cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'chat-sync-button chat-sync-secondary';
+        var actions = document.createElement('div'); actions.className = 'chat-sync-actions nk-popup__foot'; panel.appendChild(actions);
+        var cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'chat-sync-button nk-btn nk-btn--' + (confirmation ? 'ghost' : 'secondary');
         cancel.textContent = confirmation ? (window.t ? window.t('common.cancel') : 'cancel') : text('close');
         cancel.addEventListener('click', function () { panel.close(); }); actions.appendChild(cancel);
         if (confirmation) {
-            var confirm = document.createElement('button'); confirm.type = 'button'; confirm.className = 'chat-sync-button';
+            var confirm = document.createElement('button'); confirm.type = 'button'; confirm.className = 'chat-sync-button nk-btn nk-btn--primary';
             confirm.textContent = window.t ? window.t('common.confirm') : 'confirm';
             confirm.addEventListener('click', function () { accepted = true; panel.close(); }); actions.appendChild(confirm);
         }
@@ -157,10 +156,10 @@ export function init(): void {
             section.appendChild(label); preview(section, candidate[1]); versions.appendChild(section);
         });
         var status = document.createElement('p'); status.className = 'chat-sync-status'; status.setAttribute('role', 'status'); panel.appendChild(status);
-        var actions = document.createElement('div'); actions.className = 'chat-sync-actions'; panel.appendChild(actions);
-        ['local', 'remote', 'close'].forEach(function (choice) {
+        var actions = document.createElement('div'); actions.className = 'chat-sync-actions nk-popup__foot'; panel.appendChild(actions);
+        ['close', 'local', 'remote'].forEach(function (choice) {
             var button = document.createElement('button'); button.type = 'button'; button.dataset.profileChoice = choice;
-            button.className = 'chat-sync-button' + (choice === 'remote' ? '' : ' chat-sync-secondary');
+            button.className = 'chat-sync-button nk-btn nk-btn--' + (choice === 'remote' ? 'primary' : choice === 'local' ? 'secondary' : 'ghost');
             button.textContent = text(choice === 'local' ? 'profileUseLocal' : choice === 'remote' ? 'profileUseRemote' : 'close');
             button.addEventListener('click', async function () {
                 if (choice === 'close') { panel.close(); return; }
@@ -194,17 +193,18 @@ export function init(): void {
         var panel = openDialog('cloudImport'), state = document.createElement('p');
         state.className = 'chat-sync-status'; state.textContent = text('working');
         state.setAttribute('role', 'status'); panel.appendChild(state);
-        var rolesList = document.createElement('div'); rolesList.className = 'chat-sync-role-list'; panel.appendChild(rolesList);
-        var actions = document.createElement('div'); actions.className = 'chat-sync-actions'; panel.appendChild(actions);
+        var shownCreate: HTMLButtonElement | null = null;
+        var rolesList = document.createElement('div'); rolesList.className = 'chat-sync-role-list nk-card'; panel.appendChild(rolesList);
+        var actions = document.createElement('div'); actions.className = 'chat-sync-actions nk-popup__foot'; panel.appendChild(actions);
         var close = document.createElement('button'); close.textContent = text('close'); close.type = 'button';
-        close.className = 'chat-sync-button chat-sync-secondary';
+        close.className = 'chat-sync-button nk-btn nk-btn--ghost';
         close.addEventListener('click', function () { panel.close(); }); actions.appendChild(close);
         try {
             var roles = await api<Status>('/cloud/characters');
             state.textContent = roles.characters.length ? '' : text('cloudEmpty');
             roles.characters.forEach(function (role) {
                 var choose = document.createElement('button'); choose.type = 'button'; choose.textContent = role.displayName;
-                choose.className = 'chat-sync-button chat-sync-secondary';
+                choose.className = 'chat-sync-button nk-btn nk-btn--secondary';
                 choose.addEventListener('click', async function () {
                     choose.disabled = true;
                     try {
@@ -212,11 +212,13 @@ export function init(): void {
                         // A closed dialog cannot issue a late import request.
                         if (dialog !== panel) return;
                         var old = panel.querySelector('[data-profile-preview]'); if (old) old.remove();
+                        if (shownCreate) shownCreate.remove();
+                        shownCreate = null;
                         var section = document.createElement('section'); section.dataset.profilePreview = 'true'; panel.insertBefore(section, actions);
                         if (!head.profile) { section.textContent = text('cloudProfileEmpty'); return; }
                         preview(section, head.profile);
                         var create = document.createElement('button'); create.type = 'button'; create.textContent = text('cloudCreate');
-                        create.className = 'chat-sync-button';
+                        create.className = 'chat-sync-button nk-btn nk-btn--primary';
                         create.addEventListener('click', async function () {
                             create.disabled = true;
                             try {
@@ -231,7 +233,8 @@ export function init(): void {
                                 create.disabled = false;
                             }
                         });
-                        section.appendChild(create);
+                        // Next to Close, so the one thing to do here sits in the dialog's footer.
+                        actions.appendChild(create); shownCreate = create;
                     } catch (_) { state.textContent = text('profileSaveFailed'); }
                     finally { choose.disabled = false; }
                 });

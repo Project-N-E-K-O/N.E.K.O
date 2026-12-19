@@ -30,6 +30,10 @@
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
     <!-- 「星辉」设计变量和通用组件（开关、滑块、按钮）。要排在 dark-mode.css 后面 -->
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-notices.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/visit-dialogs.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/chat-media-popups.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/home-notices.css?v={{ static_asset_version }}">
     <!-- 任务悬浮窗：要排在样式库后面（它在样式库的控件上改几处） -->
     <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
@@ -380,7 +384,7 @@
         } catch (e) { /* 检测失败按非 Electron 处理，full 退回浏览器 base 居中 */ }
     })();</script>
 
-    <div id="status-toast"></div>
+    <div id="status-toast" class="nk-glass--sky"><span class="neko-notice-mark" aria-hidden="true"></span><span id="status-toast-text" aria-hidden="true"></span></div>
     <!-- 空壳 DOM：防止 app-ui / websocket 中 getElementById 返回 null -->
     <div id="live2d-container" style="display:none;"><canvas id="live2d-canvas"></canvas></div>
     <div id="vrm-container" style="display:none;"><canvas id="vrm-canvas"></canvas></div>
@@ -417,31 +421,30 @@
     </div>
 
     <!-- 独立头像预览弹窗（chat.html / index.html 共用）-->
-    <div id="chat-avatar-preview-popup" class="chat-avatar-preview-popup" role="dialog" aria-modal="false" aria-labelledby="chat-avatar-preview-popup-title" hidden>
-        <div class="chat-avatar-preview-card-header">
-            <div class="chat-avatar-preview-card-title-group">
-                <div id="chat-avatar-preview-popup-title" class="chat-avatar-preview-card-title" data-i18n="chat.avatarPreviewCardTitle">当前头像</div>
-                <div id="chat-avatar-preview-status" class="chat-avatar-preview-card-status" data-i18n="chat.avatarPreviewCardStatus">点击上方按钮生成当前模型头像</div>
-            </div>
-            <button id="chatAvatarPreviewCloseButton" class="chat-avatar-preview-card-close" type="button" data-i18n-title="chat.avatarPreviewClose" data-i18n-aria="chat.avatarPreviewClose" aria-label="关闭头像预览"><svg class="nk-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
+    <div id="chat-avatar-preview-popup" class="chat-avatar-preview-popup nk-popup nk-popup--sm nk-glass--sky" role="dialog" aria-modal="false" aria-labelledby="chat-avatar-preview-popup-title" hidden>
+        <div class="chat-avatar-preview-card-header nk-popup__head">
+            <i class="nk-star nk-star--mark" aria-hidden="true"></i>
+            <div id="chat-avatar-preview-popup-title" class="chat-avatar-preview-card-title nk-popup__title" data-i18n="chat.avatarPreviewCardTitle">当前头像</div>
+            <button id="chatAvatarPreviewCloseButton" class="chat-avatar-preview-card-close nk-popup__close" type="button" data-i18n-title="chat.avatarPreviewClose" data-i18n-aria="chat.avatarPreviewClose" aria-label="关闭头像预览"><svg class="nk-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
         </div>
-        <div class="chat-avatar-preview-card-body">
+        <div id="chat-avatar-preview-status" class="chat-avatar-preview-card-status" data-i18n="chat.avatarPreviewCardStatus">点击上方按钮生成当前模型头像</div>
+        <div class="chat-avatar-preview-card-body nk-card">
             <div id="chat-avatar-preview-image-shell" class="chat-avatar-preview-image-shell is-empty">
                 <img id="chat-avatar-preview-image" class="chat-avatar-preview-image" data-i18n-alt="chat.avatarPreviewImageAlt" alt="当前头像预览" hidden>
                 <div id="chat-avatar-preview-placeholder" class="chat-avatar-preview-placeholder" data-i18n="chat.avatarPreviewPlaceholder">AVATAR</div>
             </div>
             <div class="chat-avatar-preview-card-meta">
                 <div id="chat-avatar-preview-note" class="chat-avatar-preview-card-note" data-i18n="chat.avatarPreviewCardNote">将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。</div>
-                <button id="chatAvatarPreviewRefreshButton" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chat.avatarPreviewRefresh">刷新头像</button>
+                <button id="chatAvatarPreviewRefreshButton" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chat.avatarPreviewRefresh">刷新头像</button>
             </div>
         </div>
         <div class="chat-avatar-custom-controls">
             <div class="chat-avatar-custom-actions">
-                <button id="chat-avatar-upload" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.upload">上传图片</button>
+                <button id="chat-avatar-upload" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chatAvatar.custom.upload">上传图片</button>
                 <input id="chat-avatar-file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-                <button id="chat-avatar-restore" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.restore" hidden>恢复模型头像</button>
-                <button id="chat-avatar-save" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.save" hidden>确认保存</button>
-                <button id="chat-avatar-cancel-edit" class="chat-avatar-preview-refresh-btn" type="button" data-i18n="chatAvatar.custom.cancel" hidden>取消编辑</button>
+                <button id="chat-avatar-restore" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chatAvatar.custom.restore" hidden>恢复模型头像</button>
+                <button id="chat-avatar-save" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--primary nk-btn--sm" type="button" data-i18n="chatAvatar.custom.save" hidden>确认保存</button>
+                <button id="chat-avatar-cancel-edit" class="chat-avatar-preview-refresh-btn nk-btn nk-btn--ghost nk-btn--sm" type="button" data-i18n="chatAvatar.custom.cancel" hidden>取消编辑</button>
             </div>
             <div class="chat-avatar-custom-help" data-i18n="chatAvatar.custom.help">PNG、JPEG 或 WebP，最大 10 MiB</div>
             <div id="chat-avatar-custom-status" class="chat-avatar-custom-status" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -466,23 +469,23 @@
                     </div>
                 </div>
                 <div class="avatar-cropper-controls">
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="up" data-i18n-title="chat.avatarCropMoveUp" title="上移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-up" aria-hidden="true"></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="up" data-i18n-title="chat.avatarCropMoveUp" title="上移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-up" aria-hidden="true"></svg></button>
                     <div class="avatar-cropper-controls-row">
-                        <button class="avatar-cropper-ctrl-btn" data-crop-action="left" data-i18n-title="chat.avatarCropMoveLeft" title="左移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-left" aria-hidden="true"></svg></button>
-                        <button class="avatar-cropper-ctrl-btn" data-crop-action="center" data-i18n-title="chat.avatarCropCenter" title="居中"><svg class="nk-icon nk-icon--bold" data-nk-icon="target" aria-hidden="true"></svg></button>
-                        <button class="avatar-cropper-ctrl-btn" data-crop-action="right" data-i18n-title="chat.avatarCropMoveRight" title="右移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-right" aria-hidden="true"></svg></button>
+                        <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="left" data-i18n-title="chat.avatarCropMoveLeft" title="左移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-left" aria-hidden="true"></svg></button>
+                        <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="center" data-i18n-title="chat.avatarCropCenter" title="居中"><svg class="nk-icon nk-icon--bold" data-nk-icon="target" aria-hidden="true"></svg></button>
+                        <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="right" data-i18n-title="chat.avatarCropMoveRight" title="右移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-right" aria-hidden="true"></svg></button>
                     </div>
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="down" data-i18n-title="chat.avatarCropMoveDown" title="下移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-down" aria-hidden="true"></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="down" data-i18n-title="chat.avatarCropMoveDown" title="下移"><svg class="nk-icon nk-icon--bold" data-nk-icon="arrow-down" aria-hidden="true"></svg></button>
                     <div class="avatar-cropper-ctrl-divider"></div>
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="bigger" data-i18n-title="chat.avatarCropZoomIn" title="放大"><svg class="nk-icon nk-icon--bold" data-nk-icon="plus" aria-hidden="true"></svg></button>
-                    <button class="avatar-cropper-ctrl-btn" data-crop-action="smaller" data-i18n-title="chat.avatarCropZoomOut" title="缩小"><svg class="nk-icon nk-icon--bold" data-nk-icon="minus" aria-hidden="true"></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="bigger" data-i18n-title="chat.avatarCropZoomIn" title="放大"><svg class="nk-icon nk-icon--bold" data-nk-icon="plus" aria-hidden="true"></svg></button>
+                    <button class="avatar-cropper-ctrl-btn nk-iconbtn nk-iconbtn--sm" data-crop-action="smaller" data-i18n-title="chat.avatarCropZoomOut" title="缩小"><svg class="nk-icon nk-icon--bold" data-nk-icon="minus" aria-hidden="true"></svg></button>
                 </div>
             </div>
             <div class="avatar-cropper-buttons">
-                <button id="avatar-cropper-retake" class="avatar-cropper-btn" type="button" data-i18n="chat.avatarCropRetake">重新拍照</button>
+                <button id="avatar-cropper-retake" class="avatar-cropper-btn nk-btn nk-btn--secondary nk-btn--sm" type="button" data-i18n="chat.avatarCropRetake">重新拍照</button>
                 <div class="avatar-cropper-decision-buttons">
-                    <button id="avatar-cropper-cancel" class="avatar-cropper-btn" type="button" data-i18n="chat.avatarCropCancel">取消</button>
-                    <button id="avatar-cropper-save" class="avatar-cropper-btn primary" type="button" data-i18n="chat.avatarCropSave">保存</button>
+                    <button id="avatar-cropper-cancel" class="avatar-cropper-btn nk-btn nk-btn--ghost nk-btn--sm" type="button" data-i18n="chat.avatarCropCancel">取消</button>
+                    <button id="avatar-cropper-save" class="avatar-cropper-btn nk-btn nk-btn--primary nk-btn--sm" type="button" data-i18n="chat.avatarCropSave">保存</button>
                 </div>
             </div>
         </div>

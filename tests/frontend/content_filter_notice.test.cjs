@@ -501,3 +501,20 @@ test('API_POLICY_VIOLATION_PARTIAL 30s timer waits while buffer holds un-flushed
         h.toasts[0].message,
     ]);
 });
+
+test('the notice mark agrees with the translated text, legacy plain strings included', () => {
+    const start = i18nSource.indexOf('    function looksLikeApiKeyRejected(');
+    const end = i18nSource.indexOf('\n})();', start);
+    const ctx = { window: {}, i18next: { t: (key) => key } };
+    vm.runInNewContext(`${i18nSource.slice(start, end)}\nglobalThis.__kind = statusMessageKind;`, ctx);
+    const kind = ctx.__kind;
+    assert.equal(kind({ code: 'API_KEY_REJECTED' }), 'error');
+    assert.equal(kind(JSON.stringify({ code: 'LLM_RETRY', details: {} })), 'warn');
+    // translateStatusMessage turns these into "key rejected" too.
+    assert.equal(kind('invalid api key'), 'error');
+    assert.equal(kind({ code: 'TEXT_GEN_ERROR', details: { error: 'Incorrect API key provided' } }), 'error');
+    // Ordinary words and ordinary codes keep the plain paw.
+    assert.equal(kind('已切换到小葵'), undefined);
+    assert.equal(kind({ code: 'RELOAD_PAGE' }), undefined);
+    assert.equal(kind(undefined), undefined);
+});

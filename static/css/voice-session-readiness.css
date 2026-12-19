@@ -1,5 +1,33 @@
-.voice-session-readiness { position: fixed; z-index: 1100; top: 12px; right: 12px; max-width: min(420px, calc(100vw - 24px)); display: flex; gap: 8px; align-items: center; padding: 8px 12px; border: 1px solid #b9dcf3; border-radius: 10px; background: #fff; color: #17354a; font-size: 13px; }
+/* 语音会话就绪条（frontend/app-shell/src/media/app-voice-readiness.ts）：和右上角状态提示条同一种晴空玻璃。
+   排在 neko-ui.css、neko-notices.css 后面（圆记号 .neko-notice-mark、--notice-* 在 neko-notices.css）。 */
+.voice-session-readiness {
+  position: fixed;
+  z-index: 1100;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  box-sizing: border-box;
+  max-width: min(440px, calc(100vw - 24px));
+  padding: 9px 18px 9px 10px;
+  border: var(--nk-stroke) solid var(--notice-border);
+  border-radius: var(--notice-radius);
+  background: var(--notice-bg);
+  color: var(--notice-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  --nk-refract-opacity: var(--notice-refract);
+}
 .voice-session-readiness[hidden] { display: none; }
-.voice-session-readiness button { color: inherit; border: 1px solid currentColor; background: transparent; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
-.voice-session-readiness button:focus-visible { outline: 3px solid #145679; outline-offset: 2px; }
-[data-theme="dark"] .voice-session-readiness { background: #17232c; color: #e8f5fb; }
+.voice-session-readiness__text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.voice-session-readiness > .nk-btn { flex: none; }
+.voice-session-readiness > .nk-btn[hidden] { display: none; }
+/* 有按钮时右边不多留空 */
+.voice-session-readiness:has(> .nk-btn:not([hidden])) { padding-right: 11px; }
+@media (max-width: 480px) {
+  /* 窄屏上按钮另起一行，不把字挤成一条 */
+  .voice-session-readiness:has(> .nk-btn:not([hidden])) { flex-wrap: wrap; justify-content: flex-end; }
+  .voice-session-readiness:has(> .nk-btn:not([hidden])) > .voice-session-readiness__text { flex-basis: calc(100% - 60px); }
+}

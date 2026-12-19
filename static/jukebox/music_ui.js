@@ -2110,14 +2110,12 @@
         const host = window.reactChatWindowHost;
         if (!host || typeof host.updateMessage !== 'function') return;
 
-        let prefix = '❓';
         let text = musicT('music.unknownState', 'Unknown state');
-        if (state === 'loading') { prefix = '⏳'; text = musicT('music.loading', 'Loading'); }
-        else if (state === 'playing') { prefix = '🎵'; text = musicT('music.playing', 'Playing'); }
-        else if (state === 'paused') { prefix = '⏸'; text = musicT('music.paused', 'Paused'); }
-        else if (state === 'ended') { prefix = '✅'; text = musicT('music.ended', 'Ended'); }
-        else if (state === 'error') { prefix = '❌'; text = musicT('music.playError', 'Playback failed'); }
-        else { prefix = '❓'; text = musicT('music.unknownState', 'Unknown state'); }
+        if (state === 'loading') { text = musicT('music.loading', 'Loading'); }
+        else if (state === 'playing') { text = musicT('music.playing', 'Playing'); }
+        else if (state === 'paused') { text = musicT('music.paused', 'Paused'); }
+        else if (state === 'ended') { text = musicT('music.ended', 'Ended'); }
+        else if (state === 'error') { text = musicT('music.playError', 'Playback failed'); }
 
         // 镜像到所有窗口：leader 本地 update + 广播给 follower
         mirrorHostUpdate(host, musicCardMessageId, {
@@ -2126,7 +2124,7 @@
                 url: track?.url || '#',
                 title: track?.name || musicT('music.unknownTrack', 'Unknown Track'),
                 description: track?.artist || musicT('music.unknownArtist', 'Unknown Artist'),
-                siteName: prefix + ' ' + text,
+                siteName: text,
                 thumbnailUrl: getMusicCoverUrl(track?.cover)
             }]
         });
@@ -2995,7 +2993,7 @@
                                 url: (previousTrackForCard && previousTrackForCard.url) || '#',
                                 title: (previousTrackForCard && previousTrackForCard.name) || musicT('music.unknownTrack', 'Unknown Track'),
                                 description: (previousTrackForCard && previousTrackForCard.artist) || musicT('music.unknownArtist', 'Unknown Artist'),
-                                siteName: '✅ ' + musicT('music.ended', 'Ended'),
+                                siteName: musicT('music.ended', 'Ended'),
                                 thumbnailUrl: getMusicCoverUrl(previousTrackForCard && previousTrackForCard.cover)
                             }]
                         });
@@ -3035,7 +3033,7 @@
                             url: trackInfo.url || '#',
                             title: trackInfo.name || musicT('music.unknownTrack', 'Unknown Track'),
                             description: trackInfo.artist || musicT('music.unknownArtist', 'Unknown Artist'),
-                            siteName: '⏳ ' + musicT('music.loading', 'Loading'),
+                            siteName: musicT('music.loading', 'Loading'),
                             thumbnailUrl: displayCoverUrl
                         }],
                         status: 'sent'
