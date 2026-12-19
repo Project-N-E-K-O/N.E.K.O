@@ -31,6 +31,7 @@ from utils.character_memory import character_config_mutation_lock
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import get_reserved
 from utils.config_manager.reserved_schema import is_valid_character_uid
+from utils.file_utils import read_json_tolerating_replace
 from utils.language_utils import is_supported_language_code, normalize_language_code
 from utils.preferences import aload_ui_language_override
 from utils.recent_file import (
@@ -188,6 +189,25 @@ def _extract_character_uid(char_entry: object) -> str | None:
     return None
 
 
+async def _queued_write_identity(name: str) -> _ReadIdentity | None:
+    """Bind an older client's name-only write before waiting for a roster change."""
+    manager = get_config_manager()
+    # Capture the generation before the file read yields. The read itself
+    # could complete after a same-name replacement has already committed.
+    generation = capture_recent_generation(Path(manager.memory_dir) / name / "recent.json")
+    try:
+        # load_characters may migrate/write a roster. Outside the lock use
+        # only the published file, with no migration, defaults or cached roles.
+        registry = await asyncio.to_thread(
+            read_json_tolerating_replace, manager.get_runtime_config_path("characters.json"),
+        )
+    except (OSError, ValueError):
+        return None
+    roles = registry.get("猫娘") if isinstance(registry, dict) else None
+    uid = _extract_character_uid(roles.get(name)) if isinstance(roles, dict) else None
+    return (generation, uid) if is_valid_character_uid(uid) else None
+
+
 async def apply_character_language_preference(
     name: str,
     language: str,
@@ -195,6 +215,7 @@ async def apply_character_language_preference(
     expected_language: object = _UNSET_EXPECTED_LANGUAGE,
     expected_character_uid: str | None = None,
     retry_cleanup_only: bool = False,
+    queued_identity: _ReadIdentity | None = None,
 ) -> dict:
     """Persist one template locale and isolate the next turn from old context.
 
@@ -233,10 +254,21 @@ async def apply_character_language_preference(
     durable_before: str | None = None
     current_uid: str | None = None
     cleanup_retry: _CleanupRetry | None = None
+    # The unqueued path normally acquires synchronously. During a lock
+    # handoff locked() can already be false while an older waiter has
+    # priority. Never bind a name-only write after such an unseen transaction.
+    immediate = expected_uid is None and queued_identity is None and not character_config_mutation_lock.locked()
+    transaction = character_config_mutation_lock.generation if immediate else None
     async with character_config_mutation_lock:
+        if transaction is not None and transaction != character_config_mutation_lock.generation:
+            raise LanguagePreferenceConflictError("character transaction overtook a name-only write")
         config_manager, _characters = await _load_existing_character(name)
         char_entry = (_characters.get("猫娘") or {}).get(name)
         current_uid = _extract_character_uid(char_entry)
+        recent_path = Path(config_manager.memory_dir) / name / "recent.json"
+        admission_generation = capture_recent_generation(recent_path)
+        if queued_identity is not None and queued_identity != (admission_generation, current_uid):
+            raise LanguagePreferenceConflictError("unconfirmed character identity after waiting for a write")
         if expected_uid is not None and current_uid != expected_uid:
             try:
                 durable_before, _order_before = await _read_durable_locale(name)
@@ -261,8 +293,6 @@ async def apply_character_language_preference(
                     "previous_language": durable_before,
                     "character_uid": current_uid,
                 }
-        recent_path = Path(config_manager.memory_dir) / name / "recent.json"
-        admission_generation = capture_recent_generation(recent_path)
         if retry_cleanup_only:
             # Reselecting a warning must not switch a language changed in another
             # window or start a new history clear. Only retry the captured files.
@@ -734,6 +764,8 @@ async def _read_language_preference(name: str) -> dict:
             current = await _load_read_identity(name)
             if current != identity or _locale_reads.get(identity) is not reads or reads.legacy_identity_changed():
                 raise LanguagePreferenceConflictError("character or preference changed during read")
+            if is_valid_character_uid(uid):
+                payload["character_uid"] = uid
             pending = _pending_backup_cleanups.get(generation[0])
             if (
                 pending is not None and pending.generation == generation
@@ -807,11 +839,26 @@ async def set_character_language_preference(name: str, request: Request):
         retry_only = payload.get("retry_cleanup_only", False)
         if not isinstance(retry_only, bool):
             raise ValueError("重试清理标记必须是布尔值")
+        # Omission is the legacy contract. An explicit empty or malformed
+        # identity must not fall back to a name-only write.
+        identity = {}
+        if "character_uid" in payload:
+            if not is_valid_character_uid(payload["character_uid"]):
+                return _language_conflict_response()
+            identity["expected_character_uid"] = payload["character_uid"]
+        elif character_config_mutation_lock.locked():
+            queued = await _queued_write_identity(name)
+            if queued is None:
+                return _language_conflict_response()
+            identity["queued_identity"] = queued
         result = await apply_character_language_preference(
             name,
             payload.get("language"),
             retry_cleanup_only=retry_only,
+            **identity,
         )
+        if result.get("conflict"):
+            return _language_conflict_response()
         if result.get("error_code") == "recovery_backup_cleanup_unavailable":
             return JSONResponse(result, status_code=409)
         return JSONResponse(
