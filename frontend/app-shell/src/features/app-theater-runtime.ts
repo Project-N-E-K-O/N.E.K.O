@@ -57,6 +57,7 @@ interface Snapshot {
     token_usage?: TokenUsage | null;
     activity_claimed?: boolean;
     end_receipt_id?: string;
+    end_receipt_revision?: number | null;
     archive_request_id?: string;
     end_receipt_pending?: boolean;
     evaluator_degraded?: boolean;
