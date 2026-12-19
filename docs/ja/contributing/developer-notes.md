@@ -29,10 +29,6 @@ en, ja, ko, zh-CN, zh-TW, ru, pt, es
 
 生の会話やユーザーの機密テキストには `print` だけを使い、プロジェクト `logger` へ送りません。生の機密内容を含まないシステムイベントは、設定済み logger を利用できます。
 
-### Prompt ウォーターマーク
-
-system prompt の翻訳や並べ替えでも `======以上为` を保持します。
-
 ### 構造の対称性
 
 Provider／backend／feature は構造的に対になっています。一つの経路を分割、改名、設定、パッケージ化するときは peer provider を確認します。

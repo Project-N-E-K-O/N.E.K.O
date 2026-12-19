@@ -17,8 +17,8 @@
 Every table carries the eight runtime locales (zh, zh-TW, en, ja, ko, ru, es,
 pt). Instruction blocks use localized below/above delimiters; blocks that wrap
 data coming from the other machine (its lines, its goodbye, its display name),
-the visit record, the last-visit memory and the character card use the shared
-watermark delimiters. Every delimiter has a same-named partner.
+the visit record, the last-visit memory and the character card use one shared
+set of delimiters. Every delimiter has a same-named partner.
 
 Text supplied by the other side never goes into instruction text. Builders put
 it inside a paired data block after collapsing any run of ``=`` that could

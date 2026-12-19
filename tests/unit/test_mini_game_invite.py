@@ -2017,7 +2017,7 @@ async def test_theater_invite_line_is_one_bounded_in_voice_call(monkeypatch, rep
     factory.assert_awaited_once()
     assert factory.call_args.kwargs['max_retries'] == 0
     system, human = seen[0].content, seen[1].content
-    # Persona first, then the instruction, then the watermark the free route requires.
+    # Persona first, then the instruction, then the closing line.
     assert system.startswith('你是小葵，说话轻快。')
     assert 'Simplified Chinese' in system and '阿八' in system
     assert system.endswith(THEATER_INVITE_SYSTEM_PROMPT_WATERMARK)

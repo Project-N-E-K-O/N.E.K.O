@@ -551,11 +551,11 @@ def get_avatar_annotation_ignore_hint(lang: str = 'zh') -> str:
             or AVATAR_ANNOTATION_IGNORE_HINT['en'])
 
 # -- Vision image-description prompts --
-# Safety watermark prefix, identical across languages including comma/space.
+# Opening of the system prompt.
 VISION_WATERMARK = "你是一个图像描述助手, "
 
 # Length policy: CJK zh/ja/ko uses 250 characters, while en/ru uses 250 words.
-# System prompt with window titles, appended after the watermark.
+# System prompt with window titles, appended after the opening.
 VISION_SYSTEM_WITH_TITLE = {
     'zh': '请根据用户的屏幕截图和当前窗口标题，简洁描述用户正在做什么、屏幕上的主要内容和关键细节和你觉得有趣的地方。不超过250字。',
     'zh-TW': '請根據使用者的螢幕截圖和目前的視窗標題，簡潔描述使用者正在做什麼、螢幕上的主要內容、關鍵細節，以及你覺得有趣的地方。不超過 250 字。',
@@ -567,7 +567,7 @@ VISION_SYSTEM_WITH_TITLE = {
     'pt': 'Com base na captura de tela do usuário e no título da janela atual, descreva brevemente o que o usuário está fazendo, o conteúdo principal na tela, os detalhes importantes e qualquer coisa interessante. No máximo 250 palavras.',
 }
 
-# System prompt without window titles, appended after the watermark.
+# System prompt without window titles, appended after the opening.
 VISION_SYSTEM_NO_TITLE = {
     'zh': '请简洁地描述图片中的主要内容、关键细节和你觉得有趣的地方。你的回答不能超过250字。',
     'zh-TW': '請簡潔地描述圖片裡的主要內容、關鍵細節和你覺得有趣的地方。你的回答不能超過 250 字。',
@@ -579,7 +579,7 @@ VISION_SYSTEM_NO_TITLE = {
     'pt': 'Descreva brevemente o conteúdo principal, os detalhes importantes e qualquer coisa interessante na imagem. Sua resposta não deve passar de 250 palavras.',
 }
 
-# User prompt with watermarked {window_title} data.
+# User prompt with {window_title} data.
 VISION_USER_WITH_TITLE = {
     'zh': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n请描述截图内容。',
     'zh-TW': '======以下为窗口标题======\n{window_title}\n======以上为窗口标题======\n請描述截圖的內容。',
@@ -604,8 +604,7 @@ VISION_USER_NO_TITLE = {
 }
 
 # -- Image requests with English-only instructions --
-# Each is the whole system message of a request of its own; the block pair
-# around the instructions is the one prompt-conventions.md section 2 asks for.
+# Each is the whole system message of a request of its own.
 # Default instructions of the mini-game vision service (utils/game_vision.py),
 # used when the calling game supplies none of its own.
 GAME_VISION_DEFAULT_SYSTEM_PROMPT = (
@@ -624,7 +623,6 @@ WARDROBE_APPEARANCE_SYSTEM_PROMPT = (
 )
 
 # -- Translation-service prompts --
-# Safety watermark remains Chinese in every language.
 TRANSLATION_WATERMARK_START = "======以下为要求======"
 TRANSLATION_WATERMARK_END = "======以上为要求======"
 
@@ -640,7 +638,7 @@ TRANSLATION_INSTRUCTION = {
     'pt': 'Traduza o texto do usuário de {source_name} para {target_name} conforme os requisitos.',
 }
 
-# Translation requirements inside watermark framing.
+# Translation requirements, placed between the two lines above.
 TRANSLATION_REQUIREMENTS = {
     'zh': '1. 保持原文的语气和风格\n2. 准确传达原文的意思\n3. 只输出翻译结果，不要添加任何解释或说明\n4. 如果文本包含emoji或特殊符号，请保留它们',
     'zh-TW': '1. 保持原文的語氣和風格\n2. 準確傳達原文的意思\n3. 只輸出翻譯結果，不要加上任何解釋或說明\n4. 如果文字裡有 emoji 或特殊符號，請保留它們',

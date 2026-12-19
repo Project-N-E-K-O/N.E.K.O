@@ -24,8 +24,8 @@ Design invariants (Messenger Phase 2/3 §4.2 C):
 - Merges deduplicated unflushed live turns from the main-process ``session_manager``.
 - Runs one programmatic ``/query_memory`` recall capped at 800 tokens.
 - Strips screen/vision/activity cues fail-closed whenever ``privacy_mode`` is enabled.
-- Reuses ``_make_proactive_llm`` (free-tier compatible via the standard prompt
-  watermark, no ``temperature``, explicit ``max_completion_tokens`` and ``timeout``).
+- Reuses ``_make_proactive_llm`` (no ``temperature``, explicit
+  ``max_completion_tokens`` and ``timeout``).
 """
 
 from __future__ import annotations

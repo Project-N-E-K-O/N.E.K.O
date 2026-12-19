@@ -270,11 +270,8 @@ def test_entry_prompt_locale_reaches_the_traditional_template():
     """Returning 'zh-TW' is not the point -- selecting the Traditional row is.
 
     Asserted through ``get_game_context_organizer_system_prompt`` rather than
-    ``get_game_chat_event_user_prompt``: the latter is one of the paired
-    above/below input watermarks, which are deliberately the SAME Chinese string
-    in all eight locales (they mark a data-block boundary for the model, they are
-    not copy), so it can never tell the two scripts apart. See the note above
-    ``PREGAME_CONTEXT_INPUT_WATERMARK`` in prompts_minigame_common.
+    ``get_game_chat_event_user_prompt``: the latter is the same
+    in all eight locales, so it can never tell the two scripts apart.
     """
     entry = {"user_language": "zh", "user_language_full": "zh-TW"}
     locale = gr_session_pool._entry_prompt_locale(entry)
@@ -282,7 +279,7 @@ def test_entry_prompt_locale_reaches_the_traditional_template():
     assert traditional == get_game_context_organizer_system_prompt("zh-TW")
     assert traditional != get_game_context_organizer_system_prompt("zh")
 
-    # The watermark table remains identical across locales; this is intentional, not a missing translation.
+    # Identical across locales on purpose, not a missing translation.
     assert get_game_chat_event_user_prompt("zh-TW") == get_game_chat_event_user_prompt("zh")
 
 

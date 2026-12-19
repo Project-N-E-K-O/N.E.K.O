@@ -186,8 +186,8 @@ def _instruction(facts):
         limits.append(f"Interval gap {gap:d}s.")
     elif facts.get("phase") == "rest":
         limits.append("No work counts this interval. The stage balance stays unchanged.")
-    prefix, _, watermark = STAGE_TIME_INSTRUCTION.rpartition("\n")
-    return "\n".join((prefix, " ".join(limits), watermark))
+    prefix, _, closing = STAGE_TIME_INSTRUCTION.rpartition("\n")
+    return "\n".join((prefix, " ".join(limits), closing))
 
 
 def _project(subject, facts):
