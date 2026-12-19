@@ -257,7 +257,7 @@ if not result["ok"]:
 | 语音会话已经开始了。用 Gemini Live 时，工具在会话开始时就定下来了 | 重新开始一次语音会话 |
 | 聊天模型不支持工具 | 换一个模型 |
 
-普通的 `def`、超过 300 的 `timeout`、写在 router 上的工具，`neko-plugin check` 都不会报告。
+写成普通 `def`、`timeout` 超过 300，`neko-plugin check` 都会报错；写在 router 上的工具，它查不出来。
 
 **工具注册上了，但她不用。** 改进 `description`：用用户会说的话，写清楚什么时候该用它。
 

@@ -257,7 +257,7 @@ Your method is not told which character called. If it must know, register one to
 | A voice session was already running. With Gemini Live, its tools are fixed at the start | Start a new voice session |
 | The chat model cannot use tools | Choose another model |
 
-`neko-plugin check` does not report a plain `def`, a `timeout` above 300 or a tool on a router.
+`neko-plugin check` reports a plain `def` and a `timeout` above 300 as errors. It does not report a tool on a router.
 
 **The tool is registered, but she does not use it.** Improve `description`: say when to use it, in the words a user would use.
 

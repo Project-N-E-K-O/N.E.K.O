@@ -70,7 +70,7 @@ Verify 是 GitHub 上的工作流，每次推送插件后都会运行（见[发�
 | 构建安装包并校验哈希 | 否 | 否 | 是 | 是 | 是 |
 
 - `check` 通过，不代表 Verify 也会通过。推送之前要运行 `precheck`。
-- 该用 `async def` 却写成了普通的 `def`，或者 TSX 面板里有错误，哪个级别都查不出来。请在 N.E.K.O 里实际运行一次插件。
+- TSX 面板里的错误、写成普通 `def` 的自定义事件处理函数，哪个级别都查不出来。在 N.E.K.O 里实际运行一次插件。
 - 配套文件是 `README.md`、`tests/test_smoke.py`、`.gitignore`、`.vscode/settings.json`、`.vscode/tasks.json` 和 `.github/workflows/verify.yml`。不要删掉它们。缺了的话，`setup-repo <plugin> --github-actions` 会补回来。
 - 对 `plugin/plugins/` 里的插件，这些命令会跳过 Git 检查，并打印一条警告说明这一点。所以它们不会发现没提交的文件。`publish` 会自己做 Git 检查。
 - `check -r --market-release` 是 `publish` 会运行的检查，不需要你手动运行。

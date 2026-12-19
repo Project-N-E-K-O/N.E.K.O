@@ -70,7 +70,7 @@ Verify は、プラグインを push するたびに動く GitHub のワーク�
 | パッケージのビルドとハッシュ | しない | しない | する | する | する |
 
 - `check` が通っても、Verify が通るとは限りません。push する前に `precheck` を実行してください。
-- `async def` が必要なところに普通の `def` を書いた間違いと、TSX パネルのエラーには、どのレベルでも気づけません。プラグインを一度 N.E.K.O で動かしてみてください。
+- TSX パネルの中の誤りと、普通の `def` で書いたカスタムイベントのハンドラーは、どの段階でも見つかりません。N.E.K.O で一度プラグインを動かしてみてください。
 - 補助ファイルとは、`README.md`、`tests/test_smoke.py`、`.gitignore`、`.vscode/settings.json`、`.vscode/tasks.json`、`.github/workflows/verify.yml` のことです。削除しないでください。なくなったものは `setup-repo <plugin> --github-actions` で戻せます。
 - `plugin/plugins/` にあるプラグインでは、Git のチェックは省かれ、そのことを知らせる警告が一つ出ます。コミットしていないファイルには気づきません。`publish` は Git のチェックを自分で行います。
 - `check -r --market-release` は `publish` が実行するチェックです。自分で実行する必要はありません。

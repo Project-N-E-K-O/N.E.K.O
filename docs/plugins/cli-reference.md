@@ -70,7 +70,7 @@ Verify is the GitHub workflow that runs after each push of your plugin ([Publish
 | Package build and hash | no | no | yes | yes | yes |
 
 - A green `check` does not mean a green Verify. Run `precheck` before you push.
-- No level notices a normal `def` where `async def` is needed, or an error in a TSX panel. Run the plugin once in N.E.K.O.
+- No level notices an error in a TSX panel, or a custom event handler that is a normal `def`. Run the plugin once in N.E.K.O.
 - The support files are `README.md`, `tests/test_smoke.py`, `.gitignore`, `.vscode/settings.json`, `.vscode/tasks.json` and `.github/workflows/verify.yml`. Do not delete them. `setup-repo <plugin> --github-actions` brings missing ones back.
 - For a plugin in `plugin/plugins/`, the commands skip the Git checks and print one warning that says so. They do not notice uncommitted files. `publish` makes the Git checks itself.
 - `check -r --market-release` is the check that `publish` runs. You do not need it by hand.
