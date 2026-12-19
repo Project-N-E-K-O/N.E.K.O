@@ -1250,7 +1250,9 @@ class _LifecycleMixin:
                         and attempt < max_retries - 1
                     ):
                         # Only calls, no speech. Nothing of that answer was
-                        # saved, so the same request is asked once more.
+                        # saved, so the same request is asked once more. Not
+                        # after any output, a lone [play_music:...] included:
+                        # it already took effect and would run twice.
                         _asked_again_for_speech = True
                         continue
                     break  # Stream ended normally; leave retry loop.

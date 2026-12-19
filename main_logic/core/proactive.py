@@ -2197,7 +2197,13 @@ class ProactiveMixin:
                         on_committed=lambda: _resolve_text_delivery_ack(True),
                         on_committed_text=_mark_text_committed,
                         **({"allow_tools": False, "_before_request": _report_can_send} if speech_only else {}),
-                        **({"drop_tool_calls": True} if callbacks_are_speech_only(active_callbacks) else {}),
+                        **({
+                            "drop_tool_calls": True,
+                            # It may ask again: never with a push expired meanwhile.
+                            "_before_request": lambda: not any(
+                                callback_is_expired(cb) for cb in active_callbacks
+                            ),
+                        } if callbacks_are_speech_only(active_callbacks) else {}),
                     )
                 except asyncio.CancelledError:
                     # If prompt_ephemeral already acknowledged delivery before

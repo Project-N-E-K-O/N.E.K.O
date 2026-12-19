@@ -23,6 +23,7 @@ from config.prompts.prompts_sys import (
     SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL,
 )
 from main_logic.core.callback_render import _build_callback_instruction
+from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
 from plugin.server.messaging.proactive_bridge import ProactiveBridge
 from tests.unit.test_offline_ephemeral_tool_rounds import (
     _recording_handler, _round_step, _seeded, _text_step,
@@ -218,6 +219,37 @@ async def test_calls_twice_without_speech_end_the_turn_undelivered(provider):
     assert executed == []
     assert _emitted(client) == []
     assert _history_shape(client) == _SEEDED
+
+
+async def test_a_push_that_expired_meanwhile_is_not_asked_for_again():
+    client = _seeded(_client(handler=_recording_handler([])))
+    manager = _make_mgr(session=client)
+    callback = _cb(speech_only=True)
+
+    async def expire():
+        callback[CALLBACK_EXPIRES_AT_KEY] = 0.001
+
+    client.script = [[expire, *_round_step("openai", "c1")], _text_step("openai", "又击毁一辆！")]
+    assert await manager._deliver_agent_callbacks_text([callback]) is False
+    assert len(client.requests) == 1
+    assert _emitted(client) == []
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_text_held_by_the_leak_filter_is_still_spoken(provider):
+    """``default_`` may open a call marker, so the filter holds it back."""
+    client = _seeded(_client(provider, handler=_recording_handler([])))
+    client.script = [_round_step(provider, "c1", text="好的 default_")]
+    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is True
+    assert "".join(_emitted(client)) == "好的 default_"
+    assert _history_shape(client) == [*_SEEDED, ("ai", "好的 default_", None)]
+
+
+async def test_a_directive_already_sent_is_not_asked_for_again():
+    client = _seeded(_client(handler=_recording_handler([])))
+    client.script = [_round_step("openai", "c1", text="[play_music:x]")]
+    assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is False
+    assert len(client.requests) == 1
 
 
 async def test_a_voice_conversation_on_the_offline_model_follows_the_declaration():
