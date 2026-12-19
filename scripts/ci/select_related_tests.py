@@ -307,8 +307,12 @@ def _shard_marked(tree: ast.Module) -> bool:
         if value is None or not any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
             continue
         plain += sum(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets)
-        # A later assignment replaces the earlier one; ``+=`` adds to it.
-        marked = _applies_shard_marker(value) or (marked and isinstance(node, ast.AugAssign))
+        # A later assignment replaces the earlier one; ``+=`` adds to it, and what any
+        # other operator leaves (``*= 0``) is not worked out.
+        if isinstance(node, ast.AugAssign):
+            marked = isinstance(node.op, ast.Add) and (marked or _applies_shard_marker(value))
+        else:
+            marked = _applies_shard_marker(value)
     if not marked:
         return False
     return plain == sum(isinstance(node, ast.Name) and node.id == "pytestmark" for node in ast.walk(tree))

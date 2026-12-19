@@ -852,6 +852,7 @@ def test_cli_refuses_a_shard_count_below_one(git_repo, tmp_path, count):
         ("pytestmark = pytest.mark.skipif(pytest.mark.runtime is None, reason='x')", False),
         ("pytestmark = pytest.mark.runtime\nif sys.platform == 'win32':\n    pytestmark = pytest.mark.unit", False),
         ("pytestmark = [pytest.mark.runtime]\npytestmark.clear()", False),
+        ("pytestmark = [pytest.mark.runtime]\npytestmark *= 0", False),
     ],
 )
 def test_only_an_unconditional_marker_leaves_a_file_to_the_shard_jobs(marks, marked):

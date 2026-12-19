@@ -115,4 +115,7 @@ def decode_source(raw: bytes) -> str:
 
     Raises what parsing ``raw`` would: SyntaxError, or a ValueError for bytes that do not decode.
     """
-    return importlib.util.decode_source(raw)
+    try:
+        return importlib.util.decode_source(raw)
+    except LookupError as e:  # a codec that is not for text, such as base64
+        raise SyntaxError(str(e)) from e

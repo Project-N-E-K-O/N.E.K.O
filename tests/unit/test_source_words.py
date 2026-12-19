@@ -158,6 +158,7 @@ def test_a_file_in_another_encoding_is_read_as_python_reads_it(tmp_path):
     )
     (tmp_path / "test_patch.py").write_bytes(source.encode("gbk"))
     (tmp_path / "test_broken.py").write_bytes(b"# coding: no-such-codec\n")
+    (tmp_path / "test_no_text.py").write_bytes(b"# coding: base64_codec\nx = 1\n")
     assert "MISSING" in check_core_contracts.collect_patch_targets(tmp_path)
 
 
