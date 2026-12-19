@@ -200,17 +200,19 @@ def numeric_v2_cast_state(config_manager: Any) -> dict[str, Any]:
     }
 
 
-def numeric_v2_cast_view(config_manager: Any) -> dict[str, Any]:
+def numeric_v2_cast_view(config_manager: Any, *, strict: bool = False) -> dict[str, Any]:
     """Report the switch, the remembered character and the candidates from one roster snapshot.
 
     Switched off reads only the switch config and returns no candidates, so a broken roster can
-    never fail a read whose answer is already "casting is off". When enabled, the remembered id is
-    validated against the very list returned to the page: validating it against an earlier read
-    could confirm a character the list no longer contains, which the dropdown cannot display while
+    never fail a read whose answer is already "casting is off". When ``strict=True`` only a
+    missing file or an explicit off switch counts as off; other switch read/parse failures raise
+    instead of returning a confirmed off result. When enabled, the remembered id is validated
+    against the very list returned to the page: validating it against an earlier read could
+    confirm a character the list no longer contains, which the dropdown cannot display while
     later requests still address it.
     """
 
-    switch = numeric_v2_cast_switch(config_manager)
+    switch = numeric_v2_cast_switch(config_manager, strict=strict)
     if not switch["enabled"]:
         return {"enabled": False, "character_id": "", "characters": []}
     choices = numeric_v2_cast_choices(config_manager)

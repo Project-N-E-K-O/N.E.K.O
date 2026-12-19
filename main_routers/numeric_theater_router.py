@@ -1062,8 +1062,10 @@ async def get_numeric_cast_options():
         # candidate snapshot. The remembered id is validated against the same candidate list the
         # response returns: a character deleted between two reads would otherwise be confirmed
         # beside a dropdown that cannot display it. This is a read-only projection, so it needs
-        # one roster snapshot rather than the global character lock.
-        view = await asyncio.to_thread(numeric_v2_cast_view, config_manager)
+        # one roster snapshot rather than the global character lock. Unreadable or malformed
+        # switch files fail instead of being reported as a confirmed off switch, so a failed read
+        # after /cast/state cannot replace the already confirmed binding.
+        view = await asyncio.to_thread(numeric_v2_cast_view, config_manager, strict=True)
         return {
             "ok": True,
             "enabled": view["enabled"],

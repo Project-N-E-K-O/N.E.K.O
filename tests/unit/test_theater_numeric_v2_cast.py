@@ -214,6 +214,55 @@ def test_cast_state_reports_unreadable_switch_instead_of_confirmed_off(tmp_path,
         assert manager.authoritative_calls == 0
 
 
+def test_cast_options_reports_unreadable_switch_instead_of_confirmed_off(tmp_path, monkeypatch):
+    manager = _FileBackedCastConfigManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+    with client:
+        _enable_file_casting(manager)
+        path.write_text("{not json", encoding="utf-8")
+        listed = client.get(f"{_BASE}/cast/options")
+        assert listed.status_code == 500, listed.text
+        assert listed.json() == {"ok": False, "reason": "numeric_cast_options_unavailable"}
+        assert manager.authoritative_calls == 0
+        # The tolerant helper keeps treating malformed switch files as off for server-side admission.
+        assert numeric_v2_identity.numeric_v2_cast_view(manager) == {
+            "enabled": False,
+            "character_id": "",
+            "characters": [],
+        }
+
+        for malformed in ("[]", json.dumps({"cast_character_id": _CAST_ID})):
+            path.write_text(malformed, encoding="utf-8")
+            listed = client.get(f"{_BASE}/cast/options")
+            assert listed.status_code == 500, listed.text
+            assert listed.json() == {"ok": False, "reason": "numeric_cast_options_unavailable"}
+
+        # Explicitly closed and never configured still report a confirmed off switch without a roster read.
+        path.write_text(
+            json.dumps({"cast_enabled": False, "cast_character_id": ""}),
+            encoding="utf-8",
+        )
+        listed = client.get(f"{_BASE}/cast/options")
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == {
+            "ok": True,
+            "enabled": False,
+            "character_id": "",
+            "characters": [],
+        }
+        path.unlink()
+        listed = client.get(f"{_BASE}/cast/options")
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == {
+            "ok": True,
+            "enabled": False,
+            "character_id": "",
+            "characters": [],
+        }
+        assert manager.authoritative_calls == 0
+
+
 def test_cast_options_remember_only_a_character_that_can_be_cast(tmp_path, monkeypatch):
     manager, client = _cast_client(tmp_path, monkeypatch)
     with client:
