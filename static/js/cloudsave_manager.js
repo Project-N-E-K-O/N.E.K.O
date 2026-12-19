@@ -147,6 +147,10 @@
             key: 'cloudsave.error.cloudCharacterNotFound',
             fallback: 'The cloud character could not be found.',
         },
+        LOCAL_CHARACTER_CHANGED: {
+            key: 'cloudsave.error.localCharacterChanged',
+            fallback: 'The local character changed. Refresh the list and try again.',
+        },
         LOCAL_CHARACTER_EXISTS: {
             key: 'cloudsave.error.localCharacterExists',
             fallback: 'A local character with the same name already exists.',

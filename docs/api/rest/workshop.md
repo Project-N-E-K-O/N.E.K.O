@@ -62,9 +62,15 @@ Native Steamworks publish is deliberately refused on macOS arm64 where the curre
 | `GET /api/steam/workshop/meta/{character_name}` | Read the card's local `.workshop_meta.json` snapshot and upload state. |
 | `POST /api/steam/workshop/sync-characters` | Scan subscribed installed items and synchronize their character cards. |
 | `POST /api/steam/workshop/sync-character/{item_id}` | Synchronize cards from one subscribed item. |
-| `POST /api/steam/workshop/unsubscribe` | Unsubscribe body `item_id`, then perform guarded cleanup of characters/assets associated with that UGC item. |
+| `POST /api/steam/workshop/unsubscribe` | Submit `item_id` for unsubscription. The server checks whether it can safely remove local characters first. |
 
 Synchronization may report skipped/conflicting cards, missing installs, or a storage write fence in its JSON result. Unsubscribe uses origin metadata and conservative disk checks; it does not delete a same-named local character merely because a Workshop folder contains that name.
+
+`status` set to `accepted` means the application submitted the unsubscribe request. The final result arrives asynchronously. If the memory service cannot confirm that writes have stopped for every linked character, the application still requests the unsubscribe. It keeps all the linked characters and their memories. `cleanup_summary.release_warnings` lists unconfirmed releases, and `cleanup_summary.retained_characters` lists all characters kept for manual cleanup. Recovery retries only release the original claims. The app skips removal of the installation folder, which Steam may still remove itself.
+
+For an item with linked characters, `status` set to `already_unsubscribed` means the Steam subscription bit is already clear. The server preserves those characters and skips the duplicate Steam request. When the subscription state is unknown, it still submits the request and keeps local data.
+
+During a pending request that retains characters, a second window can submit the same item without deleting them. Requests within five seconds share the first Steam call. A later retry can resend the unsubscribe request, but only an observed end of the subscription clears the safeguard after a resend.
 
 ## Reference voice packaging
 
