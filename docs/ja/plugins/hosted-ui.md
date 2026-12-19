@@ -281,7 +281,7 @@ Promise は reject され、`message`、`code`、`status`、`details` を持つ 
 - `Tabs` にはそれぞれ別の `id` を付けてください。付けない `Tabs` が二つあると、一緒に切り替わります。
 - `Markdown` は Markdown を解析しません。ひとまとまりのテキストに見た目を付けるだけです。
 - `FileDownload` に `href` を渡すと、ユーザーのブラウザーでアドレスを開きます。`path` を渡すと、ローカルのファイルやフォルダーを開きます。開けるのは、プラグインフォルダーかそのデータフォルダーの中だけです。しかも、デスクトップアプリでしか使えません。
-- 組み込みのテキストには翻訳されていないものがあり、どのユーザーにも中国語で出るものもあります。`DataTable` が空のときのテキストと、真偽値を「はい」「いいえ」で示すセル、`RefreshButton` のラベル、`InlineError` のタイトル、`ActionForm` の入力チェックのメッセージです。`emptyText`、`label`、`title` を渡し、真偽値の列には `render` を使ってください。`ActionForm` の入力チェックのメッセージは変えられません。
+- コンポーネントに組み込まれたテキストは、ユーザーの言語に合わせて表示されます。`DataTable` が空のときのテキスト、`RefreshButton` のラベル、`ActionForm` の入力チェックのメッセージなどです。自分で渡した `emptyText`、`label`、`title`、`successMessage` があれば、そちらが使われます。エラーの `message` は英語のままです。
 
 ## フック {#hooks}
 

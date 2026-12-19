@@ -281,7 +281,7 @@ Promise 会 reject，给出一个 `Error`，它带有 `message`、`code`、`stat
 - 给每个 `Tabs` 一个单独的 `id`。两个都没写 `id` 的会一起切换。
 - `Markdown` 并不解析 Markdown，它只是给一段文本加上样式。
 - `FileDownload` 用 `href` 时，在用户的浏览器里打开那个地址。用 `path` 时，打开本地的文件或文件夹，只限插件文件夹或它的数据文件夹之内，而且只在桌面应用里有效。
-- 有些内置文本没有翻译，有些对所有用户都显示中文：`DataTable` 的空表提示和是/否单元格、`RefreshButton` 的文字、`InlineError` 的标题，还有 `ActionForm` 的字段校验提示。请自己传入 `emptyText`、`label` 和 `title`，布尔值用列的 `render` 来显示。`ActionForm` 的字段校验提示改不了。
+- 组件自带的文字跟随用户的语言，例如 `DataTable` 的空表提示、`RefreshButton` 的文字、`ActionForm` 的字段校验提示。你自己传入的 `emptyText`、`label`、`title` 或 `successMessage` 会代替它们。报错的 `message` 仍是英文。
 
 ## Hooks {#hooks}
 

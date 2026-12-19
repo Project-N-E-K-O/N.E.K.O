@@ -281,7 +281,7 @@ Things that surprise people:
 - Give each `Tabs` its own `id`. Two without one switch together.
 - `Markdown` does not parse Markdown. It only styles a block of text.
 - `FileDownload` with `href` opens the address in the user's browser. With `path` it opens a local file or folder, only inside your plugin folder or its data folder, and only in the desktop app.
-- Some built-in texts are not translated, and some are Chinese for every user: the empty text and the yes/no cells of `DataTable`, the label of `RefreshButton`, the title of `InlineError`, and the field checks of `ActionForm`. Pass `emptyText`, `label` and `title`, and use a column `render` for booleans. The field checks of `ActionForm` cannot be changed.
+- The built-in texts of the components follow the user's language, for example the empty text of `DataTable`, the label of `RefreshButton` and the field checks of `ActionForm`. Your own `emptyText`, `label`, `title` or `successMessage` takes their place. The `message` of an error stays English.
 
 ## Hooks
 
