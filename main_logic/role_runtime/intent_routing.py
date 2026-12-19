@@ -103,13 +103,14 @@ def dispatch(turn: Turn, *, domain: str | None = None, emotion_task: asyncio.Fut
     expression.intent_revision = turn.revision
     expression.intent_session = getattr(turn.owner.manager, "session", None)
     language = getattr(turn.owner.manager, "user_language", None)
+    controller = getattr(turn.owner.manager, "websocket", None)
     deadline = asyncio.get_running_loop().time() + _INTENT.ttl
     expression.intent_task = asyncio.create_task(
-        _route(turn, expression, domain, language, deadline, emotion_task), name="role-intent",
+        _route(turn, expression, domain, language, controller, deadline, emotion_task), name="role-intent",
     )
 
 
-async def _route(turn, expression, domain, language, deadline, emotion_task):
+async def _route(turn, expression, domain, language, controller, deadline, emotion_task):
     task = asyncio.current_task()
     owner = turn.owner
     loop = asyncio.get_running_loop()
@@ -117,6 +118,7 @@ async def _route(turn, expression, domain, language, deadline, emotion_task):
     def active():
         # Never call turn.current() here: that check invokes this guard.
         return (expression.intent_task is task and not task.cancelling() and loop.time() < deadline
+                and getattr(owner.manager, "websocket", None) is controller
                 and settings.intent_enabled() and getattr(owner.manager, "user_language", None) == language)
 
     def current():
