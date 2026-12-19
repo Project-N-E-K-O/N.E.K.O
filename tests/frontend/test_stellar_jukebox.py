@@ -1653,3 +1653,25 @@ def test_jukebox_record_holds_its_angle_when_paused_while_still_rolling_out(page
     )
     assert -150 < angles["held"] < 0
     assert angles["later"] == angles["held"]
+
+
+@pytest.mark.frontend
+def test_jukebox_paused_record_keeps_its_angle_across_the_small_layout(page: Page):
+    _mount_jukebox(page, viewport=(480, 720))
+    page.evaluate(START_FIRST_SONG, None)
+    page.wait_for_timeout(1200)
+    page.evaluate(
+        "() => { const s = window.Jukebox.State; s.isPaused = true; window.Jukebox.updatePausedStatus(s.currentSong); }"
+    )
+    page.wait_for_timeout(150)   # the pause reaches the compositor a frame later
+    angles = """() => ['.jukebox-record', '.jukebox-record-art'].map(
+        (part) => getComputedStyle(document.querySelector(part)).rotate)"""
+    before = page.evaluate(angles)
+    assert before[1] != "0deg"
+    page.set_viewport_size({"width": 380, "height": 720})
+    page.wait_for_selector(".jukebox-controls-row:not(.has-sleeve)")
+    assert not page.locator(".jukebox-record").is_visible()
+    page.set_viewport_size({"width": 480, "height": 720})
+    page.wait_for_selector(".jukebox-controls-row.has-sleeve")
+    assert page.locator(".jukebox-record").is_visible()
+    assert page.evaluate(angles) == before
