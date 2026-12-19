@@ -43,6 +43,8 @@
     var feedbackClearTimer = 0;
     // 只在新反馈文本真正发布时推进；清空提示不算发布了新反馈。
     var feedbackEpoch = 0;
+    // 记录最近一次写入状态栏的状态键，用于确认档案读取错误是否仍拥有状态栏。
+    var currentStatusKey = '';
 
     function prefersReducedMotion() {
         return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -83,6 +85,7 @@
         return state.castCharacterId ? separator + 'character_id=' + encodeURIComponent(state.castCharacterId) : '';
     }
     function setStatus(key, fallback) {
+        currentStatusKey = key;
         var node = $('theater-selector-status');
         node.textContent = t(key, fallback);
         node.setAttribute('aria-label', node.textContent);
@@ -1119,9 +1122,11 @@
                 && archiveListError.feedbackEpoch === feedbackEpoch
                 && state.storyId === storyId
                 && loadCharacterEpoch === characterEpoch) {
+                var archiveErrorOwnsStatus = archiveListError.statusKey === currentStatusKey;
                 archiveListError = null;
                 setFeedback('');
-                setStatus('theater.ready', '就绪');
+                // 开演/续演准备等流程可能已接管状态栏；只有档案错误仍拥有状态栏时才恢复“就绪”。
+                if (archiveErrorOwnsStatus) setStatus('theater.ready', '就绪');
             }
             return true;
         })();
@@ -1137,7 +1142,8 @@
             storyId: state.storyId,
             characterEpoch: characterEpoch,
             archiveScopeEpoch: storyArchiveScopeEpoch,
-            feedbackEpoch: feedbackEpoch
+            feedbackEpoch: feedbackEpoch,
+            statusKey: currentStatusKey
         };
     }
     function syncStoryUrl(storyId) {
@@ -2318,6 +2324,9 @@
             if (promptModalOwned()) hideModal();
             if (showSaved) {
                 var savedFeedbackEpoch = feedbackEpoch;
+                // 回执已结算并隐藏弹窗后先释放询问所有权，让切换到其他剧本的新回执不必等待旧档案列表刷新；
+                // 旧流程的列表与提示仍由 promptScopeMatches() 和 feedbackEpoch 约束。
+                releasePromptOwnership();
                 await announceDecidedSaved(savedFeedbackEpoch);
             }
         }

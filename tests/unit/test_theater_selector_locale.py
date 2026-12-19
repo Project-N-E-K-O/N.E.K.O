@@ -6642,3 +6642,151 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 
 def test_selector_check_later_reconfirmed_newer_archive_cancels_old_prompt():
     _run_node(_EXPOSED_SELECTOR_HARNESS + _CHECK_LATER_RECONFIRMED_NEWER_ARCHIVE_CANCELS_OLD_PROMPT_SCENARIO)
+
+
+_ARCHIVE_REFRESH_SUCCESS_PRESERVES_START_PREPARING_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  const initialArchives = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(initialArchives, 503, { ok: false, reason: 'archives_unavailable' });
+  await settle();
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+  const feedback = element('#theater-inline-feedback');
+  assert.equal(element('#theater-selector-status').textContent, '出错了', '场景前提：首次档案读取失败应显示错误状态');
+  assert.match(feedback.textContent, /档案列表读取失败/, '场景前提：应显示档案列表错误');
+
+  // 后台档案刷新在途时，玩家确认重新开始进入开演预检。
+  const api = window.__theaterInternals;
+  const refreshPromise = api.loadMemoryArchives('story_a', undefined, 'selection');
+  const refresh = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  element('#theater-start-btn').listeners.click();
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '场景前提：重新开始应弹出确认框');
+  element('#theater-modal-confirm').listeners.click();
+  await settle();
+  const preflight = await waitFor(/\/session\/active\?story_id=story_a$/);
+  assert.equal(element('#theater-selector-status').textContent, '正在准备舞台...', '场景前提：预检等待时应显示开演准备状态');
+  assert.equal(feedback.hidden, true, '开演开始时应清空旧档案错误提示');
+
+  // 档案刷新成功只更新列表，不能把“正在准备舞台...”改回“就绪”。
+  resolveRequest(refresh, 200, { ok: true, archives: [] });
+  await settle();
+  assert.equal(element('#theater-selector-status').textContent, '正在准备舞台...', '档案刷新成功不得覆盖开演准备状态');
+  assert.equal(feedback.hidden, true, '档案刷新成功清理旧错误后不应显示新提示');
+  assert.equal(await refreshPromise, true, '档案刷新本身应正常完成');
+
+  resolveRequest(preflight, 503, { ok: false, reason: 'session_unavailable' });
+  await settle();
+  assert.match(feedback.textContent, /启动演出失败/, '预检失败后应显示开演失败反馈');
+  assert.equal(element('#theater-selector-status').textContent, '出错了', '预检失败后应显示错误状态');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_archive_refresh_success_preserves_start_preparing_status():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _ARCHIVE_REFRESH_SUCCESS_PRESERVES_START_PREPARING_SCENARIO)
+
+
+_SAME_VERSION_REPUBLISH_RELEASES_PROMPT_BEFORE_REFRESH_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_old', revision: 6,
+    end_receipt_id: 'receipt_old', archive_status: 'written',
+    public_pending: true, archive_request_id: 'archive_old',
+  };
+  const promptA = api.maybePromptMemory();
+  const publish = await waitFor(/\/session\/archive$/);
+  resolveRequest(publish, 200, { ok: true });
+
+  // 同版本自动补发成功，等待 A 的档案列表刷新期间玩家切到待询问的 B。
+  const refreshA = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  const cards = element('#theater-story-list').children;
+  assert.equal(cards.length, 2, '场景前提：应显示 A、B 两个剧本');
+  cards[1].listeners.click.call(cards[1]);
+  await settle();
+  const activeB = await waitFor(/\/session\/active\?story_id=story_b$/);
+  resolveRequest(activeB, 200, {
+    ok: true,
+    session: { session_id: 'session_b', status: 'ended', ended_reason: 'completed', revision: 3, lifecycle_revision: 3 },
+    end_receipt_id: 'receipt_b',
+    archive_status: 'pending',
+    archive_request_id: 'archive_b',
+  });
+  const archivesB = await waitFor(/\/memory\/archives\?story_id=story_b$/);
+  resolveRequest(archivesB, 200, { ok: true, archives: [] });
+  await settle();
+
+  // B 的询问不应被仍挂在 A 档案刷新上的询问所有权阻塞。
+  assert.equal(element('#theater-modal').hidden, false, '切换到 B 后应立即弹出 B 的归档询问');
+  assert.match(element('#theater-modal-title').textContent, /是否让 N\.E\.K\.O 记下本次演绎内容/, '应显示 B 的归档询问文案');
+
+  resolveRequest(refreshA, 200, { ok: true, archives: [] });
+  await settle();
+  await promptA;
+  assert.equal(element('#theater-modal').hidden, false, 'A 的刷新收尾不得关闭 B 的归档询问');
+  assert.match(element('#theater-modal-title').textContent, /是否让 N\.E\.K\.O 记下本次演绎内容/, 'A 收尾后仍应保留 B 的询问');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_same_version_republish_releases_prompt_before_refresh():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _SAME_VERSION_REPUBLISH_RELEASES_PROMPT_BEFORE_REFRESH_SCENARIO)
