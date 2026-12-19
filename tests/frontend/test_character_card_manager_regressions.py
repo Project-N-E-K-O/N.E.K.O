@@ -1047,6 +1047,40 @@ def test_character_card_manager_creates_tag_scroll_buttons_for_dynamic_wrapper(
 
 
 @pytest.mark.frontend
+def test_character_card_tag_scroll_buttons_leave_once_the_row_is_wide_enough(
+    mock_page: Page,
+    running_server: str,
+):
+    """The buttons take room themselves: widths between the two must not keep them on screen."""
+    _open_character_card_manager(mock_page, running_server)
+    _mount_steam_preview_dom(mock_page)
+
+    state = mock_page.evaluate(
+        """
+        async () => {
+            const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            addCharacterCardTag('character-card', 'W'.repeat(30));
+            const wrapper = document.getElementById('character-card-tags-wrapper');
+            const shell = wrapper.parentElement;
+            const buttons = [...shell.querySelectorAll('.tag-scroll-button')];
+            const shown = () => buttons.map(button => getComputedStyle(button).display !== 'none');
+            const tagWidth = Math.ceil(wrapper.querySelector('.tag').getBoundingClientRect().width);
+
+            shell.style.width = (tagWidth - 40) + 'px';
+            await settle();
+            const narrow = shown();
+            // Wide enough for the tag alone, not for the tag plus both buttons.
+            shell.style.width = (tagWidth + 10) + 'px';
+            await settle();
+            return { narrow, wide: shown(), fits: wrapper.scrollWidth <= wrapper.clientWidth };
+        }
+        """
+    )
+
+    assert state == {"narrow": [True, True], "wide": [False, False], "fits": True}
+
+
+@pytest.mark.frontend
 def test_character_card_manager_renders_and_opens_cards_when_model_scan_never_resolves(
     mock_page: Page,
     running_server: str,

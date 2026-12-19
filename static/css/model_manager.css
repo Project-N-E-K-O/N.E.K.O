@@ -1899,7 +1899,7 @@ body.nk.model-manager-page #neko-page-tutorial-skip-btn:hover {
 /* ---------- 18. 窄屏响应与无障碍 ---------- */
 @media (max-width: 720px) {
   body.model-manager-page .mm-page-header {
-    padding: 0 12px;
+    padding: 1px 12px 0;
     gap: var(--nk-s-2);
   }
 

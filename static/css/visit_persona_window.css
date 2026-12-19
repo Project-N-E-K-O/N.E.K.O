@@ -312,7 +312,7 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar .nk-page-heade
 
 @media (max-width: 720px) {
   body.nk-standalone-page.visit-persona-window-page .page-title-bar {
-    padding: 10px 16px;
+    padding: 11px 16px 10px;
     gap: var(--nk-s-2);
   }
 
