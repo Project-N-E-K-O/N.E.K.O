@@ -58,7 +58,7 @@ def test_plugin_chat_blocks_render_as_system_not_assistant() -> None:
 
 def test_system_chip_renders_its_source_label() -> None:
     """The label is the whole point: a plugin may write in her voice."""
-    bubble = (ROOT / "frontend/react-neko-chat/src/MessageBubble.tsx").read_text(
+    bubble = (ROOT / "frontend/react-neko-chat/src/full/MessageBubble.tsx").read_text(
         encoding="utf-8"
     )
     styles = read_chat_styles()

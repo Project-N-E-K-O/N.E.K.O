@@ -7,9 +7,6 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { _canNekoCatMindControlPlayYarn, _findNekoCatMindVisibleButtonForTier, _isNekoCatMindCat1NearChat } from './idle-assets-and-question';
-import { _getNekoIdleReturnContainerFromButton } from './idle-drag-and-subactions';
-import { _normalizeNekoIdleScreenRect } from './idle-journey-and-presentation';
 import {
     _NEKO_CAT_IDLE_OBSERVATION_SOURCE_EVENT,
     _NEKO_IDLE_CAT1_PLAYGROUND_MIN_CLICK_DRAG_PX,
@@ -18,6 +15,11 @@ import {
     _NEKO_IDLE_CAT1_WALK_EXIT_DISTANCE_PX,
     _NEKO_IDLE_TIER_CAT1,
 } from '../floating-controls/constants';
+import { _getNekoIdleReturnContainerFromButton } from './drag/return-controls';
+import { _canNekoCatMindControlPlayYarn, _isNekoCatMindCat1NearChat } from './idle-assets-and-question';
+import { _normalizeNekoIdleScreenRect } from './idle-journey-and-presentation';
+import { _findNekoCatMindVisibleButtonForTier } from './interaction/runtime-gates';
+
 /**
  * Cat Mind observation adapter for avatar-side interaction facts.
  *

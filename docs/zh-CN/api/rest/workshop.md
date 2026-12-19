@@ -62,9 +62,15 @@ macOS arm64 上当前 Steamworks 绑定存在 callback 崩溃风险，因此原�
 | `GET /api/steam/workshop/meta/{character_name}` | 读取角色卡本地 `.workshop_meta.json` 快照和上传状态。 |
 | `POST /api/steam/workshop/sync-characters` | 扫描已订阅、已安装物品并同步角色卡。 |
 | `POST /api/steam/workshop/sync-character/{item_id}` | 同步单个已订阅物品中的角色卡。 |
-| `POST /api/steam/workshop/unsubscribe` | 退订请求体 `item_id`，然后保守清理与该 UGC 物品关联的角色/资源。 |
+| `POST /api/steam/workshop/unsubscribe` | 请求体传入 `item_id`。服务器先判断能否安全清理关联角色，再提交退订请求。 |
 
 同步结果可能报告跳过/冲突卡片、未安装或存储写入围栏。退订结合来源元数据和保守磁盘检查，不会仅因 Workshop 文件夹含同名卡片就删除同名本地角色。
+
+`status` 为 `accepted` 表示退订请求已提交，最终结果由 Steam 异步返回。若记忆服务无法确认任一关联角色已停止写入，仍会提交退订请求，并保留该物品关联的全部角色及其记忆，供稍后手动清理。`cleanup_summary.release_warnings` 列出未确认释放的角色，`cleanup_summary.retained_characters` 列出本次保留的全部角色。后台仅重试撤回本次声明。应用跳过安装目录清理，Steam 仍可能自行移除其管理的素材。
+
+对有关联角色的物品，若 Steam 显示已退订，接口返回 `status` 为 `already_unsubscribed`，保留本地关联角色，跳过重复请求。若订阅状态无法确认，仍向 Steam 提交请求并保留本地数据。
+
+保留角色的退订请求尚未收到回调时，其他窗口在五秒内提交同一物品会复用原有请求。之后可以重新向 Steam 发送请求，仍会保留本地角色。重发后，只有确认 Steam 已解除订阅才会撤销这一保护。
 
 ## 参考声音打包
 

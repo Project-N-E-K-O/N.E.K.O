@@ -18,3 +18,16 @@ body {
   color: var(--nk-ink);
   -webkit-font-smoothing: antialiased;
 }
+
+/* The Niri status window is a narrow native container even on wide displays.
+   The general mobile rule would move the hit region ten pixels to the left. */
+:root.neko-niri-status-toast-window-host #status-toast {
+  --neko-niri-status-layout: 1;
+  top: 20px;
+  right: 20px;
+  left: auto;
+  width: auto;
+  max-width: 500px;
+  min-width: 280px;
+  box-sizing: border-box;
+}

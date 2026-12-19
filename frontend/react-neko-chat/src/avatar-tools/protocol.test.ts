@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { AVAILABLE_COMPACT_AVATAR_TOOLS } from '../avatarTools';
+import { AVAILABLE_COMPACT_AVATAR_TOOLS } from './selection';
 import { avatarInteractionPayloadSchema as messageSchemaExport } from '../message-schema';
 import {
   AVATAR_TOOL_REGISTRY,

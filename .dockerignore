@@ -26,8 +26,24 @@ ENV
 **/.env.*
 **/*.env
 
-# Node
+# Only npm ci inside the builder supplies dependencies. COPY . /app must
+# also exclude workspace-local modules, credentials and local Vite output.
 node_modules
+**/node_modules
+.npmrc
+**/.npmrc
+**/.npm
+**/.npm-cache
+**/npm-debug.log*
+**/*.tsbuildinfo
+frontend/*/.vite
+frontend/*/.vite-temp
+frontend/*/test-results
+frontend/*/playwright-report
+frontend/*/coverage
+frontend/plugin-manager/dist
+static/react/neko-chat
+static/dist/app-shell
 
 # IDE
 .vscode

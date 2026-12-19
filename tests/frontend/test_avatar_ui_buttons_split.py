@@ -251,6 +251,10 @@ def _run_avatar_buttons_smoke_click_and_layout(
                 hasRegistry: Boolean(window.NekoCatResourceRegistry),
                 hasMixin: typeof AvatarButtonMixin !== 'undefined' && Boolean(AvatarButtonMixin),
                 hasWinMixin: Boolean(window.AvatarButtonMixin),
+                hasPresentation: typeof window.NekoCatIdlePresentation?.requestCat1Hiss === 'function',
+                hasPhysics: typeof window._startNekoIdleCat1PlaygroundPhysics === 'function',
+                leakedHandlers: ['journeyActions', 'playgroundHandlers', 'bindJourneyActions', 'bindPlaygroundHandlers']
+                    .filter(name => name in window),
                 leakedBridge: typeof window.__NEKO_AVATAR_BASE_TEST_INTERNALS__ !== 'undefined',
                 leakedBareInternal: typeof window._registerNekoIdleCat1PlaygroundPhysicsBodies !== 'undefined',
                 toolbarId: toolbar.id,
@@ -263,6 +267,9 @@ def _run_avatar_buttons_smoke_click_and_layout(
     assert setup_result["hasRegistry"] is True
     assert setup_result["hasMixin"] is True
     assert setup_result["hasWinMixin"] is True
+    assert setup_result["hasPresentation"] is True
+    assert setup_result["hasPhysics"] is True
+    assert setup_result["leakedHandlers"] == []
     assert setup_result["leakedBridge"] is False
     assert setup_result["leakedBareInternal"] is False
     assert setup_result["toolbarId"] == f"{prefix}-floating-buttons"

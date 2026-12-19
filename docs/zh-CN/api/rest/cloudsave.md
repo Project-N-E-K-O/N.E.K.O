@@ -92,6 +92,8 @@ Content-Type: application/json
 
 角色存在活动会话且 `force` 不为 true 时，接口返回 HTTP `409`、错误码 `ACTIVE_SESSION_BLOCKED` 和 `can_force: true`。使用 `force: true` 时，服务器会先终止会话并释放记忆服务器句柄，再执行导入。
 
+写入前会再次核对同名本地角色。期间若发生同名新建、删除或替换，接口返回 HTTP `409` 和 `LOCAL_CHARACTER_CHANGED`。新出现的活动会话也会阻止写入。若强制断开期间有新会话接管，服务器保留新会话，返回 HTTP `503` 和 `SESSION_TERMINATE_FAILED`。请刷新列表后重试。
+
 导入后，服务器会重新加载角色配置，并通知记忆服务器重新加载。如果重新加载失败，服务器会尝试恢复操作备份，并返回 HTTP `500`、错误码 `LOCAL_RELOAD_FAILED_ROLLED_BACK` 和回滚字段。成功响应包含 `detail`、`backup_path`、`sync_backend` 和 `steam_autocloud`。
 
 ## 错误

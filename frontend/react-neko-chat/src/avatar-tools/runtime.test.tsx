@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AVAILABLE_COMPACT_AVATAR_TOOLS, type AvatarToolId } from '../avatarTools';
+import { AVAILABLE_COMPACT_AVATAR_TOOLS, type AvatarToolId } from './selection';
 import type { AvatarInteractionPayload, AvatarToolStatePayload } from '../message-schema';
 import {
   buildLocalAvatarToolDefinition,
   type LocalAvatarToolV2Dto,
   type LocalAvatarToolV3Dto,
-} from './localTools';
+} from './local/localTools';
 import AvatarToolVisuals from './presentation';
 import {
   BUILT_IN_AVATAR_TOOL_REGISTRY,

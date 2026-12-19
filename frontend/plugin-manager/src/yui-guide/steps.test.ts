@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GuideStepRunner, type GuideStepHost } from '../../../shared-yui-guide/steps'
+import { GuideStepRunner, type GuideStepHost } from '@neko/shared-yui-guide/steps'
 
 function makeRunner() {
   const host = {

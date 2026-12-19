@@ -7,11 +7,11 @@ import {
   COMPACT_HISTORY_SCROLLBAR_VISIBLE_MS,
   computeCompactHistoryEnterDelay,
   computeCompactHistoryExitDelay,
-} from './CompactExportHistoryPanel';
-import MessageList from './MessageList';
-import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatarTools';
-import { COMPACT_TOOLBAR_STORAGE_KEY } from './compactToolbarItems';
-import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
+} from './compact/history/CompactExportHistoryPanel';
+import MessageList from './full/MessageList';
+import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY, ACTIVE_AVATAR_TOOLS_STORAGE_KEYS } from './avatar-tools/selection';
+import { COMPACT_TOOLBAR_STORAGE_KEY } from './compact/toolbar/compactToolbarItems';
+import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './compact/chat-copy';
 import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
 import compactChatStyles from './styles.css?inline';
 

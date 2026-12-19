@@ -965,7 +965,7 @@ class PinnedFactStore:
         return facts, history[-PINNED_FACT_HISTORY_MAX:], _as_float(raw.get("reviewed_at"))
 
     @contextmanager
-    def _mutating(self, name: str):
+    def _mutating(self, name: str, *, handoff=None):
         """Cloud-apply fence plus the file lock, held across read, change and write.
 
         A cloud import replaces the whole memory/<name>/ tree. Fencing only the
@@ -975,11 +975,11 @@ class PinnedFactStore:
         """
         from utils.cloudsave_runtime import cloudsave_writable_transaction
 
-        with cloudsave_writable_transaction(
-            self._config_manager,
-            operation="save",
-            target=f"memory/{name}/{PINNED_FACTS_FILENAME}",
-        ):
+        target = f"memory/{name}/{PINNED_FACTS_FILENAME}"
+        fence = handoff.writing(target) if handoff else cloudsave_writable_transaction(
+            self._config_manager, operation="save", target=target,
+        )
+        with fence:
             with _file_lock(name):
                 yield
 
@@ -1350,6 +1350,7 @@ class PinnedFactStore:
         stale_out: Optional[List[int]] = None,
         retirements: Optional[List[Dict[str, Any]]] = None,
         reviewed_at: Optional[float] = None,
+        handoff=None,
     ) -> Dict[str, int]:
         """Apply one decision per candidate (same order) against the current file.
 
@@ -1384,7 +1385,7 @@ class PinnedFactStore:
         if not name or not candidates:
             return counts
         ts = float(now if now is not None else _now())
-        with self._mutating(name):
+        with self._mutating(name, handoff=handoff):
             facts, history, last_reviewed = self._read_unlocked(name)
             live, counts["expired"] = self._sweep_unlocked(facts, history, ts)
             # Entries the decisions never saw: another admission added them
@@ -1739,9 +1740,9 @@ class PinnedFactStore:
 
     # ── admission ─────────────────────────────────────────────
 
-    def _advance_observation_refs(self, name, merges):
+    def _advance_observation_refs(self, name, merges, *, handoff=None):
         """Move an exact current citation, not a historical assertion, after fact persistence."""
-        with self._mutating(name):
+        with self._mutating(name, handoff=handoff):
             originals = []
             entries, history, reviewed_at = self._read_unlocked(name, raw_facts=originals)
             if len(entries) != len(originals):
@@ -1778,6 +1779,7 @@ class PinnedFactStore:
         default_source: str = "user_observation",
         noted_at: Optional[float] = None,
         now: Optional[float] = None,
+        handoff=None,
     ) -> Dict[str, int]:
         """Admit the pinned candidates of one private-chat Stage-1 result.
 
@@ -1801,10 +1803,18 @@ class PinnedFactStore:
         """
         if not name or not extracted:
             return {}
+        async def persist(operation, *args, **kwargs):
+            if handoff is None:
+                return await asyncio.to_thread(operation, *args, **kwargs)
+            from functools import partial
+            from memory.recent import _await_recent_mutation_to_completion
+            async with handoff.committing(handoff.store, name):
+                return await _await_recent_mutation_to_completion(partial(operation, *args, handoff=handoff, **kwargs))
+
         # Exact dedup can change a row's evidence even when no pin was requested.
         merges = merged_observations(extracted)
         if merges:
-            await asyncio.to_thread(self._advance_observation_refs, name, merges)
+            await persist(self._advance_observation_refs, name, merges)
         # Off the loop: candidate texts are token-truncated.
         candidates = await asyncio.to_thread(
             pin_candidates_from_extracted, extracted, default_source=default_source,
@@ -1865,7 +1875,7 @@ class PinnedFactStore:
                     for i in range(len(batch))
                 ]
             stale: List[int] = []
-            counts = await asyncio.to_thread(
+            counts = await persist(
                 self.apply_decisions, name, batch, decisions,
                 now=ts,
                 expected_revs={e["id"]: e["rev"] for e in active},

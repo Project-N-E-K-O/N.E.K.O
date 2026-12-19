@@ -6,7 +6,7 @@ cd N.E.K.O
 uv sync
 ```
 
-Python 固定为 3.11；所有 Python 模块、脚本、测试和临时命令都通过 `uv run`。重新构建前端需要 Node.js `^22.12.0 || >=24.0.0`（两个前端 `engines` 字段的交集；CI 使用 Node 22）。
+使用 Python 3.11，通过 `uv run` 运行所有 Python 模块、脚本、测试和临时命令。重新构建前端需要 Node.js `^22.12.0 || >=24.0.0`，版本范围见根目录 `package.json`。
 
 ## 构建前端
 
@@ -18,7 +18,7 @@ Python 固定为 3.11；所有 Python 模块、脚本、测试和临时命令都
 ./build_frontend.sh
 ```
 
-脚本解包内置 PNGTuber 模型，校验/解压内置 Live2D 模型（Yui Lolita、Yui Origin），运行 `npm ci`，生成 plugin manager 与共享 React chat bundle。
+两份脚本都会解包内置 PNGTuber 和 Live2D 模型，在仓库根目录运行一次 `npm ci`，生成应用壳（`static/dist/app-shell/`）、插件管理器（`frontend/plugin-manager/dist/index.html`）和共享 React 聊天界面（`static/react/neko-chat/neko-chat-window.iife.js`）。
 
 ## 正常启动
 

@@ -1,4 +1,4 @@
-import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from '../messagePreview';
+import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from '../messages/messagePreview';
 import { normalizeCompactCaptionText } from '../chat-store';
 import type { ChatMessage } from '../message-schema';
 

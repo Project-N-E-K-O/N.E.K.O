@@ -32,6 +32,8 @@ Core design (RFC §3.1.1 / §3.5.1):
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import re
 from datetime import datetime
 
@@ -487,6 +489,22 @@ def remember_fact_vote(entry, vote):
         return False
     votes[key] = vote
     return True
+
+
+@asynccontextmanager
+async def signal_target_lock(lock, *, defer_if_busy):
+    """Never queue a background fact vote behind a busy view while settling."""
+    if not defer_if_busy:
+        async with lock:
+            yield
+        return
+    # An unlocked asyncio.Lock can still have a FIFO waiter ahead of us.
+    async with asyncio.timeout(0):
+        await lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 async def capture_fact_vote_sources(delta, directory):

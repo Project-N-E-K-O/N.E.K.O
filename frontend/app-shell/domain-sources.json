@@ -649,11 +649,28 @@
         "frontend/app-shell/src/avatar/cat-resource-registry/index.ts",
         "frontend/app-shell/src/avatar/floating-controls/constants.ts",
         "frontend/app-shell/src/avatar/floating-controls/state.ts",
+        "frontend/app-shell/src/avatar/floating-controls/viewport.ts",
+        "frontend/app-shell/src/avatar/floating-controls/cat-resources.ts",
         "frontend/app-shell/src/avatar/floating-controls/core.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/assets-and-sound.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/action-events.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/runtime-gates.ts",
+        "frontend/app-shell/src/avatar/cat-playground/interaction/question-mark.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-assets-and-question.ts",
+        "frontend/app-shell/src/avatar/cat-playground/playground/scene.ts",
+        "frontend/app-shell/src/avatar/cat-playground/playground/physics.ts",
+        "frontend/app-shell/src/avatar/cat-playground/playground/runtime.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-playground.ts",
+        "frontend/app-shell/src/avatar/cat-playground/actions/action-state.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-actions-and-audio.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/return-controls.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/animation.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/presentation.ts",
+        "frontend/app-shell/src/avatar/cat-playground/drag/journey-state.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-drag-and-subactions.ts",
+        "frontend/app-shell/src/avatar/cat-playground/journey/appearance.ts",
+        "frontend/app-shell/src/avatar/cat-playground/journey/walk.ts",
+        "frontend/app-shell/src/avatar/cat-playground/journey/presentation-bridge.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-journey-and-presentation.ts",
         "frontend/app-shell/src/avatar/cat-playground/idle-cat-mind-observations.ts",
         "frontend/app-shell/src/avatar/floating-controls/methods-setup.ts",
@@ -671,7 +688,38 @@
         "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-top-edge.ts",
         "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-edge-peek.ts",
         "frontend/app-shell/src/avatar/desktop-window/index.ts"
-      ]
+      ],
+      "companions": {
+        "core.js": [
+          "frontend/app-shell/src/avatar/floating-controls/viewport.ts",
+          "frontend/app-shell/src/avatar/floating-controls/cat-resources.ts"
+        ],
+        "idle-assets-and-question.js": [
+          "frontend/app-shell/src/avatar/cat-playground/interaction/assets-and-sound.ts",
+          "frontend/app-shell/src/avatar/cat-playground/interaction/action-events.ts",
+          "frontend/app-shell/src/avatar/cat-playground/interaction/runtime-gates.ts",
+          "frontend/app-shell/src/avatar/cat-playground/interaction/question-mark.ts"
+        ],
+        "idle-actions-and-audio.js": [
+          "frontend/app-shell/src/avatar/cat-playground/actions/action-state.ts"
+        ],
+        "idle-drag-and-subactions.js": [
+          "frontend/app-shell/src/avatar/cat-playground/drag/return-controls.ts",
+          "frontend/app-shell/src/avatar/cat-playground/drag/animation.ts",
+          "frontend/app-shell/src/avatar/cat-playground/drag/presentation.ts",
+          "frontend/app-shell/src/avatar/cat-playground/drag/journey-state.ts"
+        ],
+        "idle-journey-and-presentation.js": [
+          "frontend/app-shell/src/avatar/cat-playground/journey/appearance.ts",
+          "frontend/app-shell/src/avatar/cat-playground/journey/walk.ts",
+          "frontend/app-shell/src/avatar/cat-playground/journey/presentation-bridge.ts"
+        ],
+        "idle-playground.js": [
+          "frontend/app-shell/src/avatar/cat-playground/playground/scene.ts",
+          "frontend/app-shell/src/avatar/cat-playground/playground/physics.ts",
+          "frontend/app-shell/src/avatar/cat-playground/playground/runtime.ts"
+        ]
+      }
     },
     "static/app/app-react-chat-window": {
       "domain": "chat-host-core",

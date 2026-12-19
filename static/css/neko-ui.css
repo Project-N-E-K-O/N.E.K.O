@@ -1167,6 +1167,7 @@ body.nk-standalone-page,
 :root .nk-btn--primary:active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .nk-btn[disabled] { opacity: .45; pointer-events: none; }
 :root .nk-btn--primary.is-just-lit[disabled] { opacity: 1; }
+:root :is(.nk-btn, .nk-iconbtn)[hidden] { display: none; }   /* 上面写了 display，会盖过浏览器自带的 [hidden] */
 :root .nk-btn--sm { height: 32px; padding: 0 14px; font-size: var(--nk-fs-sm); --nk-btn-r: 16px; }
 :root .nk-btn--lg { height: 48px; padding: 0 28px; font-size: var(--nk-fs-lg); --nk-btn-r: 24px; }
 :root .nk-btn--block { display: flex; width: 100%; }
@@ -2111,6 +2112,7 @@ body.nk-standalone-page,
   font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font); letter-spacing: var(--nk-track); text-align: left;
 }
 .nk-popup:focus, .nk-popup:focus-visible { outline: none; }
+:root :is(.nk-popup, .nk-popup__head, .nk-popup__foot, .nk-popup__row, .nk-popup__close)[hidden] { display: none; }
 .nk-popup--sm { padding: 16px 14px 14px; border-radius: var(--nts-modal-radius, var(--nk-r-popup)); }
 .nk-popup__head { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; padding: 0 4px 14px 8px; }
 .nk-popup--sm > .nk-popup__head { padding: 0 8px 12px 6px; }

@@ -41,12 +41,11 @@ NATIVE_CAT_BRIDGE = ROOT / "static" / "visit" / "native-cat-bridge.js"
 CAT_SCENE_CSS = ROOT / "static" / "css" / "visit-cat-scene.css"
 CAT_WORLD_CSS = ROOT / "static" / "css" / "visit-cat-world.css"
 CAT_RESOURCE_REGISTRY = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-resource-registry.js"
-IDLE_PLAYGROUND = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "idle-playground.js"
 PERSONA = ROOT / "frontend/app-shell/src/foundation/visit-persona-panel.ts"
 ADAPTER = ROOT / "static" / "app" / "app-chat-adapter.js"
 SUBMIT = ROOT / "static" / "app" / "app-react-chat-window" / "message-bundle-actions-and-prompts.js"
 SCHEMA = ROOT / "frontend" / "react-neko-chat" / "src" / "message-schema.ts"
-BLOCK_VIEW = ROOT / "frontend" / "react-neko-chat" / "src" / "MessageBlockView.tsx"
+BLOCK_VIEW = ROOT / "frontend" / "react-neko-chat" / "src" / "messages" / "MessageBlockView.tsx"
 INDEX_CSS = ROOT / "static" / "css" / "index.css"
 DIALOGS_CSS = ROOT / "static" / "css" / "visit-dialogs.css"
 PERSONA_WINDOW_CSS = ROOT / "static" / "css" / "visit_persona_window.css"
@@ -425,7 +424,9 @@ def test_cat_scene_reuses_visit_http_and_guards_existing_model_return():
     assert "dispatchVisitStatus({ action: 'ended', visit_id: visitId })" in reconcile
     assert "confirmCatVisitEnded: confirmCatVisitEnded" in chat
 
-    playground = _read(IDLE_PLAYGROUND)
+    from tests.unit.avatar_ui_buttons_source import read_avatar_ui_button_part
+
+    playground = read_avatar_ui_button_part("idle-playground.js")
     dispatch = _function_body(playground, "_dispatchNekoIdleReturnClickFromButton")
     guard_helper = _function_body(playground, "_guardNekoVisitCatReturn")
     guard = guard_helper.index("visitCatScene.guardModelReturn(commitReturn)")

@@ -19,6 +19,20 @@
 
 主服务所有启动入口开启 Uvicorn 代理头解析，并显式仅信任 `127.0.0.1,::1`，不受 `FORWARDED_ALLOW_IPS=*` 覆盖。桌面本机调试代理报告 XFF 为回环地址时保持可用；同机 HTTP 隧道报告远程地址时，本机账户/资源守卫拒绝。`NEKO_BEHIND_PROXY=1/true/yes` 还会启用更严格的本机资源转发元数据检查；插件原生变更、开发接口、UI push 和 bridge-token 始终拒绝转发元数据。外置代理必须保留真实客户端 XFF 链，不能覆盖成回环地址；不含 XFF、只带 X-Real-IP/Forwarded 的代理不被 Uvicorn 解析为客户端身份，纯 TCP 隧道也无法靠 HTTP 元数据识别，因此远程部署仍须声明并提供实例访问认证。
 
+## 从源码构建前端
+
+在仓库根目录运行以下命令，构建上下文要同时包含根锁文件、五个前端工作区和共享静态资源。两个版本共用相同的前端构建流程。
+
+```sh
+docker build --target frontend-builder -f docker/Dockerfile .
+docker build -f docker/Dockerfile -t neko:latest .
+docker build -f docker/Dockerfile.full -t neko:full .
+```
+
+第一条命令只检查前端，后两条分别构建标准版和完整版。使用 BuildKit。首次安装需要能获取锁文件指定的 npm 包。安装层先复制根清单、根锁文件和五个工作区清单，在 `/src` 执行一次 `npm ci`。改动业务源码可以复用这一层。后续编译关闭网络，依次构建插件管理页、React 聊天和应用壳。
+
+运行镜像只从前端阶段接收 `frontend/plugin-manager/dist`、`static/react/neko-chat` 和 `static/dist/app-shell` 三份产物。宿主机的 `node_modules`、`.npmrc` 与旧产物由根目录 `.dockerignore` 排除。
+
 ## 📋 目录结构
 
 ```

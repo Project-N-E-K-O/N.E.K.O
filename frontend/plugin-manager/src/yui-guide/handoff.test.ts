@@ -2,8 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hasPendingTutorialHandoff } from '../tutorialBootstrap'
 import { PluginDashboardGuideRuntime, initPluginDashboardYuiGuideRuntime } from '../yui-guide-runtime'
-import { HANDOFF_STORAGE_KEY, GUIDE_EVENTS } from '../../../shared-yui-guide/protocol'
-import { createGuideOpener } from '../../../shared-yui-guide/opener'
+import { HANDOFF_STORAGE_KEY, GUIDE_EVENTS } from '@neko/shared-yui-guide/protocol'
+import { createGuideOpener } from '@neko/shared-yui-guide/opener'
 
 const token = {
   token_version: 1, flow_id: 'guide', target_page: 'plugin_dashboard', consumed: false,

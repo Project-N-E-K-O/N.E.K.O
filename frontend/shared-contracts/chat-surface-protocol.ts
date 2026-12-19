@@ -120,6 +120,7 @@ export type ChatSurfaceCommandKind = typeof CHAT_SURFACE_COMMAND_KINDS[number];
 
 export const CHAT_RENDERER_COMMAND_KINDS = Object.freeze([
   'probe-tutorial-active',
+  'capture-composer-screenshot',
   'compat-fade-out',
   'compat-fade-in',
   'focus-input',
@@ -135,7 +136,8 @@ export type ChatRendererCommandKind = typeof CHAT_RENDERER_COMMAND_KINDS[number]
 export type ChatRendererCommand = { requestId: string } & (
   | { kind: 'compat-fade-in' | 'compat-fade-out'; durationMs?: number }
   | { kind: 'probe-tutorial-active' | 'focus-input' }
-  | { kind: 'toggle-minimize'; onlyIfCollapsed?: boolean }
+  | { kind: 'capture-composer-screenshot'; frameToken: string; documentId: string }
+  | { kind: 'toggle-minimize'; onlyIfCollapsed?: boolean; frameToken?: string; documentId?: string }
   | { kind: 'select-galgame-option'; optionIndex: number }
   | {
       kind: 'toggle-voice-session' | 'toggle-screen-share' | 'trigger-screenshot' | 'toggle-mic-mute';

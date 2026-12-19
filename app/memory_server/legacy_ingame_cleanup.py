@@ -167,7 +167,7 @@ def _save_marker(directory: Path, marker: dict) -> None:
         atomic_write_json(target, marker, ensure_ascii=False, indent=2)
 
 
-async def _publish_marker(name: str) -> bool:
+async def _publish_marker(name: str, capture_domain: str | None) -> bool:
     """Publish ``maintenance.legacyIngameCleanup = 1`` into ``long_term_portable.json``."""
     directory = _directory(name)
     state_path = directory / "long_term_portable.json"
@@ -197,9 +197,9 @@ async def _publish_marker(name: str) -> bool:
             atomic_write_json(state_path, state, ensure_ascii=False, indent=2)
 
     from memory.recent import _await_recent_mutation_to_completion
-    from .long_term_sync import queue_capture_after_extraction
+    from .long_term_sync import aqueue_capture_after_extraction
 
-    queue_capture_after_extraction(name)
+    await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
     async with runtime.fact_store._get_persist_alock(name):
         await _await_recent_mutation_to_completion(_save)
     return True
@@ -209,6 +209,7 @@ async def _owe_until_confirmed(
     name: str,
     directory: Path,
     *,
+    capture_domain: str | None,
     local_ver: int | None = None,
 ) -> bool:
     """Re-queue sync capture until confirmed remote snapshot reaches local version.
@@ -232,7 +233,7 @@ async def _owe_until_confirmed(
     remote_val = confirmed.get(legacy_ingame_cleanup.MAINTENANCE_KEY)
     remote = remote_val if type(remote_val) is int else 0
     if remote < local:
-        long_term_sync.queue_capture_after_extraction(name)
+        await long_term_sync.aqueue_capture_after_extraction(name, expected_domain=capture_domain)
         return False
     return True
 
@@ -1209,7 +1210,9 @@ def _build_initial_marker(
     }
 
 
-async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> dict | None:
+async def _prepare_marker_locked(
+    name: str, directory: Path, *, still_idle, capture_domain: str | None,
+) -> dict | None:
     """Prepare or refresh cleanup ledger under ``_get_cleanup_alock(name)``.
 
     Checks the stat-based steady-state signature before parsing
@@ -1226,6 +1229,7 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
                 cached["remote_confirmed"] = await _owe_until_confirmed(
                     name,
                     directory,
+                    capture_domain=capture_domain,
                     local_ver=int(cached.get("local_version") or legacy_ingame_cleanup.VERSION),
                 )
             prune_due = cached.get("prune_due_at")
@@ -1250,8 +1254,8 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
         if not cands:
             marker = _build_initial_marker(cutoff_at, [], stage="done", finished_at=cutoff_at)
             await asyncio.to_thread(_save_marker, directory, marker)
-            await _publish_marker(name)
-            await _owe_until_confirmed(name, directory, local_ver=legacy_ingame_cleanup.VERSION)
+            await _publish_marker(name, capture_domain)
+            await _owe_until_confirmed(name, directory, capture_domain=capture_domain, local_ver=legacy_ingame_cleanup.VERSION)
             _CLEAN_SIGNATURES.pop(name, None)
             logger.info(f"[LegacyIngameCleanup] {name}: 无存量候选事实，直接完成标记")
             return marker
@@ -1294,8 +1298,8 @@ async def _prepare_marker_locked(name: str, directory: Path, *, still_idle) -> d
                 }
             return None
 
-        await _publish_marker(name)
-        remote_confirmed = await _owe_until_confirmed(name, directory, local_ver=local_ver)
+        await _publish_marker(name, capture_domain)
+        remote_confirmed = await _owe_until_confirmed(name, directory, capture_domain=capture_domain, local_ver=local_ver)
         if not organizer.allowed(name):
             return None
 
@@ -1678,11 +1682,18 @@ def _group_failure_key(rows: list[dict]) -> str:
 
 async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
     """Execute one resumable cleanup pass using per-character serialization and restore epochs."""
+    from services.chat_sync.writer import WriterBusy
+    from .long_term_sync import begin_maintenance_capture
+
+    try:
+        capture_domain = await begin_maintenance_capture(name)
+    except WriterBusy:
+        return None  # Retry the whole pass next idle round, before changing its ledger.
     directory = _directory(name)
 
     async with _get_cleanup_alock(name):
         run_epoch = _current_restore_epoch(name)
-        marker = await _prepare_marker_locked(name, directory, still_idle=still_idle)
+        marker = await _prepare_marker_locked(name, directory, still_idle=still_idle, capture_domain=capture_domain)
         if marker is None:
             return None
         if marker.get("version") == legacy_ingame_cleanup.VERSION and marker.get("stage") == "done":
@@ -1749,9 +1760,9 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     if not still_idle():
                         await asyncio.to_thread(_save_marker, directory, marker)
                         if mutated_this_run:
-                            from .long_term_sync import queue_capture_after_extraction
+                            from .long_term_sync import aqueue_capture_after_extraction
 
-                            queue_capture_after_extraction(name)
+                            await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
                         return None
                     if retry_revalidate:
                         retry_revalidate = False
@@ -1791,9 +1802,9 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     if not still_idle():
                         await asyncio.to_thread(_save_marker, directory, marker)
                         if mutated_this_run:
-                            from .long_term_sync import queue_capture_after_extraction
+                            from .long_term_sync import aqueue_capture_after_extraction
 
-                            queue_capture_after_extraction(name)
+                            await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
                         return None
 
                     archived_list: list = marker.setdefault("archived", [])
@@ -1847,9 +1858,9 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                     if not still_idle():
                         await asyncio.to_thread(_save_marker, directory, marker)
                         if mutated_this_run:
-                            from .long_term_sync import queue_capture_after_extraction
+                            from .long_term_sync import aqueue_capture_after_extraction
 
-                            queue_capture_after_extraction(name)
+                            await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
                         return None
 
                     group_failures.pop(fail_key, None)
@@ -1935,9 +1946,9 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
                 return None
             if any_retryable_failed:
                 if mutated_this_run:
-                    from .long_term_sync import queue_capture_after_extraction
+                    from .long_term_sync import aqueue_capture_after_extraction
 
-                    queue_capture_after_extraction(name)
+                    await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
                 return None
 
     async with _get_cleanup_alock(name):
@@ -1962,12 +1973,12 @@ async def _run_serialized(name: str, *, still_idle=lambda: True) -> dict | None:
             directory,
             finished_at=marker.get("finishedAt"),
         )
-        published = await _publish_marker(name)
-        await _owe_until_confirmed(name, directory, local_ver=legacy_ingame_cleanup.VERSION)
+        published = await _publish_marker(name, capture_domain)
+        await _owe_until_confirmed(name, directory, capture_domain=capture_domain, local_ver=legacy_ingame_cleanup.VERSION)
         if mutated_this_run and not published:
-            from .long_term_sync import queue_capture_after_extraction
+            from .long_term_sync import aqueue_capture_after_extraction
 
-            queue_capture_after_extraction(name)
+            await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
         # Leave steady-state cache invalid until the next clean idle scan confirms
         # zero arrivals landed while judge/merge calls were awaited.
         _CLEAN_SIGNATURES.pop(name, None)
@@ -2008,6 +2019,9 @@ async def restore(name: str) -> dict[str, int]:
     For byte-for-byte disk recovery, replace the character directory manually
     from ``backups/legacy-ingame-cleanup-<ts>/``.
     """
+    from .long_term_sync import begin_maintenance_capture
+
+    capture_domain = await begin_maintenance_capture(name)
     async with _get_cleanup_alock(name):
         _RESTORE_EPOCHS[name] = _RESTORE_EPOCHS.get(name, 0) + 1
         clear_steady_state_cache(name)
@@ -2111,11 +2125,11 @@ async def restore(name: str) -> dict[str, int]:
                 marker["finishedAt"] = datetime.now().isoformat()
 
             from memory.hybrid_recall import _invalidate_pool_cache
-            from .long_term_sync import queue_capture_after_extraction
+            from .long_term_sync import aqueue_capture_after_extraction
 
             _invalidate_pool_cache()
             if added or removed_cards or reconciled or revived_orig_ids:
-                queue_capture_after_extraction(name)
+                await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
             await asyncio.to_thread(_save_marker, directory, marker)
 
         return {

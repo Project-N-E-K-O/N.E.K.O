@@ -327,7 +327,7 @@ function lintScrollbars() {
 const MOCK = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'plan-selfcheck.json'), 'utf8')).find((item) => item.mock).mock; } catch (_) { return {}; } })();
 
 async function lintPage(theme) {
-  const { chromium } = require(path.join(ROOT, 'frontend/plugin-manager/node_modules/playwright'));
+  const { chromium } = require('./playwright.cjs');
   const seedAll = JSON.parse(fs.readFileSync(path.join(__dirname, 'ls-seed.json'), 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--mute-audio'] });
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN', colorScheme: theme });

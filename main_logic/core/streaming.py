@@ -22,7 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 import asyncio
 import json
 import time
-from .session_records import INPUT_DISPATCH_DEFERRED
+from .session_records import INPUT_DISPATCH_DEFERRED, SessionIdentity
 from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
@@ -1015,6 +1015,7 @@ class StreamingMixin:
                 return
         
         defer_pending_flush = False
+        stream_owner = SessionIdentity.capture(self) if input_type in _TEXT_SESSION_INPUT_TYPES else None
         try:
             validated_one_shot_image_b64 = None
             is_sticker_msg = self._is_sticker_stream_message(message)
@@ -1723,6 +1724,7 @@ class StreamingMixin:
                                 expression.attach(stream_text_kwargs, role_reader)
                             # No await before the following call: this captures the actual client receiving this turn.
                             reply_turn.session = self.session
+                            stream_owner = SessionIdentity.capture(self, reply_turn.session)
                             if is_chat_input_source(message_source):
                                 from main_logic.reply_tail import reply_tail_registry
 
@@ -1961,12 +1963,17 @@ class StreamingMixin:
                     return
 
         except web_exceptions.ConnectionClosedError as e:
+            # A retired client may surface its close after the replacement has
+            # already taken over, including while sending the diagnostic.
+            if stream_owner is None or not stream_owner.is_current(self):
+                return
             logger.error(f"💥 Stream: Error sending data to session: {e}")
             if '1011' in str(e):
                 await self.send_status(json.dumps({"code": "ERROR_1011_MIC_CHECK"}))
-            if '1007' in str(e):
+            if '1007' in str(e) and stream_owner.is_current(self):
                 await self.send_status(json.dumps({"code": "ERROR_1007_ARREARS"}))
-            await self.disconnected_by_server()
+            if stream_owner.is_current(self):
+                await self.disconnected_by_server(expected_session=stream_owner.session)
             return
         except Exception as e:
             error_message = f"Stream: Error sending data to session: {e}"

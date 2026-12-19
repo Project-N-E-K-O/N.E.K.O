@@ -11,8 +11,11 @@ const {
     loadDomainSourcesManifest,
     readMigratedPartSource,
 } = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
+const { readAvatarPartSource, bindAvatarCallbacks } = require(path.join(PROJECT_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 const MIGRATED_FILES = loadDomainSourcesManifest({ repoRoot: PROJECT_ROOT }).files;
-const read = (rel) => Object.prototype.hasOwnProperty.call(MIGRATED_FILES, rel)
+const read = (rel) => rel.startsWith('static/avatar/avatar-ui-buttons/')
+    ? readAvatarPartSource(rel, { repoRoot: PROJECT_ROOT })
+    : Object.prototype.hasOwnProperty.call(MIGRATED_FILES, rel)
     ? readMigratedPartSource(rel, { repoRoot: PROJECT_ROOT, transpile: true })
     : fs.readFileSync(path.join(PROJECT_ROOT, ...rel.split('/')), 'utf8');
 
@@ -2165,6 +2168,7 @@ test('猫形态游乐场与音效淡出：Pet 定时器驱动时走 requestPaced
     assert.ok(pgStart > 0 && pgEnd > pgStart);
     let pgSteps = 0;
     sb.sandbox._stepNekoIdleCat1PlaygroundPhysics = () => { pgSteps += 1; };
+    bindAvatarCallbacks(sb.sandbox);
     sb.load(pgSrc.slice(pgStart, pgEnd), 'idle-playground-physics.js');
     const pgBtn = { __nekoIdleCat1PlaygroundDropState: { active: true, released: false, frame: 0, token: 1, lastTickAt: 0 } };
     sb.sandbox._startNekoIdleCat1PlaygroundPhysics(pgBtn);

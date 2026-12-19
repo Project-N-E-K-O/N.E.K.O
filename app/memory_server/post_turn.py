@@ -436,9 +436,15 @@ async def _run_post_turn_signals(
             if getattr(message, 'type', '') == 'human'
         ]
         try:
-            await runtime.fact_store.extract_facts(
+            from .extraction_handoff import begin_extraction
+            store = runtime.fact_store
+            handoff = await begin_extraction(store, lanlan_name)
+            await store.extract_facts(
                 user_messages, lanlan_name, conversation_at=conversation_at,
+                **({'handoff': handoff} if handoff else {}),
             )
+            if handoff is not None:
+                await handoff.schedule()
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 

@@ -1,6 +1,6 @@
 import { act, render, waitFor } from '@testing-library/react';
 import App from '../App';
-import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from '../chat-copy';
+import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { parseChatMessage } from '../message-schema';
 
 describe('compact speech and captions', () => {

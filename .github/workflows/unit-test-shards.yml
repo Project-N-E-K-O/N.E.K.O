@@ -227,14 +227,11 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/react-neko-chat/package-lock.json
+          cache-dependency-path: package-lock.json
 
-      # The click-guide / VRM / Live2D emotion suites below load jsdom through
-      # createRequire(frontend/react-neko-chat/package.json), so they need that
-      # package's node_modules. The react-neko-chat job in unit-tests.yml used to
-      # install it before running them.
-      - name: Install react-neko-chat dependencies
-        working-directory: frontend/react-neko-chat
+      # The click-guide, VRM and Live2D suites resolve jsdom from the React
+      # workspace. Install the locked workspace tree before any Node tests.
+      - name: Install frontend dependencies
         run: npm ci
 
       - name: Run frontend contract tests
@@ -332,13 +329,13 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/app-shell/package-lock.json
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
 
       - name: Build app-shell bundles
-        working-directory: frontend/app-shell
-        run: |
-          npm ci
-          npm run build
+        run: npm run build --workspace=frontend/app-shell
 
       - name: Install locked browser test dependencies
         run: |
@@ -396,14 +393,14 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/app-shell/package-lock.json
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
 
       # The page loads its scripts from static/dist/app-shell, which is not in the repository.
       - name: Build app-shell bundles
-        working-directory: frontend/app-shell
-        run: |
-          npm ci
-          npm run build
+        run: npm run build --workspace=frontend/app-shell
 
       - name: Install locked browser test dependencies
         run: |
@@ -453,13 +450,13 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/app-shell/package-lock.json
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
 
       - name: Build app-shell bundles
-        working-directory: frontend/app-shell
-        run: |
-          npm ci
-          npm run build
+        run: npm run build --workspace=frontend/app-shell
 
       - name: Install locked browser test dependencies
         run: |
@@ -530,19 +527,19 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
 
       # The pages load scripts from static/dist/app-shell, which is not in the repository.
       - name: Build app-shell bundles
-        working-directory: frontend/app-shell
-        run: |
-          npm ci
-          npm run build
+        run: npm run build --workspace=frontend/app-shell
 
-      - name: Install Playwright
-        # 版本跟着 package-lock 里的 @playwright/test 走，不写死：npm ci 与
-        # npx --no-install 读的是同一份 node_modules，不会对不上。
-        working-directory: frontend/plugin-manager
-        run: npm ci --no-audit --no-fund
+      - name: Resolve the Playwright version used by the plugin manager
+        run: |
+          node -e "console.log('NEKO_TEST_PLAYWRIGHT_MODULE=' + require.resolve('@playwright/test', { paths: ['frontend/plugin-manager'] }))" >> "$GITHUB_ENV"
 
       - name: Install Chromium for Playwright
         uses: ./.github/actions/install-playwright-chromium
@@ -551,30 +548,24 @@ jobs:
         # cache save.
         timeout-minutes: 9
         with:
-          playwright: npx --no-install playwright
-          working-directory: frontend/plugin-manager
+          playwright: npx --no-install --workspace=frontend/plugin-manager playwright
 
       - name: Run actual remote voice manager page
         env:
-          NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/remote-voice-chromium
         run: node tests/frontend/remote_voice_manager_browser.cjs
 
       - name: Run actual voice preview cancellation page
         env:
-          NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/voice-preview-chromium
         run: node tests/frontend/voice_preview_browser.cjs
 
       - name: Run actual prepared overwrite recovery page
         env:
-          NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/voice-recovery-chromium
         run: node tests/frontend/voice_recovery_browser.cjs
 
       - name: Run UI palette contrast check
-        env:
-          NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
         run: node docs/design/ui-overhaul/tools/palette-check.cjs
 
       - name: Retain remote voice Chromium diagnostics
@@ -632,15 +623,20 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
 
-      # The pages load scripts from static/dist/app-shell, which is not in the repository.
-      - name: Build app-shell bundles
-        working-directory: frontend/app-shell
+      - name: Install frontend dependencies
         shell: pwsh
         run: |
           npm ci
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed ($LASTEXITCODE)." }
-          npm run build
+
+      # The pages load scripts from static/dist/app-shell, which is not in the repository.
+      - name: Build app-shell bundles
+        shell: pwsh
+        run: |
+          npm run build --workspace=frontend/app-shell
           if ($LASTEXITCODE -ne 0) { throw "App-shell build failed ($LASTEXITCODE)." }
 
       - name: Install isolated fixed Electron test runtime

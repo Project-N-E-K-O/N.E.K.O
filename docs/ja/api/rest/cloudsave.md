@@ -92,6 +92,8 @@ Content-Type: application/json
 
 キャラクターにアクティブセッションがあり、`force` が true でない場合、HTTP `409`、コード `ACTIVE_SESSION_BLOCKED`、`can_force: true` が返ります。`force: true` では、サーバーがセッションを終了し、メモリサーバーハンドルを解放してからインポートします。
 
+書き込みの直前に同名のローカルキャラクターを再確認します。処理中に同名のキャラクターが作成、削除、置換された場合は HTTP `409` と `LOCAL_CHARACTER_CHANGED` が返ります。新しいセッションが始まった場合もインポートを中止します。強制切断中に新しいセッションに切り替わった場合はそのセッションを保持し、HTTP `503` と `SESSION_TERMINATE_FAILED` を返します。一覧を更新してから再試行してください。
+
 インポート後はキャラクター設定を再読み込みし、メモリサーバーにも再読み込みを要求します。失敗時は操作バックアップからの復元を試み、HTTP `500`、コード `LOCAL_RELOAD_FAILED_ROLLED_BACK`、ロールバック結果を返します。成功時は `detail`、`backup_path`、`sync_backend`、`steam_autocloud` が含まれます。
 
 ## エラー

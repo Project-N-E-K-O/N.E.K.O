@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
-const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
+const { extractFunctionSource, readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 
 const JOURNEY_PATH = 'idle-journey-and-presentation.js';
 
@@ -100,10 +100,8 @@ test('small_move capability check is pure while actual start owns hover preparat
         },
     });
 
-    vm.runInContext(sourceBetween(
-        'function _pauseNekoIdleCat1JourneyForGravity',
-        'function _getNekoIdleCurrentLanlanName'
-    ), context, { filename: JOURNEY_PATH });
+    vm.runInContext(extractFunctionSource(readAvatarPartSource(JOURNEY_PATH),
+        '_pauseNekoIdleCat1JourneyForGravity'), context, { filename: JOURNEY_PATH });
     vm.runInContext(sourceBetween(
         'function _prepareNekoIdleCat1PairMoveStart',
         'function _finishNekoIdleCat1PairMove'

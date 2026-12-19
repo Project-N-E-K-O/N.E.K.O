@@ -696,6 +696,65 @@ def _write_facts_json(tmp_path, name: str, rows: list) -> str:
     return path
 
 
+@pytest.mark.asyncio
+async def test_save_facts_signal_merge_keeps_same_id_private_fact_pending(tmp_path):
+    from memory.scopes import MemorySubject
+
+    store, _ = _make_fact_store(tmp_path)
+    private = dict(id="shared", text="Tea", entity="master", importance=7, signal_processed=False)
+    group = dict(private, **MemorySubject.group_chat("qq", "42").as_entry_fields())
+    path = _write_facts_json(tmp_path, "小天", [private, dict(group, signal_processed=True)])
+    store._facts["小天"] = [private, group]
+    await store.asave_facts("小天")
+
+    with open(path, encoding="utf-8") as fh:
+        assert [row["signal_processed"] for row in json.load(fh)] == [False, True]
+    store._facts.clear()
+    store._aload_signal_targets = AsyncMock(return_value=[{"id": "r1"}])
+    store._allm_detect_signals = AsyncMock(return_value=[])
+    assert await store.adetect_pending_signals("小天") == ([], ["shared"])
+    store._allm_detect_signals.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("disk", "cached", "matches"), [
+    ({"scope": ""}, {}, False),
+    ({}, {"subject_kind": "", "subject_id": "", "scope": ""}, False),
+    ({"entity": "neko"}, {"entity": "master"}, False),
+    ({"id": True}, {"id": 1}, False),
+    ({"id": 1}, {"id": 1.0}, False),
+    ({"id": "1"}, {"id": 1}, False),
+    ({}, {"entity": "master"}, True),
+    ({"entity": "user"}, {"entity": "master"}, True),
+    ({"entity": "ai"}, {"entity": "neko"}, True),
+    ({}, {"entity": "neko"}, False),
+])
+def test_save_facts_signal_merge_uses_only_matching_identities(tmp_path, disk, cached, matches):
+    store, _ = _make_fact_store(tmp_path)
+    path = _write_facts_json(tmp_path, "小天", [{"id": "shared", "signal_processed": True, **disk}])
+    store._facts["小天"] = [{"id": "shared", "signal_processed": False, **cached}]
+    store.save_facts("小天")
+    with open(path, encoding="utf-8") as fh:
+        assert json.load(fh)[0]["signal_processed"] is matches
+
+
+@pytest.mark.parametrize("other_source", ["user_observation", "ai_disclosure"])
+def test_save_facts_signal_merge_reopens_only_the_upgraded_disclosure(tmp_path, other_source):
+    from memory.scopes import MemorySubject
+
+    store, _ = _make_fact_store(tmp_path)
+    private = dict(id="shared", entity="master", source="ai_disclosure", signal_processed=True)
+    group = dict(private, source=other_source, **MemorySubject.group_chat("qq", "42").as_entry_fields())
+    path = _write_facts_json(tmp_path, "小天", [private, group])
+    upgraded = dict(private, source="user_observation", signal_processed=False)
+    upgraded[store._SIGNAL_RESET_PENDING] = True
+    store._facts["小天"] = [upgraded, dict(group, signal_processed=False)]
+    store.save_facts("小天")
+    with open(path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert [row["signal_processed"] for row in saved] == [False, True]
+    assert all(store._SIGNAL_RESET_PENDING not in row for row in saved)
+
+
 def test_recheck_manual_sync_methods_survive_non_dict_dirty_rows(tmp_path):
     store, _cm = _make_fact_store(tmp_path)
     dirty_rows = [

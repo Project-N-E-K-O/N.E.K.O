@@ -482,12 +482,25 @@ async def reload_memory_components(
     }
     async with _reload_lock:
         logger.info("[MemoryServer] 开始重新加载记忆组件配置...")
-        if requested_resume_names:
-            from . import routes
-            for name in requested_resume_names:
-                routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
+            fact_state = _resolve_shared_state(
+                fact_store, FactStoreSharedState, _store_state_container.facts,
+            )
+            persona_state = _resolve_shared_state(
+                persona_manager, PersonaSharedState, _store_state_container.persona,
+            )
+            if requested_resume_names:
+                from . import routes
+
+                # Main already published the replacement. Keep the shared locks,
+                # but drop this name's previous views even if rebuilding fails.
+                # Otherwise the next sweep writes old cached rows under the new ID.
+                for name in requested_resume_names:
+                    routes._replace_locale_identity(name)
+                    fact_state.facts.pop(name, None)
+                    persona_state.personas.pop(name, None)
+
             from utils.config_manager import read_cache
 
             read_cache.invalidate()
@@ -508,11 +521,7 @@ async def reload_memory_components(
             new_facts = _construct_with_shared_state(
                 FactStore,
                 time_indexed_memory=new_time,
-                shared_state=_resolve_shared_state(
-                    fact_store,
-                    FactStoreSharedState,
-                    _store_state_container.facts,
-                ),
+                shared_state=fact_state,
             )
             # Reuse EventLog (retain per-character lock dict across reload),
             # but rebuild Reconciler so handlers point to new managers.
@@ -520,11 +529,7 @@ async def reload_memory_components(
             new_persona = _construct_with_shared_state(
                 PersonaManager,
                 event_log=new_event_log,
-                shared_state=_resolve_shared_state(
-                    persona_manager,
-                    PersonaSharedState,
-                    _store_state_container.persona,
-                ),
+                shared_state=persona_state,
             )
             new_reflection = _construct_with_shared_state(
                 ReflectionEngine,
@@ -831,6 +836,17 @@ async def release_character_resources(
             return await _fail_release(
                 "timed out draining admitted character writes", 503,
             )
+        # Retirement closes periodic admission even for non-holding releases.
+        # Never wait for an old worker under the settle or reload lock.
+        try:
+            periodic_drained = await lifecycle_gate.wait_for_periodic_writes(
+                lanlan_name, deadline,
+            )
+        except asyncio.CancelledError:
+            await _fail_release("cancelled draining periodic character writes", 503)
+            raise
+        if not periodic_drained:
+            return await _fail_release("timed out draining periodic character writes", 503)
         # Bind the same object: _get_settle_lock is a function; separate acquire/release calls risk
         # different instances (tests sometimes patch it to return fresh locks).
         settle_lock = _get_settle_lock(lanlan_name)

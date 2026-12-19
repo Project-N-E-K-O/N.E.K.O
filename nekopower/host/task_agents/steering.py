@@ -1076,11 +1076,15 @@ class SteeringMixin:
         kept = await self._ledger.get_session(session_id)
         if kept is None:
             raise LookupError(f"session not found: {session_id}")
-        source_dir = self._session_dir_of(kept)
+        # Match regular forks even if a previous built-in transcript remains.
+        unsupported = "read-only side-ask fork is only supported in the built-in runtime"
+        if self._runtimes.capabilities(kept.runtime).owns_transcript:
+            raise RuntimeError(unsupported)
+        source_dir = await asyncio.to_thread(self._session_dir_of, kept)
         has_record = await asyncio.to_thread(_in_builtin, source_dir)
         if not has_record:
             if await asyncio.to_thread(_in_dsh, source_dir):
-                raise RuntimeError("read-only side-ask fork is only supported in the built-in runtime")
+                raise RuntimeError(unsupported)
             raise LookupError(f"session has no readable transcript: {session_id}")
 
         choice = await self.session_model(kept, record=False)

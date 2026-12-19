@@ -69,7 +69,7 @@ def test_settings_window_route_is_registered_before_the_character_fallback():
 def test_settings_window_route_sends_the_marker_header_the_shell_checks():
     tree = _module()
     # The shell compares the header name case-insensitively and the value exactly
-    # (lanlan_frd src/main/settings-web-bridge.js).
+    # (lanlan_frd src/main/settings/settings-web-bridge.js).
     assert _module_constant(tree, "SETTINGS_WINDOW_PAGE_HEADER").lower() == "x-neko-page"
     assert _module_constant(tree, "SETTINGS_WINDOW_PAGE_MARKER") == "settings-window"
 
