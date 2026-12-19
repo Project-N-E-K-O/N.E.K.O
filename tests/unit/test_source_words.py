@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,7 @@ def test_every_word_of_a_syntax_tree_is_in_the_text():
 @pytest.mark.parametrize(
     "source",
     [
-        "x = 'some_' 'word\u0301'\n",  # composing the accent would change the d before it
+        "x = 'some_' 'word\u0323'\n",  # NFKC would compose the d and the dot below into one letter
         "x = f\"{g('some_' 'word')}\"\n",
         "x = \"\"\"some_\"\"\" 'word'\n",
         "x = '' 'some_' '' \"word\" ''\n",
@@ -89,6 +90,14 @@ def test_every_word_of_a_syntax_tree_is_in_the_text():
 def test_a_string_is_found_beside_what_could_throw_the_text_off(source):
     ast.parse(source)
     assert may_name(source, "some_word")
+
+
+def test_a_string_is_not_normalised_before_it_is_searched():
+    source = "url = '/query_me' 'mory\u0301'\n"
+    value = ast.parse(source).body[0].value.value
+    assert "/query_memory" in value
+    assert "/query_memory" not in unicodedata.normalize("NFKC", value)
+    assert _files_with_url_literal({"client.py": source}, "/query_memory") == {"client.py"}
 
 
 def test_a_normalised_name_is_found_between_quotes_and_comment_signs():
