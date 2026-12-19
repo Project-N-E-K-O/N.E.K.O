@@ -27,6 +27,12 @@ export type HostedAction = {
 
 export type HostedApi = {
   display: PluginDisplayApi
+  /**
+   * Run one of the actions this surface exposes. The call ends at the entry's
+   * own timeout (300 s when it declares none) or after `timeoutMs` (default
+   * 315000), whichever comes first. Pass `timeoutMs` for an entry that may run
+   * longer, or to give up earlier.
+   */
   call: (actionId: string, args?: Record<string, any>, options?: { timeoutMs?: number; signal?: AbortSignal; userInitiated?: boolean }) => Promise<any>
   /**
    * Parse a user-selected PDF/DOCX. The host asks the user first; calls made

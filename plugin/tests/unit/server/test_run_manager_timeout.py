@@ -9,6 +9,34 @@ from plugin.core.responses import fail
 from plugin.runs import manager, trigger_service
 
 
+def test_an_entry_without_a_timeout_has_the_same_limit_whoever_calls_it(monkeypatch) -> None:
+    """The user's click and the Agent's call of one entry must not end at different times."""
+    from main_routers import plugin_card_router
+    from nekopower.host import plugin_runs
+    from plugin.server.application.plugins import ui_query_service
+
+    handler = SimpleNamespace(
+        meta=SimpleNamespace(event_type="plugin_entry", id="render", timeout=None, extra={}, metadata={})
+    )
+    monkeypatch.setattr(
+        trigger_service.state, "get_event_handlers_snapshot_cached", lambda **_kwargs: {"demo.render": handler}
+    )
+
+    # The Agent reads ``timeout: null`` in the listing and sends that on; the run's own limit ends it.
+    listed = plugin_runs.resolve_entry_timeout({"entries": [{"id": "render", "timeout": None}]}, "render", 1.0)
+    agent = manager._resolve_run_execution_timeout(
+        {"_ctx": {"entry_timeout": listed}}, plugin_id="demo", entry_id="render"
+    )
+    button = trigger_service.resolve_entry_execution_timeout(
+        "demo", "render", trigger_service.PLUGIN_EXECUTION_TIMEOUT
+    )
+    panel = ui_query_service._resolve_hosted_entry_timeout("demo", "render")
+
+    assert agent == button == panel == 300.0
+    # The card's proxy must outlast the entry, or its answer at the limit is lost.
+    assert plugin_card_router._CARD_ACTION_TIMEOUT.read > panel
+
+
 def test_resolve_run_execution_timeout_uses_ctx_entry_timeout(
     monkeypatch,
 ) -> None:

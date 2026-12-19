@@ -252,6 +252,29 @@ describe('HTML card buttons', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('插件服务不可用。'));
   });
 
+  it('waits for an entry without its own timeout as long as the entry may run', async () => {
+    const fetch = vi.fn((_url: string, request: RequestInit) => new Promise((_resolve, reject) => {
+      request.signal!.addEventListener('abort', () => reject(request.signal!.reason));
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const { container } = render(<HtmlCardBlock block={block} />);
+    const button = await buttonIn(container);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(button);
+      await act(async () => { await vi.advanceTimersByTimeAsync(310000); });
+      expect(fetch.mock.calls[0][1].signal!.aborted).toBe(false);
+      expect(button.disabled).toBe(true);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(fetch.mock.calls[0][1].signal!.aborted).toBe(true);
+      expect(screen.getByRole('status')).toHaveTextContent('Request timed out; the action may have completed.');
+      expect(button.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('cancels pending requests when the card is unmounted', async () => {
     const fetch = vi.fn((_url: string, _request: RequestInit) => new Promise(() => {}));
     vi.stubGlobal('fetch', fetch);

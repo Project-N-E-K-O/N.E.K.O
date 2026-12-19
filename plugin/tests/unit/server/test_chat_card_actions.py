@@ -188,6 +188,24 @@ def test_view_action_through_same_origin_proxy_survives_outer_disconnect(monkeyp
                                    "operation": "update", "html": "Finished"}
 
 
+def test_card_proxy_waits_longer_than_an_entry_without_a_timeout_may_run(monkeypatch):
+    from main_routers import plugin_card_router as proxy
+    from plugin import settings
+
+    waited = []
+
+    class Client:
+        async def post(self, url, *, json, timeout):
+            waited.append(timeout)
+            return httpx.Response(200, json={"result": {}})
+
+    monkeypatch.setattr(proxy, "resolve_user_plugin_base", lambda: "http://127.0.0.1:48916")
+    monkeypatch.setattr(proxy, "get_internal_http_client", Client)
+    request = proxy.CardActionRequest(card_id="one", target_lanlan="Alice")
+    assert asyncio.run(proxy.card_action("demo", "finish", request)).status_code == 200
+    assert waited[0].read > settings.PLUGIN_EXECUTION_TIMEOUT
+
+
 def test_real_plugin_host_lists_actions_without_running_context(tmp_path):
     from plugin.core.host import PluginProcessHost
 

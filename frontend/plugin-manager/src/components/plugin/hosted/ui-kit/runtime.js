@@ -2012,10 +2012,16 @@ function createHostedAbortError() {
   error.name = 'AbortError';
   return error;
 }
+// An entry without a timeout of its own may run for 300 s (PLUGIN_EXECUTION_TIMEOUT).
+// The panel waits a little longer, so the answer at that limit still arrives.
+const HOSTED_CALL_TIMEOUT_MS = 315000;
+const HOSTED_REQUEST_TIMEOUT_MS = 30000;
 function requestHost(method, payload, options) {
   const requestId = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const requestedTimeoutMs = Number(options && options.timeoutMs);
-  const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ? requestedTimeoutMs : 30000;
+  const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+    ? requestedTimeoutMs
+    : method === 'call' ? HOSTED_CALL_TIMEOUT_MS : HOSTED_REQUEST_TIMEOUT_MS;
   const signal = options && options.signal;
   if (signal && signal.aborted) return Promise.reject(createHostedAbortError());
   return new Promise((resolve, reject) => {
