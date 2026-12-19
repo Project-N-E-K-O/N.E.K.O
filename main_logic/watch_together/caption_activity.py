@@ -48,6 +48,11 @@ def _terms(text: str) -> set[str]:
 _ADJACENT_GAP_S = .5
 
 
+def _same_native_line(previous: Cue | None, cue: Cue) -> bool:
+    return (previous is not None and cue.end_s is not None
+            and previous.end_s == cue.start_s and previous.text == cue.text)
+
+
 def _awaiting_reveal(lines: tuple[Cue, ...]) -> bool:
     return (len(lines) >= 2 and sentence_end(lines[-2].text) == "question"
             and bool(suspended_answer(lines[-1].text)))
@@ -251,6 +256,15 @@ class _NativeCue:
     # A deferred pair needs a confirmed end before its first ordinary review.
     on_end: Literal["all", "highlight", "none", "deferred"] = "all"
 
+    def review_lines(self, lines: tuple[Cue, ...]) -> tuple[Cue, ...]:
+        # MediaSession folds a silent copy when the next cue arrives. While
+        # waiting, show the same deferred line just once. Keep the actual last
+        # cue and all setup indices intact for the original receipt.
+        if (self.status == "local" and self.on_end == "deferred" and self.confirm_after is None
+                and len(lines) >= 3 and lines[-1] is self.cue and _same_native_line(lines[-2], self.cue)):
+            return (*lines[:-2], self.cue)
+        return lines
+
 
 @dataclass(slots=True, eq=False, repr=False)
 class _Reading:
@@ -442,10 +456,7 @@ class CaptionActivity:
         # A track can split one uninterrupted line across many native
         # cue IDs. Reuse only a local miss or explicit abstention. A positive
         # verdict, timeout or superseded request never transfers.
-        identical = (
-            previous is not None and previous.end_s == result.start_s
-            and previous.text == result.text and result.end_s is not None
-        )
+        identical = _same_native_line(previous, result)
         if (identical and draft is not None and draft.cue is previous
                 and draft.status in ("local", "abstained") and draft.stamp == activity_stamp(self._manager)):
             # The previous ID ended without a gap. Its unspent turn belongs
@@ -484,8 +495,9 @@ class CaptionActivity:
             self._native = _NativeCue(result, activity_stamp(self._manager), continuation)
         else:
             self._last = (result.key, result.start_s)
+        visible = draft.review_lines(lines) if ended and draft is not None else lines
         return self._start(_Reading(
-            tuple(c.text for c in lines), lines, until_s, context=kind == "context",
+            tuple(c.text for c in visible), lines, until_s, context=kind == "context",
         ))
 
     def _start(self, reading: _Reading) -> asyncio.Task:
@@ -527,6 +539,10 @@ class CaptionActivity:
                 return
             self._native = replace(draft, cue=cue)
             if draft.status != "pending":
+                # Timing edits replace the physical cue. Revalidate a silent
+                # continuation against the original words and adjacency.
+                if draft.status == "local":
+                    self._media.mark_continuation(self._owner, cue)
                 return
 
         # Same words, revised end. Validate against the old media deadline.
@@ -599,9 +615,10 @@ class CaptionActivity:
             self._native = replace(draft, confirm_after=position)
             return
         # A frame without captions can fall between the lead-in and its answer.
-        # Leave the draft unspent until a real gap outlasts their adjacency.
+        # Keep the full media gap even at slow speeds. If the original window
+        # runs out, skip the fallback rather than preempting the answer.
         if (ended and cue.end_s is not None and position - cue.end_s <= _ADJACENT_GAP_S
-                and _awaiting_reveal(self._media.read(self._owner))):
+                and _awaiting_reveal(draft.review_lines(self._media.read(self._owner)))):
             return
         self.offer(cue, until_s=until_s, ended=ended)
 

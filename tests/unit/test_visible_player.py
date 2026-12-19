@@ -870,32 +870,117 @@ async def test_native_suspense_waits_for_the_reveal(player, duration, gap, quest
     assert item and p.host.claim(item) and p.host.receipt(item)
 
 
-@pytest.mark.parametrize("outcome", ["silence", "interrupted", "late"])
-async def test_unfinished_answer_keeps_only_the_original_window(player, outcome):
+def _timed_frames(p, rate):
+    def frame(pos, cue=None):
+        p.now = pos / rate - .25
+        p.send(pos, cue, "frame" if pos else "resume", rate=rate)
+    return frame
+
+
+@pytest.mark.parametrize("copies,retime,rate", [
+    (1, False, 1), (2, False, 1), (3, False, 1), (2, True, 1), (2, False, .5),
+])
+async def test_split_lead_waits_for_the_same_reveal(player, monkeypatch, copies, retime, rate):
+    p = player
+
+    async def abstain(**kw):
+        assert kw["before_request"]()
+        p.calls.append(kw["lines"])
+        kw["job"]["caption_outcome"] = "abstained"
+
+    monkeypatch.setattr(caption_reader, "review", abstain)
+    question, lead, answer = "盒里是什么？", "我想想……", "一个南瓜。"
+    frame = _timed_frames(p, rate)
+    for tick in range(6):
+        frame(tick / 4, dict(p.a, text=question, end=1.5))
+    for index in range(copies):
+        start = 1.5 + .5 * index
+        cue = dict(key=str(index + 2), text=lead, start=start, end=start + .5)
+        frame(start, cue)
+        if retime and index == copies - 1:
+            cue["end"] += .25
+        frame(start + .25, cue)
+        await asyncio.sleep(0)
+    frame(cue["end"])
+    await asyncio.sleep(0)
+    if rate == .5:
+        frame(cue["end"] + .25)
+    await asyncio.sleep(0)
+    reveal = cue["end"] + (.5 if rate == .5 else .25)
+    frame(reveal, dict(key="5", text=answer, start=reveal, end=reveal + 1))
+    await asyncio.sleep(0)
+    assert p.calls == [(question, lead, answer)]
+    assert p.budget.reviews == p.budget.attempts == 1 and p.budget.available(context=True)
+
+
+@pytest.mark.parametrize("change", ["edited", "separate", "prepared"])
+async def test_full_history_preserved_without_a_silent_continuation(player, change):
+    p = player
+    p.release.set()
+    question = dict(p.a, text="盒里是什么？")
+    first = dict(p.b, text="我想想……" if change != "prepared" else "OK")
+    p.send(0, question, "resume")
+    p.send(.5, first)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    if change == "prepared":
+        assert p.host.prepared and p.calls == [(question["text"], first["text"])]
+    if change == "separate":
+        p.send(1)
+    start = 1.25 if change == "separate" else 1
+    other = dict(first, key="3", start=start, end=start + .5)
+    p.send(start, other)
+    if change == "edited":
+        other = dict(other, text="一个南瓜。")
+        p.send(1.125, other)
+        p.send(1.25, other)
+    await asyncio.sleep(0)
+    if change == "prepared":
+        # A new reading, if admitted, must not inherit the earlier question's priority.
+        if len(p.calls) == 1:
+            return
+        assert not p.budget.available(context=True)
+    assert p.calls[-1] == (question["text"], first["text"], other["text"])
+
+
+@pytest.mark.parametrize("copies,outcome", [
+    (1, "silence"), (1, "interrupted"), (1, "late"), (2, "silence"), (3, "silence"),
+    (2, "interrupted"), (2, "late"), (2, "slow"),
+])
+async def test_unfinished_answer_keeps_only_the_original_window(player, copies, outcome):
     p = player
     p.release.set()
     question = dict(p.a, text="是哪一件？")
     lead = dict(p.b, text="就是这件……")
-    p.send(0, question, "resume")
-    p.send(.25, question)
-    p.send(.5, lead)
-    p.send(.75, lead)
-    for pos in (1, 1.25, 1.5):
-        p.send(pos)
+    frame = _timed_frames(p, .5 if outcome == "slow" else 1)
+    frame(0, question)
+    frame(.25, question)
+    for index in range(copies):
+        start = .5 + .5 * index
+        piece = dict(lead, key=str(index + 2), start=start, end=start + .5)
+        frame(start, piece)
+        frame(start + .25, piece)
+    end = start + .5
+    for pos in (end, end + .25, end + .5):
+        frame(pos)
         await asyncio.sleep(0)
         assert not p.calls
     if outcome == "interrupted":
         p.host.interrupt()
-    # At 2.0 the original deadline leaves less than the existing display reserve.
-    p.send(2 if outcome == "late" else 1.75)
+    # One second later the original deadline leaves less than the display reserve.
+    frame(end + (1 if outcome == "late" else .75))
     await asyncio.sleep(0)
-    p.send(2)
+    frame(end + 1)
     await asyncio.sleep(0)
     ordinary = outcome == "silence"
     assert p.calls == ([(question["text"], lead["text"])] if ordinary else [])
     assert p.budget.attempts == int(ordinary)
     assert p.budget.available(context=True) is not ordinary
-    assert bool(p.host.read()) is ordinary
+    item = p.host.read()
+    assert bool(item) is ordinary
+    if ordinary:
+        assert item.evidence.result.key == piece["key"]
+        assert p.host.claim(item) and p.host.receipt(item) and not p.host.receipt(item)
 
 
 @pytest.mark.parametrize("question,unfinished,answer,priority", [
