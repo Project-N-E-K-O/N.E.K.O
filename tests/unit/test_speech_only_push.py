@@ -220,6 +220,19 @@ async def test_calls_twice_without_speech_end_the_turn_undelivered(provider):
     assert _history_shape(client) == _SEEDED
 
 
+async def test_a_voice_conversation_on_the_offline_model_follows_the_declaration():
+    """With microphone input on the offline (vision) model, history is still ours."""
+    executed = []
+    client = _seeded(_client(handler=_recording_handler(executed)))
+    manager = _make_mgr(session=client)
+    manager.input_mode = "audio"
+    manager.is_active = True
+    client.script = [_round_step("openai", "c1", text="又击毁一辆！")]
+    assert await manager._deliver_agent_callbacks_text([_cb(speech_only=True)]) is True
+    assert executed == []
+    assert _history_shape(client) == [*_SEEDED, ("ai", "又击毁一辆！", None)]
+
+
 async def test_a_mixed_batch_still_runs_its_call():
     executed = []
     client = _seeded(_client(handler=_recording_handler(executed)))

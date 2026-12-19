@@ -82,7 +82,7 @@ self.push_message(
 - Only the boolean `True` counts. The host never guesses your intent from the text; without the declaration, tools stay available.
 - Do not declare it on a push that needs a tool call, including tools you registered with `@llm_tool`.
 - When several pushes are answered in one turn, tools stay available if any of them has no declaration.
-- It currently applies only to text conversations where the push triggers the reply by itself. Voice conversations, `ai_behavior="read"`, and pushes delivered together with the user's next message ignore it. Older hosts ignore it too.
+- It applies when the push triggers the reply by itself and a text model writes that reply, including after a voice conversation has switched to the vision model. Replies produced directly by a realtime voice model, `ai_behavior="read"`, and pushes delivered together with the user's next message ignore it. Older hosts ignore it too.
 
 ### `parts` types
 
