@@ -43,6 +43,7 @@ from weakref import WeakKeyDictionary
 from . import gates, runtime
 from ._shared import logger
 from .task_registry import (
+    AdmissionClaim,
     CharacterTaskKind,
     CharacterTaskRegistry,
     DERIVED_TASK_KINDS,
@@ -101,7 +102,7 @@ _review_spawn_locks: dict[str, asyncio.Lock] = {}
 _retired_derived_task_names: set[str] = set()
 _publication_held_derived_task_names: set[str] = set()
 _derived_task_admission_claims: dict[
-    str, dict[str, tuple[bool, int | None]]
+    str, dict[str, AdmissionClaim]
 ] = {}
 _released_derived_task_claim_tokens: OrderedDict[tuple[str, str], None] = (
     OrderedDict()
@@ -260,6 +261,7 @@ async def cancel_character_derived_tasks(
     hold_until_publication: bool = False,
     claim_token: str | None = None,
     claim_generation: int | None = None,
+    workshop_character_uid: str | None = None,
 ) -> int | None:
     """Retire derived-task admission, then cancel and drain existing work."""
     return await task_registry.retire_and_cancel_derived(
@@ -267,6 +269,7 @@ async def cancel_character_derived_tasks(
         hold_until_publication=hold_until_publication,
         claim_token=claim_token,
         claim_generation=claim_generation,
+        workshop_character_uid=workshop_character_uid,
     )
 
 
