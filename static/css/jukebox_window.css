@@ -639,6 +639,9 @@ html :is(body, div).nk-jukebox-window .jukebox-content {
   color: var(--nk-ink);
 }
 
+/* 首页里的外壳整理脚本（jukebox-dress.js）没加载到时，歌单外面没有那层滚动容器，由这一层自己滚 */
+html div.nk-jukebox-window .jukebox-content:not(:has(> .jukebox-table-scroll)) { overflow-y: auto; }
+
 /* 曲库卡顶条：曲目计数 + 显式文字语义排序切换（替代序号旁难懂的孤立小锁） */
 html :is(body, div).nk-jukebox-window .jukebox-list-toolbar {
   flex: 0 0 auto;

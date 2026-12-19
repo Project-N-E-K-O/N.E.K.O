@@ -1451,12 +1451,18 @@ def test_home_jukebox_manager_is_roomy_and_wears_the_window_look(page: Page, vie
 @pytest.mark.frontend
 def test_home_jukebox_manager_stops_at_its_narrowest_without_sliding(page: Page):
     """Dragging the left edge past the narrowest width must not push the panel to the right."""
-    page.set_viewport_size({"width": 1440, "height": 900})
+    page.set_viewport_size({"width": 500, "height": 900})
     _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
     page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
     page.evaluate("() => window.__nekoJukeboxToggle()")
     page.wait_for_function("() => window.Jukebox?.SongActionManager?.element", timeout=15000)
     page.wait_for_function("() => document.getElementById('jukebox-manager-css')?.sheet")
+    # The panel was built in a small window that has grown since.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.evaluate("""() => {
+        const wrapper = document.querySelector('.jukebox-wrapper');
+        Object.assign(wrapper.style, { left: '920px', top: '20px', right: 'auto', bottom: 'auto' });
+    }""")
     page.evaluate("() => window.Jukebox.SongActionManager.show()")
     page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
     edges = "() => { const b = document.querySelector('.jukebox-sam-panel').getBoundingClientRect(); return [b.left, b.right]; }"
@@ -1468,3 +1474,24 @@ def test_home_jukebox_manager_stops_at_its_narrowest_without_sliding(page: Page)
     new_left, new_right = page.evaluate(edges)
     assert abs(new_right - right) <= 1
     assert abs((new_right - new_left) - 560) <= 1
+
+
+@pytest.mark.frontend
+def test_home_jukebox_song_list_scrolls_even_without_the_dress_script(page: Page):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.route("**/jukebox-dress.js*", lambda route: route.fulfill(status=404, body="not found"))
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=15000)
+    page.wait_for_function("() => document.getElementById('jukebox-window-css')?.sheet")
+    scrolled = page.evaluate(
+        """() => {
+            const list = document.querySelector('.jukebox-content');
+            const row = document.querySelector('#jukebox-song-list tr');
+            for (let i = 0; i < 60; i += 1) row.parentNode.appendChild(row.cloneNode(true));
+            list.scrollTop = 200;
+            return [Boolean(list.querySelector('.jukebox-table-scroll')), getComputedStyle(list).overflowY, list.scrollTop];
+        }"""
+    )
+    assert scrolled == [False, "auto", 200]

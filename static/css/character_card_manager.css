@@ -3554,6 +3554,24 @@ body.nk-standalone-page.character-card-manager-page {
   outline: none;
 }
 
+/* 系统高对比度会去掉底色、阴影和渐变：勾选和单选换回系统自带的，聚焦给一圈系统色 */
+@media (forced-colors: active) {
+  .ccm-modal-radio-row > input[type="radio"],
+  .ccm-modal-check-row > input[type="checkbox"] {
+    appearance: auto;
+  }
+
+  .ccm-modal-radio-row > input[type="radio"]::after,
+  .ccm-modal-check-row > input[type="checkbox"]::after {
+    content: none;
+  }
+
+  .ccm-modal-input.nk-field:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 .control-group {
   display: flex;
   flex-direction: column;

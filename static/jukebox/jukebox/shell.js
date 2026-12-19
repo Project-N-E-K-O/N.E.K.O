@@ -881,7 +881,6 @@ Object.assign(window.Jukebox, {
     const handles = panel.querySelectorAll('.sam-resize-handle');
     if (!handles.length) return;
 
-    const MIN_WIDTH = Math.min(560, window.innerWidth - 24);   // 和 jukebox_manager.css 里的 min-width 一致
     const MIN_HEIGHT = 360;
     const VIEWPORT_MARGIN = 12;
 
@@ -897,6 +896,8 @@ Object.assign(window.Jukebox, {
       const rect = panel.getBoundingClientRect();
       const startLeft = rect.left;
       const startTop = rect.top;
+      // 和 jukebox_manager.css 里的 min-width 一致；每次按下时算，窗口大小可能已经变过
+      const MIN_WIDTH = Math.min(560, window.innerWidth - VIEWPORT_MARGIN * 2);
       const maxWidth = Math.max(MIN_WIDTH, window.innerWidth - VIEWPORT_MARGIN);
       const maxHeight = Math.max(MIN_HEIGHT, window.innerHeight - VIEWPORT_MARGIN);
 
