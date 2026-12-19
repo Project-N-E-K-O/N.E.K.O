@@ -129,6 +129,54 @@ async def test_recreated_native_cues_after_seek(player, change):
     assert len(p.calls) == p.budget.attempts == 1 + int(another)
 
 
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("end", [.875, 1.25])
+async def test_sent_retime_reuses_one_request_until_actual_end(player, prepared, end):
+    p = player
+    await pair(p, wait=not prepared)
+    reader = p.host._reader
+    old_task, old_item = reader._task, reader._reaction
+    revised = dict(p.b, end=end)
+    p.send(.75, revised)
+    p.release.set()
+    if old_task:
+        await asyncio.gather(old_task, return_exceptions=True)
+    assert p.host.read() is None
+    if end > 1:
+        p.send(1, revised)
+        assert p.host.read() is None
+    p.send(end)
+    item = p.host.read()
+    assert item and item.evidence.result.end_s == end
+    if old_item:
+        assert not p.host.claim(old_item)
+    assert p.host.claim(item) and p.host.receipt(item)
+    assert p.budget.presented == p.budget.prepared == 1
+    assert p.budget.reviews == p.budget.attempts == len(p.calls) == 1
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("boundary", ["expired", "interrupted", "words"])
+async def test_sent_retime_does_not_revive_obsolete_request(player, prepared, boundary):
+    p = player
+    await pair(p, wait=not prepared)
+    old_task = p.host._reader._task
+    if boundary == "expired":
+        p.now += 2  # The old playback lease lapsed before the correction.
+    elif boundary == "interrupted":
+        p.host.interrupt()
+    revised = dict(p.b, end=1.25)
+    p.send(.75, revised)
+    if boundary == "words":
+        p.send(.875, dict(revised, text="其实就吃了半碗"))
+    p.release.set()
+    if old_task:
+        await asyncio.gather(old_task, return_exceptions=True)
+    p.send(1.25)
+    assert not p.host.read() and not p.budget.presented
+    assert p.budget.reviews == p.budget.attempts == len(p.calls) == 1
+
+
 async def test_actual_reveal_claim_receipt_and_replay(player):
     p = player
     await pair(p)

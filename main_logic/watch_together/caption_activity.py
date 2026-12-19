@@ -506,29 +506,46 @@ class CaptionActivity:
     def revise_native(self, previous: Cue, cue: Cue, position: float, until_s: float) -> None:
         """Keep timing corrections local to the same version and disposition."""
         draft = self._native
-        if (draft is None or draft.cue is not previous
-                or previous.key != cue.key or previous.start_s != cue.start_s
-                or (draft.status == "abstained" and previous.text != cue.text)):
-            # A spent review can suppress copies but cannot reopen for edits.
+        changed = previous.text != cue.text
+        if (previous.key != cue.key or previous.start_s != cue.start_s
+                or (draft is not None and draft.cue is not previous)
+                or (changed and (draft is None or draft.status == "abstained"))):
+            # Dispatch ends edit eligibility, not the lifetime of the request.
             self.withdraw()
             return
-        if previous.text != cue.text or draft.confirm_after is not None:
-            # New words and pending replacements still need an advancing observation.
-            self._native = replace(draft, cue=cue, confirm_after=position)
-            return
+        if draft is not None:
+            if changed or draft.confirm_after is not None:
+                # New words and pending replacements need an advancing observation.
+                self._native = replace(draft, cue=cue, confirm_after=position)
+                return
+            self._native = replace(draft, cue=cue)
+            if draft.status != "pending":
+                return
 
-        # Same words, revised end. Keep the in-flight preparation and its
-        # original wall timeout. Never start a reading just to adjust timing.
-        self._native = replace(draft, cue=cue)
-        reading, task = self._reading, self._task
-        if (draft.status != "pending" or reading is None or reading.cues[-1] is not previous
-                or task is None or task.done() or task.cancelling()):
+        # Same words, revised end. Validate against the old media deadline.
+        # Neither the original task nor its fragment gets extra wall time.
+        item = self._reaction
+        if item is not None:
+            # Replacing a cue retired the old evidence, even before reveal.
+            old = item.evidence
+            if (old.result is previous and self._current()
+                    and self._fragment is not None and self._fragment.read() is not None
+                    and old.setup in self._window(cue, old.until_s)[:-1]):
+                evidence = self._media.prepare(
+                    self._owner, old.setup, cue, until_s=until_s, max_age_s=self._age,
+                )
+                if evidence is not None:
+                    self._reaction = replace(item, evidence=evidence)
+                    return
+            self.withdraw()
             return
-        revised = (*reading.cues[:-1], cue)
-        # Check the OLD deadline and every other cue before moving the media deadline.
-        if self._window(cue, reading.until_s) == revised:
-            reading.cues = revised
-            reading.until_s = until_s
+        reading, task = self._reading, self._task
+        if (reading is not None and reading.cues[-1] is previous
+                and task is not None and not task.done() and not task.cancelling()):
+            revised = (*reading.cues[:-1], cue)
+            if self._window(cue, reading.until_s) == revised:
+                reading.cues = revised
+                reading.until_s = until_s
 
     def _finished(self, task: asyncio.Task) -> None:
         if self._task is task:
