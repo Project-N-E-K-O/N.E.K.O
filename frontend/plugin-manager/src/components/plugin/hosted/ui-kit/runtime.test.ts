@@ -5,7 +5,7 @@ import { fireEvent } from '@testing-library/dom'
 import fc from 'fast-check'
 import { buildUiKitBundle } from '../uiKitBundle'
 
-const runtimeSource = buildUiKitBundle().runtime
+const runtimeSource = buildUiKitBundle('en-US').runtime
 
 declare global {
   interface Window {

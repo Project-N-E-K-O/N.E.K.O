@@ -822,8 +822,10 @@ function handleMessage(event: MessageEvent) {
   })) return
   if (data && typeof data === 'object' && data.type === 'neko-hosted-surface-error') {
     const message = typeof data.payload?.message === 'string' ? data.payload.message : t('plugins.ui.loadError')
+    // The same failure in the panel's language; the log keeps the stable `message`.
+    const shown = typeof data.payload?.displayMessage === 'string' ? data.payload.displayMessage : message
     const fatal = data.payload?.fatal !== false
-    runtimeError.value = message
+    runtimeError.value = shown
     runtimeErrorFatal.value = fatal
     console.error('[HostedSurfaceFrame] plugin UI error', {
       pluginId: props.pluginId,
@@ -833,7 +835,7 @@ function handleMessage(event: MessageEvent) {
       details: data.payload?.details,
       message,
     })
-    if (fatal) error.value = message
+    if (fatal) error.value = shown
     emit('error', message)
     return
   }

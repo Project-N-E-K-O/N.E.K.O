@@ -94,7 +94,7 @@ export function buildHostedTsxDocument(options: BuildHostedTsxDocumentOptions) {
     openLogs: options.errorLabels?.openLogs || DEFAULT_HOSTED_ERROR_LABELS.openLogs,
   }))
   const locale = escapeHtmlAttribute(options.locale)
-  const uiKit = buildUiKitBundle()
+  const uiKit = buildUiKitBundle(options.locale)
 
   return `<!doctype html>
 <html lang="${locale}">
