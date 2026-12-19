@@ -251,6 +251,10 @@ def _run_avatar_buttons_smoke_click_and_layout(
                 hasRegistry: Boolean(window.NekoCatResourceRegistry),
                 hasMixin: typeof AvatarButtonMixin !== 'undefined' && Boolean(AvatarButtonMixin),
                 hasWinMixin: Boolean(window.AvatarButtonMixin),
+                hasPresentation: typeof window.NekoCatIdlePresentation?.requestCat1Hiss === 'function',
+                hasPhysics: typeof window._startNekoIdleCat1PlaygroundPhysics === 'function',
+                leakedHandlers: ['journeyActions', 'playgroundHandlers', 'bindJourneyActions', 'bindPlaygroundHandlers']
+                    .filter(name => name in window),
                 leakedBridge: typeof window.__NEKO_AVATAR_BASE_TEST_INTERNALS__ !== 'undefined',
                 leakedBareInternal: typeof window._registerNekoIdleCat1PlaygroundPhysicsBodies !== 'undefined',
                 toolbarId: toolbar.id,
@@ -263,6 +267,9 @@ def _run_avatar_buttons_smoke_click_and_layout(
     assert setup_result["hasRegistry"] is True
     assert setup_result["hasMixin"] is True
     assert setup_result["hasWinMixin"] is True
+    assert setup_result["hasPresentation"] is True
+    assert setup_result["hasPhysics"] is True
+    assert setup_result["leakedHandlers"] == []
     assert setup_result["leakedBridge"] is False
     assert setup_result["leakedBareInternal"] is False
     assert setup_result["toolbarId"] == f"{prefix}-floating-buttons"
@@ -2052,6 +2059,7 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
     page.clock.install()
     page.clock.pause_at((page.evaluate("Date.now()") + 1000) / 1000)
     page.evaluate("""() => {
+        window.idleCanvas = layer.querySelector('canvas');
         window.hissFrames = 0;
         new MutationObserver(() => {
             if (art.src.includes('cat1-hiss.webp') && art.hasAttribute('data-neko-cat-frame-rendered')) {
@@ -2065,7 +2073,9 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
         window.hissSample = () => {
             const canvas = layer.querySelector('canvas');
             const path = layer.querySelector('path');
-            if (!canvas || !path || !art.src.includes('cat1-hiss.webp') ||
+            // The idle canvas and hit mask stay visible while the new image loads.
+            // Both assets can have opaque pixels down to row 245.
+            if (!canvas || canvas === idleCanvas || !art.complete || !path || !art.src.includes('cat1-hiss.webp') ||
                 !art.hasAttribute('data-neko-cat-frame-rendered')) return null;
             const {width, height} = canvas;
             const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;

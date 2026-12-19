@@ -14,7 +14,7 @@ from tests.chat_styles import read_chat_styles
 
 ROOT = Path(__file__).resolve().parents[2]
 FULL_SURFACE_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "FullChatSurface.tsx"
-AUDIO_COMPOSER_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "AudioMessageComposer.tsx"
+AUDIO_COMPOSER_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "composer" / "AudioMessageComposer.tsx"
 ICONS_PATH = ROOT / "static" / "avatar" / "avatar-ui-icons.js"
 CHAT_TEMPLATE_PATH = ROOT / "templates" / "chat.html"
 

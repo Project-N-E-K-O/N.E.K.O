@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
 const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const {
-  readAvatarPartSource,
+  bindAvatarCallbacks, readAvatarPartSource,
   extractFunctionSource,
   installLegacyStateAliases,
 } = require('./_avatar_base_vm_helper.cjs');
@@ -438,6 +438,7 @@ function runtime(options = {}) {
   vm.runInContext(readPart('frontend/app-shell/src/avatar/floating-controls/state.ts'), context);
   vm.runInContext("if (typeof avatarBaseState !== 'undefined') { this.avatarBaseState = avatarBaseState; }", context);
   installLegacyStateAliases(context);
+  bindAvatarCallbacks(context);
   // Use the real return guard: it also covers the drag click-suppression flag.
   // Stubbing it as a transition-only flag hides physics/drag handoff regressions.
   loadAvatarFunction({ context }, 'idle-assets-and-question.js', '_isNekoIdleReturnPending');
@@ -3364,7 +3365,7 @@ function installJourneyGravityBridge(r) {
     for (const callback of documentListeners.get(event.type) || []) callback(event);
   };
   const source = readPart('idle-journey-and-presentation.js');
-  for (const name of ['_pauseNekoIdleCat1JourneyForGravity', '_ensureNekoIdleReturnPresentationBridge',
+  for (const name of ['_pauseNekoIdleCat1JourneyForGravity', 'observeIdleChatSurfaces', '_ensureNekoIdleReturnPresentationBridge',
     '_stepNekoIdleCat1Walk', '_startNekoIdleCat1Walk', '_scheduleNekoIdleCat1WalkStart',
     '_prepareNekoIdleCat1PairMoveStart', '_canScheduleNekoIdleCat1PairMove',
     '_stepNekoIdleCat1PairMove', '_finishNekoIdleCat1PairMove', '_syncNekoIdleCat1Journey']) {

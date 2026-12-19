@@ -1,5 +1,5 @@
-import { openBrowserPairing } from './BrowserPairing';
-import { ClearChatScreenButton } from './ChatScreenVisibility';
+import { openBrowserPairing } from './browser/BrowserPairing';
+import { ClearChatScreenButton } from './messages/ChatScreenVisibility';
 /**
  * Full-window chat surface. Its history, composer and responsive layout remain
  * independent from Compact Chat, while avatar-tool selection delegates to the
@@ -13,19 +13,19 @@ import {
   useCallback,
   type CSSProperties,
 } from 'react';
-import MessageList from './MessageList';
-import MiniGameInvitePrompt, { MiniGameInviteResolutionRow, MiniGameInviteRow } from './MiniGameInvitePrompt';
+import MessageList from './full/MessageList';
+import MiniGameInvitePrompt, { MiniGameInviteResolutionRow, MiniGameInviteRow } from './messages/invitations/MiniGameInvitePrompt';
 import {
   useMiniGameInviteResolutionRecorder,
   useMiniGameInviteResolutions,
-} from './miniGameInviteResolutions';
+} from './messages/invitations/miniGameInviteResolutions';
 import { i18n } from './i18n';
-import { NekoIcon } from './NekoIcon';
-import { useFocusGlow } from './useFocusGlow';
+import { NekoIcon } from './ui/NekoIcon';
+import { useFocusGlow } from './ui/useFocusGlow';
 import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
   type AvatarToolManagerAnchorRect,
-} from './AvatarToolItemManager';
+} from './avatar-tools/manager/AvatarToolItemManager';
 import AvatarToolVisuals from './avatar-tools/presentation';
 import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
@@ -35,9 +35,9 @@ import {
   resolveAvatarToolMenuIconVisual,
   type AvatarToolId,
   type AvatarToolItem,
-} from './avatarTools';
-import { useGuideChatButtonLock } from './useGuideChatButtonLock';
-import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
+} from './avatar-tools/selection';
+import { useGuideChatButtonLock } from './composer/useGuideChatButtonLock';
+import { claimOrdinaryDraftRestore } from './composer/theaterDraftRestore';
 import {
   type ChatMessage,
   type MessageAction,
