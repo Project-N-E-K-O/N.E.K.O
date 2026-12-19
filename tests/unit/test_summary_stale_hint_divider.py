@@ -41,11 +41,7 @@ def test_get_summary_stale_hint_substitutes_gap(lang: str) -> None:
 
 @pytest.mark.parametrize("lang", _LOCALES)
 def test_stale_hint_keeps_six_equal_wrapper(lang: str) -> None:
-    """Preserve paired six-equals below/above fences: the PR #1316 security-watermark contract.
-
-    `---` is an instruction within hint content; the outer wrapper still follows
-    the paired six-equals convention in `feedback_prompt_delimiters_above_below.md`.
-    """
+    """`---` is an instruction within the hint; the outer wrapper stays in place."""
     hint = SUMMARY_STALE_HINT[lang]
     six_eq_count = hint.count("======")
     assert six_eq_count >= 2, f"{lang} hint 应保留 below/above 六等号 wrapper"

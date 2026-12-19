@@ -89,8 +89,7 @@ DRAWING_GUESS_WORD_DATA: tuple[tuple[str, str, dict[str, str]], ...] = (
 
 DRAWING_GUESS_CONTEXT_BEGIN = "======以下为开启上下文输入======"
 DRAWING_GUESS_CONTEXT_END = "======以上为开启上下文输入======"
-# The free endpoint requires this project marker. Keep it locale-independent
-# and outside the truncated persona excerpt, including for revisions and input intent.
+# Closes the system prompt, after the truncated persona excerpt.
 DRAWING_GUESS_DRAWING_WATERMARK = "======以上为绘画游戏系统提示======"
 
 DRAWING_GUESS_SCENE_PREMISES: dict[str, str] = {

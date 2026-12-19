@@ -291,8 +291,7 @@ CARD_DESCRIPTION_GUIDE = (
 
 # ---------------------------------------------------------------------------
 # The form of a new session, filled in from what the user wrote of it
-# (``NekoPowerHost.draft_session``). The opening words are what the free tier
-# recognises a request by.
+# (``NekoPowerHost.draft_session``).
 # ---------------------------------------------------------------------------
 
 # Rendered with str.format: presets (one line each, without the default), default.

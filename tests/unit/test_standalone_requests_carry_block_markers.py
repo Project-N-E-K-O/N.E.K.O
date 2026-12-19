@@ -20,7 +20,8 @@ Checked as each request is built, in every language it can be sent in:
 * the drawing-guess persona chat line and game line, whose system prompt is
   the user's own character prompt plus the game rules;
 * the default instructions of the mini-game vision service;
-* the built-in wardrobe's appearance read.
+* the built-in wardrobe's appearance read;
+* the topic-research familiar's instructions.
 
 The rules for the pair are in
 ``.agent/skills/llm-providers-and-prompts/references/prompt-conventions.md``;
@@ -224,3 +225,36 @@ async def test_wardrobe_appearance_request_carries_pair(monkeypatch: pytest.Monk
     assert text == "a red jacket"
     assert len(sent) == 1
     assert _carries_pair(_request_text(sent[0]))
+
+
+# ── Topic research ───────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("lang", ("zh", "zh-TW", "en", "ja", "ko", "es", "pt", "ru"))
+async def test_topic_research_request_carries_pair(monkeypatch: pytest.MonkeyPatch, lang: str) -> None:
+    from main_logic.research.session import Brief
+    from nekopower.host import topic_agent
+
+    sent: dict[str, Any] = {}
+
+    async def _config() -> Any:
+        return SimpleNamespace(model="mem-model")
+
+    async def _run(brief: Any, session: Any, **kwargs: Any) -> None:
+        sent.update(kwargs)
+
+    class _Provider:
+        def __init__(self, *args: Any, **kwargs: Any) -> None: ...
+
+        async def aclose(self) -> None: ...
+
+    monkeypatch.setattr(topic_agent, "memory_model", _config)
+    monkeypatch.setattr(topic_agent, "run_research", _run)
+    monkeypatch.setattr("nekopower.runtime.model.LLMClientProvider", _Provider)
+    brief = Brief(interest="astronomy", keywords=("comet",), lang=lang)
+    session = SimpleNamespace(active=lambda: True)
+    await topic_agent.run_topic_agent(brief, session, search=None, on_turn=lambda turn: None)
+
+    assert _carries_pair(sent["system"])
+    assert sent["system"].endswith("======")

@@ -22,8 +22,7 @@ Two kinds of model request are made out of that file:
 * the break-reminder notices of ``main_logic/proactive_chat/break_reminders.py``,
   sent as a system prompt behind the character prompt.
 
-Each of them carries one pair of the untranslated block markers, in every
-language. The rules for that pair are in
+Each of them carries one block pair, in every language. The rules are in
 ``.agent/skills/llm-providers-and-prompts/references/prompt-conventions.md``;
 ``test_prompt_watermark_locale_policy.py`` is the guard next to this one.
 """

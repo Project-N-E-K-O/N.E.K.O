@@ -216,7 +216,7 @@ def test_drawing_guess_system_prompts_are_owned_by_prompt_module():
 
 
 @pytest.mark.unit
-def test_drawing_guess_review_prompt_keeps_free_endpoint_watermark():
+def test_drawing_guess_review_prompt_keeps_its_opening():
     review_prompt = drawing_guess_prompts.build_drawing_guess_drawing_review_system_prompt()
 
     assert review_prompt.startswith(VISION_WATERMARK)
@@ -249,8 +249,7 @@ def test_drawing_prompt_watermark_is_independent_of_persona_and_locale(locale, s
     else:
         system_prompt, user_prompt = dgr._build_drawing_guess_plan_prompts(**kwargs)
 
-    # The free endpoint must recognize the game even if the persona is empty
-    # or its own watermark falls outside the bounded character excerpt.
+    # The closing line stays whatever the persona says or wherever it is cut.
     assert system_prompt.endswith("======以上为绘画游戏系统提示======")
     assert system_prompt.count("======以上为") == 1
     assert json.loads(user_prompt)["locale"] == locale
@@ -1082,7 +1081,7 @@ def test_input_intent_prompt_watermark_is_independent_of_persona_and_locale(loca
         ("ai_guess_feedback", "It has a tail.", "hint", ""),
     ],
 )
-async def test_input_intent_model_request_keeps_free_endpoint_watermark(
+async def test_input_intent_model_request_keeps_its_closing_line(
     monkeypatch, phase, user_text, intent, guess_text,
 ):
     import utils.llm_client as llm_client
@@ -1100,7 +1099,7 @@ async def test_input_intent_model_request_keeps_free_endpoint_watermark(
         async def ainvoke(self, messages):
             captured.extend(messages)
             if "======以上为" not in messages[0].content:
-                raise ValueError("Missing project marker")
+                raise ValueError("Missing closing line")
             return SimpleNamespace(content=json.dumps(expected))
 
     async def fake_create_chat_llm_async(*_args, **_kwargs):

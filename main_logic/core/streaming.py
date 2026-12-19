@@ -1418,7 +1418,7 @@ class StreamingMixin:
                     # callbacks. LLM treats them as additional context accompanying the user's current utterance,
                     # naturally mentioning them in the same answer instead of starting an independent
                     # turn (issue #1033). Drained strings already include
-                    # ``======[系统通知] 来自xxx的xxx======`` watermark, letting the LLM
+                    # ``======[系统通知] 来自xxx的xxx======`` frame, letting the LLM
                     # distinguish system notices from original user text.
                     #
                     # Symmetric with voice mode: ``prime_context(skipped=False)`` on

@@ -37,7 +37,7 @@ def test_reminder_exists_for_every_begin_marker_language():
     for lang, text in P.PROACTIVE_PHASE2_BEGIN_REMINDER.items():
         assert "[PASS]" in text, lang
         assert "{master}" in text, lang
-        # no watermark-style delimiter inside: the begin marker stays the only one
+        # no delimiter inside: the begin marker stays the only one
         assert "======" not in text, lang
 
 

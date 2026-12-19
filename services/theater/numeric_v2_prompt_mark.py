@@ -1,4 +1,4 @@
-"""Build theater system messages that carry the N.E.K.O prompt watermark."""
+"""Build theater system messages with their shared closing line."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ from utils.llm_client import SystemMessage
 
 
 def unmark_theater_system_prompt(content: str) -> str:
-    """Return the prompt text without the watermark, for code that edits it."""
+    """Return the prompt text without the closing line, for code that edits it."""
     return str(content).replace(THEATER_SYSTEM_PROMPT_WATERMARK, "")
 
 
 def mark_theater_system_prompt(content: str) -> str:
-    """Return the prompt with exactly one trailing watermark.
+    """Return the prompt with exactly one closing line.
 
-    Repair and discovery requests extend an earlier system prompt, so a mark
+    Repair and discovery requests extend an earlier system prompt, so a line
     already inside the text is moved to the end instead of repeated.
     """
     return unmark_theater_system_prompt(content).rstrip() + THEATER_SYSTEM_PROMPT_WATERMARK

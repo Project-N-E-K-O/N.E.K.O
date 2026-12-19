@@ -784,7 +784,7 @@ async def test_moderate_safety_baseline_commands_sensitive_paths_and_desktop_gua
 
 
 # ---------------------------------------------------------------------------
-# Batch 4: prompts, tool schemas, budgets, watermarks, exclusions
+# Batch 4: prompts, tool schemas, budgets, openings, exclusions
 # ---------------------------------------------------------------------------
 
 
@@ -812,7 +812,7 @@ def test_batch4_prompts_and_tool_schemas_invariants() -> None:
     for param in ("output_mode", "case_insensitive", "context", "multiline", "offset"):
         assert param in grep_props
 
-    # 4) Free-tier watermarks preserved untouched in space prompts.
+    # 4) The openings of the space prompts are unchanged.
     for const in (
         space_texts.TASK_AGENT_REVIEW_SYSTEM_PROMPT,
         space_texts.SPACE_ARCHIVE_SYSTEM_PROMPT,

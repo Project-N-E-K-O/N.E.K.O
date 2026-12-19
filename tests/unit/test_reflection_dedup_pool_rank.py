@@ -4,7 +4,7 @@ Persona-drift stopgap guards.
 
   - promotion merge pool: ranked by similarity to R (evidence fallback) before
     the whole-line token cut, so recently appended near-duplicates are seen
-  - REFLECTION_PROMPT: relationship patterns rather than event accounts, watermark literals kept,
+  - REFLECTION_PROMPT: relationship patterns rather than event accounts, fact delimiters kept,
     existing-impressions slot present in every locale
   - synthesis duplicate check: nearest same-subject impressions shown, a valid
     skip absorbs the batch without a new reflection and without evidence,
