@@ -1205,8 +1205,10 @@ async def test_run_post_turn_signals_keeps_stage1_when_powerful_memory_off():
     # OFF mode disables the batch loop, so retain per-turn Stage-1 fallback,
     # fed the user's messages only (the basic prompt stores every fact as the
     # user's, so the AI's reply must not go in).
+    handoff = fake_fact_store.extract_facts.await_args.kwargs["handoff"]
+    assert handoff.name == "测试角色" and handoff.store is fake_fact_store
     fake_fact_store.extract_facts.assert_awaited_once_with(
-        [payload_messages[0]], "测试角色", conversation_at=None,
+        [payload_messages[0]], "测试角色", conversation_at=None, handoff=handoff,
     )
     # Repetition sniffing still runs per turn, matching ON mode.
     fake_persona_manager.arecord_mentions.assert_awaited()

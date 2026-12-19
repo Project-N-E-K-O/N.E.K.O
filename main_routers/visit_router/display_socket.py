@@ -50,6 +50,7 @@ import json
 import secrets
 from typing import Any, Optional
 
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 from utils.visit_route_state import (
     VISIT_SOCKET_BOUND_ATTR,
@@ -283,7 +284,7 @@ async def _send(websocket: Any, payload: dict) -> bool:
 
 async def _send_status(websocket: Any, code: str, details: Optional[dict] = None) -> bool:
     message = json.dumps({"code": code, "details": dict(details or {})}, ensure_ascii=False)
-    return await _send(websocket, {"type": "status", "message": message})
+    return await _send(websocket, WsEventType.STATUS.frame(message=message))
 
 
 async def refuse(websocket: Any, request_id: Any = None, *, reason: Optional[str] = None) -> None:
@@ -467,12 +468,11 @@ async def _send_owed(websocket: Any, lanlan_name: str, state: dict, delivered: s
 
 def chat_blocks_frame(blocks: list, *, request_id: str, source_name: str) -> dict:
     """The ``chat_blocks`` frame of a system message (same shape as ``SessionManager.render_chat_blocks``)."""
-    return {
-        "type": "chat_blocks",
-        "blocks": [dict(block) for block in blocks if isinstance(block, dict)],
-        "request_id": request_id,
-        "metadata": {"source": "system", "source_name": source_name or "", "passthrough": True},
-    }
+    return WsEventType.CHAT_BLOCKS.frame(
+        blocks=[dict(block) for block in blocks if isinstance(block, dict)],
+        request_id=request_id,
+        metadata={"source": "system", "source_name": source_name or "", "passthrough": True},
+    )
 
 
 async def handle_chip_ack(websocket: Any, lanlan_name: str, message: Any) -> None:

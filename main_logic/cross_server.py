@@ -49,6 +49,7 @@ from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.logger_config import get_module_logger
 from utils.recent_file import next_recent_context, queue_recent_context
 from main_logic.agent_event_bus import publish_turn_check_reliably
+from main_logic.memory_transport import memory_history_transport
 from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginalBuffer
 
 # Setup logger for this module
@@ -1050,7 +1051,7 @@ async def _post_memory_server(
     encoded_name = quote(lanlan_name, safe="")
     url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/{endpoint}/{encoded_name}"
 
-    client = get_internal_http_client()
+    client = memory_history_transport(endpoint, MEMORY_SERVER_PORT, get_internal_http_client)
     history = []
     for message in payload:
         if _PROACTIVE_HISTORY_PARTS in message:

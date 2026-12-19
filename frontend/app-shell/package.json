@@ -9,8 +9,14 @@
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
+    "playground": "node scripts/build-playground.mjs",
+    "check:playground": "node scripts/build-playground.mjs --check",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "@neko/shared-contracts": "0.0.1",
+    "@neko/shared-yui-guide": "0.0.1"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

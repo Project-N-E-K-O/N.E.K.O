@@ -16,7 +16,7 @@ AgentServerEventBridge ── ZMQ :48962 ──> MainServerAgentBridge
                                       character WebSocket
                                               │
                                               ▼
-static/app/app-websocket.js
+frontend/app-shell/src/websocket/handlers/agent-tasks.ts
     │ merge by task.id into window._agentTaskMap
     ▼
 static/common-ui-hud.js → window.AgentHUD (which tasks are shown, mapped to rows; answers, stops, visibility)
@@ -43,7 +43,7 @@ The state snapshot is filtered by `lanlan_name` before rebuilding `window._agent
 
 These are the HUD's names for the ledger statuses: the ledger's `working` is sent as `running` and `done` as `completed`.
 
-`app-websocket.js` merges each update into the existing task by `id` and preserves `params` when an update omits it.
+`handlers/agent-tasks.ts` merges each update into the existing task by `id` and preserves `params` when an update omits it.
 
 Common fields are:
 
@@ -160,7 +160,8 @@ The browser-facing cancellation endpoint is proxied under `/api/agent`. The defe
 
 | Concern | Current file |
 |---|---|
-| Live WebSocket merge and reconnect restore | `static/app/app-websocket.js` |
+| Live WebSocket updates | `frontend/app-shell/src/websocket/handlers/agent-tasks.ts` |
+| Reconnect snapshots and reconciliation | `frontend/app-shell/src/websocket/connection-lifecycle.ts`, `frontend/app-shell/src/websocket/agent-task-sync.ts` |
 | Which tasks are shown, mapping to rows, answers, stops, visibility, position | `static/common-ui-hud.js` |
 | HUD drawing and motion (shell, sill, bubble, rows, drag, resize) | `static/agent-hud/agent-hud-view.js`, `static/css/agent-task-hud.css` |
 | The question form (HUD rows and chat window) | `static/app/app-nekopower-ask.js` |

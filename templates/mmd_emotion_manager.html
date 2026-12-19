@@ -17,6 +17,7 @@
     <link rel="stylesheet" href="/static/css/emotion_manager_shared.css?v={{ static_asset_version | default('0', true) }}">
     <link rel="stylesheet" href="/static/css/mmd_emotion_manager.css?v={{ static_asset_version | default('0', true) }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0', true) }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0', true) }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0', true) }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0', true) }}" defer></script>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
@@ -30,13 +31,13 @@
             <div class="neko-window-actions">
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                        <span class="neko-window-minimize-icon"></span>
+                        <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
                     </button>
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                        <span class="neko-window-maximize-icon"></span>
+                        <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
                     </button>
                     <button type="button" class="close-btn" onclick="window.close(); window.history.back();" title="关闭" data-i18n-title="mmdEmotionManager.close" data-i18n-aria="mmdEmotionManager.close" aria-label="关闭">
-                        <img src="/static/icons/close_button.png" alt="关闭" data-i18n-alt="mmdEmotionManager.close" draggable="false">
+                        <svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg>
                     </button>
                 </div>
             </div>
@@ -54,12 +55,13 @@
                             <div class="custom-singleselect" id="model-singleselect">
                                 <div class="singleselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-singleselect-options">
                                     <span class="selected-text" data-i18n="common.loading">加载中...</span>
+                                    <svg class="nk-icon singleselect-caret" data-nk-icon="chev-down"></svg>
                                 </div>
                                 <div class="singleselect-options" id="model-singleselect-options" role="listbox"></div>
                             </div>
                         </div>
                         <details class="emotion-tip-popover">
-                            <summary class="emotion-tip-trigger" data-i18n-title="mmdEmotionManager.tip" data-i18n-aria="mmdEmotionManager.tip" title="提示" aria-label="提示">?</summary>
+                            <summary class="emotion-tip-trigger" data-i18n-title="mmdEmotionManager.tip" data-i18n-aria="mmdEmotionManager.tip" title="提示" aria-label="提示"><svg class="nk-icon" data-nk-icon="help"></svg></summary>
                             <p class="emotion-tip-bubble" data-i18n="mmdEmotionManager.tipContent">不同 MMD 模型的表情命名可能各有差异。为每种情绪多选几个候选表情，系统会自动匹配当前模型支持的表情。</p>
                         </details>
                     </div>
@@ -84,7 +86,7 @@
                                     <label data-i18n="mmdEmotionManager.morphCandidates">表情候选</label>
                                     <div class="custom-multiselect emotion-morph-select" data-emotion="neutral">
                                         <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span>
+                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span><span class="multiselect-plus" aria-hidden="true"><svg class="nk-icon" data-nk-icon="plus"></svg></span>
                                         </div>
                                         <div class="multiselect-options"></div>
                                     </div>
@@ -98,7 +100,7 @@
                                     <label data-i18n="mmdEmotionManager.morphCandidates">表情候选</label>
                                     <div class="custom-multiselect emotion-morph-select" data-emotion="happy">
                                         <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span>
+                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span><span class="multiselect-plus" aria-hidden="true"><svg class="nk-icon" data-nk-icon="plus"></svg></span>
                                         </div>
                                         <div class="multiselect-options"></div>
                                     </div>
@@ -112,7 +114,7 @@
                                     <label data-i18n="mmdEmotionManager.morphCandidates">表情候选</label>
                                     <div class="custom-multiselect emotion-morph-select" data-emotion="relaxed">
                                         <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span>
+                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span><span class="multiselect-plus" aria-hidden="true"><svg class="nk-icon" data-nk-icon="plus"></svg></span>
                                         </div>
                                         <div class="multiselect-options"></div>
                                     </div>
@@ -126,7 +128,7 @@
                                     <label data-i18n="mmdEmotionManager.morphCandidates">表情候选</label>
                                     <div class="custom-multiselect emotion-morph-select" data-emotion="sad">
                                         <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span>
+                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span><span class="multiselect-plus" aria-hidden="true"><svg class="nk-icon" data-nk-icon="plus"></svg></span>
                                         </div>
                                         <div class="multiselect-options"></div>
                                     </div>
@@ -140,7 +142,7 @@
                                     <label data-i18n="mmdEmotionManager.morphCandidates">表情候选</label>
                                     <div class="custom-multiselect emotion-morph-select" data-emotion="angry">
                                         <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span>
+                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span><span class="multiselect-plus" aria-hidden="true"><svg class="nk-icon" data-nk-icon="plus"></svg></span>
                                         </div>
                                         <div class="multiselect-options"></div>
                                     </div>
@@ -154,7 +156,7 @@
                                     <label data-i18n="mmdEmotionManager.morphCandidates">表情候选</label>
                                     <div class="custom-multiselect emotion-morph-select" data-emotion="surprised">
                                         <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span>
+                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span><span class="multiselect-plus" aria-hidden="true"><svg class="nk-icon" data-nk-icon="plus"></svg></span>
                                         </div>
                                         <div class="multiselect-options"></div>
                                     </div>
@@ -168,7 +170,7 @@
                                     <label data-i18n="mmdEmotionManager.morphCandidates">表情候选</label>
                                     <div class="custom-multiselect emotion-morph-select" data-emotion="fear">
                                         <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span>
+                                            <span class="selected-text" data-i18n="mmdEmotionManager.selectMorph">选择表情</span><span class="multiselect-plus" aria-hidden="true"><svg class="nk-icon" data-nk-icon="plus"></svg></span>
                                         </div>
                                         <div class="multiselect-options"></div>
                                     </div>

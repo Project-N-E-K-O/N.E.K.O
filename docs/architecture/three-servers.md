@@ -85,6 +85,8 @@ The Main Server proxies the public `/api/agent/*` surface to these internal serv
 
 The Agent connects its SUB/PULL/PUSH mirror sockets. The bridge uses background receive threads around synchronous ZeroMQ sockets. Agent → Main delivery has no HTTP fallback; reports about a task wait in the host's outbox and are retried until the bridge takes them.
 
+The table describes the default transport. Set `NEKO_AGENT_EVENT_TRANSPORT=inprocess` before starting the merged launcher to deliver reliable turn checks and Agent replies on the shared loop. The direct path opens after all three health checks pass. It preserves JSON snapshots, the ACK/retry protocol and the destination service's shutdown drain. It leaves `:48963` unbound. Session PUB/SUB on `:48961` and the plugin PULL receiver on `:48962` stay active. Unset the variable or use `zmq` to restore the default. Standalone processes always use ZeroMQ.
+
 ### Task execution path
 
 1. The main dialogue model calls its `dispatch_task` tool. `main_logic/core/tool_calling.py` posts the sentence to `/nekopower/dispatch` on `:48915` and returns the receipt to the model.

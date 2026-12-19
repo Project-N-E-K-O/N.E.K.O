@@ -32,11 +32,37 @@ import time as _stdlib_time
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 
 class CapabilityNotInstalled(RuntimeError):
     """A visit host capability was invoked before its owner module registered it."""
+
+
+_Ports = TypeVar("_Ports")
+
+
+class HostBinding(Generic[_Ports]):
+    """Install one complete, typed set of capabilities at the application boundary.
+
+    Ports have no default (an unwired operation must never touch real files or
+    accounts). Their callbacks look up mutable settings and host functions on
+    each use, so the same binding also works across account changes and resets.
+    """
+
+    def __init__(self, contract: type[_Ports]) -> None:
+        self._contract = contract
+        self._instance: _Ports | None = None
+
+    def install(self, instance: _Ports) -> None:
+        if not isinstance(instance, self._contract):
+            raise TypeError(f"expected {self._contract.__name__}")
+        self._instance = instance
+
+    def __call__(self) -> _Ports:
+        if self._instance is None:
+            raise CapabilityNotInstalled(f"visit host {self._contract.__name__} is not installed")
+        return self._instance
 
 
 _fold_text: Callable[[str], str] | None = None

@@ -22,7 +22,9 @@ the player publishes is unchanged.
 import re
 from pathlib import Path
 
-PLAYBACK = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-playback.js"
+from tests.static_app_parts import resolve_migrated_part_path
+
+PLAYBACK = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-playback.js")
 
 ORIGINAL_FIELDS = {
     "active", "speechId", "turnId", "playbackTurnId", "playbackStartAudioTime",
@@ -77,7 +79,7 @@ def test_visit_voice_tap_reads_the_analyser_output_before_speaker_volume():
     src = _src()
     body = _fn_body(src, "async function openAssistantVoiceTap()")
     assert "initializeGlobalAnalyser();" in body
-    assert "var analyser = S.globalAnalyser;" in body
+    assert "const analyser = S.globalAnalyser;" in body
     assert "destination.channelCount = 1;" in body
     assert "analyser.connect(destination);" in body
     assert "speakerGainNode" not in body
@@ -88,7 +90,7 @@ def test_visit_voice_tap_reads_the_analyser_output_before_speaker_volume():
 
 def test_visit_peer_voice_joins_after_the_analyser():
     # The peer voice follows speaker volume / output device, never drives lip sync and never loops back into the tap.
-    body = _fn_body(_src(), "async function playExternalVoiceTrack(track)")
+    body = _fn_body(_src(), "async function playExternalVoiceTrack(track: MediaStreamTrack)")
     assert "source.connect(S.speakerGainNode || context.destination);" in body
     assert "globalAnalyser" not in body.replace("initializeGlobalAnalyser();", "")
     assert "source.disconnect();" in body

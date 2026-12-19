@@ -14,18 +14,30 @@ from urllib.parse import urlsplit
 
 
 OFFICIAL_URL = "https://github.com/Project-N-E-K-O/N.E.K.O.git"
-BUILD_OUTPUTS = (
-    "static/react/neko-chat",
-    "static/dist/app-shell",
-    "frontend/plugin-manager/dist",
-)
 APP_SHELL_REQUIRED_FILES = (
     "neko-pet-shell.iife.js",
     "neko-chat-shell.iife.js",
     "neko-avatar-buttons-base.iife.js",
     "neko-minimized-preview.iife.js",
+    "neko-guide-core.iife.js",
+    "neko-chat-sync.iife.js",
+    "neko-drawing-guess.iife.js",
+    "neko-visit-persona.iife.js",
+    "neko-terminal-boot.iife.js",
+    "neko-prompt-shared.iife.js",
+    "neko-agent-hud.iife.js",
+    "neko-crop-overlay.iife.js",
+    "neko-screen-inspection.js",
+    "neko-settings-window.iife.js",
+    "neko-storage-location.iife.js",
     "init.js",
 )
+REQUIRED_BUILD_FILES = {
+    "static/react/neko-chat": ("neko-chat-window.iife.js", "neko-chat-window.css"),
+    "static/dist/app-shell": APP_SHELL_REQUIRED_FILES,
+    "frontend/plugin-manager/dist": ("index.html",),
+}
+BUILD_OUTPUTS = tuple(REQUIRED_BUILD_FILES)
 
 
 def git(repo, *args):
@@ -284,11 +296,10 @@ def output_hashes(repo):
         files = sorted(p for p in directory.rglob("*") if p.is_file())
         if not files:
             raise ValueError(f"Missing build output: {relative}")
-        if relative == "static/dist/app-shell":
-            for required_name in APP_SHELL_REQUIRED_FILES:
-                required_path = directory / required_name
-                if not required_path.is_file() or required_path.stat().st_size == 0:
-                    raise ValueError(f"Missing build output: {relative}/{required_name}")
+        for required_name in REQUIRED_BUILD_FILES[relative]:
+            required_path = directory / required_name
+            if not required_path.is_file() or required_path.stat().st_size == 0:
+                raise ValueError(f"Missing build output: {relative}/{required_name}")
         hashes.update({p.relative_to(repo).as_posix(): digest(p) for p in files})
     return hashes
 
@@ -296,14 +307,14 @@ def output_hashes(repo):
 def build(repo):
     clean_required(repo)
     head = git(repo, "rev-parse", "HEAD")
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=repo, check=True)
     for relative, command in (
         ("frontend/plugin-manager", "build-only"),
         ("frontend/react-neko-chat", "build"),
         ("frontend/app-shell", "build"),
     ):
-        cwd = repo / relative
-        subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=cwd, check=True)
-        subprocess.run(["npm", "run", command], cwd=cwd, check=True)
+        subprocess.run([npm, "run", command, f"--workspace={relative}"], cwd=repo, check=True)
     clean_required(repo)
     if git(repo, "rev-parse", "HEAD") != head:
         raise ValueError("Source commit changed while building.")

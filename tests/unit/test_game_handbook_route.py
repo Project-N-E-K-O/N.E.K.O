@@ -5,7 +5,6 @@ import json
 import threading
 import time
 from itertools import count
-from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -17,6 +16,8 @@ from tests.unit.test_game_library import label, match as match
 from tests.unit.test_life_text_ingress import chat as chat
 from utils import external_route_registry as routes
 from utils.locale_text import get_locale_text
+
+from tests.support.websocket_source_harness import read_websocket_source
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -376,7 +377,7 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
     locale = manager._conversation_render_language
     assert locale == ("en" if queued else "ja")
 
-    source = (Path(__file__).parents[2] / "static/app/app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_source()
     start = source.index("var criticalErrorCodes = [")
     end = source.index("if (statusCode === 'CHARACTER_DISCONNECTED')", start)
     result = _run_settings_node_harness(

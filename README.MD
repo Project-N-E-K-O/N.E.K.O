@@ -204,12 +204,14 @@ git clone --filter=blob:none https://github.com/Project-N-E-K-O/N.E.K.O.git
 cd N.E.K.O
 uv sync
 
-# Unpack built-in avatars and build the React chat window and the Vue plugin manager
+# Unpack the avatars, install the npm workspaces and build all three frontend apps
 ./build_frontend.sh        # Windows: .\build_frontend.bat
 
 # Start memory, main and agent services together
 uv run python launcher.py
 ```
+
+For frontend changes, run `npm ci` once at the repository root after cloning or updating `package-lock.json`. The build script above includes this step. Run `npm run build`, `npm test` or `npm run typecheck` there for all three apps. To work on one app, select its workspace, for example `npm run dev --workspace=frontend/react-neko-chat`.
 
 Open the URL the launcher prints (normally `http://127.0.0.1:48911`) and configure providers at `/api_key`. Splitting services by hand is only for diagnostics. See [Development Setup](https://project-neko.online/guide/dev-setup) and [Manual Source Setup](https://project-neko.online/deployment/manual).
 

@@ -812,6 +812,10 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             closeBtn.setAttribute('aria-label', 'close');
             statusToast.appendChild(closeBtn);
         }
+        // 关闭叉走图标登记表（x）；登记表没加载时钮里是空的，样式表里也没有兜底的叉
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function' && !closeBtn.querySelector('svg')) {
+            closeBtn.appendChild(window.NekoIcons.create('x'));
+        }
         if (rt.S._statusToastCleanupTimer) {
             clearTimeout(rt.S._statusToastCleanupTimer);
             rt.S._statusToastCleanupTimer = null;
@@ -1284,6 +1288,7 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
                 flex-shrink: 0;
             `;
 
+        // 标题前的记号是产品自己的形象（带「!」的小猫脸），不换成通用的警告图标
         const icon = document.createElement('img');
         if (!isChangelogNotice) {
             icon.src = '/static/icons/exclamation.png';
@@ -1885,10 +1890,18 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             justify-content: center;
         `;
 
+        // 前面的记号走图标登记表（wave，一道声波，和原图同一个意思；跟文字色）；登记表没加载时退回原来的图片
+        const readyIcons = window.NekoIcons;
+        const useReadyIcon = !!(readyIcons && typeof readyIcons.create === 'function');
         toast.innerHTML = `
-            <img src="/static/icons/ready_to_talk.png" style="width: 36px; height: 36px; object-fit: contain; display: block; flex-shrink: 0;" alt="ready">
+            ${useReadyIcon ? '' : '<img src="/static/icons/ready_to_talk.png" style="width: 36px; height: 36px; object-fit: contain; display: block; flex-shrink: 0;" alt="ready">'}
             <span style="display: flex; align-items: center;">${window.t ? window.t('app.readyToSpeak') : '可以开始说话了！'}</span>
         `;
+        if (useReadyIcon) {
+            const readyIcon = readyIcons.create('wave');
+            readyIcon.style.cssText = 'display:block;width:36px;height:36px;flex-shrink:0;';
+            toast.insertBefore(readyIcon, toast.firstChild);
+        }
 
         // 2秒后自动消失
         setTimeout(() => {
@@ -1919,13 +1932,9 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
                 if (typeof manager.setButtonActive === 'function') {
                     manager.setButtonActive('mic', isActive);
                 } else {
-                    const { button, imgOff, imgOn } = manager._floatingButtons.mic;
+                    const { button } = manager._floatingButtons.mic;
                     if (button) {
                         button.dataset.active = isActive ? 'true' : 'false';
-                        if (imgOff && imgOn) {
-                            imgOff.style.opacity = isActive ? '0' : '0.75';
-                            imgOn.style.opacity = isActive ? '1' : '0';
-                        }
                         if (typeof manager.updateSeparatePopupTriggerIcon === 'function') {
                             manager.updateSeparatePopupTriggerIcon('mic');
                         }
@@ -1955,13 +1964,9 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
                     const screenRef = manager._floatingButtons.screen;
                     const quickRef = manager._floatingButtons['screen-share-quick'];
                     if (screenRef) {
-                        const { button, imgOff, imgOn } = screenRef;
+                        const { button } = screenRef;
                         if (button) {
                             button.dataset.active = isActive ? 'true' : 'false';
-                            if (imgOff && imgOn) {
-                                imgOff.style.opacity = isActive ? '0' : '0.75';
-                                imgOn.style.opacity = isActive ? '1' : '0';
-                            }
                             if (typeof manager.updateSeparatePopupTriggerIcon === 'function') {
                                 manager.updateSeparatePopupTriggerIcon('screen');
                             }

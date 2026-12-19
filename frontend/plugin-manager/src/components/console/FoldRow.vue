@@ -8,14 +8,15 @@
         <span v-if="hint || $slots.hint" class="fold-row__hint"><slot name="hint">{{ hint }}</slot></span>
       </span>
       <span v-if="$slots.meta" class="fold-row__meta"><slot name="meta" /></span>
-      <ConsoleIcon name="chevronDown" class="fold-row__arrow" />
+      <NekoIcon :icon="iconChevDown" class="fold-row__arrow" />
     </summary>
     <div class="fold-row__body"><slot /></div>
   </details>
 </template>
 
 <script setup lang="ts">
-import ConsoleIcon from './ConsoleIcon.vue'
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 
 withDefaults(defineProps<{ title?: string; hint?: string; headTest?: string }>(), {
   title: '', hint: '', headTest: undefined,
@@ -41,7 +42,7 @@ function onToggle(event: Event) {
 .fold-row__hint { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .fold-row__head:hover .fold-row__title { color: var(--nk-primary-ink); }
 .fold-row__meta { flex: none; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
-.fold-row__arrow { flex: none; font-size: 18px; color: var(--nk-ink-3); transition: transform var(--nk-t-base) var(--nk-ease); }
+.fold-row__arrow { flex: none; width: 18px; height: 18px; color: var(--nk-ink-3); transition: transform var(--nk-t-base) var(--nk-ease); }
 .fold-row[open] > .fold-row__head > .fold-row__arrow { transform: rotate(180deg); }
 .fold-row__body { padding-bottom: var(--nk-s-5); }
 

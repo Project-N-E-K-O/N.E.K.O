@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { expandInitDomains } = require('../tests/support/shell-template.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { hasOrderedDirectorScripts, readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
@@ -8,8 +9,18 @@ const {
     domainSourcePaths,
     readJsParts,
     readMigratedPartSource,
+    runMigratedPartInContext,
     transpileTsSource,
 } = require('./app-part-test-utils.cjs');
+
+function loadResistanceControllers() {
+    const context = vm.createContext({ window: {}, module: { exports: {} }, console, setTimeout, clearTimeout });
+    context.window.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', context);
+    const filename = path.join(__dirname, 'tutorial/visual/resistance-controllers.js');
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+    assert.equal(context.window.TutorialResistanceControllers, context.module.exports);
+    return context.module.exports;
+}
 
 let cachedInterpageContractSource = null;
 function readInterpageContractSource() {
@@ -1288,7 +1299,7 @@ test('resistance controller support module is loaded before the director', () =>
     const controllerPath = path.join(__dirname, 'tutorial/visual/resistance-controllers.js');
     assert.ok(fs.existsSync(controllerPath), 'tutorial/visual/resistance-controllers.js should exist');
     const source = fs.readFileSync(controllerPath, 'utf8');
-    const controllers = require('./tutorial/visual/resistance-controllers.js');
+    const controllers = loadResistanceControllers();
 
     for (const exportName of [
         'ResetInterruptController',
@@ -1307,7 +1318,9 @@ test('resistance controller support module is loaded before the director', () =>
         'templates/memory_browser.html'
     ]) {
         const templateSource = fs.readFileSync(path.join(repoRoot, templatePath), 'utf8');
+        const coreIndex = templateSource.indexOf('/static/dist/app-shell/neko-guide-core.iife.js');
         const controllerIndex = templateSource.indexOf('/static/tutorial/visual/resistance-controllers.js');
+        assert.ok(coreIndex !== -1 && coreIndex < controllerIndex, templatePath + ' needs the shared guide before resistance');
         const directorIndex = templateSource.indexOf('/static/tutorial/yui-guide/director/bootstrap.js');
 
         assert.notEqual(controllerIndex, -1, templatePath + ' should load tutorial/visual/resistance-controllers.js');
@@ -1317,8 +1330,8 @@ test('resistance controller support module is loaded before the director', () =>
 });
 
 test('interpage consumes common tutorial geometry before chat bridge scripts run', () => {
-    const indexTemplate = fs.readFileSync(path.join(repoRoot, 'templates', 'index.html'), 'utf8');
-    const chatTemplate = fs.readFileSync(path.join(repoRoot, 'templates', 'chat.html'), 'utf8');
+    const indexTemplate = expandInitDomains(fs.readFileSync(path.join(repoRoot, 'templates', 'index.html'), 'utf8'));
+    const chatTemplate = expandInitDomains(fs.readFileSync(path.join(repoRoot, 'templates', 'chat.html'), 'utf8'));
     const appInterpageSource = readInterpageContractSource();
     const interpageInitTag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>';
     const petShellScript = '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}';
@@ -1354,10 +1367,10 @@ test('interpage consumes common tutorial geometry before chat bridge scripts run
         'chat.html should load neko-chat-shell.iife.js before init.js[data-init-domain="interpage"]'
     );
     assert.ok(
-        indexTemplate.indexOf('/static/app/cross-window-bus.js') >= 0
-            && indexTemplate.indexOf('/static/app/cross-window-bus.js') < indexTemplate.indexOf(interpageInitTag)
-            && indexTemplate.indexOf('/static/app/app-state.js') >= 0
-            && indexTemplate.indexOf('/static/app/app-state.js') < indexTemplate.indexOf(interpageInitTag)
+        indexTemplate.indexOf('data-init-domain="cross-window-bus"') >= 0
+            && indexTemplate.indexOf('data-init-domain="cross-window-bus"') < indexTemplate.indexOf(interpageInitTag)
+            && indexTemplate.indexOf('data-init-domain="app-state"') >= 0
+            && indexTemplate.indexOf('data-init-domain="app-state"') < indexTemplate.indexOf(interpageInitTag)
             && indexTemplate.indexOf('/static/tutorial/core/guide-helpers.js') >= 0
             && indexTemplate.indexOf('/static/tutorial/core/guide-helpers.js') < indexTemplate.indexOf('/static/tutorial/yui-guide/common.js')
             && indexTemplate.indexOf('/static/tutorial/core/scoped-resources.js') < indexTemplate.indexOf('/static/tutorial/yui-guide/common.js')
@@ -1372,10 +1385,10 @@ test('interpage consumes common tutorial geometry before chat bridge scripts run
         'index.html should load cross-window-bus, app-state, scoped resources, and common helpers before interpage init.js'
     );
     assert.ok(
-        chatTemplate.indexOf('/static/app/cross-window-bus.js') >= 0
-            && chatTemplate.indexOf('/static/app/cross-window-bus.js') < chatTemplate.indexOf(interpageInitTag)
-            && chatTemplate.indexOf('/static/app/app-state.js') >= 0
-            && chatTemplate.indexOf('/static/app/app-state.js') < chatTemplate.indexOf(interpageInitTag)
+        chatTemplate.indexOf('data-init-domain="cross-window-bus"') >= 0
+            && chatTemplate.indexOf('data-init-domain="cross-window-bus"') < chatTemplate.indexOf(interpageInitTag)
+            && chatTemplate.indexOf('data-init-domain="app-state"') >= 0
+            && chatTemplate.indexOf('data-init-domain="app-state"') < chatTemplate.indexOf(interpageInitTag)
             && chatTemplate.indexOf('/static/tutorial/core/guide-helpers.js') >= 0
             && chatTemplate.indexOf('/static/tutorial/core/guide-helpers.js') < chatTemplate.indexOf('/static/tutorial/yui-guide/common.js')
             && chatTemplate.indexOf('/static/tutorial/core/scoped-resources.js') < chatTemplate.indexOf('/static/tutorial/yui-guide/common.js')
@@ -1544,15 +1557,18 @@ test('standalone chat guide lock uses a transparent shield instead of per-input 
     assert.match(source, /function ensureYuiGuideStandaloneInteractionShield\(\) \{/);
     assert.match(source, /function setYuiGuideStandaloneGlobalInteractionShieldEnabled\(enabled\) \{/);
     assert.match(source, /shield\.id = ['"]yui-guide-standalone-interaction-shield['"];/);
-    assert.match(source, /shield\.addEventListener\(type,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*options\);/);
-    assert.match(source, /window\.addEventListener\(type,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*options\);/);
-    assert.match(source, /window\.removeEventListener\(type,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*options\);/);
+    const interaction = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/interaction.ts'), 'utf8');
+    assert.match(source, /setGuideCaptureListeners\(\s*shield,\s*YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*true/);
+    assert.match(source, /setGuideCaptureListeners\(\s*window,\s*YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS,\s*yuiGuideStandaloneInteractionShieldBlocker,\s*shouldEnable/);
+    assert.match(interaction, /target\.addEventListener\(type,\s*listener,\s*options\)/);
+    assert.match(interaction, /target\.removeEventListener\(type,\s*listener,\s*true\)/);
     assert.match(source, /function isYuiGuideStandaloneMovementEvent\(event\) \{/);
     assert.match(source, /event\.type === ['"]pointermove['"]/);
     assert.match(source, /event\.type === ['"]mousemove['"]/);
     assert.match(source, /event\.type === ['"]touchmove['"]/);
     assert.match(source, /if \(isYuiGuideStandaloneMovementEvent\(event\)\) \{[\s\S]*?return;/);
-    assert.match(source, /event\.isTrusted === false/);
+    assert.match(source, /blockGuideInteraction\(event\)/);
+    assert.match(interaction, /event\.isTrusted === false/);
     assert.match(source, /document\.body\.classList\.add\(['"]yui-guide-standalone-input-shield-active['"]\);/);
     assert.match(lockBlock, /setYuiGuideStandaloneInteractionShieldEnabled\(locked\);/);
     assert.match(lockBlock, /document\.body\.classList\.remove\(['"]yui-guide-chat-buttons-disabled['"]\);/);
@@ -1708,7 +1724,12 @@ test('director routes resistance interrupts through ResistanceController boundar
     const source = readDirectorSource(path.join(repoRoot, 'static'));
     const resistanceSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/visual/resistance-controllers.js'), 'utf8');
     const cssSource = fs.readFileSync(path.join(repoRoot, 'static', 'css/yui-guide.css'), 'utf8');
-    const pluginRuntimeSource = fs.readFileSync(path.join(repoRoot, 'frontend', 'plugin-manager/src/yui-guide-runtime.ts'), 'utf8');
+    const pluginRuntimeSource = ['yui-guide-runtime.ts', 'yui-guide/audio.ts', 'yui-guide/session.ts', 'yui-guide/styles.ts']
+        .map(name => fs.readFileSync(path.join(repoRoot, 'frontend/plugin-manager/src', name), 'utf8'))
+        .join('\n');
+    const sharedProtocol = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/protocol.ts'), 'utf8');
+    const sharedGesture = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/gesture.ts'), 'utf8');
+    const sharedNarration = fs.readFileSync(path.join(repoRoot, 'frontend/shared-yui-guide/narration.ts'), 'utf8');
     const resetSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/avatar/floating-guide-reset.js'), 'utf8');
     const voiceQueueSource = source.split('    class YuiGuideVoiceQueue {')[1].split(
         '    class YuiGuideEmotionBridge {',
@@ -1754,8 +1775,9 @@ test('director routes resistance interrupts through ResistanceController boundar
     )[0];
 
     assert.match(resistanceSource, /class ResistanceController/);
-    assert.match(resistanceSource, /const DEFAULT_RESISTANCE_VOICE_KEYS = Object\.freeze\(\[/);
-    assert.match(resistanceSource, /'interrupt_resist_light_1',[\s\S]*'interrupt_resist_light_2',[\s\S]*'interrupt_resist_light_3'/);
+    assert.match(resistanceSource, /RESISTANCE_VOICE_KEYS: DEFAULT_RESISTANCE_VOICE_KEYS/);
+    assert.match(sharedNarration, /const RESISTANCE_VOICE_KEYS = Object\.freeze\(\[/);
+    assert.match(sharedNarration, /'interrupt_resist_light_1',[\s\S]*'interrupt_resist_light_2',[\s\S]*'interrupt_resist_light_3'/);
     assert.match(source, /const ResistanceController = TutorialResistanceControllers\.ResistanceController;/);
     assert.doesNotMatch(source, /    class ResistanceController \{/);
     assert.match(constructorBlock, /this\.resistanceController = new ResistanceController\(this\);/);
@@ -1772,23 +1794,20 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(resistanceControllerBlock, /destroy\(\) \{/);
     assert.match(resistanceControllerBlock, /\|\| director\.scenePausedForResistance[\s\S]*\|\| this\.lightResistanceActive/);
     assert.doesNotMatch(resistanceControllerBlock, /shouldAllowPausedLightResistanceInterrupt/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600;/);
-    assert.match(resistanceSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100;/);
-    assert.match(resistanceSource, /reversals\.slice\(1\)\.reduce\(/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600/);
+    assert.match(sharedGesture, /const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100/);
+    assert.match(sharedGesture, /reversals\.slice\(1\)\.reduce\(/);
     assert.match(resistanceControllerBlock, /trackInterruptShakeMotion\(point\) \{/);
-    assert.match(resistanceControllerBlock, /shakeReady = isInterruptShakeReady\(motion\.reversals\);/);
+    assert.match(resistanceControllerBlock, /return trackInterruptShakeMotion\(this\.interruptShakeMotion, point,/);
+    assert.match(sharedGesture, /shakeReady = isInterruptShakeReady\(motion\.reversals\)/);
     assert.doesNotMatch(resistanceControllerBlock, /isPrimaryButtonDrag/);
     assert.doesNotMatch(resistanceControllerBlock, /director\.interruptQualifyingMoveStreak \+= 1;/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_WINDOW_MS = 1100/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_DISTANCE = 50/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_REQUIRED_REVERSALS = 8/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SPAN_MS = 600/);
-    assert.match(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_MIN_SUSTAINED_SPEED = 1100/);
-    assert.match(pluginRuntimeSource, /reversals\.slice\(1\)\.reduce\(/);
-    assert.match(pluginRuntimeSource, /'interrupt_resist_light_1',[\s\S]*'interrupt_resist_light_2',[\s\S]*'interrupt_resist_light_3'/);
+    assert.doesNotMatch(pluginRuntimeSource, /const DEFAULT_INTERRUPT_SHAKE_/);
+    assert.match(pluginRuntimeSource, /return trackInterruptShakeMotion\(this\.interruptShakeMotion, point\) !== null/);
+    assert.match(pluginRuntimeSource, /RESISTANCE_VOICE_KEYS[\s\S]*?from '@neko\/shared-yui-guide\/narration'/);
     assert.match(pluginRuntimeSource, /if \(this\.interruptCount >= 4\)/);
     assert.match(pluginRuntimeSource, /const audioLocale = \['zh', 'en', 'ja', 'ko', 'ru'\]\.includes\(locale\) \? locale : 'en'/);
     assert.match(source, /const fileName = hasLocaleFile \? files\[locale\] : \(files\.en \|\| ''\);/);
@@ -1824,8 +1843,10 @@ test('director routes resistance interrupts through ResistanceController boundar
     assert.match(directorSource, /new CustomEvent\(DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
     assert.match(directorSource, /handlePluginDashboardInterruptRequest[\s\S]*?this\.notifyPluginDashboardSystemCursorTemporaryReveal\(2000,\s*'interrupt_resist_light'\);[\s\S]*?await this\.playLightResistance\(x,\s*y,\s*\{[\s\S]*?suppressCursorReveal: true,[\s\S]*?forceSystemCursorReveal: true/);
     assert.match(directorSource, /handlePluginDashboardInterruptRequest[\s\S]*?await this\.playLightResistance\(x,\s*y,\s*\{[\s\S]*?suppressCursorReveal: true,[\s\S]*?forceSystemCursorReveal: true/);
-    assert.match(pluginRuntimeSource, /const SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:plugin-dashboard:system-cursor-temporary-reveal'/);
-    assert.match(pluginRuntimeSource, /const DESKTOP_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT = 'neko:yui-guide:desktop-system-cursor-temporary-reveal'/);
+    assert.match(sharedProtocol, /PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: 'neko:yui-guide:plugin-dashboard:system-cursor-temporary-reveal'/);
+    assert.match(pluginRuntimeSource, /PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
+    assert.match(sharedProtocol, /DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: 'neko:yui-guide:desktop-system-cursor-temporary-reveal'/);
+    assert.match(pluginRuntimeSource, /DESKTOP_PLUGIN_DASHBOARD_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT: DESKTOP_SYSTEM_CURSOR_TEMPORARY_REVEAL_EVENT/);
     assert.match(pluginRuntimeSource, /revealSystemCursorTemporarily\(durationMs = 2000\) \{/);
     assert.match(pluginRuntimeSource, /html\.yui-guide-plugin-dashboard-running\.yui-taking-over\.yui-resistance-cursor-reveal/);
     assert.match(pluginRuntimeSource, /handleSystemCursorTemporaryRevealData\(data: unknown\) \{/);
@@ -2681,7 +2702,7 @@ test('director routes termination requests through TutorialTerminationRouter', (
 });
 
 test('termination router lets Day1 skip record the guide end marker for voice branch timing', () => {
-    const { TutorialTerminationRouter } = require('./tutorial/visual/resistance-controllers.js');
+    const { TutorialTerminationRouter } = loadResistanceControllers();
     const calls = [];
     const director = {
         destroyed: false,

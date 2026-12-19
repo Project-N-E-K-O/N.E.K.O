@@ -42,12 +42,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from utils.frontend_outputs import (
     APP_SHELL_REQUIRED_FILES,
     FRONTEND_BUNDLE_SPECS,
+    FRONTEND_WORKSPACE_INPUTS,
     PLUGIN_MANAGER_REQUIRED_FILES,
     REACT_CHAT_REQUIRED_FILES,
     SKIP_CHECK_ENV,
     BundleIssue,
     FrontendBundleSpec,
     file_size_or_error as _file_size_or_error,
+    has_frontend_workspace,
     has_source_frontend_layout,
     rebuild_command_hint,
     required_file_issues,
@@ -394,7 +396,11 @@ def _iter_bundle_source_files(
                 seen.add(resolved)
                 yield file_path
 
-    for rel_file in (*spec.extra_source_files, *extra_manifest_sources):
+    # A workspace install can change hoisting for every application. Watch the
+    # root lock and all manifests without traversing the repository root or
+    # node_modules. Legacy checkouts keep their per-project freshness rules.
+    workspace_inputs = FRONTEND_WORKSPACE_INPUTS if has_frontend_workspace(root) else ()
+    for rel_file in (*workspace_inputs, *spec.extra_source_files, *extra_manifest_sources):
         resolved_file = _safe_resolve_under(root, rel_file)
         if resolved_file is None or not _safe_is_file(resolved_file):
             continue
@@ -1306,8 +1312,23 @@ def find_unrefreshed_stale_bundles(
 
 def format_bundle_issues(report: BundleValidationReport, *, max_issues: int = 12) -> tuple[str, ...]:
     """Render concise, single-line human-readable diagnostics for a validation report."""
-    lines = [f"[{issue.bundle}:{issue.code}] {issue.summary}" for issue in report.issues[:max_issues]]
-    remaining = len(report.issues) - max_issues
+    issues = report.issues
+    limit = max(0, max_issues)
+    if len(issues) > limit:
+        # A single package can emit more files than fit in the launcher banner.
+        # Show each affected package before filling spare slots with sibling outputs.
+        seen: set[str] = set()
+        first: list[BundleIssue] = []
+        siblings: list[BundleIssue] = []
+        for issue in issues:
+            if issue.bundle in seen:
+                siblings.append(issue)
+            else:
+                seen.add(issue.bundle)
+                first.append(issue)
+        issues = tuple((first + siblings)[:limit])
+    lines = [f"[{issue.bundle}:{issue.code}] {issue.summary}" for issue in issues]
+    remaining = len(report.issues) - len(lines)
     if remaining > 0:
         lines.append(f"... and {remaining} more frontend bundle issue(s)")
     return tuple(lines)

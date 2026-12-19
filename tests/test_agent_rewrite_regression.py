@@ -5,7 +5,6 @@ import re
 import socket
 import time
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
@@ -13,6 +12,8 @@ from starlette.requests import Request
 
 from utils.config_manager import ConfigManager, get_config_manager
 
+from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES, read_director_source
 
 
@@ -283,7 +284,7 @@ def test_home_page_opens_plugin_dashboard_through_backend_redirect_for_handoff()
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
     handoff_source = Path("static/tutorial/yui-guide/page-handoff.js").read_text(encoding="utf-8")
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = Path("frontend/shared-yui-guide/opener.ts").read_text(encoding="utf-8")
 
     assert "def _user_plugin_ctx()" not in pages_router_source
     assert "window.NEKO_USER_PLUGIN_BASE = {{ user_plugin_base | tojson }};" not in page_source
@@ -570,17 +571,25 @@ def test_yui_takeover_overlay_keeps_window_hittable_during_plugin_preview_cleanu
 def test_plugin_dashboard_skip_contract_uses_skip_request_without_bypass_event():
     tutorial_source = Path("static/tutorial/core/universal-manager.js").read_text(encoding="utf-8")
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = "\n".join(
+        Path(name).read_text(encoding="utf-8")
+        for name in (
+            "frontend/shared-yui-guide/protocol.ts",
+            "frontend/plugin-manager/src/yui-guide/host.ts",
+            "frontend/plugin-manager/src/yui-guide/session.ts",
+        )
+    )
 
     assert "neko:yui-guide:plugin-dashboard-skip-bypass" not in tutorial_source
     assert "neko:yui-guide:plugin-dashboard-skip-bypass" not in director_source
 
     for expected in (
-        "const PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT = 'neko:yui-guide:plugin-dashboard:skip-request';",
+        "} = window.NekoGuideCore.GUIDE_EVENTS;",
         "const skipButtonScreenRect = await this.getSkipButtonScreenRect();",
         "skipButtonScreenRect: skipButtonScreenRect,",
         "if (data.type === PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT) {",
-        "const SKIP_REQUEST_EVENT = 'neko:yui-guide:plugin-dashboard:skip-request'",
+        "PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT: 'neko:yui-guide:plugin-dashboard:skip-request'",
+        "PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT: SKIP_REQUEST_EVENT",
         "skipButtonScreenRect?: ScreenRect | null",
         "this.homeSkipButtonScreenRect = payload.skipButtonScreenRect",
     ):
@@ -653,7 +662,10 @@ def test_home_yui_return_petal_transition_decouples_petal_opacity_from_model_fad
 def test_yui_guide_cat_paw_click_state_is_visible_before_actions():
     overlay_source = Path("static/tutorial/yui-guide/overlay.js").read_text(encoding="utf-8")
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = "\n".join(
+        (Path("frontend/plugin-manager/src/yui-guide") / name).read_text(encoding="utf-8")
+        for name in ("overlay.ts", "session.ts", "styles.ts")
+    )
 
     for source in (overlay_source, director_source, plugin_runtime_source):
         assert "DEFAULT_CURSOR_CLICK_VISIBLE_MS = 420" in source
@@ -1281,14 +1293,8 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
     react_assets = (
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
-        "/static/app/app-chat-adapter.js",
-        "/static/app/app-buttons.js",
     )
-    react_host_assets = tuple(
-        "/static/app/app-react-chat-window/" + path.name
-        for path in sorted(Path("static/app/app-react-chat-window").glob("*.js"))
-    )
-    assert react_host_assets
+    assert not Path("static/app/app-react-chat-window").exists()
     assert not list(Path("static/app/app-interpage").glob("*.js"))
 
     template_shell_assets = {
@@ -1302,13 +1308,16 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
         ),
     }
     for template_path, shell_assets in template_shell_assets.items():
-        source = Path(template_path).read_text(encoding="utf-8")
+        source = expand_init_domains(Path(template_path).read_text(encoding="utf-8"))
         assert "window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};" in source
         assert "/static/app/app-interpage/" not in source
+        for domain in ("app-chat-adapter", "app-reply-tail", "app-buttons"):
+            assert f'/static/dist/app-shell/init.js?v={static_version}" data-init-domain="{domain}"' in source
         for asset_path in shell_assets:
             assert f"{asset_path}?v={static_version}" in source
             assert f"{asset_path}?v={react_version}" not in source
-        for asset_path in (*react_assets, *react_host_assets):
+        assert "/static/app/app-react-chat-window/" not in source
+        for asset_path in react_assets:
             assert f"{asset_path}?v={react_version}" in source
             assert f"{asset_path}?v={static_version}" not in source
 
@@ -1318,9 +1327,11 @@ def test_pages_router_react_chat_asset_version_tracks_avatar_tool_resources():
 
     assert '*sorted(_PROJECT_ROOT.glob("static/assets/avatar-tools/**/*.png"))' in source
     assert '*sorted(_PROJECT_ROOT.glob("static/sounds/avatar-tools/**/*.mp3"))' in source
-    assert '_PROJECT_ROOT / "static/app/app-chat-adapter.js"' in source
-    assert '_PROJECT_ROOT / "static/app/app-buttons.js"' in source
-    assert 'glob("static/app/app-react-chat-window/*.js")' in source
+    assert '_PROJECT_ROOT / "static/app/app-chat-adapter.js"' not in source
+    assert '_PROJECT_ROOT / "static/app/app-buttons.js"' not in source
+    react_paths = source.split("_REACT_CHAT_ASSET_VERSION_PATHS = (", 1)[1].split("\n)", 1)[0]
+    assert "*_APP_SHELL_ASSET_VERSION_PATHS" in react_paths
+    assert "static/app/app-react-chat-window" not in source
 
     for legacy_name in ("chat_sugar", "cat_claw", "chat_hammer", "cat_moneny", "_cursor.png"):
         assert legacy_name not in source
@@ -1505,6 +1516,8 @@ def test_character_card_manager_master_profile_arrow_uses_bubble_style():
         'class="master-profile-header nk-btn nk-btn--secondary"',
         'aria-haspopup="dialog" aria-controls="master-profile-content"',
         'class="sidebar-entry-icon sidebar-profile-icon"',
+        # 圆底里的小人是登记表的 user 图标（以前是 ::before 蒙版）
+        'data-nk-icon="user"',
         'class="master-profile-content" id="master-profile-content"',
         'role="dialog" aria-modal="true"',
     ):
@@ -1513,7 +1526,7 @@ def test_character_card_manager_master_profile_arrow_uses_bubble_style():
     for expected in (
         ".master-profile-header.nk-btn",
         ".sidebar-entry-icon",
-        ".sidebar-profile-icon::before",
+        ".sidebar-entry-icon svg",
         ".master-profile-content.open",
     ):
         assert expected in css_source
@@ -2240,7 +2253,7 @@ def test_theme_system_preference_does_not_become_saved_user_choice():
 
 def test_home_yui_guide_uses_platform_capability_matrix_for_cross_window_skip():
     director_source = read_director_source()
-    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
+    plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide/session.ts").read_text(encoding="utf-8")
 
     assert "window.homeTutorialPlatformCapabilities" in director_source
     assert "createHomeTutorialPlatformCapabilities" in director_source
@@ -2483,7 +2496,7 @@ def test_agent_ui_v2_keeps_agent_status_short_during_tutorial():
 def test_agent_popup_state_sync_includes_pngtuber_prefix():
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
     ui_v2_source = Path("static/js/agent_ui_v2.js").read_text(encoding="utf-8")
-    legacy_source = Path("static/app/app-agent.js").read_text(encoding="utf-8")
+    legacy_source = read_path_or_parts(Path("static/app/app-agent.js"))
 
     assert "const avatarPrefix = this && typeof this._avatarPrefix === 'string'" in hud_source
     assert "statusDiv.id = `${avatarPrefix}-agent-status`;" in hud_source

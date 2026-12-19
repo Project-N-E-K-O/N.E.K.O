@@ -1457,9 +1457,7 @@ function ensurePreviewPlaybackBindings() {
             removeButton.setAttribute('data-i18n-aria', 'steam.removeTag');
             removeButton.addEventListener('click', () => removeNotesTag(index));
 
-            const removeIcon = document.createElement('span');
-            removeIcon.textContent = '×';
-            removeButton.appendChild(removeIcon);
+            if (window.NekoIcons) removeButton.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
 
             tagElement.appendChild(tagText);
             tagElement.appendChild(removeButton);

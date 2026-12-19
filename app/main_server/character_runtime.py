@@ -1644,8 +1644,8 @@ def _apply_role_placeholders_to_ui_notice(
     return expanded
 
 
-async def _handle_agent_event(event: dict):
-    """Receive agent_server events over ZeroMQ and dispatch them to core/websocket."""
+async def _handle_agent_event(event: dict) -> asyncio.Task | None:
+    """Dispatch immediately and return delegated turn checks for direct delivery to drain."""
     try:
         event_type = event.get("event_type")
         lanlan = event.get("lanlan_name")
@@ -1668,24 +1668,22 @@ async def _handle_agent_event(event: dict):
         if event_type == "self_settings_turn_check":
             from main_logic.self_settings.turn_check import handle_self_settings_turn_check_event
 
-            _spawn_self_settings_turn_check_task(
+            return _spawn_self_settings_turn_check_task(
                 handle_self_settings_turn_check_event(
                     event,
                     session_manager_getter=_get_session_manager,
                 )
             )
-            return
 
         if event_type == "builtin_turn_check":
             from main_logic.toolkit.turn_check import handle_builtin_turn_check_event
 
-            _spawn_self_settings_turn_check_task(
+            return _spawn_self_settings_turn_check_task(
                 handle_builtin_turn_check_event(
                     event,
                     session_manager_getter=_get_session_manager,
                 )
             )
-            return
 
         if event_type == "voice_bridge_result":
             event_id = str(event.get("event_id") or "")

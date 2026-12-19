@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -259,12 +260,12 @@ function sensingResult(revision, rect, extra = {}) {
 }
 
 test('desktop runner is loaded after the sole sensing owner and stays independent from compact', () => {
-  const template = fs.readFileSync(templatePath, 'utf8');
+  const template = expandInitDomains(fs.readFileSync(templatePath, 'utf8'));
   const source = readMigratedPartSource(runnerLegacyPath, { repoRoot: projectRoot, transpile: true });
   const domainEntry = fs.readFileSync(desktopWindowIndexPath, 'utf8');
   const returnSource = readAvatarPartSource('methods-return.js', { repoRoot: projectRoot });
   const css = fs.readFileSync(cssPath, 'utf8');
-  const ownerIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
+  const ownerIndex = template.indexOf('data-init-domain="app-desktop-window-sensing"');
   const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');
   const selectorCallIndex = domainEntry.indexOf('initIdleDesktopWindowInteractions();');
   const runnerCallIndex = domainEntry.indexOf('initIdleDesktopWindowTopEdge();');

@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 from main_routers import pages_router
+from tests.static_app_parts import load_domain_sources_manifest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -31,7 +32,10 @@ def test_every_asset_stamped_with_react_chat_version_feeds_that_version():
 
 
 def test_reply_tail_script_is_registered():
-    reply_tail = (REPO_ROOT / "static" / "app" / "app-reply-tail.js").resolve()
-
-    assert reply_tail.is_file()
-    assert reply_tail in {path.resolve() for path in pages_router._REACT_CHAT_ASSET_VERSION_PATHS}
+    manifest = load_domain_sources_manifest()
+    entry = manifest["domains"]["app-reply-tail"]
+    assert (REPO_ROOT / manifest["files"]["static/app/app-reply-tail.js"]).is_file()
+    registered = {path.resolve() for path in pages_router._REACT_CHAT_ASSET_VERSION_PATHS}
+    assert len(entry["bundles"]) >= 2
+    for asset in [entry["initScript"], *entry["bundles"]]:
+        assert (REPO_ROOT / asset).resolve() in registered

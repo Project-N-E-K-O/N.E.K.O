@@ -13,7 +13,11 @@ name: Main Red Reporter
 #   so one failure can belong to any of several commits. When the full job's
 #   `--lf` re-run passed, the issue also gets the `flaky` label.
 # * success: comments on the open issue and closes it.
-# * cancelled and everything else: ignored.
+# * cancelled because a job ran past its timeout-minutes: reported like a
+#   failure. GitHub calls both that job and, when nothing else failed, the
+#   whole run `cancelled`; the job's annotations tell it from a run that was
+#   superseded or cancelled by hand, which stays ignored.
+# * everything else: ignored.
 #
 # It only reports. Nothing here fixes, reverts or re-runs anything.
 #
@@ -41,6 +45,8 @@ on:
 permissions:
   issues: write
   actions: read
+  # Read-only: the annotations that say why a job was cancelled.
+  checks: read
   # Read-only: checking out the reporter script and the compare API that
   # lists the suspect commits.
   contents: read
@@ -59,11 +65,13 @@ jobs:
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.conclusion == 'failure' ||
-        github.event.workflow_run.conclusion == 'success')))
+        github.event.workflow_run.conclusion == 'success' ||
+        github.event.workflow_run.conclusion == 'cancelled')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       workflow_id: ${{ steps.resolve.outputs.workflow_id }}
+      report: ${{ github.event.workflow_run.conclusion != 'cancelled' || steps.timeout.outputs.timed_out == 'true' }}
     steps:
       - name: Look up the workflow of the run
         id: resolve
@@ -82,9 +90,27 @@ jobs:
           fi
           echo "workflow_id=$workflow_id" >> "$GITHUB_OUTPUT"
 
+      # Most cancelled runs on main were superseded while queued. Filter them
+      # here, before the issue lock: its group keeps one pending job, so a run
+      # with nothing to report would push a waiting report out of the queue.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: github.event.workflow_run.conclusion == 'cancelled'
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Check whether a timeout cancelled the run
+        id: timeout
+        if: github.event.workflow_run.conclusion == 'cancelled'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/ci/main_red_reporter.py --check-timeout
+
   report:
     name: Report main status
     needs: resolve
+    if: needs.resolve.outputs.report == 'true'
     concurrency:
       # One reporter at a time per watched workflow, live or replayed, so two
       # quick reports cannot both decide that no issue is open yet.

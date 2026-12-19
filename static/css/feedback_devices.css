@@ -376,6 +376,7 @@ body.feedback-devices-page .feedback-device-remove.nk-btn--sm {
   cursor: pointer;
 }
 
+/* 原生下拉框的箭头只能留在伪元素里：用样式库的 --nk-caret-mask（和登记表 chev-down 同形，14px 下线宽 1.5 发淡，跟样式库别的下拉箭头一样画到 2.2） */
 .feedback-select-wrap::after {
   content: "";
   position: absolute;

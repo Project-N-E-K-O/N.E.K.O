@@ -13,17 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Game chat dispatch and every HTTP endpoint of the game router.
+"""HTTP game endpoints and the shared runtime facade.
 
-Keeps the endpoint layer plus the ``_run_game_chat`` main chain: session
-chat, route lifecycle endpoints, external transcript routing, end flow and
-the periodic cleanup sweep. The mutable domain state now lives with its
-owning submodule -- ``session_pool`` (``_game_sessions`` and the create
-locks) and ``utils/game_route_state`` (``_game_route_states``) -- and is
-shared by reference; ``route_lifecycle`` owns route-state transitions and
-``postgame`` owns postgame delivery and the finalize flow.
-
-Split out of the former monolithic ``main_routers/game_router.py``.
+``_runtime_chat`` and ``_runtime_external`` adapt live host bindings to
+``services.game.runtime``. The cache and lock owners remain ``session_pool``
+and ``utils.game_route_state``. Resolve replacements through this module when
+passing host callbacks to services.
 """
 
 from ._shared import (

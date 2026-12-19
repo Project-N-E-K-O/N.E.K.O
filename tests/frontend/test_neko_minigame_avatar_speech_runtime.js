@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,7 +16,7 @@ async function main() {
   const root = path.resolve(__dirname, '../..');
   // Exercise the real player's publisher (not a copied capture function) in
   // a separate window, then route its emitted snapshot through the SDK below.
-  const playerSource = fs.readFileSync(path.join(root, 'static/app/app-audio-playback.js'), 'utf8');
+  const playerSource = flatDomainScript('static/app/app-audio-playback.js');
   const playerWindow = { appConst: {}, addEventListener() {}, dispatchEvent() {},
     appState: { globalAnalyser: { frequencyBinCount: 1024, context: { sampleRate: 48000 },
       getByteFrequencyData(target) { target.fill(100); },

@@ -14,11 +14,13 @@ import threading
 import time
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tests.frontend.chat_host_fixture import chat_host_fixture
 
 
 def main():
@@ -27,6 +29,10 @@ def main():
     fixture.mount('/static', StaticFiles(directory=ROOT / 'static'))
     decisions = []
     attempts = set()
+
+    @fixture.get('/chat-host-fixture.js')
+    def host_script():
+        return Response(chat_host_fixture(), media_type='application/javascript')
 
     @fixture.post('/api/mini_game/invite/respond')
     async def respond(request: Request):
@@ -50,6 +56,7 @@ def main():
 
     locale = json.loads((ROOT / 'static/locales/zh-CN.json').read_text(encoding='utf-8'))
     html = '''<!doctype html><html><head><meta charset="utf-8">
+    <link rel="stylesheet" href="/static/css/neko-ui.css">
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css">
     <style>body{margin:0;background:#faf8ff}#root{height:100vh}</style></head>
     <body><div id="root"></div><script src="/static/react/neko-chat/neko-chat-window.iife.js"></script>
@@ -58,12 +65,11 @@ def main():
     window.t=key=>key.split('.').reduce((o,k)=>o&&o[k],locale)||key;
     window.appState={lanlan_name:'Neko'};
     window.nekoLocalMutationSecurity={getMutationHeaders:async()=>({'X-CSRF-Token':'invite-smoke-token'})};
-    window.__appReactChatWindowParts={state:{choicePrompt:null,_launchedMiniGameSessionIds:{},_galgameRequestSeq:0,galgameOptions:[]}};
     window.__YuiGuideDirector={extendDirector:methods=>window.inviteGuide=methods};
-    </script><script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
-    <script src="/static/dist/app-shell/init.js" data-init-domain="chat-host-surface"></script>
+    </script><script src="/chat-host-fixture.js"></script>
     <script src="/static/tutorial/yui-guide/director/avatar-rounds.js"></script><script>
-    const I=window.__appReactChatWindowParts;
+    const I=chatHostFixture.install({state:{choicePrompt:null,_launchedMiniGameSessionIds:{},_galgameRequestSeq:0,galgameOptions:[]}});
+    window.invitePrompt=()=>I.state.choicePrompt;
     let mode=new URLSearchParams(location.search).get('mode')||'full';
     I.getEffectiveComposerHidden=()=>false;
     I.getCurrentChatSurfaceMode=()=>mode;

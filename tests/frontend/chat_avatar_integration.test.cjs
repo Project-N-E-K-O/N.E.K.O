@@ -1,10 +1,12 @@
+const { initWebSocketInContext } = require('../support/websocket-source.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
-const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const UID_A = 'a'.repeat(32);
 const UID_B = 'b'.repeat(32);
 
@@ -64,7 +66,12 @@ function harness() {
     });
     return {
         window, context, listeners, timers,
-        load(relative) { vm.runInContext(fs.readFileSync(path.join(root, relative), 'utf8'), context, { filename: relative }); }
+        load(relative) {
+            const source = ['static/app/app-prompt-shared.js', 'static/app/app-character.js'].includes(relative) || /^static\/app\/app-chat-(?:avatar(?:-(?:image|state|editor))?|adapter)\.js$/.test(relative)
+                ? flatDomainScript(relative)
+                : fs.readFileSync(path.join(root, relative), 'utf8');
+            vm.runInContext(source, context, { filename: relative });
+        }
     };
 }
 
@@ -621,7 +628,7 @@ test('WebSocket catgirl_switched forwards authoritative switch revision', () => 
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     h.window.appState.socket.onmessage({ data: JSON.stringify({
         type: 'catgirl_switched', new_catgirl: 'B', old_catgirl: 'A', switch_revision: 500
@@ -640,7 +647,7 @@ test('WS-only newer B-to-B notification reaches a frontend still on A before del
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-character.js'); h.load('static/app/app-websocket.js');
+    h.load('static/app/app-character.js'); initWebSocketInContext(h.context);
     w.connectWebSocket();
     const original = w.appState.socket;
     const receipt = (socket, previous, revision) => socket.onmessage({ data: JSON.stringify({
@@ -681,7 +688,7 @@ for (const pathname of ['/chat', '/chat/', '/chat_full', '/chat_full/']) {
         };
 
         h.load('static/app/app-character.js');
-        h.load('static/app/app-websocket.js');
+        initWebSocketInContext(h.context);
         h.window.connectWebSocket();
         const socket = h.window.appState.socket;
         const initialSocketCount = socketCount;
@@ -778,15 +785,16 @@ test('restore leaves no custom image behind as an assistant message fallback', (
     let display = custom; let model = '';
     const I = { _sortKeySeq: 0, state: { messages: [] }, renderWindow() {} };
     const window = {
-        __appReactChatWindowParts: I,
         appState: {},
         appChatAvatarState: { isCustomDataUrl: url => url === custom },
         appChatAvatar: { getCurrentAvatarDataUrl: () => display, getModelAvatarDataUrl: () => model }
     };
     const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const sandbox = vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} });
+    chatHostContext(sandbox, I);
     runMigratedPartInContext(
         'static/app/app-react-chat-window/geometry-and-messages.js',
-        vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} }),
+        sandbox,
         { repoRoot: root },
     ).initGeometryAndMessages();
     // Created while the custom avatar shows and no model capture exists yet.
@@ -821,11 +829,12 @@ test('direct model capture fallback broadcasts only model preview cache', () => 
         getCachedPreview: () => null,
         getModelAvatarDataUrl: () => 'data:image/png;base64,MODEL'
     };
-    const parts = h.window.__appReactChatWindowParts = {
+    const parts = {
         showToast() {}, getI18nText: (_, fallback) => fallback, dispatchHostEvent() {}
     };
     h.window.addEventListener('chat-avatar-preview-updated', event => events.push(event.detail));
     const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    chatHostContext(h.context, parts);
     runMigratedPartInContext(
         'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
         h.context,
@@ -851,7 +860,7 @@ test('raw socket invalidation is independent of assistant stream gating and igno
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const original = h.window.appState.socket;
     const message = { type: 'chat_avatar_changed', character_uid: UID_A, revision: 'rev1' };
@@ -882,7 +891,7 @@ test('session-end suppression still renders authenticated visit assistant messag
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const socket = h.window.appState.socket;
     const send = response => socket.onmessage({ data: JSON.stringify(response) });
@@ -933,7 +942,7 @@ test('socket reopen re-reads persistent avatars after missed notifications', asy
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const original = h.window.appState.socket;
     original.readyState = 1;
@@ -3240,7 +3249,7 @@ test('retired websocket still forwards stamped character-switch control frames',
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const retired = h.window.appState.socket;
     h.window.connectWebSocket();

@@ -6,7 +6,7 @@
  * 壳不收（引导移动键和别的键冲突）就画回原来的，并在那一行写明原因。
  *
  * 行用 avatar-ui-menu.js 交出来的零件（NekoAvatarMenu.kit），键位框是 NekoUI.createKeyRecorder，这个文件不定义任何控件的样子。
- * 键名、动作名见 static/app/app-settings-desktop-keys.js；各动作的参数和答复见接口约定（hotkeys.save / setSession / setRecording）。
+ * 键名、动作名见 frontend/app-shell/src/settings/app-settings-desktop-keys.ts；各动作的参数和答复见接口约定（hotkeys.save / setSession / setRecording）。
  */
 (function () {
     'use strict';
@@ -80,7 +80,7 @@
     }
 
     // ── 动作 ────────────────────────────────────────────────
-    // 顺序、名字、说明照壳原来那页（settings.js 的 HOTKEY_ACTIONS，文案在 src/main/tray-menu-locales.js 的 hotkey*）。
+    // 顺序、名字、说明照壳原来那页（settings.js 的 HOTKEY_ACTIONS，文案在 src/main/i18n/tray-menu-locales.js 的 hotkey*）。
     // 引导移动键单独一张卡：它只在她的窗口里生效，不归「全局快捷键」的总开关管
     const GUIDED = 'vrmGuidedMovement';
     const GLOBAL_ACTIONS = [

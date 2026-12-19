@@ -5,13 +5,17 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import read_path_or_parts
+
 ROOT = Path(__file__).resolve().parents[2]
 VISIT = ROOT / "static" / "visit"
 BRIDGE = VISIT / "parent-bridge.js"
 
 
 def _read(rel: str) -> str:
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return read_path_or_parts(ROOT / rel)
 
 
 def _code(src: str) -> str:
@@ -75,21 +79,21 @@ def test_one_line_hooks_in_the_renderers():
 
 
 def test_only_index_loads_the_bridge_after_the_websocket_script():
-    index = _read("templates/index.html")
-    ws = index.index("/static/app/app-websocket.js")
+    index = expand_init_domains(_read("templates/index.html"))
+    ws = index.index('data-init-domain="websocket"')
     geo = index.index("/static/visit/crop-geometry.js")
     relay = index.index("/static/visit/voice-relay.js")
     bridge = index.index("/static/visit/parent-bridge.js")
     assert ws < geo < relay < bridge
     # The voice relay lives where TTS plays: the Pet / single window (the chat follower window gets no audio frames).
-    assert index.index("/static/app/app-audio-playback.js") < relay
-    chat = _read("templates/chat.html")
+    assert index.index('data-init-domain="app-audio-playback"') < relay
+    chat = expand_init_domains(_read("templates/chat.html"))
     assert "parent-bridge.js" not in chat and "crop-geometry.js" not in chat and "voice-relay.js" not in chat
 
 
 def test_websocket_dispatch_skips_the_chat_follower_window():
     # Since visit PR-12, visit_* frames share a dispatch block: only non-chat follower windows call the parent frame bridge (shared helper).
-    src = _read("static/app/app-websocket.js")
+    src = read_websocket_source()
     i = src.index("if (response.type === 'visit_state_change') {")
     block = src[i:i + 500]
     assert "if (!_isVisitChatFollowerWindow() && window.nekoVisitParentBridge" in block

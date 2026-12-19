@@ -4,7 +4,7 @@
     <Teleport defer :to="head?.actions.value ?? 'body'" :disabled="!head?.actions.value">
       <el-button
         :type="asking ? 'default' : 'primary'" class="create nk-starcorner" data-testid="familiar-create" @click="openCreate"
-      >＋ {{ t('power.home.create') }}</el-button>
+      ><NekoIcon :icon="iconPlus" /><span class="nk-capbox">{{ t('power.home.create') }}</span></el-button>
     </Teleport>
     <FamiliarColony v-if="view === 'colony'" ref="board" @asking="asking = $event">
       <template #trail><ViewSwitch :view="view" @show="show" /></template>
@@ -25,6 +25,8 @@ import { defineAsyncComponent, defineComponent, h, nextTick, ref } from 'vue'
 import type { PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { iconPlus } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import FamiliarColony from '@/components/power/colony/FamiliarColony.vue'
 import PowerBar from '@/components/power/home/PowerBar.vue'
 import { useConsoleHead } from '@/components/layout/consoleNav'

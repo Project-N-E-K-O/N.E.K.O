@@ -63,6 +63,7 @@
   --tc-t-base: var(--nk-t-base, 300ms);
   --tc-ease: var(--nk-ease, cubic-bezier(.45, .05, .25, 1));
 
+  /* 多选框右边的小箭头：只能画在伪元素里，跟共享样式库的 --nk-caret-mask 走（和登记表 chev-down 同形）；括号里是没加载样式库时的兜底 */
   --tc-caret-mask: var(--nk-caret-mask, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"));
   --tc-paw-mask: var(--nk-paw-mask, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1' fill='%23000'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1' fill='%23000'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2' fill='%23000'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2' fill='%23000'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1' fill='%23000'/%3E%3C/svg%3E"));
 }
@@ -172,8 +173,8 @@
 }
 
 :root .touch-config-overlay .touch-custom-area-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   flex: none;
   display: block;
 }
@@ -198,8 +199,8 @@
 }
 
 :root .touch-config-overlay .touch-config-close svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   display: block;
   pointer-events: none;
 }
@@ -348,8 +349,8 @@
 }
 
 :root .touch-config-overlay .hitarea-icon-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   display: block;
   flex: none;
   pointer-events: none;

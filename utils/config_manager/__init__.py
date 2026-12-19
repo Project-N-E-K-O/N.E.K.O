@@ -18,6 +18,7 @@ Manages config file storage locations and migration. Formerly the monolithic
 ``utils/config_manager.py`` (5.3k lines); now split by domain:
 
 - ``_shared``: package logger, ``LocalStateDirectoryError``, ``_as_bool``
+- ``tier_resolver``: read-only slot descriptors and model routing for one snapshot
 - ``mutation_service``: unified ``ConfigMutationService`` for atomic JSON
   writes, lock ordering, write-fence checks, cache invalidation, and
   cancellation-safe ``save_*`` / ``asave_*`` async duals

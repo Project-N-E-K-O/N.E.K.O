@@ -37,11 +37,11 @@
     const ART_BASE = '/static/assets/familiars/hud/';
     // 差事的状态 → 小猫的姿态。卡住：画成等着的样子，靠头顶的黄色暂停记号和「卡住了」区分
     const POSE_OF = { running: 'working', queued: 'sleeping', done: 'success', failed: 'unlanded', blocked: 'waiting', cancelled: 'idle' };
-    const MARKS = {
-        ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.1a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.3"/><path d="M8 12.2v.05"/></svg>',
-        failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.4v4.4"/><path d="M8 11.6v.05"/></svg>',
-        blocked: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 5.2v5.6M9.8 5.2v5.6"/></svg>'
-    };
+    // 头顶记号里的图标：登记表（static/avatar/avatar-ui-icons.js）里的名字。底色和圈是样式表画的（agent-task-hud.css 的 .nkh-mark）。
+    // 毛线球头顶的记号（app-shell 的 minimize-and-idle-dock）和这里是同一套名字。
+    // 问号、感叹号用不带圈的字形（question、exclaim），有底色的小记号里线要粗，加 nk-icon--bold；暂停是实心的两根条，不加
+    const MARK_ICONS = { ask: 'question', failed: 'exclaim', blocked: 'media-pause' };
+    const MARK_BOLD = { ask: true, failed: true };
     // 文案没有翻译时的兜底（简体中文）。翻译由调用方的 options.words 给
     const FALLBACK = {
         panelTitle: '喵能力',
@@ -119,7 +119,9 @@
     function mark(type) {
         if (!type) return null;
         const m = h('span', `nkh-mark nkh-mark--${type}`);
-        if (MARKS[type]) m.innerHTML = MARKS[type];
+        if (MARK_ICONS[type] && window.NekoIcons) {
+            m.appendChild(window.NekoIcons.create(MARK_ICONS[type], MARK_BOLD[type] ? { className: 'nk-icon--bold' } : undefined));
+        }
         return m;
     }
     // 要紧的程度：等你回话 > 没办成或卡住 > 在办的猫 > 插件 > 办完 > 排队、已取消

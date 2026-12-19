@@ -9,6 +9,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { blockGuideInteraction, setGuideCaptureListeners } from '@neko/shared-yui-guide/interaction';
 import type {
     InterpageChannelLike,
     InterpageRuntime,
@@ -885,18 +886,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         if (isYuiGuideStandaloneMovementEvent(event)) {
             return;
         }
-        if (event.isTrusted === false) {
-            return;
-        }
-        if (typeof event.preventDefault === 'function' && event.cancelable !== false) {
-            event.preventDefault();
-        }
-        if (typeof event.stopImmediatePropagation === 'function') {
-            event.stopImmediatePropagation();
-        }
-        if (typeof event.stopPropagation === 'function') {
-            event.stopPropagation();
-        }
+        blockGuideInteraction(event);
     }
 
     function setYuiGuideStandaloneGlobalInteractionShieldEnabled(enabled: boolean): void {
@@ -910,16 +900,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         if (!yuiGuideStandaloneInteractionShieldBlocker) {
             yuiGuideStandaloneInteractionShieldBlocker = blockYuiGuideStandaloneInteraction;
         }
-        YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS.forEach(function (type) {
-            const options: boolean | AddEventListenerOptions = type.indexOf('touch') === 0 || type === 'wheel'
-                ? { capture: true, passive: false }
-                : true;
-            if (shouldEnable) {
-                window.addEventListener(type, yuiGuideStandaloneInteractionShieldBlocker!, options);
-            } else {
-                window.removeEventListener(type, yuiGuideStandaloneInteractionShieldBlocker!, options);
-            }
-        });
+        setGuideCaptureListeners(
+            window, YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS,
+            yuiGuideStandaloneInteractionShieldBlocker, shouldEnable,
+        );
         yuiGuideStandaloneGlobalInteractionShieldInstalled = shouldEnable;
     }
 
@@ -955,12 +939,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             yuiGuideStandaloneInteractionShieldBlocker = blockYuiGuideStandaloneInteraction;
         }
         if (!shield.__yuiGuideStandaloneInteractionShieldInstalled) {
-            YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS.forEach(function (type) {
-                const options: boolean | AddEventListenerOptions = type.indexOf('touch') === 0 || type === 'wheel'
-                    ? { capture: true, passive: false }
-                    : true;
-                shield!.addEventListener(type, yuiGuideStandaloneInteractionShieldBlocker!, options);
-            });
+            setGuideCaptureListeners(
+                shield, YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS,
+                yuiGuideStandaloneInteractionShieldBlocker, true,
+            );
             shield.__yuiGuideStandaloneInteractionShieldInstalled = true;
         }
         yuiGuideStandaloneInteractionShield = shield;

@@ -371,14 +371,11 @@ export function createPresentation({companion = '', restore = async () => {}} = 
   }
   syncFinder();
 
-  // Initialize NekoUI icon + custom select synced with native #rate (keeps scene.mjs onchange intact).
+  // Custom select synced with native #rate (keeps scene.mjs onchange intact).
+  // The finder's link icon is a registry placeholder in the template (<svg data-nk-icon="link">), filled by avatar-ui-icons.js.
   function initNekoControls() {
     const ui = window.NekoUI;
     if (!ui) return;
-    const iconHost = $('wt-finder-icon');
-    if (iconHost && !iconHost.childElementCount && typeof ui.icon === 'function') {
-      iconHost.appendChild(ui.icon('link'));
-    }
     const rateSelect = $('rate');
     const rateMount = $('rate-mount');
     const rateWrap = rateSelect?.closest('.wt-rate-wrap');

@@ -57,7 +57,7 @@
       <div ref="end" class="plugin-bar__end">
         <!-- Only the panel is enlarged. On the details it is not seen but keeps its place: nothing on the bar moves. -->
         <button v-if="sides.length && !folds.enlarge" type="button" class="plugin-bar__enlarge" :class="{ 'is-off': side !== 'panel' }" :title="t('plugins.ui.focusHint')" data-testid="focus-enter" @click="emit('enlarge')">
-          <ConsoleIcon name="expand" class="plugin-bar__icon" />
+          <NekoIcon :icon="iconExpand" class="plugin-bar__icon" />
           <span>{{ d('panel.enlarge') }}</span>
         </button>
         <slot name="menu" :folds="folds" />
@@ -73,7 +73,8 @@ import type { RouteLocationRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useResizeObserver } from '@vueuse/core'
 import BackLink from '@/components/console/BackLink.vue'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconExpand } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import SectionTabs, { type SectionTab } from '@/components/console/SectionTabs.vue'
 import StateDot, { type StateKind } from '@/components/console/StateDot.vue'
 import { usePopCard } from '@/composables/usePopCard'
@@ -190,7 +191,7 @@ const folds = computed(() => ({ enlarge: narrow.value >= 1 }))
 .plugin-bar__enlarge:hover { text-decoration: underline; text-underline-offset: 4px; }
 .plugin-bar__enlarge:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; border-radius: 4px; }
 .plugin-bar__enlarge.is-off { opacity: 0; visibility: hidden; }
-.plugin-bar__icon { font-size: 16px; }
+.plugin-bar__icon { width: 16px; height: 16px; }
 @media (prefers-reduced-motion: reduce) { .plugin-bar__state, .plugin-bar__caret, .plugin-bar__enlarge { transition: none; } }
 
 .plugin-bar:is([data-narrow='2'], [data-narrow='3']) { gap: 0 var(--nk-s-3); }

@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +11,7 @@ const {
   runMigratedPartInContext,
 } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
 const {
-  readAvatarPartSource,
+  extractAvatarFunctions, readAvatarPartSource,
   extractFunctionSource,
 } = require('./_avatar_base_vm_helper.cjs');
 const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
@@ -339,10 +340,10 @@ function sensingResult(revision, rect, extra = {}) {
 const horizontalWindow = Object.freeze({ x: 400, y: 200, width: 300, height: 300 });
 
 test('door walk is desktop-only and stays inside the desktop interaction module', () => {
-  const template = fs.readFileSync(templatePath, 'utf8');
+  const template = expandInitDomains(fs.readFileSync(templatePath, 'utf8'));
   const source = readMigratedPartSource(coordinatorLegacyPath, { repoRoot: projectRoot, transpile: true });
   const css = fs.readFileSync(cssPath, 'utf8');
-  const sensingIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
+  const sensingIndex = template.indexOf('data-init-domain="app-desktop-window-sensing"');
   const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');
 
   assert.ok(sensingIndex >= 0 && domainIndex > sensingIndex);
@@ -391,11 +392,7 @@ test('the door adapter only accepts the existing minimized-yarn walk', () => {
     _NEKO_IDLE_CAT1_TARGET_KIND_MINIMIZED_SIDE: 'minimized-side',
   };
   vm.createContext(context);
-  vm.runInContext(sourceBetween(
-    journeyPart,
-    'function _tryStartNekoIdleCat1DoorWalk(',
-    'function _getNekoIdleCat1JourneyDoorContinuation'
-  ), context);
+  vm.runInContext(extractFunctionSource(readAvatarPartSource(journeyPart), '_tryStartNekoIdleCat1DoorWalk'), context);
 
   assert.equal(context._tryStartNekoIdleCat1DoorWalk(
     {},
@@ -626,11 +623,10 @@ test('the real door runner rechecks a changed blocking window on the next existi
     _resolveNekoIdleCat1FinalTargetFacing: () => true,
     _finishNekoIdleCat1Walk: () => {},
   });
-  vm.runInContext(sourceBetween(
-    journeyPart,
-    'function _tryStartNekoIdleCat1DoorWalk(',
-    'function _completeNekoIdleCat1WalkActivity'
-  ), runtime.context);
+  vm.runInContext(extractAvatarFunctions(readAvatarPartSource(journeyPart), [
+    '_tryStartNekoIdleCat1DoorWalk',
+    '_getNekoIdleCat1JourneyDoorContinuation',
+  ]), runtime.context);
   vm.runInContext(sourceBetween(
     journeyPart,
     'function _stepNekoIdleCat1Walk(',
@@ -673,11 +669,7 @@ test('journey continuation remains owned only while the same walk and target sur
     _scheduleNekoIdleCat1JourneySync: () => { syncs += 1; },
   };
   vm.createContext(context);
-  vm.runInContext(sourceBetween(
-    journeyPart,
-    'function _getNekoIdleCat1JourneyDoorContinuation(',
-    'function _completeNekoIdleCat1WalkActivity'
-  ), context);
+  vm.runInContext(extractFunctionSource(readAvatarPartSource(journeyPart), '_getNekoIdleCat1JourneyDoorContinuation'), context);
   const continuation = context._getNekoIdleCat1JourneyDoorContinuation(button, state);
 
   assert.equal(continuation.isCurrent(target), true);

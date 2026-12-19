@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -255,6 +256,43 @@ def test_owner_dm_extract_route_verifies_live_owner_fail_closed(monkeypatch):
         json={"platform": "qq", "sender_id": "owner1", "messages": ["important fact"]},
     )
     assert r_err.status_code == 503
+
+
+def test_owner_dm_extract_route_defers_while_inbox_is_pending(tmp_path, monkeypatch):
+    from app.memory_server import extraction_handoff, routes, runtime
+    from memory import trust_store
+
+    app = FastAPI()
+    app.post("/internal/memory/{lanlan_name}/owner_dm_extract")(routes.api_owner_dm_extract)
+    monkeypatch.setattr(
+        trust_store,
+        "trust_snapshot",
+        lambda: SimpleNamespace(loaded=True, profile=lambda acc: {"is_owner": acc == "qq:owner1"}),
+    )
+    monkeypatch.setattr(routes, "_resolve_foreground_memory_language", AsyncMock(return_value="zh"))
+    monkeypatch.setattr(runtime, "_config_manager", SimpleNamespace(memory_dir=tmp_path))
+    store = SimpleNamespace(extract_facts=AsyncMock())
+    monkeypatch.setattr(runtime, "fact_store", store)
+    inbox = tmp_path / "cat1.incoming.json"
+    inbox.write_text("{}", encoding="utf-8")
+    incoming_path = Mock(return_value=inbox)
+    grant = SimpleNamespace(
+        binding={"character_uid": "cat1"}, domain="private", adapter=SimpleNamespace(incoming_path=incoming_path),
+    )
+    monkeypatch.setattr(extraction_handoff, "current_grant", lambda _name: nullcontext(grant))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/internal/memory/小满/owner_dm_extract",
+            json={
+                "platform": "qq", "sender_id": "owner1", "messages": ["I like green tea."],
+                "message_provenance": [{"source_id": "dm-1"}],
+            },
+        )
+    incoming_path.assert_called_once_with("cat1")
+    store.extract_facts.assert_not_awaited()
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"ok": False, "reason": "extraction_failed"}}
 
 
 def test_side_answer_caps_60k_new_dialog_and_strips_privacy():

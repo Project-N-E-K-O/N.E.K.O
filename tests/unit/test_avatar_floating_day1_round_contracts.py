@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from tests.static_app_parts import read_js_parts
 
@@ -413,7 +414,22 @@ def test_compact_chat_tutorial_bridge_exposes_new_targets_and_requests():
     assert "yui_guide_set_compact_history_open" in interpage
     assert "yui_guide_set_compact_tool_fan_open" in interpage
     assert "compactToolFanOpenRequest" in react_schema
-    assert "compactToolFanOpenRequest" in react_app
+    assert "compactToolFanOpenRequest={extensions.avatarToolRequests.compactToolFanOpenRequest}" in react_app
+    drawer_import = re.search(r"import\s+\{\s*useCompactToolDrawer\s*\}\s+from\s+'(\./[^']+)'", react_app)
+    assert drawer_import, "App must import the compact drawer hook"
+    assert re.search(r"useCompactToolDrawer\(\{\s*host:\s*props,", react_app)
+    drawer = (REACT_APP_PATH.parent / drawer_import[1]).with_suffix(".ts").read_text(encoding="utf-8")
+    assert "compactToolFanOpenRequest = null," in drawer
+    request_effect = re.search(
+        r"const request = compactToolFanOpenRequest;(?P<body>.*?)^\s*\}, \[",
+        drawer,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert request_effect, "The drawer must handle the guide request in its own effect"
+    request_body = request_effect["body"]
+    assert re.search(r"if \(!request\.open\) \{\s*closeCompactToolDrawer\(\);\s*return;", request_body)
+    assert "openCompactToolDrawer({ ignoreDisabled: true })" in request_body
+    assert "setCompactToolbarGuide(resolveCompactToolbarGuide(reason));" in request_body
     assert "setCompactToolFanOpen" in react_host
 
 
@@ -566,8 +582,8 @@ def test_externalized_chat_spotlight_keeps_variant_pipeline_but_day1_uses_capsul
     assert "variant: typeof event.data.variant === 'string' ? event.data.variant : ''" in interpage_source
     assert "yuiGuideChatSpotlightVariant = '';" in interpage_source
     assert "yuiGuideChatSpotlightLastPcVariant = '';" in interpage_source
-    assert "toYuiGuideScreenRect({" in interpage_source
-    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
+    assert "const bounds = spotlightBounds(sourceRect, padding);" in interpage_source
+    assert "toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
     assert "rememberYuiGuideChatPcSpotlightRects(kind, pcRects, rt.yuiGuideChatSpotlightVariant);" in interpage_source
     assert "rt.yuiGuideChatSpotlightLastPcVariant === rt.yuiGuideChatSpotlightVariant" in interpage_source
     assert "const sceneSpotlightVariant = scene && typeof scene.spotlightVariant === 'string'" in scene_source

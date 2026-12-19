@@ -20,6 +20,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { iconLogs, iconRefresh } from 'virtual:neko-icons'
 import ActionMenu, { type ActionMenuItem } from '@/components/console/ActionMenu.vue'
 import KnowledgeImportButton from './KnowledgeImportButton.vue'
 import { knowledgeHead, knowledgeView } from './knowledgeView'
@@ -30,9 +31,9 @@ const { w } = useKnowledgeWords()
 const router = useRouter()
 
 const items = computed<ActionMenuItem[]>(() => [
-  { id: 'refresh', label: t('common.refresh'), icon: 'refresh', disabled: !knowledgeView.ready || knowledgeView.refreshing },
+  { id: 'refresh', label: t('common.refresh'), icon: iconRefresh, disabled: !knowledgeView.ready || knowledgeView.refreshing },
   // Until the developer center takes it: kept here so nothing is lost on the way.
-  { id: 'diagnostics', label: w('head.diagnostics'), icon: 'logs', note: w('head.later'), divided: true },
+  { id: 'diagnostics', label: w('head.diagnostics'), icon: iconLogs, note: w('head.later'), divided: true },
 ])
 
 function onSelect(id: string) {

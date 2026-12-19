@@ -353,6 +353,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Falha ao limpar a configuração local de personagens. A solicitação de cancelamento ao Steam foi cancelada; resolva o problema e tente novamente.",
         "unsubscribeSteamRequestFailed": "Falha ao enviar solicitação de cancelamento ao Steam: {{error}}",
         "unsubscribeCleanupDetail": "Cartões limpos: {{characterCount}} ({{characters}}); caminhos de memória excluídos: {{memoryPathCount}}",
+        "unsubscribeKeptCharacters": "Os personagens ({{characters}}) e suas memórias foram mantidos. Para excluí-los, abra a aba “Cartas”, clique em “Excluir cartão” (ícone da lixeira) no cartão correspondente e confirme.",
         "unsubscribeNoAssociation": "Não foi encontrada nenhuma personagem associada a esta inscrição. Apenas a pasta foi excluída; limpe manualmente qualquer memória remanescente.",
         "unsubscribeCleanupErrors": "{{count}} erro(s) durante a limpeza. Primeiro: {{stage}} -> {{error}}",
         "validatingFolderPath": "Validando pasta: {{path}}",
@@ -1609,8 +1610,8 @@
         "asrSlotCustom": "Endpoint personalizado",
         "voiceRecognitionNativeCoreHint": "Não é usado na linha gratuita",
         "voiceRecognitionUnavailable": "O reconhecimento de voz independente está indisponível. A entrada de voz desta sessão foi interrompida",
-        "voiceRecognitionStatusReady": "● Funcionando normalmente",
-        "voiceRecognitionSettingsPending": "◐ As configurações terão efeito na próxima sessão de voz",
+        "voiceRecognitionStatusReady": "Funcionando normalmente",
+        "voiceRecognitionSettingsPending": "As configurações terão efeito na próxima sessão de voz",
         "voiceResourceOptimization": "Otimização inteligente de recursos",
         "voiceResourceOptimizationHintOn": "Reduz conexões e envio de áudio durante a inatividade",
         "voiceResourceOptimizationHintOff": "Sempre conectado; usa mais dados",
@@ -1862,7 +1863,7 @@
                 "poke": "Para trocar de linha, toque em um cartão abaixo"
             }
         },
-        "pluginApiSettings": "Configurações de Plugin API ↗",
+        "pluginApiSettings": "Configurações de Plugin API",
         "settingsTitle": "Configurações de chave de API - Projeto Lanlan",
         "quickStart": "Início rápido",
         "openExternalLinkFailed": "Não foi possível abrir o link no navegador padrão.",
@@ -2135,9 +2136,9 @@
         "enableCustomApiNote": "Após a ativação, os recursos definidos abaixo substituem as configurações correspondentes do Provedor de modelo de voz e do Provedor de modelo geral",
         "clearCustomApi": "Limpar modelos por função",
         "clearCustomApiConfirm": "Tem certeza de que deseja limpar todos os modelos por função? Isso apagará todas as chave de APIs, IDs de modelo e URLs inseridos aqui e desmarcará GPT-SoVITS.",
-        "clearCustomApiConfirmTitle": "⚠️ Confirmar Limpar",
+        "clearCustomApiConfirmTitle": "Confirmar Limpar",
         "clearCustomApiConfirmBtn": "Confirmar limpeza",
-        "clearCustomApiSaveHint": "⚠ Isso apenas limpa a configuração da página. Você ainda precisa clicar em “Salvar configurações” para aplicar as alterações.",
+        "clearCustomApiSaveHint": "Isso apenas limpa a configuração da página. Você ainda precisa clicar em “Salvar configurações” para aplicar as alterações.",
         "clearCustomApiSuccess": "Modelos por função limpos. Clique em \"Salvar configurações\" para salvar as alterações.",
         "loadProvidersFailed": "Falha ao carregar as opções do provedor de API. Atualize a página e tente novamente",
         "saveFailed": "Falha ao salvar: {{error}}",
@@ -2406,7 +2407,6 @@
         "loadError": "Erro: {{error}}",
         "parameterEditor": {
             "title": "Editar rosto",
-            "backToMain": "← Voltar para Configurações L2D",
             "backToL2DManager": "Voltar",
             "selectModel": "Selecione o modelo",
             "loading": "Carregando...",
@@ -2671,7 +2671,7 @@
             "step1": "Abra o console Volcengine Doubao Speech e ative “Clonagem de voz”.",
             "step2": "Clone uma voz no console e copie o Speaker ID iniciado por S_ (ex.: S_xeC2CDp72).",
             "step3": "Cole o ID aqui e envie o áudio de referência para atualizar essa voz.",
-            "openConsole": "Abrir console Doubao Speech ↗",
+            "openConsole": "Abrir console Doubao Speech",
             "dismiss": "Entendi"
         },
         "register": "Registrar voz",
@@ -2797,7 +2797,7 @@
             "trimming": "Aparando...",
             "done": "Feito",
             "cancelled": "Cancelar",
-            "trimSuccess": "✅ Corte Completo!",
+            "trimSuccess": "Corte Completo!",
             "downloadTrimmed": "Baixar áudio cortado",
             "useTrimmed": "Use áudio com corte inteligente",
             "useOriginal": "Carregar áudio original",
@@ -3901,7 +3901,7 @@
         "moliliParseFailed": "Falha ao analisar o arquivo do Molili: {{error}}",
         "moliliDialogTitle": "Importar personagem do Molili",
         "moliliDetected":  "Personagem \"{{name}}\" detectado · {{memory}} memórias",
-                        "moliliWarnings": "⚠ {{count}} padrões de instrução suspeitos detectados; confirmar a importação significa que você está ciente",
+                        "moliliWarnings": "{{count}} padrões de instrução suspeitos detectados; confirmar a importação significa que você está ciente",
         "moliliCreateNew": "Criar novo personagem:",
         "moliliImportExisting": "Importar para personagem existente:",
         "moliliLoadingCharacters": "Carregando...",
@@ -4006,7 +4006,7 @@
         "aiCompanionSend": "Enviar",
         "aiCompanionGreeting": "Miau~ Eu sou seu assistente de design de carta. Primeiro me diga que tipo de NEKO você quer — uma linha basta! Vou fazer algumas perguntas de acompanhamento e depois escrever a carta inteira pra você.",
         "aiCompanionDesignGreeting": "Miau~ Eu sou seu assistente de design de carta. Essa NEKO já tem uma forma — deixa eu ver o que você preencheu:",
-        "aiCompanionDesignAsk": "Em que posso te ajudar? Pode me falar diretamente (ex.: «deixe ela mais tsundere», «troca a fala característica»), ou aperta «🔍 Auditar a carta» embaixo e eu reviso tudo.",
+        "aiCompanionDesignAsk": "Em que posso te ajudar? Pode me falar diretamente (ex.: «deixe ela mais tsundere», «troca a fala característica»), ou aperta «Auditar a carta» embaixo e eu reviso tudo.",
         "aiCompanionDesignMore": "…(e mais {{n}})",
         "aiCompanionGenerating": "Escrevendo o rascunho pra você…",
         "aiCompanionEmptyDraft": "O rascunho voltou vazio, nya — vamos conversar mais um pouco.",
@@ -4014,20 +4014,20 @@
         "aiCompanionDraftReady": "Rascunho pronto e já preenchido no formulário, miau~ Mude o que quiser, ou me diga o que ajustar:",
         "aiCompanionAppliedPrefix": "Aplicado: ",
         "aiCompanionSkipped": "sem correspondência / reservado",
-        "aiCompanionFormGone": "⚠ O formulário do personagem não está mais na tela, então não posso aplicar isso. Abra o painel de detalhes desta NEKO de novo e tente mais uma vez.",
-        "aiCompanionNewCardSaveHint": "💡 Carta nova — clique em Salvar abaixo uma vez para persistir, depois salvo suas alterações automaticamente. Os campos já estão no formulário, miau~",
-        "aiCompanionSaveInProgress": "⏳ Salvando esta carta nova — quando terminar eu te ajudo a editar. Aguarde um instante e envie de novo, miau~",
-        "aiCompanionAutoSaveFailed": "⚠ Falha no salvamento automático — os campos já estão no formulário, verifique a mensagem de erro e clique em Salvar manualmente para tentar de novo.",
-        "aiCompanionDraftUpdated": "✎ atualizado",
-        "aiCompanionDraftCreated": "+ adicionado",
-        "aiCompanionDraftSkipped": "⤬ ignorado",
+        "aiCompanionFormGone": "O formulário do personagem não está mais na tela, então não posso aplicar isso. Abra o painel de detalhes desta NEKO de novo e tente mais uma vez.",
+        "aiCompanionNewCardSaveHint": "Carta nova — clique em Salvar abaixo uma vez para persistir, depois salvo suas alterações automaticamente. Os campos já estão no formulário, miau~",
+        "aiCompanionSaveInProgress": "Salvando esta carta nova — quando terminar eu te ajudo a editar. Aguarde um instante e envie de novo, miau~",
+        "aiCompanionAutoSaveFailed": "Falha no salvamento automático — os campos já estão no formulário, verifique a mensagem de erro e clique em Salvar manualmente para tentar de novo.",
+        "aiCompanionDraftUpdated": "atualizado",
+        "aiCompanionDraftCreated": "adicionado",
+        "aiCompanionDraftSkipped": "ignorado",
         "aiCompanionUserEdited": "Você acabou de editar",
         "aiCompanionInlineCustom": "Ou escreva o seu…",
-        "aiCompanionQuickAdvice": "💡 Me dá um conselho",
+        "aiCompanionQuickAdvice": "Me dá um conselho",
         "aiCompanionQuickAdviceMsg": "Dá uma olhada na carta atual e me dá algumas sugestões concretas de melhoria.",
-        "aiCompanionQuickCheck": "🔍 Auditar a carta",
+        "aiCompanionQuickCheck": "Auditar a carta",
         "aiCompanionQuickCheckMsg": "Verifica se a carta tem contradições, partes vagas ou repetições, e propõe correções.",
-        "aiCompanionQuickRegen": "🎲 Reescrever tudo",
+        "aiCompanionQuickRegen": "Reescrever tudo",
         "aiCompanionQuickRegenMsg": "Reescreve cada campo visível mantendo o conceito original do personagem.",
         "aiCompanionSeedDescribe": "Gerar uma carta NEKO com base nesta descrição: ",
         "aiCompanionSeedGenerated": "Gerado e preenchido no formulário: ",
@@ -4556,6 +4556,7 @@
             "memoryServerReleaseFailed": "Falha ao liberar o identificador de memória local antes da substituição. Por favor, tente novamente mais tarde.",
             "localCharacterNotFound": "O personagem local não foi encontrado.",
             "cloudCharacterNotFound": "O caractere da nuvem não foi encontrado.",
+            "localCharacterChanged": "O personagem local mudou. Atualize a lista e tente novamente.",
             "localCharacterExists": "Já existe um personagem local com o mesmo nome.",
             "visitDataBusy": "Os dados de visitas com este nome ainda estão sendo organizados (um personagem com este nome foi excluído ou renomeado há pouco). Tente novamente mais tarde.",
             "visitDataAmbiguous": "Uma renomeação inacabada entre \"{{first}}\" e \"{{second}}\" impede separar automaticamente os dados de visitas. Exclua um dos dois personagens e baixe novamente.",
@@ -4573,7 +4574,7 @@
     "galMediaConsentIntro": "Esta apresentação pode criar as próprias imagens e música. Permitir?",
     "galImageConsent": "- Fundos e ilustrações: as descrições de cena e as falas são enviadas ao serviço de imagens configurado nas configurações de API, que pode cobrar por imagem. Cada imagem usa no máximo duas solicitações (um novo desenho se a primeira não passar na verificação de qualidade). O modelo de chat também escreve antes uma breve descrição da cena para cada fundo (até 3 tentativas por cena) e um prompt por ilustração; uma chamada recusada por limite de solicitações é repetida automaticamente.",
     "galMusicConsent": "- Música de cena: composta neste computador pelo plugin de música (usa a GPU e muita memória por alguns minutos a cada faixa). Antes, seu modelo de chat escreve uma breve descrição da cena (até 3 tentativas por cena; se o limite de solicitações for atingido, a chamada é repetida automaticamente).",
-    "galMediaConsentLater": "Você pode mudar isso a qualquer momento durante uma apresentação com o botão ⚙ ao lado de ✕.",
+    "galMediaConsentLater": "Você pode mudar isso a qualquer momento durante uma apresentação com o botão “Imagens e música”, ao lado do botão de fechar.",
     "galMediaConsentYes": "Permitir",
     "galMediaConsentNo": "Agora não",
     "galSourcesButton": "Imagens e música",
@@ -6062,91 +6063,91 @@
     "tutorial": {
         "homeInteractionLocked": "O tutorial está em andamento. Siga o guia para concluir esta etapa primeiro.",
         "step1": {
-            "title": "👋 Bem-vindo ao N.E.K.O",
+            "title": "Bem-vindo ao N.E.K.O",
             "desc": "Este é o seu Neko! Deixe-me guiá-lo pelos recursos ~"
         },
         "step1a": {
-            "title": "🎭 Clique para experimentar expressões",
+            "title": "Clique para experimentar expressões",
             "desc": "Experimente clicar no seu Neko! Cada clique desencadeia diferentes expressões e ações. Clique em Avançar quando terminar ~"
         },
         "step1b": {
-            "title": "🖱️ Arraste e aplique zoom",
+            "title": "Arraste e aplique zoom",
             "desc": "Você pode arrastar sua Neko para movê-la e usar <strong>roda do mouse</strong> para aumentar/diminuir o zoom. Experimente ~"
         },
         "step1c": {
-            "title": "🔒 Bloquear Neko",
+            "title": "Bloquear Neko",
             "desc": "Clique neste cadeado para travar a posição do seu Neko, evitando movimentos acidentais. A barra de ferramentas flutuante ao redor dela também deixará de aparecer. Clique novamente para desbloquear ~"
         },
         "step2": {
-            "title": "💬 Área de bate-papo",
+            "title": "Área de bate-papo",
             "desc": "Converse com seu Neko aqui. Compartilhe suas idéias e obtenha respostas interessantes ~"
         },
         "step3": {
-            "title": "✍️ Caixa de entrada",
+            "title": "Caixa de entrada",
             "desc": "Digite sua mensagem. Enter para enviar, Shift+Enter para nova linha. Clique no botão para enviar capturas de tela ~"
         },
         "step4": {
-            "title": "🎮 Ações rápidas",
+            "title": "Ações rápidas",
             "desc": "O botão esquerdo envia mensagens, o botão direito faz capturas de tela. Compartilhe-os com seu Neko ~"
         },
         "step5": {
-            "title": "🎛️ Barra de ferramentas flutuante",
+            "title": "Barra de ferramentas flutuante",
             "desc": "Barra de ferramentas flutuante com botões de funções úteis. Deixe-me apresentar cada um ~"
         },
         "step6": {
-            "title": "🎤 Chat de voz",
+            "title": "Chat de voz",
             "desc": "Ative o chat de voz para interação natural baseada em voz com seu Neko ~"
         },
         "step7": {
-            "title": "🖥️ Compartilhamento de tela",
+            "title": "Compartilhamento de tela",
             "desc": "Uma vez ativado, sua tela será compartilhada continuamente com seu Neko. Este recurso só pode ser usado durante uma sessão de voz~"
         },
         "step8": {
-            "title": "🔨 NekoPower",
+            "title": "NekoPower",
             "desc": "Abra o painel NekoPower para controle de teclado/mouse, controle de navegador, plug-ins de usuário e muito mais. Deixe Neko usar seu computador, ajudá-lo a trabalhar e jogar com você ~"
         },
         "step9": {
-            "title": "💤 Fazer uma pausa",
+            "title": "Fazer uma pausa",
             "desc": "Deixe seu Neko sair temporariamente. Clique em \"Peça para ela retornar\" para restaurar ~ <strong>Quando ela está tendo problemas, deixá-la sair para uma pausa geralmente resolve o problema.</strong>"
         },
         "step10": {
-            "title": "⚙️ Configurações",
+            "title": "Configurações",
             "desc": "Abra o painel de configurações. Deixe-me apresentar cada configuração ~"
         },
         "step13": {
-            "title": "💬 Bate-papo proativo",
+            "title": "Bate-papo proativo",
             "desc": "Seu Neko inicia uma conversa de forma proativa. Ajuste a frequência aqui ~"
         },
         "step14": {
-            "title": "🔒 Modo Privacidade",
+            "title": "Modo Privacidade",
             "desc": "Quando o Modo Privacidade está desativado, seu Neko olhará sua tela de vez em quando por conta própria, ao contrário do Compartilhamento de tela que é transmitido continuamente durante as sessões de voz. Ajuste o intervalo aqui ~"
         },
         "step15": {
-            "title": "👤 Gerenciador de personagens",
+            "title": "Gerenciador de personagens",
             "desc": "Ajuste a personalidade, aparência, voz do seu Neko, etc.~"
         },
         "step16": {
-            "title": "🔑 Chaves de API",
+            "title": "Chaves de API",
             "desc": "Configure as chaves de API do serviço de IA. Necessário para interagir com seu Neko ~"
         },
         "step17": {
-            "title": "🧠 Navegador de memória",
+            "title": "Navegador de memória",
             "desc": "Visualize e gerencie o conteúdo da memória do seu Neko ~"
         },
         "step18": {
-            "title": "🛠️ Gerenciador de Cartões de Personagem",
+            "title": "Gerenciador de Cartões de Personagem",
             "desc": "Gerencie os cartões de personagem, importação/exportação e personalização~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 Localização do ícone na barra de menus",
+                    "title": "Localização do ícone na barra de menus",
                     "desc": "O ícone do N.E.K.O aparece na barra de menus do macOS, na parte superior da tela.",
                     "note": "Procure na barra de menus o ícone do N.E.K.O mostrado na imagem.",
                     "alt": "Ícone e menu do N.E.K.O na barra de menus do macOS"
                 },
                 "menu": {
-                    "title": "📋 Menu da barra de menus",
+                    "title": "Menu da barra de menus",
                     "desc": "Clique no ícone do N.E.K.O na barra de menus para abrir o menu. Veja algumas funções úteis:"
                 },
                 "exitDesc": "Para fechar o N.E.K.O, selecione Sair no menu da barra de menus."
@@ -6160,11 +6161,11 @@
                 "alt": "Exemplo de localização na bandeja do sistema"
             },
             "menu": {
-                "title": "📋 Menu Bandeja",
+                "title": "Menu Bandeja",
                 "desc": "Clique com o botão direito no ícone NEKO na bandeja do sistema (veja a dica anterior) para acessar o menu. Aqui estão alguns recursos comumente usados:"
             },
             "reset": {
-                "title": "🔄 Redefinir posição do avatar",
+                "title": "Redefinir posição do avatar",
                 "desc": "Se sua neko sair da tela ou para uma posição indesejável, clique nesta opção para retorná-la à posição padrão ~"
             },
             "switchMode": "Alternar modo desktop/móvel",
@@ -6172,12 +6173,12 @@
             "autoLaunch": "Lançamento automático",
             "hotkey": "Configurações de teclas de atalho",
             "feedback": {
-                "title": "📤 Carregar registros",
+                "title": "Carregar registros",
                 "desc": "Encontrou problemas ou tem sugestões? Clique aqui para fazer upload de registros para feedback ~"
             },
             "exit": "Sair",
             "complete": {
-                "title": "🎉Tutorial Completo!",
+                "title": "Tutorial Completo!",
                 "desc": "Parabéns por concluir todos os tutoriais! Agora você entende os principais recursos do N.E.K.O. Divirta-se interagindo com sua neko! Para revisar o tutorial, clique em \"Redefinir Tutorial\" nas configurações ~"
             },
             "resetPosition": "Redefinir posição do avatar",
@@ -6190,280 +6191,280 @@
             "uploadLogs": "Carregar registros",
             "exitDesc": "Fechar N.E.K.O. O menu da bandeja é a principal forma de sair ~"
         },
-        "completed": "✨ Tutorial completo! Aproveite ~",
+        "completed": "Tutorial completo! Aproveite ~",
         "resetHint": {
-            "title": "✨ Tutorial completo",
+            "title": "Tutorial completo",
             "desc": "Para visualizar este tutorial novamente, vá em \"Navegador de memória\" e redefina-o na seção \"Guia do tutorial\"."
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 Selecione o tipo de modelo",
+                    "title": "Selecione o tipo de modelo",
                     "desc": "Primeiro, escolha o tipo de modelo que deseja usar: Live2D (animação 2D) ou VRM (modelo 3D)."
                 },
                 "step2": {
-                    "title": "📤 Carregar modelo",
+                    "title": "Carregar modelo",
                     "desc": "Clique aqui para fazer upload do arquivo do seu modelo. Suporta formatos Live2D e VRM."
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 Selecione o modelo Live2D",
+                    "title": "Selecione o modelo Live2D",
                     "desc": "Escolha um modelo Live2D dos modelos carregados."
                 },
                 "step2": {
-                    "title": "💃 Selecione Movimento",
+                    "title": "Selecione Movimento",
                     "desc": "Selecione um movimento para o modelo Live2D. Clique em \"Play Motion\" para visualizar."
                 },
                 "step3": {
-                    "title": "😊 Selecione Expressão",
+                    "title": "Selecione Expressão",
                     "desc": "Selecione uma expressão para o modelo Live2D. Você pode definir uma expressão persistente."
                 },
                 "step4": {
-                    "title": "🧷 Expressão Persistente",
+                    "title": "Expressão Persistente",
                     "desc": "Selecione uma expressão persistente para manter o modelo nessa expressão até que seja alterado."
                 },
                 "step5": {
-                    "title": "😄 Configuração Emocional",
+                    "title": "Configuração Emocional",
                     "desc": "Configure expressões emocionais para o modelo Live2D. Defina diferentes expressões e movimentos para diferentes emoções."
                 },
                 "step6": {
-                    "title": "✨ Personalização facial",
+                    "title": "Personalização facial",
                     "desc": "Entre no sistema de personalização facial para ajustar os parâmetros do modelo Live2D para o seu Neko exclusivo."
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 Selecione o modelo VRM",
+                    "title": "Selecione o modelo VRM",
                     "desc": "Escolha um modelo VRM 3D dos modelos carregados."
                 },
                 "step2": {
-                    "title": "💃 Selecione Animação",
+                    "title": "Selecione Animação",
                     "desc": "Selecione uma animação para o modelo VRM. VRM oferece suporte a animações 3D ricas."
                 },
                 "step3": {
-                    "title": "▶️ Reproduzir animação",
+                    "title": "Reproduzir animação",
                     "desc": "Clique para visualizar a animação VRM selecionada."
                 },
                 "step4": {
-                    "title": "😊 Selecione Expressão",
+                    "title": "Selecione Expressão",
                     "desc": "Selecione uma expressão para o modelo VRM. VRM suporta múltiplas expressões faciais."
                 },
                 "step5": {
-                    "title": "💡 Sistema de iluminação",
+                    "title": "Sistema de iluminação",
                     "desc": "VRM suporta iluminação 3D profissional. Ajuste a luz ambiente, a luz principal, a luz de preenchimento e a luz do aro."
                 },
                 "step6": {
-                    "title": "🌟 Luz Ambiente",
+                    "title": "Luz Ambiente",
                     "desc": "Ajuste a intensidade da luz ambiente. Valores mais altos tornam o modelo mais brilhante."
                 },
                 "step7": {
-                    "title": "☀️ Luz Principal",
+                    "title": "Luz Principal",
                     "desc": "Ajuste a intensidade da luz principal. A luz principal é a principal fonte de luz que afeta o contraste."
                 },
                 "step8": {
-                    "title": "🌞 Exposição",
+                    "title": "Exposição",
                     "desc": "Ajuste a exposição geral. Valores mais altos iluminam a imagem, valores mais baixos a escurecem."
                 },
                 "step9": {
-                    "title": "🎞️ Mapeamento de tons",
+                    "title": "Mapeamento de tons",
                     "desc": "Selecione diferentes algoritmos de mapeamento de tons para controlar a renderização de realces e sombras."
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 Selecione o modelo MMD",
+                    "title": "Selecione o modelo MMD",
                     "desc": "No modo Modelo 3D (MMD), escolha seu modelo aqui. O MMD compartilha a mesma lista de modelos do VRM."
                 },
                 "step2": {
-                    "title": "💃 Animação VMD",
+                    "title": "Animação VMD",
                     "desc": "Escolha um movimento VMD para o seu modelo MMD. Use \"Importar VMD\" para adicionar arquivos de movimento personalizados."
                 },
                 "step3": {
-                    "title": "🌟 Iluminação MMD",
+                    "title": "Iluminação MMD",
                     "desc": "Em \"Configurações do modelo MMD\", ajuste as luzes ambiente e principal, a exposição e o mapeamento de tons para a aparência 3D."
                 },
                 "step4": {
-                    "title": "😄 Configuração de emoção",
+                    "title": "Configuração de emoção",
                     "desc": "Depois de selecionar um modelo, abra as configurações de emoção aqui. MMD e VRM compartilham este botão Modelo 3D (não o Live2D)."
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 Selecione o modelo",
+                "title": "Selecione o modelo",
                 "desc": "Primeiro selecione o modelo Live2D para editar. Você só pode ajustar os parâmetros após selecionar um modelo."
             },
             "step2": {
-                "title": "🎨 Lista de parâmetros",
+                "title": "Lista de parâmetros",
                 "desc": "Mostra todos os parâmetros ajustáveis ​​do modelo. Cada parâmetro controla diferentes partes como tamanho dos olhos, formato da boca, ângulo da cabeça, etc."
             },
             "step3": {
-                "title": "👁️ Visualização em tempo real",
+                "title": "Visualização em tempo real",
                 "desc": "O lado esquerdo é a área de visualização. Veja as alterações do modelo em tempo real à medida que você ajusta os parâmetros."
             },
             "step4": {
-                "title": "🔄 Redefinir todos os parâmetros",
+                "title": "Redefinir todos os parâmetros",
                 "desc": "Clique para redefinir todos os parâmetros para os valores padrão. Use isto se não estiver satisfeito com os ajustes."
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 Selecione o modelo",
+                "title": "Selecione o modelo",
                 "desc": "Primeiro selecione o modelo Live2D para configurar as emoções. Cada modelo pode ter configurações de emoção independentes."
             },
             "step_pick": {
-                "title": "👇 Escolha um modelo",
+                "title": "Escolha um modelo",
                 "desc": "Clique em qualquer item na lista suspensa para escolher um modelo. É necessário selecionar um para continuar."
             },
             "step2": {
-                "title": "😊 Área de configuração de emoções",
+                "title": "Área de configuração de emoções",
                 "desc": "Configure expressões e combinações de movimentos para diferentes emoções. Seu Neko mudará automaticamente as emoções com base na conversa."
             },
             "step3": {
-                "title": "🔄 Redefinir configuração",
+                "title": "Redefinir configuração",
                 "desc": "Clique para redefinir a configuração de emoção para os valores padrão."
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 Meu perfil",
+                "title": "Meu perfil",
                 "desc": "Este é o seu perfil. O nome do perfil é obrigatório; as outras informações são opcionais. Isso afeta como Neko se dirige a você."
             },
             "step2": {
-                "title": "📝 Definir nome do perfil",
+                "title": "Definir nome do perfil",
                 "desc": "Digite seu nome ou apelido. Seu Neko usará isso para se dirigir a você. Máximo de 60 caracteres."
             },
             "step3": {
-                "title": "👥 Configuração de gênero",
+                "title": "Configuração de gênero",
                 "desc": "Opcional. Insira seu gênero ou informações relacionadas. Isso afeta a forma como o seu Neko se dirige a você."
             },
             "step4": {
-                "title": "💬 Configuração de apelido",
+                "title": "Configuração de apelido",
                 "desc": "Opcional. Defina um apelido para você. Seu Neko pode usar esse apelido para se dirigir a você."
             },
             "step5": {
-                "title": "🔑 Configurações de chave de API",
+                "title": "Configurações de chave de API",
                 "desc": "Clique aqui para configurar as chaves de API do serviço de IA. Necessário para o seu Neko conversar."
             },
             "step6": {
-                "title": "🐱 Perfil do personagem",
+                "title": "Perfil do personagem",
                 "desc": "Crie e gerencie vários personagens Neko. Cada um tem personalidade única, aparência e voz Live2D. Alterne entre eles a qualquer momento."
             },
             "step7": {
-                "title": "➕ Adicionar novo personagem",
+                "title": "Adicionar novo personagem",
                 "desc": "Clique para criar um novo personagem Neko. Defina nome, personalidade, aparência e voz. Cada personagem é independente com memória própria."
             },
             "step8": {
-                "title": "📋 Cartão de Personagem",
+                "title": "Cartão de Personagem",
                 "desc": "Clique no nome do personagem para expandir/recolher os detalhes. Cada personagem possui configurações independentes, incluindo informações básicas e configurações avançadas."
             },
             "step9": {
-                "title": "📝 Nome do personagem",
+                "title": "Nome do personagem",
                 "desc": "Este é o nome do personagem e o identificador exclusivo. Pode ser alterado posteriormente através do botão \"Renomear\"."
             },
             "step10": {
-                "title": "✨ Atributos personalizados",
+                "title": "Atributos personalizados",
                 "desc": "Configurações de personalidade do personagem, como personalidade, histórico, hobbies, bordões, etc. Personalize livremente para obter uma personalidade única."
             },
             "step11": {
-                "title": "🔄 Mudar de personagem",
+                "title": "Mudar de personagem",
                 "desc": "Clique para definir este caractere como ativo. Após a troca, a página inicial e o bate-papo usarão a aparência e a personalidade desse personagem."
             },
             "step12": {
-                "title": "⚙️ Configurações avançadas",
+                "title": "Configurações avançadas",
                 "desc": "Clique para expandir as configurações avançadas. Configure o modelo Live2D, ID de voz e adicione atributos de personalidade personalizados."
             },
             "step13": {
-                "title": "🎨 Configurações do modelo",
+                "title": "Configurações do modelo",
                 "desc": "Clique para selecionar ou alterar a aparência Live2D ou o modelo VRM do personagem. Diferentes modelos proporcionam diferentes experiências visuais."
             },
             "step14": {
-                "title": "🎤 Configurações de voz",
+                "title": "Configurações de voz",
                 "desc": "Selecione a voz do seu Neko. Diferentes voice_ids correspondem a diferentes características de voz para um som único."
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 Recomendado para iniciantes",
+                "title": "Recomendado para iniciantes",
                 "desc": "Se você não possui uma chave API, selecione \"Versão gratuita\" para começar sem registro!"
             },
             "step2": {
-                "title": "🔑 Provedor de modelo de voz",
+                "title": "Provedor de modelo de voz",
                 "desc": "Configuração mais importante. O Provedor de modelo de voz é responsável pelo chat de voz."
             },
             "step3": {
-                "title": "📝 chave de API do modelo de voz",
+                "title": "chave de API do modelo de voz",
                 "desc": "Cole aqui a chave de API do provedor de API escolhido. Pode ser deixado em branco se estiver usando a versão gratuita."
             },
             "step4": {
-                "title": "⚙️ Opções Avançadas",
+                "title": "Opções Avançadas",
                 "desc": "Clique aqui para expandir as opções avançadas, incluindo o Provedor de modelo geral e \"Modelos por função\"."
             },
             "step5": {
-                "title": "🔧 Provedor de modelo geral",
+                "title": "Provedor de modelo geral",
                 "desc": "O Provedor de modelo geral é responsável pelo chat, pela organização da memória e pelo familiar.\n\n• Versão gratuita: gratuita, sem necessidade de chave de API, com limites de uso\n• Alibaba: recomendado, recursos mais abrangentes\n• SiliconFlow: bom custo-benefício, suporta o familiar\n• OpenAI: forte na organização da memória\n\nNota: para a voz personalizada (clonagem de voz), basta salvar a chave do provedor correspondente no Livro de chaves, sem precisar trocar o Provedor de modelo de voz ou o Provedor de modelo geral."
             },
             "step6": {
-                "title": "🔑 chave de API do modelo geral",
+                "title": "chave de API do modelo geral",
                 "desc": "Insira aqui a chave do Provedor de modelo geral selecionado. Deixá-la vazia reutiliza a chave do Provedor de modelo de voz somente quando ambos usam o mesmo provedor; se escolheu outro (incluindo os que oferecem apenas modelos gerais, como SiliconFlow ou DeepSeek), insira a chave dele."
             },
             "step7": {
-                "title": "🔧 Modelos por função (avançado)",
+                "title": "Modelos por função (avançado)",
                 "desc": "Clique aqui para expandir \"Modelos por função\". Se quiser que um recurso use seu próprio servidor de API ou outro serviço compatível, configure-o aqui."
             },
             "step8": {
-                "title": "✅ Ativar modelos por função",
+                "title": "Ativar modelos por função",
                 "desc": "Marque esta opção para ativar. Depois, você poderá escolher um modelo separado para recursos como chat, memória e reconhecimento."
             },
             "step9": {
-                "title": "📝 Organização da memória (modelo grande)",
+                "title": "Organização da memória (modelo grande)",
                 "desc": "O modelo de organização da memória cuida da memória dela: comprime o histórico de conversa, extrai fatos, reflete e revisa a persona e as lembranças. Você pode configurar um serviço de API independente para ele."
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ Aviso importante",
+                "title": "Aviso importante",
                 "desc": "A clonagem de voz requer uma chave de API do provedor de voz configurada. Salve a chave de API necessária nas configurações de chaves de API."
             },
             "step2": {
-                "title": "🌍 Selecione o idioma de áudio de referência",
+                "title": "Selecione o idioma de áudio de referência",
                 "desc": "Selecione o idioma do arquivo de áudio enviado. Ajuda o sistema a identificar e clonar com precisão as características de voz."
             },
             "step3": {
-                "title": "🏷️ Prefixo personalizado",
+                "title": "Prefixo personalizado",
                 "desc": "Insira um prefixo de até 10 caracteres (somente números e letras em inglês). Este prefixo identifica a voz clonada."
             },
             "step4": {
-                "title": "✨ Registrar voz",
+                "title": "Registrar voz",
                 "desc": "Clique para começar a clonar sua voz. O sistema processa o áudio e gera uma identificação de voz exclusiva."
             },
             "step5": {
-                "title": "📋 Lista de vozes registradas",
+                "title": "Lista de vozes registradas",
                 "desc": "Mostra todas as vozes clonadas com sucesso. Selecione-os no gerenciador de personagens para dar voz ao seu Neko."
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 Lista de assinaturas",
+                "title": "Lista de assinaturas",
                 "desc": "Mostra todas as suas assinaturas do Steam Workshop. Clique nos cartões para ver detalhes ou realizar ações."
             },
             "step2": {
-                "title": "💡 Dicas de uso",
+                "title": "Dicas de uso",
                 "desc": "Para usar vozes do Steam Workshop, vá para a página de configurações do Live2D para registrá-las manualmente."
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 Biblioteca de memórias",
+                "title": "Biblioteca de memórias",
                 "desc": "Escolha um personagem para consultar as memórias salvas."
             },
             "step2": {
-                "title": "📝 Explorar e revisar memórias",
+                "title": "Explorar e revisar memórias",
                 "desc": "Explore e revise memórias e resumos recentes para ajudar a reduzir repetições e erros cognitivos."
             },
             "step3": {
-                "title": "🧰 Ações",
+                "title": "Ações",
                 "desc": "Nesta área, você pode reabrir o tutorial, exportar logs de diagnóstico e ajustar as configurações de memória."
             }
         },
@@ -6476,7 +6477,7 @@
             "skipWithEsc": "Pular (ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 Iniciar tutorial",
+            "title": "Iniciar tutorial",
             "desc": "Para obter a melhor experiência do tutorial, recomendamos entrar no modo de tela cheia.\nNo modo de tela cheia, o conteúdo do tutorial será mais claro e não será obscurecido por outros elementos.",
             "enterFullscreen": "Entrar no tutorial em tela cheia"
         },
@@ -7070,8 +7071,8 @@
             }
         },
         "status": {
-            "active": "● Pronto",
-            "inactive": "○ Não configurado",
+            "active": "Pronto",
+            "inactive": "Não configurado",
             "expired": "Expirada",
             "invalid": "Credencial danificada"
         },
@@ -7223,8 +7224,8 @@
         "idleRestoreFailed": "Falha ao restaurar a animação inativa",
         "btnNotFoundGiveUp": "Botão Jukebox não encontrado após novas tentativas, desistindo",
         "minimizeBtnNotFoundGiveUp": "Botão Minimizar não encontrado após novas tentativas, desistindo",
-        "noticeDance": "💃 O serviço de dança está atualmente disponível apenas quando um modelo 3D (MMD/VRM) é carregado. Mais interações em breve",
-        "noticeMusic": "⚠️ As músicas atuais são apenas para teste – as faixas protegidas por direitos autorais serão removidas em versões futuras, importe as suas próprias",
+        "noticeDance": "O serviço de dança está atualmente disponível apenas quando um modelo 3D (MMD/VRM) é carregado. Mais interações em breve",
+        "noticeMusic": "As músicas atuais são apenas para teste – as faixas protegidas por direitos autorais serão removidas em versões futuras, importe as suas próprias",
         "manager": "Gerente",
         "managerTitle": "Gerente",
         "songs": "Músicas",

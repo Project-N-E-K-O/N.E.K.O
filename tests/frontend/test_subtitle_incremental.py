@@ -4116,6 +4116,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
         }
         """
     )
+    mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/avatar/avatar-ui-icons.js"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
 
     result = mock_page.evaluate(
@@ -4146,7 +4147,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
                 storedPassthrough: window.localStorage.getItem('subtitleInteractionPassthrough'),
                 ariaPressed: lockBtn.getAttribute('aria-pressed'),
                 iconState: lockBtn.dataset.subtitleLockIcon,
-                iconPath: lockBtn.querySelector('path')?.getAttribute('d') || '',
+                iconName: lockBtn.querySelector('svg')?.getAttribute('data-nk-icon') || '',
                 lockToggleExists: !!document.getElementById('subtitle-lock-toggle'),
                 renderLocked: shared.getRenderState().subtitlePanelLocked,
                 panelState: display.dataset.subtitlePanelState,
@@ -4161,7 +4162,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
                 storedPassthrough: window.localStorage.getItem('subtitleInteractionPassthrough'),
                 ariaPressed: lockBtn.getAttribute('aria-pressed'),
                 iconState: lockBtn.dataset.subtitleLockIcon,
-                iconPath: lockBtn.querySelector('path')?.getAttribute('d') || '',
+                iconName: lockBtn.querySelector('svg')?.getAttribute('data-nk-icon') || '',
                 lockToggleExists: !!document.getElementById('subtitle-lock-toggle'),
                 renderLocked: shared.getRenderState().subtitlePanelLocked,
                 propagated: propagated.slice(),
@@ -4187,7 +4188,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
         "storedPassthrough": "true",
         "ariaPressed": "true",
         "iconState": "locked",
-        "iconPath": "M7 10V7a5 5 0 0110 0v3h1a1 1 0 011 1v9a1 1 0 01-1 1H6a1 1 0 01-1-1v-9a1 1 0 011-1h1zm2 0h6V7a3 3 0 00-6 0v3z",
+        "iconName": "lock",
         "lockToggleExists": False,
         "renderLocked": True,
         "panelState": "controls",
@@ -4200,7 +4201,7 @@ def test_subtitle_panel_lock_and_close_buttons_update_runtime_state(
         "storedPassthrough": "false",
         "ariaPressed": "false",
         "iconState": "unlocked",
-        "iconPath": "M12 17a2 2 0 100-4 2 2 0 000 4zm6-7h-8V7a3 3 0 015.64-1.44 1 1 0 001.73-1A5 5 0 008 7v3H6a1 1 0 00-1 1v9a1 1 0 001 1h12a1 1 0 001-1v-9a1 1 0 00-1-1z",
+        "iconName": "unlock",
         "lockToggleExists": False,
         "renderLocked": False,
         "propagated": [
@@ -6127,18 +6128,21 @@ def test_subtitle_window_template_keeps_current_panel_control_scaffold():
     assert 'id="subtitle-close-btn"' in template
     assert 'fill="white"' not in template
     assert 'stroke="white"' not in template
-    assert 'fill="currentColor"' in template
-    assert 'stroke="currentColor"' in template
+    # 三颗钮的图标走登记表（跟文字色），不再手写 fill / stroke
+    assert '<svg class="nk-icon nk-icon--xs" data-nk-icon="unlock" aria-hidden="true"></svg>' in template
+    assert '<svg class="nk-icon nk-icon--xs" data-nk-icon="gear" aria-hidden="true"></svg>' in template
+    assert '<svg class="nk-icon nk-icon--xs" data-nk-icon="x" aria-hidden="true"></svg>' in template
+    assert '/static/avatar/avatar-ui-icons.js' in template
     assert 'id="subtitle-settings-panel"' in template
     assert 'id="subtitle-drag-mode-toggle"' not in template
     assert 'data-subtitle-label="dragAnywhere"' not in template
     assert 'id="subtitle-drag-handle"' not in template
     assert 'id="subtitle-drag-arrows"' not in template
     assert 'data-subtitle-placeholder="暂无翻译内容"' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><span class="subtitle-settings-label-text">语言</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><span class="subtitle-settings-label-text">不透明度</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="globe" aria-hidden="true"></svg><span class="subtitle-settings-label-text">语言</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="droplet" aria-hidden="true"></svg><span class="subtitle-settings-label-text">不透明度</span></label>' in template
     assert 'id="subtitle-opacity-slider" min="0" max="100"' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><span class="subtitle-settings-label-text">字体</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="text-size" aria-hidden="true"></svg><span class="subtitle-settings-label-text">字体</span></label>' in template
     assert 'id="subtitle-font-size-select"' in template
     for size, label_key, fallback in [
         ("16", "fontSizeSmall", "小号"),
@@ -6150,8 +6154,8 @@ def test_subtitle_window_template_keeps_current_panel_control_scaffold():
         assert f'<option value="{size}"' in template
         assert f'data-subtitle-font-size-label="{label_key}"' in template
         assert f'>{fallback}</option>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><span class="subtitle-settings-label-text">配色</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="palette" aria-hidden="true"></svg><span class="subtitle-settings-label-text">配色</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="danmaku" aria-hidden="true"></svg><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
     assert 'id="subtitle-color-scheme-select"' in template
     for scheme, label_key, fallback in [
         ("default", "colorSchemeDefault", "默认"),
@@ -6269,11 +6273,11 @@ def test_subtitle_settings_window_includes_color_and_danmaku_switch():
     assert 'data-subtitle-color-scheme-label="colorSchemeViolet"' in template
     assert 'id="subtitle-danmaku-mode-btn"' in template
     assert 'type="checkbox" id="subtitle-danmaku-mode-btn"' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><span class="subtitle-settings-label-text">语言</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><span class="subtitle-settings-label-text">不透明度</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><span class="subtitle-settings-label-text">字体</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><span class="subtitle-settings-label-text">配色</span></label>' in template
-    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="targetLang" for="subtitle-lang-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="globe" aria-hidden="true"></svg><span class="subtitle-settings-label-text">语言</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="opacity" for="subtitle-opacity-slider"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="droplet" aria-hidden="true"></svg><span class="subtitle-settings-label-text">不透明度</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="fontSize" for="subtitle-font-size-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="text-size" aria-hidden="true"></svg><span class="subtitle-settings-label-text">字体</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="colorScheme" for="subtitle-color-scheme-select"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="palette" aria-hidden="true"></svg><span class="subtitle-settings-label-text">配色</span></label>' in template
+    assert '<label class="subtitle-settings-label" data-subtitle-label="danmakuMode" for="subtitle-danmaku-mode-btn"><svg class="nk-icon subtitle-settings-label-icon" data-nk-icon="danmaku" aria-hidden="true"></svg><span class="subtitle-settings-label-text">弹幕模式</span></label>' in template
     assert "data.type === 'danmakuMode'" in script
     assert 'patch.subtitleDanmakuMode = !!data.value;' in script
     assert script.count("Object.prototype.hasOwnProperty.call(data, 'subtitleFontSize')") == 1

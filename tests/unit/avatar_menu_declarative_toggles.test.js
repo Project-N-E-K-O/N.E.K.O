@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -537,7 +538,7 @@ function createHarness(options = {}) {
     vm.createContext(sandbox);
     vm.runInContext(readText(NEKO_UI_JS_PATH), sandbox, { filename: 'neko-ui.js' });
     if (options.loadStore !== false) {
-        vm.runInContext(readText(STORE_JS_PATH), sandbox, { filename: 'app-settings-store.js' });
+        vm.runInContext(flatDomainScript(STORE_JS_PATH), sandbox, { filename: 'app-settings-store.js' });
     }
     if (options.loadPopup !== false) {
         vm.runInContext(readText(POPUP_JS_PATH), sandbox, { filename: 'avatar-ui-popup.js' });
@@ -821,7 +822,7 @@ test('runtime guard: createSettingsPopupShowSync lazily subscribes when app-sett
     assert.equal(window.NekoSettingsStore, undefined, 'store must not be loaded before popup-config');
 
     const onShow = sandbox.createSettingsPopupShowSync('live2d');
-    vm.runInContext(readText(STORE_JS_PATH), sandbox, { filename: 'app-settings-store.js' });
+    vm.runInContext(flatDomainScript(STORE_JS_PATH), sandbox, { filename: 'app-settings-store.js' });
     assert.ok(window.NekoSettingsStore, 'store loaded after popup-config');
 
     class TestManager {}

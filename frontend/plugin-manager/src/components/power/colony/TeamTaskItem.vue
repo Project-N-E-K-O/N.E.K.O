@@ -9,7 +9,7 @@
       <p v-if="meta" class="meta">{{ meta }}</p>
       <!-- The brief is read when it is wanted: a team's list may hold long ones. -->
       <details v-if="task.description" class="brief" data-testid="team-task-brief">
-        <summary><span class="caret" aria-hidden="true" />{{ tt('teamTasks.brief') }}</summary>
+        <summary><NekoIcon :icon="iconChevDown" class="caret" />{{ tt('teamTasks.brief') }}</summary>
         <div class="brief-body">
           <p class="brief-text">{{ task.description }}</p>
           <p v-if="task.description_cut" class="cut">{{ tt('teamTasks.briefCut') }}</p>
@@ -20,6 +20,8 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TeamTask } from '@/api/console'
@@ -75,8 +77,9 @@ const meta = computed(() => {
 .brief summary:hover { background: var(--nk-primary-soft); }
 .brief summary:active { scale: .97; }
 .brief summary:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
-.caret { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--nk-t-base) var(--nk-ease); }
-.brief[open] .caret { transform: rotate(45deg); }
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.caret { width: 12px; height: 12px; flex-shrink: 0; transform: rotate(-90deg); transition: transform var(--nk-t-base) var(--nk-ease); }
+.brief[open] .caret { transform: none; }
 .brief::details-content {
   block-size: 0; opacity: 0; overflow: clip;
   transition: block-size var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease), content-visibility var(--nk-t-base) allow-discrete;

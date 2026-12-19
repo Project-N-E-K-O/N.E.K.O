@@ -720,8 +720,14 @@ function viewItemDetails(itemId) {
 }
 
 // 取消订阅功能
+const pendingUnsubscribeItems = new Set();
 function unsubscribeItem(itemId, itemName) {
-    if (!confirm(window.t ? window.t('steam.unsubscribeConfirm', { name: itemName }) : `确定要取消订阅 "${itemName}" 吗？`)) {
+    const requestKey = String(itemId);
+    if (pendingUnsubscribeItems.has(requestKey)) return;
+    const prompt = `确定要取消订阅 "${itemName}" 吗？`;
+    if (!confirm(window.t ? window.t('steam.unsubscribeConfirm', {
+        name: itemName, defaultValue: prompt,
+    }) : prompt)) {
         return;
     }
 
@@ -748,6 +754,7 @@ function unsubscribeItem(itemId, itemName) {
     // 调用后端API执行取消订阅操作
     showMessage(window.t ? window.t('steam.cancellingSubscription', { name: itemName }) : `Cancelling subscription to "${itemName}"...`, 'success');
 
+    pendingUnsubscribeItems.add(requestKey);
     fetch('/api/steam/workshop/unsubscribe', {
         method: 'POST',
         headers: {
@@ -803,8 +810,12 @@ function unsubscribeItem(itemId, itemName) {
                 }
                 if (code === 'STEAM_UNSUBSCRIBE_FAILED') {
                     const detail = (data && data.error) || `HTTP ${response.status}`;
-                    const msg = (window.t ? window.t('steam.unsubscribeSteamRequestFailed', { error: detail }) : '') || `Steam 退订请求发送失败: ${detail}`;
+                    const fallback = `Steam 退订请求发送失败: ${detail}`;
+                    const msg = window.t ? window.t('steam.unsubscribeSteamRequestFailed', {
+                        error: detail, defaultValue: fallback,
+                    }) : fallback;
                     showMessage(msg, 'error', 8000);
+                    try { window.alert(msg); } catch (_) { /* 弹窗不可用时仍恢复卡片 */ }
                     restoreCard();
                     return;
                 }
@@ -816,11 +827,11 @@ function unsubscribeItem(itemId, itemName) {
 
             if (data && data.success) {
                 // 显示异步操作状态
-                let statusMessage = window.t ? window.t('steam.unsubscribeAccepted', { name: itemName }) : `已接受取消订阅: ${itemName}`;
+                let statusMessage = window.t ? window.t('steam.unsubscribeAccepted', { itemName }) : `已接受取消订阅: ${itemName}`;
                 if (data.status === 'accepted') {
-                    statusMessage = window.t ? window.t('steam.unsubscribeProcessing', { name: itemName }) : `正在处理取消订阅: ${itemName}`;
+                    statusMessage = window.t ? window.t('steam.unsubscribeProcessing', { itemName }) : `正在处理取消订阅: ${itemName}`;
                 }
-                showMessage(statusMessage, 'success');
+                if (data.status !== 'already_unsubscribed') showMessage(statusMessage, 'success');
 
                 // 同步清理汇总：让用户直接看到"角色卡和记忆删了多少"（诊断价值）
                 const summary = data.cleanup_summary || {};
@@ -828,7 +839,16 @@ function unsubscribeItem(itemId, itemName) {
                 const removedPaths = Array.isArray(summary.removed_memory_paths) ? summary.removed_memory_paths : [];
                 const errors = Array.isArray(summary.errors) ? summary.errors : [];
 
-                if (cleanedChars.length > 0 || removedPaths.length > 0) {
+                const retained = Array.isArray(summary.retained_characters) ? summary.retained_characters : [];
+                if (retained.length > 0) {
+                    const characters = retained.join('、');
+                    const fallback = `本次退订已保留角色「${characters}」及其记忆。如需一并删除，请在「角色卡」页点击对应角色的「删除角色卡」（垃圾桶图标）并确认。`;
+                    const message = window.t ? window.t('steam.unsubscribeKeptCharacters', {
+                        characters, defaultValue: fallback,
+                    }) : fallback;
+                    // showMessage suppresses non-import notifications on this page.
+                    try { window.alert(message); } catch (_) { /* 弹窗不可用时仍刷新订阅列表 */ }
+                } else if (cleanedChars.length > 0 || removedPaths.length > 0) {
                     const charactersStr = cleanedChars.join('、') || '-';
                     const detailMsg = (window.t ? window.t('steam.unsubscribeCleanupDetail', {
                         characterCount: cleanedChars.length,
@@ -902,7 +922,8 @@ function unsubscribeItem(itemId, itemName) {
             console.error('取消订阅失败:', error);
             showMessage(window.t ? window.t('steam.unsubscribeError') : '取消订阅失败', 'error');
             restoreCard();
-        });
+        })
+        .finally(() => pendingUnsubscribeItems.delete(requestKey));
 }
 
 // 全局变量：存储所有可用模型信息

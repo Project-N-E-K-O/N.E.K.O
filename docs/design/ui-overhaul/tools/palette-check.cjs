@@ -15,9 +15,7 @@
 //
 // 量的是变量本身：折光图叠在玻璃上会让底色再暗一点点，这里不算（晴窗里它只会让深色的字对比度略降，幅度在 0.2 以内）。
 const path = require('path');
-const playwrightPath = process.env.NEKO_TEST_PLAYWRIGHT_MODULE
-  || path.join(__dirname, '..', '..', '..', '..', 'frontend', 'plugin-manager', 'node_modules', 'playwright');
-const { chromium } = require(playwrightPath);
+const { chromium } = require(process.env.NEKO_TEST_PLAYWRIGHT_MODULE || './playwright.cjs');
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const STYLE = path.join(ROOT, 'static/css/neko-ui.css');

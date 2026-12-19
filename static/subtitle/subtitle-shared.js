@@ -85,8 +85,6 @@
         danmakuMode: 'subtitle.settings.danmakuMode',
         emptyHint: 'subtitle.display.emptyHint'
     };
-    var LOCK_ICON_PATH = 'M7 10V7a5 5 0 0110 0v3h1a1 1 0 011 1v9a1 1 0 01-1 1H6a1 1 0 01-1-1v-9a1 1 0 011-1h1zm2 0h6V7a3 3 0 00-6 0v3z';
-    var UNLOCK_ICON_PATH = 'M12 17a2 2 0 100-4 2 2 0 000 4zm6-7h-8V7a3 3 0 015.64-1.44 1 1 0 001.73-1A5 5 0 008 7v3H6a1 1 0 00-1 1v9a1 1 0 001 1h12a1 1 0 001-1v-9a1 1 0 00-1-1z';
     var UI_FALLBACK = {
         'zh-CN': {
             emptyHint: '暂无翻译内容'
@@ -2696,25 +2694,17 @@
         }
     }
 
+    // 锁和开锁走图标登记表（static/avatar/avatar-ui-icons.js）：原地换图，别的 class 留着。
+    // 登记表没加载的页面（测试桩）只记状态，不画图。
     function applyLockButtonIcon(lockBtn, locked) {
         if (!lockBtn) return;
-        var svg = lockBtn.querySelector ? lockBtn.querySelector('svg') : null;
-        var path = svg && svg.querySelector ? svg.querySelector('path') : null;
-        if (!svg) {
-            svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('viewBox', '0 0 24 24');
-            svg.setAttribute('fill', 'currentColor');
-            svg.setAttribute('width', '14');
-            svg.setAttribute('height', '14');
-            svg.setAttribute('aria-hidden', 'true');
-            lockBtn.appendChild(svg);
-        }
-        if (!path) {
-            path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            svg.appendChild(path);
-        }
         lockBtn.dataset.subtitleLockIcon = locked ? 'locked' : 'unlocked';
-        path.setAttribute('d', locked ? LOCK_ICON_PATH : UNLOCK_ICON_PATH);
+        var icons = typeof window !== 'undefined' ? window.NekoIcons : null;
+        if (!icons || typeof icons.set !== 'function' || typeof icons.create !== 'function') return;
+        var name = locked ? 'lock' : 'unlock';
+        var svg = lockBtn.querySelector ? lockBtn.querySelector('svg') : null;
+        if (svg) icons.set(svg, name);
+        else lockBtn.appendChild(icons.create(name, { className: 'nk-icon--xs' }));
     }
 
     function measureSubtitleLayout(options) {

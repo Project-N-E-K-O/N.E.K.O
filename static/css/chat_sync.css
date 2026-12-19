@@ -16,7 +16,10 @@
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt)::backdrop { background: rgba(30, 73, 96, 0.24); }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) button { font-family: inherit; pointer-events: auto; cursor: pointer; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-dialog-header { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-dialog-header > img { width: 26px; height: 26px; flex-shrink: 0; object-fit: contain; }
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-dialog-mark { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; }
+/* dark-mode.css dims every class that contains "-icon" at night. It is loaded on the home and chat pages
+   but not in the character manager; without this the same dialog would differ between them. */
+:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .nk-icon { filter: none; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) h2 { flex: 1; margin: 0; color: #219fcf; font-size: 20px; font-weight: 700; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close {
     display: grid;
@@ -28,8 +31,8 @@
     border: 0;
     border-radius: 50%;
     background: #e8f6fc;
+    color: inherit;
 }
-:is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close img { width: 16px; height: 16px; object-fit: contain; filter: brightness(0); opacity: 0.55; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close:hover { background: #d5effb; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-recovery-row { display: flex; align-items: center; gap: 12px; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-recover {
@@ -114,6 +117,8 @@
 }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help { position: relative; display: inline-flex; flex: 0 0 auto; }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help-button {
+    display: grid;
+    place-items: center;
     width: 25px;
     height: 25px;
     padding: 0;
@@ -121,7 +126,6 @@
     border-radius: 50%;
     background: #effaff;
     color: #1d9fcf;
-    font: 700 14px/1 Arial, sans-serif;
     cursor: help;
 }
 :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help-button:hover { background: #dff6ff; }
@@ -158,7 +162,6 @@
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-danger:hover:enabled { background: #5e2e37; }
 [data-theme="dark"] #chat-sync-dialog .chat-sync-model p { color: #abc4d0; }
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close { background: #355063; }
-[data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close img { filter: brightness(0) invert(1); opacity: 0.85; }
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-close:hover { background: #42637a; }
 [data-theme="dark"] :is(#chat-sync-dialog, #character-profile-sync-dialog, #character-profile-sync-prompt) .chat-sync-help-button { background: #2b4a5c; color: #a3e7ff; border-color: #68bedc; }
 [data-theme="dark"] #chat-sync-recovery-tooltip { background: #243e4e; color: #d5eaf5; border-color: #48778c; }

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -41,6 +42,7 @@ from scripts.dev_launcher.errors import classify
 from scripts.dev_launcher.logbus import LogBus
 from scripts.dev_launcher.pipeline import KIND_FRONTEND, Pipeline
 from scripts.dev_launcher.state import LaunchState
+from utils.frontend_outputs import FRONTEND_WORKSPACE_INPUTS, FRONTEND_WORKSPACES
 
 _OLD_NS = 1_700_000_000_000_000_000
 _DIST_NS = 1_700_000_100_000_000_000
@@ -81,6 +83,11 @@ def _make_healthy_repo(
     _write_timed(
         root / "frontend/shared-contracts/index.ts",
         "export type AppShellDomainName = 'interpage';\n",
+        source_ns,
+    )
+    _write_timed(
+        root / "frontend/shared-yui-guide/gesture.ts",
+        "export const gesture = true;\n",
         source_ns,
     )
     manifest: dict[str, object] = {
@@ -136,6 +143,7 @@ def _make_healthy_repo(
     _write_timed(root / "static/plugin-ui-sdk/display.js", "window.display = 1;\n", source_ns)
     _write_timed(root / "static/css/neko-ui.css", ":root { --nk-bg: #fff; }\n", source_ns)
     _write_timed(root / "static/neko-ui.js", "window.NekoUI = {};\n", source_ns)
+    _write_timed(root / "static/avatar/avatar-ui-icons.js", "window.NekoIcons = {};\n", source_ns)
     _write_timed(root / "static/assets/ui/icon.svg", "<svg></svg>\n", source_ns)
     _write_timed(root / "static/assets/tutorial/highlight/paw.png", b"\x89PNG", source_ns)
     _write_timed(root / "static/assets/tutorial/ghost-cursor/cursor.png", b"\x89PNG", source_ns)
@@ -260,6 +268,16 @@ def _dev_launcher_config(work: Path, **overrides) -> LauncherConfig:
 # --------------------------------------------------------------------------- #
 
 
+def test_launcher_tracks_root_workspace_inputs() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    workspaces = json.loads((repo / "package.json").read_text(encoding="utf-8"))["workspaces"]
+    assert tuple(workspaces) == FRONTEND_WORKSPACES
+    assert set(FRONTEND_WORKSPACE_INPUTS) == {
+        "package.json", "package-lock.json", *(f"{folder}/package.json" for folder in workspaces),
+    }
+    assert all((repo / source).is_file() for source in FRONTEND_WORKSPACE_INPUTS)
+
+
 def test_bundle_specs_cover_all_three_pipelines_and_match_repo_contracts() -> None:
     assert fb.BUNDLE_NAMES == ("app-shell", "react-neko-chat", "plugin-manager")
     assert fb.APP_SHELL_REQUIRED_FILES == (
@@ -267,6 +285,17 @@ def test_bundle_specs_cover_all_three_pipelines_and_match_repo_contracts() -> No
         "neko-chat-shell.iife.js",
         "neko-avatar-buttons-base.iife.js",
         "neko-minimized-preview.iife.js",
+        "neko-guide-core.iife.js",
+        "neko-chat-sync.iife.js",
+        "neko-drawing-guess.iife.js",
+        "neko-visit-persona.iife.js",
+        "neko-terminal-boot.iife.js",
+        "neko-prompt-shared.iife.js",
+        "neko-agent-hud.iife.js",
+        "neko-crop-overlay.iife.js",
+        "neko-screen-inspection.js",
+        "neko-settings-window.iife.js",
+        "neko-storage-location.iife.js",
         "init.js",
     )
     assert fb.REACT_CHAT_REQUIRED_FILES == (
@@ -307,6 +336,17 @@ def test_healthy_repo_passes_full_validation(tmp_path: Path) -> None:
         ("app-shell", "static/dist/app-shell/neko-chat-shell.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-avatar-buttons-base.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-minimized-preview.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-guide-core.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-chat-sync.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-drawing-guess.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-visit-persona.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-terminal-boot.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-prompt-shared.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-agent-hud.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-crop-overlay.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-screen-inspection.js"),
+        ("app-shell", "static/dist/app-shell/neko-settings-window.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-storage-location.iife.js"),
         ("app-shell", "static/dist/app-shell/init.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.iife.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.css"),
@@ -383,6 +423,8 @@ def test_plugin_manager_entrypoint_rejects_parent_path_traversal(tmp_path: Path)
         ("app-shell", "frontend/app-shell/src/entries/pet-shell.ts"),
         ("app-shell", "frontend/app-shell/domain-sources.json"),
         ("app-shell", "frontend/shared-contracts/index.ts"),
+        ("app-shell", "frontend/shared-yui-guide/gesture.ts"),
+        ("plugin-manager", "frontend/shared-yui-guide/gesture.ts"),
         ("react-neko-chat", "frontend/react-neko-chat/src/App.tsx"),
         ("react-neko-chat", "frontend/shared/plugin-motifs/index.ts"),
         ("plugin-manager", "frontend/plugin-manager/src/App.vue"),
@@ -390,6 +432,7 @@ def test_plugin_manager_entrypoint_rejects_parent_path_traversal(tmp_path: Path)
         ("plugin-manager", "static/plugin-ui-sdk/display.js"),
         ("plugin-manager", "static/css/neko-ui.css"),
         ("plugin-manager", "static/neko-ui.js"),
+        ("plugin-manager", "static/avatar/avatar-ui-icons.js"),
         ("plugin-manager", "static/assets/ui/icon.svg"),
         ("plugin-manager", "static/assets/tutorial/highlight/paw.png"),
         ("plugin-manager", "static/assets/tutorial/ghost-cursor/cursor.png"),
@@ -411,6 +454,86 @@ def test_stale_bundle_detected_when_source_is_newer_than_dist(
         issue.bundle == bundle and issue.code == "stale_bundle" and source_rel in issue.summary
         for issue in report.issues
     )
+
+
+def _make_workspace_repo(root: Path) -> None:
+    _make_healthy_repo(root)
+    _write_timed(root / "package.json", json.dumps({"workspaces": FRONTEND_WORKSPACES}), _OLD_NS)
+    _write_timed(root / "package-lock.json", '{"lockfileVersion": 3}', _OLD_NS)
+    for name in ("shared-yui-guide", "shared-contracts"):
+        _write_timed(root / f"frontend/{name}/package.json", json.dumps({"name": f"@neko/{name}"}), _OLD_NS)
+
+
+def test_desktop_output_check_rejects_empty_workspace_artifacts(tmp_path: Path) -> None:
+    if os.name == "nt":
+        # System32\bash.exe belongs to WSL and does not share these paths.
+        shell = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe"
+        bash = str(shell) if shell.is_file() else None
+    else:
+        bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("bash is unavailable")
+
+    _make_workspace_repo(tmp_path)
+    for name in ("yui-lolita", "yui-origin", "yui-sister"):
+        _write_timed(tmp_path / f"static/{name}/{name}.model3.json", "{}", _OLD_NS)
+        _write_timed(tmp_path / f"static/pngtuber/{name}/model.json", "{}", _OLD_NS)
+    _write_timed(tmp_path / "static/pngtuber-catalog.json", "{}", _OLD_NS)
+    _write_timed(tmp_path / "static/js/model_manager/pngtuber-downloads.js", "export {}", _OLD_NS)
+    verifier = Path(__file__).resolve().parents[2] / "scripts/verify_frontend_build.sh"
+
+    def verify():
+        return subprocess.run(
+            [bash, verifier.as_posix()], cwd=tmp_path, capture_output=True, text=True, timeout=15,
+        )
+
+    assert verify().returncode == 0
+    for rel in (
+        "static/react/neko-chat/neko-chat-window.iife.js",
+        "static/react/neko-chat/neko-chat-window.css",
+        "frontend/plugin-manager/dist/index.html",
+    ):
+        file = tmp_path / rel
+        original = file.read_bytes()
+        file.write_bytes(b"")
+        failure = verify()
+        assert failure.returncode != 0 and rel in failure.stderr
+        file.write_bytes(original)
+
+
+@pytest.mark.parametrize("source_rel", FRONTEND_WORKSPACE_INPUTS)
+def test_workspace_installation_inputs_invalidate_every_dist_and_detect_noop_builds(
+    tmp_path: Path, source_rel: str,
+) -> None:
+    _make_workspace_repo(tmp_path)
+    before = fb.bundle_output_mtimes(tmp_path)
+    assert fb.validate_frontend_bundles(tmp_path).ok
+    os.utime(tmp_path / source_rel, ns=(_NEW_NS, _NEW_NS))
+
+    report = fb.validate_frontend_bundles(tmp_path)
+    assert {issue.bundle for issue in report.issues} == set(fb.BUNDLE_NAMES)
+    assert all(issue.code == "stale_bundle" and source_rel in issue.summary for issue in report.issues)
+
+    issues, warnings = fb.find_unrefreshed_stale_bundles(tmp_path, before_output_mtimes=before)
+    assert not warnings
+    assert {issue.path for issue in issues} == {path for files in before.values() for path in files}
+
+
+@pytest.mark.parametrize(
+    ("source_rel", "consumers"),
+    [
+        ("frontend/shared-contracts/index.ts", {"app-shell"}),
+        ("frontend/shared-yui-guide/gesture.ts", {"app-shell", "plugin-manager"}),
+        ("frontend/shared/plugin-motifs/index.ts", {"react-neko-chat", "plugin-manager"}),
+    ],
+)
+def test_shared_sources_only_invalidate_bundles_that_use_them(
+    tmp_path: Path, source_rel: str, consumers: set[str],
+) -> None:
+    _make_workspace_repo(tmp_path)
+    os.utime(tmp_path / source_rel, ns=(_NEW_NS, _NEW_NS))
+    report = fb.validate_frontend_bundles(tmp_path)
+    assert {issue.bundle for issue in report.issues} == consumers
 
 
 def test_ignored_non_build_files_do_not_trigger_staleness(tmp_path: Path) -> None:
@@ -887,6 +1010,37 @@ def test_pipeline_triggers_rebuild_when_build_would_otherwise_be_skipped_for_sta
     assert result.report.frontend_action == "build"
 
 
+def test_local_workspace_lock_edit_triggers_one_build_then_reuses_fresh_outputs(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    _make_workspace_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    os.utime(tmp_path / "package-lock.json", ns=(_NEW_NS, _NEW_NS))
+    builds = []
+
+    def rebuild(*_args, **_kwargs):
+        builds.append(True)
+        for outputs in fb.bundle_output_mtimes(tmp_path).values():
+            for path in outputs:
+                os.utime(tmp_path / path, ns=(_NEW_NS, _NEW_NS))
+        return True
+
+    monkeypatch.setattr(dev_frontend, "build_frontend", rebuild)
+    monkeypatch.setattr(dev_frontend, "ensure_node_dependencies", lambda *a, **k: True)
+    state = LaunchState()
+    config = _dev_launcher_config(tmp_path)
+    first = Pipeline(config, LogBus(), state=state).run(dry_run=False)
+    assert first.ok and first.report.frontend_action == "build"
+    assert fb.validate_frontend_bundles(tmp_path).ok
+
+    # npm's hidden lock and individual installed files are generated cache entries.
+    for path in ("node_modules/.package-lock.json", "node_modules/vite/dist/node/index.js"):
+        _write_timed(tmp_path / path, "generated", _NEW_NS + 10_000_000)
+    second = Pipeline(config, LogBus(), state=state).run(dry_run=False)
+    assert second.ok and second.report.frontend_action == "skipped"
+    assert builds == [True]
+
+
 def test_pipeline_failed_build_with_missing_outputs_fails_fast_and_does_not_launch_backend(
     tmp_path: Path,
     monkeypatch,
@@ -1078,20 +1232,18 @@ def _run_preflight_in_child_env(
     monkeypatch,
 ) -> tuple[bool, list[str]]:
     """Simulate ``launcher.py`` startup: replace env with ``child_env``, run ``load_dotenv(override=False)``, then preflight."""
-    saved = dict(os.environ)
     failures: list[str] = []
     monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
     monkeypatch.setattr(launcher_runtime, "report_startup_failure", lambda msg, **kw: failures.append(msg))
-    try:
-        os.environ.clear()
-        os.environ.update(child_env)
+    # Simulate only the mapping read by dotenv and preflight. Clearing the
+    # process environment loses inherited empty values on Windows (including
+    # GIT_CONFIG_VALUE_*), breaking later Git subprocesses in the same worker.
+    with monkeypatch.context() as child:
+        child.setattr(os, "environ", child_env.copy())
         dotenv_file = repo / ".env"
         if dotenv_file.is_file():
             load_dotenv(dotenv_file, override=False)
         ok = launcher_runtime._preflight_frontend_bundles(repo)
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
     return ok, failures
 
 
@@ -2182,3 +2334,23 @@ def test_relaunch_backend_stale_suppresses_child_strict_preflight_only_when_degr
     detail = bad_res.failure.detail if bad_res.failure else ""
     assert "domain-sources.json" in detail
     assert fb.rebuild_command_hint() not in detail
+
+
+def test_truncated_bundle_issues_show_other_affected_packages(tmp_path: Path) -> None:
+    report = fb.BundleValidationReport(tmp_path, issues=(
+        fb.BundleIssue("app-shell", "stale_bundle", "pet"),
+        fb.BundleIssue("app-shell", "stale_bundle", "chat"),
+        fb.BundleIssue("app-shell", "stale_bundle", "avatar"),
+        fb.BundleIssue("react-neko-chat", "stale_bundle", "style"),
+    ))
+    full = fb.format_bundle_issues(report)
+    assert full == (
+        "[app-shell:stale_bundle] pet",
+        "[app-shell:stale_bundle] chat",
+        "[app-shell:stale_bundle] avatar",
+        "[react-neko-chat:stale_bundle] style",
+    )
+    assert fb.format_bundle_issues(report, max_issues=3) == (
+        full[0], full[3], full[1], "... and 1 more frontend bundle issue(s)",
+    )
+    assert fb.format_bundle_issues(report, max_issues=0) == ("... and 4 more frontend bundle issue(s)",)

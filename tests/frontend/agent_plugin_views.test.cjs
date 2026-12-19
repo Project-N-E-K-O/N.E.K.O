@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -5,7 +6,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const frontendRequire = createRequire(path.resolve(__dirname, '../../frontend/react-neko-chat/package.json'));
 const { JSDOM } = frontendRequire('jsdom');
-const source = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-plugin-views.js'), 'utf8');
+const source = flatDomainScript('static/app/app-plugin-views.js');
 const hudSource = fs.readFileSync(path.resolve(__dirname, '../../static/common-ui-hud.js'), 'utf8');
 const mirrorPredicate = hudSource.slice(hudSource.indexOf('window.AgentHUD.isNativeChatMirror ='),
     hudSource.indexOf('\nfunction suppressAgentHudInChatMirror'));

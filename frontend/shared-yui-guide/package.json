@@ -1,0 +1,15 @@
+{
+  "name": "@neko/shared-yui-guide",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "exports": {
+    "./geometry": "./geometry.ts",
+    "./gesture": "./gesture.ts",
+    "./interaction": "./interaction.ts",
+    "./narration": "./narration.ts",
+    "./opener": "./opener.ts",
+    "./protocol": "./protocol.ts",
+    "./steps": "./steps.ts"
+  }
+}

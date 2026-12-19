@@ -1,9 +1,8 @@
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
 from tests.frontend.voice_popover_harness import (
-    APP_SCREEN,
-    DESKTOP_CAPTURE_PROVIDER,
     NEKO_UI,
     ROOT,
     VOICE_POPOVER_GLOBAL_LISTENERS,
@@ -485,8 +484,8 @@ def test_legacy_provider_hover_runs_real_source_enumeration(
         platform,
     )
     page.add_script_tag(path=str(NEKO_UI))
-    page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
-    page.add_script_tag(path=str(APP_SCREEN))
+    add_migrated_domain_bundle(page, "desktop-capture-provider")
+    add_migrated_domain_bundle(page, "app-screen")
     page.evaluate(
         """async () => {
             await window.renderFloatingMicList(window.__voicePopoverTest.popup());
@@ -2853,7 +2852,7 @@ def test_shared_audio_capture_script_is_safe_on_web_routes(
         )
         if (
             message.type == "error"
-            and "/static/app/app-audio-capture.js"
+            and "/static/dist/app-shell/neko-chat-shell.iife.js"
             in message.location.get("url", "")
         )
         else None,
@@ -2862,7 +2861,7 @@ def test_shared_audio_capture_script_is_safe_on_web_routes(
     page.on(
         "response",
         lambda response: script_responses.append((response.url, response.status))
-        if "/static/app/app-audio-capture.js" in response.url
+        if "/static/dist/app-shell/neko-chat-shell.iife.js" in response.url
         else None,
     )
 
@@ -2877,7 +2876,7 @@ def test_shared_audio_capture_script_is_safe_on_web_routes(
         )
         if (
             message.type == "error"
-            and "/static/app/app-audio-capture.js"
+            and "/static/dist/app-shell/neko-pet-shell.iife.js"
             in message.location.get("url", "")
         )
         else None,
@@ -2891,11 +2890,11 @@ def test_shared_audio_capture_script_is_safe_on_web_routes(
         lambda response: root_script_responses.append(
             (response.url, response.status)
         )
-        if "/static/app/app-audio-capture.js" in response.url
+        if "/static/dist/app-shell/neko-pet-shell.iife.js" in response.url
         else None,
     )
     root_page.goto(f"{running_server}/", wait_until="domcontentloaded")
-    root_page.wait_for_function("typeof window.renderFloatingMicList === 'function'")
+    root_page.wait_for_function("window.__NEKO_APP_SHELL__?.isDomainInitialized('app-audio-capture') && typeof window.renderFloatingMicList === 'function'")
     assert any(status == 200 for _, status in root_script_responses)
     assert not root_page_errors, root_page_errors
     assert not root_audio_capture_console_errors, "\n".join(
@@ -2904,7 +2903,7 @@ def test_shared_audio_capture_script_is_safe_on_web_routes(
     root_page.close()
 
     page.goto(f"{running_server}/chat", wait_until="domcontentloaded")
-    page.wait_for_function("typeof window.renderFloatingMicList === 'function'")
+    page.wait_for_function("window.__NEKO_APP_SHELL__?.isDomainInitialized('app-audio-capture') && typeof window.renderFloatingMicList === 'function'")
     page.wait_for_timeout(500)
 
     assert any(status == 200 for _, status in script_responses)

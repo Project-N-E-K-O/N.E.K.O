@@ -63,7 +63,7 @@
         :open="advancedOpen"
         @toggle="advancedOpen = ($event.target as HTMLDetailsElement).open"
       >
-        <summary>{{ t('pythonPackages.advanced') }}</summary>
+        <summary><NekoIcon :icon="iconChevDown" class="fold-chev" />{{ t('pythonPackages.advanced') }}</summary>
         <div class="python-package-advanced">
           <el-checkbox
             v-model="fullDeclaration"
@@ -153,6 +153,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { parsePythonPackageInput, pythonVersionPolicy } from '@/utils/pythonPackageInput'
 
 const props = defineProps<{
@@ -354,19 +356,17 @@ function submit(install: boolean) {
   display: none;
 }
 
-.python-req-advanced-disclosure > summary::before {
-  content: '';
-  width: 6px;
-  height: 6px;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.python-req-advanced-disclosure > summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.python-req-advanced-disclosure[open] > summary::before {
-  transform: rotate(45deg);
+.python-req-advanced-disclosure[open] > summary > .fold-chev {
+  transform: none;
 }
 
 .python-req-advanced-disclosure > summary:hover {
@@ -420,7 +420,7 @@ function submit(install: boolean) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .python-req-advanced-disclosure > summary::before {
+  .python-req-advanced-disclosure > summary > .fold-chev {
     transition: none;
   }
 }

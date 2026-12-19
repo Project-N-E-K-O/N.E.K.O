@@ -2948,12 +2948,22 @@ class SpaceKeeper:
         )
         from nekopower.runtime.transcript_io import compress_transcript
 
-        if self._session_dir_of is None:
+        session_dir_of = self._session_dir_of
+        if session_dir_of is None:
             return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
         archive_until = now - SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS
         expiry_cutoff = now - SPACE_TRANSCRIPT_KEPT_SECONDS
         if archive_until <= expiry_cutoff:
             return {"archived": 0, "bytes_before": 0, "bytes_after": 0, "saved_bytes": 0, "skipped": 0}
+
+        def archive_directory(session: Session, session_id: str) -> Path | None:
+            # Resolve runtime receipts and inspect the plain file on the same worker.
+            directory = session_dir_of(session)
+            if directory.name != session_id or directory.parent.name != "sessions":
+                return None
+            plain_path = directory / TRANSCRIPT_NAME
+            return directory if plain_path.is_file() and not plain_path.is_symlink() else None
+
         archived = skipped = bytes_before = bytes_after = 0
         after, after_id = expiry_cutoff, ""
         while not self._closed:
@@ -2971,11 +2981,8 @@ class SpaceKeeper:
                 session = await self._ledger.get_session(session_id)
                 if session is None or session.status == "cleared":
                     continue
-                directory = self._session_dir_of(session)
-                if directory.name != session_id or directory.parent.name != "sessions":
-                    continue
-                plain_path = directory / TRANSCRIPT_NAME
-                if not await asyncio.to_thread(lambda p=plain_path: p.is_file() and not p.is_symlink()):
+                directory = await asyncio.to_thread(archive_directory, session, session_id)
+                if directory is None:
                     continue
                 if not self._hold_files_keeping_idle_timer(session_id):
                     skipped += 1

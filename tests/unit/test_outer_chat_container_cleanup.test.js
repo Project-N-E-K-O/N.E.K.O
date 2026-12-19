@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -17,7 +18,7 @@ const WEB_PR_2B_FILES = Object.freeze([
   'static/avatar/avatar-drop-intake.js',
   'static/tutorial/yui-guide/director/chat-performance.js',
   'static/tutorial/yui-guide/director/director-core.js',
-  'static/app/app-proactive.js',
+  'frontend/app-shell/src/features/app-proactive.ts',
 ]);
 
 // Templates/chat.html retains the deferred WEB-PR-4 standalone inline script
@@ -1000,7 +1001,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
 });
 
 test('runtime: app-proactive.js _showMemeBubbles uses React host only and never writes to legacy #chatContainer', () => {
-  const src = readRepoFile('static/app/app-proactive.js');
+  const src = flatDomainScript('static/app/app-proactive.js');
   const appendedReactMessages = [];
   const warnings = [];
   const legacyChatContainer = {

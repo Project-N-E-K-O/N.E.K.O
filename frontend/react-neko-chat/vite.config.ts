@@ -1,16 +1,50 @@
 import react from '@vitejs/plugin-react';
-import { searchForWorkspaceRoot } from 'vite';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defineConfig } from 'vitest/config';
+
+const staticDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../static');
+// The standalone preview has no Python server for these absolute image URLs.
+const previewImages = new Map([
+  'icons/chat_icon.png',
+  'icons/meme-image-load-failed-sticker.png',
+  'assets/music/music-cover-placeholder.png',
+  'assets/neko-idle/chat-minimized-yarn-ball-body.png',
+].map(name => ['/static/' + name, resolve(staticDir, name)]));
+
+const toolImages = resolve(staticDir, 'assets/avatar-tools');
+
+function previewFile(url: string) {
+  const tool = /^\/static\/assets\/avatar-tools\/([a-z0-9-]+)\/([a-z0-9-]+\.png)$/.exec(url);
+  return tool ? resolve(toolImages, tool[1], tool[2]) : previewImages.get(url);
+}
 
 export default defineConfig({
   base: '/static/react/neko-chat/',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'neko-chat-preview-images',
+      apply: 'serve',
+      configureServer({ config, middlewares }) {
+        middlewares.use((req, _res, next) => {
+          const file = previewFile(req.url?.split('?', 1)[0] ?? '');
+          if (file && (req.method === 'GET' || req.method === 'HEAD')) {
+            // Keep Vite's own file checks, content type and cache handling.
+            const pathname = pathToFileURL(file).pathname.replace(/^\/(?=[A-Za-z]:\/)/, '');
+            req.url = config.base + '@fs/' + pathname;
+          }
+          next();
+        });
+      },
+    },
+  ],
   test: {
     environment: 'jsdom',
     globals: true,
     setupFiles: './src/test/setup.ts',
-    // App.test.tsx 用 `import ... from './styles.css?raw'` 读取样式原文做断言。Vitest 默认把所有 CSS
-    // 导入打桩成空串（提速），会让 `?raw` 也拿到空串；这里仅放行 styles.css 走真实处理，其余 CSS 仍打桩。
+    // 样式契约测试通过 ?inline 读取 Vite 在开发环境展开 @import 后的 CSS。
+    // 只让聊天样式入口走真实处理，其余 CSS 沿用 Vitest 的空模块。
     css: {
       include: [/styles\.css/],
     },
@@ -19,8 +53,7 @@ export default defineConfig({
     lib: {
       entry: 'src/export.ts',
       name: 'NekoChatWindow',
-      // Keep the public stylesheet name consumed by sync-css and the templates.
-      cssFileName: 'style',
+      cssFileName: 'neko-chat-window',
       formats: ['iife', 'es'],
       fileName: (format) => `neko-chat-window.${format}.js`,
     },
@@ -29,7 +62,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         intro: 'var process = (typeof globalThis !== "undefined" && globalThis.process) ? globalThis.process : { env: { NODE_ENV: "production" } };',
-        assetFileNames: 'assets/[name]-[hash][extname]',
+        assetFileNames: asset => asset.names.includes('neko-chat-window.css')
+          ? 'neko-chat-window.css'
+          : 'assets/[name]-[hash][extname]',
       },
     },
   },
@@ -37,8 +72,17 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5174,
     fs: {
-      // 开发预览入口要读仓库里的样式库、共享图标（static/）与共享插件贴纸（../shared）
-      allow: [searchForWorkspaceRoot('.'), '../../static', '../shared'],
+      // Limit the dev server to chat dependencies even in a root npm workspace.
+      allow: [
+        fileURLToPath(new URL('.', import.meta.url)),
+        fileURLToPath(new URL('../shared/plugin-motifs', import.meta.url)),
+        fileURLToPath(new URL('../../node_modules', import.meta.url)),
+        resolve(staticDir, 'css/neko-ui.css'),
+        resolve(staticDir, 'avatar/avatar-ui-icons.js'),
+        resolve(staticDir, 'assets/ui/refract-day.webp'),
+        toolImages,
+        ...Array.from(previewImages.values()),
+      ],
     },
   },
 });

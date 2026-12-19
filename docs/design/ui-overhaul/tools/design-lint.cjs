@@ -74,7 +74,7 @@ const PAGE_CSS = [
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js；
 // 快捷面板里「喵能力」那一行在 -power.js
 const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-power.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
-const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/app/app-settings-window.js', 'static/avatar/avatar-ui-icons.js', 'static/agent-hud/agent-hud-view.js'].map((f) => path.join(ROOT, f));
+const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'frontend/app-shell/src/settings/app-settings-window.ts', 'static/avatar/avatar-ui-icons.js', 'static/agent-hud/agent-hud-view.js'].map((f) => path.join(ROOT, f));
 // 原来美术画的图标上的颜色（static/icons/*_on.png、locked_icon.png），也算色板
 const BRAND_ART = ['#4bd4ff', '#3fc0ff', '#48b6fd'];
 const NEAR = 14;      // 和色板里最近的颜色差多少以内算「在色板里」（CIE76 色差）
@@ -329,7 +329,7 @@ function lintScrollbars() {
 const MOCK = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'plan-selfcheck.json'), 'utf8')).find((item) => item.mock).mock; } catch (_) { return {}; } })();
 
 async function lintPage(theme) {
-  const { chromium } = require(path.join(ROOT, 'frontend/plugin-manager/node_modules/playwright'));
+  const { chromium } = require('./playwright.cjs');
   const seedAll = JSON.parse(fs.readFileSync(path.join(__dirname, 'ls-seed.json'), 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--mute-audio'] });
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN', colorScheme: theme });

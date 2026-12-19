@@ -1,3 +1,5 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -121,8 +123,8 @@ assert.equal(allVrmFiles.filter(function (name) { return name.endsWith('.vrma.gz
 assert.equal(allVrmFiles.some(function (name) { return name.endsWith('.vrma'); }), false);
 
 const { readMigratedPartSource } = require(path.join(root, 'static/app-part-test-utils.cjs'));
-const websocketSource = fs.readFileSync(path.join(root, 'static/app/app-websocket.js'), 'utf8');
-const buttonsSource = fs.readFileSync(path.join(root, 'static/app/app-buttons.js'), 'utf8');
+const websocketSource = readWebSocketSource();
+const buttonsSource = readMigratedPartSource('static/app/app-buttons.js', { transpile: false });
 const bridgeSource = fs.readFileSync(path.join(motionRoot, 'bridge.js'), 'utf8');
 const relaySource = readMigratedPartSource('static/app/app-interpage/guide-message-relay.js', {
     repoRoot: root
@@ -381,21 +383,21 @@ const modelManagerSource = fs.readFileSync(
     path.join(root, 'static/js/model_manager/page-controller.js'),
     'utf8'
 );
-const indexTemplate = fs.readFileSync(path.join(root, 'templates/index.html'), 'utf8');
-const chatTemplate = fs.readFileSync(path.join(root, 'templates/chat.html'), 'utf8');
+const indexTemplate = expandInitDomains(fs.readFileSync(path.join(root, 'templates/index.html'), 'utf8'));
+const chatTemplate = expandInitDomains(fs.readFileSync(path.join(root, 'templates/chat.html'), 'utf8'));
 assert.match(indexTemplate, /static\/vrm\/motion\/bridge\.js/);
 assert.match(chatTemplate, /static\/vrm\/motion\/bridge\.js/);
 assert.ok(
-    indexTemplate.indexOf('/static/app/app-websocket.js')
+    indexTemplate.indexOf('data-init-domain="websocket"')
         < indexTemplate.indexOf('/static/vrm/motion/bridge.js')
         && indexTemplate.indexOf('/static/vrm/motion/bridge.js')
         < indexTemplate.indexOf('/static/vrm/motion/runtime.js')
 );
 assert.ok(
-    chatTemplate.indexOf('/static/app/app-websocket.js')
+    chatTemplate.indexOf('data-init-domain="websocket"')
         < chatTemplate.indexOf('/static/vrm/motion/bridge.js')
         && chatTemplate.indexOf('/static/vrm/motion/bridge.js')
-        < chatTemplate.indexOf('/static/app/app-buttons.js')
+        < chatTemplate.indexOf('data-init-domain="app-buttons"')
 );
 const modelManagerTemplate = fs.readFileSync(path.join(root, 'templates/model_manager.html'), 'utf8');
 assert.match(modelManagerSource, /new window\.NekoMotionPlayer\(\)/);

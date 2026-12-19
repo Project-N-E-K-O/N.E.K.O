@@ -3703,8 +3703,8 @@ async def test_a_merge_that_still_owes_an_upload_survives_a_process_exit(owner, 
     owner.native._unpublished_after_apply.clear()
     assert owner.republished == [] and local_state(owner)['republish'] is True
     queued = []
-    monkeypatch.setattr(owner.native, 'queue_capture', queued.append)
-    assert await owner.native.resume_owed_capture('Neko') is True and queued == ['Neko']
+    monkeypatch.setattr(owner.native, 'queue_capture', lambda name, *, force: queued.append((name, force)))
+    assert await owner.native.resume_owed_capture('Neko') is True and queued == [('Neko', None)]
     assert owner.native._capture('Neko', False)
     state = local_state(owner)
     assert state['republish'] is False and state['pending']['baseRevision'] == 2
@@ -3737,13 +3737,13 @@ async def test_a_capture_owed_after_extraction_survives_a_restart(owner, monkeyp
     monkeypatch.setattr(owner.native, '_extraction_captures', {})
     atomic_write_json(owner.directory / 'facts.json', [native_fact('mine', 'extracted just now')])
     assert await owner.native.resume_owed_capture('Neko') is False
-    owner.native.queue_capture_after_extraction('Neko')
+    await owner.native.aqueue_capture_after_extraction('Neko')
     assert len(spawned) == 1 and owner.adapter.owed_path(UID).exists()
     # After a restart nothing in memory remembers the delayed capture; the mark does.
     monkeypatch.setattr(owner.native, '_extraction_captures', {})
     queued = []
-    monkeypatch.setattr(owner.native, 'queue_capture', queued.append)
-    assert await owner.native.resume_owed_capture('Neko') is True and queued == ['Neko']
+    monkeypatch.setattr(owner.native, 'queue_capture', lambda name, *, force: queued.append((name, force)))
+    assert await owner.native.resume_owed_capture('Neko') is True and queued == [('Neko', None)]
     assert owner.native._capture('Neko', False)
     assert not owner.adapter.owed_path(UID).exists()
     assert await owner.native.resume_owed_capture('Neko') is False

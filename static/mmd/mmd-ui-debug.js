@@ -390,8 +390,14 @@ function buildMMDDebugPanel() {
     titleText.className = 'mmd-debug-title-text';
     titleText.textContent = '🎨 渲染调试';
     const closeBtn = document.createElement('span');
-    closeBtn.textContent = '✕';
-    closeBtn.style.cssText = 'cursor:pointer; font-size:16px; color:#aaa; padding:2px 4px;';
+    // 关闭：登记表的 x（16px，居中）；没有登记表时退回字符
+    if (window.NekoIcons) {
+        closeBtn.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
+        closeBtn.style.cssText = 'cursor:pointer; color:#aaa; padding:2px; display:inline-grid; place-items:center;';
+    } else {
+        closeBtn.textContent = '✕';
+        closeBtn.style.cssText = 'cursor:pointer; font-size:16px; color:#aaa; padding:2px 4px;';
+    }
     closeBtn.addEventListener('click', () => hideMMDDebugPanel());
     title.appendChild(titleText);
     title.appendChild(closeBtn);

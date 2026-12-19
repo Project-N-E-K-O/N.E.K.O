@@ -115,10 +115,14 @@ def _core_modules() -> list[Path]:
 
 
 def _payload_types_in(node: ast.AST) -> set[str]:
-    """Every ``{"type": "<literal>"}`` built anywhere inside ``node``."""
+    """Include both legacy literal envelopes and shared event constructors."""
 
     found: set[str] = set()
     for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "frame":
+            member = sub.func.value
+            if isinstance(member, ast.Attribute) and isinstance(member.value, ast.Name) and member.value.id == "WsEventType":
+                found.add(member.attr.lower())
         if not isinstance(sub, ast.Dict):
             continue
         for key, value in zip(sub.keys, sub.values):
@@ -130,6 +134,15 @@ def _payload_types_in(node: ast.AST) -> set[str]:
             ):
                 found.add(value.value)
     return found
+
+
+def test_unrouted_shared_teardown_is_still_visible():
+    node = ast.parse(
+        "async def notify(self):\n"
+        "    await self.websocket.send_json(WsEventType.SESSION_STARTED.frame(input_mode='text'))\n"
+    )
+    assert _payload_types_in(node) & MIC_TEARDOWN_PAYLOAD_TYPES == {"session_started"}
+    assert not _routes_to_voice_owner(node)
 
 
 def _routes_to_voice_owner(node: ast.AST, *, names: set[str] | None = None) -> bool:

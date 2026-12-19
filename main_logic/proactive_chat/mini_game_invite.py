@@ -41,6 +41,7 @@ from config.prompts.prompts_proactive import (
     normalize_mini_game_invite_locale,
 )
 from config.prompts.prompts_sys import _loc
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
 from .attention import DispatchSkipped, FirstOutputGuard, ProactiveDispatch
@@ -947,12 +948,11 @@ def _build_mini_game_invite_options_payload(
         {'choice': 'decline', 'label': labels['decline']},
         {'choice': 'later', 'label': labels['later']},
     ]
-    return {
-        'type': 'mini_game_invite_options',
-        'session_id': session_id,
-        'game_type': game_type,
-        'options': options,
-    }
+    return WsEventType.MINI_GAME_INVITE_OPTIONS.frame(
+        session_id=session_id,
+        game_type=game_type,
+        options=options,
+    )
 
 
 def _apply_mini_game_invite_choice(
@@ -1060,11 +1060,10 @@ async def _push_mini_game_invite_resolved(
     frontend prompt never disappeared even though the state had already changed."""
     if not mgr or not session_id:
         return
-    payload: dict[str, Any] = {
-        'type': 'mini_game_invite_resolved',
-        'session_id': session_id,
-        'action': action,
-    }
+    payload: dict[str, Any] = WsEventType.MINI_GAME_INVITE_RESOLVED.frame(
+        session_id=session_id,
+        action=action,
+    )
     if game_url:
         payload['game_url'] = game_url
     if game_type:

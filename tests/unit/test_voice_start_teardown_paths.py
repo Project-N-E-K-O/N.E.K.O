@@ -23,7 +23,7 @@ the GLOBAL voice-start unwind may run over whoever took over.
 So these cases run the two stand-down checks for real. Each one is lifted
 verbatim out of its flow and given the closure variables its flow would have
 (the owner token, the epoch and claim-count snapshots), against the real
-``app-state.js`` helpers. What is simulated is only the ORDER of events on the
+``app-state.ts`` helpers. What is simulated is only the ORDER of events on the
 shared slot, which is exactly what each teardown path is:
 
   cross-mode restart          an audio start superseded by a text send, and the
@@ -47,18 +47,22 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import WEBSOCKET_DIR
+
+from tests.static_app_parts import production_frontend_script_paths, resolve_migrated_part_path
+
 
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
-APP_STATE_PATH = _STATIC_APP / "app-state.js"
-APP_BUTTONS_PATH = _STATIC_APP / "app-buttons.js"
-APP_WEBSOCKET_PATH = _STATIC_APP / "app-websocket.js"
-APP_AUDIO_CAPTURE_PATH = _STATIC_APP / "app-audio-capture.js"
-APP_SETTINGS_PATH = _STATIC_APP / "app-settings.js"
+APP_STATE_PATH = _STATIC_APP.parents[1] / "frontend/app-shell/src/foundation/app-state.ts"
+APP_BUTTONS_PATH = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js")
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(_STATIC_APP / "app-audio-capture.js")
+APP_SETTINGS_PATH = resolve_migrated_part_path(_STATIC_APP / "app-settings.js")
 
 # Shared prologue: the real ownership helpers, the two real stand-down checks,
 # and a fresh environment per scenario so one scenario's claim sequence cannot
 # leak into the next.
 _PRELUDE = r"""
+const { transpileTsSource } = require(__APP_UTILS__);
 const fs = require('node:fs');
 const vm = require('node:vm');
 
@@ -66,7 +70,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error('ASSERT: ' + msg);
 }
 
-// app-state.js is a large IIFE with browser dependencies; the ownership helpers
+// app-state.ts is a large IIFE with browser dependencies; the ownership helpers
 // and the cancel lever are self-contained, so lift just that section. The lever
 // comes along deliberately -- goodbye, avatar drop and character switch all go
 // through it, and reimplementing it here would test the reimplementation.
@@ -74,7 +78,7 @@ const stateSource = fs.readFileSync(__APP_STATE_PATH__, 'utf8');
 const helpersFrom = stateSource.indexOf('window.makeNekoSessionAbortError = function');
 const helpersTo = stateSource.indexOf('// ======================== 工具函数');
 assert(helpersFrom > 0 && helpersTo > helpersFrom, 'could not locate the ownership helpers');
-const HELPERS = stateSource.slice(helpersFrom, helpersTo);
+const HELPERS = transpileTsSource(stateSource.slice(helpersFrom, helpersTo), 'app-state.ts');
 
 // Each stand-down check is a nested function declared immediately before the
 // `try {` of the flow it guards. Lift it verbatim: a paraphrase here would pass
@@ -92,7 +96,7 @@ function liftStandDown(path, name) {
 }
 
 const MIC_STAND_DOWN = liftStandDown(__APP_BUTTONS_PATH__, 'micStartMustStandDown');
-const RESTART_STAND_DOWN = liftStandDown(__APP_WEBSOCKET_PATH__, 'restartMustStandDown');
+const RESTART_STAND_DOWN = liftStandDown(__STATUS_HANDLER_PATH__, 'restartMustStandDown');
 
 // The onclose cleanup is a plain block inside S.socket.onclose rather than a
 // named function, so it is taken by its markers. Lifted for the same reason as
@@ -110,7 +114,7 @@ function liftRegion(path, from, to, what) {
 }
 
 const ONCLOSE_CLEANUP = liftRegion(
-  __APP_WEBSOCKET_PATH__,
+  __LIFECYCLE_PATH__,
   '// Clean up session Promise',
   '// Clear audio queue',
   'the onclose session cleanup'
@@ -667,9 +671,11 @@ def _run(script: str):
 def _harness(*sections: str) -> str:
     script = textwrap.dedent(_PRELUDE + "".join(sections) + _TAIL)
     return (
-        script.replace("__APP_STATE_PATH__", json.dumps(str(APP_STATE_PATH)))
+        script.replace("__APP_UTILS__", json.dumps(str(_STATIC_APP.parent / "app-part-test-utils.cjs")))
+        .replace("__APP_STATE_PATH__", json.dumps(str(APP_STATE_PATH)))
         .replace("__APP_BUTTONS_PATH__", json.dumps(str(APP_BUTTONS_PATH)))
-        .replace("__APP_WEBSOCKET_PATH__", json.dumps(str(APP_WEBSOCKET_PATH)))
+        .replace("__STATUS_HANDLER_PATH__", json.dumps(str(WEBSOCKET_DIR / "handlers/status.ts")))
+        .replace("__LIFECYCLE_PATH__", json.dumps(str(WEBSOCKET_DIR / "connection-lifecycle.ts")))
     )
 
 
@@ -772,15 +778,15 @@ _CLAIM_MODE = re.compile(r"claimSessionStart\(\s*'([a-z]+)'")
 
 # Discovered, not listed: the point is to notice a writer nobody thought to add
 # here. Counted, not just collected: two identical statements in one file
-# collapse into a single entry in a set, and app-state.js is exactly where that
+# collapse into a single entry in a set, and app-state.ts is exactly where that
 # would hide -- a second `S.voiceSessionStartEpoch += 1;` there is character for
 # character the legitimate lever.
 _EXPECTED_EPOCH_WRITERS = Counter({
-    ("app-buttons.js", "S.voiceSessionStartEpoch = voiceStartEpoch;"): 1,
-    ("app-state.js", "S.voiceSessionStartEpoch += 1;"): 1,
+    (APP_BUTTONS_PATH.name, "S.voiceSessionStartEpoch = voiceStartEpoch;"): 1,
+    ("app-state.ts", "S.voiceSessionStartEpoch += 1;"): 1,
 })
 
-# The one write in app-state.js is the cancel lever. Naming its function keeps
+# The one write in app-state.ts is the cancel lever. Naming its function keeps
 # the file-level exemption below from covering a second writer that lands
 # somewhere else in the same file.
 _EPOCH_LEVER = "cancelPendingSessionStart"
@@ -807,11 +813,11 @@ def test_the_epoch_is_minted_at_exactly_one_call_site():
     claim in app-buttons.js and the tally reddens; delete the mic button's mint
     and the tally reddens; move the mic mint in front of the composer's text
     claim and the mode check reddens; duplicate the cancel lever's write inside
-    app-state.js and the tally reddens on the count; put a write in
+    app-state.ts and the tally reddens on the count; put a write in
     ``claimSessionStart`` instead and the enclosing-function check reddens.
     """
     found = Counter()
-    for path in sorted(_STATIC_APP.parent.rglob("*.js")):
+    for path in production_frontend_script_paths():
         source = path.read_text(encoding="utf-8", errors="replace")
         for match in _EPOCH_WRITE.finditer(source):
             line = source[source.rfind("\n", 0, match.start()) + 1:
@@ -820,7 +826,7 @@ def test_the_epoch_is_minted_at_exactly_one_call_site():
             where = f"{path.name}:{lineno}"
             found[(path.name, line)] += 1
 
-            if path.name == "app-state.js":
+            if path.name == "app-state.ts":
                 # The cancel lever is the epoch's own module: `claimSessionStart`
                 # is DEFINED above it and never called below it, so the call-site
                 # question below cannot be asked. Ask instead which function this
@@ -828,7 +834,7 @@ def test_the_epoch_is_minted_at_exactly_one_call_site():
                 enclosing = [m.group(1) for m in _JS_FUNCTION.finditer(source, 0, match.start())]
                 assert enclosing and enclosing[-1] == _EPOCH_LEVER, (
                     f"{where}: this epoch write is in `{enclosing[-1] if enclosing else '?'}`, "
-                    f"not the `{_EPOCH_LEVER}` lever. app-state.js is exempt from the "
+                    f"not the `{_EPOCH_LEVER}` lever. app-state.ts is exempt from the "
                     "audio-claim check only because the lever is the one deliberate writer "
                     "there; anything else in this file has to justify itself."
                 )

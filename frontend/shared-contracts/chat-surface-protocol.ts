@@ -15,13 +15,7 @@ export type CompactChatState = 'default' | 'options' | 'input';
 
 export type ChatSurfaceHostKind = 'pet' | 'screen' | 'game' | 'standalone';
 
-export type MinimizedImplementation =
-  | 'same-window-page-ball'
-  | 'native-wayland-self-ball'
-  | 'external-ball-x11-dom-carrier'
-  | 'external-ball-niri-shape-carrier'
-  | 'external-ball-opacity-carrier'
-  | 'external-ball-shape-carrier';
+export type MinimizedImplementation = typeof VALID_MINIMIZED_IMPLEMENTATIONS[number];
 
 export type ChatSurfaceSuppressionReason =
   | 'hide-all'
@@ -88,7 +82,7 @@ export interface ChatSurfaceSnapshot {
   basePresentation?: string;
   compactPresentation?: string;
   effectiveSurfaceMode?: ChatSurfaceMode | string;
-  minimizedImplementation?: MinimizedImplementation | string | null;
+  minimizedImplementation?: MinimizedImplementation | null;
   suppressions?: readonly string[];
   ownerLease?: ChatSurfaceOwnerLease | null;
   activeGameRoute?: Record<string, unknown> | null;
@@ -104,6 +98,53 @@ export interface ChatSurfaceSnapshot {
   timestamp?: number;
   [key: string]: unknown;
 }
+
+// Keep the existing extensible ChatSurfaceCommand for third-party callers.
+// Known commands have separate types for each direction of the bridge.
+export const CHAT_SURFACE_COMMAND_KINDS = Object.freeze([
+  'get-snapshot',
+  'request-open',
+  'request-close',
+  'request-surface-mode',
+  'acquire-lease',
+  'renew-lease',
+  'release-lease',
+  'reconcile-game-state',
+  'request-bounds',
+  'report-input-rects',
+  'report-viewport-committed',
+  'report-pointer-held',
+  'client-capabilities',
+] as const);
+export type ChatSurfaceCommandKind = typeof CHAT_SURFACE_COMMAND_KINDS[number];
+
+export const CHAT_RENDERER_COMMAND_KINDS = Object.freeze([
+  'probe-tutorial-active',
+  'capture-composer-screenshot',
+  'compat-fade-out',
+  'compat-fade-in',
+  'focus-input',
+  'toggle-minimize',
+  'select-galgame-option',
+  'toggle-voice-session',
+  'toggle-screen-share',
+  'trigger-screenshot',
+  'toggle-mic-mute',
+] as const);
+export type ChatRendererCommandKind = typeof CHAT_RENDERER_COMMAND_KINDS[number];
+
+export type ChatRendererCommand = { requestId: string } & (
+  | { kind: 'compat-fade-in' | 'compat-fade-out'; durationMs?: number }
+  | { kind: 'probe-tutorial-active' | 'focus-input' }
+  | { kind: 'capture-composer-screenshot'; frameToken: string; documentId: string }
+  | { kind: 'toggle-minimize'; onlyIfCollapsed?: boolean; frameToken?: string; documentId?: string }
+  | { kind: 'select-galgame-option'; optionIndex: number }
+  | {
+      kind: 'toggle-voice-session' | 'toggle-screen-share' | 'trigger-screenshot' | 'toggle-mic-mute';
+      // The Pet preload checks the document that received the shortcut.
+      frameToken: string;
+    }
+);
 
 export interface ChatSurfaceCommand {
   kind: string;
@@ -188,16 +229,24 @@ export const CHAT_SURFACE_PROTOCOL_VERSION = 1 as const;
 
 export const CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT = 'neko:chat-surface-state-snapshot' as const;
 
-// All 6 MinimizedImplementation values are first-class active implementations
-// throughout Phase 1 (including packaged Win/macOS external ball carriers).
-export const VALID_MINIMIZED_IMPLEMENTATIONS: readonly MinimizedImplementation[] = Object.freeze([
+// Current desktop senders use one page-drawn ball or one of the three Linux paths.
+export const CURRENT_MINIMIZED_IMPLEMENTATIONS = Object.freeze([
   'same-window-page-ball',
   'native-wayland-self-ball',
   'external-ball-x11-dom-carrier',
   'external-ball-niri-shape-carrier',
+] as const);
+
+// Already shipped Windows and macOS desktops still send these v1 snapshots.
+export const LEGACY_MINIMIZED_IMPLEMENTATIONS = Object.freeze([
   'external-ball-opacity-carrier',
   'external-ball-shape-carrier',
-]);
+] as const);
+
+export const VALID_MINIMIZED_IMPLEMENTATIONS = Object.freeze([
+  ...CURRENT_MINIMIZED_IMPLEMENTATIONS,
+  ...LEGACY_MINIMIZED_IMPLEMENTATIONS,
+] as const);
 
 export const VALID_HOST_KINDS: readonly ChatSurfaceHostKind[] = Object.freeze([
   'pet',

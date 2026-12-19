@@ -488,6 +488,85 @@ def test_only_vendored_packages_get_import_name_aliases(index):
     assert _selected(index, "plugin/plugins/kitx/routes_table.py") == []
 
 
+@pytest.fixture(scope="module")
+def frontend_index(tmp_path_factory):
+    root = tmp_path_factory.mktemp("frontend_repo")
+    files = {
+        "tests/helpers/lock.py": "LOCK = 'package-lock.json'",
+        "tests/unit/test_lock.py": "from tests.helpers.lock import LOCK",
+        "tests/unit/test_npm.py": "INSTALL = ['npm', 'ci']",
+        "tests/unit/test_manifest.py": "MANIFEST = REPO_ROOT / 'package.json'",
+        "tests/unit/test_transaction.py": "(transaction / 'package.json').write_text('{}')",
+        "tests/unit/test_compiler.py": "TOOL = 'typescript'",
+        "tests/node_harness.py": "# .cjs ignores the nearest package.json\nIGNORED = {'node_modules'}",
+        "tests/unit/test_server.py": "from tests.node_harness import IGNORED",
+        "tests/unit/test_docker.py": "STAGE = 'frontend-builder'",
+        "tests/unit/test_shell.py": "ROOT = 'frontend/app-shell'",
+        "tests/unit/test_plugin.py": "ROOT = 'frontend/plugin-manager'",
+        "tests/unit/test_chat.py": "BUNDLE = 'neko-chat-window.iife.js'",
+        "tests/unit/test_protocol.py": "SRC = '@neko/shared-contracts'",
+        "tests/frontend/guide_helper.ts": "import '@neko/shared-yui-guide';",
+        "tests/frontend/guide_runner.mjs": "import './guide_helper.ts';",
+        "tests/unit/test_guide.py": "RUN = 'tests/frontend/guide_runner.mjs'",
+        "tests/unit/test_other.py": "ROOT = 'tests/frontend'",
+        "tests/unit/test_marked.py": "pytestmark = pytest.mark.frontend_contract\nROOT = 'frontend/app-shell'",
+    }
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return sel.build_index(root)
+
+
+def test_workspace_selection_tracks_the_build_graph():
+    # The selector must run on stock Python before the project is installed.
+    from utils.frontend_outputs import FRONTEND_BUNDLE_SPECS
+
+    manifest = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+    assert set(manifest["workspaces"]) == sel.FRONTEND_WORKSPACES
+    consumers = {}
+    for spec in FRONTEND_BUNDLE_SPECS:
+        for directory in spec.extra_source_dirs:
+            if directory.startswith("frontend/"):
+                consumers.setdefault(directory, set()).add(spec.source_dir)
+    assert consumers == sel.FRONTEND_SHARED_CONSUMERS
+
+
+@pytest.mark.parametrize("filename", ["package.json", "package-lock.json"])
+@pytest.mark.parametrize(
+    "directory",
+    ["", "app-shell", "react-neko-chat", "plugin-manager", "shared-contracts", "shared-yui-guide"],
+)
+def test_workspace_dependency_changes_select_all_consumers(frontend_index, directory, filename):
+    # Deleted per-workspace locks also affect the single installation.
+    path = f"frontend/{directory}/{filename}" if directory else filename
+    selection = sel.select(frontend_index, [path])
+    assert selection.mode == "partial"
+    assert {Path(file).stem for file in selection.files} == {
+        "test_lock", "test_npm", "test_manifest", "test_compiler", "test_docker",
+        "test_shell", "test_plugin", "test_chat", "test_protocol", "test_guide",
+    }
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        ("frontend/shared-contracts/index.ts", {"test_protocol", "test_shell", "test_docker"}),
+        ("frontend/shared-yui-guide/geometry.ts", {"test_guide", "test_shell", "test_plugin", "test_docker"}),
+        ("frontend/shared/plugin-motifs/index.ts", {"test_chat", "test_plugin", "test_docker"}),
+        ("frontend/app-shell/src/chat/new.ts", {"test_shell", "test_docker"}),
+        ("frontend/react-neko-chat/tests/new.test.tsx", {"test_chat", "test_docker"}),
+        ("frontend/plugin-manager/src/new.vue", {"test_plugin", "test_docker"}),
+        ("tests/frontend/guide_helper.ts", {"test_guide"}),
+        ("docs/package-lock.json", set()),
+        ("frontend/unrelated/package.json", set()),
+        ("frontend/app-shell/README.md", set()),
+    ],
+)
+def test_workspace_sources_select_consumers_and_script_wrappers(frontend_index, path, expected):
+    assert {Path(file).stem for file in _selected(frontend_index, path)} == expected
+
+
 def test_node_scripts_run_by_a_python_wrapper_select_the_wrapper(index):
     # The wrapper globs test_widget_flow*.mjs in tests/frontend; the script imports the module.
     assert _selected(index, "static/widget-board.mjs") == ["tests/unit/test_widget_frontend.py"]
@@ -567,14 +646,15 @@ def test_shard_count_follows_selected_share(share_of_total, shards):
 def test_shards_are_balanced_and_cover_every_file_once():
     weights = _weights(300)
     files = sorted(weights)
-    plan = sel.plan_shards(files, weights, total_weight=sum(weights.values()))
+    share = 1 / sel.MAX_SHARDS
+    plan = sel.plan_shards(files, weights, total_weight=sum(weights.values()), share=share)
     assert len(plan) == sel.MAX_SHARDS
     flat = [f for shard in plan for f in shard]
     assert sorted(flat) == files and len(flat) == len(set(flat))
     loads = [sum(weights[f] for f in shard) for shard in plan]
     # Greedy longest-first: no shard exceeds another by more than the heaviest file.
     assert max(loads) - min(loads) <= max(weights.values())
-    assert plan == sel.plan_shards(list(reversed(files)), weights, total_weight=sum(weights.values()))
+    assert plan == sel.plan_shards(list(reversed(files)), weights, total_weight=sum(weights.values()), share=share)
 
 
 def test_no_files_means_no_shards():
@@ -716,7 +796,14 @@ def test_cli_falls_back_to_the_full_suite_when_the_diff_fails(git_repo, tmp_path
     report = json.loads((out / "selection.json").read_bytes().decode("utf-8"))
     assert report["mode"] == "full"
     assert report["selected_files"] == ALL_CANDIDATES
-    assert "count=0" not in gh_output.read_bytes().decode("utf-8")
+    outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
+    assert int(outputs["count"]) == len(ALL_CANDIDATES)
+    assert report["cost_basis"] == "test count"
+    matrix = json.loads(outputs["matrix"])
+    assert matrix == [1, 2, 3, 4, 5, 6]
+    files = [(out / f"shard-{i}.args").read_text(encoding="utf-8").splitlines() for i in matrix]
+    assert all(files)
+    assert sorted(path for shard in files for path in shard) == ALL_CANDIDATES
 
 
 def test_cli_reports_nothing_to_run_for_a_docs_change(git_repo, tmp_path):

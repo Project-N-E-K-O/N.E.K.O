@@ -1047,6 +1047,40 @@ def test_character_card_manager_creates_tag_scroll_buttons_for_dynamic_wrapper(
 
 
 @pytest.mark.frontend
+def test_character_card_tag_scroll_buttons_leave_once_the_row_is_wide_enough(
+    mock_page: Page,
+    running_server: str,
+):
+    """The buttons take room themselves: widths between the two must not keep them on screen."""
+    _open_character_card_manager(mock_page, running_server)
+    _mount_steam_preview_dom(mock_page)
+
+    state = mock_page.evaluate(
+        """
+        async () => {
+            const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            addCharacterCardTag('character-card', 'W'.repeat(30));
+            const wrapper = document.getElementById('character-card-tags-wrapper');
+            const shell = wrapper.parentElement;
+            const buttons = [...shell.querySelectorAll('.tag-scroll-button')];
+            const shown = () => buttons.map(button => getComputedStyle(button).display !== 'none');
+            const tagWidth = Math.ceil(wrapper.querySelector('.tag').getBoundingClientRect().width);
+
+            shell.style.width = (tagWidth - 40) + 'px';
+            await settle();
+            const narrow = shown();
+            // Wide enough for the tag alone, not for the tag plus both buttons.
+            shell.style.width = (tagWidth + 10) + 'px';
+            await settle();
+            return { narrow, wide: shown(), fits: wrapper.scrollWidth <= wrapper.clientWidth };
+        }
+        """
+    )
+
+    assert state == {"narrow": [True, True], "wide": [False, False], "fits": True}
+
+
+@pytest.mark.frontend
 def test_character_card_manager_renders_and_opens_cards_when_model_scan_never_resolves(
     mock_page: Page,
     running_server: str,
@@ -1319,8 +1353,10 @@ def test_master_profile_opens_as_stable_dialog_without_reflowing_layout(
                 contentHeight: contentRect.height,
                 usesDialogSemantics: trigger.getAttribute('aria-haspopup') === 'dialog'
                     && !trigger.hasAttribute('aria-expanded'),
-                hasNoDecorativeProfileIcon: !trigger.querySelector('svg')
-                    && !content.querySelector('.master-profile-dialog-header svg'),
+                // 圆底里的小人（登记表 user，以前是 ::before 蒙版）和关闭钮的叉（登记表 x，以前是字符 ×）
+                // 现在都是 svg；除了这两颗之外不许再有装饰 svg
+                hasNoDecorativeProfileIcon: !trigger.querySelector('svg:not(.sidebar-profile-icon > svg[data-nk-icon="user"])')
+                    && !content.querySelector('.master-profile-dialog-header svg:not(.master-profile-dialog-close > svg[data-nk-icon="x"])'),
                 usesSharedSettingsLayout: dialogBody.classList.contains('settings-form-layout')
                     && dialogBody.classList.contains('panel-tab-settings')
                     && dialogFooter.classList.contains('settings-form-layout')

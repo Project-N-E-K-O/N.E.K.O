@@ -2177,7 +2177,7 @@ class DesktopChatSyncRuntime:
                         upload_pending = bool(local_after and local_after['pending'])
                         pending = (result['hasMore'] or upload_pending or bool(local_after and local_after['republish'])
                                    or self.long_term_memory.adapter.incoming_path(uid).is_file()
-                                   or self.long_term_memory.adapter.owed_path(uid).is_file())
+                                   or self.long_term_memory.adapter.capture_owed(grant, epoch))
                     except OSError as read_error:
                         # A failed read must not quarantine the writer gate.
                         return read_error

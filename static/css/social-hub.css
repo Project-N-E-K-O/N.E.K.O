@@ -152,21 +152,12 @@ body.neko-social-hub-standalone {
   -webkit-app-region: no-drag;
 }
 
-/* 标题前的图标：和打开这个面板的圆钮是同一个线条星球，颜色跟着主题走。
-   原来是一张彩色图片（<img>），这里把图片本身藏起来，只借它的位置画图标。 */
+/* 标题前的图标：和打开这个面板的圆钮是同一颗登记表 planet（入口图标），颜色跟着主题走 */
 .neko-social-hub-logo {
   width: 26px;
   height: 26px;
   flex: 0 0 auto;
-  box-sizing: border-box;
-  padding-left: 26px;
-  overflow: hidden;
-  background: var(--hub-icon);
-  -webkit-mask: var(--hub-ico-planet) center / contain no-repeat;
-  mask: var(--hub-ico-planet) center / contain no-repeat;
-}
-.neko-social-hub-panel {
-  --hub-ico-planet: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='5'/%3E%3Cpath d='M2.91 15.67A9.8 3.3 -22 0 0 21.09 8.33M2.91 15.67A9.8 3.3 -22 0 1 6.03 11.42M15.9 7.44A9.8 3.3 -22 0 1 21.09 8.33'/%3E%3C/svg%3E");
+  color: var(--hub-icon);
 }
 
 /* 图标、标题、标题后面的小字在一行上：字的盒子裁到大写字高，图标对着标题的中线，小字和标题基线对齐
@@ -210,15 +201,12 @@ body.neko-social-hub-standalone {
 }
 .neko-social-hub-community-link:active { transform: scale(var(--nk-press)); }
 
+.neko-social-hub-community-label { text-box: trim-both cap alphabetic; }
+
 .neko-social-hub-community-arrow {
   width: 14px;
   height: 14px;
   flex: 0 0 auto;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .neko-social-hub-invite {
@@ -353,8 +341,7 @@ body.neko-social-hub-standalone {
   color: var(--hub-muted);
   font: inherit;
   cursor: pointer;
-  /* 以用户名实际字形（不是 line box）为基准做光学居中。 */
-  transform: translateY(-4px);
+  /* 箭头是登记表 chev-down，本身画在格子正中，靠这一行的 align-items: center 对着用户名，不再手挪 */
   transition: color var(--nk-t-base) var(--nk-ease);
 }
 .neko-social-hub-presence-toggle:hover:not(:disabled),
@@ -370,18 +357,9 @@ body.neko-social-hub-standalone {
 }
 .neko-social-hub-presence-arrow {
   display: block;
-  width: 12px;
-  height: 12px;
-  flex: 0 0 12px;
-  overflow: visible;
-}
-
-.neko-social-hub-presence-arrow path {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
 }
 
 .neko-social-hub-presence-menu {
@@ -501,11 +479,6 @@ body.neko-social-hub-standalone {
 .neko-social-hub-empty-icon {
   width: 26px;
   height: 26px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .neko-social-hub-empty-title { color: var(--hub-text); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
@@ -513,12 +486,10 @@ body.neko-social-hub-standalone {
 .neko-social-hub-empty-action { margin-top: 10px; min-width: 148px; }
 
 .neko-social-hub-spinner {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex: 0 0 auto;
-  border: 2px solid var(--hub-accent-soft);
-  border-top-color: var(--hub-accent);
-  border-radius: 50%;
+  color: var(--hub-accent);
   animation: nekoSocialHubSpin 800ms linear infinite;
 }
 
@@ -591,9 +562,6 @@ body.neko-social-hub-standalone {
   border-radius: 8px;
   background: transparent;
   color: var(--hub-muted);
-  /* 例外：这个「×」是用字符画的关闭图标，不是文字，字号按图形大小定 */
-  font: 19px/1 var(--nk-font);
-  letter-spacing: 0;
   cursor: pointer;
   transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
@@ -603,6 +571,7 @@ body.neko-social-hub-standalone {
   color: var(--hub-text);
 }
 .neko-social-hub-recommendation-dismiss:active:not(:disabled) { transform: scale(var(--nk-press-sm)); }
+.neko-social-hub-dismiss-icon { display: block; width: 16px; height: 16px; }
 
 .neko-social-hub-recommendation-dismiss:disabled { cursor: wait; opacity: .48; }
 

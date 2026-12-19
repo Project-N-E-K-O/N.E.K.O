@@ -11,7 +11,19 @@
   font-family: var(--nk-font); font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .1em);
   transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base), background-color var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-base);
 }
+/* The words cut to the capital height, so the middle of their box is the middle of their ink and an icon beside them
+   (Element Plus's own <i class="el-icon"> in front of the span) centers on them. Element Plus makes the span
+   inline-flex, and the cut does not apply to a flex box: that left Chinese words about 1px under the icon and the
+   whole group 1 to 1.5px under the middle of the button (measured). As a block the cut takes. Only a span of bare
+   words: one holding an <el-icon> or other elements keeps Element Plus's inline-flex (a block would sit the icon on
+   the cut line). */
 :root .el-button > span { text-box: trim-both cap alphabetic; }
+:root .el-button > span:not(:has(> *)) { display: block; }
+/* A registry icon (NekoIcon) beside the words in a button: the two sit in one row, centered on each other. The words go
+   in <span class="nk-capbox"> (cut to the capital height, so the middle of their box is the middle of their ink). */
+:root .el-button > span:has(> .nk-icon) { display: inline-flex; align-items: center; gap: 6px; }
+:root .el-button > span > .nk-icon { width: 16px; height: 16px; }
+:root .el-button--small > span > .nk-icon { width: 14px; height: 14px; }
 :root .el-button:not(.is-disabled, [disabled]):hover { background: var(--nk-secondary-hover-bg); border-color: var(--nk-edge); color: var(--nk-primary-ink-base); filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
 :root .el-button:not(.is-disabled, [disabled]):active { transform: scale(var(--nk-press)); }
 :root .el-button--small:not(.is-disabled, [disabled]):active { transform: scale(var(--nk-press-sm)); }
@@ -86,4 +98,6 @@
   :root .el-dialog,
   :root .el-message-box,
   :root .el-popper.is-light { transition: none !important; animation: none !important; }
+  /* The loading spinners (the registry's spinner in <el-icon class="is-loading">) stand still */
+  :root .el-icon.is-loading { animation: none; }
 }

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -115,6 +116,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         progress_pass: str | None = None,
+        handoff=None,
         allow_messenger_note: bool = False,
     ) -> list[dict]:
         # Collect near-duplicate pairs under lock, submit only afterward: submission needs
@@ -123,7 +125,13 @@ class WritePipelineMixin:
         # this _persist_alock. Mutual waits on one loop deadlock, permanently blocking
         # this character's writes and deduplication decisions.
         near_dup_pairs: list[tuple[dict, dict, float]] = []
-        await self.aretry_pending_near_dups(lanlan_name)
+        from utils.asyncio_retirement import await_retirement
+        if handoff is not None:
+            # Even draining an earlier dedup queue can write back to this character.
+            async with handoff.committing(self, lanlan_name):
+                await await_retirement(self.aretry_pending_near_dups(lanlan_name))
+        else:
+            await self.aretry_pending_near_dups(lanlan_name)
         memory_subject = coerce_subject(subject)
         from memory.long_term_sync import (
             RETIRED_ASSERTION_REVIEW_MAX_PAIRS, retirement_evidence, retirement_review_pairs, verify_retired_assertions,
@@ -187,7 +195,8 @@ class WritePipelineMixin:
             extracted = [candidate for candidate in extracted if id(candidate) not in held]
         retirement_review = (expected_retirements, retirements, matches)
         try:
-            async with self._get_persist_alock(lanlan_name):
+            admission = handoff.committing(self, lanlan_name) if handoff else nullcontext()
+            async with self._get_persist_alock(lanlan_name), admission:
                 memory_subject = coerce_subject(subject)
                 if (
                     memory_subject is not None
@@ -209,7 +218,7 @@ class WritePipelineMixin:
                         f"{memory_subject.scope})"
                     )
                     return []
-                created = await self._apersist_new_facts_locked(
+                commit = self._apersist_new_facts_locked(
                     lanlan_name,
                     extracted,
                     default_source=default_source,
@@ -234,29 +243,34 @@ class WritePipelineMixin:
                         if extraction_path is not None else {}
                     ),
                     **({'held_back_out': held_back} if review_queue is not None else {}),
+                    **({'handoff': handoff} if handoff else {}),
                     **({'allow_messenger_note': True} if allow_messenger_note else {}),
                 )
+                # Index/backfill also use worker threads. The admission cannot end
+                # until these workers have retired, even on repeated cancellation.
+                created = await await_retirement(commit) if handoff else await commit
                 progressed = source_messages
                 if review_queue is not None:
                     kept, settled = await self._asave_retirement_review_queue_locked(
                         lanlan_name, queue_key, [candidate[retirement_review_queue.QUEUE_ID] for candidate in brought_back],
-                        held_back, source_messages)
+                        held_back, source_messages, handoff=handoff, passage=progress_pass)
                     # A message whose fact still waits is not read yet, on any device.
                     progressed = [message for message in source_messages or []
                                   if trusted_message_source(message)[0] not in kept]
-                    if progress_pass is not None and settled:
+                    if handoff is None and progress_pass is not None and settled:
                         await self._arecord_extraction_progress_locked(
                             lanlan_name, progress_pass, None, identities=settled)
                 if progress_pass is not None and memory_subject is None:
                     # Same lock as the facts above: a snapshot never carries this
                     # progress without the facts extracted from those messages.
-                    await self._arecord_extraction_progress_locked(lanlan_name, progress_pass, progressed)
+                    await self._arecord_extraction_progress_locked(lanlan_name, progress_pass, progressed, handoff=handoff)
         finally:
             if near_dup_pairs:
                 # Only committed pairs reach this basket. Release persist before
                 # taking the resolver lock, including when cancellation is pending.
-                from utils.asyncio_retirement import await_retirement
-                await await_retirement(self._aenqueue_near_dup_pairs(lanlan_name, near_dup_pairs, durable=True))
+                admission = handoff.committing(self, lanlan_name) if handoff else nullcontext()
+                async with admission:
+                    await await_retirement(self._aenqueue_near_dup_pairs(lanlan_name, near_dup_pairs, durable=True))
         return created
 
     async def aextraction_progress(self, lanlan_name: str) -> dict:
@@ -265,12 +279,15 @@ class WritePipelineMixin:
         directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
         return await _facts_facade.asyncio.to_thread(extraction_progress.read, directory)
 
-    async def arecord_extraction_progress(self, lanlan_name: str, passage: str, messages: list | None) -> None:
+    async def arecord_extraction_progress(self, lanlan_name: str, passage: str, messages: list | None, *, handoff=None) -> None:
         """Record a pass over messages that produced no fact to persist."""
-        async with self._get_persist_alock(lanlan_name):
-            await self._arecord_extraction_progress_locked(lanlan_name, passage, messages)
+        admission = handoff.committing(self, lanlan_name) if handoff else nullcontext()
+        async with self._get_persist_alock(lanlan_name), admission:
+            await self._arecord_extraction_progress_locked(lanlan_name, passage, messages, handoff=handoff)
 
-    async def _asave_retirement_review_queue_locked(self, lanlan_name, queue_key, brought_ids, held_back, source_messages):
+    async def _asave_retirement_review_queue_locked(
+        self, lanlan_name, queue_key, brought_ids, held_back, source_messages, *, handoff=None, passage=None,
+    ):
         """Keep candidates still waiting for review; returns (identities waiting, identities now settled)."""
         from memory import retirement_review_queue
         from memory.long_term_sync import STORED_PROOF, conversation_present, fact_source_evidence
@@ -295,13 +312,20 @@ class WritePipelineMixin:
         def save():
             from utils.cloudsave_runtime import cloudsave_writable_transaction
             target = Path(directory) / retirement_review_queue.FILE
-            with cloudsave_writable_transaction(self._config_manager, operation='save', target=target):
-                return retirement_review_queue.commit(directory, queue_key, set(brought_ids), held_back, added, STORED_PROOF)
+            args = (directory, queue_key, set(brought_ids), held_back, added, STORED_PROOF)
+            if handoff is None:
+                with cloudsave_writable_transaction(self._config_manager, operation='save', target=target):
+                    return retirement_review_queue.commit(*args)
+            from memory import extraction_progress
+            with handoff.writing(target) as before_write:
+                def settle(ids):
+                    extraction_progress.record_processed(directory, passage, ids, before_write=before_write)
+                return retirement_review_queue.commit(*args, before_settle=settle if passage else None)
         from memory.recent import _await_recent_mutation_to_completion
         return await _await_recent_mutation_to_completion(save)
 
     async def _arecord_extraction_progress_locked(self, lanlan_name: str, passage: str, messages: list | None,
-                                                  *, identities: list | None = None) -> None:
+                                                  *, identities: list | None = None, handoff=None) -> None:
         from memory import extraction_progress
         if identities is None and messages:
             # Whatever path records it, a message whose fact still waits for review is not read yet.
@@ -320,8 +344,12 @@ class WritePipelineMixin:
         def save():
             from utils.cloudsave_runtime import cloudsave_writable_transaction
             target = Path(directory) / extraction_progress.STATE_FILE
-            with cloudsave_writable_transaction(self._config_manager, operation='save', target=target):
-                extraction_progress.record_processed(directory, passage, processed)
+            if handoff is None:
+                with cloudsave_writable_transaction(self._config_manager, operation='save', target=target):
+                    extraction_progress.record_processed(directory, passage, processed)
+            else:
+                with handoff.writing(target) as before_write:
+                    extraction_progress.record_processed(directory, passage, processed, before_write=before_write)
         from memory.recent import _await_recent_mutation_to_completion
         await _await_recent_mutation_to_completion(save)
 
@@ -368,6 +396,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         held_back_out: list | None = None,
+        handoff=None,
         allow_messenger_note: bool = False,
     ) -> list[dict]:
         """Dedup (SHA-256 + FTS5) + persist. importance < 5 facts are KEPT
@@ -1267,7 +1296,9 @@ class WritePipelineMixin:
             # differing sources lose in-place modifications, and next startup's facts.json reload
             # wipes the upgrade.
             if new_facts or upgraded_count or preserved_note_count or provenance_updated_count:
-                save_task = _facts_facade.asyncio.create_task(self.asave_facts(lanlan_name))
+                save_task = _facts_facade.asyncio.create_task(self.asave_facts(
+                    lanlan_name, **({'handoff': handoff} if handoff else {}),
+                ))
                 try:
                     await _facts_facade.asyncio.shield(save_task)
                     committed = True

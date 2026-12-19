@@ -9,7 +9,7 @@
       show-icon
     />
     <div class="authoring-precheck-actions">
-      <el-button type="primary" :icon="VideoPlay" :loading="running" :disabled="environmentBlocked" @click="run">
+      <el-button type="primary" :icon="MediaPlayIcon" :loading="running" :disabled="environmentBlocked" @click="run">
         {{ t(running ? 'authoring.precheckRunning' : 'authoring.precheckRun') }}
       </el-button>
       <el-button @click="emit('dependencies')">{{
@@ -60,6 +60,7 @@
         :open="stage.state === 'failed'"
       >
         <summary class="authoring-precheck-stage__summary">
+          <NekoIcon :icon="iconChevDown" class="fold-chev" />
           <span class="authoring-precheck-stage__title">{{ t(stageTitleKey(stage.name)) }}</span>
           <span
             class="authoring-precheck-stage__state"
@@ -78,8 +79,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { iconChevDown, iconMediaPlay } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useLocalizedError } from '@/composables/useLocalizedError'
-import { VideoPlay } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import {
   precheckPluginProject,
   type PrecheckReport,
@@ -88,6 +91,7 @@ import {
 } from '@/api/pluginProjects'
 import { useProjectErrorMessage } from '@/composables/useAuthoringProjects'
 import { toolEnvironmentReady } from '@/components/authoring/toolEnvironment'
+const MediaPlayIcon = nekoElIcon(iconMediaPlay)
 
 type StageName = PrecheckStage['name']
 type StageState = 'passed' | 'failed' | 'skipped'
@@ -290,20 +294,19 @@ async function run() {
   display: none;
 }
 
-.authoring-precheck-stage__summary::before {
-  content: '';
-  width: 0;
-  height: 0;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.authoring-precheck-stage__summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-top: 4px solid transparent;
-  border-bottom: 4px solid transparent;
-  border-left: 5px solid var(--nk-ink-3);
-  transition: transform var(--nk-t-fast) var(--nk-ease), border-left-color var(--nk-t-fast) var(--nk-ease);
+  color: var(--nk-ink-3);
+  transform: rotate(-90deg);
+  transition: transform var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease);
 }
 
-.authoring-precheck-stage[open] > .authoring-precheck-stage__summary::before {
-  transform: rotate(90deg);
-  border-left-color: var(--nk-primary-ink);
+.authoring-precheck-stage[open] > .authoring-precheck-stage__summary > .fold-chev {
+  transform: none;
+  color: var(--nk-primary-ink);
 }
 
 .authoring-precheck-stage__summary:hover {
@@ -343,7 +346,7 @@ async function run() {
 
 @media (prefers-reduced-motion: reduce) {
   .authoring-precheck-stage__summary,
-  .authoring-precheck-stage__summary::before {
+  .authoring-precheck-stage__summary > .fold-chev {
     transition: none;
   }
 }

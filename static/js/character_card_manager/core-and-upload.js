@@ -1133,12 +1133,15 @@ function updateCharacterCardTagScrollControls() {
 
     const { wrapper, leftButton, rightButton } = controls;
 
-    const hasOverflow = (wrapper.scrollWidth - wrapper.clientWidth) > 2;
-    const atStart = wrapper.scrollLeft <= 2;
-    const atEnd = (wrapper.scrollLeft + wrapper.clientWidth) >= (wrapper.scrollWidth - 2);
-
+    // 放不放得下按整行算：两颗钮露着的时候，把它们占掉的宽度加回来，不然窗口拉宽以后它们收不回去
+    const takenByButtons = wrapper.parentElement.clientWidth - wrapper.offsetWidth;
+    const hasOverflow = (wrapper.scrollWidth - wrapper.clientWidth - takenByButtons) > 2;
     leftButton.classList.toggle('is-hidden', !hasOverflow);
     rightButton.classList.toggle('is-hidden', !hasOverflow);
+
+    // 钮露出来或收起以后，这一条的宽度变了，到没到头按变完的算
+    const atStart = wrapper.scrollLeft <= 2;
+    const atEnd = (wrapper.scrollLeft + wrapper.clientWidth) >= (wrapper.scrollWidth - 2);
     leftButton.disabled = !hasOverflow || atStart;
     rightButton.disabled = !hasOverflow || atEnd;
 }
@@ -1151,8 +1154,8 @@ function createCharacterCardTagScrollButton(direction) {
 
     button.type = 'button';
     button.id = isLeft ? 'character-card-tags-scroll-left' : 'character-card-tags-scroll-right';
-    button.className = 'tag-scroll-button is-hidden';
-    button.textContent = isLeft ? '<' : '>';
+    button.className = 'nk-iconbtn tag-scroll-button is-hidden';
+    if (window.NekoIcons) button.appendChild(window.NekoIcons.create(isLeft ? 'chev-left' : 'chev-right', { className: 'nk-icon--xs' }));
     button.setAttribute('data-i18n-title', labelKey);
     button.setAttribute('data-i18n-aria', labelKey);
     button.setAttribute('title', window.t ? window.t(labelKey) : fallbackLabel);
@@ -1276,13 +1279,13 @@ function addTag(tagText, type = '', locked = false) {
         const lockedIcon = document.createElement('span');
         lockedIcon.className = 'tag-locked-icon';
         lockedIcon.title = lockedTitle;
-        lockedIcon.textContent = '🔒';
+        if (window.NekoIcons) lockedIcon.appendChild(window.NekoIcons.create('lock', { className: 'nk-icon--sm' }));
         tagElement.appendChild(lockedIcon);
         tagElement.setAttribute('data-locked', 'true');
     } else {
         const removeSpan = document.createElement('span');
         removeSpan.className = 'tag-remove';
-        removeSpan.textContent = '×';
+        if (window.NekoIcons) removeSpan.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
         const cardType = type === 'character-card' ? 'character-card' : '';
         removeSpan.addEventListener('click', () => removeTag(removeSpan, cardType));
         tagElement.appendChild(removeSpan);
@@ -1329,7 +1332,12 @@ function showConfirmModal(message, confirmCallback, cancelCallback = null) {
 
     const modalMessage = document.createElement('div');
     modalMessage.className = 'confirm-modal-message';
-    modalMessage.innerHTML = `<i class="fa fa-question-circle" style="margin-right: 8px;"></i>${escapeHtml(message)}`;
+    // 问号图标走登记表 help（以前是没加载的 Font Awesome，一直是空的）
+    // 图标和字分两段，按 flex 排（样式见下面 .confirm-modal-message）
+    const modalMessageText = document.createElement('span');
+    modalMessageText.textContent = String(message == null ? '' : message);
+    modalMessage.appendChild(modalMessageText);
+    if (window.NekoIcons) modalMessage.prepend(window.NekoIcons.create('help', { className: 'nk-icon--sm confirm-modal-icon' }));
 
     const modalActions = document.createElement('div');
     modalActions.className = 'confirm-modal-actions';
@@ -1407,10 +1415,18 @@ function showConfirmModal(message, confirmCallback, cancelCallback = null) {
             }
 
             .confirm-modal-message {
+                display: flex;
+                align-items: flex-start;
+                gap: 8px;
                 font-size: 16px;
                 margin-bottom: 20px;
                 line-height: 1.5;
                 color: inherit;
+            }
+
+            .confirm-modal-message > .confirm-modal-icon {
+                display: block;
+                margin-block: calc((1.5em - 16px) / 2);
             }
 
             .confirm-modal-actions {
@@ -1481,11 +1497,13 @@ function showMessage(message, type = 'info', duration = 3000) {
     card.setAttribute('role', isError ? 'alert' : 'status');
     card.setAttribute('aria-live', isError ? 'assertive' : 'polite');
 
-    const iconEl = document.createElement('span');
-    iconEl.className = cfg.icon;
-    iconEl.setAttribute('aria-hidden', 'true');
-    if (isError) {
-        iconEl.textContent = '!';
+    // 出错是登记表 x-circle，进行中是登记表 spinner（样式表让它转）
+    const iconEl = window.NekoIcons
+        ? window.NekoIcons.create(isError ? 'x-circle' : 'spinner', { className: 'nk-icon--sm ccm-toast-icon ' + cfg.icon })
+        : document.createElement('span');
+    if (!window.NekoIcons) {
+        iconEl.className = 'ccm-toast-icon ' + cfg.icon;
+        iconEl.setAttribute('aria-hidden', 'true');
     }
     card.appendChild(iconEl);
 
@@ -1497,7 +1515,8 @@ function showMessage(message, type = 'info', duration = 3000) {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'ccm-toast-close';
-    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', window.t ? window.t('common.close') : '关闭');
+    if (window.NekoIcons) closeBtn.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
     const dismiss = () => {
         card.classList.remove('is-visible');
         setTimeout(() => { if (card.parentNode) card.parentNode.removeChild(card); }, 220);

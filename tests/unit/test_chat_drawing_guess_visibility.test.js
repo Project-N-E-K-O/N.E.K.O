@@ -2,7 +2,7 @@ const test = require('node:test');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
+const { chatHostContext, runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -97,7 +97,7 @@ function createHarness({
   runMigratedPartInContext('static/app/app-react-chat-window/legacy-desktop-shim.js', context).initLegacyDesktopShim();
 
   let gameWindowActive = false;
-  const shim = windowObj.__appReactChatWindowParts.createLegacyDesktopShim({
+  const shim = chatHostContext(context).createLegacyDesktopShim({
     window: windowObj,
     document,
     surfaceProtocol: {

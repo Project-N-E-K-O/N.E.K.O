@@ -19,7 +19,7 @@ Three kinds of rows live here:
 
 * facts that lost a dedup arbitration, were retracted, or belong to a group
   subject that went quiet -- sharded under ``memory/<char>/fact_cold/``;
-* archived reflections -- the existing ``reflection_archive/`` shards;
+* archived reflections -- ``reflection_archive/`` shards and pending legacy rows;
 * archived persona entries -- the existing ``persona_archive/`` shards.
 
 All three share the shard layout of :mod:`memory.archive_shards`, so a write
@@ -58,6 +58,7 @@ from memory.archive_shards import (
     REFLECTION_ARCHIVE_DIRNAME,
     _list_shard_files,
     append_to_shard_sync,
+    archive_read_paths,
     shard_filename_for,
 )
 from memory.scopes import is_legacy_private_entry
@@ -143,10 +144,11 @@ def _read_rows(path: str) -> list[dict]:
     return [row for row in data if isinstance(row, dict)]
 
 
-def _shard_paths(directory: str, kind: str) -> list[str]:
-    folder = cold_dir(directory, kind)
+def _shard_paths(directory: str, kind: str, *, include_legacy: bool = False) -> list[str]:
     try:
-        return [os.path.join(folder, filename) for filename, _, _ in _list_shard_files(folder)]
+        return archive_read_paths(
+            cold_dir(directory, kind), include_legacy_reflections=include_legacy and kind == "reflection",
+        )
     except OSError as exc:
         raise ColdStoreUnreadable(f"cold directory unreadable: {exc}") from exc
 
@@ -156,6 +158,8 @@ def _shard_stubs(path: str, subject_field: str) -> list[dict]:
         st = os.stat(path)
     except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise ColdStoreUnreadable(f"cold archive inaccessible: {os.path.basename(path)}") from exc
     stamp = (st.st_size, st.st_mtime_ns)
     with _stub_cache_guard:
         cached = _stub_cache.get(path)
@@ -185,7 +189,7 @@ def status(directory: str, *, kind: str = "fact", ids: Iterable[object] | None =
     """
     wanted = None if ids is None else {str(item) for item in ids}
     result: list[dict] = []
-    for path in _shard_paths(directory, kind):
+    for path in _shard_paths(directory, kind, include_legacy=True):
         for item in _shard_stubs(path, _subject_field(kind)):
             if wanted is None or str(item.get("id")) in wanted:
                 result.append(dict(item))
@@ -200,7 +204,16 @@ def _matchable(value: object) -> bool:
 def private_keys(directory: str, kind: str) -> set[tuple[object, object]]:
     """(subject, id) of the private-chat cold rows of one kind; raises ``ColdStoreUnreadable``."""
     field = _subject_field(kind)
-    return {(item.get(field), item.get("id")) for item in status(directory, kind=kind)
+    try:
+        stubs = status(directory, kind=kind)
+    except ColdStoreUnreadable:
+        if kind != "reflection":
+            raise
+        # An unreadable flat file must not bring private rows already in
+        # healthy shards back into the active view. A broken shard still
+        # raises as before. Strict status/export readers never drop a file.
+        stubs = [item for path in _shard_paths(directory, kind) for item in _shard_stubs(path, field)]
+    return {(item.get(field), item.get("id")) for item in stubs
             if _private(item) and item.get("id") and _matchable(item.get("id")) and _matchable(item.get(field))}
 
 
@@ -244,7 +257,7 @@ async def astatus(directory: str, *, kind: str = "fact", ids: Iterable[object] |
 def read_full(directory: str, *, kind: str = "fact") -> list[dict]:
     """Every cold row of one kind with its text. Restore, export and erasure only."""
     rows: list[dict] = []
-    for path in _shard_paths(directory, kind):
+    for path in _shard_paths(directory, kind, include_legacy=True):
         rows.extend(_read_rows(path))
     return rows
 
