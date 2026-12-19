@@ -13,6 +13,11 @@ from utils.http.internal_client import get_internal_http_client
 from main_routers.system_router._shared import _validate_local_mutation_request
 
 
+# An entry without a timeout of its own may run for 300 s (``PLUGIN_EXECUTION_TIMEOUT`` of the
+# plugin server). Wait a little longer, so that its own answer arrives; the card waits 315 s.
+_CARD_ACTION_TIMEOUT = httpx.Timeout(310.0, connect=5.0)
+
+
 class _PluginCardMutationRoute(APIRoute):
     """Reject cross-site card actions before FastAPI consumes the request body.
 
@@ -51,7 +56,7 @@ async def card_action(plugin_id: str, action_id: str, request: CardActionRequest
     path = f"/plugin/{quote(plugin_id, safe='')}/chat-card/action/{quote(action_id, safe='')}"
     try:
         response = await get_internal_http_client().post(
-            base + path, json=request.model_dump(), timeout=30.0,
+            base + path, json=request.model_dump(), timeout=_CARD_ACTION_TIMEOUT,
         )
     except httpx.TimeoutException:
         raise HTTPException(504, {"code": "plugin_card_action_timeout"}) from None
