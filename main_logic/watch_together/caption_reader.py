@@ -59,8 +59,9 @@ def _numeric_separator(text: str, pos: int) -> bool:
     if char in _INTRA_WORD_CHARS or unicodedata.category(char) == "Zs":
         group = text[pos + 1:pos + 4]
         return char != " " and len(group) == 3 and group.isdecimal() and not text[pos + 4:pos + 5].isdecimal()
-    # Common separators and Arabic numeric separators between decimal digits.
-    return unicodedata.bidirectional(char) in ("CS", "AN")
+    # Fold only the separator for classification. The quoted span stays verbatim.
+    folded = unicodedata.normalize("NFKC", char)
+    return len(folded) == 1 and unicodedata.bidirectional(folded) in ("CS", "AN")
 
 
 def _cuts_token(text: str, at: int) -> bool:
