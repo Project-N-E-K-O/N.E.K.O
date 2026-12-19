@@ -428,11 +428,7 @@ jobs:
   plugin-manager-vitest:
     name: Plugin manager vitest
     if: github.event_name != 'pull_request'
-    # 前端侧的同一个洞。frontend/plugin-manager 有 36 个 vitest 文件、327 条用例，
-    # 在此之前没有任何 npm 脚本或 workflow 会执行它们：`test:hosted` 只覆盖
-    # src/components/plugin/hosted，而 build-desktop.yml 只跑 `npm run build-only`。
-    # 结果和 tests/unit 当年一样 —— 补齐依赖后一跑，10 条是红的，其中
-    # src/utils/i18nLabel.test.ts 的兜底顺序断言从写下起就没对过。
+    # Run the complete plugin-manager suite independently of release builds.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -462,11 +458,7 @@ jobs:
         run: npm run test:unit --workspace=frontend/plugin-manager
 
       - name: Typecheck
-        # 这个包的类型检查此前没有任何 workflow 会跑：build-desktop.yml 用的是
-        # `npm run build-only`，跳过了 `npm run build` 里的 type-check。结果是
-        # src/views/ModelApi.vue 的 4 条 vue-tsc 报错一直留在 main 上（#4138 修掉），
-        # 本机 `npm run build` 是坏的却没人知道。
-        #
+        # Give type failures their own result, even when the unit suite fails.
         # 用 `npm run type-check`（vue-tsc --build）。和 react-neko-chat 一样，
         # tsconfig.json 是 solution-style（"files": [] + references），裸的
         # `vue-tsc --noEmit` 一个文件都不检查，永远绿。

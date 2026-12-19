@@ -16,7 +16,7 @@
 1. `scripts/prepare_nuitka_plugins.py prepare`
 2. 编译生成的 `build_nuitka_launcher.py`
 3. 用 `scripts/prepare_nuitka_plugins.py install` 安装到构建分发目录
-4. 执行 `scripts/check_nuitka_dist.py <dist> --plugin-stage build/nuitka-plugins`
+4. 执行 `scripts/check_nuitka_dist.py <dist> --plugin-stage build/nuitka-plugins --frontend-source .`
 
 Staging 脚本按各插件的 `[tool.neko.build]` 规则处理并生成选择性排除。不要恢复全量 `--include-data-dir=plugin/plugins=plugin/plugins` 或全量 `--nofollow-import-to=plugin.plugins`；两者都会以不同方式绕过 staging 契约。
 
@@ -36,7 +36,7 @@ Embedding 与 tiktoken 资源由 workflow 分别准备和验证。
 打包后的 launcher 会启动多个服务。只终止父进程可能留下子进程占用 `dist/Xiao8`。启动前优先做静态检查：
 
 ```bash
-uv run python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins
+uv run python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins --frontend-source .
 uv run pytest tests/unit/test_no_hyphen_python_packages.py -q
 ```
 
@@ -51,6 +51,6 @@ uv run pytest tests/unit/test_no_hyphen_python_packages.py -q
 3. 离线资源与种子配置，与 workflow 一致：运行 `scripts/prepare_embedding_model.py`（参数见 `Prepare embedding model assets` 步骤）、`scripts/prepare_voice_turn_assets.py`、`scripts/prepare_speaker_model.py`；把 tiktoken 缓存预热到 `data/tiktoken_cache/`（命令见嵌入模型页面）；如果不存在，生成中性的 `config/characters.json`、`config/core_config.json`（`{"coreApi": "free", "assistApi": "free"}`，不写任何密钥）和 `config/user_preferences.json`（`[]`）。请在不含个人 `config/*.json` 的干净检出（或副本）里构建：workflow 会把这三个文件原样打进包，已有的文件如果带着密钥或个人数据，就会随包一起分发。不要分享用带真实配置的检出构建出来的包。
 4. `uv run --no-sync python scripts/prepare_nuitka_plugins.py prepare` 准备内置插件的分阶段目录，并生成 `build_nuitka_launcher.py`。
 5. 删掉 `steamworks/` 里其他平台的原生库（Linux ARM64 上还要把 x86-64 的 `steamworks/SteamworksPy.so` 和 `steamworks/libsteam_api.so` 一并删掉），然后编译：`uv run --no-sync python -m nuitka --standalone --output-dir=dist --output-filename=projectneko_server <workflow 里的参数> build_nuitka_launcher.py`（Windows 在 workflow 里用 `--output-filename=projectneko_server.exe`；macOS 用 `--mode=app --macos-app-mode=background` 代替 `--standalone`；试验性的 Linux ARM64 腿（CI 里暂时从桌面构建工作流移除，见 #4400）需先安装 `lld` 并在该命令前设 `LDFLAGS=-fuse-ld=lld`，其他平台保持 `LDFLAGS` 为空）。`steamworks/` 里的原生库受 git 管理，若不是在副本里构建，编译完请执行 `git checkout -- steamworks/` 恢复。
-6. 整理产物。Linux 和 Windows：把 `dist/build_nuitka_launcher.dist` 改名为 `dist/Xiao8`，以 `dist/Xiao8` 作为运行目录。macOS（`--mode=app`）：新建 `dist/Xiao8`，把 `dist/build_nuitka_launcher.app` 移到 `dist/Xiao8/projectneko_server.app`，补上 workflow 里 `Rename build output` 步骤写的那个 `dist/Xiao8/projectneko_server` 小包装脚本，并以 `dist/Xiao8/projectneko_server.app/Contents/MacOS` 作为运行目录。然后执行 `uv run --no-sync python scripts/prepare_nuitka_plugins.py install --destination-dir <运行目录>/plugin/plugins`，最后依次用 `uv run --no-sync python scripts/check_nuitka_dist.py <运行目录> --plugin-stage build/nuitka-plugins` 和 `uv run --no-sync python scripts/check_frozen_media.py <运行目录>` 校验。
+6. 整理产物。Linux 和 Windows：把 `dist/build_nuitka_launcher.dist` 改名为 `dist/Xiao8`，以 `dist/Xiao8` 作为运行目录。macOS（`--mode=app`）：新建 `dist/Xiao8`，把 `dist/build_nuitka_launcher.app` 移到 `dist/Xiao8/projectneko_server.app`，补上 workflow 里 `Rename build output` 步骤写的那个 `dist/Xiao8/projectneko_server` 小包装脚本，并以 `dist/Xiao8/projectneko_server.app/Contents/MacOS` 作为运行目录。然后执行 `uv run --no-sync python scripts/prepare_nuitka_plugins.py install --destination-dir <运行目录>/plugin/plugins`，最后依次用 `uv run --no-sync python scripts/check_nuitka_dist.py <运行目录> --plugin-stage build/nuitka-plugins --frontend-source .` 和 `uv run --no-sync python scripts/check_frozen_media.py <运行目录>` 校验。
 
 三处 Nuitka 步骤（`build-desktop.yml` 的 Unix 和 Windows、`build-desktop-linux.yml`）里的参数要一起改；改动同时影响本机打包脚本时，在 PR 描述里写明。

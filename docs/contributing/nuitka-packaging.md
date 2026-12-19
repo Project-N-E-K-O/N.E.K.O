@@ -15,7 +15,7 @@ Current desktop workflows run:
 1. `scripts/prepare_nuitka_plugins.py prepare`
 2. compile generated `build_nuitka_launcher.py`
 3. `scripts/prepare_nuitka_plugins.py install` into the built distribution
-4. `scripts/check_nuitka_dist.py <dist> --plugin-stage build/nuitka-plugins`
+4. `scripts/check_nuitka_dist.py <dist> --plugin-stage build/nuitka-plugins --frontend-source .`
 
 The staging script applies each plugin's `[tool.neko.build]` rules and generates selective exclusions. Do not restore blanket `--include-data-dir=plugin/plugins=plugin/plugins` or blanket `--nofollow-import-to=plugin.plugins`; both bypass the staged contract in different ways.
 
@@ -35,7 +35,7 @@ Embedding and tiktoken assets are prepared and verified separately by the workfl
 The packaged launcher starts multiple services. Killing only the parent can leave processes holding `dist/Xiao8`. Prefer static checks before launching:
 
 ```bash
-uv run python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins
+uv run python scripts/check_nuitka_dist.py dist/Xiao8 --plugin-stage build/nuitka-plugins --frontend-source .
 uv run pytest tests/unit/test_no_hyphen_python_packages.py -q
 ```
 
@@ -50,6 +50,6 @@ CI normally builds the desktop backend, but the same build can be reproduced on 
 3. Offline assets and seed configs, as in the workflow: run `scripts/prepare_embedding_model.py` (arguments are in the `Prepare embedding model assets` step), `scripts/prepare_voice_turn_assets.py` and `scripts/prepare_speaker_model.py`; warm the tiktoken cache into `data/tiktoken_cache/` (see the embedding models page); create neutral `config/characters.json`, `config/core_config.json` (`{"coreApi": "free", "assistApi": "free"}`, no keys) and `config/user_preferences.json` (`[]`) if they do not exist. Build from a clean checkout (or a copy) that holds no personal `config/*.json`: the workflow bundles these three files as they are, so existing files with saved keys or personal data would ship inside the package. Never share a package built from a checkout with real configs.
 4. `uv run --no-sync python scripts/prepare_nuitka_plugins.py prepare` stages the built-in plugins and generates `build_nuitka_launcher.py`.
 5. Delete the `steamworks/` native libraries of the other platforms (on Linux ARM64, also delete `steamworks/SteamworksPy.so` and `steamworks/libsteam_api.so`, which are x86-64 binaries), then compile: `uv run --no-sync python -m nuitka --standalone --output-dir=dist --output-filename=projectneko_server <options from the workflow> build_nuitka_launcher.py` (on Windows the workflow uses `--output-filename=projectneko_server.exe`; on macOS it uses `--mode=app --macos-app-mode=background` instead of `--standalone`; on experimental Linux ARM64 (the CI leg is temporarily out of the desktop workflow, see #4400), install `lld` and set `LDFLAGS=-fuse-ld=lld` for this command while leaving `LDFLAGS` unset on other platforms). Because the `steamworks/` binaries are tracked in git, run `git checkout -- steamworks/` afterward if you built in a working checkout rather than a copy.
-6. Finish the layout. On Linux and Windows, rename `dist/build_nuitka_launcher.dist` to `dist/Xiao8` and use `dist/Xiao8` as the runtime directory. On macOS (`--mode=app`) create `dist/Xiao8`, move `dist/build_nuitka_launcher.app` to `dist/Xiao8/projectneko_server.app`, add the small `dist/Xiao8/projectneko_server` wrapper script that the `Rename build output` step of the workflow writes, and use `dist/Xiao8/projectneko_server.app/Contents/MacOS` as the runtime directory. Then run `uv run --no-sync python scripts/prepare_nuitka_plugins.py install --destination-dir <runtime>/plugin/plugins` and verify with `uv run --no-sync python scripts/check_nuitka_dist.py <runtime> --plugin-stage build/nuitka-plugins` and `uv run --no-sync python scripts/check_frozen_media.py <runtime>`.
+6. Finish the layout. On Linux and Windows, rename `dist/build_nuitka_launcher.dist` to `dist/Xiao8` and use `dist/Xiao8` as the runtime directory. On macOS (`--mode=app`) create `dist/Xiao8`, move `dist/build_nuitka_launcher.app` to `dist/Xiao8/projectneko_server.app`, add the small `dist/Xiao8/projectneko_server` wrapper script that the `Rename build output` step of the workflow writes, and use `dist/Xiao8/projectneko_server.app/Contents/MacOS` as the runtime directory. Then run `uv run --no-sync python scripts/prepare_nuitka_plugins.py install --destination-dir <runtime>/plugin/plugins` and verify with `uv run --no-sync python scripts/check_nuitka_dist.py <runtime> --plugin-stage build/nuitka-plugins --frontend-source .` and `uv run --no-sync python scripts/check_frozen_media.py <runtime>`.
 
 Keep the options in the three Nuitka steps (`build-desktop.yml` Unix and Windows, `build-desktop-linux.yml`) in step with each other, and write down in the PR description when a change also needs to reach a local packaging script.

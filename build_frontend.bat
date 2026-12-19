@@ -45,63 +45,32 @@ if "%NEEDS_INSTALL%"=="1" (
   )
 )
 
-rem --- 2. Plugin Manager (Vue) ---
-set "PM_DIR=%ROOT_DIR%\frontend\plugin-manager"
-set "PM_DIST=%PM_DIR%\dist"
-
-if not exist "%PM_DIR%" (
-  echo [build_frontend] plugin-manager dir not found: %PM_DIR%
-  exit /b 1
+rem The root build runs every workspace build, including vue-tsc.
+for %%P in (plugin-manager react-neko-chat app-shell) do (
+  if not exist "%ROOT_DIR%\frontend\%%P\package.json" (
+    echo [build_frontend] missing workspace: %%P
+    exit /b 1
+  )
 )
-
-echo [build_frontend] building plugin-manager...
-call npm run build-only --workspace=frontend/plugin-manager
+call npm run build
 if errorlevel 1 (
-  echo [build_frontend] build failed for plugin-manager
+  echo [build_frontend] workspace build failed
   exit /b 1
 )
+
+set "PM_DIST=%ROOT_DIR%\frontend\plugin-manager\dist"
+set "RC_DIST=%ROOT_DIR%\static\react\neko-chat"
+set "AS_DIST=%ROOT_DIR%\static\dist\app-shell"
 
 call :check_output "%PM_DIST%\index.html"
 if errorlevel 1 exit /b 1
 echo [build_frontend] plugin-manager done: %PM_DIST%
-
-rem --- 3. React Neko Chat ---
-set "RC_DIR=%ROOT_DIR%\frontend\react-neko-chat"
-set "RC_DIST=%ROOT_DIR%\static\react\neko-chat"
-
-if not exist "%RC_DIR%" (
-  echo [build_frontend] react-neko-chat dir not found: %RC_DIR%
-  exit /b 1
-)
-
-echo [build_frontend] building react-neko-chat...
-call npm run build --workspace=frontend/react-neko-chat
-if errorlevel 1 (
-  echo [build_frontend] build failed for react-neko-chat
-  exit /b 1
-)
 
 for %%F in (neko-chat-window.iife.js neko-chat-window.css) do (
   call :check_output "%RC_DIST%\%%F"
   if errorlevel 1 exit /b 1
 )
 echo [build_frontend] react-neko-chat done: %RC_DIST%
-
-rem --- 4. App Shell ---
-set "AS_DIR=%ROOT_DIR%\frontend\app-shell"
-set "AS_DIST=%ROOT_DIR%\static\dist\app-shell"
-
-if not exist "%AS_DIR%" (
-  echo [build_frontend] app-shell dir not found: %AS_DIR%
-  exit /b 1
-)
-
-echo [build_frontend] building app-shell...
-call npm run build --workspace=frontend/app-shell
-if errorlevel 1 (
-  echo [build_frontend] build failed for app-shell
-  exit /b 1
-)
 
 for %%F in (neko-pet-shell.iife.js neko-chat-shell.iife.js neko-avatar-buttons-base.iife.js neko-minimized-preview.iife.js neko-guide-core.iife.js neko-chat-sync.iife.js neko-drawing-guess.iife.js neko-visit-persona.iife.js neko-terminal-boot.iife.js neko-prompt-shared.iife.js neko-agent-hud.iife.js neko-crop-overlay.iife.js neko-screen-inspection.js neko-settings-window.iife.js neko-storage-location.iife.js init.js) do (
   call :check_output "%AS_DIST%\%%F"

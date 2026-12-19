@@ -114,6 +114,7 @@ def test_frontend_browser_jobs_use_the_plugin_manager_workspace():
     assert {
         "docs/design/ui-overhaul/tools/playwright.cjs",
         "docs/design/ui-overhaul/tools/palette-check.cjs",
+        "docs/design/ui-overhaul/tools/sticker-center.cjs",
     } <= set(triggers["pull_request"]["paths"])
 
     for file, job in (("unit-tests.yml", "plugin-manager-e2e"), ("unit-test-shards.yml", "remote-voice-chromium")):

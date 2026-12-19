@@ -309,12 +309,7 @@ def build(repo):
     head = git(repo, "rev-parse", "HEAD")
     npm = "npm.cmd" if os.name == "nt" else "npm"
     subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=repo, check=True)
-    for relative, command in (
-        ("frontend/plugin-manager", "build-only"),
-        ("frontend/react-neko-chat", "build"),
-        ("frontend/app-shell", "build"),
-    ):
-        subprocess.run([npm, "run", command, f"--workspace={relative}"], cwd=repo, check=True)
+    subprocess.run([npm, "run", "build"], cwd=repo, check=True)
     clean_required(repo)
     if git(repo, "rev-parse", "HEAD") != head:
         raise ValueError("Source commit changed while building.")

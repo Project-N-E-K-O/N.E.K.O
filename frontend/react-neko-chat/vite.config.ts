@@ -59,7 +59,7 @@ export default defineConfig({
     },
     outDir: '../../static/react/neko-chat',
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         intro: 'var process = (typeof globalThis !== "undefined" && globalThis.process) ? globalThis.process : { env: { NODE_ENV: "production" } };',
         assetFileNames: asset => asset.names.includes('neko-chat-window.css')
@@ -76,6 +76,7 @@ export default defineConfig({
       allow: [
         fileURLToPath(new URL('.', import.meta.url)),
         fileURLToPath(new URL('../shared/plugin-motifs', import.meta.url)),
+        fileURLToPath(new URL('../shared-contracts', import.meta.url)),
         fileURLToPath(new URL('../../node_modules', import.meta.url)),
         resolve(staticDir, 'css/neko-ui.css'),
         resolve(staticDir, 'avatar/avatar-ui-icons.js'),
