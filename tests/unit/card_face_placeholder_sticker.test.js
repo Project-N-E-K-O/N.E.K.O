@@ -64,7 +64,7 @@ test('a face that is still loading gets only the text; the large face in the det
     assert.equal(api.createCardFacePlaceholder(null).children.length, 1);
     const source = read('static/js/character_card_manager/card-list-and-panel.js');
     assert.match(source, /createCardFacePlaceholder\(hasCardFace \? null : createCardFaceSticker\(name\)\)/);
-    assert.match(source, /createCardFacePlaceholder\(hasCardFace \? null : window\.createEmptyPhoto\(\)\)/);
+    assert.match(source, /createCardFacePlaceholder\(hasCardFace \? null : \(window\.createEmptyPhoto && window\.createEmptyPhoto\(\)\)\)/);
 });
 
 test('every part of the empty photo is coloured by the stylesheet, and two photos do not share gradient ids', () => {

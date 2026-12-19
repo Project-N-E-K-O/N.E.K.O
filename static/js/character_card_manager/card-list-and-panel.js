@@ -698,7 +698,7 @@ function openCatgirlPanel(card, originEl) {
     const cardImage = document.createElement('div');
     cardImage.className = 'catgirl-panel-card-image';
     const hasCardFace = !!(name && window._cardFaceNames && window._cardFaceNames.has(name));
-    const imgPlaceholder = createCardFacePlaceholder(hasCardFace ? null : window.createEmptyPhoto());
+    const imgPlaceholder = createCardFacePlaceholder(hasCardFace ? null : (window.createEmptyPhoto && window.createEmptyPhoto()));
     cardImage.appendChild(imgPlaceholder);
 
     const cardActionOverlay = document.createElement('div');

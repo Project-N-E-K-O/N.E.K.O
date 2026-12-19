@@ -706,12 +706,15 @@ body.nk-standalone-page.character-card-manager-page {
   --ep-paper: var(--nk-surface-solid);
   --ep-line: color-mix(in srgb, var(--nk-icon) calc(100% - var(--ep-day) * 68%), var(--ep-paper));
   --ep-accent: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 88%, var(--ep-paper)) var(--ep-on-day), var(--nk-lit-a));
-  display: block;
+  position: relative;
+  flex: 0 1 auto;
   width: min(150px, 100%);
+  min-height: 0;
+  aspect-ratio: 168 / 172;
   pointer-events: none;
 }
 
-.empty-photo > svg { display: block; width: 100%; height: auto; overflow: visible; stroke-linecap: round; stroke-linejoin: round; }
+.empty-photo > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; stroke-linecap: round; stroke-linejoin: round; }
 
 .ep-paper { fill: color-mix(in srgb, var(--nk-icon) calc(8% - var(--ep-day) * 8%), var(--ep-paper)); stroke: color-mix(in srgb, var(--nk-line-strong) calc(80% - var(--ep-day) * 42%), var(--ep-paper)); stroke-width: 1.2; }
 .ep-shadow { fill: color-mix(in srgb, var(--nk-pink) calc(24% + var(--ep-day) * 22%), var(--ep-paper)); }
@@ -1286,6 +1289,11 @@ body.nk-standalone-page.character-card-manager-page {
 .catgirl-panel-card-image:focus-within .catgirl-panel-card-actions {
   opacity: 1;
   transform: translateY(0);
+}
+
+/* 窄窗口的封面矮，字又可能排到三行：先把字放全，剩多高相片就缩到多高 */
+.catgirl-panel-card-image .card-avatar-placeholder {
+  max-height: 100%;
 }
 
 /* 两颗按钮出来时正好盖在「暂未设置卡面」上，字先让开 */
@@ -4229,6 +4237,12 @@ body.nk-standalone-page.character-card-manager-page {
   /* 悬停时封面上要放下「模型设置」「编辑卡面」两颗按钮，不能再窄 */
   .catgirl-panel-card-image {
     width: 96px;
+  }
+
+  /* 长的语言在这么小的封面里要排三四行，字收紧一点，高度留给相片 */
+  .catgirl-panel-card-image .card-avatar-placeholder {
+    padding: var(--nk-s-1);
+    line-height: 1.25;
   }
 
   .catgirl-panel-card-action.nk-btn {
