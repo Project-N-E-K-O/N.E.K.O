@@ -53,6 +53,11 @@ RETRACT_INTENT_SCHEMA = "neko.theater.retract-intent.v1"
 # theater attaches it to archive requests issued after that forget completed.
 FORGET_MARKER_DIRNAME = "forget_markers"
 FORGET_MARKER_SCHEMA = "neko.theater.forget-marker.v1"
+# Retention pruning is best-effort housekeeping after an archive is published.
+# Keep retry scopes separate from ending receipts so an unrelated unreadable
+# archive cannot block successor receipts from being created.
+RETENTION_PENDING_DIRNAME = "public_archive_retention"
+RETENTION_PENDING_SCHEMA = "neko.theater.public-archive-retention.v1"
 
 
 class _PruneResult(int):
@@ -65,7 +70,7 @@ class _PruneResult(int):
 
 
 class _CommitResult(int):
-    """Removed archive count carrying whether publication is complete, pending or superseded."""  # noqa: DOCSTRING_CJK
+    """Removed archive count carrying whether publication completed or was superseded."""  # noqa: DOCSTRING_CJK
 
     def __new__(cls, removed: int, *, status: str) -> "_CommitResult":
         result = super().__new__(cls, removed)
@@ -132,6 +137,7 @@ class NumericV2ArchiveStore:
         )
         self.retract_intent_root = Path(theater_root) / "numeric_v2" / RETRACT_INTENT_DIRNAME
         self.forget_marker_root = Path(theater_root) / "numeric_v2" / FORGET_MARKER_DIRNAME
+        self.retention_pending_root = Path(theater_root) / "numeric_v2" / RETENTION_PENDING_DIRNAME
 
     @staticmethod
     def _session_key(session_id: str) -> str:
@@ -299,6 +305,19 @@ class NumericV2ArchiveStore:
     def _staged_archive_path(self, receipt_id: str) -> Path:
         # Pending archives share the receipt root so script-deletion transactions can use the same backup manifest.
         return self.root / f"staged-{self._receipt_path(receipt_id).stem}.json"
+
+    def _retention_pending_path(
+        self,
+        *,
+        story_id: str,
+        character_id: str,
+        legacy_catgirl_name: str = "",
+    ) -> Path:
+        key = json.dumps(
+            [story_id, character_id, legacy_catgirl_name],
+            ensure_ascii=False,
+        )
+        return self.retention_pending_root / f"{self._session_key(key)}.json"
 
     @staticmethod
     def _matches_character(
@@ -646,10 +665,10 @@ class NumericV2ArchiveStore:
                 ):
                     # A successor receipt taking over the Session pointer must not orphan the
                     # previous written receipt's still-staged cold archive. Finish publishing it
-                    # while the pointer still names that receipt; if publishing fails or its
-                    # retention scan stays incomplete, keep the old pointer and staged copy intact
-                    # and return the old retryable receipt so reads of the real ended Session are
-                    # not blocked by the cold-archive error.
+                    # while the pointer still names that receipt; if publishing fails, keep the
+                    # old pointer and staged copy intact and return the old retryable receipt so
+                    # reads of the real ended Session are not blocked by the cold-archive error.
+                    # Retention pruning has its own retry marker and never blocks takeover.
                     try:
                         commit_result = self.commit_staged_public_archive(existing)
                     except (NumericV2ArchiveError, OSError):
@@ -660,8 +679,6 @@ class NumericV2ArchiveStore:
                         )
                         return existing
                     commit_status = getattr(commit_result, "status", "complete")
-                    if commit_status == "pending":
-                        return existing
                     if commit_status == "superseded":
                         latest_pointer = self._read(session_path) or {}
                         latest_receipt_id = str(latest_pointer.get("receipt_id") or "")
@@ -875,7 +892,7 @@ class NumericV2ArchiveStore:
             "pinned": previous.get("pinned") is True,
         })
         self._write(archive_path, archive)
-        return self.prune_public_archives(
+        return self._prune_public_archives_with_retry(
             story_id=str(session.story_package_id),
             character_id=str(session.catgirl_binding.get("character_id") or ""),
             legacy_catgirl_name=str(session.catgirl_binding.get("catgirl_name") or ""),
@@ -974,20 +991,19 @@ class NumericV2ArchiveStore:
                 if existing.get("created_at"):
                     archive["created_at"] = str(existing.get("created_at"))
             self._write(public_path, archive)
-        removed = self.prune_public_archives(
+        removed = self._prune_public_archives_with_retry(
             story_id=str(archive.get("story_id") or ""),
             character_id=str(archive.get("character_id") or ""),
             legacy_catgirl_name=str(archive.get("catgirl_name") or ""),
         )
-        # Keep the staged copy until retention completes with a complete scan. A listing that
-        # skipped a temporarily unreadable archive cannot prove the scope is within retention.
-        if getattr(removed, "scan_complete", True):
-            try:
-                staged_path.unlink()
-            except FileNotFoundError:
-                pass
-            return _CommitResult(int(removed), status="complete")
-        return _CommitResult(int(removed), status="pending")
+        # Publication is complete once the visible copy is written or verified. Retention
+        # cleanup keeps its own retry marker, so an unrelated corrupt archive cannot keep
+        # this staged copy and block successor receipts.
+        try:
+            staged_path.unlink()
+        except FileNotFoundError:
+            pass
+        return _CommitResult(int(removed), status="complete")
 
     def has_staged_public_archive(self, receipt_id: str) -> bool:
         """True once an archive attempt staged its copy, i.e. a memory write may exist.
@@ -1496,6 +1512,114 @@ class NumericV2ArchiveStore:
                 pass
         return _PruneResult(removed, scan_complete=scan_complete)
 
+    def _mark_retention_pending(
+        self,
+        *,
+        story_id: str,
+        character_id: str,
+        legacy_catgirl_name: str = "",
+    ) -> None:
+        path = self._retention_pending_path(
+            story_id=story_id,
+            character_id=character_id,
+            legacy_catgirl_name=legacy_catgirl_name,
+        )
+        with _receipt_lock(path):
+            self._write(path, {
+                "schema": RETENTION_PENDING_SCHEMA,
+                "story_id": story_id,
+                "character_id": character_id,
+                "legacy_catgirl_name": legacy_catgirl_name,
+            })
+
+    def _retry_pending_retention(self) -> None:
+        if not self.retention_pending_root.is_dir():
+            return
+        for path in sorted(self.retention_pending_root.glob("*.json")):
+            try:
+                pending = self._read(path)
+            except NumericV2ArchiveError:
+                continue
+            if (
+                pending is None
+                or pending.get("schema") != RETENTION_PENDING_SCHEMA
+                or not str(pending.get("story_id") or "").strip()
+            ):
+                continue
+            try:
+                removed = self.prune_public_archives(
+                    story_id=str(pending.get("story_id") or ""),
+                    character_id=str(pending.get("character_id") or ""),
+                    legacy_catgirl_name=str(pending.get("legacy_catgirl_name") or ""),
+                )
+            except (NumericV2ArchiveError, OSError):
+                continue
+            if not getattr(removed, "scan_complete", True):
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                continue
+
+    def retention_pending_paths_for_character(
+        self,
+        character_id: str,
+        legacy_catgirl_name: str = "",
+    ) -> list[Path]:
+        """Retention retry markers die with their character; they carry only scope metadata."""
+
+        if not self.retention_pending_root.is_dir():
+            return []
+        paths = []
+        for path in sorted(self.retention_pending_root.glob("*.json")):
+            try:
+                pending = self._read(path)
+            except NumericV2ArchiveError:
+                continue
+            if pending is None or pending.get("schema") != RETENTION_PENDING_SCHEMA:
+                continue
+            stored_id = str(pending.get("character_id") or "")
+            if stored_id:
+                if character_id and stored_id == character_id:
+                    paths.append(path)
+            elif legacy_catgirl_name and str(pending.get("legacy_catgirl_name") or "") == legacy_catgirl_name:
+                paths.append(path)
+        return paths
+
+    def _prune_public_archives_with_retry(
+        self,
+        *,
+        story_id: str,
+        character_id: str,
+        legacy_catgirl_name: str = "",
+    ) -> _PruneResult:
+        removed = self.prune_public_archives(
+            story_id=story_id,
+            character_id=character_id,
+            legacy_catgirl_name=legacy_catgirl_name,
+        )
+        if not getattr(removed, "scan_complete", True):
+            try:
+                self._mark_retention_pending(
+                    story_id=story_id,
+                    character_id=character_id,
+                    legacy_catgirl_name=legacy_catgirl_name,
+                )
+            except (NumericV2ArchiveError, OSError):
+                logger.warning("Numeric v2 cannot persist retention retry marker", exc_info=True)
+            return removed
+        path = self._retention_pending_path(
+            story_id=story_id,
+            character_id=character_id,
+            legacy_catgirl_name=legacy_catgirl_name,
+        )
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Numeric v2 cannot clear retention retry marker", exc_info=True)
+        self._retry_pending_retention()
+        return removed
+
     def set_public_archive_pinned(
         self,
         *,
@@ -1519,7 +1643,7 @@ class NumericV2ArchiveStore:
         # Favoriting must not change performance time, or unfavoriting an old playthrough makes it appear newest,
         # causing retention to evict genuinely newer performances.
         self._write(path, payload)
-        self.prune_public_archives(
+        self._prune_public_archives_with_retry(
             story_id=str(payload.get("story_id") or ""),
             character_id=str(payload.get("character_id") or ""),
             legacy_catgirl_name=str(payload.get("catgirl_name") or ""),

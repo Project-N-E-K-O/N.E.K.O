@@ -5600,6 +5600,55 @@ def test_numeric_public_archive_stage_can_commit_or_discard(tmp_path):
     assert not store._staged_archive_path(receipt["receipt_id"]).exists()
 
 
+def test_unrelated_corrupt_archive_does_not_block_successor_receipt_creation(tmp_path):
+    """Retention cleanup retries separately, so an unreadable unrelated archive cannot block saving later revisions."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_retention_retry",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int):
+        return SimpleNamespace(
+            story_package_id="story_retention_retry",
+            session_id="session_retention_retry",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": "开场。"},
+            performance_history=(),
+        )
+
+    corrupt_path = store.public_archive_root / ("0" * 64 + ".json")
+    corrupt_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_path.write_text("{", encoding="utf-8")
+    first = session(0)
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(receipt=first_receipt, title="保留清理", session=first, ending=None)
+    store.update(first_receipt, status="written")
+    committed = store.commit_staged_public_archive(first_receipt)
+
+    assert committed.status == "complete"
+    assert store.has_pending_public_archive(first_receipt) is False
+    assert not store._staged_archive_path(first_receipt["receipt_id"]).exists()
+    assert store._public_archive_path(first.session_id).is_file()
+    pending_markers = list(store.retention_pending_root.glob("*.json"))
+    assert len(pending_markers) == 1
+
+    second = session(1)
+    second_receipt = store.create_or_get(second)
+    assert second_receipt["receipt_id"] != first_receipt["receipt_id"]
+    assert second_receipt["revision"] == 1
+    assert store._read(store._session_path(second.session_id))["receipt_id"] == second_receipt["receipt_id"]
+
+    corrupt_path.unlink()
+    store.stage_public_archive(receipt=second_receipt, title="保留清理", session=second, ending=None)
+    store.update(second_receipt, status="written")
+    assert store.commit_staged_public_archive(second_receipt).status == "complete"
+    assert list(store.retention_pending_root.glob("*.json")) == []
+
+
 def test_numeric_superseded_written_receipt_does_not_overwrite_a_newer_cold_archive(tmp_path):
     """A resumed Session's newer written receipt owns the public archive; an old retry must not replace it."""
 
