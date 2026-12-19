@@ -10,7 +10,7 @@
 | 检查 | 适用于 | 不满足时 |
 |---|---|---|
 | 调用方通过回环地址连接。在代理模式（`NEKO_BEHIND_PROXY`）下，带有 `X-Forwarded-For` 这类转发请求头的请求不算回环 | 所有接口 | HTTP `403`；没有实例凭据时是 `401` |
-| 启用 `NEKO_BEHIND_PROXY` 或 `NEKO_ACTIVITY_TRACKER_REMOTE` 时，外部调用方还要带上有效的实例凭据，比如 `Authorization: Bearer <instance_key>` 或已配对的浏览器会话 cookie。启用 `NEKO_REQUIRE_HTTPS` 时，这类调用方的明文 HTTP 也会被拒绝，见 [Docker 部署](/zh-CN/deployment/docker)。N.E.K.O 自己的几个服务器在同一台机器上互相调用，仍然走明文 HTTP | 所有接口 | HTTP `401` |
+| 启用 `NEKO_BEHIND_PROXY` 或 `NEKO_ACTIVITY_TRACKER_REMOTE` 时，所有调用方都还要带上有效的实例凭据，同一台机器上的也一样，比如 `Authorization: Bearer <instance_key>` 或已配对的浏览器会话 cookie。启用 `NEKO_REQUIRE_HTTPS` 时，通过明文 HTTP 发来的凭据也会被拒绝，见 [Docker 部署](/zh-CN/deployment/docker)。N.E.K.O 自己的几个服务器之间用签名互相认证，不用这种凭据 | 所有接口 | HTTP `401` |
 | 请求头 `X-Neko-Tool-Registration-Token` 里有插件服务器的凭据 | `/register`、`/unregister`、`/clear`、`/release-host` | HTTP `403`，`error_code` 为 `tool_registration_forbidden` |
 
 这个凭据每次启动都会换新。启动器和 Docker 镜像会把同一个凭据交给两个服务器。如果你用两条命令分别启动主服务器和 Agent 服务器，就按 [CONTRIBUTING](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/CONTRIBUTING.md) 里的说明给它们同一个凭据，并且一起重启。如果只重启主服务器，还在运行的插件服务器会收到 `403`，重载插件也没有用。

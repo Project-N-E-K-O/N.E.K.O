@@ -10,7 +10,7 @@
 | 確認すること | 対象 | 満たさない場合 |
 |---|---|---|
 | ループバックから接続していること。プロキシモード（`NEKO_BEHIND_PROXY`）では、`X-Forwarded-For` などの転送ヘッダーが付いたリクエストはループバックとみなしません | すべてのエンドポイント | HTTP `403`。インスタンス認証情報がなければ `401` |
-| `NEKO_BEHIND_PROXY` か `NEKO_ACTIVITY_TRACKER_REMOTE` が有効なら、外部の呼び出し元は有効なインスタンス認証情報も示すこと。`Authorization: Bearer <instance_key>` や、ペアリング済みブラウザーのセッション Cookie などです。`NEKO_REQUIRE_HTTPS` が有効なら、外部からの暗号化されていない HTTP も拒否されます。[Docker デプロイ](/ja/deployment/docker)を参照してください。同じマシンの上で N.E.K.O のサーバー同士が行う呼び出しは、暗号化されていない HTTP のままです | すべてのエンドポイント | HTTP `401` |
+| `NEKO_BEHIND_PROXY` か `NEKO_ACTIVITY_TRACKER_REMOTE` が有効なら、すべての呼び出し元が、同じマシンからの場合も、有効なインスタンス認証情報を示すこと。`Authorization: Bearer <instance_key>` や、ペアリング済みブラウザーのセッション Cookie などです。`NEKO_REQUIRE_HTTPS` が有効なら、暗号化されていない HTTP で送られた認証情報も拒否されます。[Docker デプロイ](/ja/deployment/docker)を参照してください。N.E.K.O のサーバー同士は、これを使わず署名で認証します | すべてのエンドポイント | HTTP `401` |
 | `X-Neko-Tool-Registration-Token` ヘッダーに、プラグインサーバーの認証情報があること | `/register`、`/unregister`、`/clear`、`/release-host` | HTTP `403`、`error_code` は `tool_registration_forbidden` |
 
 この認証情報は起動のたびに新しくなります。ランチャーと Docker イメージは、両方のサーバーに同じものを渡します。メインサーバーと Agent サーバーを別々のコマンドで起動する場合は、[CONTRIBUTING](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/CONTRIBUTING.md) のとおりに同じ認証情報を両方へ渡し、再起動も一緒に行ってください。メインサーバーだけを再起動すると、動いているプラグインサーバーには `403` が返り、プラグインをリロードしても直りません。

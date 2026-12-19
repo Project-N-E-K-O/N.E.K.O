@@ -129,7 +129,7 @@ An entry without its own `timeout` is stopped after 300 seconds, and the run end
 | `GET /plugin/{plugin_id}/ui-api/locale` | `{ "locale": "zh-TW" }`: the language of N.E.K.O, one of `zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `ru`, `es`, `pt` |
 | `GET /plugin/{plugin_id}/ui-api/i18n/{locale}.json` | The file `i18n/{locale}.json` of your plugin. A missing language answers 404: load your base language then. Browsers keep the answer for 5 minutes |
 
-Send the same `idempotency_key` when you repeat a `POST /runs` that got lost. As long as N.E.K.O still keeps the first run, you get that one back, and the entry does not run twice. Use a new key for every new action, because `args` are not compared.
+Send the same `idempotency_key`, any text that is not blank, when you repeat a `POST /runs` that got lost. As long as N.E.K.O still keeps the first run, you get that one back, and the entry does not run twice. Use a new key for every new action, because `args` are not compared.
 
 By default, N.E.K.O keeps the 500 newest finished runs of all plugins together.
 
@@ -148,7 +148,7 @@ Send the header `X-CSRF-Token` with every `POST`, `PUT`, `PATCH` and `DELETE` re
 
 Without the helper, read `csrf_token` from `GET /security/csrf-token` and send it as `X-CSRF-Token`. If the answer is `403` with the response header `X-CSRF-Failure: token`, get a new token and try once more.
 
-A page that N.E.K.O serves itself also works without a token on a normal installation, because N.E.K.O then checks only where the request comes from. Do not count on a page at another address or port: the operator has to [allow its origin](/config/environment-vars#plugin-runtime) first. The operator of a public server can make the token mandatory. Such a server refuses the page with `403` and the code `csrf_validation_failed`. A wrong token is always refused.
+A page that N.E.K.O serves itself also works without a token on a normal installation, because N.E.K.O then checks only where the request comes from. The operator of a public server can make the token mandatory. Such a server refuses the page with `403` and the code `csrf_validation_failed`. A wrong token is always refused.
 
 TSX panels and chat cards do not need this. N.E.K.O sends the token for them.
 
