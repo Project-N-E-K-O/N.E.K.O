@@ -1742,7 +1742,7 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "typeof window.showLive2d === 'function'" in interpage_source
     assert "if (!deferRevealPrepared && typeof window.showLive2d === 'function')" in interpage_source
     live2d_show_block = interpage_source.split("if (!deferRevealPrepared && typeof window.showLive2d === 'function')", 1)[0].rsplit(
-        "trackModelLoad(live2dManager.loadModel(newModelPath,",
+        "trackModelLoad(() => live2dManager.loadModel(newModelPath,",
         1,
     )[1]
     assert "window.lanlan_config.model_type = newModelType;" in live2d_show_block

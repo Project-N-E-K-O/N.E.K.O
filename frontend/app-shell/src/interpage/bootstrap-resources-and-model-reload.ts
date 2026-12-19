@@ -1567,7 +1567,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
         const initialReloadHostToken = reloadHost?.getSwitchToken?.() ?? null;
         let ownedHostToken = initialReloadHostToken;
         type ReloadTarget = { kind: AvatarKind; adapter: any; manager: any; model?: any; loadToken?: number };
-        const reload: { target?: ReloadTarget } = {};
+        const reload: { target?: ReloadTarget; dispatchToken?: number } = {};
         const previousLighting = window.lanlan_config?.lighting;
         const previousPaths = { cubism4Model: window.cubism4Model, vrmModel: window.vrmModel, mmdModel: window.mmdModel };
         const superseded = new Error('model_reload_superseded');
@@ -1596,8 +1596,10 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             if (!reload.target) return true;
             const { kind, adapter, manager, loadToken, model } = reload.target;
             const current = getAvatarRuntime(kind);
+            const activeToken = manager._activeLoadToken;
             return current.adapter === adapter && current.manager === manager && !manager._isDisposed
-                && (loadToken === undefined || manager._activeLoadToken === loadToken)
+                && (loadToken === undefined || activeToken === loadToken
+                    || (reload.dispatchToken !== undefined && activeToken === reload.dispatchToken))
                 && (model === undefined || manager.currentModel === model);
         }
 
@@ -1618,12 +1620,20 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             return manager;
         }
 
-        // Each manager assigns its load token synchronously on entry. Capture
-        // that token before yielding, not the winning loader's token on return.
-        function trackModelLoad(pending: Promise<any>): Promise<any> {
+        // MMD checks ownership both before incrementing the token and inside
+        // core.loadModel, before the first await. All three managers increment
+        // once on entry. A second increment belongs to a reentrant load.
+        function trackModelLoad(start: () => Promise<any>): Promise<any> {
+            assertReloadOwner();
             const target = reload.target!;
-            target.loadToken = target.manager._activeLoadToken;
-            return pending;
+            if (target.loadToken !== undefined) reload.dispatchToken = target.loadToken + 1;
+            try {
+                return start();
+            } finally {
+                const token = target.manager._activeLoadToken;
+                if (target.loadToken === undefined || token === reload.dispatchToken) target.loadToken = token;
+                delete reload.dispatchToken;
+            }
         }
 
         function confirmModelLoad(result: any): void {
@@ -1871,7 +1881,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         assertReloadOwner();
                         window.lanlan_config.vrmIdleAnimation = vrmIdleList[0] || '';
                         window.lanlan_config.vrmIdleAnimations = vrmIdleList;
-                        const loading = trackModelLoad(vrmManager.loadModel(newModelPath));
+                        const loading = trackModelLoad(() => vrmManager.loadModel(newModelPath));
                         confirmModelLoad(await loading);
 
                         // 启动待机动作轮换（多个动作时自动切换）
@@ -1952,7 +1962,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         if (typeof window._stopMmdIdleRotation === 'function') window._stopMmdIdleRotation();
 
                         window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'model' });
-                        const loading = trackModelLoad(mmdManager.loadModel(newModelPath, {
+                        const loading = trackModelLoad(() => mmdManager.loadModel(newModelPath, {
                             loadingSessionId, ownsLoad: reloadStillOwned
                         }));
                         confirmModelLoad(await loading);
@@ -2232,7 +2242,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                                 (window.lanlan_config?.lanlan_name || '') !== currentLanlanName)) throw new Error('model_role_changed');
 
                             assertReloadOwner();
-                            const loading = trackModelLoad(live2dManager.loadModel(newModelPath, {
+                            const loading = trackModelLoad(() => live2dManager.loadModel(newModelPath, {
                                 preparedModel: preparedLive2DModel,
                                 preservePreviousUntilLoaded: !!normalizedReloadOptions.preservePreviousUntilLoaded,
                                 preferences: modelPreferences,

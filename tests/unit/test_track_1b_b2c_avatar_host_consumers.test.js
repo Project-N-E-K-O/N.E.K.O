@@ -513,6 +513,75 @@ test('interpage manager globals are limited to bootstrapping and legacy adapter 
     assert.doesNotMatch(consumers.replace(bootstrap, ''), /window\.(?:live2d|vrm|mmd|pngtuber)Manager\b/);
 });
 
+test('interpage MMD owns its new token inside the real synchronous manager dispatch', async t => {
+    const { rt, win, ctx, refs, host } = createReloadHarness(t, 'mmd');
+    vm.runInContext(readRepoFile('static/mmd/mmd-manager.js'), ctx);
+    const manager = refs.mmd.current = new win.MMDManager();
+    manager._activeLoadToken = 8;
+    manager.applySettings = () => {};
+    const checks = [];
+    let ownsLoad;
+    let renderStarted = false;
+    manager.core = {
+        _startRenderLoop() { renderStarted = true; },
+        async loadModel(url, options, token) {
+            // Like MMDCore, check before the first await, then again after module import.
+            ownsLoad = options.ownsLoad;
+            checks.push(manager.isLoadCurrent(token, options));
+            if (!checks[0]) return null;
+            await Promise.resolve();
+            checks.push(manager.isLoadCurrent(token, options));
+            manager.currentModel = { url };
+            return manager.currentModel;
+        },
+    };
+    const loaded = await rt.handleModelReload('Neko', { skipIdleRestore: true, throwOnError: true });
+    assert.deepEqual(checks, [true, true]);
+    assert.equal(loaded, true);
+    assert.equal(host.getActiveKind(), 'mmd');
+    assert.equal(manager._activeLoadToken, 9);
+    assert.equal(renderStarted, true);
+    assert.equal(ownsLoad(), true);
+    manager._activeLoadToken++;
+    assert.equal(ownsLoad(), false, 'the next load retires this request');
+});
+
+for (const kind of ['mmd', 'vrm', 'live2d']) {
+    test('interpage does not adopt a reentrant ' + kind + ' load on the same manager', async t => {
+        const { rt, refs, calls, oldKind, toasts } = createReloadHarness(t, kind);
+        const manager = refs[kind].current;
+        const load = manager.loadModel;
+        manager.loadModel = function (url, options) {
+            const first = load.call(this, url, options);
+            // A synchronous listener starts another load before the first call returns.
+            load.call(this, '/newer');
+            return first;
+        };
+        assert.equal(await rt.handleModelReload('Neko', { skipIdleRestore: true }), false);
+        assert.equal(manager.currentModel.url, '/newer');
+        assert.deepEqual(calls[oldKind].unmount, []);
+        assert.equal(calls[kind].resume, 0);
+        assert.deepEqual(toasts, []);
+    });
+}
+
+test('interpage MMD rechecks its original token after the last synchronous setup callback', async t => {
+    const { rt, win, refs, loads, calls, toasts } = createReloadHarness(t, 'mmd');
+    const manager = refs.mmd.current;
+    win.MMDLoadingOverlay = {
+        update(_id, { stage }) {
+            if (stage !== 'model') return;
+            manager._activeLoadToken++;
+            manager.currentModel = { url: '/newer' };
+        },
+    };
+    assert.equal(await rt.handleModelReload('Neko', { skipIdleRestore: true }), false);
+    assert.deepEqual(loads, []);
+    assert.equal(manager.currentModel.url, '/newer');
+    assert.deepEqual(calls.live2d.unmount, []);
+    assert.deepEqual(toasts, []);
+});
+
 test('a later load on the same manager wins even if the old promise resolves successfully', async t => {
     const { rt, refs, calls, toasts } = createReloadHarness(t, 'vrm');
     const manager = refs.vrm.current;
