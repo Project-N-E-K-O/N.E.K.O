@@ -1418,21 +1418,20 @@ async function refreshStatusList({ reveal = false } = {}) {
             const actionsWrapper = document.createElement('div');
             actionsWrapper.className = 'status-actions';
 
-            // 获取翻译文本并过滤掉旧字典里的状态符号
-            let statusRawText;
+            let statusText;
             if (credentialState === 'auth_rejected') {
-                statusRawText = safeT('cookiesLogin.status.expired', '已失效');
+                statusText = safeT('cookiesLogin.status.expired', '已失效');
             } else if (credentialState === 'invalid') {
-                statusRawText = safeT('cookiesLogin.status.invalid', '凭证损坏');
+                statusText = safeT('cookiesLogin.status.invalid', '凭证损坏');
             } else {
-                statusRawText = active
+                statusText = active
                     ? safeT('cookiesLogin.status.active', '生效中')
                     : safeT('cookiesLogin.status.inactive', '未配置');
             }
             
             const statusTag = document.createElement('div');
             statusTag.className = `status-tag ${active ? 'active' : 'inactive'}`;
-            statusTag.textContent = statusRawText.replace(/^[○●]\s*/u, '');
+            statusTag.textContent = statusText;
             actionsWrapper.appendChild(statusTag);
 
             // 已失效或损坏的凭证仍需保留删除入口。

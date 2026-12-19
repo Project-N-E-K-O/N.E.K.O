@@ -538,15 +538,9 @@ body.memory-browser-page .nk-page-header__title > span {
     white-space: nowrap;
 }
 
-/* 页头的内容高是奇数（样式库给页头 min-height 58、上下 padding 12、底边 1px，剩 33px），
-   32px 的入口、30px 的窗口按钮在里面居中都会落在半像素上，窗口按钮里 1px 的横线跟着糊半格。
-   这一条撑满那 33px、顶上让出 1px，剩下偶数的 32px 给里面居中：东西都落在整像素上 */
 body.memory-browser-page .header-actions {
     display: flex;
     flex: none;
-    align-self: stretch;
-    box-sizing: border-box;
-    padding-block-start: 1px;
     align-items: center;
     gap: var(--nk-s-3);
 }

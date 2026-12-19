@@ -1845,6 +1845,7 @@ body.nk-standalone-page .select-row > input[type="text"]:focus-visible {
   box-shadow: none;
 }
 
+/* 帮助钮自己有圈，里面放登记表不带圈的 question */
 .tip-help,
 .group-help {
   width: 18px;
@@ -1855,12 +1856,8 @@ body.nk-standalone-page .select-row > input[type="text"]:focus-visible {
   border: 1px solid var(--nk-edge);
   background: var(--nk-surface-2);
   color: var(--nk-ink-3);
-  font-family: var(--nk-font);
-  font-size: var(--nk-fs-xs);
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   cursor: pointer;
   transition: border-color var(--nk-t-fast) var(--nk-ease),
     color var(--nk-t-fast) var(--nk-ease),
@@ -2811,6 +2808,13 @@ body.is-pack-dragging * {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+/* 动作卡拖出来的：框里是登记表的播放符（media-play），和卡片上那颗一样 */
+.pack-drag-thumb > .nk-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .pack-drag-thumb.is-blank {

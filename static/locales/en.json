@@ -1610,8 +1610,8 @@
         "asrSlotCustom": "Custom endpoint",
         "voiceRecognitionNativeCoreHint": "Not used on the free line",
         "voiceRecognitionUnavailable": "Independent speech recognition is unavailable. Voice input has stopped for this session",
-        "voiceRecognitionStatusReady": "● Running normally",
-        "voiceRecognitionSettingsPending": "◐ Settings take effect in the next voice session",
+        "voiceRecognitionStatusReady": "Running normally",
+        "voiceRecognitionSettingsPending": "Settings take effect in the next voice session",
         "voiceResourceOptimization": "Smart Resource Optimization",
         "voiceResourceOptimizationHintOn": "Reduces connections and audio uploads while idle",
         "voiceResourceOptimizationHintOff": "Always connected; uses more data",
@@ -1863,7 +1863,7 @@
                 "poke": "To switch lines, tap a card below"
             }
         },
-        "pluginApiSettings": "Plugin API settings ↗",
+        "pluginApiSettings": "Plugin API settings",
         "settingsTitle": "API Key Settings - Project Lanlan",
         "quickStart": "Quick Start",
         "openExternalLinkFailed": "Could not open the link in your default browser.",
@@ -2136,9 +2136,9 @@
         "enableCustomApiNote": "When on, features you set below override the matching settings from the Voice Model Provider and General Model Provider",
         "clearCustomApi": "Clear per-feature models",
         "clearCustomApiConfirm": "Clear all per-feature models? This removes every API Key, model ID, and URL entered here, and unchecks GPT-SoVITS.",
-        "clearCustomApiConfirmTitle": "⚠️ Confirm Clear",
+        "clearCustomApiConfirmTitle": "Confirm Clear",
         "clearCustomApiConfirmBtn": "Confirm Clear",
-        "clearCustomApiSaveHint": "⚠ This only clears the configuration on the page. You still need to click \"Save Settings\" to apply the changes.",
+        "clearCustomApiSaveHint": "This only clears the configuration on the page. You still need to click \"Save Settings\" to apply the changes.",
         "clearCustomApiSuccess": "Per-feature models cleared. Click \"Save Settings\" to keep the change.",
         "loadProvidersFailed": "Failed to load API provider options, please refresh the page and try again",
         "saveFailed": "Save failed: {{error}}",
@@ -2407,7 +2407,6 @@
         "loadError": "Error: {{error}}",
         "parameterEditor": {
             "title": "Face Edit",
-            "backToMain": "← Back to L2D Settings",
             "backToL2DManager": "Back",
             "selectModel": "Select Model",
             "loading": "Loading...",
@@ -2672,7 +2671,7 @@
             "step1": "Open the Volcengine Doubao Speech console and enable “Voice Cloning”.",
             "step2": "Create a cloned voice there and copy its assigned S_ Speaker ID (e.g. S_xeC2CDp72).",
             "step3": "Paste the ID here and upload your reference audio to overwrite and update that voice.",
-            "openConsole": "Open Doubao Speech Console ↗",
+            "openConsole": "Open Doubao Speech Console",
             "dismiss": "Got it"
         },
         "register": "Register Voice",
@@ -2798,7 +2797,7 @@
             "trimming": "Trimming...",
             "done": "Done",
             "cancelled": "Cancelled",
-            "trimSuccess": "✅ Trimming Complete!",
+            "trimSuccess": "Trimming Complete!",
             "downloadTrimmed": "Download Trimmed Audio",
             "useTrimmed": "Use Smart Trimmed Audio",
             "useOriginal": "Upload Original Audio",
@@ -3902,7 +3901,7 @@
         "moliliParseFailed": "Failed to parse Molili archive: {{error}}",
         "moliliDialogTitle": "Import Molili Character",
         "moliliDetected":  "Detected character \"{{name}}\" · {{memory}} memories",
-                        "moliliWarnings": "⚠ {{count}} suspicious instruction patterns detected; confirming the import means you acknowledge them",
+                        "moliliWarnings": "{{count}} suspicious instruction patterns detected; confirming the import means you acknowledge them",
         "moliliCreateNew": "Create new character:",
         "moliliImportExisting": "Import into existing character:",
         "moliliLoadingCharacters": "Loading...",
@@ -4007,7 +4006,7 @@
         "aiCompanionSend": "Send",
         "aiCompanionGreeting": "Meow~ I'm your card-design buddy. First, tell me what kind of neko you want — one line is enough! I'll ask a few follow-up questions and then write the whole card for you.",
         "aiCompanionDesignGreeting": "Meow~ I'm your card-design buddy. This neko already has some shape — let me see what you've filled in:",
-        "aiCompanionDesignAsk": "What would you like me to help with? Just tell me directly (e.g. \"make her more tsundere\", \"swap the signature line\"), or hit \"🔍 Audit the card\" below and I'll review the whole thing.",
+        "aiCompanionDesignAsk": "What would you like me to help with? Just tell me directly (e.g. \"make her more tsundere\", \"swap the signature line\"), or hit \"Audit the card\" below and I'll review the whole thing.",
         "aiCompanionDesignMore": "…(and {{n}} more)",
         "aiCompanionGenerating": "Writing the draft for you…",
         "aiCompanionEmptyDraft": "The draft came back empty, nya — let's chat a bit more.",
@@ -4015,20 +4014,20 @@
         "aiCompanionDraftReady": "Draft is ready and already filled into the form, meow~ Change anything you want, or just tell me what to tweak:",
         "aiCompanionAppliedPrefix": "Applied: ",
         "aiCompanionSkipped": "unmatched / reserved",
-        "aiCompanionFormGone": "⚠ The character form isn't on screen anymore, so I can't apply this. Open this neko's detail panel again and try once more.",
-        "aiCompanionNewCardSaveHint": "💡 New card — click Save below once to persist it, then I'll auto-save your future changes. The fields are already in the form, meow~",
-        "aiCompanionSaveInProgress": "⏳ Saving this new card — once it's done I'll help you edit. Hang on a sec and send that again, meow~",
-        "aiCompanionAutoSaveFailed": "⚠ Auto-save failed — fields are written into the form, please check the error toast and click Save manually to retry.",
-        "aiCompanionDraftUpdated": "✎ updated",
-        "aiCompanionDraftCreated": "+ added",
-        "aiCompanionDraftSkipped": "⤬ skipped",
+        "aiCompanionFormGone": "The character form isn't on screen anymore, so I can't apply this. Open this neko's detail panel again and try once more.",
+        "aiCompanionNewCardSaveHint": "New card — click Save below once to persist it, then I'll auto-save your future changes. The fields are already in the form, meow~",
+        "aiCompanionSaveInProgress": "Saving this new card — once it's done I'll help you edit. Hang on a sec and send that again, meow~",
+        "aiCompanionAutoSaveFailed": "Auto-save failed — fields are written into the form, please check the error toast and click Save manually to retry.",
+        "aiCompanionDraftUpdated": "updated",
+        "aiCompanionDraftCreated": "added",
+        "aiCompanionDraftSkipped": "skipped",
         "aiCompanionUserEdited": "You just edited",
         "aiCompanionInlineCustom": "Or write your own…",
-        "aiCompanionQuickAdvice": "💡 Give me advice",
+        "aiCompanionQuickAdvice": "Give me advice",
         "aiCompanionQuickAdviceMsg": "Take a look at the current card and give me a few concrete improvement suggestions.",
-        "aiCompanionQuickCheck": "🔍 Audit the card",
+        "aiCompanionQuickCheck": "Audit the card",
         "aiCompanionQuickCheckMsg": "Check whether the card has any contradictions, vague spots, or repetition, and propose fixes.",
-        "aiCompanionQuickRegen": "🎲 Rewrite everything",
+        "aiCompanionQuickRegen": "Rewrite everything",
         "aiCompanionQuickRegenMsg": "Rewrite every visible field while keeping the original character concept.",
         "aiCompanionSeedDescribe": "Generate a neko card based on this description: ",
         "aiCompanionSeedGenerated": "Generated and filled into the form: ",
@@ -4575,7 +4574,7 @@
     "galMediaConsentIntro": "This show can make its own pictures and music. Allow it?",
     "galImageConsent": "- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 attempts per scene) and one prompt per illustration; a call refused for rate limiting is retried automatically.",
     "galMusicConsent": "- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 attempts per scene; a call refused for rate limiting is retried automatically).",
-    "galMediaConsentLater": "You can change this at any time during a show with the ⚙ button next to ✕.",
+    "galMediaConsentLater": "You can change this at any time during a show with the \"Pictures and music\" button next to the close button.",
     "galMediaConsentYes": "Allow",
     "galMediaConsentNo": "Not now",
     "galSourcesButton": "Pictures and music",
@@ -6064,91 +6063,91 @@
     "tutorial": {
         "homeInteractionLocked": "The tutorial is in progress. Please follow the guide to finish this step first.",
         "step1": {
-            "title": "👋 Welcome to N.E.K.O",
+            "title": "Welcome to N.E.K.O",
             "desc": "This is your Neko! Let me guide you through the features~"
         },
         "step1a": {
-            "title": "🎭 Click to Experience Expressions",
+            "title": "Click to Experience Expressions",
             "desc": "Try clicking on your Neko! Each click triggers different expressions and actions. Click Next when you're done~"
         },
         "step1b": {
-            "title": "🖱️ Drag & Zoom",
+            "title": "Drag & Zoom",
             "desc": "You can drag your Neko to move her, and use <strong>mouse wheel</strong> to zoom in/out. Give it a try~"
         },
         "step1c": {
-            "title": "🔒 Lock Neko",
+            "title": "Lock Neko",
             "desc": "Click this lock to lock your Neko's position, preventing accidental moves. The Floating Toolbar around her will also stop appearing. Click again to unlock~"
         },
         "step2": {
-            "title": "💬 Chat Area",
+            "title": "Chat Area",
             "desc": "Chat with your Neko here. Share your thoughts and get interesting responses~"
         },
         "step3": {
-            "title": "✍️ Input Box",
+            "title": "Input Box",
             "desc": "Type your message. Enter to send, Shift+Enter for new line. Click the button to send screenshots~"
         },
         "step4": {
-            "title": "🎮 Quick Actions",
+            "title": "Quick Actions",
             "desc": "Left button sends messages, right button takes screenshots. Share them with your Neko~"
         },
         "step5": {
-            "title": "🎛️ Floating Toolbar",
+            "title": "Floating Toolbar",
             "desc": "Floating toolbar with useful function buttons. Let me introduce each one~"
         },
         "step6": {
-            "title": "🎤 Voice Chat",
+            "title": "Voice Chat",
             "desc": "Enable voice chat for natural voice-based interaction with your Neko~"
         },
         "step7": {
-            "title": "🖥️ Screen Share",
+            "title": "Screen Share",
             "desc": "Once enabled, your screen will be continuously shared with your Neko. This feature can only be used during a voice session~"
         },
         "step8": {
-            "title": "🔨 NekoPower",
+            "title": "NekoPower",
             "desc": "Open the NekoPower panel for Keyboard/Mouse Control, Browser Control, user plugins, and more. Let Neko use your computer, help you work, and play games with you~"
         },
         "step9": {
-            "title": "💤 Take a Break",
+            "title": "Take a Break",
             "desc": "Let your Neko leave temporarily. Click \"Ask Her to Return\" to restore~ <strong>When she's having issues, letting her leave for a break often fixes the problem.</strong>"
         },
         "step10": {
-            "title": "⚙️ Settings",
+            "title": "Settings",
             "desc": "Open settings panel. Let me introduce each setting~"
         },
         "step13": {
-            "title": "💬 Proactive Chat",
+            "title": "Proactive Chat",
             "desc": "Your Neko initiates conversation proactively. Adjust frequency here~"
         },
         "step14": {
-            "title": "🔒 Privacy Mode",
+            "title": "Privacy Mode",
             "desc": "When Privacy Mode is off, your Neko will glance at your screen from time to time on her own — unlike Screen Share which continuously streams during voice sessions. Adjust the interval here~"
         },
         "step15": {
-            "title": "👤 Character Manager",
+            "title": "Character Manager",
             "desc": "Adjust your Neko's personality, appearance, voice, etc.~"
         },
         "step16": {
-            "title": "🔑 API Keys",
+            "title": "API Keys",
             "desc": "Configure AI service API keys. Required to interact with your Neko~"
         },
         "step17": {
-            "title": "🧠 Memory Browser",
+            "title": "Memory Browser",
             "desc": "View and manage your Neko's memory content~"
         },
         "step18": {
-            "title": "🛠️ Character Card Manager",
+            "title": "Character Card Manager",
             "desc": "Access the character card manager to create, edit, import, and export character cards~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 Menu bar icon location",
+                    "title": "Menu bar icon location",
                     "desc": "The N.E.K.O icon appears in the macOS menu bar at the top of your screen.",
                     "note": "Look for the N.E.K.O icon shown in the image in the top menu bar.",
                     "alt": "N.E.K.O icon and menu in the macOS menu bar"
                 },
                 "menu": {
-                    "title": "📋 Menu bar menu",
+                    "title": "Menu bar menu",
                     "desc": "Click the N.E.K.O icon in the menu bar to open the menu. Here are some useful features:"
                 },
                 "exitDesc": "To close N.E.K.O, choose Exit from the menu bar menu."
@@ -6162,11 +6161,11 @@
                 "alt": "System tray location example"
             },
             "menu": {
-                "title": "📋 Tray Menu",
+                "title": "Tray Menu",
                 "desc": "Right-click the N.E.K.O icon in the system tray (see the previous hint) to access the menu. Here are some commonly used features:"
             },
             "reset": {
-                "title": "🔄 Reset Avatar Position",
+                "title": "Reset Avatar Position",
                 "desc": "If your neko moves off-screen or to an undesirable position, click this option to return her to the default position~"
             },
             "switchMode": "Switch Desktop/Mobile Mode",
@@ -6174,12 +6173,12 @@
             "autoLaunch": "Auto Launch",
             "hotkey": "Hotkey Settings",
             "feedback": {
-                "title": "📤 Upload Logs",
+                "title": "Upload Logs",
                 "desc": "Encountered issues or have suggestions? Click here to upload logs for feedback~"
             },
             "exit": "Exit",
             "complete": {
-                "title": "🎉 Tutorial Complete!",
+                "title": "Tutorial Complete!",
                 "desc": "Congratulations on completing all tutorials! You now understand N.E.K.O's main features. Enjoy interacting with your neko! To review the tutorial, click \"Reset Tutorial\" in settings~"
             },
             "resetPosition": "Reset Avatar Position",
@@ -6192,280 +6191,280 @@
             "uploadLogs": "Upload Logs",
             "exitDesc": "Close N.E.K.O. The tray menu is the primary way to exit~"
         },
-        "completed": "✨ Tutorial complete! Enjoy~",
+        "completed": "Tutorial complete! Enjoy~",
         "resetHint": {
-            "title": "✨ Tutorial Complete",
+            "title": "Tutorial Complete",
             "desc": "To view this tutorial again, go to \"Memory Browser\" and reset it in the \"Tutorial Guide\" section."
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 Select Model Type",
+                    "title": "Select Model Type",
                     "desc": "First, choose the model type you want to use: Live2D (2D animation) or VRM (3D model)."
                 },
                 "step2": {
-                    "title": "📤 Upload Model",
+                    "title": "Upload Model",
                     "desc": "Click here to upload your model file. Supports Live2D and VRM formats."
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 Select Live2D Model",
+                    "title": "Select Live2D Model",
                     "desc": "Choose a Live2D model from the uploaded models."
                 },
                 "step2": {
-                    "title": "💃 Select Motion",
+                    "title": "Select Motion",
                     "desc": "Select a motion for the Live2D model. Click \"Play Motion\" to preview."
                 },
                 "step3": {
-                    "title": "😊 Select Expression",
+                    "title": "Select Expression",
                     "desc": "Select an expression for the Live2D model. You can set a persistent expression."
                 },
                 "step4": {
-                    "title": "🧷 Persistent Expression",
+                    "title": "Persistent Expression",
                     "desc": "Select a persistent expression to keep the model in that expression until changed."
                 },
                 "step5": {
-                    "title": "😄 Emotion Configuration",
+                    "title": "Emotion Configuration",
                     "desc": "Configure emotion expressions for the Live2D model. Set different expressions and motions for different emotions."
                 },
                 "step6": {
-                    "title": "✨ Face Customization",
+                    "title": "Face Customization",
                     "desc": "Enter the face customization system to fine-tune Live2D model parameters for your unique Neko."
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 Select VRM Model",
+                    "title": "Select VRM Model",
                     "desc": "Choose a VRM 3D model from the uploaded models."
                 },
                 "step2": {
-                    "title": "💃 Select Animation",
+                    "title": "Select Animation",
                     "desc": "Select an animation for the VRM model. VRM supports rich 3D animations."
                 },
                 "step3": {
-                    "title": "▶️ Play Animation",
+                    "title": "Play Animation",
                     "desc": "Click to preview the selected VRM animation."
                 },
                 "step4": {
-                    "title": "😊 Select Expression",
+                    "title": "Select Expression",
                     "desc": "Select an expression for the VRM model. VRM supports multiple facial expressions."
                 },
                 "step5": {
-                    "title": "💡 Lighting System",
+                    "title": "Lighting System",
                     "desc": "VRM supports professional 3D lighting. Adjust ambient light, main light, fill light and rim light."
                 },
                 "step6": {
-                    "title": "🌟 Ambient Light",
+                    "title": "Ambient Light",
                     "desc": "Adjust ambient light intensity. Higher values make the model brighter."
                 },
                 "step7": {
-                    "title": "☀️ Main Light",
+                    "title": "Main Light",
                     "desc": "Adjust main light intensity. Main light is the primary light source affecting contrast."
                 },
                 "step8": {
-                    "title": "🌞 Exposure",
+                    "title": "Exposure",
                     "desc": "Adjust overall exposure. Higher values brighten the image, lower values darken it."
                 },
                 "step9": {
-                    "title": "🎞️ Tone Mapping",
+                    "title": "Tone Mapping",
                     "desc": "Select different tone mapping algorithms to control highlight and shadow rendering."
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 Select MMD Model",
+                    "title": "Select MMD Model",
                     "desc": "In 3D Model (MMD) mode, choose your model here. MMD shares the same model list as VRM."
                 },
                 "step2": {
-                    "title": "💃 VMD Animation",
+                    "title": "VMD Animation",
                     "desc": "Pick a VMD motion for your MMD model. Use \"Import VMD\" to add custom motion files."
                 },
                 "step3": {
-                    "title": "🌟 MMD Lighting",
+                    "title": "MMD Lighting",
                     "desc": "Under \"MMD Model Settings\", adjust ambient and main lights, exposure, and tone mapping for the 3D look."
                 },
                 "step4": {
-                    "title": "😄 Emotion Config",
+                    "title": "Emotion Config",
                     "desc": "After selecting a model, open emotion settings here. MMD and VRM share this 3D Model button (not the Live2D one)."
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 Select Model",
+                "title": "Select Model",
                 "desc": "First select the Live2D model to edit. You can only adjust parameters after selecting a model."
             },
             "step2": {
-                "title": "🎨 Parameter List",
+                "title": "Parameter List",
                 "desc": "Shows all adjustable parameters for the model. Each parameter controls different parts like eye size, mouth shape, head angle, etc."
             },
             "step3": {
-                "title": "👁️ Real-time Preview",
+                "title": "Real-time Preview",
                 "desc": "Left side is the preview area. See model changes in real-time as you adjust parameters."
             },
             "step4": {
-                "title": "🔄 Reset All Parameters",
+                "title": "Reset All Parameters",
                 "desc": "Click to reset all parameters to default values. Use this if you're not satisfied with adjustments."
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 Select Model",
+                "title": "Select Model",
                 "desc": "First select the Live2D model to configure emotions. Each model can have independent emotion settings."
             },
             "step_pick": {
-                "title": "👇 Pick a Model",
+                "title": "Pick a Model",
                 "desc": "Click any item in the dropdown list to choose a model. You must pick one to proceed."
             },
             "step2": {
-                "title": "😊 Emotion Configuration Area",
+                "title": "Emotion Configuration Area",
                 "desc": "Configure expressions and motion combinations for different emotions. Your Neko will automatically switch emotions based on conversation."
             },
             "step3": {
-                "title": "🔄 Reset Configuration",
+                "title": "Reset Configuration",
                 "desc": "Click to reset emotion configuration to default values."
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 My Profile",
+                "title": "My Profile",
                 "desc": "This is your profile. Profile name is required, other info is optional. This affects how your Neko addresses you."
             },
             "step2": {
-                "title": "📝 Set Profile Name",
+                "title": "Set Profile Name",
                 "desc": "Enter your name or nickname. Your Neko will use this to address you. Max 60 characters."
             },
             "step3": {
-                "title": "👥 Gender Setting",
+                "title": "Gender Setting",
                 "desc": "Optional. Enter your gender or related information. This affects how your Neko addresses you."
             },
             "step4": {
-                "title": "💬 Nickname Setting",
+                "title": "Nickname Setting",
                 "desc": "Optional. Set a nickname for yourself. Your Neko may use this nickname to address you."
             },
             "step5": {
-                "title": "🔑 API Key Settings",
+                "title": "API Key Settings",
                 "desc": "Click here to configure AI service API keys. Required for your Neko to chat."
             },
             "step6": {
-                "title": "🐱 Character Profile",
+                "title": "Character Profile",
                 "desc": "Create and manage multiple Neko characters. Each has unique personality, Live2D appearance and voice. Switch between them anytime."
             },
             "step7": {
-                "title": "➕ Add New Character",
+                "title": "Add New Character",
                 "desc": "Click to create a new Neko character. Set name, personality, appearance and voice. Each character is independent with own memory."
             },
             "step8": {
-                "title": "📋 Character Card",
+                "title": "Character Card",
                 "desc": "Click character name to expand/collapse details. Each character has independent settings including basic info and advanced config."
             },
             "step9": {
-                "title": "📝 Character Name",
+                "title": "Character Name",
                 "desc": "This is the character's name and unique identifier. Can be changed later via \"Rename\" button."
             },
             "step10": {
-                "title": "✨ Custom Attributes",
+                "title": "Custom Attributes",
                 "desc": "Character personality settings like personality, background, hobbies, catchphrases, etc. Customize freely for unique personality."
             },
             "step11": {
-                "title": "🔄 Switch Character",
+                "title": "Switch Character",
                 "desc": "Click to set this character as active. After switching, home and chat will use this character's appearance and personality."
             },
             "step12": {
-                "title": "⚙️ Advanced Settings",
+                "title": "Advanced Settings",
                 "desc": "Click to expand advanced settings. Configure Live2D model, voice ID, and add custom personality attributes."
             },
             "step13": {
-                "title": "🎨 Model Settings",
+                "title": "Model Settings",
                 "desc": "Click to select or change the character's Live2D appearance or VRM model. Different models provide different visual experiences."
             },
             "step14": {
-                "title": "🎤 Voice Settings",
+                "title": "Voice Settings",
                 "desc": "Select your Neko's voice. Different voice_ids correspond to different voice characteristics for unique sound."
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 Beginner Recommended",
+                "title": "Beginner Recommended",
                 "desc": "If you don't have an API Key, select \"Free Version\" to start without registration!"
             },
             "step2": {
-                "title": "🔑 Voice Model Provider",
+                "title": "Voice Model Provider",
                 "desc": "The most important setting. The Voice Model Provider handles voice chat."
             },
             "step3": {
-                "title": "📝 Voice Model API Key",
+                "title": "Voice Model API Key",
                 "desc": "Paste your chosen API provider's API Key here. Can be left empty if using Free version."
             },
             "step4": {
-                "title": "⚙️ Advanced Options",
+                "title": "Advanced Options",
                 "desc": "Click here to expand advanced options, including the General Model Provider and Per-Feature Models."
             },
             "step5": {
-                "title": "🔧 General Model Provider",
+                "title": "General Model Provider",
                 "desc": "The General Model Provider handles chat, memory, and the Familiar.\n\n• Free: free, no API Key needed, with usage limits\n• Alibaba: recommended, most complete features\n• SiliconFlow: good value, supports the Familiar\n• OpenAI: strong at organizing memory\n\nNote: custom voices (voice cloning) only need the matching provider's Key saved in the Key Book; you don't have to switch the Voice Model Provider or General Model Provider."
             },
             "step6": {
-                "title": "🔑 General Model API Key",
+                "title": "General Model API Key",
                 "desc": "Enter the API Key for the selected General Model Provider here. Leaving it empty reuses the Voice Model Provider's Key only when both use the same provider; if you picked a different provider (including general-only ones such as SiliconFlow or DeepSeek), enter its own Key."
             },
             "step7": {
-                "title": "🔧 Per-Feature Models (Advanced)",
+                "title": "Per-Feature Models (Advanced)",
                 "desc": "Click here to expand Per-Feature Models. If you want a feature to use your own API server or another compatible service, set it up here."
             },
             "step8": {
-                "title": "✅ Turn on Per-Feature Models",
+                "title": "Turn on Per-Feature Models",
                 "desc": "Check this to turn it on. Then you can choose a separate model for features such as chat, memory, and recognition."
             },
             "step9": {
-                "title": "📝 Memory Upkeep (Large Model)",
+                "title": "Memory Upkeep (Large Model)",
                 "desc": "The memory upkeep model looks after her memory: compressing chat history, extracting facts, reflecting, and reviewing persona and memories. You can configure a separate API service for it."
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ Important Notice",
+                "title": "Important Notice",
                 "desc": "Voice cloning requires a configured voice provider API Key. Please save the required API Key in API Keys settings."
             },
             "step2": {
-                "title": "🌍 Select Reference Audio Language",
+                "title": "Select Reference Audio Language",
                 "desc": "Select the language of your uploaded audio file. Helps system accurately identify and clone voice characteristics."
             },
             "step3": {
-                "title": "🏷️ Custom Prefix",
+                "title": "Custom Prefix",
                 "desc": "Enter a prefix up to 10 characters (numbers and English letters only). This prefix identifies the cloned voice."
             },
             "step4": {
-                "title": "✨ Register Voice",
+                "title": "Register Voice",
                 "desc": "Click to start cloning your voice. System processes audio and generates unique voice ID."
             },
             "step5": {
-                "title": "📋 Registered Voices List",
+                "title": "Registered Voices List",
                 "desc": "Shows all successfully cloned voices. Select these in character manager to voice your Neko."
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 Subscriptions List",
+                "title": "Subscriptions List",
                 "desc": "Shows all your Steam Workshop subscriptions. Click cards to view details or perform actions."
             },
             "step2": {
-                "title": "💡 Usage Tips",
+                "title": "Usage Tips",
                 "desc": "To use Steam Workshop voices, go to Live2D settings page to manually register them."
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 Character memory library",
+                "title": "Character memory library",
                 "desc": "Choose a character to view her saved memories."
             },
             "step2": {
-                "title": "📝 Browse and review memories",
+                "title": "Browse and review memories",
                 "desc": "Browse and review recent memories and summaries here to help reduce repetition and cognitive errors."
             },
             "step3": {
-                "title": "🧰 Actions",
+                "title": "Actions",
                 "desc": "Use this area to reopen the tutorial, export diagnostic logs, and adjust memory settings."
             }
         },
@@ -6478,7 +6477,7 @@
             "skipWithEsc": "Skip (ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 Start Tutorial",
+            "title": "Start Tutorial",
             "desc": "For the best tutorial experience, we recommend entering fullscreen mode.\nIn fullscreen mode, the tutorial content will be clearer and won't be obscured by other elements.",
             "enterFullscreen": "Enter Fullscreen Tutorial"
         },
@@ -7072,8 +7071,8 @@
             }
         },
         "status": {
-            "active": "● Ready",
-            "inactive": "○ Not configured",
+            "active": "Ready",
+            "inactive": "Not configured",
             "expired": "Expired",
             "invalid": "Credential damaged"
         },
@@ -7225,8 +7224,8 @@
         "idleRestoreFailed": "Failed to restore idle animation",
         "btnNotFoundGiveUp": "Jukebox button not found after retries, giving up",
         "minimizeBtnNotFoundGiveUp": "Minimize button not found after retries, giving up",
-        "noticeDance": "💃 Dance service is currently only available when a 3D model (MMD / VRM) is loaded. More interactions coming soon",
-        "noticeMusic": "⚠️ Current songs are for testing only — copyrighted tracks will be removed in future versions, please import your own",
+        "noticeDance": "Dance service is currently only available when a 3D model (MMD / VRM) is loaded. More interactions coming soon",
+        "noticeMusic": "Current songs are for testing only — copyrighted tracks will be removed in future versions, please import your own",
         "manager": "Manager",
         "managerTitle": "Manager",
         "songs": "Songs",

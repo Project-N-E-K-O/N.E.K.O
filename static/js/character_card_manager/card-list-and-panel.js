@@ -341,6 +341,37 @@ function appendPinnedCharacterWindowButton(container, name, listView) {
     container.appendChild(button);
 }
 
+// 没设卡面的卡，「暂未设置卡面」上面放一幅画顶替空着的卡面：列表里是一张贴纸，点开以后左边的大卡面是空相片（empty-photo.js）。
+// 贴纸哪一款按角色名定，同一个角色每次都是同一款；只从「她的小物」里挑，手柄、相机、闹钟这类工具不拿来代表一个角色。
+const CARD_FACE_STICKERS = ['daimao', 'cat-bell', 'yarn-ball', 'sleepy-cat', 'cat-teacup', 'ears-hoops', 'heart-wings', 'crystal-wand',
+    'cloud-moon', 'crescent-lantern', 'sakura-blossom', 'ribbon', 'four-leaf-clover', 'strawberry-cake', 'hairpin', 'tail-star'];
+
+function pickCardFaceSticker(name) {
+    let hash = 2166136261;
+    for (let i = 0; i < name.length; i++) {
+        hash = Math.imul(hash ^ name.charCodeAt(i), 16777619) >>> 0;
+    }
+    return CARD_FACE_STICKERS[hash % CARD_FACE_STICKERS.length];
+}
+
+function createCardFaceSticker(name) {
+    return window.NekoStickers ? window.NekoStickers.create(pickCardFaceSticker(name), { className: 'nk-sticker--stage' }) : null;
+}
+
+// 画和字都在同一个占位里，卡面图加载出来时藏掉占位，画跟着藏。
+// 已经有卡面、图正在加载的不给画，不然每次打开都会先闪一下。
+function createCardFacePlaceholder(art) {
+    const placeholder = document.createElement('span');
+    placeholder.className = 'card-avatar-placeholder';
+    if (art) placeholder.appendChild(art);
+    const text = document.createElement('span');
+    text.dataset.i18n = 'steam.noCardImage';
+    const translated = window.t && window.t('steam.noCardImage');
+    text.textContent = translated && translated !== 'steam.noCardImage' ? translated : '暂未设置卡面';
+    placeholder.appendChild(text);
+    return placeholder;
+}
+
 // 卡片视图渲染
 function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
     const grid = document.createElement('div');
@@ -388,16 +419,12 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         // 角色卡图片
         const avatar = document.createElement('div');
         avatar.className = 'card-avatar';
-        const placeholderSpan = document.createElement('span');
-        placeholderSpan.className = 'card-avatar-placeholder';
-        const translatedNoCardImage = window.t && window.t('steam.noCardImage');
-        placeholderSpan.textContent = translatedNoCardImage && translatedNoCardImage !== 'steam.noCardImage'
-            ? translatedNoCardImage
-            : '暂未设置卡面';
+        const hasCardFace = !!(window._cardFaceNames && window._cardFaceNames.has(name));
+        const placeholderSpan = createCardFacePlaceholder(hasCardFace ? null : createCardFaceSticker(name));
         avatar.appendChild(placeholderSpan);
 
         // 加载已有的卡面图片（仅在服务器侧确实存在时才请求，避免 404 噪声）
-        if (window._cardFaceNames && window._cardFaceNames.has(name)) {
+        if (hasCardFace) {
             const avatarImg = document.createElement('img');
             avatarImg.className = 'card-face-img';
             avatarImg.alt = name;
@@ -670,13 +697,8 @@ function openCatgirlPanel(card, originEl) {
 
     const cardImage = document.createElement('div');
     cardImage.className = 'catgirl-panel-card-image';
-    const imgPlaceholder = document.createElement('span');
-    imgPlaceholder.className = 'card-avatar-placeholder';
-    imgPlaceholder.dataset.i18n = 'steam.noCardImage';
-    const translatedNoCardImage = window.t && window.t('steam.noCardImage');
-    imgPlaceholder.textContent = translatedNoCardImage && translatedNoCardImage !== 'steam.noCardImage'
-        ? translatedNoCardImage
-        : '暂未设置卡面';
+    const hasCardFace = !!(name && window._cardFaceNames && window._cardFaceNames.has(name));
+    const imgPlaceholder = createCardFacePlaceholder(hasCardFace ? null : (window.createEmptyPhoto && window.createEmptyPhoto()));
     cardImage.appendChild(imgPlaceholder);
 
     const cardActionOverlay = document.createElement('div');
@@ -696,7 +718,7 @@ function openCatgirlPanel(card, originEl) {
     cardImage.appendChild(cardActionOverlay);
 
     // 加载已有的卡面图片（仅在服务器侧确实存在时才请求，避免 404 噪声）
-    if (name && window._cardFaceNames && window._cardFaceNames.has(name)) {
+    if (hasCardFace) {
         const cardFaceUrl = `/api/characters/catgirl/${encodeURIComponent(name)}/card-face`;
         const img = document.createElement('img');
         img.className = 'card-face-img';

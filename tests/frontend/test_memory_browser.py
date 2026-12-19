@@ -2765,19 +2765,19 @@ def test_memory_browser_tutorial_frames_current_surfaces_and_restores_panels(
             timeout=5000,
         )
 
-    expect(title).to_have_text("🐱 角色记忆库")
+    expect(title).to_have_text("角色记忆库")
     expect(role_panel).to_be_visible()
     # The role list is a popup at every width: the tutorial opens it and frames the popup itself.
     _settle_animations(role_panel)
     assert_highlight_matches("#memory-role-panel")
 
     mock_page.locator(".driver-next").click()
-    expect(title).to_have_text("📝 浏览与校对记忆")
+    expect(title).to_have_text("浏览与校对记忆")
     expect(role_panel).to_be_visible()
     assert_highlight_matches(".editor")
 
     mock_page.locator(".driver-next").click()
-    expect(title).to_have_text("🧰 功能区")
+    expect(title).to_have_text("功能区")
     expect(role_panel).to_be_visible()
     assert_highlight_matches(".memory-global-actions")
 

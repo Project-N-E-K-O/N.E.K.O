@@ -517,6 +517,41 @@
         "mcp_adapter": "orbit-bridge"
     };
 
+    // 画面在格子里本来偏右（是给卡片右上角画的）。摆在一块地方正中时（nk-sticker--stage）挪这么多才是正的：
+    // [晴窗 x, 晴窗 y, 星辉 x, 星辉 y]，格子宽、高的百分比。数是 docs/design/ui-overhaul/tools/sticker-center.cjs 量出来的
+    var CENTER = {
+        "daimao": [-8.6, -0.3, -2.3, -1.3],
+        "cat-bell": [-8, -0.9, -8.2, 2.9],
+        "fish-cookie": [-8.3, -2.2, -5, -0.7],
+        "yarn-ball": [-6.4, -4.4, -4.4, -3],
+        "sleepy-cat": [-6.1, -7.7, -4.6, -9],
+        "cat-teacup": [-6.2, -4.6, -5.4, -5.4],
+        "cat-alarm": [-5.3, 0.1, -2.7, -0.2],
+        "orbit-bridge": [-3.6, -0.8, -3.8, -2.7],
+        "ears-hoops": [-8.6, -2.1, -6.5, 10.4],
+        "heart-wings": [-4.9, 1.9, -3.2, 1.8],
+        "crystal-wand": [-10.1, 1.4, -4.1, 0.8],
+        "cloud-moon": [-6.1, -0.4, -3.2, 1.1],
+        "crescent-lantern": [-3.3, -3, -1.3, 0.2],
+        "sakura-blossom": [-8.3, 0.1, -2, 0.4],
+        "ribbon": [-12.5, -4.3, -11.3, 5.6],
+        "envelope-heart": [-6.7, -6.8, -3.2, -7.5],
+        "paper-plane": [-5.9, -1.2, -3.4, 0.8],
+        "four-leaf-clover": [-8, -1.9, -0.2, 0.7],
+        "strawberry-cake": [-7.7, -5.1, -5, -3.8],
+        "sunny-umbrella": [-8.5, 3.7, -4.9, 4.5],
+        "music-note": [-9.7, 1.1, -4.9, 3.7],
+        "retro-gamepad": [-8.3, -5, -5.3, -3],
+        "cat-headphones": [-6.9, 5.2, -4.2, 1.7],
+        "pocket-camera": [-7.2, -4.9, -5.6, 2.5],
+        "star-loupe": [-1.6, 2.3, 1.3, 3],
+        "magic-potion": [-9.9, -4.9, -4.8, -2.3],
+        "paw": [-8.8, 3.9, -10.8, 1.9],
+        "open-grimoire": [-7.7, -4.2, -4.4, -4.4],
+        "hairpin": [-8.6, -2.4, -12.6, -0.6],
+        "tail-star": [-4.4, -1.8, -13.6, 1.9]
+    };
+
     var IDS = [];
     var LINE_BY_ID = {};
     for (var i = 0; i < LINE.length; i += 1) {
@@ -561,11 +596,13 @@
 
     var maskSeq = 0;
 
+    function centered(x, y) { return '--nk-sticker-center: ' + x + '% ' + y + '%'; }
+
     // 晴窗层：结构照 PluginCardMotif.vue 的日间 <svg>
-    function dayMarkup(c, maskId) {
+    function dayMarkup(c, maskId, style) {
         var hasMask = !!((c.maskFill && c.maskFill.length) || (c.maskStrokes && c.maskStrokes.length) || (c.maskCircles && c.maskCircles.length));
         var m = function (flag) { return flag && hasMask ? at('mask', 'url(#' + maskId + ')') : ''; };
-        var s = '<svg class="nk-sticker__svg nk-sticker__day" viewBox="0 0 140 120" focusable="false" aria-hidden="true">';
+        var s = '<svg class="nk-sticker__svg nk-sticker__day" viewBox="0 0 140 120"' + at('style', style) + ' focusable="false" aria-hidden="true">';
         if (hasMask) {
             // 蒙版里的黑白只表示「挖掉」和「留下」，不是界面上的颜色
             s += '<defs><mask' + at('id', maskId) + ' maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="120">' +
@@ -594,8 +631,8 @@
     }
 
     // 星辉层：结构照 PluginCardMotif.vue 的夜间 <svg>
-    function nightMarkup(l) {
-        return '<svg class="nk-sticker__svg nk-sticker__night" viewBox="0 0 122 104" fill="none" focusable="false" aria-hidden="true">' +
+    function nightMarkup(l, style) {
+        return '<svg class="nk-sticker__svg nk-sticker__night" viewBox="0 0 122 104"' + at('style', style) + ' fill="none" focusable="false" aria-hidden="true">' +
             '<g' + at('transform', l.tx) + '>' +
             each(l.paths, function (t) { return '<path' + at('class', t[1]) + at('d', t[0]) + at('transform', t[2]) + '/>'; }) +
             each(l.rects, function (t) {
@@ -614,7 +651,8 @@
         var id = resolve(idOrKey);
         var extra = options && options.className ? ' ' + options.className : '';
         return '<span' + at('class', 'nk-sticker nk-sticker--' + id + extra) + at('data-nk-sticker', id) + ' aria-hidden="true">' +
-            dayMarkup(CUT[id], 'nk-stk-m' + (++maskSeq)) + nightMarkup(LINE_BY_ID[id]) + '</span>';
+            dayMarkup(CUT[id], 'nk-stk-m' + (++maskSeq), centered(CENTER[id][0], CENTER[id][1])) +
+            nightMarkup(LINE_BY_ID[id], centered(CENTER[id][2], CENTER[id][3])) + '</span>';
     }
 
     function create(idOrKey, options) {

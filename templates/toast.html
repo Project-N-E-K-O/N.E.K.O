@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/toast_window.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}"></script>
     <!-- i18next 加载器（复用 index.html 的 i18n 基础设施） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
@@ -59,6 +60,17 @@
 
         // ===== Toast API（由 preload-toast.js 注入）=====
         var api = window.nekoToastAPI;
+
+        // 记号里的字形走图标登记表（avatar-ui-icons.js）；登记表没加载到时留一个同样大的空位，提示照常弹
+        function toastIcon(name, className) {
+            if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+                return window.NekoIcons.create(name, { className: className });
+            }
+            var blank = document.createElement('span');
+            blank.className = className;
+            blank.setAttribute('aria-hidden', 'true');
+            return blank;
+        }
 
         // ===== Status Toast =====
         var statusToast = document.getElementById('status-toast');
@@ -552,9 +564,7 @@
             toast.classList.remove('is-hidden');
             toast.innerHTML = '';
 
-            var spinner = document.createElement('div');
-            spinner.className = 'voice-status-spinner';
-            spinner.setAttribute('aria-hidden', 'true');
+            var spinner = toastIcon('spinner', 'voice-status-spinner');
             var span = document.createElement('span');
             span.className = 'voice-status-label';
             span.textContent = message || '';
@@ -611,6 +621,7 @@
             var badge = document.createElement('span');
             badge.className = 'voice-status-badge';
             badge.setAttribute('aria-hidden', 'true');
+            badge.appendChild(toastIcon('check', 'nk-icon--bold'));
             var span = document.createElement('span');
             span.className = 'voice-status-label';
             span.textContent = message || translateText('app.readyToSpeak', '可以开始说话了！');
@@ -698,11 +709,8 @@
             var symbol = document.createElement('span');
             symbol.className = 'prominent-notice-symbol';
             symbol.setAttribute('aria-hidden', 'true');
-            symbol.innerHTML = '<svg class="prominent-notice-symbol__svg" viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true">'
-                + '<circle class="prominent-notice-symbol__ring" cx="12" cy="12" r="10"></circle>'
-                + '<path class="prominent-notice-symbol__stem" d="M12 7.25v6.2"></path>'
-                + '<circle class="prominent-notice-symbol__dot" cx="12" cy="16.7" r="1.15"></circle>'
-                + '</svg>';
+            // 圈是记号自己画的（样式里），里面放登记表不带圈的感叹号
+            symbol.appendChild(toastIcon('exclaim', 'nk-icon--bold'));
 
             var titleEl = document.createElement('h2');
             titleEl.id = 'prominent-notice-title';

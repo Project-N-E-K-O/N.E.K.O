@@ -1133,12 +1133,15 @@ function updateCharacterCardTagScrollControls() {
 
     const { wrapper, leftButton, rightButton } = controls;
 
-    const hasOverflow = (wrapper.scrollWidth - wrapper.clientWidth) > 2;
-    const atStart = wrapper.scrollLeft <= 2;
-    const atEnd = (wrapper.scrollLeft + wrapper.clientWidth) >= (wrapper.scrollWidth - 2);
-
+    // 放不放得下按整行算：两颗钮露着的时候，把它们占掉的宽度加回来，不然窗口拉宽以后它们收不回去
+    const takenByButtons = wrapper.parentElement.clientWidth - wrapper.offsetWidth;
+    const hasOverflow = (wrapper.scrollWidth - wrapper.clientWidth - takenByButtons) > 2;
     leftButton.classList.toggle('is-hidden', !hasOverflow);
     rightButton.classList.toggle('is-hidden', !hasOverflow);
+
+    // 钮露出来或收起以后，这一条的宽度变了，到没到头按变完的算
+    const atStart = wrapper.scrollLeft <= 2;
+    const atEnd = (wrapper.scrollLeft + wrapper.clientWidth) >= (wrapper.scrollWidth - 2);
     leftButton.disabled = !hasOverflow || atStart;
     rightButton.disabled = !hasOverflow || atEnd;
 }
@@ -1151,8 +1154,8 @@ function createCharacterCardTagScrollButton(direction) {
 
     button.type = 'button';
     button.id = isLeft ? 'character-card-tags-scroll-left' : 'character-card-tags-scroll-right';
-    button.className = 'tag-scroll-button is-hidden';
-    button.textContent = isLeft ? '<' : '>';
+    button.className = 'nk-iconbtn tag-scroll-button is-hidden';
+    if (window.NekoIcons) button.appendChild(window.NekoIcons.create(isLeft ? 'chev-left' : 'chev-right', { className: 'nk-icon--xs' }));
     button.setAttribute('data-i18n-title', labelKey);
     button.setAttribute('data-i18n-aria', labelKey);
     button.setAttribute('title', window.t ? window.t(labelKey) : fallbackLabel);

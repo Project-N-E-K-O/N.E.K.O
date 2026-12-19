@@ -120,3 +120,20 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   expect(scriptBytes).toBeLessThan(1_005_000)
   expect(stylesheetBytes).toBeLessThan(140_000)
 })
+
+test('leaves the icon motion styles out until the pointer really moves', async ({ page }) => {
+  await stubCorePluginManagerApis(page)
+  const iconMotion = () => page.evaluate(() =>
+    performance.getEntriesByType('resource').some((entry) => entry.name.includes('icon-motion')))
+
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.locator('.power-home')).toBeVisible()
+  // Chromium sends this by itself when the page is laid out under a pointer at rest
+  // (always on headless Linux), so it says nothing about the person using the page.
+  await page.locator('.power-home').dispatchEvent('pointerover')
+  await page.waitForTimeout(300)
+  expect(await iconMotion()).toBe(false)
+
+  await page.mouse.move(200, 200)
+  await expect.poll(iconMotion).toBe(true)
+})

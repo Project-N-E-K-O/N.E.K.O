@@ -389,6 +389,19 @@ jobs:
         with:
           python-version: '3.11'
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # The page loads its scripts from static/dist/app-shell, which is not in the repository.
+      - name: Build app-shell bundles
+        run: npm run build --workspace=frontend/app-shell
+
       - name: Install locked browser test dependencies
         run: |
           python - <<'PY'
@@ -520,6 +533,10 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
 
+      # The pages load scripts from static/dist/app-shell, which is not in the repository.
+      - name: Build app-shell bundles
+        run: npm run build --workspace=frontend/app-shell
+
       - name: Resolve the Playwright version used by the plugin manager
         run: |
           node -e "console.log('NEKO_TEST_PLAYWRIGHT_MODULE=' + require.resolve('@playwright/test', { paths: ['frontend/plugin-manager'] }))" >> "$GITHUB_ENV"
@@ -606,6 +623,21 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed ($LASTEXITCODE)." }
+
+      # The pages load scripts from static/dist/app-shell, which is not in the repository.
+      - name: Build app-shell bundles
+        shell: pwsh
+        run: |
+          npm run build --workspace=frontend/app-shell
+          if ($LASTEXITCODE -ne 0) { throw "App-shell build failed ($LASTEXITCODE)." }
 
       - name: Install isolated fixed Electron test runtime
         shell: pwsh

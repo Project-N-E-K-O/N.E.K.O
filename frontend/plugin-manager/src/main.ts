@@ -70,7 +70,9 @@ function mountApp() {
   // Icon motion (the 「图标动效」 section of neko-ui.css): an icon only moves the moment a control
   // it sits in is hovered, focused or pressed, so its styles wait for the first pointer move or
   // key press instead of riding on the first screen. Icons at rest look the same without them.
-  const iconMotionTriggers = ['pointerover', 'keydown'] as const
+  // Not pointerover: the browser also sends that by itself when the page is laid out under a
+  // pointer nobody moved. A touch may come without a move, hence pointerdown.
+  const iconMotionTriggers = ['pointermove', 'pointerdown', 'keydown'] as const
   const loadIconMotion = () => {
     for (const type of iconMotionTriggers) window.removeEventListener(type, loadIconMotion, true)
     void import('virtual:neko-ui-icon-motion.css').catch(error => {

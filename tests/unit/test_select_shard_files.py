@@ -331,13 +331,17 @@ def test_frontend_node_job_installs_the_jsdom_the_moved_suites_load():
 
 
 def test_frontend_jobs_install_once_at_the_root_and_cache_the_workspace_lock():
+    app_shell_page_jobs = (
+        "cat-basic-interactions-browser",
+        "agent-task-hud-motion-browser",
+        "minimized-message-bubble-browser",
+        "remote-voice-chromium",
+        "voice-readiness-electron",
+    )
     jobs_by_file = {
         "frontend-app-shell.yml": ("app-shell-checks",),
         "unit-tests.yml": ("plugin-manager-vitest", "plugin-manager-e2e", "react-neko-chat-checks"),
-        "unit-test-shards.yml": (
-            "frontend-node", "cat-basic-interactions-browser", "minimized-message-bubble-browser",
-            "remote-voice-chromium",
-        ),
+        "unit-test-shards.yml": ("frontend-node", *app_shell_page_jobs),
         "build-desktop.yml": ("build-python",),
         "build-desktop-linux.yml": ("build-python",),
     }
@@ -359,6 +363,13 @@ def test_frontend_jobs_install_once_at_the_root_and_cache_the_workspace_lock():
             assert len(installs) == 1, (file, name)
             assert not steps[installs[0]].get("working-directory")
             assert all(not step.get("working-directory") for step in steps if "npm " in step.get("run", ""))
+            if name in app_shell_page_jobs:
+                runs = [step.get("run", "") for step in steps]
+                build = next(
+                    i for i, run in enumerate(runs) if "npm run build --workspace=frontend/app-shell" in run.splitlines()
+                )
+                first_page = next(i for i, run in enumerate(runs) if "tests/frontend/" in run)
+                assert installs[0] < build < first_page, (file, name)
 
 
 def _parse_node_major(version: object) -> int:

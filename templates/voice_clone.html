@@ -246,7 +246,7 @@
             </div>
         </div>
         <div class="doubao-guide-footer">
-            <a href="https://console.volcengine.com/speech" target="_blank" rel="noopener noreferrer" class="nk-btn nk-btn--secondary doubao-guide-console-link" onclick="return openDoubaoConsoleLink(event, this)" data-i18n="voice.doubaoGuide.openConsole">打开豆包语音控制台 ↗</a>
+            <a href="https://console.volcengine.com/speech" target="_blank" rel="noopener noreferrer" class="nk-btn nk-btn--secondary doubao-guide-console-link" onclick="return openDoubaoConsoleLink(event, this)"><span data-i18n="voice.doubaoGuide.openConsole">打开豆包语音控制台</span><svg class="nk-icon" data-nk-icon="external" aria-hidden="true"></svg></a>
             <button type="button" class="nk-btn nk-btn--primary" id="doubaoGuideConfirm" onclick="closeDoubaoGuideModal(this)" data-i18n="voice.doubaoGuide.dismiss" autofocus>知道了</button>
         </div>
     </dialog>
@@ -306,7 +306,7 @@
                 <!-- 处理完成后的下载按钮 -->
                 <div id="silenceDownloadSection" class="silence-download-section" style="display: none;">
                     <div class="silence-success-msg">
-                        <span data-i18n="voice.silenceModal.trimSuccess">✅ 裁剪完成！</span>
+                        <span class="silence-success-line"><svg class="nk-icon" data-nk-icon="check-circle" aria-hidden="true"></svg><span data-i18n="voice.silenceModal.trimSuccess">裁剪完成！</span></span>
                         <span id="silenceMd5" class="silence-md5"></span>
                     </div>
                     <button class="silence-download-btn nk-btn nk-btn--secondary nk-btn--sm" id="silenceDownloadBtn" onclick="downloadTrimmedAudio()">

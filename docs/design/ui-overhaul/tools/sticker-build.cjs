@@ -4,6 +4,7 @@
  *
  *   读：frontend/shared/plugin-motifs/pluginCardMotifs.ts          （星辉 · 细线版，含内置映射）
  *       frontend/shared/plugin-motifs/pluginCardPaperCutMotifs.ts  （晴窗 · 剪纸版）
+ *       sticker-centers.json  （摆在正中时每款要挪多少，sticker-center.cjs 量出来的）
  *   写：static/neko-stickers.js  （挂 window.NekoStickers）
  *
  * 用法（在仓库根目录）：
@@ -25,6 +26,7 @@ const { pathToFileURL } = require('url');
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const SRC_DIR = path.join(ROOT, 'frontend', 'shared', 'plugin-motifs');
 const OUT = path.join(ROOT, 'static', 'neko-stickers.js');
+const CENTERS = path.join(__dirname, 'sticker-centers.json');
 
 function loadData() {
   const lineUrl = pathToFileURL(path.join(SRC_DIR, 'pluginCardMotifs.ts')).href;
@@ -82,11 +84,18 @@ function render(data) {
   if (ids.length !== cutIds.length || ids.some(function (id) { return !data.cut[id]; })) {
     throw new Error('细线版和剪纸版的款式对不上：' + ids.join(',') + ' / ' + cutIds.join(','));
   }
+  const centers = JSON.parse(fs.readFileSync(CENTERS, 'utf8'));
+  // 新加的款式还没量过：先按不挪生成（量的脚本要从生成的文件里取它来画），--check 会拦着不让漏量
+  const unmeasured = ids.filter(function (id) { return !centers[id]; });
+  const centerSrc = ids.map(function (id) {
+    const c = centers[id] || { day: [0, 0], night: [0, 0] };
+    return '        ' + lit(id) + ': ' + lit([].concat(c.day, c.night));
+  }).join(',\n');
   const lineSrc = data.line.map(function (s) { return '        ' + specBlock(s, 8); }).join(',\n');
   const cutSrc = cutIds.map(function (id) { return '        ' + lit(id) + ': ' + specBlock(data.cut[id], 8); }).join(',\n');
   const builtinSrc = Object.keys(data.builtin).map(function (k) { return '        ' + lit(k) + ': ' + lit(data.builtin[k]); }).join(',\n');
 
-  return `/**
+  const text = `/**
  * 贴纸（插件管理页卡片角上那 30 款）：原生页面用的版本。
  *
  * ⚠ 这个文件是生成的，别手改。
@@ -119,6 +128,12 @@ ${cutSrc}
     // 内置插件固定用的款式
     var BUILTIN = {
 ${builtinSrc}
+    };
+
+    // 画面在格子里本来偏右（是给卡片右上角画的）。摆在一块地方正中时（nk-sticker--stage）挪这么多才是正的：
+    // [晴窗 x, 晴窗 y, 星辉 x, 星辉 y]，格子宽、高的百分比。数是 docs/design/ui-overhaul/tools/sticker-center.cjs 量出来的
+    var CENTER = {
+${centerSrc}
     };
 
     var IDS = [];
@@ -165,11 +180,13 @@ ${builtinSrc}
 
     var maskSeq = 0;
 
+    function centered(x, y) { return '--nk-sticker-center: ' + x + '% ' + y + '%'; }
+
     // 晴窗层：结构照 PluginCardMotif.vue 的日间 <svg>
-    function dayMarkup(c, maskId) {
+    function dayMarkup(c, maskId, style) {
         var hasMask = !!((c.maskFill && c.maskFill.length) || (c.maskStrokes && c.maskStrokes.length) || (c.maskCircles && c.maskCircles.length));
         var m = function (flag) { return flag && hasMask ? at('mask', 'url(#' + maskId + ')') : ''; };
-        var s = '<svg class="nk-sticker__svg nk-sticker__day" viewBox="0 0 140 120" focusable="false" aria-hidden="true">';
+        var s = '<svg class="nk-sticker__svg nk-sticker__day" viewBox="0 0 140 120"' + at('style', style) + ' focusable="false" aria-hidden="true">';
         if (hasMask) {
             // 蒙版里的黑白只表示「挖掉」和「留下」，不是界面上的颜色
             s += '<defs><mask' + at('id', maskId) + ' maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="120">' +
@@ -198,8 +215,8 @@ ${builtinSrc}
     }
 
     // 星辉层：结构照 PluginCardMotif.vue 的夜间 <svg>
-    function nightMarkup(l) {
-        return '<svg class="nk-sticker__svg nk-sticker__night" viewBox="0 0 122 104" fill="none" focusable="false" aria-hidden="true">' +
+    function nightMarkup(l, style) {
+        return '<svg class="nk-sticker__svg nk-sticker__night" viewBox="0 0 122 104"' + at('style', style) + ' fill="none" focusable="false" aria-hidden="true">' +
             '<g' + at('transform', l.tx) + '>' +
             each(l.paths, function (t) { return '<path' + at('class', t[1]) + at('d', t[0]) + at('transform', t[2]) + '/>'; }) +
             each(l.rects, function (t) {
@@ -218,7 +235,8 @@ ${builtinSrc}
         var id = resolve(idOrKey);
         var extra = options && options.className ? ' ' + options.className : '';
         return '<span' + at('class', 'nk-sticker nk-sticker--' + id + extra) + at('data-nk-sticker', id) + ' aria-hidden="true">' +
-            dayMarkup(CUT[id], 'nk-stk-m' + (++maskSeq)) + nightMarkup(LINE_BY_ID[id]) + '</span>';
+            dayMarkup(CUT[id], 'nk-stk-m' + (++maskSeq), centered(CENTER[id][0], CENTER[id][1])) +
+            nightMarkup(LINE_BY_ID[id], centered(CENTER[id][2], CENTER[id][3])) + '</span>';
     }
 
     function create(idOrKey, options) {
@@ -238,12 +256,17 @@ ${builtinSrc}
     };
 })();
 `;
+  return { text: text, unmeasured: unmeasured };
 }
 
 function main() {
-  const out = render(loadData());
+  const built = render(loadData());
+  const out = built.text;
+  const todo = built.unmeasured.length
+    ? '这几款还没量过摆正要挪多少：' + built.unmeasured.join(',') + '。跑 sticker-center.cjs 量，再跑一次这个脚本' : '';
   const check = process.argv.includes('--check');
   if (check) {
+    if (todo) { console.error(todo); process.exit(1); }
     const cur = fs.existsSync(OUT) ? fs.readFileSync(OUT, 'utf8') : '';
     if (cur !== out) {
       console.error('static/neko-stickers.js 和生成结果不一致：重新跑 node docs/design/ui-overhaul/tools/sticker-build.cjs');
@@ -254,6 +277,7 @@ function main() {
   }
   fs.writeFileSync(OUT, out);
   console.log('写好了 ' + path.relative(ROOT, OUT) + '（' + Buffer.byteLength(out) + ' 字节）');
+  if (todo) console.log(todo);
 }
 
 main();

@@ -1610,8 +1610,8 @@
         "asrSlotCustom": "自訂端點",
         "voiceRecognitionNativeCoreHint": "免費線路用不上這幾項",
         "voiceRecognitionUnavailable": "獨立語音辨識無法使用，本次語音輸入已停止",
-        "voiceRecognitionStatusReady": "● 目前運作正常",
-        "voiceRecognitionSettingsPending": "◐ 設定將於下次語音會話生效",
+        "voiceRecognitionStatusReady": "目前運作正常",
+        "voiceRecognitionSettingsPending": "設定將於下次語音會話生效",
         "voiceResourceOptimization": "智慧資源最佳化",
         "voiceResourceOptimizationHintOn": "閒置時減少連線和音訊上傳",
         "voiceResourceOptimizationHintOff": "一直連著辨識，更耗流量和資源",
@@ -1863,7 +1863,7 @@
                 "poke": "想換線路，點下面的卡片就行"
             }
         },
-        "pluginApiSettings": "Plugin API 設定 ↗",
+        "pluginApiSettings": "Plugin API 設定",
         "settingsTitle": "API Key 設置 - Project Lanlan",
         "quickStart": "快速開始",
         "openExternalLinkFailed": "無法在預設瀏覽器中開啟連結。",
@@ -2136,9 +2136,9 @@
         "enableCustomApiNote": "開啟後，下方單獨指定的功能會覆蓋語音模型供應商和通用模型供應商的對應設定",
         "clearCustomApi": "清空單獨指定的模型",
         "clearCustomApiConfirm": "確定要清空所有按功能單獨指定的模型嗎？這會清除這裡填寫的所有 API Key、模型 ID、URL，並取消勾選 GPT-SoVITS。",
-        "clearCustomApiConfirmTitle": "⚠️ 確認清空",
+        "clearCustomApiConfirmTitle": "確認清空",
         "clearCustomApiConfirmBtn": "確認清空",
-        "clearCustomApiSaveHint": "⚠ 此操作僅清空頁面上的配置內容，保存清空結果仍需點擊下方的「保存設置」按鈕。",
+        "clearCustomApiSaveHint": "此操作僅清空頁面上的配置內容，保存清空結果仍需點擊下方的「保存設置」按鈕。",
         "clearCustomApiSuccess": "單獨指定的模型已清空，請點擊「保存設置」以保存變更",
         "loadProvidersFailed": "加載API服務商選項失敗，請刷新頁面重試",
         "saveFailed": "保存失敗: {{error}}",
@@ -2407,7 +2407,6 @@
         "loadError": "錯誤: {{error}}",
         "parameterEditor": {
             "title": "捏臉",
-            "backToMain": "← 返回L2D設置",
             "backToL2DManager": "返回",
             "selectModel": "選擇模型",
             "loading": "加載中...",
@@ -2672,7 +2671,7 @@
             "step1": "開啟火山引擎豆包語音主控台，開通「聲音復刻」服務。",
             "step2": "在主控台完成一次聲音復刻，複製分配到的 S_ 開頭 Speaker ID（如 S_xeC2CDp72）。",
             "step3": "將該 ID 填回本頁並上傳參考音訊，提交後會覆蓋更新該音色。",
-            "openConsole": "開啟豆包語音主控台 ↗",
+            "openConsole": "開啟豆包語音主控台",
             "dismiss": "知道了"
         },
         "register": "注冊音色",
@@ -2798,7 +2797,7 @@
             "trimming": "裁剪中...",
             "done": "完成",
             "cancelled": "已取消",
-            "trimSuccess": "✅ 裁剪完成！",
+            "trimSuccess": "裁剪完成！",
             "downloadTrimmed": "下載已處理音訊",
             "useTrimmed": "使用智慧裁剪音訊",
             "useOriginal": "上傳原音訊",
@@ -3902,7 +3901,7 @@
         "moliliParseFailed": "Molili 歸檔解析失敗: {{error}}",
         "moliliDialogTitle": "匯入 Molili 角色",
         "moliliDetected":  "偵測到角色「{{name}}」· 記憶 {{memory}} 條",
-                        "moliliWarnings": "⚠ 偵測到 {{count}} 條可疑指令模式，確認匯入即代表知悉",
+                        "moliliWarnings": "偵測到 {{count}} 條可疑指令模式，確認匯入即代表知悉",
         "moliliCreateNew": "新建角色：",
         "moliliImportExisting": "匯入到現有角色：",
         "moliliLoadingCharacters": "載入中...",
@@ -4007,7 +4006,7 @@
         "aiCompanionSend": "發送",
         "aiCompanionGreeting": "喵～我是設定捏人助手，先告訴我你想要一隻什麼樣的貓娘呀？一句話描述就好，我會再問幾個細節，然後幫你把整張卡寫好喵。",
         "aiCompanionDesignGreeting": "喵～我是設定捏人助手。看到你這隻貓娘已經有點雛形啦，我先看看你已經填了什麼：",
-        "aiCompanionDesignAsk": "想讓我幫你做點啥呢？直接告訴我就行（比如「讓她更傲嬌一點」、「招牌台詞換一句」），也可以點下面的「🔍 幫我審一下」讓我整體看看~",
+        "aiCompanionDesignAsk": "想讓我幫你做點啥呢？直接告訴我就行（比如「讓她更傲嬌一點」、「招牌台詞換一句」），也可以點下面的「幫我審一下」讓我整體看看~",
         "aiCompanionDesignMore": "…（還有 {{n}} 項）",
         "aiCompanionGenerating": "正在幫你寫草稿…",
         "aiCompanionEmptyDraft": "草稿空空的喵，我們再聊幾句吧～",
@@ -4015,20 +4014,20 @@
         "aiCompanionDraftReady": "草稿寫好啦，已經填進表單了喵～你隨時改、隨時跟我說要調啥都行：",
         "aiCompanionAppliedPrefix": "已套用：",
         "aiCompanionSkipped": "未匹配/已保留",
-        "aiCompanionFormGone": "⚠ 角色表單不在螢幕上了，沒法套用。請重新打開這隻貓娘的詳情面板再試。",
-        "aiCompanionNewCardSaveHint": "💡 新卡片要先點一下下面的 Save 才能讓我自動儲存，現在欄位都已經寫進表單了喵～",
-        "aiCompanionSaveInProgress": "⏳ 正在儲存這張新卡，存好了我再幫你改喵～稍等一下再發一次吧。",
-        "aiCompanionAutoSaveFailed": "⚠ 自動儲存失敗了喵——表單裡的欄位已經寫好，請看下彈出的錯誤提示再手動點 Save 重試。",
-        "aiCompanionDraftUpdated": "✎ 改寫",
-        "aiCompanionDraftCreated": "+ 新增",
-        "aiCompanionDraftSkipped": "⤬ 跳過",
+        "aiCompanionFormGone": "角色表單不在螢幕上了，沒法套用。請重新打開這隻貓娘的詳情面板再試。",
+        "aiCompanionNewCardSaveHint": "新卡片要先點一下下面的 Save 才能讓我自動儲存，現在欄位都已經寫進表單了喵～",
+        "aiCompanionSaveInProgress": "正在儲存這張新卡，存好了我再幫你改喵～稍等一下再發一次吧。",
+        "aiCompanionAutoSaveFailed": "自動儲存失敗了喵——表單裡的欄位已經寫好，請看下彈出的錯誤提示再手動點 Save 重試。",
+        "aiCompanionDraftUpdated": "改寫",
+        "aiCompanionDraftCreated": "新增",
+        "aiCompanionDraftSkipped": "跳過",
         "aiCompanionUserEdited": "你剛改了",
         "aiCompanionInlineCustom": "或者自己填一個…",
-        "aiCompanionQuickAdvice": "💡 給點建議",
+        "aiCompanionQuickAdvice": "給點建議",
         "aiCompanionQuickAdviceMsg": "看一下目前的角色設定，給我幾條具體的改進建議吧。",
-        "aiCompanionQuickCheck": "🔍 幫我審一下",
+        "aiCompanionQuickCheck": "幫我審一下",
         "aiCompanionQuickCheckMsg": "審一下角色設定有沒有矛盾、空泛或者重複的地方，並提出修改方案。",
-        "aiCompanionQuickRegen": "🎲 重寫整張卡",
+        "aiCompanionQuickRegen": "重寫整張卡",
         "aiCompanionQuickRegenMsg": "把所有可見欄位都按原本的角色定位重新寫一遍。",
         "aiCompanionSeedDescribe": "基於這段描述生成貓娘卡：",
         "aiCompanionSeedGenerated": "已生成並填入表單：",
@@ -4575,7 +4574,7 @@
     "galMediaConsentIntro": "這場演出可以自己生成畫面和配樂，要開啟嗎？",
     "galImageConsent": "- 背景和插圖：場景描述和台詞會傳送到「API 設定」裡填的圖像服務，可能按張收費。每張圖最多請求兩次（第一次沒通過品質檢查時重畫一次）。對話模型也會在每張背景前先寫一段場景描述（每個場景最多嘗試 3 次），每張插圖另呼叫 1 次寫提示詞；被限流時會自動重試。",
     "galMusicConsent": "- 場景配樂：由作曲外掛在這台電腦上生成（每首會佔用顯示卡和大量記憶體幾分鐘）。生成前會先讓你的對話模型寫一段簡短的場景描述（每個場景最多嘗試 3 次，被限流時會自動重試）。",
-    "galMediaConsentLater": "演出中隨時可以點 ✕ 旁邊的 ⚙ 按鈕修改。",
+    "galMediaConsentLater": "演出中隨時可以點關閉按鈕旁邊的「畫面和配樂」按鈕修改。",
     "galMediaConsentYes": "開啟",
     "galMediaConsentNo": "暫不",
     "galSourcesButton": "畫面和配樂",
@@ -6064,91 +6063,91 @@
     "tutorial": {
         "homeInteractionLocked": "新手引導進行中，請先依照引導完成目前步驟",
         "step1": {
-            "title": "👋 歡迎來到 N.E.K.O",
+            "title": "歡迎來到 N.E.K.O",
             "desc": "這是妳的貓娘！接下來我會帶妳熟悉各項功能~"
         },
         "step1a": {
-            "title": "🎭 點擊體驗表情動作",
+            "title": "點擊體驗表情動作",
             "desc": "試試點擊貓娘吧！每次點擊都會觸發不同的表情和動作變化。體驗完後點擊「下一步」繼續~"
         },
         "step1b": {
-            "title": "🖱️ 拖曳與縮放",
+            "title": "拖曳與縮放",
             "desc": "妳可以拖曳貓娘移動位置，也可以用<strong>滑鼠滾輪</strong>放大縮小，試試看吧~"
         },
         "step1c": {
-            "title": "🔒 鎖定貓娘",
+            "title": "鎖定貓娘",
             "desc": "點擊這個鎖可以鎖定貓娘位置，防止誤觸移動。鎖定後周圍的浮動工具欄也不會再出現。再次點擊可以解鎖~"
         },
         "step2": {
-            "title": "💬 對話區域",
+            "title": "對話區域",
             "desc": "在這裡和貓娘進行文字對話。輸入想法她會給妳有趣的回應~"
         },
         "step3": {
-            "title": "✍️ 輸入框",
+            "title": "輸入框",
             "desc": "輸入妳想說的話。Enter 發送，Shift+Enter 換行。也可以點擊按鈕發送截圖~"
         },
         "step4": {
-            "title": "🎮 快速操作",
+            "title": "快速操作",
             "desc": "左邊發送按鈕，右邊截圖按鈕。分享截圖給貓娘，她會幫妳分析~"
         },
         "step5": {
-            "title": "🎛️ 浮動工具欄",
+            "title": "浮動工具欄",
             "desc": "浮動工具欄包含多個實用功能按鈕。讓我為妳逐一介紹~"
         },
         "step6": {
-            "title": "🎤 語音聊天",
+            "title": "語音聊天",
             "desc": "開啟語音聊天，貓娘通過語音識別理解妳的話語~"
         },
         "step7": {
-            "title": "🖥️ 屏幕分享",
+            "title": "屏幕分享",
             "desc": "開啟後會持續地將螢幕分享給貓娘，只能在語音對話期間使用~"
         },
         "step8": {
-            "title": "🔨 喵能力",
+            "title": "喵能力",
             "desc": "打開喵能力面板，使用鍵鼠控制、瀏覽器控制和用戶插件等功能。讓貓娘使用妳的電腦、幫妳工作、陪妳遊戲~"
         },
         "step9": {
-            "title": "💤 休息一下",
+            "title": "休息一下",
             "desc": "讓貓娘暫時離開並隱藏界面。需要時可點擊\"請她回來\"恢復~ <strong>當她出現問題時，讓她離開休息一會兒，往往能解決問題。</strong>"
         },
         "step10": {
-            "title": "⚙️ 設置",
+            "title": "設置",
             "desc": "打開設置面板。下面會依次介紹設置裡的各個項目~"
         },
         "step13": {
-            "title": "💬 主動搭話",
+            "title": "主動搭話",
             "desc": "開啟後貓娘會主動發起對話，頻率可在此調整~"
         },
         "step14": {
-            "title": "🔒 隱私模式",
+            "title": "隱私模式",
             "desc": "關閉隱私模式後，貓娘會時不時自己看一眼你的螢幕，與語音對話中即時傳輸的螢幕分享不同。間隔可在此調整~"
         },
         "step15": {
-            "title": "👤 角色管理",
+            "title": "角色管理",
             "desc": "調整貓娘的性格、形象、聲音等~"
         },
         "step16": {
-            "title": "🔑 API 密鑰",
+            "title": "API 密鑰",
             "desc": "配置 AI 服務的 API 密鑰，這是和貓娘互動的必要配置~"
         },
         "step17": {
-            "title": "🧠 記憶瀏覽",
+            "title": "記憶瀏覽",
             "desc": "查看與管理貓娘的記憶內容~"
         },
         "step18": {
-            "title": "🛠️ 角色卡管理",
+            "title": "角色卡管理",
             "desc": "進入角色卡管理頁面，管理角色卡的匯入、匯出與設定~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 選單列圖示位置",
+                    "title": "選單列圖示位置",
                     "desc": "N.E.K.O 的圖示位於螢幕頂部的 macOS 選單列。",
                     "note": "在頂部選單列找到圖中的 N.E.K.O 圖示。",
                     "alt": "macOS 選單列圖示與選單示意圖"
                 },
                 "menu": {
-                    "title": "📋 選單列選單",
+                    "title": "選單列選單",
                     "desc": "點擊選單列中的 N.E.K.O 圖示即可開啟選單。以下是一些常用功能："
                 },
                 "exitDesc": "若要關閉 N.E.K.O，可從選單列選單中選擇結束。"
@@ -6156,17 +6155,17 @@
             "settings": "設定",
             "settingsDesc": "開啟設定，調整 N.E.K.O 的使用偏好~",
             "location": {
-                "title": "📍 托盤圖示位置",
+                "title": "托盤圖示位置",
                 "desc": "N.E.K.O 的圖示會出現在螢幕右下角的系統托盤裡，點一下就能找到它。",
                 "note": "如果看不到，可以先展開托盤的小箭頭，查看全部圖示。",
                 "alt": "系統托盤位置示意圖"
             },
             "menu": {
-                "title": "📋 托盤菜單",
+                "title": "托盤菜單",
                 "desc": "右鍵點擊系統托盤（見上一步提示）中的 N.E.K.O 圖示即可打開菜單。以下是一些常用功能："
             },
             "reset": {
-                "title": "🔄 重置角色位置",
+                "title": "重置角色位置",
                 "desc": "如果貓娘被拖到螢幕外或位置不理想，點擊這個選項可以讓她回到默認位置~"
             },
             "switchMode": "切換桌面/移動模式",
@@ -6174,12 +6173,12 @@
             "autoLaunch": "開機自啟動",
             "hotkey": "快捷鍵設置",
             "feedback": {
-                "title": "📤 上傳日誌",
+                "title": "上傳日誌",
                 "desc": "遇到問題或有好的建議？點這裡上傳日誌提交反饋~"
             },
             "exit": "結束",
             "complete": {
-                "title": "🎉 引導完成！",
+                "title": "引導完成！",
                 "desc": "恭喜妳完成了所有引導！現在妳已經了解了 N.E.K.O 的主要功能。開始享受和貓娘的互動吧！如需重新查看引導，可以在設置中點擊「重置引導」~"
             },
             "resetPosition": "重置角色位置",
@@ -6192,280 +6191,280 @@
             "uploadLogs": "上傳日誌",
             "exitDesc": "關閉 N.E.K.O。托盤菜單是退出應用的主要方式~"
         },
-        "completed": "✨ 引導完成！祝妳使用愉快~",
+        "completed": "引導完成！祝妳使用愉快~",
         "resetHint": {
-            "title": "✨ 引導完成",
+            "title": "引導完成",
             "desc": "如果想再次查看引導，可以前往「記憶瀏覽」頁面，在「新手引導」區域重置。"
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 選擇模型類型",
+                    "title": "選擇模型類型",
                     "desc": "首先選擇妳要使用的模型類型：Live2D（2D 動畫）或 VRM（3D 模型）。"
                 },
                 "step2": {
-                    "title": "📤 上傳模型",
+                    "title": "上傳模型",
                     "desc": "點擊這裡上傳妳的模型文件。支持 Live2D 和 VRM 格式。"
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 選擇 Live2D 模型",
+                    "title": "選擇 Live2D 模型",
                     "desc": "從已上傳的 Live2D 模型中選擇要使用的模型。"
                 },
                 "step2": {
-                    "title": "💃 選擇動作",
+                    "title": "選擇動作",
                     "desc": "為 Live2D 模型選擇動作。點擊\"播放動作\"按鈕可以預覽效果。"
                 },
                 "step3": {
-                    "title": "😊 選擇表情",
+                    "title": "選擇表情",
                     "desc": "為 Live2D 模型選擇表情。可以設置常駐表情讓模型保持該表情。"
                 },
                 "step4": {
-                    "title": "🧷 常駐表情",
+                    "title": "常駐表情",
                     "desc": "選擇一個常駐表情，讓模型持續保持該表情，直到妳再次更改。"
                 },
                 "step5": {
-                    "title": "😄 情感配置",
+                    "title": "情感配置",
                     "desc": "進入前請先選擇一個模型。點擊這裡配置 Live2D 模型的情感表現，可為不同的情感設置對應的表情和動作組合。"
                 },
                 "step6": {
-                    "title": "✨ 捏臉系統",
+                    "title": "捏臉系統",
                     "desc": "點擊這裡進入捏臉系統，可以精細調整 Live2D 模型的面部參數，打造獨特的貓娘形象。"
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 選擇 VRM 模型",
+                    "title": "選擇 VRM 模型",
                     "desc": "從已上傳的 VRM 模型中選擇要使用的 3D 模型。"
                 },
                 "step2": {
-                    "title": "💃 選擇動畫",
+                    "title": "選擇動畫",
                     "desc": "為 VRM 模型選擇動畫。VRM 支持更豐富的 3D 動畫效果。"
                 },
                 "step3": {
-                    "title": "▶️ 播放動畫",
+                    "title": "播放動畫",
                     "desc": "點擊這個按鈕可以預覽選中的 VRM 動畫效果。"
                 },
                 "step4": {
-                    "title": "😊 選擇表情",
+                    "title": "選擇表情",
                     "desc": "為 VRM 模型選擇表情。VRM 模型支持多種面部表情。"
                 },
                 "step5": {
-                    "title": "💡 光照系統",
+                    "title": "光照系統",
                     "desc": "VRM 模型支持專業的 3D 光照系統。妳可以調整環境光、主光源、補光和輪廓光，打造完美的視覺效果。"
                 },
                 "step6": {
-                    "title": "🌟 環境光",
+                    "title": "環境光",
                     "desc": "調整環境光強度。環境光影響整體亮度，數值越高模型越亮。"
                 },
                 "step7": {
-                    "title": "☀️ 主光源",
+                    "title": "主光源",
                     "desc": "調整主光源強度。主光源是主要的照明來源，影響模型的明暗對比。"
                 },
                 "step8": {
-                    "title": "🌞 曝光",
+                    "title": "曝光",
                     "desc": "調整整體曝光強度。數值越高整體越亮，越低則更暗更有對比。"
                 },
                 "step9": {
-                    "title": "🎞️ 色調映射",
+                    "title": "色調映射",
                     "desc": "選擇不同的色調映射算法，決定畫面亮部和暗部的呈現風格。"
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 選擇 MMD 模型",
+                    "title": "選擇 MMD 模型",
                     "desc": "在 3D模型（MMD）模式下從這裡選擇要使用的模型。MMD 與 VRM 共用同一模型列表。"
                 },
                 "step2": {
-                    "title": "💃 VMD 動畫",
+                    "title": "VMD 動畫",
                     "desc": "為 MMD 模型選擇 VMD 動作。也可使用「匯入 VMD 動畫」新增自訂動作檔案。"
                 },
                 "step3": {
-                    "title": "🌟 MMD 光照",
+                    "title": "MMD 光照",
                     "desc": "在「MMD 模型設定」中調節環境光、主光源、曝光與色調映射等，控制 3D 畫面效果。"
                 },
                 "step4": {
-                    "title": "😄 情感配置",
+                    "title": "情感配置",
                     "desc": "先選好模型後，可由此進入情感配置。3D模型下 MMD 與 VRM 共用此入口，與 Live2D 的「情感配置」不是同一個按鈕。"
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 選擇模型",
+                "title": "選擇模型",
                 "desc": "首先選擇要編輯的 Live2D 模型。只有選擇了模型後，才能調整參數。"
             },
             "step2": {
-                "title": "🎨 參數列表",
+                "title": "參數列表",
                 "desc": "這裡顯示了模型的所有可調參數。每個參數控制模型的不同部分，如眼睛大小、嘴巴形狀、頭部角度等。"
             },
             "step3": {
-                "title": "👁️ 實時預覽",
+                "title": "實時預覽",
                 "desc": "左側是實時預覽區域。調整參數時，可以立即看到模型的變化效果。"
             },
             "step4": {
-                "title": "🔄 重置所有參數",
+                "title": "重置所有參數",
                 "desc": "點擊這個按鈕可以將所有參數重置為默認值。如果調整效果不滿意，可以用這個功能重新開始。"
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 選擇模型",
+                "title": "選擇模型",
                 "desc": "首先選擇要配置情感的 Live2D 模型。每個模型可以有獨立的情感配置。選好模型後才能進入下一步。"
             },
             "step_pick": {
-                "title": "👇 選擇一個模型",
+                "title": "選擇一個模型",
                 "desc": "從下拉列表中點擊選擇一個模型。選好模型後才能進入下一步。"
             },
             "step2": {
-                "title": "😊 情感配置區域",
+                "title": "情感配置區域",
                 "desc": "這裡可以為不同的情感（如開心、悲傷、生氣等）配置對應的表情和動作組合。貓娘會根據對話內容自動切換情感表現。"
             },
             "step3": {
-                "title": "🔄 重置配置",
+                "title": "重置配置",
                 "desc": "點擊這個按鈕可以將情感配置重置為默認值。"
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 我的檔案",
+                "title": "我的檔案",
                 "desc": "這是您的檔案。檔案名是必填項，其他資訊（性別、暱稱等）都是可選的。這些資訊會影響貓娘對您的稱呼和態度。"
             },
             "step2": {
-                "title": "📝 設置檔案名",
+                "title": "設置檔案名",
                 "desc": "輸入妳的名字或昵稱。貓娘會用這個名字來稱呼妳。最多 60 個字符。"
             },
             "step3": {
-                "title": "👥 性別設定",
+                "title": "性別設定",
                 "desc": "這是可選項。妳可以輸入妳的性別或其他相關信息。這會影響貓娘對妳的稱呼方式。"
             },
             "step4": {
-                "title": "💬 昵稱設定",
+                "title": "昵稱設定",
                 "desc": "這是可選項。妳可以為自己設置一個昵稱。貓娘可能會用這個昵稱來稱呼妳。"
             },
             "step5": {
-                "title": "🔑 API Key 設置",
+                "title": "API Key 設置",
                 "desc": "點擊這裡配置 AI 服務的 API Key。這是貓娘能夠進行對話的必要配置。"
             },
             "step6": {
-                "title": "🐱 貓娘檔案",
+                "title": "貓娘檔案",
                 "desc": "這裡可以創建和管理多個貓娘角色。每個角色都有獨特的性格、Live2D 形象和語音設定。妳可以在不同的角色之間切換。"
             },
             "step7": {
-                "title": "➕ 新增貓娘",
+                "title": "新增貓娘",
                 "desc": "點擊這個按鈕創建一個新的貓娘角色。妳可以為她設置名字、性格、形象和語音。每個角色都是獨立的，有自己的記憶和性格。"
             },
             "step8": {
-                "title": "📋 貓娘卡片",
+                "title": "貓娘卡片",
                 "desc": "點擊貓娘名稱可以展開或折疊詳細信息。每個貓娘都有獨立的設定，包括基礎信息和進階配置。"
             },
             "step9": {
-                "title": "📝 貓娘檔案名",
+                "title": "貓娘檔案名",
                 "desc": "這是貓娘的名字，也是她的唯一標識。創建後可以通過\"修改名稱\"按鈕來更改。"
             },
             "step10": {
-                "title": "✨ 自定義屬性",
+                "title": "自定義屬性",
                 "desc": "這些是貓娘的性格設定字段，如性格、背景、愛好、口頭禪等。妳可以自由添加和編輯這些屬性，讓每個貓娘都有獨特的個性。"
             },
             "step11": {
-                "title": "🔄 切換貓娘",
+                "title": "切換貓娘",
                 "desc": "點擊此按鈕可以將這個貓娘設為當前活躍角色。切換後，主頁和對話界面會使用該角色的形象和性格。"
             },
             "step12": {
-                "title": "⚙️ 進階設定",
+                "title": "進階設定",
                 "desc": "點擊展開進階設定，可以配置 Live2D 模型、語音 ID、以及添加自定義性格屬性（如性格、愛好、口頭禪等）。"
             },
             "step13": {
-                "title": "🎨 模型設定",
+                "title": "模型設定",
                 "desc": "點擊此鏈接可以選擇或更換貓娘的 Live2D 形象或 VRM 模型。不同的模型會帶來不同的視覺體驗。"
             },
             "step14": {
-                "title": "🎤 語音設定",
+                "title": "語音設定",
                 "desc": "選擇貓娘的語音角色。不同的 voice_id 對應不同的聲音特徵，讓妳的貓娘擁有獨特的聲音。"
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 新手推薦",
+                "title": "新手推薦",
                 "desc": "如果妳還沒有 API Key，可以直接選擇\"免費版\"開始使用，無需註冊任何賬號！"
             },
             "step2": {
-                "title": "🔑 語音模型供應商",
+                "title": "語音模型供應商",
                 "desc": "這是最重要的設定。語音模型供應商負責語音對話。"
             },
             "step3": {
-                "title": "📝 語音模型 API Key",
+                "title": "語音模型 API Key",
                 "desc": "將妳選擇的 API 服務商的 API Key 粘貼到這裡。如果選擇了免費版，這個字段可以留空。"
             },
             "step4": {
-                "title": "⚙️ 高級選項",
+                "title": "高級選項",
                 "desc": "點擊這裡展開高級選項。高級選項包括通用模型供應商和「按功能單獨指定模型」。"
             },
             "step5": {
-                "title": "🔧 通用模型供應商",
+                "title": "通用模型供應商",
                 "desc": "通用模型供應商負責聊天、記憶整理和使魔。\n\n• 免費版：免費，無需 API Key，有使用限額\n• 阿里：推薦選擇，功能最全面\n• 矽基流動：性價比高，支援使魔\n• OpenAI：記憶整理能力強\n\n注意：自訂語音（聲音克隆）只需在管理簿儲存相應服務商的 Key 即可啟用，無需切換語音模型供應商或通用模型供應商。"
             },
             "step6": {
-                "title": "🔑 通用模型 API Key",
+                "title": "通用模型 API Key",
                 "desc": "請在這裡填寫所選通用模型供應商的 Key。只有通用模型和語音模型選的是同一家服務商時，留空才會沿用語音模型供應商的 Key；選了不同的服務商（包括矽基流動、DeepSeek 這類只做通用模型的），必須單獨填寫。"
             },
             "step7": {
-                "title": "🔧 按功能單獨指定模型（進階）",
+                "title": "按功能單獨指定模型（進階）",
                 "desc": "點擊這裡展開「按功能單獨指定模型」。如果您想讓某個功能改用自己的 API 伺服器或其他相容的服務，可以在這裡設定。"
             },
             "step8": {
-                "title": "✅ 開啟按功能單獨指定模型",
+                "title": "開啟按功能單獨指定模型",
                 "desc": "勾選這個選項即可開啟。開啟後，您可以為聊天、記憶、辨識等不同功能分別指定模型。"
             },
             "step9": {
-                "title": "📝 記憶整理（大模型）",
+                "title": "記憶整理（大模型）",
                 "desc": "記憶整理模型負責整理她的記憶：壓縮聊天記錄、提取事實、反思，以及複核人設和記憶。妳可以為它配置獨立的 API 服務。"
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ 重要提示",
+                "title": "重要提示",
                 "desc": "語音克隆功能需要配置對應服務商的 API Key。請在 API 密鑰設定頁中保存所需的 API Key。"
             },
             "step2": {
-                "title": "🌍 選擇參考音頻語言",
+                "title": "選擇參考音頻語言",
                 "desc": "選擇妳上傳的音頻文件的語言。這幫助系統更準確地識別和克隆聲音特徵。"
             },
             "step3": {
-                "title": "🏷️ 自定義前綴",
+                "title": "自定義前綴",
                 "desc": "輸入一個 10 字符以內的前綴（只能用數字和英文字母）。這個前綴會作為克隆音色的標識。"
             },
             "step4": {
-                "title": "✨ 註冊音色",
+                "title": "註冊音色",
                 "desc": "點擊這個按鈕開始克隆妳的音色。系統會處理音頻並生成一個獨特的音色 ID。"
             },
             "step5": {
-                "title": "📋 已註冊音色列表",
+                "title": "已註冊音色列表",
                 "desc": "這裡顯示所有已成功克隆的音色。妳可以在角色管理中選擇這些音色來為貓娘配音。"
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 訂閱內容列表",
+                "title": "訂閱內容列表",
                 "desc": "這裡顯示所有妳已訂閱的 Steam Workshop 內容。點擊卡片可以查看詳情或進行操作。"
             },
             "step2": {
-                "title": "💡 使用提示",
+                "title": "使用提示",
                 "desc": "如果妳想使用 Steam Workshop 中的語音音色，需要前往 Live2D 設置頁面手動註冊。"
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 角色記憶庫",
+                "title": "角色記憶庫",
                 "desc": "選擇一個角色，查看她儲存的記憶。"
             },
             "step2": {
-                "title": "📝 瀏覽與校對記憶",
+                "title": "瀏覽與校對記憶",
                 "desc": "在這裡瀏覽和校對近期記憶與摘要，幫助減少重複和認知錯誤。"
             },
             "step3": {
-                "title": "🧰 功能區",
+                "title": "功能區",
                 "desc": "這裡集中提供新手引導、日誌匯出和記憶設定，可依需要查看教學、排查問題或調整記憶功能。"
             }
         },
@@ -6478,7 +6477,7 @@
             "skipWithEsc": "跳過(ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 開始新手引導",
+            "title": "開始新手引導",
             "desc": "為了獲得最佳的引導體驗，建議進入全螢幕模式。\n全螢幕模式下，引導內容會更清晰，不會被其他元素遮擋。",
             "enterFullscreen": "進入全螢幕引導"
         },
@@ -7072,8 +7071,8 @@
             }
         },
         "status": {
-            "active": "● 已就緒",
-            "inactive": "○ 未配置",
+            "active": "已就緒",
+            "inactive": "未配置",
             "expired": "已失效",
             "invalid": "憑證損壞"
         },
@@ -7225,8 +7224,8 @@
         "idleRestoreFailed": "恢復待機動畫失敗",
         "btnNotFoundGiveUp": "點歌台按鈕在重試後仍未找到，放棄綁定",
         "minimizeBtnNotFoundGiveUp": "最小化按鈕在重試後仍未找到，放棄監聽",
-        "noticeDance": "💃 伴舞服務目前僅在載入 3D 模型（MMD / VRM）時可用，後續會增加更多互動",
-        "noticeMusic": "⚠️ 目前歌曲僅供測試，後續版本將清除版權音樂，請自行匯入",
+        "noticeDance": "伴舞服務目前僅在載入 3D 模型（MMD / VRM）時可用，後續會增加更多互動",
+        "noticeMusic": "目前歌曲僅供測試，後續版本將清除版權音樂，請自行匯入",
         "manager": "管理器",
         "managerTitle": "管理器",
         "songs": "歌曲",

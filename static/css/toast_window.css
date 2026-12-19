@@ -314,36 +314,34 @@ body {
   animation: toast-voice-clip-out var(--nk-t-fast) var(--nk-ease) forwards;
 }
 
+/* 转圈：登记表 spinner，整颗匀速转，颜色跟文字。24px 的格子里圆弧本身是 18px；
+   四边各收回 3px 的空边，排版上占的还是 18px，提示条的宽高不变 */
 .voice-status-spinner {
-  width: 18px;
-  height: 18px;
+  display: block;
+  width: 24px;
+  height: 24px;
+  margin: -3px;
   flex: none;
-  border-radius: 50%;
-  border: 2px solid var(--nk-groove);
-  border-top-color: var(--nk-primary);
   animation: toast-spin 0.9s linear infinite;
 }
 
 .voice-status-badge {
-  position: relative;
   width: 24px;
   height: 24px;
   flex: none;
   border-radius: 50%;
   background: var(--nk-ok-soft);
   color: var(--nk-ok);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
 }
 
-.voice-status-badge::before {
-  content: "";
-  width: 10px;
-  height: 6px;
-  border-left: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
-  transform: translateY(-1px) rotate(-45deg);
+/* 圆底记号里的字形（登记表 check、exclaim，线宽由 nk-icon--bold 给） */
+.voice-status-badge > .nk-icon,
+.prominent-notice-symbol > .nk-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .voice-status-label {
@@ -479,36 +477,16 @@ body {
 .prominent-notice-symbol {
   width: 24px;
   height: 24px;
+  box-sizing: border-box;
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
+  border: var(--nk-stroke) solid var(--toast-symbol-ring-stroke);
+  border-radius: 50%;
+  background: var(--toast-symbol-ring-bg);
   color: var(--toast-symbol-ink);
   user-select: none;
   pointer-events: none;
-}
-
-.prominent-notice-symbol__svg {
-  width: 24px;
-  height: 24px;
-  display: block;
-  overflow: visible;
-}
-
-.prominent-notice-symbol__ring {
-  fill: var(--toast-symbol-ring-bg);
-  stroke: var(--toast-symbol-ring-stroke);
-  stroke-width: 1.5;
-}
-
-.prominent-notice-symbol__stem {
-  stroke: currentColor;
-  stroke-width: 1.85;
-  stroke-linecap: round;
-}
-
-.prominent-notice-symbol__dot {
-  fill: currentColor;
 }
 
 .prominent-notice-title {

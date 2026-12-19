@@ -370,9 +370,11 @@ export function init(): void {
         dialog.setAttribute('aria-labelledby', 'chat-sync-title');
         var header = document.createElement('div');
         header.className = 'chat-sync-dialog-header';
-        var icon = document.createElement('img');
-        icon.src = '/static/icons/set_on.png';
-        icon.alt = '';
+        // Icons are registry placeholders, filled at the end of this function; a registry
+        // that loads later fills every placeholder already in the document by itself.
+        var icon = document.createElement('span');
+        icon.className = 'chat-sync-dialog-mark';
+        icon.innerHTML = '<svg class="nk-icon nk-icon--lg" data-nk-icon="gear" data-nk-entry aria-hidden="true"></svg>';
         header.appendChild(icon);
         var title = document.createElement('h2');
         title.id = 'chat-sync-title';
@@ -382,10 +384,7 @@ export function init(): void {
         close.type = 'button';
         close.className = 'chat-sync-close';
         close.setAttribute('aria-label', text('close'));
-        var closeIcon = document.createElement('img');
-        closeIcon.src = '/static/icons/close_button.png';
-        closeIcon.alt = '';
-        close.appendChild(closeIcon);
+        close.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
         close.addEventListener('click', function () { dialog.close(); });
         header.appendChild(close);
         dialog.appendChild(header);
@@ -405,7 +404,8 @@ export function init(): void {
         var helpButton = document.createElement('button');
         helpButton.type = 'button';
         helpButton.className = 'chat-sync-help-button';
-        helpButton.textContent = '?';
+        // The button draws its own circle, so the glyph is the bare question mark.
+        helpButton.innerHTML = '<svg class="nk-icon nk-icon--sm nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg>';
         helpButton.setAttribute('aria-label', text('recoverWriterHelp'));
         helpButton.setAttribute('aria-describedby', 'chat-sync-recovery-tooltip');
         help.appendChild(helpButton);
@@ -428,6 +428,7 @@ export function init(): void {
             settingsCharacterName = null; settingsEpoch++; stopSettingsRefresh();
         });
         document.body.appendChild(dialog);
+        window.NekoIcons?.hydrate(dialog);
     }
 
     syncHost.nekoChatSync = {

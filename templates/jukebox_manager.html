@@ -286,8 +286,9 @@
             }
 
             var closeBtn = panel.querySelector('.sam-close-btn');
-            if (closeBtn) {
-                closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+            if (closeBtn && window.NekoIcons) {
+                // 和别的窗口关闭钮一样：登记表 x，16px。登记表没加载到就留着原来的叉
+                closeBtn.replaceChildren(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
             }
 
             panel.querySelectorAll('.sam-btn-export-all, .sam-btn-export-selected').forEach(function(btn) {
