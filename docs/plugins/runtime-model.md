@@ -151,7 +151,7 @@ async def render(self, _ctx: dict | None = None, **_):
     return Ok({"summary": "Started. It takes a few minutes."})
 ```
 
-`_render` reports the result with [`push_message`](./push-message) and `target_lanlan=character`. Catch and log errors in it: nobody waits for the task. It is cancelled when the plugin stops.
+`_render` reports the result with [`push_message`](./push-message) and `target_lanlan=character`. Catch and log errors in it: nobody waits for the task. It is cancelled when the plugin stops. If your plugin [goes to sleep when idle](#start-on-demand), add a `can_freeze` handler that says no while `self._jobs` is not empty.
 
 A connection that stays open:
 

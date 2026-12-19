@@ -151,7 +151,7 @@ async def render(self, _ctx: dict | None = None, **_):
     return Ok({"summary": "作り始めました。数分かかります。"})
 ```
 
-`_render` は、[`push_message`](./push-message) に `target_lanlan=character` を付けて結果を知らせます。このタスクを待っている人はいないので、エラーは `_render` の中で捕まえてログに残してください。プラグインが止まると、タスクはキャンセルされます。
+`_render` は、[`push_message`](./push-message) に `target_lanlan=character` を付けて結果を知らせます。このタスクを待っている人はいないので、エラーは `_render` の中で捕まえてログに残してください。プラグインが止まると、タスクはキャンセルされます。[アイドル時にスリープする](#start-on-demand)プラグインなら、`self._jobs` が空でない間は断る `can_freeze` ハンドラーを足してください。
 
 つなぎっぱなしの接続の例です。
 

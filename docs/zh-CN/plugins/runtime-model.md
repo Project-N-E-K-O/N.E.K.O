@@ -151,7 +151,7 @@ async def render(self, _ctx: dict | None = None, **_):
     return Ok({"summary": "已经开始了，要等几分钟。"})
 ```
 
-`_render` 用 [`push_message`](./push-message) 加上 `target_lanlan=character` 报告结果。错误要在它里面捕获并写进日志，因为没有人在等这个任务。插件停止时，它会被取消。
+`_render` 用 [`push_message`](./push-message) 加上 `target_lanlan=character` 报告结果。错误要在它里面捕获并写进日志，因为没有人在等这个任务。插件停止时，它会被取消。如果你的插件[空闲时会冻结](#start-on-demand)，就加一个 `can_freeze` 钩子，`self._jobs` 不为空时说「现在不行」。
 
 再看一直开着的连接：
 

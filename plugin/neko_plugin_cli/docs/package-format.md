@@ -119,7 +119,7 @@ A plugin with a `uv.lock` and at least one dependency N.E.K.O does not provide:
 - `build` packs `pyproject.toml` and `uv.lock`, whatever the build rules say, and
   leaves `vendor/` out. `--include-vendor` packs it too, and the host then uses
   it as it is.
-- `build` fails when the lock is out of date (`uv lock --check`), when a package
+- Unless the package ships `vendor/`, `build` fails when the lock is out of date (`uv lock --check`), when a package
   has no wheel at all, when one comes from git, a path, a URL, or an index other
   than PyPI and its mirrors (Tsinghua, Aliyun, USTC, Tencent), and when
   `requires-python` excludes N.E.K.O's Python.
