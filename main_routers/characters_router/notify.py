@@ -107,12 +107,13 @@ async def notify_memory_server_reload(
     replay_released_outbox: bool = False,
 ) -> bool:
     try:
-        from utils.internal_http_client import internal_service_event_hooks
+        from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
         resume_names = sorted(set(resume_derived_task_names))
         async with httpx.AsyncClient(
             proxy=None,
             trust_env=False,
+            transport=internal_service_transport(trust_env=False),
             event_hooks=internal_service_event_hooks(),
         ) as client:
             response = await client.post(
