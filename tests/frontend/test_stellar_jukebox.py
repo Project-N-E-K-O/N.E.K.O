@@ -1629,3 +1629,27 @@ def test_home_jukebox_stops_watching_a_closed_panel(page: Page):
         page.wait_for_timeout(100)
     watchers = page.evaluate("() => window.__sleeveWatchers.map(({ target, live }) => [target.isConnected, live])")
     assert watchers == [[False, False]] * 3
+
+
+@pytest.mark.frontend
+def test_jukebox_record_holds_its_angle_when_paused_while_still_rolling_out(page: Page):
+    _mount_jukebox(page, viewport=(480, 720))
+    page.evaluate(START_FIRST_SONG, None)
+    angles = page.evaluate(
+        """async () => {
+            const record = document.querySelector('.jukebox-record');
+            const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+            const angle = () => parseFloat(getComputedStyle(record).rotate);
+            const roll = record.getAnimations().find((a) => a.animationName === 'jukebox-record-roll-out');
+            roll.currentTime = roll.effect.getComputedTiming().duration * 0.4;
+            const state = window.Jukebox.State;
+            state.isPaused = true;
+            window.Jukebox.updatePausedStatus(state.currentSong);
+            for (let i = 0; i < 3; i += 1) await frame();
+            const held = angle();
+            for (let i = 0; i < 10; i += 1) await frame();
+            return { held, later: angle() };
+        }"""
+    )
+    assert -150 < angles["held"] < 0
+    assert angles["later"] == angles["held"]

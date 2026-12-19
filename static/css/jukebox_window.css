@@ -1411,7 +1411,7 @@ html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-now-eq {
   box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
-/* 唱片：平时从封套后面露一小截，播放时滚小半圈滑出来；暂停、停下时只平着滑回去，角度不变
+/* 唱片：平时从封套后面露一小截，播放时滑出来，第一次还滚小半圈；暂停、停下时只平着滑回去，滚到哪就停在哪
    （晴窗慢慢滑，星辉一下到位，用的是两个主题自己的时长） */
 html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-record {
   position: absolute;
@@ -1423,14 +1423,12 @@ html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-record {
   height: 92px;
   translate: 32px 0;
   transition: translate calc(var(--nk-t-slow) * 1.3) var(--nk-ease);
+  animation: jukebox-record-roll-out calc(var(--nk-t-slow) * 1.3) var(--nk-ease) both paused;
 }
 
-html :is(body, div).nk-jukebox-window .has-sleeve.is-playing .jukebox-record {
-  translate: 50px 0;
-  animation: jukebox-record-roll-out calc(var(--nk-t-slow) * 1.3) var(--nk-ease);
-}
+html :is(body, div).nk-jukebox-window .has-sleeve.is-playing .jukebox-record { translate: 50px 0; animation-play-state: running; }
 
-@keyframes jukebox-record-roll-out { from { rotate: -150deg; } }
+@keyframes jukebox-record-roll-out { from { rotate: -150deg; } to { rotate: 0deg; } }
 
 /* 播放中一直转（总纲 3.5「正在播放」的例外）。暂停时停在原来的角度，不跳回去 */
 html :is(body, div).nk-jukebox-window .has-sleeve .jukebox-record-art {
