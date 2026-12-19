@@ -45,6 +45,14 @@ def _terms(text: str) -> set[str]:
     }
 
 
+_ADJACENT_GAP_S = .5
+
+
+def _awaiting_reveal(lines: tuple[Cue, ...]) -> bool:
+    return (len(lines) >= 2 and sentence_end(lines[-2].text) == "question"
+            and bool(suspended_answer(lines[-1].text)))
+
+
 def _candidate(
     lines: tuple[Cue, ...], *, continuation: bool = False,
 ) -> Literal["highlight", "context", "deferred"] | None:
@@ -68,6 +76,9 @@ def _candidate(
         return None
     if width == 1:
         return "deferred" if lines[-1].end_s is not None else None
+    # Keep a possible lead-in with its answer, regardless of question duration.
+    if lines[-1].end_s is not None and _awaiting_reveal(lines):
+        return "deferred"
     # Pace an ordinary review by playback, even for questions, trailing
     # punctuation or tracks whose two rows change order. Text signals below
     # can promote a window, never suppress this opportunity.
@@ -80,13 +91,9 @@ def _candidate(
     # Brief adjacent cues may still be rolling. Their actual end is also
     # a pacing signal, even if the track never supplies punctuation.
     fallback = "context" if paced else "deferred"
-    if lines[-1].end_s is not None and trailing and sentence_end(previous) == "question":
-        return fallback
-    if (lines[-1].end_s is not None and len(lines) >= 3 and suspended_answer(previous)
-            and sentence_end(lines[-3].text) == "question"
-    ):
+    if lines[-1].end_s is not None and _awaiting_reveal(lines[:-1]):
         adjacent = continuation and all(
-            c.end_s is not None and 0 <= d.start_s - c.end_s <= 0.5
+            c.end_s is not None and 0 <= d.start_s - c.end_s <= _ADJACENT_GAP_S
             for c, d in zip(lines[-3:-1], lines[-2:])
         )
         if separate_rows(lines[-3].text) and separate_rows(previous):
@@ -590,6 +597,11 @@ class CaptionActivity:
             return
         if self._task is not None:
             self._native = replace(draft, confirm_after=position)
+            return
+        # A frame without captions can fall between the lead-in and its answer.
+        # Leave the draft unspent until a real gap outlasts their adjacency.
+        if (ended and cue.end_s is not None and position - cue.end_s <= _ADJACENT_GAP_S
+                and _awaiting_reveal(self._media.read(self._owner))):
             return
         self.offer(cue, until_s=until_s, ended=ended)
 

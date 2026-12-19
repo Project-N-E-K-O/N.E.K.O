@@ -842,6 +842,62 @@ async def test_only_an_unsent_native_context_can_review_a_fresh_edit(player, mon
     assert p.budget.attempts == int(veto != "interrupted")
 
 
+@pytest.mark.parametrize("duration", [.5, 1.5, 2])
+@pytest.mark.parametrize("gap", [0, .25, .5])
+@pytest.mark.parametrize("question,lead,answer", [
+    ("盒里是什么？", "我想想……", "一个南瓜。"),
+    ("Who won?", "The winner is...", "A pumpkin."),
+])
+async def test_native_suspense_waits_for_the_reveal(player, duration, gap, question, lead, answer):
+    p = player
+    p.release.set()
+    reveal = duration + 1 + gap
+    cues = [
+        dict(key="1", text=question, start=0, end=duration),
+        dict(key="2", text=lead, start=duration, end=duration + 1),
+        dict(key="3", text=answer, start=reveal, end=reveal + 1),
+    ]
+    for tick in range(int((reveal + 1) * 4)):
+        pos = tick / 4
+        cue = next((c for c in cues if c["start"] <= pos < c["end"]), None)
+        p.send(pos, cue, "frame" if tick else "resume")
+        await asyncio.sleep(0)
+        assert not p.host.read()
+    p.send(reveal + 1)
+    assert p.calls == [(question, lead, answer)]
+    assert p.budget.attempts == p.budget.reviews == 1 and p.budget.available(context=True)
+    item = p.host.read()
+    assert item and p.host.claim(item) and p.host.receipt(item)
+
+
+@pytest.mark.parametrize("outcome", ["silence", "interrupted", "late"])
+async def test_unfinished_answer_keeps_only_the_original_window(player, outcome):
+    p = player
+    p.release.set()
+    question = dict(p.a, text="是哪一件？")
+    lead = dict(p.b, text="就是这件……")
+    p.send(0, question, "resume")
+    p.send(.25, question)
+    p.send(.5, lead)
+    p.send(.75, lead)
+    for pos in (1, 1.25, 1.5):
+        p.send(pos)
+        await asyncio.sleep(0)
+        assert not p.calls
+    if outcome == "interrupted":
+        p.host.interrupt()
+    # At 2.0 the original deadline leaves less than the existing display reserve.
+    p.send(2 if outcome == "late" else 1.75)
+    await asyncio.sleep(0)
+    p.send(2)
+    await asyncio.sleep(0)
+    ordinary = outcome == "silence"
+    assert p.calls == ([(question["text"], lead["text"])] if ordinary else [])
+    assert p.budget.attempts == int(ordinary)
+    assert p.budget.available(context=True) is not ordinary
+    assert bool(p.host.read()) is ordinary
+
+
 @pytest.mark.parametrize("question,unfinished,answer,priority", [
     ("盒里是什么？", "我想想……", "原来是南瓜。\nIt was a pumpkin.", True),
     ("谁来了？\nWho called?", "这位是……\nThis is...", "王琳。\nLin.", True),
