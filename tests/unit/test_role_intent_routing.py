@@ -131,7 +131,7 @@ async def test_no_dispatch_on_commands_rejected_inputs_or_prompt_reads(chat, mon
     apply.assert_not_awaited()
 
 
-@pytest.mark.parametrize("change", ["session", "interrupt", "reload", "disable", "language"])
+@pytest.mark.parametrize("change", ["session", "connection", "interrupt", "reload", "disable", "language"])
 async def test_old_decision_never_applies_even_when_cancellation_is_swallowed(chat, monkeypatch, change):
     owner, _, apply = chat
     started, release = asyncio.Event(), asyncio.Event()
@@ -150,6 +150,8 @@ async def test_old_decision_never_applies_even_when_cancellation_is_swallowed(ch
     task = owner.component("expression").intent_task
     if change == "session":
         owner.manager.session = object()
+    elif change == "connection":
+        owner.manager.websocket = object()
     elif change == "interrupt":
         runtime.interrupt(owner.manager)
     elif change == "reload":
