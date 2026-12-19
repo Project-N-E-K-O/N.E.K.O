@@ -241,8 +241,8 @@ def _merge_fact_archive_rows(
 ) -> list[dict[str, Any]]:
     """Keep the last scoped copy, retaining every row without a stable identity.
 
-    Shards have read precedence over older files. A standalone legacy snapshot
-    has no such precedence: only identical retry copies can be folded safely.
+    Shards have read precedence over older files. Within a legacy snapshot,
+    only identical retry copies can be folded safely.
     """
     merged: list[dict[str, Any]] = []
     positions: dict[tuple[str, str, str, str], int] = {}
@@ -273,6 +273,23 @@ def _dump_fact_archive(rows: list[dict[str, Any]]) -> bytes:
     return json.dumps(rows, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 
+def _read_pending_fact_archive(flat_path: Path, *, mixed: bool) -> list[dict[str, Any]] | bytes:
+    """Fold equivalent retries or return the original bytes for recovery."""
+    from utils.file_utils import read_bytes_tolerating_replace
+
+    raw = read_bytes_tolerating_replace(flat_path)
+    try:
+        rows = parse_archive_rows(raw)
+        return _merge_fact_archive_rows([(flat_path, rows)], require_equivalent_copies=True)
+    except (ValueError, RecursionError):
+        # In a mixed backup, only an array can be joined with the shard view.
+        # Check its shape without re-encoding conflicting rows or duplicate keys.
+        # Truncated and non-array files still follow the damaged-file policy.
+        if mixed and not isinstance(json.loads(raw.decode("utf-8")), list):
+            raise
+        return raw
+
+
 def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[Path]] | None:
     """Materialize canonical flat ``facts_archive.json`` UTF-8 bytes from legacy + shards.
 
@@ -280,7 +297,7 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
     fingerprint hashing (``_memory_file_hashes_from_root``) so local and cloud
     hashes remain byte-for-byte identical after flat-to-shard migration.
 
-    A source file that cannot be parsed (any ``ValueError`` from the JSON
+    A shard that cannot be parsed (any ``ValueError`` from the JSON
     reader, e.g. truncated JSON or an integer literal over the int-string
     limit), whose top level is not a list, or that holds values strict UTF-8
     JSON cannot write back (``NaN`` / ``Infinity``, lone surrogates such as an
@@ -297,36 +314,31 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
     flat_path = character_dir / "facts_archive.json"
     shard_paths = _list_fact_archive_shard_paths(character_dir)
     use_flat = pending_flat_archive(flat_path, character_dir / "fact_archive")
-    if not shard_paths:
-        if not use_flat:
-            # An already migrated source may survive an unlink failure. Even
-            # after the final shard is emptied, never upload those rows again
-            # via the per-character mirror's raw-file fallback.
-            return (b"[]", []) if flat_path.is_file() else None
-        # Older writers used compact JSON or CRLF. Compare the same canonical
-        # payload as a re-sharded copy, without rewriting the cloud manifest or
-        # attempting to salvage malformed rows into a partial snapshot.
-        raw = flat_path.read_bytes()
-        try:
-            rows = parse_archive_rows(raw)
-            merged = _merge_fact_archive_rows([(flat_path, rows)], require_equivalent_copies=True)
-            payload = _dump_fact_archive(merged)
-        except (ValueError, RecursionError):
-            # Preserve the original for recovery. Import must see the malformed
-            # or conflicting rows and reject them before replacing local data.
-            payload = raw
-        return payload, [flat_path]
+    if not shard_paths and not use_flat:
+        # An already migrated source may survive an unlink failure. Even
+        # after the final shard is emptied, never upload those rows again
+        # via the per-character mirror's raw-file fallback.
+        return (b"[]", []) if flat_path.is_file() else None
 
-    candidate_files: list[Path] = []
-    if use_flat:
-        candidate_files.append(flat_path)
-    candidate_files.extend(shard_paths)
-
+    candidates = [flat_path, *shard_paths] if use_flat else shard_paths
     loaded_files: list[tuple[Path, list[Any]]] = []
-    for src in candidate_files:
+    conflicting_flat: bytes | None = None
+    for src in candidates:
         try:
-            loaded = read_json_tolerating_replace(str(src))
+            if src == flat_path:
+                # Resolve retries within the legacy source before giving any
+                # shard precedence, including an unrelated or empty shard.
+                loaded = _read_pending_fact_archive(src, mixed=bool(shard_paths))
+                if isinstance(loaded, bytes):
+                    conflicting_flat = loaded
+                    continue
+                if not shard_paths:
+                    return _dump_fact_archive(loaded), [flat_path]
+            else:
+                loaded = read_json_tolerating_replace(str(src))
         except FileNotFoundError:
+            if not shard_paths:
+                raise
             # Removed between listing and reading (e.g. an emptied shard was unlinked).
             continue
         except (ValueError, RecursionError) as exc:
@@ -358,7 +370,17 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
             writable.append((src, loaded))
         loaded_files = writable
         payload = _dump_fact_archive(_merge_fact_archive_rows(loaded_files))
-    return payload, [src for src, _loaded in loaded_files]
+    sources = [src for src, _loaded in loaded_files]
+    if conflicting_flat is not None:
+        # Keep the original array contents verbatim and append the readable
+        # shard view. The importer sees every conflict and rejects the snapshot
+        # before publishing. Only a verified array can have a nonempty suffix.
+        sources.insert(0, flat_path)
+        if payload == b"[]":
+            return conflicting_flat, sources
+        prefix, bracket, tail = conflicting_flat.rpartition(b"]")
+        payload = prefix + b"," + payload[1:-1] + bracket + tail
+    return payload, sources
 
 
 @dataclass(frozen=True)

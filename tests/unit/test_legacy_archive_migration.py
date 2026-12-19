@@ -2,8 +2,11 @@
 
 import asyncio
 import errno
+import hashlib
 import json
+import os
 import threading
+import time
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -715,6 +718,35 @@ def test_receipt_hides_only_an_identical_unremoved_source(tmp_path, monkeypatch,
         assert len(paths()) == 1 and str(flat) not in paths()
     atomic_write_json(flat, [{"id": "other", "text": "restored from older client"}])
     assert len(paths()) == 2 and str(flat) in paths()
+
+
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+def test_restored_archive_is_visible_after_an_equal_size_write_preserving_mtime(tmp_path, kind):
+    from utils import archive_layout as layout
+
+    folder = tmp_path / f"{kind}_archive"
+    flat = tmp_path / f"{kind}s_archive.json"
+    original = b'[{"id":"x"}]'
+    flat.write_bytes(original)
+    stat = flat.stat()
+    receipt = {
+        "source": flat.name,
+        "source_sha256": hashlib.sha256(original).hexdigest(),
+        "source_stamp": layout.archive_source_stamp(flat),
+    }
+    atomic_write_json(folder / layout.MIGRATION_SENTINEL_FILENAME, receipt)
+    assert not layout.pending_flat_archive(flat, folder)
+
+    # Timestamp resolution depends on the host filesystem. Allow a fresh
+    # tick while keeping the file, size and original modification time.
+    deadline = time.monotonic() + 2
+    while True:
+        flat.write_bytes(b'[{"id":"y"}]')
+        os.utime(flat, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        if layout.pending_flat_archive(flat, folder) or time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    assert layout.pending_flat_archive(flat, folder)
 
 
 def test_replacement_plan_respects_scopes_order_limits_and_existing_names(monkeypatch):

@@ -76,3 +76,74 @@ def test_same_identity_with_different_json_values_cannot_be_collapsed(tmp_path, 
     with pytest.raises(ValueError, match="conflicting archived fact"):
         _restore(cm, "single")
     assert _files(dst) == before
+
+
+@pytest.mark.parametrize("kind", ["single", "full"])
+@pytest.mark.parametrize("fact_id", ["unrelated", ROWS[1]["id"]])
+def test_pending_flat_conflict_survives_shard_merge_and_refuses_repeated_restore(
+    tmp_path, kind, fact_id
+):
+    # A later shard may even have its own copy of the conflicting identity.
+    # Neither a shard nor an interrupted migration can settle an internal conflict.
+    rows = [
+        {"id": fact_id, "value": 1, "text": "first ]"},
+        {"text": "independent"},
+        {"id": fact_id, "value": True, "text": "first ]"},
+    ]
+    raw = json.dumps(rows, indent=1).replace("\n", "\r\n").encode() + b"\r\n"
+    cm, dst = _fixture(tmp_path, kind=kind, mixed=True, raw=raw)
+    wire = _wire(cm)
+    payload = wire.read_bytes()
+    assert json.loads(payload) == [*rows, ROWS[1]]
+    assert payload.startswith(raw[:raw.rindex(b"]")])
+    assert payload.endswith(b"]\r\n")
+    assert (cm.cloudsave_dir / "memory" / NAME / wire.name).read_bytes() == payload
+
+    before = _files(dst)
+    cloud = _files(cm.cloudsave_dir)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="conflicting archived fact"):
+            _restore(cm, kind)
+        assert _files(dst) == before
+        assert _files(cm.cloudsave_dir) == cloud
+
+
+@pytest.mark.parametrize("kind", ["single", "full"])
+def test_shard_updates_pending_flat_and_native_retries_keep_retirement(tmp_path, kind):
+    markers = {"arbitration_archived_at": "2026-01-02", "superseded_by": "replacement"}
+    previous = {"id": ROWS[1]["id"], "text": "older", **markers}
+    raw = json.dumps([ROWS[0], previous, dict(previous)]).encode()
+    cm, dst = _fixture(tmp_path, kind=kind, mixed=True, raw=raw)
+    expected = [ROWS[0], {**ROWS[1], **markers}]
+    wire = _wire(cm)
+    assert json.loads(wire.read_bytes()) == expected
+    _restore(cm, kind)
+    assert read_fact_archive_sync(str(dst), strict=True) == expected
+
+    # Native writers may retry the same identity in a later shard.
+    replacement = {**ROWS[1], "text": "newest"}
+    (dst / "fact_archive" / "2099-01-01_aaaaaaaa.json").write_bytes(
+        json.dumps([ROWS[1], replacement]).encode()
+    )
+    if kind == "single":
+        cloudsave_runtime.export_cloudsave_character_unit(cm, NAME, overwrite=True)
+    else:
+        cloudsave_runtime.export_local_cloudsave_snapshot(cm)
+    expected = [ROWS[0], {**replacement, **markers}]
+    assert json.loads(wire.read_bytes()) == expected
+    for _ in range(2):
+        _restore(cm, kind)
+        assert read_fact_archive_sync(str(dst), strict=True) == expected
+
+
+@pytest.mark.parametrize("kind", ["single", "full"])
+def test_mixed_backup_preserves_duplicate_keys_for_strict_import(tmp_path, kind):
+    raw = b'[{"id":"x","text":"first","text":"second"}]'
+    cm, dst = _fixture(tmp_path, kind=kind, mixed=True, raw=raw)
+    payload = _wire(cm).read_bytes()
+    assert payload.startswith(raw[:-1])
+    assert json.loads(payload)[-1] == ROWS[1]
+    before = _files(dst)
+    with pytest.raises(ValueError, match="duplicate archive key"):
+        _restore(cm, kind)
+    assert _files(dst) == before

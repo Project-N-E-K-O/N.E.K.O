@@ -48,10 +48,23 @@ def parse_archive_rows(raw: bytes) -> list[dict]:
     return rows
 
 
-def archive_source_stamp(source: str | Path) -> list[int]:
-    """Detect a replaced source without reopening a committed archive on every read."""
+def archive_source_stamp(source: str | Path) -> list[int] | None:
+    """Observe in-place restores without rereading a committed flat archive."""
     info = os.stat(source)
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    fields = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    if os.name == "nt":
+        # On our Windows runtime st_ctime is creation time. Restoring mtime
+        # after an equal-length rewrite would leave all five fields unchanged.
+        from utils.storage.file_metadata import windows_change_time_ns
+
+        try:
+            changed = windows_change_time_ns(Path(source).absolute())
+        except OSError:
+            return None
+        if changed <= 0:
+            return None
+        fields.append(changed)
+    return fields
 
 
 def pending_flat_archive(source: str | Path, folder: str | Path) -> bool:
@@ -72,7 +85,8 @@ def pending_flat_archive(source: str | Path, folder: str | Path) -> bool:
             return True
         if "source_sha256" not in receipt:
             return os.path.basename(source) != REFLECTION_ARCHIVE_LEGACY_FILENAME
-        if receipt.get("source_stamp") == archive_source_stamp(source):
+        stamp = receipt.get("source_stamp")
+        if stamp and stamp == archive_source_stamp(source):
             return False
         return receipt["source_sha256"] != hashlib.sha256(read_bytes_tolerating_replace(source)).hexdigest()
     except (OSError, ValueError, RecursionError):
