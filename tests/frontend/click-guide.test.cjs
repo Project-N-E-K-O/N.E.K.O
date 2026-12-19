@@ -1121,6 +1121,7 @@ test('native presentation receives geometry and actions, and releases on exit', 
     assert.equal(doc.querySelector('.click-guide-layer').style.visibility, 'hidden');
     assert.ok(doc.querySelector('.click-guide-layer').classList.contains('click-guide-native'));
     assert.equal(frame.rect.left, 94);
+    assert.deepEqual(JSON.parse(JSON.stringify(frame.cardStyle)), { section: '', count: '1 / 2', lean: 0 });
     actions.next();
     await delay(25);
     assert.equal(guide.index, 1);
@@ -1241,6 +1242,33 @@ test('native restore keeps the real ball click required while the target is pres
     await delay(70);
     assert.equal(doc.querySelector('.click-guide-next').disabled, true);
     assert.equal(doc.querySelector('.click-guide-status').textContent, '');
+    await guide.stop('skipped'); dom.window.close();
+});
+
+test('the desktop card is told how to look like the page card', async () => {
+    const { dom, api, doc } = setup();
+    const css = fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/click-guide.css'), 'utf8');
+    const frames = [];
+    dom.window.nekoTutorialOverlay = { clickGuideUpdate: async payload => { frames.push(payload.frame); return { ok: true }; },
+        clickGuideClose: async () => {} };
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/native.js'), 'utf8'));
+    doc.documentElement.lang = 'ja';
+    doc.documentElement.dataset.theme = 'dark';
+    doc.documentElement.setAttribute('data-nk-palette', 'blackgold');
+    const guide = api.createRunner({ labels, greets: true, presentation: api.createNativePresentation(),
+        steps: [{ title: 'Hello' }, { title: 'Second' }] });
+    await guide.start();
+    await delay(120);
+    const first = frames.at(-1);
+    assert.equal(first.dark, true);
+    assert.equal(first.cardStyle.palette, 'blackgold');
+    assert.equal(first.cardStyle.lang, 'ja');
+    assert.equal(first.cardStyle.count, '1 / 2');
+    assert.equal(first.cardStyle.lean, Number(css.match(/\.has-lean::after \{[^}]*?\bheight: (\d+)px/)[1]),
+        'the strip the desktop window leaves must match what the stylesheet draws');
+    doc.querySelector('.click-guide-next').click();
+    await delay(120);
+    assert.equal(frames.at(-1).cardStyle.lean, 0);
     await guide.stop('skipped'); dom.window.close();
 });
 
@@ -1974,6 +2002,48 @@ test('failed chat preparation falls back for this session and retries the same c
     assert.ok(ctx.calls.includes('finish'));
     assert.ok(ctx.calls.includes('released'), 'successful completion still releases greetings');
     ctx.dom.window.close();
+});
+
+test('she is judged by where the card ends up, not where it first wanted to be', async () => {
+    const { dom, api, doc, target } = setup();
+    Object.defineProperties(dom.window, { innerWidth: { value: 800, writable: true }, innerHeight: { value: 300, writable: true } });
+    target.getBoundingClientRect = () => ({ left: 300, top: 230, right: 500, bottom: 290, width: 200, height: 60 });
+    dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+        return this.classList.contains('click-guide-card') ? { width: 372, height: 220 } : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    };
+    const guide = api.createRunner({ labels, greets: true, steps: [{ title: 'Hello', target: '#target' }] });
+    await guide.start();
+    await delay(30);
+    const card = doc.querySelector('.click-guide-card');
+    assert.equal(card.style.top, '68px');
+    assert.equal(card.classList.contains('has-lean'), false);
+    dom.window.innerHeight = 700;
+    target.getBoundingClientRect = () => ({ left: 300, top: 630, right: 500, bottom: 690, width: 200, height: 60 });
+    await delay(60);
+    assert.ok(card.classList.contains('has-lean'), 'she still shows when the settled card has room');
+    // A target that nearly fills the window: no side fits, the card is pulled back on top of it.
+    target.getBoundingClientRect = () => ({ left: 20, top: 130, right: 780, bottom: 690, width: 760, height: 560 });
+    await delay(60);
+    assert.equal(card.style.left, '12px');
+    assert.ok(parseFloat(card.style.top) >= 100);
+    assert.equal(card.classList.contains('has-lean'), false);
+    await guide.stop('skipped'); dom.window.close();
+});
+
+test('the choice card shows her only when there is room above it', async () => {
+    const { dom, doc } = setup();
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/reactivation.js'), 'utf8'));
+    let top = 240;
+    dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ top });
+    const choice = dom.window.NekoTutorialReactivation.open(async () => {});
+    const card = doc.querySelector('.click-guide-choice > .click-guide-card');
+    assert.ok(card.classList.contains('has-lean'));
+    top = 60;
+    dom.window.dispatchEvent(new dom.window.Event('resize'));
+    assert.equal(card.classList.contains('has-lean'), false);
+    doc.querySelector('.click-guide-skip').click();
+    assert.equal(await choice, null);
+    dom.window.close();
 });
 
 test('memory reactivation save failure keeps retry and cancel available', async () => {

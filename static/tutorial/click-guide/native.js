@@ -44,9 +44,12 @@
             nativeTargetAvailable() { return nativeAvailability; },
             update(value) {
                 if (frame?.step !== value.step) nativeAvailability = null;
-                frame = { ...value, dark: document.documentElement.dataset.theme === 'dark'
-                    || document.documentElement.classList.contains('dark'),
-                    cardBackgroundUrl: new URL('/static/assets/tutorial/click-guide/card-background.png', root.location.href).href,
+                const page = document.documentElement;
+                frame = { ...value, dark: page.dataset.theme === 'dark' || page.classList.contains('dark'),
+                    // 壳拿到 cardStyle 就加载这边的 neko-ui.css 和 click-guide.css 来画卡片
+                    cardStyle: { ...value.cardStyle, palette: page.getAttribute('data-nk-palette') || '', lang: page.lang },
+                    // 老版本的壳不认 cardStyle，会拿这个地址当底图；那张图太花，已经不用了，传空就只剩纯色底
+                    cardBackgroundUrl: '',
                     cursorUrl: new URL('/static/assets/tutorial/ghost-cursor/default-ghost-cursor.png', root.location.href).href,
                     clickCursorUrl: new URL('/static/assets/tutorial/ghost-cursor/click-ghost-cursor.png', root.location.href).href,
                     rect: value.rect && { ...value.rect,

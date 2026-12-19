@@ -823,3 +823,18 @@ def test_hidden_still_hides_library_buttons(page: Page) -> None:
     assert page.evaluate(shown) == [True, True]
     page.evaluate("() => document.querySelectorAll('button').forEach((b) => { b.hidden = true; })")
     assert page.evaluate(shown) == [False, False]
+
+
+@pytest.mark.frontend
+def test_popup_close_falls_back_to_one_cross(page: Page) -> None:
+    """An icon placeholder nobody filled gets a cross; a button that already shows one does not get a second."""
+    buttons = "".join(
+        f"<button class='nk-popup__close'>{inner}</button>"
+        for inner in ("<svg class='nk-icon' data-nk-icon='x'></svg>", "×", "<svg class='nk-icon'><path d='M0 0h9'/></svg>")
+    )
+    page.set_content(buttons)
+    page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
+    crosses = page.evaluate(
+        "() => [...document.querySelectorAll('button')].map((b) => getComputedStyle(b, '::before').content)"
+    )
+    assert crosses == ['"×"', "none", "none"]
