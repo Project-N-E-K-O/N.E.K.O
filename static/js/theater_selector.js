@@ -215,13 +215,32 @@
             || !bindingReady()
             || (Boolean(state.pendingEnd) && state.pendingEnd.candidate !== true)
             || Boolean(state.session && state.session.status !== 'ended');
+        var interactionLocked = Boolean(state.busy)
+            || (Boolean(state.pendingEnd) && state.pendingEnd.candidate !== true)
+            || Boolean(state.session && state.session.status !== 'ended');
+        // 正常加载/重载期间开关仍跟随绑定锁定；但剧本列表读取失败时，关闭选角开关不能依赖
+        // 绑定恢复，否则玩家会被锁在无法重试也无法退回当前角色的状态。打开或改选仍须绑定就绪。
+        var toggleLocked = interactionLocked
+            || !castOptionsLoaded
+            || (!bindingReady() && (!state.castEnabled || !storiesReadFailed));
         var rosterUnavailable = Boolean(state.castEnabled) && (!castRosterLoaded || castRosterReadFailed);
-        toggle.disabled = locked;
+        toggle.disabled = toggleLocked;
         select.disabled = locked || rosterUnavailable;
-        if (error) error.hidden = !castOptionsReadFailed;
+        var storyRetryAvailable = storiesReadFailed && !bindingReady();
+        var showCastRetry = castOptionsReadFailed || storyRetryAvailable;
+        if (error) error.hidden = !showCastRetry;
+        var errorText = $('theater-cast-error-text');
+        if (errorText && showCastRetry) {
+            var errorKey = castOptionsReadFailed ? 'theater.castOptionsLoadFailed' : 'theater.storyListFailed';
+            var errorFallback = castOptionsReadFailed
+                ? '登台角色设置读取失败，请重试。'
+                : '剧本列表加载失败，请重新加载。';
+            errorText.setAttribute('data-i18n', errorKey);
+            errorText.textContent = t(errorKey, errorFallback);
+        }
         if (retry) {
-            retry.hidden = !castOptionsReadFailed;
-            retry.disabled = Boolean(state.busy) || castOptionsRetryInFlight;
+            retry.hidden = !showCastRetry;
+            retry.disabled = Boolean(state.busy) || castOptionsRetryInFlight || storiesRetryInFlight;
         }
         toggle.checked = Boolean(state.castEnabled);
         select.hidden = !state.castEnabled;
@@ -274,9 +293,11 @@
     // 候选名册是否已按当前开关/角色读取成功；开关关闭时不需要名册。
     var castRosterLoaded = false;
     var castRosterReadFailed = false;
-    // 开关状态读取失败（尚未确认绑定）或候选名册读取失败时显示页内重试。
+    // 开关状态读取失败（尚未确认绑定）、候选名册读取失败或剧本列表读取失败时显示页内重试。
     var castOptionsReadFailed = false;
     var castOptionsRetryInFlight = false;
+    var storiesReadFailed = false;
+    var storiesRetryInFlight = false;
     // 还没返回的读取数：保存开始时它们都带的是保存前的值，无论早晚返回，保存收尾都要再读一次。
     var castOptionsReadsInFlight = 0;
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
@@ -486,7 +507,9 @@
     }
     // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；按服务端确认的绑定与已加载列表重载。
     async function saveCastOptions(enabled, characterId) {
-        if (state.busy || !bindingReady()) return;
+        if (state.busy || !castOptionsLoaded) return;
+        var closingCast = enabled !== true;
+        if (!closingCast && !bindingReady()) return;
         var previousEnabled = state.castEnabled;
         var previousCharacterId = state.castCharacterId;
         // 本次提交的固定值：等待响应期间界面状态可能被其他读取改写，核对不能用可变状态。
@@ -571,7 +594,7 @@
             var reloadForDeferredCharacter = castCharacterReloadDeferred;
             castCharacterReloadDeferred = false;
             // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
-            if (reloadForDeferredCharacter || bindingRestored || storiesNeedReloadForConfirmedCharacter()) {
+            if (reloadForDeferredCharacter || bindingRestored || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
                 await reloadStoriesForCharacter();
             }
             // 首次状态读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
@@ -614,6 +637,8 @@
         endButton.disabled = loadingSession || state.busy || kind !== 'active';
         var deleteButton = $('theater-delete-btn');
         deleteButton.disabled = memoryOnly || state.busy || !state.storyId;
+        var forgetButton = $('theater-forget-memory-btn');
+        if (forgetButton) forgetButton.disabled = state.busy || !bindingReady() || !state.storyId;
         var continueBlocked = !loadingSession && Boolean(state.session && state.session.continuation_allowed === false);
         var startIsPrimary = !loadingSession && (kind === 'new' || kind === 'ended');
         var continueIsPrimary = !loadingSession && (kind === 'active' || kind === 'paused') && !continueBlocked;
@@ -2276,14 +2301,21 @@
         storiesInFlightRequests.push(inFlightEntry);
         try {
             var result = await requestJson(api.stories + castQuery('?'));
+            if (!result.ok || !Array.isArray(result.stories)) throw new Error('stories_failed');
+            if (storiesCharacterEpoch !== characterEpoch) return false;
+        } catch (error) {
+            if (storiesCharacterEpoch === characterEpoch) {
+                storiesReadFailed = true;
+                renderActions();
+            }
+            throw error;
         } finally {
             var pendingStoryIndex = storiesInFlightRequests.indexOf(inFlightEntry);
             if (pendingStoryIndex >= 0) storiesInFlightRequests.splice(pendingStoryIndex, 1);
         }
-        if (!result.ok || !Array.isArray(result.stories)) throw new Error('stories_failed');
-        if (storiesCharacterEpoch !== characterEpoch) return false;
         // 读取期间登台角色变化（例如开关读取晚于列表返回），这份列表属于旧绑定，按新绑定重读。
         if (state.castCharacterId !== listCastCharacterId) return loadStories(preferredStoryId, expectedCharacterEpoch);
+        storiesReadFailed = false;
         state.stories = result.stories;
         state.characterId = String(result.character_id || '');
         // 列表已按 listCastCharacterId 提交过：空列表同样算提交，调用方据此判断是否要按新绑定重读。
@@ -2381,6 +2413,23 @@
             if (switchCharacterEpoch !== characterEpoch) return;
             setStatus('theater.failed', '出错了');
             setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
+        }
+    }
+    async function retryStoryListLoad() {
+        if (storiesRetryInFlight || state.busy) return;
+        storiesRetryInFlight = true;
+        var retryCharacterEpoch = invalidateCharacterView();
+        var selectedStoryId = state.storyId;
+        renderActions();
+        try {
+            await loadStories(selectedStoryId, retryCharacterEpoch);
+        } catch (_) {
+            if (retryCharacterEpoch !== characterEpoch) return;
+            setStatus('theater.failed', '出错了');
+            setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
+        } finally {
+            storiesRetryInFlight = false;
+            renderActions();
         }
     }
     function bindModalKeyboard() {
@@ -2506,10 +2555,20 @@
         });
         var castRetryButton = $('theater-cast-retry-btn');
         if (castRetryButton) castRetryButton.addEventListener('click', function () {
-            retryLoadCastOptions().catch(function () {
-                castOptionsReadFailed = !castOptionsLoaded;
-                renderActions();
-            });
+            if (castOptionsReadFailed) {
+                retryLoadCastOptions().catch(function () {
+                    castOptionsReadFailed = !castOptionsLoaded;
+                    renderActions();
+                });
+                return;
+            }
+            if (storiesReadFailed && !bindingReady()) {
+                retryStoryListLoad().catch(function () {
+                    setStatus('theater.failed', '出错了');
+                    setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
+                    renderActions();
+                });
+            }
         });
         // 开关读取与剧本列表并行；若读取带来记忆中的登台角色，按该角色重读一次列表、进度和档案。
         // 判据不能用 state.stories.length：没有已安装剧本时列表为空，但同样已经按旧绑定提交过。

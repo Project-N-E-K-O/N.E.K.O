@@ -843,6 +843,84 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_STORY_LIST_RETRY_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + r"""
+  // 已确认 B 后改选 C，但按 C 读取剧本列表失败：保留绑定相关操作的停用状态，
+  // 同时提供页内重试，并允许关闭选角开关退回当前角色。
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  await respondSave(200, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: false, reason: 'stories_unavailable' });
+  await tick(); await tick();
+  const error = element('#theater-cast-error');
+  const errorText = element('#theater-cast-error-text');
+  const retry = element('#theater-cast-retry-btn');
+  assert.equal(error.hidden, false, '列表读取失败应显示页内错误');
+  assert.equal(retry.hidden, false, '列表读取失败应显示页内重试按钮');
+  assert.match(errorText.textContent, /剧本列表/, '选角行错误应说明是剧本列表读取失败');
+  assert.equal(toggle.disabled, false, '列表失败时关闭选角开关必须保持可用');
+  assert.equal(toggle.checked, true, '已确认的选角开关状态保持不变');
+  assert.equal(select.disabled, true, '列表失败期间登台角色下拉保持停用');
+  assert.equal(element('#theater-start-btn').disabled, true, '列表失败期间开演入口保持停用');
+  assert.equal(element('#theater-continue-btn').disabled, true, '列表失败期间继续入口保持停用');
+  assert.equal(element('#theater-forget-memory-btn').disabled, true, '列表失败期间遗忘入口保持停用');
+  const beforeClick = requests.length;
+  element('#theater-start-btn').listeners.click();
+  await tick(); await tick();
+  assert.equal(requests.length, beforeClick, '绑定未恢复时点击开演不得发出请求');
+  // 点击重试：按已确认的 cast_c 重新读取列表，成功后恢复开演。
+  retry.listeners.click();
+  for (let i = 0; i < 8 && !requests.some(r => /\/stories\?character_id=cast_c$/.test(r.url)); i += 1) await tick();
+  assert.ok(requests.some(r => /\/stories\?character_id=cast_c$/.test(r.url)),
+    '重试必须按已确认的 cast_c 重新读取剧本列表');
+  await respond(/\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_c$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_c$/, { ok: true, character_id: 'cast_c', stories: [] });
+  await tick(); await tick();
+  assert.equal(error.hidden, true, '重试成功后隐藏错误');
+  assert.equal(retry.hidden, true, '重试成功后隐藏重试按钮');
+  assert.equal(element('#theater-start-btn').disabled, false, '列表恢复后开演入口恢复可用');
+  assert.equal(element('#theater-forget-memory-btn').disabled, false, '列表恢复后遗忘入口恢复可用');
+  element('#theater-start-btn').listeners.click();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_c$/, { ok: true, session: null });
+  await tick(); await tick();
+  const start = requests.find(request => request.url.includes('/session/start'));
+  assert.ok(start, '列表重试成功后应能开演');
+  assert.equal(JSON.parse(start.options.body).character_id, 'cast_c', '开演请求必须使用重试确认的 cast_c');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_STORY_LIST_FAILURE_ALLOWS_TURNING_CAST_OFF_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + r"""
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  await respondSave(200, { ok: true, enabled: true, character_id: 'cast_c' });
+  await respond(/\/stories\?character_id=cast_c$/, { ok: false, reason: 'stories_unavailable' });
+  await tick(); await tick();
+  assert.equal(toggle.disabled, false, '列表失败时仍应允许关闭选角开关');
+  toggle.checked = false;
+  toggle.listeners.change.call(toggle);
+  await respondSave(200, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await tick(); await tick();
+  assert.equal(element('#theater-cast-error').hidden, true, '关闭选角并重载成功后隐藏列表错误');
+  assert.equal(element('#theater-cast-retry-btn').hidden, true, '关闭选角并重载成功后隐藏重试按钮');
+  assert.equal(toggle.checked, false, '选角开关应保持关闭');
+  assert.equal(toggle.disabled, false, '关闭并重载完成后开关恢复可用');
+  assert.equal(element('#theater-start-btn').disabled, false, '退回当前角色后开演入口恢复可用');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 def _run_node(script: str) -> None:
     node = shutil.which("node")
     if node is None:
@@ -910,3 +988,11 @@ def test_selector_keeps_baseline_entries_usable_when_the_roster_fails_while_cast
 
 def test_selector_offers_retry_when_the_post_enable_reread_fails():
     _run_node(_OPTIONS_HARNESS + _CAST_ENABLE_REREAD_FAILURE_RETRY_SCENARIO)
+
+
+def test_selector_retries_the_story_list_after_a_cast_switch_failure_and_can_start():
+    _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_RETRY_SCENARIO)
+
+
+def test_selector_can_turn_casting_off_when_the_story_list_for_the_bound_character_fails():
+    _run_node(_OPTIONS_HARNESS + _CAST_STORY_LIST_FAILURE_ALLOWS_TURNING_CAST_OFF_SCENARIO)
