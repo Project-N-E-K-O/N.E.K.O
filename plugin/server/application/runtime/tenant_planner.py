@@ -349,7 +349,6 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
             continue
 
         raw_candidates: dict[str, set[str]] = {}
-        star_imported: frozenset[str] = frozenset()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -370,7 +369,8 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                 for alias in node.names:
                     if alias.name == "*":
                         if level == 0 and mod in {"asyncio", "asyncio.subprocess"}:
-                            star_imported = _ASYNCIO_SUBPROCESS_FUNCS
+                            # Brings both functions in, for this file and any that imports from it.
+                            _add("asyncio_subprocess", rel_posix, node.lineno, f"{mod}.*")
                         continue
                     bound = alias.asname or alias.name
                     if level == 0 and mod:
@@ -422,8 +422,6 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                         for chain in _bounded_chains(target.value):
                             if chain in {"os.environ", "sys.modules", "sys.path"}:
                                 _add("global_state_mutation", rel_posix, node.lineno, f"del {chain}[]")
-            elif isinstance(node, ast.Name) and node.id in star_imported:
-                _add("asyncio_subprocess", rel_posix, node.lineno, node.id)
             elif isinstance(node, ast.Attribute) and node.attr in _ASYNCIO_SUBPROCESS_FUNCS:
                 # Any reference counts, not only a call: the function may be
                 # passed to a helper that calls it.

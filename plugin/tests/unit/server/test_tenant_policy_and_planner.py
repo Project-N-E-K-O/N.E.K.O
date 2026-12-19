@@ -352,12 +352,18 @@ def test_asyncio_subprocess_forces_dedicated_process(tmp_path: Path, code: str) 
 
 
 @pytest.mark.parametrize("func", ["create_subprocess_exec", "create_subprocess_shell"])
-def test_reexported_asyncio_subprocess_forces_dedicated_process(tmp_path: Path, func: str) -> None:
+@pytest.mark.parametrize("module", ["asyncio", "asyncio.subprocess"])
+@pytest.mark.parametrize("star", [False, True])
+def test_reexported_asyncio_subprocess_forces_dedicated_process(
+    tmp_path: Path, func: str, module: str, star: bool
+) -> None:
     store = TenantPolicyStore(path=tmp_path / "policy.json")
     cfg = _make_plugin(
-        tmp_path, "spawner", code="from .processes import spawn\nasync def f():\n    await spawn('ls')\n"
+        tmp_path, "spawner", code=f"from .processes import {func}\nasync def f():\n    await {func}('ls')\n"
     )
-    (cfg.parent / "processes.py").write_text(f"from asyncio import {func} as spawn\n", encoding="utf-8")
+    (cfg.parent / "processes.py").write_text(
+        f"from {module} import {'*' if star else func}\n", encoding="utf-8"
+    )
     elig = evaluate_shared_host_eligibility("spawner", cfg, install_channel="market", policy_store=store)
     assert elig.hard_blocked_reasons == ("asyncio_subprocess",)
     assert [item["file"] for item in elig.findings] == ["processes.py"]
@@ -371,7 +377,6 @@ def test_reexported_asyncio_subprocess_forces_dedicated_process(tmp_path: Path, 
         # Same name, different function.
         "from .asyncio import create_subprocess_exec\nasync def f():\n    await create_subprocess_exec('ls')\n",
         "from .asyncio import *\nasync def f():\n    await create_subprocess_exec('ls')\n",
-        "from asyncio import *\nasync def f():\n    await sleep(1)\n",
         "from .pool import pool\nasync def f():\n    await pool.create_subprocess_exec('ls')\n",
     ],
 )
