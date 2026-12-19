@@ -1218,6 +1218,38 @@
                 }
                 activeSettled = true;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;
+                if (!result.ok && result._status === 409 && result.reason === 'catgirl_changed_requires_new_session') {
+                    // 另一窗口关闭或改选登台角色后，本页旧 character_id 会被会话接口按冲突拒绝。
+                    // 先重新读取选角设置，再按确认后的绑定重载列表与进度；不能把这次冲突当成
+                    // 会话状态未知而把控件永久锁住，否则只能刷新整页才能切回当前角色。
+                    await leaveDone;
+                    if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
+                    var conflictManualSelectionEpoch = manualSelectionEpoch;
+                    var castOutcome = await loadCastOptions();
+                    if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
+                    if (castOutcome && castOutcome.ok && (castOutcome.bindingChanged || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed)) {
+                        await reloadStoriesForCharacter(conflictManualSelectionEpoch);
+                        return false;
+                    }
+                    if (!castOutcome || !castOutcome.ok) castOptionsReadFailed = true;
+                    state.session = null;
+                    state.sessionLoading = false;
+                    state.sessionStatusUnknown = true;
+                    memoryArchivesRequestEpoch += 1;
+                    state.archives = [];
+                    setDetailLeaving(detailEl, false);
+                    finishDetailTransition(selectionEpoch, true);
+                    if (detailRendered) {
+                        renderActions();
+                        renderMemoryArchives();
+                    } else {
+                        renderDetail(shouldTransition);
+                        detailRendered = true;
+                    }
+                    setStatus('theater.failed', '出错了');
+                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    return false;
+                }
                 var nextSession = null;
                 var sessionStatusUnknown = !result.ok && result._status !== 404;
                 var prevPendingEnd = state.pendingEnd;

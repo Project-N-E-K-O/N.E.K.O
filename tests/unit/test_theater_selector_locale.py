@@ -1527,6 +1527,137 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_CONFLICT_RELOADS_CONFIRMED_BINDING_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 12; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 8; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '二号猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  await settle();
+  assert.equal(toggle.disabled, false, '初始绑定确认后选角开关应可用（场景前提）');
+  assert.equal(toggle.checked, true, '初始绑定应为已开启（场景前提）');
+
+  // 另一窗口关闭选角：本页旧 character_id 请求 /session/active 得到 409，应重读选角设置并按确认后的角色恢复。
+  element('#theater-story-list').children[0].listeners.click();
+  const conflicted = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(conflicted, 409, { ok: false, reason: 'catgirl_changed_requires_new_session' });
+  const reloadedState = await waitFor(/\/cast\/state$/);
+  await resolveRequest(reloadedState, 200, { ok: true, enabled: false, character_id: '' });
+  assert.equal(toggle.disabled, true, '重读绑定后、列表确认前控件应保持锁定');
+  const reloadedList = await waitFor(/\/stories$/);
+  await resolveRequest(reloadedList, 200, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  const activeRetry = await waitFor(/\/session\/active\?story_id=story_a$/);
+  await resolveRequest(activeRetry, 200, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+  assert.equal(toggle.disabled, false, '按确认后的关闭状态恢复后选角开关应解锁');
+  assert.equal(toggle.checked, false, '选角开关应反映另一窗口关闭后的服务端状态');
+  assert.equal(select.hidden, true, '选角关闭后角色下拉应隐藏');
+  assert.equal(element('#theater-cast-error').hidden, true, '恢复成功后不应保留错误提示');
+  assert.equal(element('#theater-cast-retry-btn').hidden, true, '恢复成功后不应显示重试按钮');
+  assert.equal(requests.some(request => /character_id=cast_b/.test(request.url)), false, '恢复后不应继续保留旧角色请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_CONFLICT_READ_FAILURE_KEEPS_RETRY_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 12; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 8; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  await settle();
+
+  element('#theater-story-list').children[0].listeners.click();
+  const conflicted = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(conflicted, 409, { ok: false, reason: 'catgirl_changed_requires_new_session' });
+  const failedReload = await waitFor(/\/cast\/state$/);
+  await resolveRequest(failedReload, 503, { ok: false, reason: 'numeric_cast_state_unavailable' });
+  await settle();
+  assert.equal(toggle.disabled, true, '选角设置重读失败时会话状态未知，开关应保持锁定');
+  assert.equal(select.disabled, true, '选角设置重读失败时会话状态未知，角色下拉应保持锁定');
+  const retry = element('#theater-cast-retry-btn');
+  assert.equal(retry.hidden, false, '选角设置重读失败应显示页内重试按钮');
+  assert.equal(retry.disabled, false, '页内重试按钮应可点击');
+
+  retry.listeners.click.call(retry);
+  const retriedState = await waitFor(/\/cast\/state$/);
+  await resolveRequest(retriedState, 200, { ok: true, enabled: false, character_id: '' });
+  const reloadedList = await waitFor(/\/stories$/);
+  await resolveRequest(reloadedList, 200, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  const activeRetry = await waitFor(/\/session\/active\?story_id=story_a$/);
+  await resolveRequest(activeRetry, 200, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+  assert.equal(toggle.disabled, false, '页内重试成功后选角开关应解锁');
+  assert.equal(toggle.checked, false, '页内重试应恢复为服务端确认的关闭状态');
+  assert.equal(retry.hidden, true, '页内重试成功后重试按钮应隐藏');
+  assert.equal(requests.some(request => /character_id=cast_b/.test(request.url)), false, '恢复后不应继续保留旧角色请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_IMPORT_LIST_IN_FLIGHT_SURVIVES_INIT_BINDING_RECOVERY_SCENARIO = r"""async function run() {
   async function waitFor(pattern) {
     for (let i = 0; i < 12; i += 1) {
@@ -1707,6 +1838,14 @@ def test_selector_locks_cast_controls_while_a_session_progress_read_is_in_flight
 
 def test_selector_keeps_cast_controls_locked_after_session_progress_read_failure():
     _run_node(_OPTIONS_HARNESS + _CAST_SESSION_STATUS_UNKNOWN_LOCKS_CONTROLS_SCENARIO)
+
+
+def test_selector_reloads_confirmed_cast_binding_after_session_active_conflict():
+    _run_node(_OPTIONS_HARNESS + _CAST_CONFLICT_RELOADS_CONFIRMED_BINDING_SCENARIO)
+
+
+def test_selector_shows_cast_retry_when_conflict_binding_reload_fails():
+    _run_node(_OPTIONS_HARNESS + _CAST_CONFLICT_READ_FAILURE_KEEPS_RETRY_SCENARIO)
 
 
 def test_selector_leaves_an_in_flight_imported_list_to_rebind_instead_of_init_recovery():
