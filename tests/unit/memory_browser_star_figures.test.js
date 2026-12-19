@@ -37,7 +37,7 @@ function openPage([width, height] = [W, H]) {
                 measureText: (text) => ({ width: text.length * 13 }),
                 clearRect() { if (onMap()) page.frames.push([]); },
                 quadraticCurveTo() { log('link'); },
-                arc() { log('star'); },
+                arc(x, y) { log('star', { x, y }); },
                 fillText(text, x, y) { log('name', { text, x, y }); },
                 drawImage(image, x, y, width, height) {
                     if (!onMap()) { canvas.markup = image.markup; return; }
@@ -239,6 +239,25 @@ test('in a low canvas a picture leaves room for the name, and the name goes to t
         const name = page.frames.at(-1).find((mark) => mark.kind === 'name' && mark.text === '团0');
         const away = Math.abs(name.y - (80 + offsetY));
         assert.ok(away >= 0.33 * figure.height, `${offsetY}: ${away} of ${figure.height}`);
+    }
+});
+
+test('a name pushed back by the edge of the canvas does not land on a star while the other side is free', async () => {
+    const page = openPage();
+    const data = starMap([['cat-teacup', 2], [null, 2]]);
+    // one star above the other, 26px either side of the middle of the cluster
+    [[0, -0.25], [0, 0.25], [-1, -1], [1, 1]].forEach(([x, y], index) => Object.assign(data.points[index], { x, y }));
+    for (const [offsetY, side] of [[-70, 1], [70, -1]]) {
+        page.window.nekoMemoryStarMap.mount(page.window.document.getElementById('host'), data, {
+            spotlight: true, view: { selectedUid: 's0_0', picked: false, tracking: false, scale: 1, offsetX: 0, offsetY },
+        });
+        await page.settle();
+        const frame = page.frames.at(-1);
+        const name = frame.find((mark) => mark.kind === 'name' && mark.text === '团0');
+        const stars = frame.filter((mark) => mark.kind === 'star' && Math.abs(mark.x - name.x) < 20);
+        const nearest = Math.min(...stars.map((star) => Math.abs(star.y - name.y)));
+        assert.ok(nearest >= 24, `${offsetY}: ${nearest}`);
+        assert.equal(Math.sign(name.y - (H / 2 + offsetY)), side, String(offsetY));
     }
 });
 

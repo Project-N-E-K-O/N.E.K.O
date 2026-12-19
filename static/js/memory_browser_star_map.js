@@ -946,7 +946,7 @@
                     return Boolean(reserved) && at + half > reserved.left && at - half < reserved.right
                         && y + size / 2 > reserved.top && y - size / 2 < reserved.bottom;
                 };
-                // 三个位置：星团中间、上面、下面。先挑不碰星的；都碰星就写在上面。
+                // 三个位置：星团中间、上面、下面。先挑不碰星的（看被画布边挤回来以后的落点）；都碰星就写在上面。
                 // 背后有画的星团先挑上面、下面，并且让到画的外面：名字不写在画上。
                 let above = Math.min(...ys) - 26;
                 let below = Math.max(...ys) + 26;
@@ -963,7 +963,8 @@
                 }
                 const open = places.filter(function (y) { return !reservedAt(x, settle(y)); });
                 let nameX = x;
-                let nameY = settle(open.find(clear) ?? (open.includes(above) ? above : open[0]) ?? above);
+                let nameY = settle(open.find(function (y) { return clear(settle(y)); })
+                    ?? (open.includes(above) ? above : open[0]) ?? above);
                 if (!open.length) {
                     // 三个位置都落在留空的那一块里：从它的下、右、上、左挪出去，取挪得最少的一边；哪一边都放不下就不写
                     const moves = [
