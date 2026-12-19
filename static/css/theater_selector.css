@@ -618,6 +618,15 @@ min-height:0}
   border-radius: var(--nk-r-ctl);
 }
 
+.theater-cast-error {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--nk-danger);
+}
+
 .theater-session-hint {
   flex: 1 0 100%;
   margin: 0 0 4px;

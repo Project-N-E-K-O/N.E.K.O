@@ -4750,6 +4750,8 @@
     "castLabel": "Personaje que actúa",
     "castFollowCurrent": "Seguir con el personaje actual",
     "castOptionsSaveFailed": "No se pudo guardar el ajuste del personaje. Vuelve a intentarlo.",
+    "castOptionsLoadFailed": "No se pudo cargar el ajuste del personaje. Vuelve a intentarlo.",
+    "castOptionsRetry": "Volver a cargar",
     "castSaveOutcomeUnknownTitle": "No se pudo confirmar el ajuste del personaje",
     "castSaveOutcomeUnknown": "No se pudo confirmar si se guardó el ajuste del personaje. Compruébalo de nuevo.",
     "castSaveChecking": "Comprobando el ajuste del personaje...",

@@ -229,31 +229,62 @@ _RESPOND_SAVE = r"""
   }
 """
 
-_CAST_STALE_READ_SCENARIO = "async function run() {\n" + _RESPOND_SAVE + r"""
+# 首次读取与列表都未返回时先尝试改选角：控件停用且保存被门控拦下；读取失败后显示页内重试。
+_CAST_READ_FAILURE_RETRY_SCENARIO = "async function run() {\n" + r"""
   docListeners.DOMContentLoaded();
-  // 开关读取尚未返回时用户打开开关；旧读取随后带着关闭状态返回，不能覆盖这次保存，也不能让保存误报失败。
   const toggle = element('#theater-cast-toggle');
-  for (let i = 0; i < 3; i += 1) await tick();
+  const select = element('#theater-cast-select');
+  const error = element('#theater-cast-error');
+  const retry = element('#theater-cast-retry-btn');
+  const start = element('#theater-start-btn');
   toggle.checked = true;
-  // 浏览器把监听器里的 this 绑定到控件本身；夹具需显式绑定，否则读到的是监听器表。
   toggle.listeners.change.call(toggle);
-  await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '', characters: [] });
-  assert.equal(toggle.checked, true, '保存期间返回的旧读取不得改写开关');
-  assert.equal(toggle.disabled, true, '保存期间开关保持停用');
-  await respondSave(200, { ok: true, enabled: true, character_id: '' });
-  assert.equal(toggle.checked, true, '保存成功后开关保持打开');
-  assert.doesNotMatch(element('#theater-inline-feedback').textContent, /保存失败/);
-  // 首次读取在保存开始前被作废：保存结束后补读一次，下拉框才有已安装角色可选。
-  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: '', characters: [
-    { character_id: 'cast_b', name: '新猫娘' },
-  ] });
-  assert.match(element('#theater-cast-select').textContent, /新猫娘/);
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  await tick(); await tick();
+  assert.equal(requests.some(r => r.options && r.options.method === 'POST'), false,
+    '绑定确认前点击或改选不得发出保存请求');
+  await respond(/\/cast\/options$/, { ok: false, reason: 'cast_options_unavailable' });
+  assert.equal(toggle.checked, false, '读取失败不得保留被拦下的临时开关状态');
+  assert.equal(toggle.disabled, true, '读取失败后选角开关保持停用');
+  assert.equal(select.disabled, true, '读取失败后下拉保持停用');
+  assert.equal(error.hidden, false, '读取失败应显示页内错误');
+  assert.equal(retry.hidden, false, '读取失败应显示页内重试按钮');
+  assert.equal(retry.disabled, false, '空闲时重试按钮应可点击');
+  assert.equal(start.disabled, true, '绑定确认前开始按钮保持停用');
   await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
     { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
   ] });
   await respond(/\/session\/active\?story_id=story_a$/, { ok: true, session: null });
   await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
   await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  assert.equal(start.disabled, true, '列表加载完成也不能在绑定未确认时开演');
+  retry.listeners.click();
+  for (let i = 0; i < 8 && !requests.some(r => /\/cast\/options$/.test(r.url)); i += 1) await tick();
+  assert.ok(requests.some(r => /\/cast\/options$/.test(r.url)), '点击重试应重新读取选角设置');
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(error.hidden, true, '重试成功应隐藏错误');
+  assert.equal(retry.hidden, true, '重试成功应隐藏重试按钮');
+  assert.equal(toggle.disabled, true, '按新绑定重读剧本期间控件保持停用');
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  assert.equal(toggle.disabled, false, '重试并重读完成后开关恢复可用');
+  assert.equal(toggle.checked, true, '重试确认的开关状态应落到页面');
+  assert.equal(select.value, 'cast_b', '重试确认的登台角色应落到下拉框');
+  assert.equal(start.disabled, false, '重试并重读完成后开始按钮恢复可用');
+  start.listeners.click();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await tick(); await tick();
+  const startRequest = requests.find(request => request.url.includes('/session/start'));
+  assert.ok(startRequest, '绑定确认后应能开演');
+  assert.equal(JSON.parse(startRequest.options.body).character_id, 'cast_b',
+    '开演请求必须带重试确认的 cast_b');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -330,20 +361,95 @@ _CAST_BINDING_PENDING_GATES_ACTIONS_SCENARIO = r"""async function run() {
   await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
   await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
   const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
   const start = element('#theater-start-btn');
   assert.equal(toggle.disabled, true, '选角设置未确认前不得操作选角开关');
+  assert.equal(select.disabled, true, '选角设置未确认前不得操作登台角色下拉');
   assert.equal(start.disabled, true, '选角设置未确认前不得开始演绎');
   const beforeClick = requests.length;
   start.listeners.click();
+  toggle.checked = true;
+  toggle.listeners.change.call(toggle);
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
   await tick(); await tick();
-  assert.equal(requests.length, beforeClick, '控件停用时点击也不得按未确认绑定发起请求');
+  assert.equal(requests.length, beforeClick, '控件停用时点击或改选也不得按未确认绑定发起请求');
+  assert.ok(!requests.some(request => request.options && request.options.method === 'POST'),
+    '选角读取未确认前不得发出保存请求');
   // 服务端确认关闭选角：按当前角色绑定开演重新可用。
   await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '', characters: [] });
   assert.equal(toggle.disabled, false, '服务端确认关闭选角后开关应可用');
+  assert.equal(toggle.checked, false, '被阻止的临时开关状态不得保留');
+  assert.equal(select.disabled, false, '服务端确认关闭选角后下拉应可用');
+  assert.equal(select.value, '', '被阻止的临时选择不得保留');
   assert.equal(start.disabled, false, '服务端确认关闭选角后开始按钮应可用');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
+
+_CAST_PENDING_RECEIPT_WAITS_FOR_BINDING_SCENARIO = r"""async function run() {
+  async function drain(pattern, data) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requests.some(request => pattern.test(request.url))) {
+        await respond(pattern, data);
+        continue;
+      }
+      await tick(); await tick();
+    }
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  element('#theater-modal').hidden = true;
+  // 剧本与当前角色 A 的待处理回执先到；选角设置还没确认前不得用 A 的身份询问归档。
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 1, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', revision: 1 },
+    end_receipt_id: 'receipt_a',
+    end_receipt_revision: 1,
+    archive_status: 'pending',
+    archive_request_id: 'archive_a',
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  assert.equal(element('#theater-modal').hidden, true, '绑定确认前不得弹出当前角色 A 的归档询问');
+  assert.equal(element('#theater-cast-toggle').disabled, true, '绑定确认前选角控件保持停用');
+  // 选角设置确认记住的是 cast_b：丢弃 A 的回执，按 cast_b 重读后才询问 B 自己的回执。
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 1, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_b', status: 'ended', revision: 2 },
+    end_receipt_id: 'receipt_b',
+    end_receipt_revision: 2,
+    archive_status: 'pending',
+    archive_request_id: 'archive_b',
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  assert.equal(element('#theater-modal').hidden, false, '绑定确认后应询问 B 自己的待处理回执');
+  assert.match(element('#theater-modal-confirm').textContent, /记下本次演绎/);
+  element('#theater-modal-confirm').listeners.click();
+  for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
+  const archiveIndex = requests.findIndex(r => /\/session\/archive$/.test(r.url));
+  assert.ok(archiveIndex >= 0, '确认后应保存 B 的待处理回执');
+  const [archive] = requests.splice(archiveIndex, 1);
+  const payload = JSON.parse(archive.options.body);
+  assert.equal(payload.end_receipt_id, 'receipt_b', '归档询问必须对应新增绑定下的 B 回执');
+  assert.equal(payload.archive_request_id, 'archive_b');
+  archive.resolve({ status: 200, ok: true, json: async () => ({ ok: true }) });
+  await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
 
 _CAST_READ_DURING_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + r"""
   // 保存期间切了猫娘：这次读取在 POST 返回前完成，带回的是保存前的绑定，不得写回页面。
@@ -457,102 +563,6 @@ _CAST_LATE_SWITCH_READ_SCENARIO = "async function run() {\n" + _CAST_LOADING + r
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
-
-_CAST_EARLY_READ_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
-  // 保存前发出的读取在保存期间返回：它带回来的同样是保存前的旧值，作废时必须留下补读需求，
-  // 否则保存收尾只看 castOptionsLoaded 已为真就不再补读，下拉停在旧列表。
-  const isRead = request => /\/cast\/options$/.test(request.url) && request.options.method !== 'POST';
-  const isSave = request => /\/cast\/options$/.test(request.url) && request.options.method === 'POST';
-  async function settle(predicate, status, data) {
-    for (let i = 0; i < 8 && !requests.some(predicate); i += 1) await tick();
-    const index = requests.findIndex(predicate);
-    assert.ok(index >= 0, '缺少预期的请求');
-    const [request] = requests.splice(index, 1);
-    request.resolve({ status, ok: status < 400, json: async () => data });
-    for (let i = 0; i < 6; i += 1) await tick();
-  }
-  // 读取先发出（保存还没开始），挂在半空。
-  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
-  await tick(); await tick();
-  assert.ok(requests.some(isRead), '切换应发出一次读取');
-  // 保存开始后它才返回：作废，但作废要留下补读需求。
-  select.value = 'cast_c';
-  select.listeners.change.call(select);
-  await settle(isRead, 200, { ok: true, enabled: true, character_id: 'cast_b', characters: [
-    { character_id: 'cast_b', name: '新猫娘' },
-  ] });
-  assert.equal(select.value, 'cast_c', '保存期间返回的旧读取不得改写页面绑定');
-  await settle(isSave, 200, { ok: true, enabled: true, character_id: 'cast_c' });
-  for (let i = 0; i < 60; i += 1) {
-    if (requests.some(isRead)) break;
-    const index = requests.findIndex(request => !/\/cast\/options$/.test(request.url));
-    if (index < 0) { await tick(); await tick(); continue; }
-    const [request] = requests.splice(index, 1);
-    request.resolve({ status: 200, ok: true, json: async () => ({ ok: true, session: null, stories: [], archives: [] }) });
-    await tick();
-  }
-  assert.ok(requests.some(isRead), '保存收尾必须补读一次，即使那次读取发起于保存之前');
-  await settle(isRead, 200, { ok: true, enabled: true, character_id: 'cast_c', characters: [
-    { character_id: 'cast_b', name: '新猫娘' },
-    { character_id: 'cast_a', name: '测试猫娘' },
-    { character_id: 'cast_c', name: '三号猫娘' },
-  ] });
-  assert.match(element('#theater-cast-select').textContent, /测试猫娘/, '补读必须把新的可登台角色列出来');
-}
-run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
-"""
-
-
-_CAST_READ_AFTER_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
-  // 保存前发出的读取在保存收尾之后才返回：返回时 castSaveInFlight 已为 false，作废分支的条件不成立，
-  // 补读需求只能在保存开始时按「还挂着的读取」记下，否则列表停在切换前的角色。
-  const isRead = request => /\/cast\/options$/.test(request.url) && request.options.method !== 'POST';
-  const isSave = request => /\/cast\/options$/.test(request.url) && request.options.method === 'POST';
-  async function settle(predicate, status, data) {
-    for (let i = 0; i < 8 && !requests.some(predicate); i += 1) await tick();
-    const index = requests.findIndex(predicate);
-    assert.ok(index >= 0, '缺少预期的请求');
-    const [request] = requests.splice(index, 1);
-    request.resolve({ status, ok: status < 400, json: async () => data });
-    for (let i = 0; i < 6; i += 1) await tick();
-  }
-  // 读取先发出（保存还没开始），把它移出队列单独控制返回时机。
-  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
-  await tick(); await tick();
-  const readIndex = requests.findIndex(isRead);
-  assert.ok(readIndex >= 0, '切换应发出一次读取');
-  const [staleRead] = requests.splice(readIndex, 1);
-  // 保存开始并整个结束，此时那次读取还挂着。
-  select.value = 'cast_c';
-  select.listeners.change.call(select);
-  await settle(isSave, 200, { ok: true, enabled: true, character_id: 'cast_c' });
-  for (let i = 0; i < 60; i += 1) {
-    if (requests.some(isRead)) break;
-    const index = requests.findIndex(request => !/\/cast\/options$/.test(request.url));
-    if (index < 0) { await tick(); await tick(); continue; }
-    const [request] = requests.splice(index, 1);
-    request.resolve({ status: 200, ok: true, json: async () => ({ ok: true, session: null, stories: [], archives: [] }) });
-    await tick();
-  }
-  assert.ok(requests.some(isRead), '保存收尾必须补读一次，即使那次读取晚于收尾才返回');
-  await settle(isRead, 200, { ok: true, enabled: true, character_id: 'cast_c', characters: [
-    { character_id: 'cast_b', name: '新猫娘' },
-    { character_id: 'cast_a', name: '测试猫娘' },
-    { character_id: 'cast_c', name: '三号猫娘' },
-  ] });
-  assert.match(element('#theater-cast-select').textContent, /测试猫娘/);
-  // 保存前那次读取最后才返回：过期，不得把列表改回保存前的样子。
-  staleRead.resolve({ status: 200, ok: true, json: async () => ({ ok: true, enabled: true, character_id: 'cast_b', characters: [
-    { character_id: 'cast_b', name: '新猫娘' },
-    { character_id: 'cast_c', name: '三号猫娘' },
-  ] }) });
-  for (let i = 0; i < 6; i += 1) await tick();
-  assert.match(element('#theater-cast-select').textContent, /测试猫娘/, '保存收尾后才返回的旧读取不得覆盖补读结果');
-  assert.equal(element('#theater-cast-select').value, 'cast_c');
-}
-run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
-"""
-
 
 _CAST_ACTIVE_SCENARIO = "async function run() {\n" + _CAST_LOADING.replace(
     "{ ok: true, session: null }",
@@ -916,46 +926,6 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
-_CAST_RECOVERY_READ_BINDING_SCENARIO = "async function run() {\n" + _RESPOND_SAVE + r"""
-  // 服务端已记住 cast_b，但首次开关读取被延迟；用户在读取返回前自己打开开关，保存失败。
-  docListeners.DOMContentLoaded();
-  const toggle = element('#theater-cast-toggle');
-  const select = element('#theater-cast-select');
-  for (let i = 0; i < 3; i += 1) await tick();
-  assert.equal(requests.some(r => /\/cast\/options$/.test(r.url)), true, '首次读取应在途');
-  toggle.checked = true;
-  toggle.listeners.change.call(toggle);
-  await respondSave(500, { ok: false, reason: 'numeric_cast_options_save_failed' });
-  // 回退到当前角色：绑定没变，这一次不重载剧本。
-  assert.ok(!requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)), '回退后不应按 cast_b 重载');
-  // 保存期间被作废的首次读取先返回，内容不该再被采用。
-  await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '', characters: [] });
-  assert.ok(!requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)), '作废的读取不得触发重载');
-  // 补读带回服务端记住的 cast_b：绑定变了，必须在恢复控件前按 cast_b 重新读取剧本。
-  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
-    { character_id: 'cast_b', name: '新猫娘' },
-  ] });
-  assert.equal(select.value, 'cast_b', '补读带回的登台角色应当落到下拉框');
-  assert.ok(requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)),
-    '补读改变了绑定后必须按 cast_b 重读剧本，否则下拉显示 cast_b 而请求仍发当前角色');
-  assert.equal(toggle.disabled, true, '补读触发的重载期间控件保持停用');
-  // 重载完成后开演：开场请求必须带补读回来的 cast_b，不能仍是当前角色 A。
-  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
-    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
-  ] });
-  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
-  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
-  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
-  element('#theater-start-btn').listeners.click();
-  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
-  await tick(); await tick();
-  const start = requests.find(request => request.url.includes('/session/start'));
-  assert.ok(start, '应当发出开场请求');
-  assert.equal(JSON.parse(start.options.body).character_id, 'cast_b',
-    '下拉显示 cast_b 时，开场请求必须带 cast_b');
-}
-run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
-"""
 
 
 _CAST_ARCHIVE_WRITTEN_WITHOUT_PENDING_SCENARIO = r"""async function run() {
@@ -1292,9 +1262,9 @@ _CAST_ARCHIVE_WRITING_RECOVERY_SCENARIO = r"""async function run() {
     ok: true,
     session: { session_id: 'session_a', status: 'ended', revision: 6 },
     end_receipt_id: 'receipt_a',
-    end_receipt_revision: 5,
+    end_receipt_revision: 6,
     archive_status: 'writing',
-    archive_request_id: 'archive_a',
+    archive_request_id: '',
   });
   await drain(/\/memory\/archives\?/, { ok: true, archives: [] });
   await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
@@ -1310,17 +1280,22 @@ _CAST_ARCHIVE_WRITING_RECOVERY_SCENARIO = r"""async function run() {
     ok: true,
     session: { session_id: 'session_a', status: 'ended', revision: 6 },
     end_receipt_id: 'receipt_a',
-    end_receipt_revision: 5,
+    end_receipt_revision: 6,
     archive_status: 'writing',
-    archive_request_id: 'archive_a',
+    archive_request_id: 'server_archive_b',
   }) });
   for (let i = 0; i < 12 && !requests.some(r => /\/session\/archive$/.test(r.url)); i += 1) await tick();
   index = requests.findIndex(r => /\/session\/archive$/.test(r.url));
-  assert.ok(index >= 0, '核对仍为 writing 且回执属于当前会话时，应使用原 request_id 重新提交保存');
+  assert.ok(index >= 0, '核对仍为 writing 且回执属于当前会话时，应使用服务端请求 ID 重新提交保存');
   const [recovery] = requests.splice(index, 1);
   const recoveryPayload = JSON.parse(recovery.options.body);
-  assert.equal(recoveryPayload.end_receipt_id, 'receipt_a');
-  assert.equal(recoveryPayload.archive_request_id, 'archive_a', '恢复保存必须复用原 archive_request_id');
+  assert.deepEqual(recoveryPayload, {
+    story_id: 'story_a',
+    session_id: 'session_a',
+    revision: 6,
+    end_receipt_id: 'receipt_a',
+    archive_request_id: 'server_archive_b',
+  }, '跨窗口恢复必须采用服务端非空请求 ID 并发送完整回执');
   recovery.resolve({ status: 200, ok: true, json: async () => ({
     ok: true, archive_status: 'written', archive_public_pending: false,
   }) });
@@ -2466,8 +2441,8 @@ def test_selector_returns_to_the_current_character_when_casting_is_switched_off(
     _run_node(_OPTIONS_HARNESS + _CAST_OFF_SCENARIO)
 
 
-def test_selector_ignores_a_cast_options_read_that_predates_the_save():
-    _run_node(_OPTIONS_HARNESS + _CAST_STALE_READ_SCENARIO)
+def test_selector_blocks_a_early_save_and_recovers_cast_options_after_a_read_failure():
+    _run_node(_OPTIONS_HARNESS + _CAST_READ_FAILURE_RETRY_SCENARIO)
 
 
 def test_selector_reloads_for_the_previous_character_when_the_save_fails():
@@ -2482,6 +2457,10 @@ def test_selector_keeps_binding_dependent_actions_disabled_until_cast_options_ar
     _run_node(_OPTIONS_HARNESS + _CAST_BINDING_PENDING_GATES_ACTIONS_SCENARIO)
 
 
+def test_selector_waits_for_confirmed_casting_before_prompting_for_the_active_receipt():
+    _run_node(_OPTIONS_HARNESS + _CAST_PENDING_RECEIPT_WAITS_FOR_BINDING_SCENARIO)
+
+
 def test_selector_ignores_a_cast_options_read_that_lands_during_the_save():
     _run_node(_OPTIONS_HARNESS + _CAST_READ_DURING_SAVE_SCENARIO)
 
@@ -2492,14 +2471,6 @@ def test_selector_rereads_the_cast_options_when_the_character_switched_during_a_
 
 def test_selector_rereads_when_the_switched_read_returns_after_the_save():
     _run_node(_OPTIONS_HARNESS + _CAST_LATE_SWITCH_READ_SCENARIO)
-
-
-def test_selector_rereads_when_a_read_issued_before_the_save_returns_during_it():
-    _run_node(_OPTIONS_HARNESS + _CAST_EARLY_READ_SCENARIO)
-
-
-def test_selector_rereads_when_a_read_issued_before_the_save_returns_after_it():
-    _run_node(_OPTIONS_HARNESS + _CAST_READ_AFTER_SAVE_SCENARIO)
 
 
 def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():
@@ -2570,8 +2541,6 @@ def test_selector_reads_cast_options_after_the_character_switch():
     _run_node(_OPTIONS_HARNESS + _CAST_SWITCH_READ_SCENARIO)
 
 
-def test_selector_reloads_when_the_recovery_read_restores_another_binding():
-    _run_node(_OPTIONS_HARNESS + _CAST_RECOVERY_READ_BINDING_SCENARIO)
 
 
 def test_selector_does_not_lock_casting_for_an_unconfirmed_cross_window_candidate():

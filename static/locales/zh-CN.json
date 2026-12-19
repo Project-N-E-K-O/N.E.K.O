@@ -4750,6 +4750,8 @@
     "castLabel": "登台角色",
     "castFollowCurrent": "跟随当前角色",
     "castOptionsSaveFailed": "登台角色设置保存失败，请重试。",
+    "castOptionsLoadFailed": "登台角色设置读取失败，请重试。",
+    "castOptionsRetry": "重试读取",
     "castSaveOutcomeUnknownTitle": "无法确认登台角色设置",
     "castSaveOutcomeUnknown": "暂时无法确认登台角色设置是否已保存，请重试核对。",
     "castSaveChecking": "正在核对登台角色设置...",

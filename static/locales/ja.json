@@ -4750,6 +4750,8 @@
     "castLabel": "登場キャラクター",
     "castFollowCurrent": "現在のキャラクターに従う",
     "castOptionsSaveFailed": "登場キャラクターの設定を保存できませんでした。もう一度お試しください。",
+    "castOptionsLoadFailed": "登場キャラクター設定を読み込めませんでした。もう一度お試しください。",
+    "castOptionsRetry": "再読み込み",
     "castSaveOutcomeUnknownTitle": "登場キャラクター設定を確認できません",
     "castSaveOutcomeUnknown": "登場キャラクター設定が保存されたか確認できません。もう一度確認してください。",
     "castSaveChecking": "登場キャラクター設定を確認しています...",

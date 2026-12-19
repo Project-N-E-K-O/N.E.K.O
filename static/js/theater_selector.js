@@ -202,6 +202,8 @@
     function renderCast() {
         var toggle = $('theater-cast-toggle');
         var select = $('theater-cast-select');
+        var error = $('theater-cast-error');
+        var retry = $('theater-cast-retry-btn');
         if (!toggle || !select) return;
         // 舞台上正在演一场，或还有服务端确认过的结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
         // 因此控件只在空闲时可用。跨窗口通知带来的候选回执尚未经 /session/active 确认，不锁控件；
@@ -212,9 +214,17 @@
             || Boolean(state.session && state.session.status !== 'ended');
         toggle.disabled = locked;
         select.disabled = locked;
+        if (error) error.hidden = !castOptionsReadFailed;
+        if (retry) {
+            retry.hidden = !castOptionsReadFailed;
+            retry.disabled = Boolean(state.busy) || castOptionsRetryInFlight;
+        }
         toggle.checked = Boolean(state.castEnabled);
         select.hidden = !state.castEnabled;
-        if (!state.castEnabled) return;
+        if (!state.castEnabled) {
+            select.value = '';
+            return;
+        }
         select.textContent = '';
         var follow = document.createElement('option');
         follow.value = '';
@@ -246,6 +256,9 @@
     var castOptionsRereadPending = false;
     // 选项是否已落到页面；保存早于首次读取返回时，保存结束后补读一次，否则下拉只剩“跟随当前角色”。
     var castOptionsLoaded = false;
+    // 首次读取或切换角色后的读取失败时显示页内重试，绑定确认前依赖绑定的操作保持停用。
+    var castOptionsReadFailed = false;
+    var castOptionsRetryInFlight = false;
     // 还没返回的读取数：保存开始时它们都带的是保存前的值，无论早晚返回，保存收尾都要再读一次。
     var castOptionsReadsInFlight = 0;
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
@@ -269,7 +282,7 @@
             && String(storiesPublishedCastId) === String(state.castCharacterId || '')
             && !storiesNeedReloadForConfirmedCharacter();
     }
-    // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
+    // 返回结构区分读取成功（含绑定是否变化）与失败/作废；读取失败时保留重试入口，不清除未确认的页面绑定。
     async function loadCastOptions() {
         castOptionsReadSeq += 1;
         var readSeq = castOptionsReadSeq;
@@ -286,14 +299,22 @@
         if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) {
             // 保存期间作废的读取都可能带回保存前的旧值（不管发起于保存前还是保存中），保存收尾要按服务端再读一次。
             if (castSaveInFlight) castOptionsRereadPending = true;
-            return false;
+            return { ok: false, stale: true, bindingChanged: false };
         }
-        if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
+        if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) {
+            if (readSeq < castOptionsAppliedSeq) return { ok: false, stale: true, bindingChanged: false };
+            if (!castOptionsLoaded) {
+                castOptionsReadFailed = true;
+                renderActions();
+            }
+            return { ok: false, stale: false, bindingChanged: false };
+        }
         // 只有成功的读取才占位：后发的那次读失败时，先发那次的结果仍可采用，页面不会停在旧值。
-        if (readSeq < castOptionsAppliedSeq) return false;
+        if (readSeq < castOptionsAppliedSeq) return { ok: false, stale: true, bindingChanged: false };
         castOptionsAppliedSeq = readSeq;
         // 落地的结果是在当前角色世代、当前保存世代发出的，列表已经是最新，不必再补读。
         castOptionsRereadPending = false;
+        castOptionsReadFailed = false;
         // 服务端已把不再可登台的记忆角色归为未选定，这里直接采用。
         var rememberedId = String(result.character_id || '');
         var bindingChanged = state.castEnabled !== result.enabled || rememberedId !== state.castCharacterId;
@@ -302,7 +323,33 @@
         state.castCharacterId = rememberedId;
         castOptionsLoaded = true;
         renderActions();
-        return bindingChanged;
+        // 绑定刚确认时补发此前因绑定未就绪而保留的归档询问。
+        if (bindingReady() && !state.busy && state.pendingEnd && state.pendingEnd.story_id === state.storyId) {
+            maybePromptMemory().catch(function () {
+                setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+            });
+        }
+        return { ok: true, bindingChanged: bindingChanged };
+    }
+    async function retryLoadCastOptions() {
+        if (castOptionsRetryInFlight) return;
+        castOptionsRetryInFlight = true;
+        renderCast();
+        var outcome;
+        try {
+            outcome = await loadCastOptions();
+        } finally {
+            castOptionsRetryInFlight = false;
+        }
+        if (!outcome || !outcome.ok) {
+            renderActions();
+            return;
+        }
+        if (outcome.bindingChanged || storiesNeedReloadForConfirmedCharacter()) {
+            await reloadStoriesForCharacter();
+            return;
+        }
+        renderActions();
     }
     function castSaveOutcomeMatches(enabled, characterId) {
         return state.castEnabled === enabled
@@ -389,7 +436,7 @@
     }
     // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；按服务端确认的绑定与已加载列表重载。
     async function saveCastOptions(enabled, characterId) {
-        if (state.busy) return;
+        if (state.busy || !bindingReady()) return;
         var previousEnabled = state.castEnabled;
         var previousCharacterId = state.castCharacterId;
         // 本次提交的固定值：等待响应期间界面状态可能被其他读取改写，核对不能用可变状态。
@@ -476,8 +523,8 @@
             var reread = !castOptionsLoaded || castOptionsRereadPending;
             castOptionsRereadPending = false;
             if (reread) {
-                var bindingChanged = await loadCastOptions();
-                if (bindingChanged || storiesNeedReloadForConfirmedCharacter()) await reloadStoriesForCharacter();
+                var rereadOutcome = await loadCastOptions();
+                if ((rereadOutcome.ok && rereadOutcome.bindingChanged) || storiesNeedReloadForConfirmedCharacter()) await reloadStoriesForCharacter();
             }
         } finally {
             castCharacterReloadDeferred = false;
@@ -1701,7 +1748,8 @@
     // 记忆询问只消费服务端结束回执，不接收浏览器自行拼接的演绎正文。
     async function maybePromptMemory() {
         var receipt = state.pendingEnd;
-        if (state.memoryPromptActive || !receipt || receipt.candidate === true || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
+        // 绑定尚未确认时只保留服务端回执，待选角设置落地后按确认角色重读并询问。
+        if (!bindingReady() || state.memoryPromptActive || !receipt || receipt.candidate === true || !state.session || state.session.status !== 'ended' || state.session.session_id !== receipt.session_id) return;
         // 同一次结束归档的重试必须复用稳定 ID；旧回执没有服务端 ID 时只在首次询问生成一次。
         if (!receipt.archive_request_id) receipt.archive_request_id = createId('theater_archive_');
         state.memoryPromptActive = true;
@@ -1758,8 +1806,8 @@
                 || String(activeReceiptRevision) !== String(receipt.revision)
                 || String(active.end_receipt_id || '') !== String(receipt.end_receipt_id || '')
             ) return 'stale';
-            if (!receipt.archive_request_id && active.archive_request_id) {
-                receipt.archive_request_id = active.archive_request_id;
+            if (active.archive_request_id && String(active.archive_request_id) !== String(receipt.archive_request_id || '')) {
+                receipt.archive_request_id = String(active.archive_request_id);
             }
             if (active.archive_status === 'written' && active.archive_public_pending === true) {
                 return 'written-pending';
@@ -2233,8 +2281,9 @@
             // 先递增角色世代再读登台选项：读取必须落在新世代上，否则会被自己的过期检查丢掉；
             // 登台角色是否仍可登台取决于当前角色，若记忆角色因此失效，再按新绑定重读一次。
             reloadStoriesForCharacter();
-            loadCastOptions().then(function (bindingChanged) {
-                if (bindingChanged) return reloadStoriesForCharacter();
+            loadCastOptions().then(function (outcome) {
+                if (!outcome.ok || !outcome.bindingChanged) return;
+                return reloadStoriesForCharacter();
             }).catch(function () {});
         }
     }
@@ -2391,10 +2440,17 @@
         $('theater-cast-select').addEventListener('change', function () {
             saveCastOptions(true, this.value);
         });
+        var castRetryButton = $('theater-cast-retry-btn');
+        if (castRetryButton) castRetryButton.addEventListener('click', function () {
+            retryLoadCastOptions().catch(function () {
+                castOptionsReadFailed = !castOptionsLoaded;
+                renderActions();
+            });
+        });
         // 开关读取与剧本列表并行；若读取带来记忆中的登台角色，按该角色重读一次列表、进度和档案。
         // 判据不能用 state.stories.length：没有已安装剧本时列表为空，但同样已经按旧绑定提交过。
-        loadCastOptions().then(function (bindingChanged) {
-            if (!bindingChanged || storiesPublishedCastId === null) return;
+        loadCastOptions().then(function (outcome) {
+            if (!outcome.ok || !outcome.bindingChanged || storiesPublishedCastId === null) return;
             if (storiesPublishedCastId === state.castCharacterId) return;
             return reloadStoriesForCharacter();
         }).catch(function () {});

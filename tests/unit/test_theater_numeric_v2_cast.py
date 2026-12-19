@@ -737,22 +737,27 @@ def test_skip_retracts_again_under_the_renamed_cast_character(tmp_path, monkeypa
 
 
 def test_a_cast_session_does_not_speak_through_the_cast_characters_player(tmp_path, monkeypatch):
-    """A cast Session has no voice: the bridge compares against the page's current character."""
-
-    from services.theater.tts_bridge import speak_committed_line as bridge
+    """A cast Session stays read-only even if another window makes its character current."""
 
     manager = _CastConfigManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager, opening_text="（她抬起眼睛）你回来了。（她让开门口）先进来吧。")
-    captured: dict = {}
+    bridge_calls: list[str] = []
 
     async def capture_speech(*args, **kwargs):
-        captured.update(kwargs)
+        bridge_calls.append(str(kwargs.get("lanlan_name") or ""))
         return {"audio_queued": True, "speech_id": "speech-cast"}
 
     monkeypatch.setattr(numeric_theater_router, "speak_committed_line", capture_speech)
     with client:
         _enable_casting(client, True)
         assert _start_cast_session(client).status_code == 200
+        stored = json.loads(
+            (tmp_path / "theater" / "numeric_v2" / "sessions" / "cast_session.json").read_text(encoding="utf-8")
+        )
+        assert stored["session"]["cast_admitted"] is True
+        # Another window switches the current character to the cast character. A name comparison
+        # alone would now match both sides, so the saved admission mode must skip before the bridge.
+        manager.current_name = "新猫娘"
         spoken = client.post(
             f"{_BASE}/session/speak-block",
             json={
@@ -766,23 +771,9 @@ def test_a_cast_session_does_not_speak_through_the_cast_characters_player(tmp_pa
             },
         )
         assert spoken.status_code == 200, spoken.text
-        assert captured["lanlan_name"] == "新猫娘"
-        # The page still shows the current character, so the bridge must skip instead of
-        # speaking through the cast character's player.
-        assert captured["resolve_current_catgirl"]() == "测试猫娘"
-        outcome = client.portal.call(
-            lambda: bridge(
-                "你回来了。",
-                session_id="cast_session",
-                state_revision=0,
-                lanlan_name=captured["lanlan_name"],
-                resolve_current_catgirl=captured["resolve_current_catgirl"],
-                get_session_manager=lambda: None,
-                metadata_kind="theater_numeric_v2_dialogue_block",
-                request_id="cast-tts-bridge",
-            )
-        )
-    assert outcome == {"ok": True, "skipped": "character_changed"}
+        assert spoken.json()["skipped"] == "character_changed"
+        assert "audio_queued" not in spoken.json()
+        assert bridge_calls == []
 
 
 def test_forget_refuses_when_the_current_character_switched_while_waiting(tmp_path, monkeypatch):
@@ -3448,7 +3439,7 @@ def test_written_archive_retry_requires_the_cast_character_to_remain_admitted(tm
 
 def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_path, monkeypatch):
     _manager, client = _cast_client(tmp_path, monkeypatch)
-    posted: list[dict] = []
+    posted: list[tuple[str, dict]] = []
     responses = iter([
         SimpleNamespace(
             status_code=409,
@@ -3465,12 +3456,7 @@ def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_pa
     ])
 
     async def post(url, **kwargs):
-        payload = kwargs.get("json")
-        posted.append(payload)
-        # A cast forget is addressed by the character's name and must carry its ID so a
-        # receiver can distinguish identity conflict from a service failure.
-        assert payload.get("theater_character_id") == _CAST_ID
-        assert unquote(url).endswith("/internal/memory/新猫娘/theater/forget")
+        posted.append((unquote(url), kwargs.get("json")))
         return next(responses)
 
     monkeypatch.setattr(
@@ -3493,3 +3479,6 @@ def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_pa
     assert failed.status_code == 502, failed.text
     assert failed.json()["reason"] == "numeric_theater_memory_forget_failed"
     assert len(posted) == 2
+    for url, payload in posted:
+        assert url.endswith("/internal/memory/新猫娘/theater/forget")
+        assert payload.get("theater_character_id") == _CAST_ID

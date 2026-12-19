@@ -4750,6 +4750,8 @@
     "castLabel": "Personagem que atua",
     "castFollowCurrent": "Seguir com a personagem atual",
     "castOptionsSaveFailed": "Não foi possível salvar a configuração da personagem. Tente novamente.",
+    "castOptionsLoadFailed": "Não foi possível carregar a configuração da personagem. Tente novamente.",
+    "castOptionsRetry": "Tentar carregar novamente",
     "castSaveOutcomeUnknownTitle": "Não foi possível confirmar a configuração da personagem",
     "castSaveOutcomeUnknown": "Não foi possível confirmar se a configuração da personagem foi salva. Verifique novamente.",
     "castSaveChecking": "Verificando a configuração da personagem...",

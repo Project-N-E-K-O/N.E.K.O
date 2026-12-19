@@ -4750,6 +4750,8 @@
     "castLabel": "Cast character",
     "castFollowCurrent": "Follow the current character",
     "castOptionsSaveFailed": "Failed to save the cast character setting. Please try again.",
+    "castOptionsLoadFailed": "Failed to load the cast character setting. Please try again.",
+    "castOptionsRetry": "Retry loading",
     "castSaveOutcomeUnknownTitle": "Couldn't confirm cast character setting",
     "castSaveOutcomeUnknown": "Couldn't confirm whether the cast character setting was saved. Check again.",
     "castSaveChecking": "Checking the cast character setting...",

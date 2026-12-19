@@ -70,8 +70,9 @@
                     <!-- 选角开关默认关闭；打开并选择后，演绎、进度和档案都归属所选角色（#4548）。
                          放在详情区外：没有任何可选剧本时也要能关闭选角或回到当前角色继续管理记忆。 -->
                     <div class="theater-cast-field" id="theater-cast-field">
-                        <label class="theater-cast-toggle" for="theater-cast-toggle"><input type="checkbox" id="theater-cast-toggle"><span data-i18n="theater.castToggle">指定登台角色</span></label>
-                        <select id="theater-cast-select" data-i18n-aria="theater.castLabel" aria-label="登台角色" hidden></select>
+                        <label class="theater-cast-toggle" for="theater-cast-toggle"><input type="checkbox" id="theater-cast-toggle" disabled><span data-i18n="theater.castToggle">指定登台角色</span></label>
+                        <select id="theater-cast-select" data-i18n-aria="theater.castLabel" aria-label="登台角色" disabled hidden></select>
+                        <div class="theater-cast-error" id="theater-cast-error" role="alert" hidden><span data-i18n="theater.castOptionsLoadFailed">登台角色设置读取失败，请重试。</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" id="theater-cast-retry-btn" data-i18n="theater.castOptionsRetry" hidden>重试读取</button></div>
                     </div>
                 </div>
                 <div class="theater-story-list" id="theater-story-list" role="listbox" aria-label="选择小剧场故事" data-i18n-aria="theater.storyListAria"></div>

@@ -899,6 +899,9 @@ class ScriptSessionV2:
     transition_offered: bool = False
     # Recorded by the live runtime, never inferred from a later archive/replay.
     opening_performed_at: str = ""
+    # Admission mode at opening: a cast Session reads at the player's own pace and never speaks
+    # through the viewed character's player, even if that character later becomes current.
+    cast_admitted: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -925,6 +928,7 @@ class ScriptSessionV2:
             "dialogue_policy": self.dialogue_policy,
             "transition_offered": self.transition_offered,
             "opening_performed_at": self.opening_performed_at,
+            "cast_admitted": self.cast_admitted,
         }
 
     @classmethod
@@ -946,6 +950,9 @@ class ScriptSessionV2:
         raw_player_address_known = value.get("player_address_known", False)
         if not isinstance(raw_player_address_known, bool):
             raise NumericV2RuntimeError("session_player_address_known_invalid")
+        raw_cast_admitted = value.get("cast_admitted", False)
+        if not isinstance(raw_cast_admitted, bool):
+            raise NumericV2RuntimeError("session_cast_admitted_invalid")
         actor_budget_profile = str(
             value.get(
                 "actor_budget_profile",
@@ -992,6 +999,7 @@ class ScriptSessionV2:
             ),
             dialogue_policy=_dialogue_policy(value.get("dialogue_policy")),
             transition_offered=_transition_offered(value),
+            cast_admitted=raw_cast_admitted,
         )
 
 
@@ -2117,6 +2125,7 @@ class NumericV2Runtime:
         catgirl_binding: Mapping[str, Any],
         opening_performance: Mapping[str, Any],
         actor_budget_profile: str = NUMERIC_V2_DEFAULT_ACTOR_BUDGET_PROFILE,
+        cast_admitted: bool = False,
     ) -> NumericV2StoredSession:
         session = self.engine.create_session(
             session_id=session_id,
@@ -2124,7 +2133,11 @@ class NumericV2Runtime:
             opening_performance=opening_performance,
             actor_budget_profile=actor_budget_profile,
         )
-        session = replace(session, opening_performed_at=datetime.now().astimezone().isoformat())
+        session = replace(
+            session,
+            opening_performed_at=datetime.now().astimezone().isoformat(),
+            cast_admitted=cast_admitted,
+        )
         return await self.store.create_story_session(session)
 
     async def restore_story_session(
@@ -2162,6 +2175,7 @@ class NumericV2Runtime:
         catgirl_binding: Mapping[str, Any],
         opening_performance: Mapping[str, Any],
         actor_budget_profile: str = NUMERIC_V2_DEFAULT_ACTOR_BUDGET_PROFILE,
+        cast_admitted: bool = False,
     ) -> NumericV2StoredSession:
         session = self.engine.create_session(
             session_id=session_id,
@@ -2169,7 +2183,11 @@ class NumericV2Runtime:
             opening_performance=opening_performance,
             actor_budget_profile=actor_budget_profile,
         )
-        session = replace(session, opening_performed_at=datetime.now().astimezone().isoformat())
+        session = replace(
+            session,
+            opening_performed_at=datetime.now().astimezone().isoformat(),
+            cast_admitted=cast_admitted,
+        )
         stored = await self.store.replace_active(previous_session_id, session)
         return stored
 
@@ -2212,6 +2230,7 @@ class NumericV2Runtime:
         replay_session = replace(
             replay_session, opening_performance=deepcopy(source.session.opening_performance),
             opening_performed_at=source.session.opening_performed_at,
+            cast_admitted=source.session.cast_admitted,
         )
         replay_events: list[dict[str, Any]] = []
         for index, source_event in enumerate(source.ledger_events[:through_revision]):

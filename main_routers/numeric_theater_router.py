@@ -1456,6 +1456,7 @@ async def _start_numeric_session(request: Request):
                     catgirl_binding=binding,
                     opening_performance=opening,
                     actor_budget_profile=actor_budget_profile,
+                    cast_admitted=started_through_casting,
                 )
                 # The new Session atomically owns the recovery slot; old Session receipts have no valid consumers.
                 try:
@@ -1477,6 +1478,7 @@ async def _start_numeric_session(request: Request):
                     catgirl_binding=binding,
                     opening_performance=opening,
                     actor_budget_profile=actor_budget_profile,
+                    cast_admitted=started_through_casting,
                 )
             trace_event("opening.committed", state=trace_state(stored.session),
                         performance=stored.session.opening_performance)
@@ -2298,22 +2300,25 @@ async def speak_numeric_block(request: Request):
                     ]
                 if latest_performance != performance:
                     return _error("numeric_speak_block_not_found", 404)
-                result = await speak_committed_line(
-                    dialogue_text,
-                    session_id=session_id,
-                    state_revision=revision,
-                    # TTS uses the current name resolved from character_id; renamed characters have no voice config under old names.
-                    lanlan_name=str(current_binding.get("catgirl_name") or ""),
-                    # Report the page's current character, not the Session's binding. A cast Session
-                    # has no voice of its own: the bridge compares that name with lanlan_name above
-                    # and answers character_changed, so the page falls back to reading pace instead
-                    # of speaking through the cast character's player.
-                    resolve_current_catgirl=lambda: _current_catgirl_binding(config_manager)["catgirl_name"],
-                    get_session_manager=get_session_manager,
-                    metadata_kind="theater_numeric_v2_dialogue_block",
-                    request_id=playback_request_id,
-                    interrupt_audio=block_index == first_dialogue_index,
-                )
+                if latest.session.cast_admitted:
+                    # Cast Sessions are read at the player's own pace from the opening admission,
+                    # even after another window makes the cast character the current one.
+                    result = {"ok": True, "skipped": "character_changed"}
+                else:
+                    result = await speak_committed_line(
+                        dialogue_text,
+                        session_id=session_id,
+                        state_revision=revision,
+                        # TTS uses the current name resolved from character_id; renamed characters have no voice config under old names.
+                        lanlan_name=str(current_binding.get("catgirl_name") or ""),
+                        # Report the page's current character, not the Session's binding. An ordinary Session
+                        # compares that name with lanlan_name above and falls back when the viewed character changed.
+                        resolve_current_catgirl=lambda: _current_catgirl_binding(config_manager)["catgirl_name"],
+                        get_session_manager=get_session_manager,
+                        metadata_kind="theater_numeric_v2_dialogue_block",
+                        request_id=playback_request_id,
+                        interrupt_audio=block_index == first_dialogue_index,
+                    )
             response = {
                 "ok": True,
                 "block_index": block_index,

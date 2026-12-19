@@ -4750,6 +4750,8 @@
     "castLabel": "등장 캐릭터",
     "castFollowCurrent": "현재 캐릭터 따르기",
     "castOptionsSaveFailed": "등장 캐릭터 설정을 저장하지 못했습니다. 다시 시도해 주세요.",
+    "castOptionsLoadFailed": "등장 캐릭터 설정을 불러오지 못했습니다. 다시 시도해 주세요.",
+    "castOptionsRetry": "다시 불러오기",
     "castSaveOutcomeUnknownTitle": "등장 캐릭터 설정을 확인할 수 없습니다",
     "castSaveOutcomeUnknown": "등장 캐릭터 설정이 저장되었는지 확인할 수 없습니다. 다시 확인해 주세요.",
     "castSaveChecking": "등장 캐릭터 설정을 확인하는 중...",

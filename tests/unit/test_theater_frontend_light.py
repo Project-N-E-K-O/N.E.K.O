@@ -724,7 +724,11 @@ def test_cast_controls_stay_outside_the_story_dependent_detail_panel():
     assert "hidden" not in parser.attributes["theater-cast-field"]
     assert "hidden" in parser.attributes["theater-detail-content"]
     assert "hidden" not in parser.attributes["theater-cast-toggle"]
+    assert "disabled" in parser.attributes["theater-cast-toggle"]
     assert "hidden" in parser.attributes["theater-cast-select"]
+    assert "disabled" in parser.attributes["theater-cast-select"]
+    assert "hidden" in parser.attributes["theater-cast-error"]
+    assert "hidden" in parser.attributes["theater-cast-retry-btn"]
     for control_id in ("theater-cast-toggle", "theater-cast-select"):
         ancestors = parser.ancestors[control_id]
         assert "theater-cast-field" in [
