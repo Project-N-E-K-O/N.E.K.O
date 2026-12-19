@@ -2211,9 +2211,9 @@
         }
         async function settlePublishedArchiveList(publishedEpoch) {
             await waitForPendingSelectionSameScope();
-            if (!promptScopeMatches()) return;
+            if (!promptScopeMatches()) return false;
             while (true) {
-                if (!promptScopeMatches()) return;
+                if (!promptScopeMatches()) return false;
                 var latest = lastMemoryArchivesRequest;
                 if (!isPromptArchiveRequest(latest)) break;
                 var outcome;
@@ -2224,21 +2224,35 @@
                 } catch (_) {
                     outcome = false;
                 }
-                if (!promptScopeMatches()) return;
+                if (!promptScopeMatches()) return false;
                 // 等待期间若出现更新的当前请求，继续跟踪最新请求；过期请求的 false 不当作成功。
                 if (lastMemoryArchivesRequest !== latest || memoryArchivesRequestEpoch !== latest.requestEpoch) continue;
                 if (!isPromptArchiveRequest(latest)) break;
                 // 只有发布确认后发出的成功请求才能确定列表包含刚发布的档案；
                 // 发布前发出的列表即使成功也只更新收藏等状态，之后仍须补读一次。
-                if (outcome === true && latest.requestEpoch > publishedEpoch) return;
+                if (outcome === true && latest.requestEpoch > publishedEpoch) return true;
                 break;
             }
-            if (!promptScopeMatches()) return;
+            if (!promptScopeMatches()) return false;
             try {
-                await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
+                return await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt') === true;
             } catch (_) {
                 if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
+                return false;
             }
+        }
+        function recoverPublishedArchivesAfterDecision() {
+            if (!promptScopeMatches()) return;
+            var decisionFeedbackEpoch = feedbackEpoch;
+            var decisionArchiveListError = archiveListError;
+            settlePublishedArchiveList(publishedArchiveRequestEpoch).then(function (loaded) {
+                if (!loaded || !promptScopeMatches() || state.sessionLoading || state.sessionStatusUnknown) return;
+                // 后台补读期间玩家可能已经看到新的反馈；仅允许补读自行清除旧档案列表错误后的提示接续。
+                if (feedbackEpoch !== decisionFeedbackEpoch && !(decisionArchiveListError && archiveListError === null)) return;
+                setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
+            }).catch(function () {
+                // settlePublishedArchiveList handles its request failures and reports them through archiveListError.
+            });
         }
         async function readArchiveOutcome() {
             var active;
@@ -2435,14 +2449,9 @@
                                 renderActions();
                                 hideModal();
                                 releasePromptOwnership();
-                                if (promptScopeMatches()) {
-                                    // 旧档已发布成功，即使稍后核对也刷新一次已发布的档案列表；
-                                    // 较新演绎仍保持“尚未核实”，不能当作已保存。
-                                    await settlePublishedArchiveList(publishedArchiveRequestEpoch);
-                                    if (promptScopeMatches()) {
-                                        setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
-                                    }
-                                }
+                                // 旧档已发布成功；弹窗关闭后让档案恢复在后台完成，先解除结束流程的忙碌状态，
+                                // 后台恢复仍按剧本、角色和请求世代校验，不覆盖在途有效读取或已经显示的错误。
+                                recoverPublishedArchivesAfterDecision();
                                 return;
                             }
                             setModalBusy(true);
