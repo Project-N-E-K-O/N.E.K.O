@@ -1231,11 +1231,14 @@
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     var conflictManualSelectionEpoch = manualSelectionEpoch;
                     var castOutcome = await loadCastOptions();
-                    if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
+                    var selectionCurrent = state.storyId === storyId && selectionCharacterEpoch === characterEpoch && selectionEpoch === storySelectionEpoch;
                     if (castOutcome && castOutcome.ok && (castOutcome.bindingChanged || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed)) {
-                        await reloadStoriesForCharacter(conflictManualSelectionEpoch);
+                        // 绑定变化后的列表重载与旧选剧请求是否过期无关：玩家在等待期间若切到仅保留记忆的剧本
+                        // （不会请求 /session/active 再触发恢复），也须按当前选择重载列表，不能把页面留在旧绑定上锁死。
+                        await reloadStoriesForCharacter(selectionCurrent ? conflictManualSelectionEpoch : manualSelectionEpoch);
                         return false;
                     }
+                    if (!selectionCurrent) return false;
                     if (!castOutcome || !castOutcome.ok) castOptionsReadFailed = true;
                     state.session = null;
                     state.sessionLoading = false;

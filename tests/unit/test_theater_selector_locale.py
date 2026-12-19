@@ -1734,6 +1734,78 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_CONFLICT_MEMORY_ONLY_SWITCH_STILL_RELOADS_BINDING_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 12; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 8; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B Memory', revision: 1, memory_only: true, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B Memory', revision: 1, memory_only: true, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const cards = element('#theater-story-list').children;
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  await settle();
+
+  // 触发选角冲突，让 loadCastOptions() 挂在 /cast/state 上。
+  cards[0].listeners.click();
+  const conflicted = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(conflicted, 409, { ok: false, reason: 'catgirl_changed_requires_new_session' });
+  const pendingCastState = await waitFor(/\/cast\/state$/);
+
+  // 等待期间玩家切到仅保留记忆的剧本：它不会请求 /session/active，不能在重读后被落在旧列表中。
+  cards[1].listeners.click();
+  await settle();
+  assert.equal(cards[1].getAttribute('aria-selected'), 'true', '等待期间应已选中仅保留记忆的剧本（场景前提）');
+  await resolveRequest(pendingCastState, 200, { ok: true, enabled: false, character_id: '' });
+
+  // 绑定变化后的列表重载与旧选剧请求是否过期分开处理，并保留玩家新选的 B。
+  const reloadedList = await waitFor(/\/stories$/);
+  await resolveRequest(reloadedList, 200, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_b', title: 'Story B Memory', revision: 1, memory_only: true, display_intro: {} },
+  ] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+  assert.equal(cards[1].dataset.storyId, 'story_b', '列表重载后应保留玩家新选的记忆剧本');
+  assert.equal(cards[1].getAttribute('aria-selected'), 'true', '保留的剧本应保持选中');
+  assert.equal(requests.some(request => /\/session\/active\?story_id=story_b/.test(request.url)), false, '仅保留记忆的剧本不应请求 /session/active');
+  assert.equal(toggle.disabled, false, '按确认后的绑定重载列表后选角开关应解锁');
+  assert.equal(toggle.checked, false, '选角开关应反映服务端确认的关闭状态');
+  assert.equal(select.hidden, true, '选角关闭后角色下拉应隐藏');
+  assert.equal(element('#theater-forget-memory-btn').disabled, false, '绑定恢复后遗忘入口应可用');
+  assert.equal(element('#theater-cast-error').hidden, true, '恢复成功后不应保留错误提示');
+  assert.equal(element('#theater-cast-retry-btn').hidden, true, '恢复成功后不应显示重试按钮');
+  assert.equal(requests.some(request => /character_id=cast_b/.test(request.url)), false, '恢复后不应继续保留旧角色请求');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 _CAST_IMPORT_LIST_IN_FLIGHT_SURVIVES_INIT_BINDING_RECOVERY_SCENARIO = r"""async function run() {
   async function waitFor(pattern) {
     for (let i = 0; i < 12; i += 1) {
@@ -1926,6 +1998,10 @@ def test_selector_shows_cast_retry_when_conflict_binding_reload_fails():
 
 def test_selector_clears_unknown_session_state_after_confirmed_start_and_end():
     _run_node(_OPTIONS_HARNESS + _CAST_SESSION_UNKNOWN_CLEARS_AFTER_START_AND_END_SCENARIO)
+
+
+def test_selector_reloads_confirmed_binding_when_conflict_waits_while_switching_to_memory_only_story():
+    _run_node(_OPTIONS_HARNESS + _CAST_CONFLICT_MEMORY_ONLY_SWITCH_STILL_RELOADS_BINDING_SCENARIO)
 
 
 def test_selector_leaves_an_in_flight_imported_list_to_rebind_instead_of_init_recovery():
