@@ -689,7 +689,8 @@ async def alabel_star_map_clusters(
     When ``force=False`` (used by the weekly ArchiveSweep background hook), skips
     unless:
       1. Star map is ready (embedded_count >= STAR_MAP_MIN_EMBEDDED_ENTRIES) and has clusters.
-      2. Either no cached labels exist, OR (age >= STAR_MAP_LABEL_REFRESH_DAYS AND corpus_hash changed).
+      2. Either no cached labels exist, OR (age >= STAR_MAP_LABEL_REFRESH_DAYS AND (corpus_hash
+         changed OR a cached name no longer applies)).
       3. The last failed attempt (any caller) is at least STAR_MAP_LABEL_REFRESH_DAYS old.
       4. At least one cluster has no cached name.
 
@@ -729,7 +730,15 @@ async def alabel_star_map_clusters(
         prev_hash = str(existing_cache.get("corpus_hash") or "")
         prev_ts_raw = existing_cache.get("generated_at")
         prev_labels = existing_cache.get("labels")
-        if prev_labels and prev_hash == corpus_hash:
+        # Every live memory, with or without a vector: the points miss the latter.
+        live_items = await asyncio.to_thread(_collect_memory_entries, char_dir, now_dt)
+        kept = _match_cached_clusters(
+            existing_cache, members, {item["uid"] for item in live_items}, corpus_hash,
+        )
+        # The hash covers embedded memories only, so erasing a scoped memory that
+        # had no vector yet drops a name without changing it.
+        name_dropped = len(kept) < len(existing_cache.get("clusters") or [])
+        if prev_labels and prev_hash == corpus_hash and not name_dropped:
             return {"skipped": True, "reason": "corpus_unchanged", "labels": prev_labels}
         if prev_labels and isinstance(prev_ts_raw, str):
             try:
@@ -751,12 +760,8 @@ async def alabel_star_map_clusters(
                     }
             except (ValueError, TypeError):
                 pass
-        if existing_cache.get("language") == prompt_lang:
-            # Every live memory, with or without a vector: the points miss the latter.
-            live_items = await asyncio.to_thread(_collect_memory_entries, char_dir, now_dt)
-            kept = _match_cached_clusters(
-                existing_cache, members, {item["uid"] for item in live_items}, corpus_hash,
-            )
+        if existing_cache.get("language") != prompt_lang:
+            kept = {}
 
     pending = [c for c in clusters if c["id"] not in kept]
     if not pending:

@@ -318,6 +318,37 @@ async def test_erasing_another_subject_drops_the_names_it_took_part_in(host):
 
 
 @pytest.mark.asyncio
+async def test_a_name_dropped_by_an_erase_is_replaced_though_the_hash_is_unchanged(host):
+    facts = _topics(t0=9, t1=8)
+    facts[0].update({"subject_kind": "person", "subject_id": "guest", "scope": "group"})
+    host.save_facts(facts)
+    await host.label(NAMED, force=True)
+
+    # A background naming lands while the guest's memory waits for its new vector,
+    # so the saved corpus hash does not cover that memory.
+    others = [*facts[1:], *_topics(t2=3)]
+    host.save_facts([{**facts[0], "embedding": None}, *others])
+    named = T0 + timedelta(days=8)
+    await host.label({"2": {"title": "深夜游戏"}}, force=False, now=named)
+
+    host.save_facts(others)
+    assert host.build()["corpus_hash"] == host.cache()["corpus_hash"]
+    res = await host.label({}, force=False, now=named + timedelta(days=1))
+    assert res["reason"] == "within_cooldown"
+    res = await host.label({"0": {"title": "新的咖啡"}}, force=False, now=named + timedelta(days=8))
+    assert res["labels"] == {"0": "新的咖啡", "1": "电影之夜", "2": "深夜游戏"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+async def test_background_run_still_waits_for_a_memory_change(host, language):
+    host.save_facts(_topics(t0=9, t1=8))
+    await host.label({"0": {"title": "咖啡日常"}}, force=True)
+    res = await host.label({}, force=False, now=T0 + timedelta(days=30), language=language)
+    assert res["reason"] == "corpus_unchanged" and len(host.prompts) == 1
+
+
+@pytest.mark.asyncio
 async def test_late_background_result_does_not_undo_a_manual_refresh(host):
     host.save_facts(_topics(t0=9, t1=8))
     await host.label(NAMED, force=True)
