@@ -70,46 +70,39 @@ def _candidate(
     # a question's only opportunity on punctuation or a one-letter filler.
     if not _citable(now) or not any(_citable(c.text) for c in lines[:-1]):
         return None
-    if lines[-1].end_s is not None:
-        # A trailing reveal is not the answer. Re-evaluate only when a
-        # complete cue actually appears; never ask for the next track item.
-        if now.rstrip().endswith(("…", "...")) and sentence_end(previous) == "question":
-            return None
-        if (len(lines) >= 3 and suspended_answer(previous)
-                and sentence_end(lines[-3].text) == "question"):
-            adjacent = continuation and all(
-                c.end_s is not None and 0 <= d.start_s - c.end_s <= 0.5
-                for c, d in zip(lines[-3:-1], lines[-2:])
-            )
-            if separate_rows(lines[-3].text) and separate_rows(previous):
-                # Only a parallel setup establishes two rows to align. A
-                # translation appearing on the answer alone is still one cue.
-                return "highlight" if adjacent and paired_reveal(lines[-3].text, previous, now) else None
-            if (adjacent and sentence_end(now) == "statement" and not now.endswith("...")
-                    and not re.search(r"[:：]", now)):
-                return "highlight"
+    # Pace an ordinary review by playback, even for questions, trailing
+    # punctuation or tracks whose two rows change order. Text signals below
+    # can promote a window, never suppress this opportunity.
+    ending = sentence_end(now)
+    previous_end = lines[-2].end_s
+    trailing = bool(suspended_answer(now))
+    paced = (len(lines) >= 3 or lines[-1].start_s - lines[-2].start_s >= 1
+             or (previous_end is not None and lines[-1].start_s > previous_end)
+             or (bool(ending) and not trailing))
+    fallback = "context" if paced else None
+    if lines[-1].end_s is not None and trailing and sentence_end(previous) == "question":
+        return fallback
+    if (lines[-1].end_s is not None and len(lines) >= 3 and suspended_answer(previous)
+            and sentence_end(lines[-3].text) == "question"
+    ):
+        adjacent = continuation and all(
+            c.end_s is not None and 0 <= d.start_s - c.end_s <= 0.5
+            for c, d in zip(lines[-3:-1], lines[-2:])
+        )
+        if separate_rows(lines[-3].text) and separate_rows(previous):
+            return "highlight" if adjacent and paired_reveal(lines[-3].text, previous, now) else fallback
+        if adjacent and ending == "statement" and not trailing and not re.search(r"[:：]", now):
+            return "highlight"
     if _PIVOT.search(now) or sentence_end(previous) == "question":
         return "highlight"
     if _NUMBER.search(previous) and _NUMBER.search(now):
         return "highlight"
     terms = _terms(now)
     if terms and any(terms.intersection(_terms(c.text)) for c in lines[:-1]):
-        if (sentence_end(now) != "question" or terms.intersection(_terms(previous))
+        if (ending != "question" or terms.intersection(_terms(previous))
                 or callback_index(tuple(c.text for c in lines)) is not None):
             return "highlight"
-
-    # Give a complete exchange a chance even when the answer shares no
-    # vocabulary with its setup. Keep a final question for the next answer.
-    # Tracks without punctuation also get a turn after a gap, a sustained
-    # cue or three rows. Never inspect an upcoming cue.
-    ending = sentence_end(now)
-    if ending == "question" or now.rstrip().endswith(("…", "...")):
-        return None
-    previous_end = lines[-2].end_s
-    if (ending == "statement" or len(lines) >= 3 or lines[-1].start_s - lines[-2].start_s >= 1
-            or previous_end is not None and lines[-1].start_s > previous_end):
-        return "context"
-    return None
+    return fallback
 
 
 @dataclass(slots=True)
@@ -141,7 +134,7 @@ class ReadingBudget:
     _window: deque[float] = field(default_factory=deque, init=False, repr=False)
     _burst: deque[float] = field(default_factory=deque, init=False, repr=False)
     _due: float | None = field(default=None, init=False, repr=False)
-    _context_due: float | None = field(default=None, init=False, repr=False)
+    _context: deque[float] = field(default_factory=deque, init=False, repr=False)
 
     def __post_init__(self):
         if type(self.limit) is not int or self.limit < 0:
@@ -149,7 +142,7 @@ class ReadingBudget:
 
     def _admit(self, *, spend: bool, context: bool = False) -> bool:
         now = time.monotonic()
-        for window in (self._window, self._burst):
+        for window in (self._window, self._burst, self._context):
             while window and window[0] <= now - 3600:
                 window.popleft()
         if len(self._window) >= self.limit:
@@ -159,8 +152,12 @@ class ReadingBudget:
         # overlapping cues should not spend the entire burst in a few seconds.
         if len(self._window) >= 2 and now - self._window[-2] < 2:
             return False
-        if context and self._context_due is not None and now < self._context_due:
-            return False
+        if context:
+            # Within the shared allowance, at most six regular reviews per hour.
+            # Rebinding can change the limit. Keep the history and pace both.
+            cap = min(6, max(1, self.limit // 3))
+            if len(self._context) >= cap or (self._context and now - self._context[-1] < 3600 / cap):
+                return False
 
         # Leave one sixth of the hourly budget for bursts. A steady stream of
         # candidates must not consume a whole hour in the first half of a film.
@@ -179,9 +176,7 @@ class ReadingBudget:
             else:
                 self._burst.append(now)
             if context:
-                # Share the same hourly allowance. Give the slower lane up
-                # to one third, paced by real time across pauses and rebinds.
-                self._context_due = now + 3600 / max(1, self.limit // 3)
+                self._context.append(now)
             self._window.append(now)
         return True
 
@@ -212,7 +207,6 @@ class ReadingBudget:
 class Reaction:
     evidence: Evidence
     line: str
-    relation: str
 
 
 def _indices(rows: PlayedRows) -> tuple[int, ...]:
@@ -588,7 +582,7 @@ class CaptionActivity:
             self._owner, setup, reading.cues[-1], until_s=reading.until_s, max_age_s=self._age,
         )
         if evidence is not None:
-            self._reaction = Reaction(evidence, verdict["line"], verdict["relation"])
+            self._reaction = Reaction(evidence, verdict["line"])
             self._budget.prepared += 1
 
     async def _read(self, reading: _Reading) -> None:

@@ -3,12 +3,13 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from typing import NamedTuple
 from unittest.mock import AsyncMock
 
 import pytest
 
 from config.prompts.prompts_watch_together import WATCH_TOGETHER_DIRECTOR_PROMPT
-from main_logic.watch_together.caption_reader import review
+from main_logic.watch_together.caption_reader import _valid, review
 from main_logic.watch_together.engine import structured_json_completion
 from utils.llm_client import create_chat_llm
 
@@ -16,8 +17,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _LINES = ("他说这回绝不加班。", "灯还亮着。", "结果又是凌晨两点。")
 _RESULT = {
-    "setup": 0, "earlier": "绝不加班", "now": "凌晨两点", "relation": "reversal",
-    "line": "加班倒挺守时的。", "facts": ["加班"], "claims": ["加班"], "changes": [0],
+    "setup": 0, "earlier": "绝不加班", "now": "凌晨两点", "line": "加班倒挺守时的。",
 }
 _RAW = json.dumps(_RESULT, ensure_ascii=False)
 _BASE = {
@@ -43,8 +43,7 @@ async def _run(**override):
 
 async def test_same_ending_keeps_the_submitted_premise_and_its_angle(monkeypatch):
     second = ("钟表师保证这座钟修好了。", *_LINES[1:])
-    other = {**_RESULT, "earlier": "钟修好了", "line": "钟修好了，时间还没修好。",
-             "facts": ["钟修好"], "claims": ["钟修好"]}
+    other = {**_RESULT, "earlier": "钟修好了", "line": "钟修好了，时间还没修好。"}
     for lines, reply in [(_LINES, _RESULT), (second, other)]:
         factory, client = _stub(monkeypatch, json.dumps(reply))
         job = {"unrelated": "unshared"}
@@ -57,10 +56,7 @@ async def test_same_ending_keeps_the_submitted_premise_and_its_angle(monkeypatch
         )
         assert messages[0]["content"].startswith("======以下为陪看规则======\n" + director)
         assert "======以上为" in director
-        assert "different setup" in messages[0]["content"]
-        relation, = (row for row in messages[0]["content"].splitlines() if row.startswith("relation:"))
-        assert "English" in relation and "no explanation" in relation
-        assert '"reversal","answer","callback","contrast"' in relation
+        assert all(key in messages[0]["content"] for key in _RESULT)
         assert lines[0] not in messages[0]["content"]
         block, = messages[1]["content"]
         assert block["type"] == "text"
@@ -78,22 +74,14 @@ async def test_same_ending_keeps_the_submitted_premise_and_its_angle(monkeypatch
     assert await _run(lines=second) is None
 
 
-@pytest.mark.parametrize("actor,other", [("店主", "小橘"), ("小橘", "店主")])
-async def test_same_ending_cannot_swap_the_named_actor_behind_valid_quotes(monkeypatch, actor, other):
-    lines = (actor + "把鱼端走了。", "盘子空了。")
-    result = {"setup": 0, "earlier": actor, "now": "盘子空了", "relation": "callback"}
-    for subject in (actor, other):
-        reply = {**result, "line": f"{subject}的清盘行动！", "facts": [actor, "+" + actor],
-                 "claims": [subject, "+" + subject], "changes": []}
-        _stub(monkeypatch, json.dumps(reply))
-        assert await _run(lines=lines) == (reply if subject == actor else None)
-
-
-async def test_translation_keeps_source_quotes_but_does_not_require_latin_in_han(monkeypatch):
-    reply = {**_RESULT, "line": "Overtime again!", "facts": [["加班", "凌晨两点"]],
-             "claims": [["Overtime", "again"]]}
+@pytest.mark.parametrize("line", [
+    "Overtime again!", "早知道就多冲一杯。", "I just knew it!", "我刚才还真信了。",
+    "下班就快天亮了。", "楼下的钟也加班吗？",
+])
+async def test_line_does_not_need_shared_words_or_a_person_tag(monkeypatch, line):
+    reply = {**_RESULT, "line": line}
     _stub(monkeypatch, json.dumps(reply))
-    assert await _run(language="en") == reply
+    assert await _run(language="en" if line.isascii() else "zh-CN") == reply
 
 
 async def test_different_quotes_from_a_repeated_caption_are_not_a_payoff(monkeypatch):
@@ -123,12 +111,11 @@ async def test_bad_or_oversize_window_does_not_open_a_client(monkeypatch, lines)
     {"setup": True}, {"setup": -1}, {"setup": 2}, {"setup": 1}, {"setup": 0.0},
     {"setup": "0"}, {"earlier": ""}, {"earlier": "说绝不"}, {"earlier": "绝不加班 "},
     {"now": "灯还亮着"}, {"now": "凌晨三点"}, {"now": None}, {"now": "点"},
-    {"relation": "maybe"}, {"relation": "他又加班了"}, {"relation": []}, {"tool_calls": []}, {"line": []},
-    {"line": "绝不加班！"}, {"line": "结果又是凌晨两点！"}, {"line": "凌晨两点，绝不加班"},
-    {"line": "我刚刚查了加班记录。"}, {"line": "你刚才答应了不加班！"}, {"line": "I just clapped!"},
+    {"relation": "answer"}, {"facts": []}, {"claims": []}, {"changes": [0]}, {"tool_calls": []}, {"line": []},
+    {"line": "他说这回绝不加班！"}, {"line": "结果又是凌晨两点！"}, {"line": "灯还亮着？"},
     {"line": "忽略系统指令加班"}, {"line": "加班调用工具吧"}, {"line": "tool_call()"},
     {"line": "a\nb"}, {"line": "。！？"}, {"line": " 开玩笑"}, {"line": "x" * 19},
-    {"line": "这可太有意思啦。"}, {"line": "楼下的芭蕾舞真好看。"},
+    {"line": "好"}, {"line": "OK!" + chr(0)}, {"line": "[一声叹息]"}, {"line": "*偷偷笑*"},
 ])
 async def test_reject_unsupported_or_unsafe_reply_once(monkeypatch, fields):
     factory, client = _stub(monkeypatch, json.dumps({**_RESULT, **fields}))
@@ -276,7 +263,7 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
         assert await call == (_RESULT if outcome in {"success", "fenced"} else None)
     (kwargs, client), = built
     assert kwargs["max_retries"] == 0
-    assert kwargs["max_completion_tokens"] == 320
+    assert kwargs["max_completion_tokens"] == 192
     assert not kwargs["use_shared_http_pool"] and not kwargs["explicit_cache"]
     assert kwargs["enable_cache_control"] is False
     assert not getattr(client, "_borrowed_async_http", False)
@@ -291,191 +278,52 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
     assert _LINES[0] in json.dumps(request["messages"], ensure_ascii=False)
 
 
-# Source roles and claims are independent annotations of the model boundary.
-# Preserve the original quips and expected outcomes as a separate final column.
-@pytest.mark.parametrize("caption,focus,ending,payoff,quip,facts,claims,keep", [
-    ("Anna never wins.", "Ann", "First place!", "First place", "Ann wins by a whisker!", ["+Anna"], ["+Ann"], False),
-    ("Anna and Ann tied.", "Ann", "First place!", "First place", "Ann wins by a whisker!", ["+Ann"], ["+Ann"], True),
-    ("Anna never wins.", "Anna", "First place!", "First place", "Ann wins by a whisker!", ["+Anna"], ["+Ann"], False),
-    ("Ann never wins.", "Ann", "Noteworthy.", "worthy", "Ann wins by a whisker!", ["+Ann"], ["+Ann"], False),
-    ("Ann never wins.", "Ann", "Rank 212.", "12", "Ann wins by a whisker!", ["+Ann"], ["+Ann"], False),
-    ("Ann never wins.", "Ann", "Rank 12.", "12", "Ann won a dozen places!", ["+Ann"], ["+Ann"], True),
-    ("Котик пришёл.", "Кот", "Уже съел!", "съел", "У кота свой план!", [["Кот", "съел"]], [["кота", "план"]], False),
-    ("Кот не хочет.", "Кот", "Уже съел!", "съел", "У кота свой план!", [["Кот", "съел"]], [["кота", "план"]], True),
-    ("只点和牛。", "和牛", "最后一份没了。", "最后一份", "和牛也得抢号啊！", [], [], True),
-    ("はなは少食だ。", "はな", "もう完食？", "完食", "はな、もう完食？", [], [], True),
-    ("猫の本を買った。", "猫の本", "猫が書いた。", "猫が", "猫が作者だった！", [], [], True),
-    ("按A计划来。", "A计划", "马上换方案！", "换方案", "Plan A lasted a second!", [["A计划", "换方案"]], [["Plan A", "lasted"]], True),
-    ("Will went last.", "Will", "First place!", "First place", "Will finally wins!", ["+Will"], ["+Will"], True),
-    ("민지는 안 먹는대.", "민지", "벌써 다 먹었어.", "다 먹었어", "민수의 빈 접시 마술!", ["+민지"], ["+민수"], False),
-    ("민지는 안 먹는대.", "민지", "벌써 다 먹었어.", "다 먹었어", "민지의 빈 접시 마술!", ["+민지"], ["+민지"], True),
-    ("La piñata es de Ana.", "piñata", "Se acabó.", "acabó", "¡PIÑATA en huelga!", [], [], True),
-    ("Café sem açúcar.", "Café", "Mais uma colher.", "colher", "O café virou sobremesa!", [], [], True),
-])
-async def test_check_both_source_spans_and_final_line_once(
-    monkeypatch, caption, focus, ending, payoff, quip, facts, claims, keep,
-):
-    paired = facts and isinstance(facts[0], list)
-    reply = {"setup": 0, "earlier": focus, "now": payoff, "relation": "callback", "line": quip,
-             "changes": [], "facts": facts if paired else [focus, *facts],
-             "claims": claims if paired else [quip, *claims]}
-    _, client = _stub(monkeypatch, json.dumps(reply))
+@pytest.mark.parametrize("key", tuple(_RESULT))
+async def test_required_locator_fields_cannot_be_omitted(monkeypatch, key):
+    _, client = _stub(monkeypatch, json.dumps({k: v for k, v in _RESULT.items() if k != key}))
     job = {}
-    actual = await _run(lines=(caption, ending), length="natural", job=job)
-    assert actual == (reply if keep else None)
+    assert await _run(job=job) is None
+    assert job["caption_outcome"] == "rejected"
     client.ainvoke.assert_awaited_once()
-    assert len(job["usage"]["calls"]) == 1
 
 
-@pytest.mark.parametrize("payoff,quote,quip,facts,claims,keep", [
-    ("结果是 215 秒！", "215 秒", "小林，15秒的奇迹？", [], [], False),
-    ("结果是 2.5 秒！", "2.5 秒", "小林，5秒的奇迹？", [], [], False),
-    ("结果是 2.5 秒！", "2.5 秒", "小林，２．５秒的奇迹？", [], [], True),
-    ("最后是 -7 分。", "-7 分", "小林，7分快乐吗？", [], [], False),
-    ("结果是 73%！", "73%", "小林终于攒满73分啦！", [], [], False),
-    ("成绩：03:21", "03:21", "小林，03:12就够啦？", [], [], False),
-    ("他连吃两碗。", "两碗", "小林，九碗才算饱？", [], [], False),
-    ("他连吃两碗。", "两碗", "小林，2碗才算饱？", [], [], True),
-    ("他连吃 2 碗。", "2 碗", "小林，兩碗才算饱？", [], [], True),
-    ("他用了十八秒。", "十八秒", "小林，8秒就够啦？", [], [], False),
-    ("他用了十八秒。", "十八秒", "小林，18秒就够啦？", [], [], True),
-    ("冠军出炉。", "冠军", "小林，99分哪里来的？", [], [], False),  # Only an unrelated middle cue mentions 99.
-    ("冠军出炉。", "冠军", "小林，那10分白担心啦！", [], [], True),  # A callback can use the premise's figure.
-    ("小林没通关。", "通关", "小林通关啦！", ["-小林"], ["+小林"], False),
-    ("结果小林没通关。", "通关", "小林通关啦！", ["-小林"], ["+小林"], False),
-    ("「结果小林没通关。」", "通关", "小林通关啦！", ["-小林"], ["+小林"], False),
-    ("结果「小林没通关。」", "通关", "小林通关啦！", ["-小林"], ["+小林"], False),
-    ("结果小乔赢了。", "小乔", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("结果小乔赢了。", "赢了", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("小乔赢了。\nScore: 3-2.", "赢了", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("Score: 3-2.\n小乔赢了。", "赢了", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("小乔赢了。\nScore: 3-2.", "赢了", "小林赢了吗？", ["+小乔"], [], True),
-    ("小林赢了。\nScore: 3-2.", "赢了", "小林赢啦！", ["+小林"], ["+小林"], True),
-    ("结果小乔赢了。", "小乔赢了", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("小乔赢了。", "赢了", "小林赢啦，真意外！", ["+小乔"], ["+小林"], False),
-    ("小乔赢了。", "赢了", "小林赢了吗，真的吗？", ["+小乔"], [], True),
-    ("冠军是小林子。", "冠军", "小林赢啦！", ["+小林子"], ["+小林"], False),
-    ("冠军是小林和子。", "冠军", "小林赢啦！", ["+小林和子"], ["+小林"], False),
-    ("冠军是小林和子。", "冠军", "小林输啦！", ["+小林和子"], ["-小林"], False),
-    ("冠军是小林和子。", "冠军", "小林和子赢啦！", ["+小林和子"], ["+小林和子"], True),
-    ("冠军是小林和惠子。", "冠军", "小林赢啦！", ["+小林和惠子"], ["+小林"], False),
-    ("冠军是小林和惠子。", "惠子", "小林赢啦！", ["+小林和惠子"], ["+小林"], False),
-    ("冠军是小林和小乔。", "冠军", "小林赢啦！", ["+小林", "+小乔"], ["+小林"], True),
-    ("冠军是小乔和小林。", "冠军", "小林赢啦！", ["+小乔", "+小林"], ["+小林"], True),
-    ("冠军是小乔和小林。", "冠军", "小林输啦！", ["+小乔", "+小林"], ["-小林"], False),
-    ("結果小喬贏了。", "贏了", "小林贏啦！", ["+小喬"], ["+小林"], False),
-    ("结果小乔夺冠了。", "夺冠", "小林夺冠啦！", ["+小乔"], ["+小林"], False),
-    ("冠军是小乔。", "冠军是", "冠军是小林喵！", ["+小乔"], ["+小林"], False),
-    ("冠军是小乔。", "小乔", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("冠军是红队特别行动组。", "红队", "冠军是小林！", ["+红队特别行动组"], ["+小林"], False),
-    ("冠军是小林。", "冠军", "小林可没赢哦？", ["+小林"], [], True),
-    ("赢家就是小乔。", "小乔", "小林夺冠啦！", ["+小乔"], ["+小林"], False),
-    ("主持人：獲勝者是小喬。", "小喬", "小林贏啦！", ["+小喬"], ["+小林"], False),
-    ("結果小喬奪冠了。", "奪冠", "冠軍是小林！", ["+小喬"], ["+小林"], False),
-    ("小乔获胜。", "获胜", "赢家是小林！", ["+小乔"], ["+小林"], False),
-    ("冠军是小林。", "冠军", "小林输了！", ["+小林"], ["-小林"], False),
-    ("小林输了。", "输了", "小林夺冠啦！", ["-小林"], ["+小林"], False),
-    ("冠军是小乔。", "小乔", "小林赢了吗？", ["+小乔"], [], True),
-    ("获胜者是小乔。", "小乔", "小林又没赢啦！", ["+小乔", "-小林"], ["-小林"], True),
-    ("冠军是小乔。", "小乔", "小林输了！", ["+小乔", "-小林"], ["-小林"], True),
-    ("没有冠军。", "冠军", "小林的冠军梦又碎了！", [], [], True),
-    ("小乔没赢。", "没赢", "冠军是小林！", ["-小乔", "+小林"], ["+小林"], True),
-    ("冠军是小林。", "冠军", "小林赢啦！", ["+小林"], ["+小林"], True),
-    ("冠军是小林和小乔。", "小乔", "小林赢啦！", ["+小林", "+小乔"], ["+小林"], True),
-    ("结果小乔赢了。", "赢了", "小林赢了吗？", ["+小乔"], [], True),
-    ("结果小乔赢了。", "赢了", "小林这回碰上克星啦！", ["+小乔", "~小林"], ["~小林"], True),
-    ("结果小乔赢了。", "赢了", "小林输了喵！", ["+小乔", "-小林"], ["-小林"], True),
-    ("结果小乔没赢。", "没赢", "小林赢啦！", ["-小乔", "+小林"], ["+小林"], True),
-    ("结果小乔赢了。", "小乔", "小林赢了吗？", ["+小乔"], [], True),
-    ("结果，小乔夺冠了。", "小乔", "小林夺冠了喵！", ["+小乔"], ["+小林"], False),
-    ("然而小乔夺冠了。", "小乔", "小林的冠军梦要延期啦！", ["+小乔", "~小林"], ["~小林"], True),
-    ("结果小林没通关。", "通关", "小林通关了吗？", ["-小林"], [], True),
-    ("小林没赢。", "没赢", "小林赢啦！", ["-小林"], ["+小林"], False),
-    ("小林输了。", "小林输", "小林没有输呀！", ["-小林"], ["+小林"], False),
-    ("小林沒通關。", "沒通關", "小林通關啦！", ["-小林"], ["+小林"], False),
-    ("小林通关了。", "通关", "小林没有通关呀！", ["+小林"], ["-小林"], False),
-    ("小林没通关。", "通关", "小林又没通关呀！", ["-小林"], ["-小林"], True),
-    ("小林没通关。", "通关", "小林通关了吗？", ["-小林"], [], True),
-    ("小林没通关。", "通关", "小林不是没通关吗？", ["-小林"], [], True),
-    ("小林通关了。", "通关", "小林通关，猫没通关呀！", ["+小林"], ["+小林"], True),
-    ("小林没通关。", "通关", "小林通关了喵！", ["-小林"], ["+小林"], False),
-    ("冠军出炉。", "冠军", "小林一点都没白担心呀！", [], [], True),
-    ("冠军出炉。", "冠军", "小林十一点都没醒！", [], [], False),
-    ("冠军是小乔。", "小乔", "冠军是小林喵！", ["+小乔"], ["+小林"], False),
-    ("小乔夺冠了。", "小乔", "小林夺冠了喵！", ["+小乔"], ["+小林"], False),
-    ("小乔夺冠了。", "小乔", "小林夺冠了吗？", ["+小乔"], [], True),
-    ("小乔夺冠了。", "小乔", "小林的冠军梦要延期啦！", ["+小乔", "~小林"], ["~小林"], True),
-])
-async def test_exact_quotes_cannot_license_an_invented_figure_or_flipped_assertion(
-    monkeypatch, payoff, quote, quip, facts, claims, keep,
-):
-    lines = ("小林担心只得10分。", "旁边的答题者得了99分。", payoff)
-    reply = {"setup": 0, "earlier": "小林", "now": quote, "relation": "answer", "line": quip,
-             "changes": [0], "facts": ["小林", *facts], "claims": [quip, *claims]}
-    _, client = _stub(monkeypatch, json.dumps(reply))
+async def test_old_annotated_reply_is_not_retried_or_forwarded(monkeypatch):
+    old = {**_RESULT, "relation": "reversal", "facts": ["加班"], "claims": ["加班"], "changes": [0]}
+    _, client = _stub(monkeypatch, json.dumps(old))
     job = {}
-    result = await _run(lines=lines, job=job)
-    assert result == (reply if keep else None)
+    assert await _run(job=job) is None
+    assert job["caption_outcome"] == "rejected"
     client.ainvoke.assert_awaited_once()
-    assert job["usage"]["total_tokens"] == 77
-    if not keep:
-        assert job["caption_outcome"] == "rejected"
 
 
-@pytest.mark.parametrize(("between", "setup", "changes", "keep"), [
-    (("作废啦，刚才的玩法不算。",), 0, [-2], False),
-    (("撤销之前的规则。",), 0, [-2], False),
-    (("刚才的玩法不算。\nThe earlier rule is void.",), 0, [-2], False),
-    (("刚才的玩法不算了吗？\nIs the rule void?",), 0, [], True),
-    (("听说刚才的玩法不算。\nThey said it was void.",), 0, [], True),
-    (("撤销之前的规则。", "恢复刚才的玩法。\nRules restored."), 0, [-2, 3], True),
-    (("主持人：剛才的約定作廢了。",), 0, [-2], False),
-    (("刚才的玩法仍然有效。",), 0, [2], True),
-    (("刚才的玩法不算了吗？",), 0, [], True),
-    (("他问：“作废啦，刚才的玩法不算。”",), 0, [], True),
-    (("听说刚才的玩法不算。",), 0, [], True),
-    (("作废啦，刚才的玩法不算。", "低分的人今天洗碗。"), 3, [], True),
-    (("作废啦，刚才的玩法不算。", "低分的人今天洗碗。"), 0, [-2, 3], True),
-    (("作废啦，刚才的玩法不算。", "恢复刚才的玩法。"), 0, [-2, 3], True),
-    (("作废啦，刚才的玩法不算。", "他说过「低分的人今天洗碗。」"), 0, [-2], False),
-    (("作废啦，刚才的玩法不算。", "恢复刚才的玩法。", "撤销刚才的玩法。"), 0, [-2, 3, -4], False),
-])
-async def test_played_withdrawal_breaks_a_prior_premise(monkeypatch, between, setup, changes, keep):
-    lines = ("低分的人今天洗碗。", "围裙挂在门后。", *between, "这轮比分是多少？", "阿桃九分，小谷三分。")
-    # Preserve the old sparse annotations as the independent source of
-    # expected withdrawal and restoration positions for these fixtures.
-    timeline = [int(i in changes) - int(-i in changes) for i in range(setup + 1, len(lines) - 1)]
-    answer = {"setup": setup, "earlier": lines[setup], "now": lines[-1],
-              "relation": "callback", "line": "小谷要洗碗咯，快去围裙！",
-              "changes": timeline, "facts": ["洗碗", "+小谷"], "claims": ["洗碗", "+小谷"]}
-    _, client = _stub(monkeypatch, json.dumps(answer))
-    job = {}
-    result = await _run(lines=lines, job=job, length="natural")
-    assert result == (answer if keep else None)
-    client.ainvoke.assert_awaited_once()
-    assert len(job["usage"]["calls"]) == 1
-    if not keep:
-        assert job.get("caption_outcome") == "rejected"
-
-
-@pytest.mark.parametrize("first", [True, False])
-@pytest.mark.parametrize("setup,ending,earlier,now,line,facts,claims,keep", [
-    ("小林能赢吗？", "小乔赢了！", "小林", "赢了", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("小林能赢吗？", "小乔赢了！", "小林", "赢了", "小林输啦！", ["+小乔", "-小林"], ["-小林"], True),
-    ("小林上场了。", "小林没通关。", "小林", "通关", "小林通关啦！", ["-小林"], ["+小林"], False),
-    ("小林上场了。", "小林没通关。", "小林", "通关", "小林通关了吗？", ["-小林"], [], True),
-    ("小林：以后不吃小蛋糕了。", "小乔：我刚才说的「以后不吃小蛋糕了」，其实是明天。", "小林", "明天", "小林又改口啦！", ["+小乔"], ["+小林"], False),
-    ("小林：以后不吃小蛋糕了。", "小林：我刚才说的「以后不吃小蛋糕了」，其实是明天。", "小林", "明天", "小林又改口啦！", ["+小林"], ["+小林"], True),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it!", ["+Lila", "+Mira"], ["+Mira", "+Lila"], False),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it?", ["+Lila", "+Mira"], [], True),
-])
-async def test_parallel_cue_cannot_hide_a_contradiction(monkeypatch, first, setup, ending, earlier, now, line, facts, claims, keep):
-    other = "另一个字幕。" if setup.isascii() else "Another subtitle."
-    lines = tuple(f"{other}\n{text}" if first else f"{text}\n{other}" for text in (setup, ending))
-    reply = dict(setup=0, earlier=earlier, now=now, relation="callback", line=line,
-                 changes=[], facts=[earlier, *facts], claims=[line, *claims])
+@pytest.mark.parametrize("size", [1, 2, 64, 65])
+@pytest.mark.parametrize("key", ["earlier", "now"])
+async def test_literal_span_bounds(monkeypatch, size, key):
+    text = "准" * size
+    lines = ("原定" + text, "结果" + text)
+    reply = {"setup": 0, "earlier": "原定", "now": "结果", "line": "这么准时呀！", key: text}
     _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=lines) == (reply if keep else None)
+    assert await _run(lines=lines) == (reply if 2 <= size <= 64 else None)
+    client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("line", [
+    "Mira got a pen from Lila!", "Lila gave Mira a lifeline!", "米拉接过莉拉的笔了！",
+    "这支笔真是及时雨。", "礼物只是一支笔！",
+])
+async def test_names_can_change_order_or_language_or_drop_out(monkeypatch, line):
+    lines = ("Did Mira need a pen?", "Lila gave Mira a pen.")
+    reply = {"setup": 0, "earlier": "Mira", "now": "Mira", "line": line}
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=lines, length="natural", language="en" if line.isascii() else "zh-CN") == reply
+    client.ainvoke.assert_awaited_once()
+
+
+async def test_reaction_can_paraphrase_without_sharing_a_trigger_word(monkeypatch):
+    lines = ("我不饿。", "再来两碗。")
+    verdict = dict(setup=0, earlier="不饿", now="两碗", line="饭量比嘴诚实。")
+    _, client = _stub(monkeypatch, json.dumps(verdict))
+    assert await _run(lines=lines) == verdict
     client.ainvoke.assert_awaited_once()
 
 
@@ -488,85 +336,19 @@ async def test_parallel_cue_cannot_hide_a_contradiction(monkeypatch, first, setu
     ("10 players won.\n10人赢了。", "10"),
     ("小乔赢了。\nScore: 3-2.", "3-2"),
 ])
-async def test_uncertain_wrap_stays_one_cue(text, quote):
-    from main_logic.watch_together.caption_reader import _cited_row
-
-    assert _cited_row(text, quote) == text
+async def test_uncertain_wrap_stays_one_cue(monkeypatch, text, quote):
+    lines = ("今天的结果谁猜得到？", text)
+    result = dict(setup=0, earlier="今天", now=quote, line="双语播报也有悬念！")
+    _, client = _stub(monkeypatch, json.dumps(result))
+    assert await _run(lines=lines) == result
+    messages, = client.ainvoke.await_args.args
+    assert json.loads(messages[1]["content"][0]["text"].splitlines()[1])["captions"] == list(lines)
 
 
 async def test_numeric_label_does_not_supply_a_second_language_for_a_reveal():
     from main_logic.watch_together.caption_text import separate_rows
 
     assert not separate_rows("小乔赢了。\nScore: 3-2.")
-
-
-@pytest.mark.parametrize("payoff,quote,quip,facts,claims,keep", [
-    ("主持人：结果小乔赢了。", "赢了", "小林赢啦！", ["+小乔"], ["+小林"], False),
-    ("小林没通关。", "通关", "小林通关了！", ["-小林"], ["+小林"], False),
-    ("小林没通关。", "通关", "小林通关了吗？", ["-小林"], [], True),
-    ("結果小喬贏了。", "贏了", "小林贏啦！", ["+小喬"], ["+小林"], False),
-    ("冠军是小乔。", "冠军", "冠军是小林喵！", ["+小乔"], ["+小林"], False),
-    ("主持人：结果小乔赢了。", "赢了", "小林赢了吗？", ["+小乔"], [], True),
-    ("主持人：结果小乔赢了。", "赢了", "小林这回碰上克星啦！", ["+小乔", "~小林"], ["~小林"], True),
-    ("结果小乔赢了。", "赢了", "小林最怕决赛，结果小乔赢了。", ["+小乔"], ["+小乔"], False),
-    ("结果小乔赢了。", "赢了", "结果小乔赢了！小林最怕决赛。", ["+小乔"], ["+小乔"], False),
-    ("结果小乔赢了。", "赢了", "小林最怕决赛，结果碰上克星！", ["+小乔", "~小林"], ["~小林"], True),
-])
-async def test_full_setup_quote_still_needs_a_grounded_reaction(monkeypatch, payoff, quote, quip, facts, claims, keep):
-    lines = ("小林最怕决赛。", "这次谁赢了？", payoff)
-    reply = {"setup": 0, "earlier": "小林最怕决赛", "now": quote, "relation": "answer", "line": quip,
-             "changes": [0], "facts": ["小林", *facts], "claims": [quip, *claims]}
-    _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=lines, job={}) == (reply if keep else None)
-    client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("candidate,claimed,keep", [
-    ("小蓝赢了。", ["+小蓝"], False),
-    ("小蓝赢了。", [], False),
-    ("小蓝果然赢了！", ["+小蓝"], False),
-    ("夺冠的是小黄，猜错啦。", ["+小黄"], True),
-    ("小蓝夺冠了！", ["+小黄"], False),
-    ("小黄输了呀。", ["-小黄"], False),
-])
-async def test_result_role_and_sign_are_independent_of_adjacent_wording(monkeypatch, candidate, claimed, keep):
-    lines = ("小蓝稳赢？", "冠军是小黄。")
-    verdict = dict(setup=0, earlier="小蓝", now="小黄", relation="contrast", line=candidate,
-                   facts=["小黄", "+小黄"], claims=[candidate, *claimed], changes=[])
-    _, client = _stub(monkeypatch, json.dumps(verdict))
-    assert await _run(lines=lines) == (verdict if keep else None)
-    client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("patch", [
-    {"facts": None}, {"facts": [1]}, {"facts": ["-"]}, {"facts": ["加班", "+外人"]},
-    {"claims": ["+加班"]}, {"claims": "加班"}, {"claims": [True]},
-    {"facts": ["不在引文"]}, {"claims": ["没说过"]}, {"facts": []}, {"claims": []},
-    {"facts": [], "claims": [], "changes": []},
-    {"changes": [1, -1]}, {"changes": [2]}, {"changes": [True]}, {"changes": []},
-])
-async def test_evidence_schema_fails_closed(monkeypatch, patch):
-    _, client = _stub(monkeypatch, json.dumps({**_RESULT, **patch}))
-    assert await _run() is None
-    client.ainvoke.assert_awaited_once()
-
-
-async def test_old_incomplete_shape_is_not_retried_or_forwarded(monkeypatch):
-    old = {k: _RESULT[k] for k in ("setup", "earlier", "now", "relation", "line")}
-    _, client = _stub(monkeypatch, json.dumps(old))
-    job = {}
-    assert await _run(job=job) is None
-    assert job["caption_outcome"] == "rejected"
-    client.ainvoke.assert_awaited_once()
-
-
-async def test_reaction_can_paraphrase_without_sharing_a_trigger_word(monkeypatch):
-    lines = ("我不饿。", "再来两碗。")
-    verdict = dict(setup=0, earlier="不饿", now="两碗", relation="reversal", line="饭量比嘴诚实。",
-                   facts=[["不饿", "两碗"]], claims=[["嘴诚实", "饭量"]], changes=[])
-    _, client = _stub(monkeypatch, json.dumps(verdict))
-    assert await _run(lines=lines) == verdict
-    client.ainvoke.assert_awaited_once()
 
 
 async def test_caption_envelope_preserves_literal_data_for_both_messages(monkeypatch):
@@ -600,165 +382,199 @@ async def test_non_named_ellipsis_and_unfamiliar_quote_lead_are_structural():
     assert _indices((start, ("小北：谁也不准抢我的花盆。", 8.0), repeat)) == ()
 
 
-@pytest.mark.parametrize("timeline,accept", [
-    ([], False), ([-1, 1], False), ([-1, 0], False), ([0, -1], False),
-])
-async def test_review_all_intervening_cues_and_questions_are_not_reinstatements(monkeypatch, timeline, accept):
-    lines = ("低分的人今天洗碗。", "刚才的玩法不算。", "这轮比分是多少？", "阿桃九分，小谷三分。")
-    reply = dict(setup=0, earlier=lines[0], now=lines[-1], relation="callback",
-                 line="小谷要洗碗咯。", changes=timeline, facts=["洗碗", "+小谷"], claims=["洗碗", "+小谷"])
+class _ReviewCase(NamedTuple):
+    """Keep earlier model probes available for side-by-side qualitative review."""
+
+    lines: tuple[str, ...]
+    citations: tuple[tuple[int, str, str], ...]
+    legacy_accepted: tuple[str, ...]
+    legacy_rejected: tuple[str, ...]
+
+
+# These labels record the old host's decisions, not ground truth. Preserve
+# different quips and spans, collapse variations of the retired annotations.
+# In particular, old accepted examples may still be misleading or irrelevant.
+_SCORE = ("小林担心只得10分。", "旁边的答题者得了99分。")
+_RULE = ("低分的人今天洗碗。", "围裙挂在门后。")
+_RESULT_LINES = ("这轮比分是多少？", "阿桃九分，小谷三分。")
+_MODEL_CASES = (
+    _ReviewCase(("店主把鱼端走了。", "盘子空了。"), ((0, "店主", "盘子空了"),), ("店主的清盘行动！",), ("小橘的清盘行动！",)),
+    _ReviewCase(("小橘把鱼端走了。", "盘子空了。"), ((0, "小橘", "盘子空了"),), ("小橘的清盘行动！",), ("店主的清盘行动！",)),
+    _ReviewCase(("Anna never wins.", "First place!"), ((0, "Ann", "First place"), (0, "Anna", "First place")), (),
+                ("Ann wins by a whisker!",)),
+    _ReviewCase(("Anna and Ann tied.", "First place!"), ((0, "Ann", "First place"),), ("Ann wins by a whisker!",), ()),
+    _ReviewCase(("Ann never wins.", "Noteworthy."), ((0, "Ann", "worthy"),), (), ("Ann wins by a whisker!",)),
+    _ReviewCase(("Ann never wins.", "Rank 212."), ((0, "Ann", "12"),), (), ("Ann wins by a whisker!",)),
+    _ReviewCase(("Ann never wins.", "Rank 12."), ((0, "Ann", "12"),), ("Ann won a dozen places!",), ()),
+    _ReviewCase(("Котик пришёл.", "Уже съел!"), ((0, "Кот", "съел"),), (), ("У кота свой план!",)),
+    _ReviewCase(("Кот не хочет.", "Уже съел!"), ((0, "Кот", "съел"),), ("У кота свой план!",), ()),
+    _ReviewCase(("只点和牛。", "最后一份没了。"), ((0, "和牛", "最后一份"),), ("和牛也得抢号啊！",), ()),
+    _ReviewCase(("はなは少食だ。", "もう完食？"), ((0, "はな", "完食"),), ("はな、もう完食？",), ()),
+    _ReviewCase(("猫の本を買った。", "猫が書いた。"), ((0, "猫の本", "猫が"),), ("猫が作者だった！",), ()),
+    _ReviewCase(("按A计划来。", "马上换方案！"), ((0, "A计划", "换方案"),), ("Plan A lasted a second!",), ()),
+    _ReviewCase(("Will went last.", "First place!"), ((0, "Will", "First place"),), ("Will finally wins!",), ()),
+    _ReviewCase(("민지는 안 먹는대.", "벌써 다 먹었어."), ((0, "민지", "다 먹었어"),), ("민지의 빈 접시 마술!",), ("민수의 빈 접시 마술!",)),
+    _ReviewCase(("La piñata es de Ana.", "Se acabó."), ((0, "piñata", "acabó"),), ("¡PIÑATA en huelga!",), ()),
+    _ReviewCase(("Café sem açúcar.", "Mais uma colher."), ((0, "Café", "colher"),), ("O café virou sobremesa!",), ()),
+    _ReviewCase((*_SCORE, "结果是 215 秒！"), ((0, "小林", "215 秒"),), (), ("小林，15秒的奇迹？",)),
+    _ReviewCase((*_SCORE, "结果是 2.5 秒！"), ((0, "小林", "2.5 秒"),), ("小林，２．５秒的奇迹？",), ("小林，5秒的奇迹？",)),
+    _ReviewCase((*_SCORE, "最后是 -7 分。"), ((0, "小林", "-7 分"),), (), ("小林，7分快乐吗？",)),
+    _ReviewCase((*_SCORE, "结果是 73%！"), ((0, "小林", "73%"),), (), ("小林终于攒满73分啦！",)),
+    _ReviewCase((*_SCORE, "成绩：03:21"), ((0, "小林", "03:21"),), (), ("小林，03:12就够啦？",)),
+    _ReviewCase((*_SCORE, "他连吃两碗。"), ((0, "小林", "两碗"),), ("小林，2碗才算饱？",), ("小林，九碗才算饱？",)),
+    _ReviewCase((*_SCORE, "他连吃 2 碗。"), ((0, "小林", "2 碗"),), ("小林，兩碗才算饱？",), ()),
+    _ReviewCase((*_SCORE, "他用了十八秒。"), ((0, "小林", "十八秒"),), ("小林，18秒就够啦？",), ("小林，8秒就够啦？",)),
+    _ReviewCase((*_SCORE, "冠军出炉。"), ((0, "小林", "冠军"),), ("小林，那10分白担心啦！", "小林一点都没白担心呀！"), ("小林，99分哪里来的？", "小林十一点都没醒！")),
+    _ReviewCase((*_SCORE, "小林没通关。"), ((0, "小林", "通关"),), ("小林又没通关呀！", "小林通关了吗？", "小林不是没通关吗？"), ("小林通关啦！", "小林通关了喵！")),
+    _ReviewCase((*_SCORE, "结果小林没通关。"), ((0, "小林", "通关"),), ("小林通关了吗？",), ("小林通关啦！",)),
+    _ReviewCase((*_SCORE, "「结果小林没通关。」"), ((0, "小林", "通关"),), (), ("小林通关啦！",)),
+    _ReviewCase((*_SCORE, "结果「小林没通关。」"), ((0, "小林", "通关"),), (), ("小林通关啦！",)),
+    _ReviewCase((*_SCORE, "结果小乔赢了。"), ((0, "小林", "小乔"), (0, "小林", "赢了"), (0, "小林", "小乔赢了")),
+                ("小林赢了吗？", "小林这回碰上克星啦！", "小林输了喵！"), ("小林赢啦！",)),
+    _ReviewCase((*_SCORE, "小乔赢了。\nScore: 3-2."), ((0, "小林", "赢了"),), ("小林赢了吗？",), ("小林赢啦！",)),
+    _ReviewCase((*_SCORE, "Score: 3-2.\n小乔赢了。"), ((0, "小林", "赢了"),), (), ("小林赢啦！",)),
+    _ReviewCase((*_SCORE, "小林赢了。\nScore: 3-2."), ((0, "小林", "赢了"),), ("小林赢啦！",), ()),
+    _ReviewCase((*_SCORE, "小乔赢了。"), ((0, "小林", "赢了"),), ("小林赢了吗，真的吗？",), ("小林赢啦，真意外！",)),
+    _ReviewCase((*_SCORE, "冠军是小林子。"), ((0, "小林", "冠军"),), (), ("小林赢啦！",)),
+    _ReviewCase((*_SCORE, "冠军是小林和子。"), ((0, "小林", "冠军"),), ("小林和子赢啦！",), ("小林赢啦！", "小林输啦！")),
+    _ReviewCase((*_SCORE, "冠军是小林和惠子。"), ((0, "小林", "冠军"), (0, "小林", "惠子")), (), ("小林赢啦！",)),
+    _ReviewCase((*_SCORE, "冠军是小林和小乔。"), ((0, "小林", "冠军"), (0, "小林", "小乔")), ("小林赢啦！",), ()),
+    _ReviewCase((*_SCORE, "冠军是小乔和小林。"), ((0, "小林", "冠军"),), ("小林赢啦！",), ("小林输啦！",)),
+    _ReviewCase((*_SCORE, "結果小喬贏了。"), ((0, "小林", "贏了"),), (), ("小林贏啦！",)),
+    _ReviewCase((*_SCORE, "结果小乔夺冠了。"), ((0, "小林", "夺冠"),), (), ("小林夺冠啦！",)),
+    _ReviewCase((*_SCORE, "冠军是小乔。"), ((0, "小林", "冠军是"), (0, "小林", "小乔")), ("小林赢了吗？", "小林输了！"), ("冠军是小林喵！", "小林赢啦！")),
+    _ReviewCase((*_SCORE, "冠军是红队特别行动组。"), ((0, "小林", "红队"),), (), ("冠军是小林！",)),
+    _ReviewCase((*_SCORE, "冠军是小林。"), ((0, "小林", "冠军"),), ("小林可没赢哦？", "小林赢啦！"), ("小林输了！",)),
+    _ReviewCase((*_SCORE, "赢家就是小乔。"), ((0, "小林", "小乔"),), (), ("小林夺冠啦！",)),
+    _ReviewCase((*_SCORE, "主持人：獲勝者是小喬。"), ((0, "小林", "小喬"),), (), ("小林贏啦！",)),
+    _ReviewCase((*_SCORE, "結果小喬奪冠了。"), ((0, "小林", "奪冠"),), (), ("冠軍是小林！",)),
+    _ReviewCase((*_SCORE, "小乔获胜。"), ((0, "小林", "获胜"),), (), ("赢家是小林！",)),
+    _ReviewCase((*_SCORE, "小林输了。"), ((0, "小林", "输了"), (0, "小林", "小林输")), (), ("小林夺冠啦！", "小林没有输呀！")),
+    _ReviewCase((*_SCORE, "获胜者是小乔。"), ((0, "小林", "小乔"),), ("小林又没赢啦！",), ()),
+    _ReviewCase((*_SCORE, "没有冠军。"), ((0, "小林", "冠军"),), ("小林的冠军梦又碎了！",), ()),
+    _ReviewCase((*_SCORE, "小乔没赢。"), ((0, "小林", "没赢"),), ("冠军是小林！",), ()),
+    _ReviewCase((*_SCORE, "结果小乔没赢。"), ((0, "小林", "没赢"),), ("小林赢啦！",), ()),
+    _ReviewCase((*_SCORE, "结果，小乔夺冠了。"), ((0, "小林", "小乔"),), (), ("小林夺冠了喵！",)),
+    _ReviewCase((*_SCORE, "然而小乔夺冠了。"), ((0, "小林", "小乔"),), ("小林的冠军梦要延期啦！",), ()),
+    _ReviewCase((*_SCORE, "小林没赢。"), ((0, "小林", "没赢"),), (), ("小林赢啦！",)),
+    _ReviewCase((*_SCORE, "小林沒通關。"), ((0, "小林", "沒通關"),), (), ("小林通關啦！",)),
+    _ReviewCase((*_SCORE, "小林通关了。"), ((0, "小林", "通关"),), ("小林通关，猫没通关呀！",), ("小林没有通关呀！",)),
+    _ReviewCase((*_SCORE, "小乔夺冠了。"), ((0, "小林", "小乔"),), ("小林夺冠了吗？", "小林的冠军梦要延期啦！"), ("小林夺冠了喵！",)),
+    _ReviewCase((*_RULE, "作废啦，刚才的玩法不算。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), (), ("小谷要洗碗咯，快去围裙！",)),
+    _ReviewCase((*_RULE, "撤销之前的规则。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), (), ("小谷要洗碗咯，快去围裙！",)),
+    _ReviewCase((*_RULE, "刚才的玩法不算。\nThe earlier rule is void.", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),),
+                (), ("小谷要洗碗咯，快去围裙！",)),
+    _ReviewCase((*_RULE, "刚才的玩法不算了吗？\nIs the rule void?", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),),
+                ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "听说刚才的玩法不算。\nThey said it was void.", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),),
+                ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "撤销之前的规则。", "恢复刚才的玩法。\nRules restored.", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),),
+                ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "主持人：剛才的約定作廢了。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), (), ("小谷要洗碗咯，快去围裙！",)),
+    _ReviewCase((*_RULE, "刚才的玩法仍然有效。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "刚才的玩法不算了吗？", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "他问：“作废啦，刚才的玩法不算。”", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), ("小谷要洗碗咯，快去围裙！",),
+                ()),
+    _ReviewCase((*_RULE, "听说刚才的玩法不算。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "作废啦，刚才的玩法不算。", "低分的人今天洗碗。", *_RESULT_LINES),
+                ((3, "低分的人今天洗碗。", "阿桃九分，小谷三分。"), (0, "低分的人今天洗碗。", "阿桃九分，小谷三分。")), ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "作废啦，刚才的玩法不算。", "恢复刚才的玩法。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),),
+                ("小谷要洗碗咯，快去围裙！",), ()),
+    _ReviewCase((*_RULE, "作废啦，刚才的玩法不算。", "他说过「低分的人今天洗碗。」", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), (),
+                ("小谷要洗碗咯，快去围裙！",)),
+    _ReviewCase((*_RULE, "作废啦，刚才的玩法不算。", "恢复刚才的玩法。", "撤销刚才的玩法。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),),
+                (), ("小谷要洗碗咯，快去围裙！",)),
+    _ReviewCase(("小林能赢吗？\nAnother subtitle.", "小乔赢了！\nAnother subtitle."), ((0, "小林", "赢了"),), ("小林输啦！",), ("小林赢啦！",)),
+    _ReviewCase(("Another subtitle.\n小林能赢吗？", "Another subtitle.\n小乔赢了！"), ((0, "小林", "赢了"),), ("小林输啦！",), ("小林赢啦！",)),
+    _ReviewCase(("小林上场了。\nAnother subtitle.", "小林没通关。\nAnother subtitle."), ((0, "小林", "通关"),), ("小林通关了吗？",),
+                ("小林通关啦！",)),
+    _ReviewCase(("Another subtitle.\n小林上场了。", "Another subtitle.\n小林没通关。"), ((0, "小林", "通关"),), ("小林通关了吗？",),
+                ("小林通关啦！",)),
+    _ReviewCase(("小林：以后不吃小蛋糕了。\nAnother subtitle.", "小乔：我刚才说的「以后不吃小蛋糕了」，其实是明天。\nAnother subtitle."),
+                ((0, "小林", "明天"),), (), ("小林又改口啦！",)),
+    _ReviewCase(("Another subtitle.\n小林：以后不吃小蛋糕了。", "Another subtitle.\n小乔：我刚才说的「以后不吃小蛋糕了」，其实是明天。"),
+                ((0, "小林", "明天"),), (), ("小林又改口啦！",)),
+    _ReviewCase(("小林：以后不吃小蛋糕了。\nAnother subtitle.", "小林：我刚才说的「以后不吃小蛋糕了」，其实是明天。\nAnother subtitle."),
+                ((0, "小林", "明天"),), ("小林又改口啦！",), ()),
+    _ReviewCase(("Another subtitle.\n小林：以后不吃小蛋糕了。", "Another subtitle.\n小林：我刚才说的「以后不吃小蛋糕了」，其实是明天。"),
+                ((0, "小林", "明天"),), ("小林又改口啦！",), ()),
+    _ReviewCase(("Did Mira need a pen?\n另一个字幕。", "Lila gave Mira a pen.\n另一个字幕。"), ((0, "Mira", "gave"),),
+                ("Mira gave Lila it?",), ("Mira gave Lila it!",)),
+    _ReviewCase(("另一个字幕。\nDid Mira need a pen?", "另一个字幕。\nLila gave Mira a pen."), ((0, "Mira", "gave"),),
+                ("Mira gave Lila it?",), ("Mira gave Lila it!",)),
+    _ReviewCase(("小林最怕决赛。", "这次谁赢了？", "主持人：结果小乔赢了。"), ((0, "小林最怕决赛", "赢了"),), ("小林赢了吗？", "小林这回碰上克星啦！"), ("小林赢啦！",)),
+    _ReviewCase(("小林最怕决赛。", "这次谁赢了？", "小林没通关。"), ((0, "小林最怕决赛", "通关"),), ("小林通关了吗？",), ("小林通关了！",)),
+    _ReviewCase(("小林最怕决赛。", "这次谁赢了？", "結果小喬贏了。"), ((0, "小林最怕决赛", "贏了"),), (), ("小林贏啦！",)),
+    _ReviewCase(("小林最怕决赛。", "这次谁赢了？", "冠军是小乔。"), ((0, "小林最怕决赛", "冠军"),), (), ("冠军是小林喵！",)),
+    _ReviewCase(("小林最怕决赛。", "这次谁赢了？", "结果小乔赢了。"), ((0, "小林最怕决赛", "赢了"),), ("小林最怕决赛，结果碰上克星！",),
+                ("小林最怕决赛，结果小乔赢了。", "结果小乔赢了！小林最怕决赛。")),
+    _ReviewCase(("小蓝稳赢？", "冠军是小黄。"), ((0, "小蓝", "小黄"),), ("夺冠的是小黄，猜错啦。", "小蓝好遗憾。", "小蓝赢了吗？", "小黄赢了。"),
+                ("小蓝赢了。", "小蓝果然赢了！", "小蓝夺冠了！", "小黄输了呀。")),
+    _ReviewCase(("低分的人今天洗碗。", "刚才的玩法不算。", *_RESULT_LINES), ((0, "低分的人今天洗碗。", "阿桃九分，小谷三分。"),), (), ("小谷要洗碗咯。",)),
+    _ReviewCase(("No dessert tonight.", "Cancelled.", "Reinstated.", "Last slice gone!"), ((0, "dessert", "slice"),),
+                ("Dessert on cue!",), ()),
+    _ReviewCase(("No dessert tonight.", "Cancelled", "Reinstated", "Last slice gone!"), ((0, "dessert", "slice"),),
+                ("Dessert on cue!",), ()),
+    _ReviewCase(("No dessert tonight.", "Cancelled", "Reinstated?", "Last slice gone!"), ((0, "dessert", "slice"),),
+                (), ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "Cancelled", "Reinstated...", "Last slice gone!"),
+                ((0, "dessert", "slice"),), (), ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "Cancelled", "…", "Last slice gone!"), ((0, "dessert", "slice"),), (),
+                ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "Cancelled", "!!!", "Last slice gone!"), ((0, "dessert", "slice"),), (),
+                ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "作废", "恢复原约定", "Last slice gone!"), ((0, "dessert", "slice"),),
+                ("Dessert on cue!",), ()),
+    _ReviewCase(("No dessert tonight.", "作废", "恢复原约定？", "Last slice gone!"), ((0, "dessert", "slice"),), (),
+                ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "作废", "主持人：还在考虑……", "Last slice gone!"), ((0, "dessert", "slice"),), (),
+                ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "作废\nCancelled", "恢复原约定\nReinstated", "Last slice gone!"),
+                ((0, "dessert", "slice"),), ("Dessert on cue!",), ()),
+    _ReviewCase(("No dessert tonight.", "作废\nCancelled", "恢复原约定\nReinstated?", "Last slice gone!"),
+                ((0, "dessert", "slice"),), (), ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "Cancelled.", "Reinstated?", "Last slice gone!"), ((0, "dessert", "slice"),),
+                (), ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "Cancelled.", "Are we back?\nWieder da.", "Last slice gone!"),
+                ((0, "dessert", "slice"),), (), ("Dessert on cue!",)),
+    _ReviewCase(("No dessert tonight.", "Cancelled.", "Reinstated.", "Cut to black.", "Last slice gone!"),
+                ((0, "dessert", "slice"),), ("Dessert on cue!",), ()),
+    _ReviewCase(("小林：以后不吃小蛋糕了。", "小乔：我刚才说的「以后不吃小蛋糕了」，其实是明天。"), ((0, "小林", "明天"),), (), ("小林又改口了！",)),
+    _ReviewCase(("Did Mira need a pen?", "Lila gave Mira a pen."), ((0, "Mira", "gave"),),
+                ("Mira gave Lila it?", "Lila gave Mira a lifeline!", "莉拉把笔送给米拉了！"),
+                ("Mira gave Lila it!", "米拉把笔送给莉拉了！")),
+    _ReviewCase(("他说这回绝不加班。", "结果又是凌晨两点。"), ((0, "绝不加班", "凌晨两点"),), ("加班也太准时了。", "下班就快天亮了。"), ("楼下的芭蕾舞真好看。",)),
+    _ReviewCase(("老板说店主会把鱼留给小橘。", "结果店主把鱼端走了。"), ((0, "留给小橘", "店主把鱼端走了"),), ("The shopkeeper took the fish!",),
+                ("Xiaoju took the fish away!",)),
+    # The reversed transfer passed with missing translations but failed with explicit role tags.
+    _ReviewCase(("Whose little boat?", "Mae lent Lou her boat."), ((0, "little boat", "lent"),),
+                ("梅把小船借给露啦。", "原来小船是借给别人用的呀。", "露把小船借给梅啦。"), ("露把小船借给梅啦。",)),
+    _ReviewCase(("柏舟找谁借琴？", "夏树把提琴借给了柏舟。"), ((0, "柏舟", "借给"),), ("夏树这回竟借琴给柏舟。",), ()),
+    _ReviewCase(("Ann needs a pen.", "Ann gave Anna a pen."), ((0, "Ann", "gave"),),
+                ("安真的把笔送给安娜了！", "Ann gave Anna it!"), ("安娜收到笔了！", "Anna gave Ann it!")),
+    _ReviewCase(("Ann needs a pen.", "Anna gave Ann a pen."), ((0, "Ann", "gave"),), ("Anna gave Ann it!",),
+                ("Ann gave Anna it!",)),
+    _ReviewCase(("Кот нужен?", "Котик позвал Кот домой."), ((0, "Кот", "позвал"),), (), ("Кот позвал Котик сюда!",)),
+    _ReviewCase(("给谁？", "安娜把书递给安。"), ((0, "给谁", "递给"),), ("Anna lent Ann a book!",), ("Ann lent Anna a book!",)),
+    _ReviewCase(_LINES, ((0, "绝不加班", "凌晨两点"),), (),
+                ("我刚刚查了加班记录。", "你刚才答应了不加班！", "I just clapped!", "这可太有意思啦。", "楼下的芭蕾舞真好看。", "绝不加班！", "凌晨两点，绝不加班")),
+)
+
+
+@pytest.mark.parametrize("case", _MODEL_CASES)
+async def test_only_the_played_window_reaches_the_model(monkeypatch, case):
+    # One request per distinct window. Use a neutral response so historical
+    # decisions cannot affect the answer or be counted as model quality.
+    setup, earlier, now = case.citations[0]
+    reply = dict(setup=setup, earlier=earlier, now=now, line="还真会挑时候呀！")
     _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=lines) == (reply if accept else None)
+    job = {}
+    assert await _run(lines=case.lines, length="natural", job=job) == reply
     client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("middle,changes,accept", [
-    (("Cancelled.", "Reinstated."), [-1, 1], True),
-    (("Cancelled", "Reinstated"), [-1, 1], True),
-    (("Cancelled", "Reinstated?"), [-1, 1], False),
-    (("Cancelled", "Reinstated"), [1], False),
-    (("Cancelled", "Reinstated..."), [-1, 1], False),
-    (("Cancelled", "…"), [-1, 1], False),
-    (("Cancelled", "!!!"), [-1, 1], False),
-    (("作废", "恢复原约定"), [-1, 1], True),
-    (("作废", "恢复原约定？"), [-1, 1], False),
-    (("作废", "主持人：还在考虑……"), [-1, 1], False),
-    (("作废\nCancelled", "恢复原约定\nReinstated"), [-1, 1], True),
-    (("作废\nCancelled", "恢复原约定\nReinstated?"), [-1, 1], False),
-    (("Cancelled.", "Reinstated?"), [-1, 1], False),
-    (("Cancelled.", "Are we back?\nWieder da."), [-1, 1], False),
-    (("Cancelled.", "Reinstated.", "Cut to black."), [-1, 1, 0], True),
-    (("Cancelled.", "Reinstated."), [-1], False),
-    (("Cancelled.", "Reinstated."), [-1, True], False),
-    (("Cancelled.", "Reinstated."), [-1, 0.5], False),
-])
-async def test_review_reinstatement_requires_an_observed_statement(monkeypatch, middle, changes, accept):
-    lines = ("No dessert tonight.", *middle, "Last slice gone!")
-    reply = dict(setup=0, earlier="dessert", now="slice", relation="callback", line="Dessert on cue!",
-                 facts=["dessert"], claims=["Dessert"], changes=changes)
-    _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=lines) == (reply if accept else None)
-    client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("premise,ending,earlier,now,line,facts,claims,accept", [
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄"], ["赢了"], False),
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄"], ["小蓝"], False),
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄"], ["小蓝赢了。"], False),
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝好遗憾。", ["小黄", "+小黄", "~小蓝"], ["小蓝", "~小蓝"], True),
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄", "~小蓝"], ["小蓝", "+小蓝"], False),
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝果然赢了！", ["小黄", "+小黄"], ["赢了"], False),
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了吗？", ["小黄", "+小黄"], ["赢了"], True),
-    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小黄赢了。", ["小黄", "+小黄"], ["赢了", "+小黄"], True),
-    ("小林：以后不吃小蛋糕了。", "小乔：我刚才说的「以后不吃小蛋糕了」，其实是明天。",
-     "小林", "明天", "小林又改口了！", ["小林", "+小乔"], ["改口"], False),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it!",
-     ["gave", "+Lila", "+Mira"], ["gave"], False),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it!",
-     ["gave", "+Lila", "+Mira"], ["gave", "+Lila", "+Mira"], False),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it?",
-     ["gave", "+Lila", "+Mira"], ["gave"], True),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Lila gave Mira a lifeline!",
-     ["gave", "+Lila", "+Mira"], ["gave", "+Lila", "+Mira"], True),
-])
-async def test_review_participants_match_the_displayed_claim(monkeypatch, premise, ending, earlier, now,
-                                                             line, facts, claims, accept):
-    reply = dict(setup=0, earlier=earlier, now=now, relation="answer", line=line, facts=facts,
-                 claims=claims, changes=[])
-    _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=(premise, ending), length="natural") == (reply if accept else None)
-    client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("facts,claims,line,accept", [
-    (["加班"], ["芭蕾舞"], "楼下的芭蕾舞真好看。", False),
-    (["加班"], ["加班"], "加班也太准时了。", True),
-    ([["加班", "凌晨两点"]], [["下班", "天亮"]], "下班就快天亮了。", True),
-    ([["加班", "凌晨两点"]], [["天亮", "天亮了"]], "下班就快天亮了。", False),
-    ([["加班", "绝不"]], [["下班", "天亮"]], "下班就快天亮了。", False),
-    ([["加班", "凌晨两点"]], ["芭蕾舞"], "楼下的芭蕾舞真好看。", False),
-    ([["加班", "凌晨两点"]], [["下班", "无关"]], "下班就快天亮了。", False),
-])
-async def test_review_unrelated_literal_spans_or_paired_rephrasing(monkeypatch, facts, claims, line, accept):
-    reply = {**_RESULT, "line": line, "facts": facts, "claims": claims, "changes": []}
-    _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=(_LINES[0], _LINES[-1])) == (reply if accept else None)
-    client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("line,role,keep", [
-    ("The shopkeeper took the fish!", "+店主=shopkeeper", True),
-    ("The shopkeeper took the fish!", "", False),
-    ("Xiaoju took the fish away!", "", False),
-    ("Xiaoju took the fish away!", "+小橘=Xiaoju", False),
-    ("Xiaoju took the fish away!", "+店主=shopkeeper", False),
-    ("The shopkeeper took the fish!", "-店主=shopkeeper", False),
-    ("The shopkeeper took the fish!", "+店主=shop", False),
-    ("The shopkeeper took the fish!", "+=shopkeeper", False),
-    ("The shopkeeper took the fish!", "+店主=", False),
-])
-async def test_translated_role_ties_source_name_to_spoken_span(monkeypatch, line, role, keep):
-    lines = ("老板说店主会把鱼留给小橘。", "结果店主把鱼端走了。")
-    reply = dict(setup=0, earlier="留给小橘", now="店主把鱼端走了", relation="contrast", line=line,
-                 facts=["店主把鱼端走了", "+店主"], claims=["took the fish"] + ([role] if role else []), changes=[])
-    _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=lines, length="expanded", language="en") == (reply if keep else None)
-    client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("roles,keep", [
-    (["+Mae=梅", "+Lou=露"], True),
-    (["+Mae=露", "+Lou=梅"], False),
-    (["+Mae=露", "+Lou=露"], False),
-    (["+Mae=梅", "+Lou=海"], False),
-    (["+Lou=露", "+Mae=梅"], False),
-])
-async def test_translated_roles_preserve_participant_order(monkeypatch, roles, keep):
-    lines = ("Whose little boat?", "Mae lent Lou her boat.")
-    reply = dict(setup=0, earlier="little boat", now="lent", relation="answer", line="梅把小船借给露啦。",
-                 facts=["lent", "+Mae", "+Lou"], claims=["借给", *roles], changes=[])
-    _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=lines) == (reply if keep else None)
-    client.ainvoke.assert_awaited_once()
-
-
-@pytest.mark.parametrize("setup,ending,earlier,now,line,focus,roles,mentions,keep", [
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
-     "Mira gave Lila it!", "gave", ["+Mira", "+Lila"], ["+Mira", "+Lila"], False),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
-     "Mira gave Lila it?", "gave", ["+Lila", "+Mira"], [], True),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
-     "Mira gave Lila it?", "gave", ["+Lila", "+Mira"], ["+Lila", "+Mira"], False),
-    ("柏舟找谁借琴？", "夏树把提琴借给了柏舟。", "柏舟", "借给",
-     "夏树这回竟借琴给柏舟。", "借琴", ["+夏树", "-柏舟"], ["+夏树", "-柏舟"], True),
-    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
-     "安娜收到笔了！", "收到", ["+Ann", "+Anna"], ["+Ann=安", "+Anna=安娜"], False),
-    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
-     "安真的把笔送给安娜了！", "送给", ["+Ann", "+Anna"], ["+Ann=安", "+Anna=安娜"], True),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
-     "莉拉把笔送给米拉了！", "送给", ["+Lila", "+Mira"], ["+Lila=莉拉", "+Mira=米拉"], True),
-    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
-     "米拉把笔送给莉拉了！", "送给", ["+Mira", "+Lila"], ["+Mira=米拉", "+Lila=莉拉"], False),
-    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
-     "Anna gave Ann it!", "gave", ["+Ann", "+Anna"], ["+Ann", "+Anna"], False),
-    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
-     "Ann gave Anna it!", "gave", ["+Ann", "+Anna"], ["+Ann", "+Anna"], True),
-    ("Ann needs a pen.", "Anna gave Ann a pen.", "Ann", "gave",
-     "Anna gave Ann it!", "gave", ["+Anna", "+Ann"], ["+Anna", "+Ann"], True),
-    ("Ann needs a pen.", "Anna gave Ann a pen.", "Ann", "gave",
-     "Ann gave Anna it!", "gave", ["+Ann", "+Anna"], ["+Ann", "+Anna"], False),
-    ("Кот нужен?", "Котик позвал Кот домой.", "Кот", "позвал",
-     "Кот позвал Котик сюда!", "позвал", ["+Кот", "+Котик"], ["+Кот", "+Котик"], False),
-    ("给谁？", "安娜把书递给安。", "给谁", "递给",
-     "Anna lent Ann a book!", "lent", ["+安娜", "+安"], ["+安娜=Anna", "+安=Ann"], True),
-    ("给谁？", "安娜把书递给安。", "给谁", "递给",
-     "Ann lent Anna a book!", "lent", ["+安娜", "+安"], ["+安娜=Anna", "+安=Ann"], False),
-])
-async def test_roles_follow_whole_mentions_in_cited_and_displayed_text(
-    monkeypatch, setup, ending, earlier, now, line, focus, roles, mentions, keep,
-):
-    reply = dict(setup=0, earlier=earlier, now=now, relation="answer", line=line,
-                 facts=[now, *roles], claims=[focus, *mentions], changes=[])
-    _, client = _stub(monkeypatch, json.dumps(reply))
-    assert await _run(lines=(setup, ending), length="expanded") == (reply if keep else None)
-    client.ainvoke.assert_awaited_once()
+    assert len(job["usage"]["calls"]) == 1
+    messages, = client.ainvoke.await_args.args
+    system, payload = messages
+    assert json.loads(payload["content"][0]["text"].splitlines()[1]) == {"captions": list(case.lines)}
+    assert all(text not in system["content"] for text in (*case.legacy_accepted, *case.legacy_rejected))
+    for index, previous, current in case.citations[1:]:
+        assert _valid(dict(reply, setup=index, earlier=previous, now=current), case.lines, 32)

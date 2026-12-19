@@ -43,7 +43,7 @@ def player(monkeypatch):
             await p.release.wait()
         finally:
             p.stopped.set()
-        return {"setup": 0, "line": "说好的只吃一碗呢？", "relation": "reversal"}
+        return {"setup": 0, "line": "说好的只吃一碗呢？"}
 
     monkeypatch.setattr(caption_reader, "review", review)
 
@@ -436,6 +436,28 @@ async def test_complete_exchange_reaches_review_without_textual_overlap(player, 
     assert p.host.read()
 
 
+@pytest.mark.parametrize("ending", ["这次轮到谁？", "Ваш выход?", "一切照常……", "あと少し..."])
+async def test_ending_shape_cannot_veto_a_paced_window_or_force_a_reaction(player, monkeypatch, ending):
+    p = player
+
+    async def abstain(**kw):
+        assert kw["before_request"]()
+        p.calls.append(kw["lines"])
+        kw["job"]["caption_outcome"] = "abstained"
+
+    monkeypatch.setattr(caption_reader, "review", abstain)
+    p.send(0, dict(p.a, text="钟摆停下"), "resume")
+    p.send(.5, dict(p.b, text="花落无声"))
+    p.send(1, dict(key="3", start=1, end=1.5, text=ending))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert p.calls == [("钟摆停下", "花落无声", ending)]
+    assert not p.budget.available(context=True)
+    assert p.budget.available() and p.budget.attempts == 1
+    p.send(1.5)
+    assert not p.host.read() and not p.budget.presented
+
+
 async def test_dense_unpunctuated_cues_get_bounded_review_and_leave_room_for_a_question(player, monkeypatch):
     p = player
     p.budget.limit = 360
@@ -477,9 +499,9 @@ async def test_context_and_highlights_share_spend_across_a_burst_and_window(monk
     assert not budget.spend()
     now = 2
     assert budget.available() and not budget.available(context=True)
-    now = 29.99
+    now = 599.99
     assert not budget.spend(context=True)
-    now = 30
+    now = 600
     assert budget.spend(context=True)
     assert budget.attempts == 3
 
@@ -489,6 +511,38 @@ async def test_context_and_highlights_share_spend_across_a_burst_and_window(monk
     now += 3600
     assert small.spend()
     assert not small.spend(context=True)
+
+
+@pytest.mark.parametrize("limit,count", [(0, 0), (1, 1), (2, 1), (8, 2), (12, 4), (18, 6), (360, 6)])
+async def test_paced_reviews_are_part_of_the_existing_rolling_budget(monkeypatch, limit, count):
+    from main_logic.watch_together import caption_activity
+
+    now = 0
+    monkeypatch.setattr(caption_activity, "time", SimpleNamespace(monotonic=lambda: now))
+    budget = ReadingBudget(limit)
+    # One opportunity every second. No timer or future quota is reserved.
+    spent = []
+    for now in range(3600):
+        if budget.spend(context=True):
+            spent.append(now)
+    assert len(spent) == budget.attempts == count
+    if count:
+        assert spent == list(range(0, 3600, 3600 // count))
+    assert budget.available() is (limit > count)
+
+
+async def test_rebinding_to_a_lower_limit_keeps_prior_context_attempts(monkeypatch):
+    from main_logic.watch_together import caption_activity
+
+    now = 0
+    monkeypatch.setattr(caption_activity, "time", SimpleNamespace(monotonic=lambda: now))
+    budget = ReadingBudget(360)
+    assert budget.spend(context=True)
+    now = 600
+    budget.limit = 3
+    assert not budget.spend(context=True) and budget.spend()
+    now = 3600
+    assert budget.spend(context=True)
 
 
 @pytest.mark.parametrize("veto", ["preflight", "reserve", "no_dispatch", "sent", "interrupted"])
@@ -541,12 +595,12 @@ async def test_only_an_unsent_native_context_can_review_a_fresh_edit(player, mon
     assert p.budget.attempts == int(veto != "interrupted")
 
 
-@pytest.mark.parametrize("question,unfinished,answer,admit", [
+@pytest.mark.parametrize("question,unfinished,answer,priority", [
     ("盒里是什么？", "我想想……", "原来是南瓜。\nIt was a pumpkin.", True),
     ("谁来了？\nWho called?", "这位是……\nThis is...", "王琳。\nLin.", True),
     ("谁来了？\nWho called?", "这位是……\nThis is...", "Lin.\n王琳。", False),
 ])
-async def test_only_parallel_subtitles_require_a_paired_reveal(player, question, unfinished, answer, admit):
+async def test_parallel_subtitle_alignment_only_affects_priority(player, question, unfinished, answer, priority):
     p = player
     p.release.set()
     p.send(0, dict(p.a, text=question), "resume")
@@ -555,7 +609,9 @@ async def test_only_parallel_subtitles_require_a_paired_reveal(player, question,
     assert not p.calls
     p.send(1, dict(key="3", start=1, end=1.5, text=answer))
     await asyncio.sleep(0)
-    assert p.calls == ([(question, unfinished, answer)] if admit else [])
+    assert p.calls == [(question, unfinished, answer)]
+    assert p.budget.attempts == 1
+    assert p.budget.available(context=True) is priority
 
 
 @pytest.mark.parametrize("first_text", ["门铃响了。", "结果门铃响了。"])
@@ -576,7 +632,7 @@ async def test_native_edit_during_preparation_needs_a_fresh_observation(player, 
             await release.wait()
         if kw["before_request"]():
             p.calls.append(kw["lines"])
-            return {"setup": 0, "line": "盒子里还有客人！", "relation": "contrast"}
+            return {"setup": 0, "line": "盒子里还有客人！"}
         return None
 
     monkeypatch.setattr(caption_reader, "review", review)
@@ -647,7 +703,7 @@ async def test_duration_only_edit_preserves_one_preparation(player, monkeypatch,
         await p.release.wait()
         if kw["before_request"]():
             p.calls.append(kw["lines"])
-            return {"setup": 0, "line": "盒子里还有客人！", "relation": "contrast"}
+            return {"setup": 0, "line": "盒子里还有客人！"}
         return None
 
     monkeypatch.setattr(caption_reader, "review", prepare)
@@ -702,7 +758,7 @@ async def test_duration_only_edit_never_restarts_a_skipped_or_decided_read(playe
     with monkeypatch.context() as local:
         local.setattr(caption_reader, "review", initial)
         if outcome == "local":
-            local.setattr(p.budget, "_context_due", float("inf"))
+            local.setattr(ReadingBudget, "available", lambda self, *, context=False: not context)
         elif outcome == "preflight":
             local.setattr(resources.inference_budget, "preflight_external", lambda *_: "busy")
         elif outcome == "denied":
