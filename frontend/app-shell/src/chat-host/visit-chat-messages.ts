@@ -965,14 +965,13 @@ export function createVisitMessages(ports: VisitMessagePorts) {
                 list.appendChild(rowNode(row || {}, requesterRole));
             });
             var next = typeof data.next_cursor === 'string' && data.next_cursor ? data.next_cursor : '';
-            var buttons: DialogButton[] = [];
+            var buttons: DialogButton[] = [{ id: 'close', label: t('visit.common.close', '关闭') }];
             if (next) {
                 buttons.push({
                     id: 'next', label: t('visit.details.nextPage', '下一页'), variant: 'primary',
                     onClick: function () { dialog.setButtons([{ id: 'close', label: t('visit.common.close', '关闭') }]); loadPage(next); }
                 });
             }
-            buttons.push({ id: 'close', label: t('visit.common.close', '关闭') });
             dialog.setButtons(buttons);
         };
         await loadPage('');
@@ -1094,6 +1093,8 @@ export function createVisitMessages(ports: VisitMessagePorts) {
     async function openReport(visitId: string, sourceMessage: ChatMessage) {
         var body = document.createElement('div');
         body.className = 'visit-report';
+        var reasonField = document.createElement('div');
+        reasonField.className = 'visit-report-reason-field nk-field';
         var select = document.createElement('select');
         select.className = 'visit-report-reason';
         REPORT_REASONS.forEach(function (reason) {
@@ -1103,19 +1104,26 @@ export function createVisitMessages(ports: VisitMessagePorts) {
             select.appendChild(option);
         });
         var note = document.createElement('textarea');
-        note.className = 'visit-report-note';
+        note.className = 'visit-report-note nk-textarea';
         note.maxLength = REPORT_NOTE_MAX;
         note.placeholder = t('visit.report.notePlaceholder', '补充说明（可选，最多 500 字）');
         var includeLabel = document.createElement('label');
-        includeLabel.className = 'visit-report-include';
+        includeLabel.className = 'visit-report-include nk-check';
         var include = document.createElement('input');
         include.type = 'checkbox';
         include.checked = true;
+        var includeMark = document.createElement('i');
+        includeMark.className = 'nk-pawmark';
+        includeMark.setAttribute('aria-hidden', 'true');
         var includeText = document.createElement('span');
+        includeText.className = 'nk-check__title';
         includeText.textContent = t('visit.report.includeTranscript', '附上这场的对话记录');
         includeLabel.appendChild(include);
+        includeLabel.appendChild(includeMark);
         includeLabel.appendChild(includeText);
-        body.appendChild(select);
+        reasonField.appendChild(select);
+        if (window.NekoIcons) reasonField.appendChild(window.NekoIcons.create('chev-down'));
+        body.appendChild(reasonField);
         body.appendChild(note);
         body.appendChild(includeLabel);
         let submit: (handle: VisitDialog) => Promise<void>;

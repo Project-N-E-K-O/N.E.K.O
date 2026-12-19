@@ -594,14 +594,14 @@ async def test_character_runtime_broadcasts_unified_payload_for_all_quota_exhaus
 
 def test_all_eight_locales_have_unified_quota_copy_and_translate_status_message():
     expected_copy = {
-        "zh-CN": "💥 喵能力模型今日免费额度已用完，请明日再试。",
-        "zh-TW": "💥 喵能力模型今日免費額度已用完，請明日再試。",
-        "en": "💥 Today's free NekoPower model quota has been used up. Please try again tomorrow.",
-        "ja": "💥 にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
-        "ko": "💥 오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
-        "ru": "💥 Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
-        "es": "💥 Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
-        "pt": "💥 A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
+        "zh-CN": "喵能力模型今日免费额度已用完，请明日再试。",
+        "zh-TW": "喵能力模型今日免費額度已用完，請明日再試。",
+        "en": "Today's free NekoPower model quota has been used up. Please try again tomorrow.",
+        "ja": "にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
+        "ko": "오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
+        "ru": "Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
+        "es": "Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
+        "pt": "A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
     }
     line_counts = set()
     for lang in ALL_LOCALES:

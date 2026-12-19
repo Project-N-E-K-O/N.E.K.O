@@ -557,7 +557,7 @@ export function initApp(): void {
                     await window.showProminentNotice({
                         kind: 'persona_v2_upgrade',
                         title,
-                        message: `**${title}**\n\n${body}`,
+                        message: body,
                     });
                     localStorage.setItem(PERSONA_V2_NOTICE_ACK_KEY, '1');
                     localStorage.removeItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY);

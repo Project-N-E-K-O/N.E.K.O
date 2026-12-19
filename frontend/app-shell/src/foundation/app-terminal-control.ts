@@ -330,7 +330,8 @@ export function initAppTerminalControl(): void {
         if (document.getElementById(CARD_ID + '-style')) return;
         var style = document.createElement('style');
         style.id = CARD_ID + '-style';
-        // Same look as the multi-screen drag hint card.
+        // Only what must hold even without a stylesheet: where the card sits and
+        // that it is above everything. The look is in static/css/home-notices.css.
         style.textContent = [
             '#' + CARD_ID + ' {',
             '  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 16px);',
@@ -340,24 +341,9 @@ export function initAppTerminalControl(): void {
             // right / bottom / margin / height / overflow undo the popover defaults.
             '  right: auto; bottom: auto; margin: 0; height: auto; overflow: visible;',
             '  transform: translateX(-50%); z-index: 2147483647;',
-            '  width: min(380px, calc(100vw - 28px)); box-sizing: border-box;',
-            '  display: grid; gap: 10px; padding: 16px 16px 12px; border-radius: 20px;',
-            '  border: 1px solid rgba(98, 160, 217, 0.24);',
-            '  background: radial-gradient(circle at 10% 8%, rgba(111, 194, 255, 0.16), transparent 118px),',
-            '    linear-gradient(180deg, rgba(251, 254, 255, 0.98), rgba(239, 248, 255, 0.98));',
-            '  color: #14385d; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 24px 80px rgba(37, 91, 143, 0.2);',
-            '  font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;',
-            '  font-size: 14px; pointer-events: auto;',
+            '  width: min(380px, calc(100vw - 28px)); box-sizing: border-box; pointer-events: auto;',
             '}',
-            '#' + CARD_ID + '[hidden] { display: none; }',
-            '#' + CARD_ID + ' .neko-tq-text { font-weight: 600; line-height: 1.5; padding-right: 20px; }',
-            '#' + CARD_ID + ' .neko-tq-actions { display: flex; gap: 8px; justify-content: flex-end; }',
-            '#' + CARD_ID + ' button { border: 0; border-radius: 999px; padding: 7px 14px; cursor: pointer;',
-            '  font: inherit; font-size: 13px; background: rgba(98, 160, 217, 0.14); color: #14385d; }',
-            '#' + CARD_ID + ' button.neko-tq-take { background: #3d8bd9; color: #fff; }',
-            '#' + CARD_ID + ' button.neko-tq-hide { position: absolute; top: 6px; right: 8px; width: 24px; height: 24px;',
-            '  padding: 0; display: grid; place-items: center; background: transparent; font-size: 16px; line-height: 1; }',
-            '#' + CARD_ID + ' button.neko-tq-hide svg { display: block; width: 16px; height: 16px; pointer-events: none; }'
+            '#' + CARD_ID + '[hidden] { display: none; }'
         ].join('\n');
         (document.head || document.documentElement).appendChild(style);
     }
@@ -444,18 +430,21 @@ export function initAppTerminalControl(): void {
         installCardStyle();
         const card = document.createElement('div');
         card.id = CARD_ID;
-        card.className = CARD_ID;
+        card.className = CARD_ID + ' nk-popup nk-popup--sm nk-glass--sky';
         card.hidden = true;
         if (typeof card.showPopover === 'function') card.setAttribute('popover', 'manual');
         card.setAttribute('role', 'status');
         card.setAttribute('data-neko-readonly-allow', '');
         card.setAttribute('data-compact-geometry-owner', 'surface');
         card.setAttribute('data-compact-geometry-item', 'terminalControlCard');
-        card.innerHTML = '<button type="button" class="neko-tq-hide"></button>'
+        card.innerHTML = '<div class="neko-tq-line">'
+            + '<span class="neko-notice-mark" aria-hidden="true"></span>'
             + '<div class="neko-tq-text"></div>'
-            + '<div class="neko-tq-actions">'
-            + '<button type="button" class="neko-tq-cancel"></button>'
-            + '<button type="button" class="neko-tq-take"></button>'
+            + '<button type="button" class="neko-tq-hide nk-popup__close"></button>'
+            + '</div>'
+            + '<div class="neko-tq-actions nk-popup__foot">'
+            + '<button type="button" class="neko-tq-cancel nk-btn nk-btn--ghost nk-btn--sm"></button>'
+            + '<button type="button" class="neko-tq-take nk-btn nk-btn--primary nk-btn--sm"></button>'
             + '</div>';
         card.querySelector<HTMLElement>('.neko-tq-hide')!.addEventListener('click', function () { setCardHidden(card, true); });
         card.querySelector<HTMLElement>('.neko-tq-cancel')!.addEventListener('click', cancelRequest);
@@ -465,6 +454,17 @@ export function initAppTerminalControl(): void {
         });
         (document.body || document.documentElement).appendChild(card);
         return card;
+    }
+
+    // 左边那颗圆记号：只读是锁，排队是钟，要交给别的终端是交接；登记表没加载时是样式表画的粉肉垫
+    var CARD_ICONS: Record<'queue' | 'locked' | 'handover', string> = { queue: 'clock', locked: 'lock', handover: 'swap' };
+
+    function setCardMark(mark: HTMLElement, name: string) {
+        var icons = window.NekoIcons;
+        if (!icons || typeof icons.create !== 'function') return;
+        mark.textContent = '';
+        mark.setAttribute('data-kind', 'info');
+        mark.appendChild(icons.create(name));
     }
 
     // Returns false when no card can be shown here (the desktop pet window).
@@ -484,6 +484,7 @@ export function initAppTerminalControl(): void {
             hide.textContent = '×';
         }
         hide.setAttribute('aria-label', tr('hideCard', '收起'));
+        setCardMark(card.querySelector<HTMLElement>('.neko-notice-mark')!, CARD_ICONS[mode]);
         card.querySelector<HTMLElement>('.neko-tq-text')!.textContent = text;
         var cancel = card.querySelector<HTMLElement>('.neko-tq-cancel')!;
         cancel.textContent = tr('cancelQueue', '取消排队');

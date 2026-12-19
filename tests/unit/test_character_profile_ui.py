@@ -320,37 +320,36 @@ def test_after_save_swallows_fallback_prompt_failure_and_preserves_local_save():
 
 
 @pytest.mark.parametrize('theme,hover', [('light', False), ('light', True), ('dark', False), ('dark', True)])
-def test_primary_sync_buttons_have_readable_text_across_the_gradient(theme, hover):
+def test_sync_dialog_buttons_keep_the_library_look(theme, hover):
+    """chat_sync.css only relaxes the height of long labels; colour and fill stay the library's."""
     from playwright.sync_api import sync_playwright
 
+    look = "node=>{const s=getComputedStyle(node);return [s.color,s.backgroundImage,s.backgroundColor,s.borderTopColor,s.borderTopLeftRadius];}"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            page.set_content(f'<html data-theme="{theme}"><body><dialog id="chat-sync-dialog" open>'
-                             '<button class="chat-sync-button">Cloud model</button><button class="chat-sync-recover">Recover</button></dialog>'
-                             '<dialog id="character-profile-sync-dialog" open><button class="chat-sync-button">Import</button><p class="chat-sync-status" role="status"></p></dialog>'
-                             '<dialog id="character-profile-sync-prompt" open><button class="chat-sync-button">Confirm</button></dialog></body></html>')
-            page.add_style_tag(path=str(ROOT / 'static/css/chat_sync.css'))
-            assert page.get_by_role('status').evaluate('node=>getComputedStyle(node).display') != 'none'
-            for button in page.locator('button').all():
+            page.set_content(f'<html data-theme="{theme}"><body><button class="nk-btn nk-btn--primary">Library</button>'
+                             '<dialog id="chat-sync-dialog" open>'
+                             '<button class="chat-sync-button nk-btn nk-btn--primary">Cloud model</button>'
+                             '<button class="chat-sync-recover nk-btn nk-btn--primary">Recover</button></dialog>'
+                             '<dialog id="character-profile-sync-dialog" open><button class="chat-sync-button nk-btn nk-btn--primary">Import</button><p class="chat-sync-status" role="status">Saved</p></dialog>'
+                             '<dialog id="character-profile-sync-prompt" open><button class="chat-sync-button nk-btn nk-btn--primary">Confirm</button></dialog></body></html>')
+            # The served order: index.css and character_card_manager.css import chat_sync.css first.
+            for stylesheet in ('chat_sync', 'neko-ui'):
+                page.add_style_tag(path=str(ROOT / f'static/css/{stylesheet}.css'))
+            # Disjoint native dialog fixtures overlap by default; position only this test's hosts.
+            page.add_style_tag(content='dialog{position:relative !important;inset:auto !important;margin:20px !important}*{transition:none !important;animation:none !important}')
+            assert page.get_by_role('status').is_visible()
+            library = page.locator('body > button')
+            if hover:
+                library.hover()
+            expected = library.evaluate(look)
+            assert 'gradient' in expected[1]
+            for button in page.locator('dialog button').all():
                 if hover:
-                    # Disjoint native dialog fixtures overlap by default; position only this test's host.
-                    button.locator('..').evaluate("node=>{node.style.position='relative';node.style.margin='20px';}")
                     button.hover()
-                minimum = button.evaluate("""node=>{
-                    const style=getComputedStyle(node), rgb=value=>value.match(/[\\d.]+/g).slice(0,3).map(Number);
-                    const text=rgb(style.color), stops=style.backgroundImage.match(/rgba?\\([^)]+\\)/g).map(rgb);
-                    const luminance=values=>values.map(value=>value/255).map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4)
-                        .reduce((sum,value,index)=>sum+value*[0.2126,0.7152,0.0722][index],0);
-                    const foreground=luminance(text), ratios=[];
-                    for(let i=0;i<=20;i++){
-                        const background=luminance(stops[0].map((value,index)=>value+(stops[1][index]-value)*i/20));
-                        ratios.push((Math.max(foreground,background)+0.05)/(Math.min(foreground,background)+0.05));
-                    }
-                    return Math.min(...ratios);
-                }""")
-                assert minimum >= 4.5
+                assert button.evaluate(look) == expected
         finally:
             browser.close()
 
@@ -400,7 +399,7 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
             page = browser.new_page(viewport={'width': width, 'height': 700})
             page.route('**/*', lambda route: route.abort())
             page.set_content(f'<html data-theme="{theme}"><body></body></html>')
-            for stylesheet in (entry, 'dark-mode', 'chat_sync'):
+            for stylesheet in ('chat_sync', entry, 'dark-mode', 'neko-ui'):
                 page.add_style_tag(path=str(ROOT / 'static/css' / (stylesheet + '.css')))
             page.evaluate("""labels=>{
                 window.t=key=>key.split('.').reduce((value,part)=>value?.[part],labels)||key;
@@ -429,7 +428,9 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
             modal = page.locator('#character-profile-sync-dialog')
             assert modal.evaluate('(node,selector)=>node.matches(selector)', desktop_panel)
             assert modal.get_by_role('status').inner_text() == labels['chatSync']['profileSaveFailed']
-            assert modal.evaluate('(node)=>getComputedStyle(node).borderRadius') == '22px'
+            # The library's popup (neko-ui.css) draws it, also over the old night rule for .neko-dialog.
+            assert modal.evaluate('(node)=>getComputedStyle(node).borderRadius') == '36px'
+            assert 'gradient' in modal.evaluate('(node)=>getComputedStyle(node).backgroundImage')
             bounds = modal.bounding_box()
             assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= width
             assert bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 700
@@ -520,10 +521,9 @@ def test_review_refreshes_cards_only_after_remote_apply_without_replacing_draft(
                 await window.nekoCharacterProfileSync.review('a'.repeat(32), {local, head: {...local, name: 'Cloud Name'},
                     local_hash: 'b'.repeat(64), head_revision: 2, conflict: true, renameRequired: true});
             }""")
-            # The header icons come from the registry, drawn as soon as the dialog opens.
-            for name in ("gear", "x"):
-                drawn = page.locator(f'#character-profile-sync-dialog .chat-sync-dialog-header svg[data-nk-icon="{name}"]')
-                assert drawn.evaluate("node => node.childElementCount > 0")
+            # The header icon comes from the registry, drawn as soon as the dialog opens.
+            drawn = page.locator('#character-profile-sync-dialog .chat-sync-dialog-header svg[data-nk-icon="x"]')
+            assert drawn.evaluate("node => node.childElementCount > 0")
             page.locator(f'[data-profile-choice="{choice}"]').click()
             if choice == "remote":
                 page.locator('#character-profile-sync-prompt').get_by_role('button', name='common.confirm', exact=True).click()

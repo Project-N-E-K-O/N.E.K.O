@@ -93,6 +93,7 @@ function loadRealShowStatusToast() {
     };
     const ctx = vm.createContext({
         rt,
+        setNoticeMark() {},
         window: { t: (k) => k },
         document: {
             activeElement: null,

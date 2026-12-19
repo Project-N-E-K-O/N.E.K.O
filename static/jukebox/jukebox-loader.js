@@ -412,7 +412,6 @@
     '/static/jukebox/jukebox/wiring.js'
   ];
   var TOAST_ID = 'neko-jukebox-loader-toast';
-  var STYLE_ID = 'neko-jukebox-loader-style';
   var REQUIRED_CONTROL_API_VERSION = 3;
   var currentScript = document.currentScript;
   var assetQuery = getAssetQuery(currentScript && currentScript.src);
@@ -482,85 +481,26 @@
     return fallback;
   }
 
-  function ensureToastStyle() {
-    if (document.getElementById(STYLE_ID)) return;
-
-    var style = document.createElement('style');
-    style.id = STYLE_ID;
-    style.textContent = [
-      '.neko-jukebox-loader-toast {',
-      '  position: fixed;',
-      '  right: 22px;',
-      '  bottom: 92px;',
-      '  z-index: 10050;',
-      '  display: inline-flex;',
-      '  align-items: center;',
-      '  gap: 10px;',
-      '  max-width: min(320px, calc(100vw - 32px));',
-      '  padding: 10px 14px;',
-      '  border-radius: 8px;',
-      '  color: rgba(28, 48, 68, 0.94);',
-      '  background: rgba(255, 255, 255, 0.94);',
-      '  border: 1px solid rgba(116, 190, 224, 0.28);',
-      '  box-shadow: 0 12px 34px rgba(78, 153, 190, 0.24);',
-      '  font-size: 14px;',
-      '  line-height: 1.35;',
-      '  opacity: 0;',
-      '  transform: translateY(8px);',
-      '  pointer-events: none;',
-      '  transition: opacity 160ms ease, transform 160ms ease;',
-      '}',
-      '.neko-jukebox-loader-toast.visible {',
-      '  opacity: 1;',
-      '  transform: translateY(0);',
-      '}',
-      '.neko-jukebox-loader-toast.error {',
-      '  color: #8f2230;',
-      '  border-color: rgba(217, 75, 97, 0.32);',
-      '  box-shadow: 0 12px 34px rgba(217, 75, 97, 0.18);',
-      '}',
-      '.neko-jukebox-loader-spinner {',
-      '  width: 14px;',
-      '  height: 14px;',
-      '  flex: 0 0 auto;',
-      '  border-radius: 50%;',
-      '  border: 2px solid rgba(53, 169, 201, 0.24);',
-      '  border-top-color: #35a9c9;',
-      '  animation: neko-jukebox-loader-spin 800ms linear infinite;',
-      '}',
-      '.neko-jukebox-loader-toast.error .neko-jukebox-loader-spinner {',
-      '  display: none;',
-      '}',
-      '@keyframes neko-jukebox-loader-spin {',
-      '  to { transform: rotate(360deg); }',
-      '}',
-      'html[data-theme="dark"] .neko-jukebox-loader-toast {',
-      '  color: rgba(230, 237, 243, 0.94);',
-      '  background: rgba(15, 23, 42, 0.94);',
-      '  border-color: rgba(124, 218, 244, 0.2);',
-      '  box-shadow: 0 12px 34px rgba(2, 8, 23, 0.42);',
-      '}',
-      '@media (max-width: 640px) {',
-      '  .neko-jukebox-loader-toast {',
-      '    right: 16px;',
-      '    bottom: 74px;',
-      '  }',
-      '}'
-    ].join('\n');
-    document.head.appendChild(style);
+  // 样子在 static/css/home-notices.css；左边那颗圆记号：在加载是转圈，失败是叉
+  function setToastMark(mark, isError) {
+    var kind = isError ? 'error' : 'busy';
+    if (!mark || !window.NekoIcons || typeof window.NekoIcons.create !== 'function') return;
+    if (mark.getAttribute('data-kind') === kind) return;
+    mark.textContent = '';
+    mark.setAttribute('data-kind', kind);
+    mark.appendChild(window.NekoIcons.create(isError ? 'x-circle' : 'spinner'));
   }
 
   function getToast() {
-    ensureToastStyle();
     var toast = document.getElementById(TOAST_ID);
     if (toast) return toast;
 
     toast = document.createElement('div');
     toast.id = TOAST_ID;
-    toast.className = 'neko-jukebox-loader-toast';
+    toast.className = 'neko-jukebox-loader-toast nk-glass--sky';
     toast.setAttribute('role', 'status');
     toast.setAttribute('aria-live', 'polite');
-    toast.innerHTML = '<span class="neko-jukebox-loader-spinner" aria-hidden="true"></span><span class="neko-jukebox-loader-message"></span>';
+    toast.innerHTML = '<span class="neko-notice-mark" aria-hidden="true"></span><span class="neko-jukebox-loader-message"></span>';
     document.body.appendChild(toast);
     return toast;
   }
@@ -576,6 +516,7 @@
     var messageEl = toast.querySelector('.neko-jukebox-loader-message');
     if (messageEl) messageEl.textContent = message;
     toast.classList.toggle('error', !!isError);
+    setToastMark(toast.querySelector('.neko-notice-mark'), !!isError);
     requestAnimationFrame(function() {
       toast.classList.add('visible');
     });

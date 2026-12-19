@@ -30,7 +30,8 @@ def _show_feedback_notice(page: Page, crop_x: int, crop_y: int, width: int, heig
             }""",
             {"x": crop_x, "y": crop_y, "width": DISPLAY_WIDTH, "height": DISPLAY_HEIGHT},
         )
-    page.add_style_tag(path=str(STATIC / "css" / "index.css"))
+    for sheet in ("index.css", "neko-ui.css", "neko-notices.css", "home-notices.css"):
+        page.add_style_tag(path=str(STATIC / "css" / sheet))
     page.add_script_tag(path=str(STATIC / "feedback-upgrade-notice.js"))
     page.evaluate("""() => {
         window.dispatchEvent(new Event('neko:feedback-upgrade-required'));
