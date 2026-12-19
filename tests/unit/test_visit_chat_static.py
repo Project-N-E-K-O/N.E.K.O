@@ -662,8 +662,9 @@ def test_every_key_the_chat_surface_uses_exists_in_every_locale():
 def test_no_dehumanizing_address_in_visit_copy():
     banned = ("主人", "ご主人", "주인", "хозяин", "master")
     for lang in LOCALES:
-        for key in _flatten("visit", _locale(lang)["visit"]):
-            node = _locale(lang)
+        locale = _locale(lang)
+        for key in _flatten("visit", locale["visit"]):
+            node = locale
             for part in key.split("."):
                 node = node[part]
             low = str(node).lower()

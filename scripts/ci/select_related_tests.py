@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pick the tests/unit files a pull request can plausibly affect.
 
-The full ``Unit pytest (Windows)`` job runs every unmarked file under
-tests/unit and takes 30+ minutes, so pull requests run only the files this
+The full ``Unit pytest (Windows, shard N)`` jobs run every unmarked file under
+tests/unit and take an hour of runner time, so pull requests run only the files this
 script selects; the full suite still runs after every merge to main.
 
 Static analysis only: the repository is read as text and parsed with ``ast``.
@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import configparser
 import heapq
 import json
 import math
@@ -225,6 +226,17 @@ def is_test_module(rel: str) -> bool:
     return base.endswith(".py") and (base.startswith("test_") or base.endswith("_test.py"))
 
 
+def _uncollected_dirs(root: Path) -> list[str]:
+    """The directory patterns pytest does not enter (``norecursedirs`` in pytest.ini).
+
+    The shards name their files one by one, and pytest runs a file it is given
+    wherever it is, so the plan has to leave out what collecting tests/unit would.
+    """
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(root / "pytest.ini", encoding="utf-8")
+    return ini.get("pytest", "norecursedirs", fallback="").split()
+
+
 def _walk(root: Path) -> tuple[list[str], list[str], list[str]]:
     """Python files, vendored packages, and JavaScript test scripts under tests/.
 
@@ -257,7 +269,35 @@ def _read(path: Path) -> str:
         return ""
 
 
+def _applies_shard_marker(value: ast.expr) -> bool:
+    """Whether ``value`` marks the module with a shard marker whatever the machine.
+
+    A marker behind a condition does not count: where the condition is false, no
+    shard job would run the tests and the plan of the full suite would lack them.
+    """
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return any(_applies_shard_marker(item) for item in value.elts)
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+        return _applies_shard_marker(value.left) or _applies_shard_marker(value.right)
+    if isinstance(value, ast.Call):
+        value = value.func
+    return (
+        isinstance(value, ast.Attribute)
+        and value.attr in SHARD_MARKERS
+        and isinstance(value.value, ast.Attribute)
+        and value.value.attr == "mark"
+    )
+
+
 def _shard_marked(tree: ast.Module) -> bool:
+    """Whether a shard job runs the whole module, so that the full suite need not.
+
+    Read from plain top-level assignments of ``pytestmark``. A module that touches it
+    anywhere else (under a condition, through a method) may end up with other marks
+    when it is imported: it counts as unmarked, and ``-m`` sorts its tests out.
+    """
+    marked = False
+    plain = 0
     for node in tree.body:
         targets: list[ast.expr] = []
         value = None
@@ -267,15 +307,16 @@ def _shard_marked(tree: ast.Module) -> bool:
             targets, value = [node.target], node.value
         if value is None or not any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
             continue
-        for sub in ast.walk(value):
-            if (
-                isinstance(sub, ast.Attribute)
-                and sub.attr in SHARD_MARKERS
-                and isinstance(sub.value, ast.Attribute)
-                and sub.value.attr == "mark"
-            ):
-                return True
-    return False
+        plain += sum(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets)
+        # A later assignment replaces the earlier one; ``+=`` adds to it, and what any
+        # other operator leaves (``*= 0``) is not worked out.
+        if isinstance(node, ast.AugAssign):
+            marked = isinstance(node.op, ast.Add) and (marked or _applies_shard_marker(value))
+        else:
+            marked = _applies_shard_marker(value)
+    if not marked:
+        return False
+    return plain == sum(isinstance(node, ast.Name) and node.id == "pytestmark" for node in ast.walk(tree))
 
 
 def _count_tests(tree: ast.Module) -> int:
@@ -552,8 +593,12 @@ def build_index(
         script_tokens.setdefault(rel, frozenset())
     script_runners = _script_runners(test_tree_text, script_tokens)
     tests: dict[str, TestFile] = {}
+    uncollected = _uncollected_dirs(root)
     for rel, tree in trees.items():
         if not rel.startswith(TEST_ROOT + "/") or not is_test_module(rel):
+            continue
+        folders = rel[len(TEST_ROOT) + 1 :].split("/")[:-1]
+        if any(fnmatch(folder, pattern) for folder in folders for pattern in uncollected):
             continue
         weight = _count_tests(tree) if tree is not None else 1
         tests[rel] = TestFile(rel, max(weight, 1), _shard_marked(tree) if tree is not None else False)
@@ -1196,12 +1241,21 @@ def write_outputs(
     return report
 
 
+def _positive_int(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="repository root")
     parser.add_argument("--base", help="base revision; the diff is taken from merge-base(base, head)")
     parser.add_argument("--head", default="HEAD", help="head revision")
     parser.add_argument("--changed-files", help="read changed paths from this file (one per line) instead of git")
+    parser.add_argument("--full", action="store_true", help="select every unmarked file, whatever changed")
+    parser.add_argument("--max-shards", type=_positive_int, default=MAX_SHARDS, help="shards of a full selection")
     parser.add_argument("--out-dir", default="related-tests", help="where selection.json and shard-*.args go")
     parser.add_argument("--github-output", help="append step outputs to this file ($GITHUB_OUTPUT)")
     parser.add_argument("--summary", help="append a Markdown summary to this file ($GITHUB_STEP_SUMMARY)")
@@ -1211,7 +1265,10 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     changed: list[str] | None
     fallback_reason = ""
-    if args.changed_files:
+    if args.full:
+        changed = None
+        fallback_reason = "full run requested"
+    elif args.changed_files:
         raw = Path(args.changed_files).read_bytes().decode("utf-8")
         changed = [line.strip().replace("\\", "/") for line in raw.splitlines() if line.strip()]
     elif args.base:
@@ -1221,7 +1278,7 @@ def main(argv: list[str] | None = None) -> int:
             changed = None
             fallback_reason = f"could not diff {args.base}...{args.head}: {exc}"
     else:
-        parser.error("either --base or --changed-files is required")
+        parser.error("one of --full, --base or --changed-files is required")
 
     extra = {}
     for rel in changed or []:
@@ -1243,8 +1300,10 @@ def main(argv: list[str] | None = None) -> int:
     costs, basis = shard_costs(index, durations)
     # Four full-suite shards have reached 28 minutes of measured work each
     # before setup. Keep the existing partial-selection thresholds.
-    share = 1 / MAX_SHARDS if selection.mode == "full" else SHARD_SHARE
-    shards = plan_shards(selection.files, costs, sum(costs.values()), share=share)
+    full = selection.mode == "full"
+    share = 1 / args.max_shards if full else SHARD_SHARE
+    max_shards = args.max_shards if full else MAX_SHARDS
+    shards = plan_shards(selection.files, costs, sum(costs.values()), share=share, max_shards=max_shards)
     report = write_outputs(
         index,
         selection,

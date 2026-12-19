@@ -19,6 +19,8 @@ from __future__ import annotations
 import ast
 import importlib
 import logging
+import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,7 @@ from nekopower.host.space import models as space_models
 from nekopower.host.space import projects as space_projects
 from nekopower.host.space import storage as space_storage
 from nekopower.host.space import tidy as space_tidy
+from scripts.source_words import spelled_out
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TESTS_ROOT = _REPO_ROOT / "tests"
@@ -173,11 +176,13 @@ def _extract_attr_arg(call: ast.Call) -> tuple[str | None, ast.AST | None]:
 def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[str]]:
     """Return ``(top_level_targets, class_targets, unresolved_descriptions)`` in one test file."""
     source = path.read_text(encoding="utf-8")
-    if "nekopower.host.space" not in source and "nekopower.host" not in source:
-        return set(), set(), []
+    text = spelled_out(source)
+    if "nekopower.host" not in text or not re.search(r"\bspace\b", text):
+        return set(), set(), []  # the facade cannot be named without both
 
     tree = ast.parse(source, filename=str(path))
-    global_facades = _collect_facade_aliases(tree)
+    # Includes the aliases bound inside functions: the whole tree is searched.
+    facades = _collect_facade_aliases(tree)
     mock_aliases, patch_fns = _collect_patch_aliases(tree)
 
     top_targets: set[str] = set()
@@ -189,7 +194,6 @@ def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[st
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        local_facades = global_facades | _collect_facade_aliases(node)
         param_index = {arg.arg: idx for idx, arg in enumerate(node.args.args)}
         for inner in ast.walk(node):
             if not isinstance(inner, ast.Call):
@@ -197,7 +201,7 @@ def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[st
             attr = inner.func.attr if isinstance(inner.func, ast.Attribute) else None
             if attr not in ("setattr", "object"):
                 continue
-            if len(inner.args) >= 2 and _is_facade_expr(inner.args[0], local_facades):
+            if len(inner.args) >= 2 and _is_facade_expr(inner.args[0], facades):
                 if isinstance(inner.args[1], ast.Name) and inner.args[1].id in param_index:
                     pname = inner.args[1].id
                     helper_param_map[node.name] = (param_index[pname], pname)
@@ -206,13 +210,11 @@ def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[st
 
     def inspect_scope(
         scope_node: ast.AST,
-        inherited_facades: set[str],
         enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None,
     ) -> None:
-        local_facades = inherited_facades | _collect_facade_aliases(scope_node)
         for child in ast.iter_child_nodes(scope_node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                inspect_scope(child, local_facades, child)
+                inspect_scope(child, child)
                 continue
             if isinstance(child, ast.Call):
                 dotted = _dotted_name(child.func)
@@ -239,7 +241,7 @@ def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[st
                                 class_targets.add(rest)
                             else:
                                 top_targets.add(rest)
-                    elif child.args and _is_facade_expr(child.args[0], local_facades):
+                    elif child.args and _is_facade_expr(child.args[0], facades):
                         lit, raw_node = _extract_attr_arg(child)
                         if lit:
                             top_targets.add(lit)
@@ -278,7 +280,7 @@ def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[st
                             class_targets.add(rest)
                         else:
                             top_targets.add(rest)
-                elif is_patch_object and child.args and _is_facade_expr(child.args[0], local_facades):
+                elif is_patch_object and child.args and _is_facade_expr(child.args[0], facades):
                     lit, raw_node = _extract_attr_arg(child)
                     if lit:
                         top_targets.add(lit)
@@ -290,13 +292,15 @@ def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[st
                     ):
                         unresolved.append(f"{path}:{child.lineno}:{ast.unparse(child)}")
 
-            inspect_scope(child, local_facades, enclosing_fn)
+            inspect_scope(child, enclosing_fn)
 
-    inspect_scope(tree, global_facades)
+    inspect_scope(tree)
     return top_targets, class_targets, unresolved
 
 
+@lru_cache(maxsize=None)
 def _harvest_all_test_patch_targets(tests_root: Path) -> tuple[set[str], set[str], list[str]]:
+    """Scanned once and shared by the tests below; callers must not change the result."""
     top_targets: set[str] = set()
     class_targets: set[str] = set()
     unresolved: list[str] = []

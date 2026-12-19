@@ -18,9 +18,32 @@ moved it down to `utils.steam_state`. See that fixture's own docstring.
 """
 from __future__ import annotations
 
+import os
+import shutil
 import sys
+from pathlib import Path
 
 import pytest
+
+
+def _run_git_without_its_launcher() -> None:
+    """Put the real git.exe of Git for Windows before its launcher on PATH.
+
+    ``Git\\cmd\\git.exe`` and ``Git\\bin\\git.exe`` only start
+    ``Git\\mingw64\\bin\\git.exe``: a second process for every command. The tests
+    that work on real repositories start tens of thousands of them.
+    """
+    if sys.platform != "win32":
+        return
+    found = shutil.which("git")
+    if found is None or Path(found).parent.name.lower() not in {"cmd", "bin"}:
+        return
+    real = Path(found).parent.parent / "mingw64" / "bin"
+    if (real / "git.exe").is_file():
+        os.environ["PATH"] = f"{real}{os.pathsep}{os.environ['PATH']}"
+
+
+_run_git_without_its_launcher()
 
 
 def _needs_game_route_reset(request) -> bool:

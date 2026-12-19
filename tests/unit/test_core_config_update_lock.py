@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from scripts.source_words import may_name
 from tests.fake_clock import patch_module_clock
 from utils.config_manager import json_update
 from utils.config_manager.storage_roots import StorageRootsMixin
@@ -837,6 +838,8 @@ def _core_config_writes(source: str) -> list[int]:
     assigned that literal anywhere in the module.  A path assembled from a loop
     variable is beyond a static scan.
     """
+    if not may_name(source, FILENAME):
+        return []  # no literal and no alias of it, so nothing can count
     tree = ast.parse(source)
     aliases = {
         target.id

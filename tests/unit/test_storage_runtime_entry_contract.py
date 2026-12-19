@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import may_name
 from utils.storage_migration import (
     MIGRATED_RUNTIME_ENTRY_NAMES,
     REGENERABLE_RUNTIME_ENTRY_NAMES,
@@ -317,7 +318,7 @@ def _sources_naming_the_runtime_root():
             continue
         try:
             source = path.read_text(encoding="utf-8")
-            if "app_docs_dir" not in source and relative.as_posix() not in _COMPANION_ROOT_MODULES:
+            if not may_name(source, "app_docs_dir") and relative.as_posix() not in _COMPANION_ROOT_MODULES:
                 continue
             tree = ast.parse(source)
         except (OSError, UnicodeDecodeError, SyntaxError):
