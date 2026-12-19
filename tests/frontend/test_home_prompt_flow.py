@@ -1383,19 +1383,19 @@ def test_home_tutorial_input_lock_temporarily_reveals_hidden_compact_tools(
             host.setHomeTutorialInputLocked(true, 'avatar-floating-guide-day2');
             const hiddenDuringTutorial = window.__lastReactChatProps.composerHidden;
             const attachmentsVisibleDuringTutorial = document.body.classList.contains('composer-has-attachments');
-            host.setCompactToolFanOpen(true, 'avatar-floating-guide-open-tool-fan');
+            host.setCompactToolDrawerOpen(true, 'avatar-floating-guide-open-tool-fan');
             const stateDuringTutorial = host.getState();
             const propsDuringTutorial = window.__lastReactChatProps;
             host.setCompactToolFanOpen(false, 'avatar-floating-guide-close-tool-fan');
             const compactChatStateAfterFanClose = host.getState().compactChatState;
-            host.setCompactToolFanOpen(true, 'avatar-floating-guide-reopen-tool-fan');
+            host.setCompactToolDrawerOpen(true, 'avatar-floating-guide-reopen-tool-fan');
 
             host.setHomeTutorialInputLocked(false, 'avatar-floating-guide-day2-complete');
 
             return {
                 hiddenDuringTutorial,
                 compactChatState: stateDuringTutorial.compactChatState,
-                fanOpen: propsDuringTutorial.compactToolFanOpenRequest.open,
+                fanOpen: propsDuringTutorial.compactToolDrawerOpenRequest.open,
                 compactChatStateAfterFanClose,
                 compactChatStateAfterTutorial: host.getState().compactChatState,
                 hiddenAfterTutorial: window.__lastReactChatProps.composerHidden,
@@ -11569,7 +11569,7 @@ def test_day2_avatar_tools_line_moves_to_toggle_and_opens_tool_fan_on_click(
             director.appendGuideChatMessage = () => {};
             director.applyGuideEmotion = () => {};
             director.enableInterrupts = () => {};
-            director.setCompactToolFanOpen = (open, reason) => {
+            director.setCompactToolDrawerOpen = (open, reason) => {
                 events.push({ type: 'toolFan', open, reason });
                 if (open) notifyOpen();
                 return true;
@@ -11676,7 +11676,7 @@ def test_day2_externalized_tool_click_waits_for_anchor_and_opens_once(
                 notifyWaiting(args[0]);
                 return pending;
             };
-            const method = sceneId === 'day2_avatar_tools' ? 'setCompactToolFanOpen' : 'setChatAvatarToolMenuOpen';
+            const method = sceneId === 'day2_avatar_tools' ? 'setCompactToolDrawerOpen' : 'setChatAvatarToolMenuOpen';
             const send = director[method].bind(director);
             let notifyOpened;
             const opened = new Promise(resolve => { notifyOpened = resolve; });
@@ -11897,8 +11897,9 @@ def test_settled_externalized_anchor_syncs_home_cursor_without_second_move(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("legacy_bridge", [False, True])
 def test_day2_legacy_externalized_click_uses_cursor_move_helper_like_local_click(
-    mock_page: Page,
+    mock_page: Page, legacy_bridge: bool,
 ):
     _bootstrap_page(
         mock_page,
@@ -11912,7 +11913,7 @@ def test_day2_legacy_externalized_click_uses_cursor_move_helper_like_local_click
 
     result = mock_page.evaluate(
         """
-        async () => {
+        async legacyBridge => {
             const director = window.createYuiGuideDirector({ page: 'home' });
             const events = [];
             const scenes = window.YuiGuideDailyGuides[2].round.scenes;
@@ -11939,9 +11940,10 @@ def test_day2_legacy_externalized_click_uses_cursor_move_helper_like_local_click
                     + ':'
                     + String(options && options.effectDurationMs || 0)
                 ),
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push(
-                    'toolFan:' + String(open) + ':' + String(reason || '')
-                ),
+                setExternalizedChatCompactToolDrawerOpen: legacyBridge ? undefined : (open, reason) =>
+                    events.push('drawer:' + String(open) + ':' + String(reason || '')),
+                setExternalizedChatCompactToolFanOpen: (open, reason) =>
+                    events.push('legacy:' + String(open) + ':' + String(reason || '')),
             });
             director.speakGuideLine = async () => null;
             director.waitForSceneDelay = async () => true;
@@ -11953,14 +11955,16 @@ def test_day2_legacy_externalized_click_uses_cursor_move_helper_like_local_click
             await director.playAvatarFloatingScene({ ...scene, timelinePlayback: false }, 2, 1, scenes.length);
             return events;
         }
-        """
+        """,
+        legacy_bridge,
     )
 
     assert result.count("externalizedMove:day2_avatar_tools") == 1
     assert not any(":click:" in event for event in result)
-    assert result.index("externalizedMove:day2_avatar_tools") < result.index(
-        "toolFan:true:avatar-floating-guide-open-tool-fan"
-    )
+    command = "legacy" if legacy_bridge else "drawer"
+    opened = f"{command}:true:avatar-floating-guide-open-tool-fan"
+    assert [event for event in result if event.endswith(":true:avatar-floating-guide-open-tool-fan")] == [opened]
+    assert result.index("externalizedMove:day2_avatar_tools") < result.index(opened)
 
 
 @pytest.mark.frontend
@@ -12138,7 +12142,7 @@ def test_externalized_chat_commands_keep_tutorial_run_id_after_storage_is_cleare
             controller.setExternalizedChatCursor('history', { durationMs: 760 });
             controller.setExternalizedChatCompactHistoryOpen(true, 'day1-history');
             controller.setExternalizedChatCursor('tool-toggle', { durationMs: 1480 });
-            controller.setExternalizedChatCompactToolFanOpen(true, 'day2-tool-fan');
+            controller.setExternalizedChatCompactToolDrawerOpen(true, 'day2-tool-fan');
             return window.__messages;
         }
         """
@@ -12235,20 +12239,17 @@ def test_external_chat_replaces_temporary_chat_run_with_home_tutorial_run(
     }
 
 
-# The old carousel command still reaches compatible chat hosts. A guide that
-# starts before the host mounts must explicitly resend the command.
-_WHEEL_REQUEST = {
-    "action": "yui_guide_rotate_compact_tool_wheel",
-    "direction": 1,
-    "stepCount": 2,
+_DRAWER_REQUEST = {
+    "action": "yui_guide_set_compact_tool_fan_open",
+    "open": True,
     "reason": "avatar-floating-guide-galgame-drag",
 }
-_WHEEL_HOST = """
+_DRAWER_HOST = """
 () => {
     window.__hostRequests = [];
     window.reactChatWindowHost = {
-        rotateCompactToolWheel: (direction, stepCount, options) => {
-            window.__hostRequests.push({ direction, stepCount, options });
+        setCompactToolFanOpen: (open, reason) => {
+            window.__hostRequests.push({ open, reason });
         },
     };
 }
@@ -12256,23 +12257,38 @@ _WHEEL_HOST = """
 
 
 @pytest.mark.frontend
-def test_externalized_compact_tool_wheel_rotate_request_reaches_chat_host(
-    mock_page: Page,
-):
+@pytest.mark.parametrize("action", ["yui_guide_set_compact_tool_drawer_open", "yui_guide_set_compact_tool_fan_open"])
+@pytest.mark.parametrize("legacy_host", [False, True])
+def test_externalized_drawer_command_reaches_exactly_one_host_method(mock_page: Page, action, legacy_host):
     _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
-    mock_page.evaluate(_WHEEL_HOST)
-    _deliver_pc_relay(mock_page, _WHEEL_REQUEST)
-    assert mock_page.evaluate("window.__hostRequests") == [{
-        "direction": 1,
-        "stepCount": 2,
-        "options": {"reason": "avatar-floating-guide-galgame-drag", "forceFast": True},
-    }]
+    mock_page.evaluate(_DRAWER_HOST)
+    if not legacy_host:
+        mock_page.evaluate('''() => {
+            window.reactChatWindowHost.setCompactToolDrawerOpen = (open, reason) => {
+                window.__hostRequests.push({ open, reason });
+            };
+            window.reactChatWindowHost.setCompactToolFanOpen = () => window.__hostRequests.push("legacy");
+        }''')
+    _deliver_pc_relay(mock_page, {**_DRAWER_REQUEST, "action": action})
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+    ]
 
 
 @pytest.mark.frontend
-def test_externalized_compact_tool_wheel_rotate_broadcast_reaches_chat_host(
-    mock_page: Page,
-):
+def test_externalized_compact_tool_drawer_explicit_open_and_close(mock_page: Page):
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.evaluate(_DRAWER_HOST)
+    _deliver_pc_relay(mock_page, _DRAWER_REQUEST)
+    _deliver_pc_relay(mock_page, {**_DRAWER_REQUEST, "open": False})
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+        {"open": False, "reason": _DRAWER_REQUEST["reason"]},
+    ]
+
+
+@pytest.mark.frontend
+def test_externalized_compact_tool_drawer_broadcast_reaches_chat_host(mock_page: Page):
     _bootstrap_page(
         mock_page,
         setup_js="""
@@ -12280,7 +12296,7 @@ def test_externalized_compact_tool_wheel_rotate_broadcast_reaches_chat_host(
             document.body.innerHTML = '<div id="react-chat-window-root"></div>';
         """,
         script_names=("app/app-interpage",),
-        init_js=_WHEEL_HOST,
+        init_js=_DRAWER_HOST,
     )
     mock_page.evaluate(
         """
@@ -12290,80 +12306,49 @@ def test_externalized_compact_tool_wheel_rotate_broadcast_reaches_chat_host(
             channel.close();
         }
         """,
-        {**_WHEEL_REQUEST, "direction": -1, "forceFast": False},
+        _DRAWER_REQUEST,
     )
     mock_page.wait_for_function("window.__hostRequests.length > 0", timeout=5000)
-    assert mock_page.evaluate("window.__hostRequests") == [{
-        "direction": -1,
-        "stepCount": 2,
-        "options": {"reason": "avatar-floating-guide-galgame-drag", "forceFast": False},
-    }]
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+    ]
 
 
 @pytest.mark.frontend
-def test_externalized_compact_tool_wheel_index_request_reaches_chat_host(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            window.reactChatWindowHost = {
-                setCompactToolWheelIndex: (index, reason) => {
-                    window.__hostRequests.push({ index, reason });
-                },
-            };
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
-        """,
-        script_names=("app/app-interpage",),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_set_compact_tool_wheel_index',
-                    index: 0,
-                    reason: 'avatar-floating-guide-day3-entry-reset',
-                    timestamp: Date.now(),
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            return window.__hostRequests;
-        }
-        """
-    )
-
-    assert result == [{
-        "index": 0,
-        "reason": "avatar-floating-guide-day3-entry-reset",
-    }]
-
-
-@pytest.mark.frontend
-def test_externalized_compact_tool_wheel_rotate_retries_until_chat_host_ready(
-    mock_page: Page,
-):
+@pytest.mark.parametrize("action", [
+    "yui_guide_rotate_compact_tool_wheel",
+    "yui_guide_set_compact_tool_wheel_index",
+])
+def test_externalized_compact_tool_drawer_ignores_retired_wheel_commands(mock_page: Page, action: str):
     _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
-    mock_page.clock.install()
-    _deliver_pc_relay(mock_page, _WHEEL_REQUEST)
-    mock_page.clock.run_for(80)
-    mock_page.evaluate(_WHEEL_HOST)
-    # Advance beyond the separate compact-chat preparation retry window.
-    # The old wheel request must not fire later and reopen the controls.
-    mock_page.clock.run_for(4500)
+    mock_page.evaluate(_DRAWER_HOST)
+    mock_page.evaluate("""
+        () => {
+            const host = window.reactChatWindowHost;
+            host.rotateCompactToolWheel = host.setCompactToolWheelIndex = () => {
+                window.__hostRequests.push('retired');
+            };
+        }
+    """)
+    _deliver_pc_relay(mock_page, {"action": action, "index": 0, "direction": 1, "stepCount": 1})
     assert mock_page.evaluate("window.__hostRequests") == []
 
-    _deliver_pc_relay(mock_page, _WHEEL_REQUEST)
+
+@pytest.mark.frontend
+def test_externalized_compact_tool_drawer_requires_resend_when_host_was_missing(mock_page: Page):
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.clock.install()
+    _deliver_pc_relay(mock_page, _DRAWER_REQUEST)
+    mock_page.clock.run_for(80)
+    mock_page.evaluate(_DRAWER_HOST)
+    # Preparing the compact chat can retry, but stale state must never reopen the drawer.
     mock_page.clock.run_for(4500)
-    assert mock_page.evaluate("window.__hostRequests") == [{
-        "direction": 1,
-        "stepCount": 2,
-        "options": {"reason": "avatar-floating-guide-galgame-drag", "forceFast": True},
-    }]
+    assert mock_page.evaluate("window.__hostRequests") == []
+    _deliver_pc_relay(mock_page, _DRAWER_REQUEST)
+    mock_page.clock.run_for(4500)
+    assert mock_page.evaluate("window.__hostRequests") == [
+        {"open": True, "reason": _DRAWER_REQUEST["reason"]},
+    ]
 
 
 @pytest.mark.frontend
@@ -14001,7 +13986,7 @@ def test_day3_avatar_tools_props_points_at_each_hanging_prop_without_picking_one
                 events.push({ type: 'delay', durationMs });
                 return true;
             };
-            director.setCompactToolFanOpen = (open, reason) => {
+            director.setCompactToolDrawerOpen = (open, reason) => {
                 events.push({ type: 'toolFan', open, reason });
                 return true;
             };

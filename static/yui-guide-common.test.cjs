@@ -552,7 +552,8 @@ test('chat window adapter is exported from a standalone module and re-exported b
     assert.match(adapterSource, /root\.TutorialChatWindowAdapter = api/);
     assert.match(adapterSource, /function createReactChatTutorialHostAdapter\(options\)/);
     assert.match(adapterSource, /function createChatWindowAdapter\(options\)/);
-    assert.match(adapterSource, /rotateExternalizedChatCompactToolWheel/);
+    assert.match(adapterSource, /setExternalizedChatCompactToolFanOpen/);
+    assert.doesNotMatch(adapterSource, /CompactToolWheel/);
     assert.match(commonSource, /require\('\.\.\/core\/chat-window-adapter\.js'\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createReactChatTutorialHostAdapter\(options\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createChatWindowAdapter\(options\)/);
@@ -813,12 +814,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             },
             setCompactHistoryOpen(open, reason) {
                 hostCalls.push(['history', open, reason]);
-            },
-            rotateCompactToolWheel(direction, stepCount, reason) {
-                hostCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setCompactToolWheelIndex(index, reason) {
-                hostCalls.push(['wheelIndex', index, reason]);
             }
         }
     });
@@ -837,16 +832,14 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(localAdapter.setAvatarToolMenuOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactToolFanOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactHistoryOpen(true, 'phase2-local'), true);
-    assert.equal(localAdapter.rotateCompactToolWheel(-1, 2, 'phase2-local'), true);
-    assert.equal(localAdapter.setCompactToolWheelIndex(3, 'phase2-local'), true);
+    assert.equal(localAdapter.rotateCompactToolWheel, undefined);
+    assert.equal(localAdapter.setCompactToolWheelIndex, undefined);
     assert.deepEqual(hostCalls, [
         ['lockInput', true, 'phase2-local'],
         ['buttons', true, 'phase2-local'],
         ['avatarMenu', true, 'phase2-local'],
         ['toolFan', true, 'phase2-local'],
-        ['history', true, 'phase2-local'],
-        ['rotate', -1, 2, 'phase2-local'],
-        ['wheelIndex', 3, 'phase2-local']
+        ['history', true, 'phase2-local']
     ]);
 
     const externalCalls = [];
@@ -874,12 +867,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             },
             setExternalizedChatCompactHistoryOpen(open, reason) {
                 externalCalls.push(['history', open, reason]);
-            },
-            rotateExternalizedChatCompactToolWheel(direction, stepCount, reason) {
-                externalCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setExternalizedChatCompactToolWheelIndex(index, reason) {
-                externalCalls.push(['wheelIndex', index, reason]);
             }
         },
         beforeExternalizedSpotlight(kind) {
@@ -894,8 +881,8 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(externalAdapter.setAvatarToolMenuOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactToolFanOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactHistoryOpen(true, 'phase2-test'), true);
-    assert.equal(externalAdapter.rotateCompactToolWheel(1, 2, 'phase2-test'), true);
-    assert.equal(externalAdapter.setCompactToolWheelIndex(4, 'phase2-test'), true);
+    assert.equal(externalAdapter.rotateCompactToolWheel, undefined);
+    assert.equal(externalAdapter.setCompactToolWheelIndex, undefined);
     assert.deepEqual(externalCalls, [
         ['beforeSpotlight', 'capsule-input'],
         ['spotlight', 'capsule-input'],
@@ -904,9 +891,7 @@ test('target geometry registry and chat window adapter expose phase two boundari
         ['buttons', true],
         ['avatarMenu', true, 'phase2-test'],
         ['toolFan', true, 'phase2-test'],
-        ['history', true, 'phase2-test'],
-        ['rotate', 1, 2, 'phase2-test'],
-        ['wheelIndex', 4, 'phase2-test']
+        ['history', true, 'phase2-test']
     ]);
 
     const hookErrorCalls = [];

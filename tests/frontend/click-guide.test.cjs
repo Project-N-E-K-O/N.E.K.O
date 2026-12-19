@@ -386,6 +386,27 @@ test('page tutorials pause for inspection and resume the interrupted step after 
     dom.window.close();
 });
 
+test('native inspection defers and resumes the page tutorial through the shared DOM', () => {
+    const { dom } = setup();
+    const root = dom.window;
+    try {
+        root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/core/page-tutorial-manager.js'), 'utf8'));
+        const manager = root.pageTutorialManager = new root.PageTutorialManager();
+        manager.currentPage = 'memory_browser';
+        root.document.documentElement.setAttribute('data-neko-click-guide-inspection', '');
+        manager.checkAndStartTutorial();
+        assert.equal(manager._clickGuideDeferredStart, true);
+        let checks = 0;
+        manager.checkAndStartTutorial = () => { checks++; manager._clickGuideDeferredStart = false; };
+        root.dispatchEvent(new root.CustomEvent('neko:click-guide-window-inspection'));
+        assert.equal(checks, 0);
+        root.document.documentElement.removeAttribute('data-neko-click-guide-inspection');
+        root.dispatchEvent(new root.CustomEvent('neko:click-guide-window-inspection'));
+        assert.equal(checks, 1);
+        assert.equal(root.__nekoClickGuideWindowInspection, undefined);
+    } finally { dom.window.close(); }
+});
+
 test('inspection ending before Driver loads keeps manual page tutorial intent', () => {
     const { dom } = setup();
     const root = dom.window;
@@ -1032,7 +1053,8 @@ test('each highlighted chat tool advances without executing its action', async (
     dom.window.reactChatWindowHost = {
         getChatSurfaceMode: () => 'compact', setCompactHistoryOpen() {},
         setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
-        setCompactToolFanOpen(open, reason) { drawerOpens.push(open); openReasons.push(reason); },
+        setCompactToolDrawerOpen(open, reason) { drawerOpens.push(open); openReasons.push(reason); },
+        setCompactToolFanOpen() { assert.fail('legacy command must not also fire'); },
         setCompactToolWheelIndex(index) { wheelIndexCalls.push(index); }, getState: () => ({ composerAttachments: [] })
     };
     const fan = doc.createElement('div');

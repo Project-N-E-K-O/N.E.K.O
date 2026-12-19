@@ -1,4 +1,6 @@
+import type { ChatLaunchSource } from '@neko/shared-contracts';
 import type { ChatAvatar } from './avatar-contracts';
+import type { AskBlock } from '../features/nekopower-ask-types';
 
 /** Messages and events accepted by the host before React has mounted. */
 export type Role = 'user' | 'assistant' | 'tool' | 'system';
@@ -58,6 +60,7 @@ export type MessageBlock =
     | { type: 'link'; title?: string; description?: string; url: string; thumbnailUrl?: string }
     | { type: 'buttons'; buttons: Array<{ label: string }> }
     | HtmlCard
+    | AskBlock
     | TaskOutcome;
 
 export interface ChatMessage {
@@ -140,7 +143,7 @@ export interface ReactMessageHost {
     getCompactCaptionGameSessionId?(): string;
     isCompactCaptionGameSessionRevoked?(sessionId: string): boolean;
     setViewProps?(options: { onOpenPowerDetail(ref: PowerDetailRef): void }): void;
-    openWindow?(options: { auto: boolean; source: string }): void;
+    openWindow?(options: { auto: boolean; source: ChatLaunchSource }): void;
 }
 
 // Switch rollback temporarily snapshots live handles. Keep references, never

@@ -9,6 +9,25 @@ import { chatMessageSchema, validateAndRepairMessage } from './message-schema';
 import { mount, mountWithStore, StoreErrorBoundaryHost, unmount } from './mount';
 import { useChatStoreSelector } from './useChatStore';
 
+it('normalizes old and new drawer updates independently without reviving a stale request', () => {
+  const legacy = { id: 'older-host', open: true };
+  const drawer = { id: 'drawer', open: false };
+  const store = createChatStore({ compactToolFanOpenRequest: legacy });
+  const current = () => store.getSnapshot().extensions.avatarToolRequests;
+  expect(current().compactToolDrawerOpenRequest).toEqual(legacy);
+  expect(current().compactToolFanOpenRequest).toBeUndefined();
+  store.patchExtensions({ avatarToolRequests: {
+    compactToolDrawerOpenRequest: drawer, compactToolFanOpenRequest: legacy,
+  } });
+  expect(current().compactToolDrawerOpenRequest).toEqual(drawer);
+  store.patchExtensions({ avatarToolRequests: { compactToolFanOpenRequest: legacy } });
+  expect(current().compactToolDrawerOpenRequest).toEqual(legacy);
+  store.patchExtensions({ avatarToolRequests: { compactToolDrawerOpenRequest: null, compactToolFanOpenRequest: legacy } });
+  expect(current().compactToolDrawerOpenRequest).toBeNull();
+  store.patchExtensions({ avatarToolRequests: { compactToolFanOpenRequest: null } });
+  expect(current().compactToolDrawerOpenRequest).toBeNull();
+});
+
 const containers = new Set<HTMLElement>();
 
 function makeContainer() {
