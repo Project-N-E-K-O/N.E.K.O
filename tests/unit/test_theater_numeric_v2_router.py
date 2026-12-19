@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from main_routers import numeric_theater_router
+from services.theater import numeric_v2_archive
 from services.theater.numeric_v2_actor import NumericV2ActorError
 from services.theater.numeric_v2_archive import (
     NumericV2ArchiveError,
@@ -6858,6 +6859,67 @@ def test_archive_error_during_written_retry_still_reports_written_status(
     assert body["archive_status"] == "written"
     assert body["archive_public_pending"] is expected_pending
     assert commit_calls == 2
+
+
+@pytest.mark.parametrize("failure_stage", ["pointer_read", "pointer_write"])
+def test_archive_written_pointer_failure_reloads_receipt_and_keeps_written_status(
+    tmp_path, monkeypatch, failure_stage
+):
+    """Wrapped session-pointer I/O errors must reload the durable written receipt and keep status fields."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    pointer_path = store._session_path("gap_session")
+    original_replace = numeric_v2_archive.os.replace
+    original_update = NumericV2ArchiveStore.update
+    fail_pointer = False
+
+    def replace(source, destination):
+        if fail_pointer and Path(destination) == pointer_path:
+            raise OSError("session pointer update interrupted")
+        return original_replace(source, destination)
+
+    def update_with_pointer_failure(self, receipt, *, status, archive_request_id="", archive_attempt=None):
+        nonlocal fail_pointer
+        if status == "written":
+            if failure_stage == "pointer_read":
+                pointer_path.write_text("{", encoding="utf-8")
+            fail_pointer = True
+        try:
+            return original_update(
+                self,
+                receipt,
+                status=status,
+                archive_request_id=archive_request_id,
+                archive_attempt=archive_attempt,
+            )
+        finally:
+            fail_pointer = False
+
+    monkeypatch.setattr(numeric_v2_archive.os, "replace", replace)
+    monkeypatch.setattr(NumericV2ArchiveStore, "update", update_with_pointer_failure)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        failed = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert failed.status_code == 502, failed.text
+    body = failed.json()
+    assert body["reason"] == "numeric_archive_memory_failed"
+    assert body["archive_status"] == "written"
+    assert body["archive_public_pending"] is True
+    assert store.load(payload["end_receipt_id"])["status"] == "written"
+    assert store.has_staged_public_archive(payload["end_receipt_id"])
 
 
 def test_archive_written_update_failure_reads_durable_receipt_and_keeps_retryable_status(
