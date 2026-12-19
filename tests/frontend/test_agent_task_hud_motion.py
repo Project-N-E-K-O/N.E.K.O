@@ -91,6 +91,9 @@ QUEUED = {"id": "q1", "type": "task", "status": "queued", "params": {"descriptio
 
 
 def _open_harness(page: Page, theme="light", collapsed=True, posts=None, reduce=False, size=(1280, 800)):
+    for name in ("neko-agent-hud.iife.js", "init.js"):
+        assert (ROOT / "static/dist/app-shell" / name).is_file(), (
+            f"Missing static/dist/app-shell/{name}: run npm ci and npm run build in frontend/app-shell first")
     page.set_viewport_size({"width": size[0], "height": size[1]})
     if reduce:
         page.emulate_media(reduced_motion="reduce")

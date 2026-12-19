@@ -59,7 +59,8 @@ def run_script(assertions: str) -> None:
             originalTime:'1791540000123',originStreamId:'d'.repeat(32),originSeq:1};
     """
     script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(DOMAIN_HELPER)))
-    result = run_node_script("node", script, capture_output=True, timeout=10)
+    # The script only simulates in memory, so a runner stall after it started may run it once more.
+    result = run_node_script("node", script, rerun_safe=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
 

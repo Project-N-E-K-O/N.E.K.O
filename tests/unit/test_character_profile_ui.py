@@ -56,7 +56,8 @@ def run_script(assertions):
         vm.runInThisContext(require(process.argv[1]).flatDomainScript('static/app/app-character-profile-sync.js'));
     """
     script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(DOMAIN_HELPER)))
-    result = run_node_script("node", script, capture_output=True, timeout=10)
+    # The script only simulates in memory, so a runner stall after it started may run it once more.
+    result = run_node_script("node", script, rerun_safe=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
 
