@@ -134,14 +134,13 @@ def handle_release_check(args: argparse.Namespace) -> int:
         issues = _validate_source(plugin_dir, defaults, strict=True, release=True)
         # Both Market workflows reject such an ID before anything else runs.
         issues.extend(_diagnose_market_plugin_id(source.plugin_id))
+        market_release = getattr(args, "market_release", False)
         # CI builds the pushed commit, not the working tree.
-        issues.extend(_diagnose_repository(plugin_dir, defaults=defaults, release=True))
+        issues.extend(_diagnose_repository(plugin_dir, defaults=defaults, release=True, own_checkout=market_release))
         market_security_checks = _market_security_checks_enabled()
         source_scanned = False
-        if getattr(args, "market_release", False):
-            # The plugin's own checkout counts under the built-in root too: that
-            # is where the tutorial puts it.
-            repository_root = _repository_root(plugin_dir, defaults) or _own_checkout(plugin_dir)
+        if market_release:
+            repository_root = _repository_root(plugin_dir, defaults, own_checkout=True)
             issues.extend(
                 _diagnose_market_release(
                     plugin_dir,
@@ -215,15 +214,17 @@ def _is_builtin_source_plugin_dir(plugin_dir: Path, defaults: CliDefaults) -> bo
     )
 
 
-def _repository_root(plugin_dir: Path, defaults: CliDefaults) -> Path | None:
+def _repository_root(plugin_dir: Path, defaults: CliDefaults, *, own_checkout: bool = False) -> Path | None:
     """The git repository that holds the plugin source, or None.
 
-    Plugins in this CLI checkout's built-in root are CI mounts, even when
-    the copied source carries a .git directory. Other repositories may use
-    the same plugin/plugins layout and must still be diagnosed normally.
+    Plugins in this CLI checkout's built-in root count as CI mounts, even when
+    the copied source carries a .git directory, unless ``own_checkout`` is set:
+    ``--market-release`` is for the author, whose own repository the tutorial
+    puts there. Other repositories may use the same plugin/plugins layout and
+    must still be diagnosed normally.
     """
     if _is_builtin_source_plugin_dir(plugin_dir, defaults):
-        return None
+        return _own_checkout(plugin_dir) if own_checkout else None
     toplevel = git_output(plugin_dir, "rev-parse", "--show-toplevel")
     if not toplevel:
         return None
@@ -249,10 +250,13 @@ def _link_scan_ignored_paths(plugin_dir: Path, defaults: CliDefaults) -> list[st
     return ignored_untracked_paths(plugin_dir)
 
 
-def _diagnose_repository(plugin_dir: Path, *, defaults: CliDefaults, release: bool = False) -> list[Issue]:
-    """Local git readiness; with ``release`` an uncommitted tree is an error."""
+def _diagnose_repository(
+    plugin_dir: Path, *, defaults: CliDefaults, release: bool = False, own_checkout: bool = False,
+) -> list[Issue]:
+    """Local git readiness; with ``release`` an uncommitted tree is an error.
+    ``own_checkout``: see :func:`_repository_root`."""
     # Checked before git itself: nothing here needs git, so do not ask for it.
-    if _is_builtin_source_plugin_dir(plugin_dir, defaults):
+    if _is_builtin_source_plugin_dir(plugin_dir, defaults) and not (own_checkout and _own_checkout(plugin_dir)):
         # _repository_root skips this root (CI mounts, first-party plugins)
         # even when the plugin carries its own .git (as init leaves it), so
         # say what is skipped instead of claiming there is no repository.
@@ -268,7 +272,7 @@ def _diagnose_repository(plugin_dir: Path, *, defaults: CliDefaults, release: bo
         ]
     if shutil.which("git") is None:
         return [("warning", "git executable not found")]
-    repository_root = _repository_root(plugin_dir, defaults)
+    repository_root = _repository_root(plugin_dir, defaults, own_checkout=own_checkout)
     if repository_root is None:
         return [("warning", "plugin source directory does not have its own git repository")]
 

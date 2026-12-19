@@ -4541,7 +4541,9 @@ def test_market_check_reads_origin_of_a_plugin_in_the_builtin_root(
     capsys.readouterr()
 
     assert neko_plugin_cli.main(check) == 1
-    assert "git remote 'origin' is not configured for market release" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "git remote 'origin' is not configured for market release" in err
+    assert "[ERROR] git working tree has uncommitted or untracked files" in err
     subprocess.run(
         ["git", "remote", "add", "origin", "https://github.com/alice/n.e.k.o_plugin_builtin_demo.git"],
         cwd=plugin_dir, check=True, capture_output=True,
@@ -4551,4 +4553,13 @@ def test_market_check_reads_origin_of_a_plugin_in_the_builtin_root(
     monkeypatch.setenv("NEKO_PLUGIN_MARKET_SECURITY_CHECKS", "1")
     capsys.readouterr()
     assert neko_plugin_cli.main(check) == 0
-    assert "market_check_mode=source-security" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "market_check_mode=source-security" in out
+    assert "git checks are skipped" not in out
+
+    # The Market builds the pushed commit, this command packs the working tree.
+    (plugin_dir / "extra.py").write_text("", encoding="utf-8")
+    assert neko_plugin_cli.main(check) == 1
+    assert "[ERROR] git working tree has uncommitted or untracked files: extra.py" in capsys.readouterr().err
+    # Without the option it may be the copy Market CI mounts there.
+    assert neko_plugin_cli.main([arg for arg in check if arg != "--market-release"]) == 0
