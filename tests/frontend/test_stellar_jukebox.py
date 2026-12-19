@@ -1524,6 +1524,7 @@ def test_jukebox_now_playing_sleeve_and_record(page: Page):
             width: row.querySelector('.jukebox-sleeve').offsetWidth,
             spin: [art.animationName, art.animationPlayState],
             angle: art.rotate,
+            shell: getComputedStyle(row.querySelector('.jukebox-record')).rotate,
             out: parseFloat(getComputedStyle(row.querySelector('.jukebox-record')).translate),
             titleLines: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)),
         };
@@ -1548,7 +1549,11 @@ def test_jukebox_now_playing_sleeve_and_record(page: Page):
     paused = page.evaluate(look)
     page.wait_for_timeout(200)
     assert paused["spin"][1] == "paused"
-    assert page.evaluate(look)["angle"] == paused["angle"] != "0deg"
+    later = page.evaluate(look)
+    assert later["angle"] == paused["angle"] != "0deg"
+    # Sliding back behind the sleeve must not wind the record backwards either.
+    assert playing["shell"] == paused["shell"] == later["shell"]
+    assert later["out"] < playing["out"]
     assert paused["cover"] == playing["cover"]
 
 
@@ -1593,3 +1598,34 @@ def test_jukebox_goes_back_to_the_small_cover_when_there_is_no_room(page: Page, 
         }"""
     )
     assert seen == {"sleeve": False, "record": 0, "cover": 34, "inside": True}
+
+
+@pytest.mark.frontend
+def test_home_jukebox_stops_watching_a_closed_panel(page: Page):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.add_init_script(
+        """
+        const Native = window.ResizeObserver;
+        window.__sleeveWatchers = [];
+        window.ResizeObserver = class extends Native {
+            observe(target, options) {
+                if (target.classList.contains('jukebox-container')) window.__sleeveWatchers.push({ target, live: true, by: this });
+                super.observe(target, options);
+            }
+            disconnect() {
+                for (const entry of window.__sleeveWatchers) if (entry.by === this) entry.live = false;
+                super.disconnect();
+            }
+        };
+        """
+    )
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    for _ in range(3):
+        page.evaluate("() => window.__nekoJukeboxToggle()")
+        page.wait_for_selector(".jukebox-controls-row.has-sleeve", timeout=15000)
+        page.evaluate("() => window.Jukebox.destroy()")
+        page.wait_for_selector(".jukebox-container", state="detached")
+        page.wait_for_timeout(100)
+    watchers = page.evaluate("() => window.__sleeveWatchers.map(({ target, live }) => [target.isConnected, live])")
+    assert watchers == [[False, False]] * 3

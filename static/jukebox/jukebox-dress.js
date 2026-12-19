@@ -235,13 +235,16 @@
       }
 
       function syncSleeveRoom() {
+          // 点歌台关掉时这块面板会从页面上摘走，尺寸变成 0 也会走到这里：不再看着它，好让它被回收
+          if (room && !container.isConnected) { room.disconnect(); room = null; return; }
           if (!controlsRow) return;
           var calibration = container.querySelector('.jukebox-calibration-panel');
           var minHeight = calibration && calibration.offsetHeight ? SLEEVE_MIN_HEIGHT_CALIBRATING : SLEEVE_MIN_HEIGHT;
           controlsRow.classList.toggle('has-sleeve', controlsRow.offsetWidth >= SLEEVE_MIN_WIDTH && container.clientHeight >= minHeight);
       }
+      var room = null;
       if (typeof ResizeObserver === 'function') {
-          var room = new ResizeObserver(syncSleeveRoom);
+          room = new ResizeObserver(syncSleeveRoom);
           room.observe(container);
           var calibrationSection = container.querySelector('.jukebox-calibration-section');
           if (calibrationSection) room.observe(calibrationSection);
