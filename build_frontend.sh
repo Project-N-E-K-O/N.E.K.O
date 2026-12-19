@@ -33,7 +33,7 @@ unpack_live2d_model() {
   if [ ! -f "$marker" ] || [ "$archive" -nt "$marker" ]; then
     echo "[build_frontend] unpacking $model..."
     rm -rf "$dir"
-    tar -xzmf "$archive" -C "$SCRIPT_DIR/static"
+    uv run --no-sync python -I -X utf8 "$SCRIPT_DIR/scripts/unpack_builtin_live2d.py" "$archive" "$dir"
     if [ ! -f "$marker" ]; then
       echo "[build_frontend] $model marker missing after unpack: $marker" >&2
       exit 1

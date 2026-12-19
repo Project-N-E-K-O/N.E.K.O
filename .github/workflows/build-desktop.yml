@@ -468,7 +468,7 @@ jobs:
           # dist 的 static/ 里没有默认模型（check_nuitka_dist 会把这种情况判红）。
           for model in yui-origin yui-lolita yui-sister; do
             rm -rf "static/$model"
-            tar -xzmf "assets/$model.tar.gz" -C static/
+            uv run --no-sync python -I -X utf8 scripts/unpack_builtin_live2d.py "assets/$model.tar.gz" "static/$model"
             test -f "static/$model/$model.moc3"
           done
           npm ci

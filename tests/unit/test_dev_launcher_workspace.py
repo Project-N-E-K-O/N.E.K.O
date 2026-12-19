@@ -144,8 +144,9 @@ def test_shared_lock_and_all_manifests_invalidate_static_siblings(workspace):
     for path in (*FRONTEND_WORKSPACE_INPUTS, f"{PLUGIN}/package-lock.json"):
         plan = pipeline._plan_work([path])
         assert plan.frontend and plan.node_projects == (".",), path
-    external = pipeline._plan_work(["static/avatar/avatar-ui-icons.js"])
-    assert external.frontend and external.node_projects == ()
+    for path in ("static/avatar/avatar-ui-icons.js", "scripts/unpack_builtin_live2d.py"):
+        external = pipeline._plan_work([path])
+        assert external.frontend and external.node_projects == (), path
     plan = pipeline._plan_work([f"{PLUGIN}/src/view.vue"])
     assert not plan.frontend and plan.node_projects == ()
     assert plan.deferred_build_projects == (PLUGIN,)
@@ -270,6 +271,10 @@ def test_distribution_script_installs_once_and_returns_failure(tmp_path):
         if not uv:
             pytest.skip("Windows build script requires uv.exe")
         _write(repo / "scripts/unpack_builtin_pngtuber.py", {})
+        unpacker = "scripts/unpack_builtin_live2d.py"
+        shutil.copyfile(Path(__file__).resolve().parents[2] / unpacker, repo / unpacker)
+        # A machine's native tar can reject non-ASCII ustar member names.
+        (repo / "tar.cmd").write_text("@exit /b 87\n", encoding="ascii")
         env.update(UV_OFFLINE="1", UV_PYTHON=sys.executable, UV_NO_SYNC="1")
         env["PATH"] = os.pathsep.join([str(repo), str(Path(uv).parent), str(Path(os.environ["SystemRoot"]) / "System32")])
         (repo / "npm.cmd").write_text(

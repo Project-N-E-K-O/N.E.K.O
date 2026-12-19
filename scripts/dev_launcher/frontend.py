@@ -73,7 +73,7 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
             return True
         if any(fnmatchcase(path, pattern) for pattern in _FRONTEND_INPUT_GLOBS):
             return True
-        if path.startswith("scripts/unpack_builtin_pngtuber.py"):
+        if path in {"scripts/unpack_builtin_pngtuber.py", "scripts/unpack_builtin_live2d.py"}:
             return True
         if path in {"build_frontend.bat", "build_frontend.sh"}:
             return True
