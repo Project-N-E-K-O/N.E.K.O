@@ -127,6 +127,7 @@ class NumericV2ArchiveStore:
 
     def __init__(self, theater_root: Path, *, write_transaction=nullcontext):
         self.write_transaction = write_transaction
+        self.theater_root = Path(theater_root)
         self.root = Path(theater_root) / "numeric_v2" / "end_receipts"
         self.public_archive_root = Path(theater_root) / "numeric_v2" / "public_archives"
         self.public_archive_quarantine_root = (
@@ -1586,6 +1587,9 @@ class NumericV2ArchiveStore:
     def _retry_pending_retention(self) -> None:
         if not self.retention_pending_root.is_dir():
             return
+        # 延迟导入：maintenance 顶层已导入本模块；恢复隔离中的故事必须跳过任何跨故事重放清理。
+        from .numeric_v2_maintenance import numeric_v2_story_recovery_pending
+
         for path in sorted(self.retention_pending_root.glob("*.json")):
             try:
                 pending = self._read(path)
@@ -1601,6 +1605,9 @@ class NumericV2ArchiveStore:
                     path.unlink()
                 except OSError:
                     continue
+                continue
+            if numeric_v2_story_recovery_pending(self.theater_root, story_id):
+                # 该故事仍处于删除回滚失败的恢复隔离中；保留待办与档案，等隔离解除后再清理。
                 continue
             try:
                 removed = self.prune_public_archives(
