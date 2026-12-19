@@ -56,11 +56,13 @@ def _fixture(tmp_path, *, kind="single", raw=None, mixed=False, old_archive=True
         atomic_write_json(
             dst / "facts_archive.json", [{"id": "flat", "text": "previous flat"}]
         )
+        old_shard = dst / "fact_archive" / "2026-01-01_aaaaaaaa.json"
+        atomic_write_json(old_shard, [{"id": "old", "text": "old shard"}])
+        # The receipt covers the previous migration, not the later flat restore.
         atomic_write_json(
-            dst / "fact_archive" / "2026-01-01_aaaaaaaa.json",
-            [{"id": "old", "text": "old shard"}],
+            old_shard.parent / MIGRATION_SENTINEL_FILENAME,
+            {"source": "facts_archive.json", "source_sha256": hashlib.sha256(old_shard.read_bytes()).hexdigest()},
         )
-        (dst / "fact_archive" / MIGRATION_SENTINEL_FILENAME).write_bytes(b"old marker")
     for folder in (
         "fact_cold",
         "reflection_archive",

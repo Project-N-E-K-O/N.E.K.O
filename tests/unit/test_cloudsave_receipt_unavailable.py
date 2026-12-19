@@ -90,6 +90,21 @@ def test_busy_receipt_cannot_publish_compressed_or_portable_snapshot(tmp_path, m
 
 
 @pytest.mark.parametrize("kind", ["fact", "reflection"])
+def test_export_cannot_treat_a_disappearing_receipt_as_a_fresh_import(tmp_path, monkeypatch, kind):
+    flat, marker = _retired(tmp_path, kind)
+    read = archive_layout.read_json_tolerating_replace
+
+    def remove_after_stat(path):
+        assert Path(path) == marker
+        marker.unlink()
+        return read(path)
+
+    monkeypatch.setattr(archive_layout, "read_json_tolerating_replace", remove_after_stat)
+    with pytest.raises(FileNotFoundError):
+        archive_layout.safe_to_export_flat_archive(flat, marker.parent)
+
+
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
 def test_export_distinguishes_absent_foreign_and_unusable_receipts(tmp_path, kind):
     flat, marker = _retired(tmp_path, kind)
     select = archive_layout.safe_to_export_flat_archive

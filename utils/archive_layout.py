@@ -82,10 +82,16 @@ def safe_to_export_flat_archive(source: str | Path, folder: str | Path) -> bool:
     if not stat.S_ISREG(info.st_mode):
         return False
     marker = os.path.join(folder, MIGRATION_SENTINEL_FILENAME)
+    # A plain legacy archive has no receipt. Repeated recall must not
+    # reopen a missing file, and isfile() would also hide access errors.
     try:
-        receipt = read_json_tolerating_replace(marker)
+        marker_info = os.stat(marker)
     except FileNotFoundError:
         return True
+    if not stat.S_ISREG(marker_info.st_mode):
+        raise OSError("Invalid archive migration receipt")
+    try:
+        receipt = read_json_tolerating_replace(marker)
     except (ValueError, RecursionError) as exc:
         raise OSError("Invalid archive migration receipt") from exc
     if not isinstance(receipt, dict) or not isinstance(receipt.get("source"), str) or not receipt["source"]:
@@ -106,7 +112,7 @@ def safe_to_export_flat_archive(source: str | Path, folder: str | Path) -> bool:
 
 
 def pending_flat_archive(source: str | Path, folder: str | Path) -> bool:
-    """Local readers can still try the source when retirement is uncertain."""
+    """On replacement, validate any uncertain local source for conflicts."""
     try:
         return safe_to_export_flat_archive(source, folder)
     except OSError:

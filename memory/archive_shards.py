@@ -58,7 +58,7 @@ from utils.archive_layout import (
     archive_source_stamp,
     fact_archive_buckets,
     parse_archive_rows,
-    pending_flat_archive,
+    pending_flat_archive as pending_flat_archive,  # Compatibility export for legacy import callers.
     safe_to_export_flat_archive,
     validate_fact_archive_replacement,
 )
@@ -927,8 +927,16 @@ def fact_archive_file_paths(
     """Return existing archive paths: legacy flat file (if any) followed by shards."""
     paths: list[str] = []
     flat = legacy_path or fact_archive_legacy_path(character_dir)
-    include = safe_to_export_flat_archive if strict else pending_flat_archive
-    if include(flat, fact_archive_dir(character_dir)):
+    try:
+        include_flat = safe_to_export_flat_archive(flat, fact_archive_dir(character_dir))
+    except OSError:
+        if strict:
+            raise
+        # An unlink failure can leave the original behind after its shard
+        # rows have been forgotten. Keep serving independent shards, and
+        # recheck the receipt on the next read before trusting the flat file.
+        include_flat = False
+    if include_flat:
         paths.append(flat)
     paths.extend(fact_archive_shard_paths(character_dir))
     return paths
