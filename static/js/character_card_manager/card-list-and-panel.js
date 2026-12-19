@@ -499,6 +499,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
             avatarImg.className = 'card-face-img';
             avatarImg.alt = name;
             avatarImg.onload = () => {
+                avatarImg.onload = null;   // 用完就摘：它拽着被换下来的旧图，旧图又拽着更旧的，一张都放不掉
                 // 取图期间这一格已经换过图了（又重画过一次，旧图挪到新的那张卡里去了；或者用户刚存了新卡面）：手上这张更旧，不放
                 if (avatar.querySelector('.card-face-img') !== shownFace || shownFace?.src !== shownSrc) return;
                 placeholderSpan.style.display = 'none';
@@ -599,6 +600,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
         moveCharaCards(grid, before);
         if (shownCurrent && currentCatgirl && shownCurrent !== currentCatgirl) revealLeadCharaCard();
     }
+    before.clear();   // 新卡上的点击处理和这张表在同一个函数里，会一直拽着它；不清空，每重画一次就多留一整页旧卡
 }
 
 // 列表视图渲染

@@ -1509,6 +1509,34 @@ def test_character_card_manager_lead_card_never_covers_the_rows_below(page: Page
 
 
 @pytest.mark.frontend
+def test_character_card_manager_redraw_lets_go_of_the_old_cards(page: Page):
+    _mount_character_card_manager(page, theme="light", viewport=(1280, 820))
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelectorAll('.chara-card-item .card-face-img').length === 5")
+    # Fetch the faces again at once instead of two seconds after each redraw
+    page.evaluate("() => { const later = window.setTimeout; window.setTimeout = (run, ms, ...rest) => later(run, ms === CARD_FACE_REFETCH_DELAY ? 0 : ms, ...rest); }")
+    page.evaluate("() => { window.oldParts = []; renderCharaCardsView({ animate: false }); }")
+    settled = "() => !document.querySelector('.card-stage, .card-place, .is-resizing, .is-crowned')"
+    for step in ("filterCharaCards('星')", "filterCharaCards('')", "renderCharaCardsView()",
+                 "window._workshopCurrentCatgirl = '铃兰'; renderCharaCardsView()",
+                 "window._workshopCurrentCatgirl = '清夏'; renderCharaCardsView()"):
+        page.evaluate("() => { document.querySelectorAll('.chara-card-item, .card-face-img').forEach((el) => window.oldParts.push(new WeakRef(el))); " + step + "; }")
+        page.wait_for_function(settled, timeout=6000)
+        page.wait_for_timeout(150)
+
+    # Nothing on the page may hold on to the cards and pictures it replaced, or every switch and every search adds a page of them
+    devtools = page.context.new_cdp_session(page)
+    kept = None
+    for _ in range(12):
+        devtools.send("HeapProfiler.collectGarbage")
+        page.wait_for_timeout(150)
+        kept = page.evaluate("() => window.oldParts.map((ref) => ref.deref()).filter((el) => el && !el.isConnected).map((el) => el.className)")
+        if not kept:
+            break
+    assert kept == []
+
+
+@pytest.mark.frontend
 def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
     _mount_character_card_manager(page, theme="light", viewport=(1280, 820))
     for lang, expected_copy in _EXPECTED_STYLE_COPY.items():

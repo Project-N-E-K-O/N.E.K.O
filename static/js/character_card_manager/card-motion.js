@@ -70,12 +70,14 @@ function moveCharaCards(grid, before) {
             item.appendChild(oldRow);
         }
         item.classList.add('is-resizing');
-        item.addEventListener('animationend', event => {
+        const settle = event => {
             if (event.target !== item || event.animationName !== 'chara-card-resize') return;
+            item.removeEventListener('animationend', settle);   // 用完就摘：它攥着旧卡的那一行，旧卡就一直放不掉
             item.classList.remove('is-resizing');
             if (oldRow) oldRow.remove();
             place.remove();
-        });
+        };
+        item.addEventListener('animationend', settle);
     });
 
     const crowned = moved.find(({ item }) => item === newLead);
