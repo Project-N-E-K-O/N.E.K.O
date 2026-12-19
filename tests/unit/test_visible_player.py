@@ -636,6 +636,97 @@ async def test_native_edit_during_preparation_needs_a_fresh_observation(player, 
     assert p.budget.attempts == len(p.calls)
 
 
+@pytest.mark.parametrize("first_text", ["门铃响了。", "结果门铃响了。"])
+@pytest.mark.parametrize("timing", ["advance_before_release", "advance_after_release", "ended", "stale"])
+async def test_duration_only_edit_preserves_one_preparation(player, monkeypatch, first_text, timing):
+    p = player
+    preparing = asyncio.Event()
+
+    async def prepare(**kw):
+        preparing.set()
+        await p.release.wait()
+        if kw["before_request"]():
+            p.calls.append(kw["lines"])
+            return {"setup": 0, "line": "盒子里还有客人！", "relation": "contrast"}
+        return None
+
+    monkeypatch.setattr(caption_reader, "review", prepare)
+    setup = dict(p.a, text="纸箱放好了。")
+    first = dict(p.b, text=first_text)
+    revised = dict(first, end=1.125)
+    p.send(0, setup, "resume")
+    p.send(.5, first)
+    old = p.host._reader._task
+    await asyncio.wait_for(preparing.wait(), 1)
+    try:
+        if timing == "stale":
+            p.now += 2  # Playback lease has already lapsed.
+        p.send(.6, revised)
+        if timing == "advance_before_release":
+            p.send(.7, revised)
+        elif timing == "ended":
+            p.send(revised["end"])
+    finally:
+        p.release.set()
+        await asyncio.gather(old, return_exceptions=True)
+
+    assert p.budget.reviews == 1 and not p.budget._busy
+    if timing == "stale":
+        assert p.host.closed and not p.calls and not p.budget.attempts
+        return
+    # No new observation needed to dispatch the same text on its existing task.
+    assert p.calls == [(setup["text"], first_text)]
+    if timing != "ended":
+        p.send(1, revised)
+        assert not p.host.read()
+        p.send(revised["end"])
+    item = p.host.read()
+    assert item and item.evidence.result.end_s == revised["end"]
+    assert p.budget.reviews == p.budget.attempts == 1
+
+
+@pytest.mark.parametrize("outcome", ["local", "preflight", "unsent", "denied", "sent"])
+async def test_duration_only_edit_never_restarts_a_skipped_or_decided_read(player, monkeypatch, outcome):
+    p = player
+    decisions = []
+    p.send(0, dict(p.a, text="纸箱放好了。"), "resume")
+    reader = p.host._reader
+
+    async def initial(**kw):
+        if outcome == "unsent":
+            return
+        decisions.append(kw["before_request"]())
+        await p.release.wait()  # Still cleaning up after the dispatch decision.
+
+    first = dict(p.b, text="门铃响了。")
+    with monkeypatch.context() as local:
+        local.setattr(caption_reader, "review", initial)
+        if outcome == "local":
+            local.setattr(p.budget, "_context_due", float("inf"))
+        elif outcome == "preflight":
+            local.setattr(resources.inference_budget, "preflight_external", lambda *_: "busy")
+        elif outcome == "denied":
+            local.setattr(reader, "_reserve", 8)
+        p.send(.5, first)
+        old = reader._task
+        await asyncio.sleep(0)
+        assert decisions == ({"denied": [False], "sent": [True]}.get(outcome, []))
+        if outcome == "unsent":
+            await old  # Finished preparing with no request.
+    reviews = p.budget.reviews
+    revised = dict(first, end=1.125)
+    p.send(.6, revised)
+    p.release.set()
+    if old is not None:
+        await asyncio.gather(old, return_exceptions=True)
+    p.send(.75, revised)
+    await asyncio.sleep(0)
+    p.send(revised["end"])
+    await asyncio.sleep(0)
+    assert not p.calls and not p.host.prepared
+    assert p.budget.reviews == reviews and p.budget.attempts == int(outcome == "sent")
+
+
 @pytest.mark.parametrize("boundary, revised", [
     (case, edited)
     for case in (

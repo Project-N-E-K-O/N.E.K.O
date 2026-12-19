@@ -161,11 +161,11 @@ class VisiblePlayer:
         if previous:
             if previous[-1].key == shown.key:
                 earlier = previous[-1]
+                until_s = shown.end_s + _AFTER_REVEAL_S * rate
                 if shown is earlier:
-                    until_s = shown.end_s + _AFTER_REVEAL_S * rate
                     self._reader.recheck_native(shown, pos, until_s)
                 else:
-                    self._reader.revise_native(earlier, shown, pos)
+                    self._reader.revise_native(earlier, shown, pos, until_s)
                 return
             if shown.start_s < previous[-1].end_s:
                 # A replacement object can represent the very same words

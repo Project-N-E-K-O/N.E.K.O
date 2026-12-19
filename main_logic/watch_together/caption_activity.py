@@ -500,7 +500,7 @@ class CaptionActivity:
         if pending and self._stamp is not None and self._stamp != stamp:
             self.withdraw()
 
-    def revise_native(self, previous: Cue, cue: Cue, position: float) -> None:
+    def revise_native(self, previous: Cue, cue: Cue, position: float, until_s: float) -> None:
         """A correction changes only the unspent draft for this playback."""
         draft = self._draft
         if (draft is None or draft.cue is not previous
@@ -508,10 +508,23 @@ class CaptionActivity:
             # Already dispatched, interrupted or a different physical cue.
             self.withdraw()
             return
-        # A newer version cannot inherit a previous version's confirmation.
-        # A duration-only adjustment does not create a retry on its own.
-        wait = previous.text != cue.text or draft.confirm_after is not None
-        self._draft = replace(draft, cue=cue, confirm_after=position if wait else None)
+        if previous.text != cue.text or draft.confirm_after is not None:
+            # New words and pending replacements still need an advancing observation.
+            self._draft = replace(draft, cue=cue, confirm_after=position)
+            return
+
+        # Same words, revised end. Keep the in-flight preparation and its
+        # original wall timeout. Never start a reading just to adjust timing.
+        self._draft = replace(draft, cue=cue)
+        reading, task = self._reading, self._task
+        if (reading is None or reading.cues[-1] is not previous
+                or task is None or task.done() or task.cancelling()):
+            return
+        revised = (*reading.cues[:-1], cue)
+        # Check the OLD deadline and every other cue before moving the media deadline.
+        if self._window(cue, reading.until_s) == revised:
+            reading.cues = revised
+            reading.until_s = until_s
 
     def _finished(self, task: asyncio.Task) -> None:
         if self._task is task:
