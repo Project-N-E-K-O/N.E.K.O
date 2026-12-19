@@ -3191,6 +3191,9 @@ export function init(): void {
     function rememberChildWindow(win: Window, imageUrl: string) {
         dropChildWindows(function (child) { return child.win.closed || child.win === win; });
         state.childWindows.push({ win: win, imageUrl: imageUrl });
+        win.addEventListener('pagehide', function () {
+            dropChildWindows(function (child) { return child.win === win; });
+        }, { once: true });
     }
 
     function detachPreviewHandlers(modal: PreviewModal | null) {
