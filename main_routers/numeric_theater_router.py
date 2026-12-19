@@ -768,8 +768,10 @@ async def _bounded_json_object(request: Request, maximum_bytes: int) -> dict[str
     return payload if isinstance(payload, dict) else {}
 
 
-def _error(reason: str, status_code: int) -> JSONResponse:
-    return JSONResponse({"ok": False, "reason": reason}, status_code=status_code)
+def _error(reason: str, status_code: int, **extra: Any) -> JSONResponse:
+    payload = {"ok": False, "reason": reason}
+    payload.update(extra)
+    return JSONResponse(payload, status_code=status_code)
 
 
 def _package_error(exc: Exception) -> JSONResponse:
@@ -2591,7 +2593,29 @@ async def archive_numeric_session(request: Request):
                         status="written",
                         archive_request_id=archive_request_id,
                     )
-                    await store.acommit_staged_public_archive(receipt)
+                    try:
+                        await store.acommit_staged_public_archive(receipt)
+                    except (NumericV2ArchiveError, NumericV2StoreError, OSError):
+                        # The memory write is already durable and the receipt says written. Report
+                        # that explicitly so the page can continue with a cold-archive publish
+                        # instead of offering save/skip against a receipt that is no longer pending.
+                        logger.warning(
+                            "Numeric v2 cold archive publish failed after the memory write: %s",
+                            receipt.get("receipt_id"),
+                            exc_info=True,
+                        )
+                        public_pending = await asyncio.to_thread(
+                            store.has_staged_public_archive,
+                            str(receipt.get("receipt_id") or ""),
+                        )
+                        if public_pending:
+                            return _error(
+                                "numeric_archive_memory_failed",
+                                502,
+                                archive_status="written",
+                                archive_public_pending=True,
+                            )
+                        return _error("numeric_archive_memory_failed", 502)
                     return {"ok": True, "status": "written", "count": data.get("count")}
         except NumericV2ArchiveError as exc:
             return _domain_value_error(exc, 409)

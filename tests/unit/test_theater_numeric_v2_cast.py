@@ -2558,6 +2558,8 @@ def test_archive_retry_commits_a_staged_copy_left_by_a_failed_written_receipt_co
         body["archive_request_id"] = ended["archive_request_id"]
         first = client.post(f"{_BASE}/session/archive", json=body)
         assert first.status_code == 502, first.text
+        assert first.json()["archive_status"] == "written"
+        assert first.json()["archive_public_pending"] is True
         store = numeric_theater_router._archive_store(manager)
         assert _receipt_of(tmp_path, ended)["status"] == "written"
         assert store.has_staged_public_archive(ended["end_receipt_id"])
@@ -2632,6 +2634,8 @@ def test_written_archive_retry_rechecks_forget_inside_the_memory_lock(tmp_path, 
         body["archive_request_id"] = ended["archive_request_id"]
         first = client.post(f"{_BASE}/session/archive", json=body)
         assert first.status_code == 502, first.text
+        assert first.json()["archive_status"] == "written"
+        assert first.json()["archive_public_pending"] is True
         store = numeric_theater_router._archive_store(manager)
 
         class _ForgetAfterMemoryLock:

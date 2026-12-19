@@ -5688,6 +5688,101 @@ def test_failed_public_archive_prune_keeps_the_staged_copy_for_retry(tmp_path, m
     assert store._public_archive_path(session.session_id).is_file()
 
 
+def test_failed_public_archive_retry_keeps_current_favorite_and_public_copy(tmp_path, monkeypatch):
+    """A retry after a partial publish finishes cleanup without overwriting a later favorite."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_retry_favorite",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+    session = SimpleNamespace(
+        story_package_id="story_retry_favorite",
+        session_id="session_retry_favorite",
+        revision=1,
+        catgirl_binding=binding,
+        opening_performance={"performance": "开场。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="替身档案", session=session, ending=None)
+    store.update(receipt, status="written")
+    original_prune = store.prune_public_archives
+    prune_calls = 0
+
+    def flaky_prune(**kwargs):
+        nonlocal prune_calls
+        prune_calls += 1
+        if prune_calls == 1:
+            raise PermissionError("retention file is busy")
+        return original_prune(**kwargs)
+
+    monkeypatch.setattr(store, "prune_public_archives", flaky_prune)
+    with pytest.raises(PermissionError):
+        store.commit_staged_public_archive(receipt)
+    store.set_public_archive_pinned(
+        story_id=session.story_package_id,
+        session_id=session.session_id,
+        character_id=binding["character_id"],
+        legacy_catgirl_name=binding["catgirl_name"],
+        pinned=True,
+    )
+    public_path = store._public_archive_path(session.session_id)
+    before_retry = public_path.read_bytes()
+
+    assert store.commit_staged_public_archive(receipt) == 0
+    assert prune_calls == 3
+    assert public_path.read_bytes() == before_retry
+    assert store._read(public_path)["pinned"] is True
+    assert not store.has_staged_public_archive(receipt["receipt_id"])
+
+
+def test_commit_staged_new_revision_preserves_a_favorite_confirmed_after_staging(tmp_path):
+    """A newer revision keeps a favorite that was toggled on the visible archive after staging."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    binding = {
+        "character_id": "character_new_revision_favorite",
+        "catgirl_name": "小葵",
+        "player_address": "哥哥",
+    }
+
+    def session(revision: int, opening: str):
+        return SimpleNamespace(
+            story_package_id="story_new_revision_favorite",
+            session_id="session_new_revision_favorite",
+            revision=revision,
+            catgirl_binding=binding,
+            opening_performance={"performance": opening},
+            performance_history=(),
+        )
+
+    first = session(1, "旧版本开场。")
+    first_receipt = store.create_or_get(first)
+    store.stage_public_archive(receipt=first_receipt, title="替身档案", session=first, ending=None)
+    store.update(first_receipt, status="written")
+    store.commit_staged_public_archive(first_receipt)
+
+    second = session(2, "新版本开场。")
+    second_receipt = store.create_or_get(second)
+    store.stage_public_archive(receipt=second_receipt, title="替身档案", session=second, ending=None)
+    store.set_public_archive_pinned(
+        story_id=first.story_package_id,
+        session_id=first.session_id,
+        character_id=binding["character_id"],
+        legacy_catgirl_name=binding["catgirl_name"],
+        pinned=True,
+    )
+    store.update(second_receipt, status="written")
+    store.commit_staged_public_archive(second_receipt)
+
+    published = store._read(store._public_archive_path(second.session_id))
+    assert published["revision"] == 2
+    assert "新版本开场" in published["opening"]["performance"]
+    assert published["pinned"] is True
+
+
 def test_numeric_public_archive_detail_rejects_other_character(tmp_path):
     """Knowing a Session ID cannot grant cross-character access to full performance details."""  # noqa: DOCSTRING_CJK
 

@@ -876,7 +876,28 @@ class NumericV2ArchiveStore:
             # staged copy for pre-upgrade compatibility. Its retry must not overwrite the newer
             # cold archive (or publish an obsolete version before that archive exists).
             return 0
-        self._write(self._public_archive_path(session_id), archive)
+        public_path = self._public_archive_path(session_id)
+        existing = self._read(public_path)
+        if (
+            existing is not None
+            and str(existing.get("session_id") or "") == session_id
+            and str(existing.get("story_id") or "") == str(archive.get("story_id") or "")
+            and "revision" in archive
+            and existing.get("revision") == archive.get("revision")
+        ):
+            # A previous attempt already published this version and only retention or staged cleanup
+            # failed. Keep the visible copy unchanged so later favorites and identity refreshes win;
+            # this retry only finishes retention and removes the staged copy.
+            archive = existing
+        else:
+            if existing is not None:
+                # Writing a newer revision must not drop a favorite or original creation time that
+                # was confirmed on the visible archive after this copy was staged.
+                if "pinned" in existing:
+                    archive["pinned"] = existing.get("pinned") is True
+                if existing.get("created_at"):
+                    archive["created_at"] = str(existing.get("created_at"))
+            self._write(public_path, archive)
         removed = self.prune_public_archives(
             story_id=str(archive.get("story_id") or ""),
             character_id=str(archive.get("character_id") or ""),

@@ -974,6 +974,11 @@
                     renderMemoryArchives();
                     setStatus('theater.failed', '出错了');
                     setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    // 待处理回执（尤其是 written 后只缺冷档发布）与档案列表是独立链路；
+                    // 列表读取失败不能阻止补发或把选角控件留在停用状态。
+                    if (state.pendingEnd && state.pendingEnd.story_id === storyId) maybePromptMemory().catch(function () {
+                        setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    });
                     return false;
                 }
                 // 若仅因续演/开局尝试推进了选择代次且请求已失败，先向 /active 核对服务端事实再决定是否补发待归档询问。
@@ -1536,41 +1541,42 @@
         var promptCharacterEpoch = characterEpoch;
         var promptStoryId = state.storyId;
         try {
-            if (receipt.public_pending === true) {
-                // 摘要已确认写入，只重试被中断的冷档发布；同一回执的归档接口只补发暂存副本，
-                // 不重发摘要，也不会把 written 降回 pending。
-                var publishResult;
-                try {
-                    publishResult = await requestJson(api.archive, {
-                        method: 'POST',
-                        body: {
-                            story_id: receipt.story_id,
-                            session_id: receipt.session_id,
-                            revision: receipt.revision,
-                            end_receipt_id: receipt.end_receipt_id,
-                            archive_request_id: receipt.archive_request_id || createId('theater_archive_')
+            while (state.pendingEnd === receipt) {
+                if (receipt.public_pending === true) {
+                    // 摘要已确认写入，只重试被中断的冷档发布；同一回执的归档接口只补发暂存副本，
+                    // 不重发摘要，也不会把 written 降回 pending。
+                    var publishResult;
+                    try {
+                        publishResult = await requestJson(api.archive, {
+                            method: 'POST',
+                            body: {
+                                story_id: receipt.story_id,
+                                session_id: receipt.session_id,
+                                revision: receipt.revision,
+                                end_receipt_id: receipt.end_receipt_id,
+                                archive_request_id: receipt.archive_request_id || createId('theater_archive_')
+                            }
+                        });
+                    } catch (_) {
+                        publishResult = { ok: false };
+                    }
+                    if (state.pendingEnd !== receipt) return;
+                    state.pendingEnd = null;
+                    renderActions();
+                    if (!$('theater-modal').hidden) hideModal();
+                    if (!publishResult.ok) {
+                        // 不锁住选角控件：下次重新打开剧本时 /session/active 会再次带回可补发状态。
+                        if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
+                            setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
                         }
-                    });
-                } catch (_) {
-                    publishResult = { ok: false };
-                }
-                if (state.pendingEnd !== receipt) return;
-                state.pendingEnd = null;
-                renderActions();
-                if (!publishResult.ok) {
-                    // 不锁住选角控件：下次重新打开剧本时 /session/active 会再次带回可补发状态。
+                        return;
+                    }
+                    await loadMemoryArchives(receipt.story_id);
                     if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                        setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
+                        setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
                     }
                     return;
                 }
-                await loadMemoryArchives(receipt.story_id);
-                if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                    setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
-                }
-                return;
-            }
-            while (state.pendingEnd === receipt) {
                 var remember = await showModal({
                     title: t('theater.rememberPerformanceTitle', '是否让 N.E.K.O 记下本次演绎内容？'),
                     body: t('theater.rememberPerformanceRetentionBody', '猫娘的日常记忆只保留公开摘要，这份摘要也会作为你们的共同经历长期保留，以后聊天时她可能会想起；完整公开演绎保存在小剧场档案中。隐藏数值与路线条件不会写入。选择暂不记录则不会写入；之后忘记该剧本时，这些内容会一并清除。'),
@@ -1602,6 +1608,12 @@
                     break;
                 }
                 if (!result.ok) {
+                    if (remember && result.archive_status === 'written' && result.archive_public_pending === true) {
+                        // 摘要已经写入，只缺冷档发布：不再提供会与 written 回执冲突的保存/跳过。
+                        receipt.public_pending = true;
+                        hideModal();
+                        continue;
+                    }
                     archiveFailed = true;
                     $('theater-modal-error').hidden = false;
                     $('theater-modal-error').textContent = t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。');
