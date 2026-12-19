@@ -3466,6 +3466,69 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink);
 }
 
+/* 单选（选中是一颗星）、勾选（选中是一颗肉垫）：原来是浏览器自带的样子 */
+.ccm-modal-radio-row > input[type="radio"],
+.ccm-modal-check-row > input[type="checkbox"] {
+  position: relative;
+  appearance: none;
+  flex: none;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1.5px solid var(--nk-edge);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  cursor: inherit;
+  transition: border-color var(--nk-t-fast) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.ccm-modal-check-row > input[type="checkbox"] {
+  border-radius: var(--nk-r-mark);
+}
+
+.ccm-modal-check-row {
+  align-items: flex-start;
+}
+
+.ccm-modal-radio-row > input[type="radio"]::after,
+.ccm-modal-check-row > input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: var(--nk-on-lit);
+  opacity: 0;
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+.ccm-modal-check-row > input[type="checkbox"]::after {
+  -webkit-mask-image: var(--nk-paw-mask);
+  mask-image: var(--nk-paw-mask);
+}
+
+.ccm-modal-radio-row > input[type="radio"]:hover,
+.ccm-modal-check-row > input[type="checkbox"]:hover {
+  border-color: var(--nk-primary);
+}
+
+.ccm-modal-radio-row > input[type="radio"]:checked,
+.ccm-modal-check-row > input[type="checkbox"]:checked {
+  border-color: transparent;
+  background: var(--nk-lit);
+}
+
+.ccm-modal-radio-row > input[type="radio"]:checked::after,
+.ccm-modal-check-row > input[type="checkbox"]:checked::after {
+  opacity: 1;
+}
+
+.ccm-modal-radio-row > input[type="radio"]:focus-visible,
+.ccm-modal-check-row > input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
 .ccm-modal-mode-wrap {
   display: flex;
   flex-direction: column;
@@ -3476,6 +3539,37 @@ body.nk-standalone-page.character-card-manager-page {
 .ccm-modal-select {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* 输入框本身就是 .nk-field（外面没有再包一层）：高度对齐下面的下拉框；聚焦只留 .nk-field 那一圈 */
+.ccm-modal-input.nk-field {
+  height: 38px;
+  min-height: 0;
+  background: var(--nk-surface-solid);
+  border: 1.5px solid var(--nk-edge);
+  font: var(--nk-type-hint);
+}
+
+.ccm-modal-input.nk-field:focus-visible {
+  outline: none;
+}
+
+/* 系统高对比度会去掉底色、阴影和渐变：勾选和单选换回系统自带的，聚焦给一圈系统色 */
+@media (forced-colors: active) {
+  .ccm-modal-radio-row > input[type="radio"],
+  .ccm-modal-check-row > input[type="checkbox"] {
+    appearance: auto;
+  }
+
+  .ccm-modal-radio-row > input[type="radio"]::after,
+  .ccm-modal-check-row > input[type="checkbox"]::after {
+    content: none;
+  }
+
+  .ccm-modal-input.nk-field:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 .control-group {

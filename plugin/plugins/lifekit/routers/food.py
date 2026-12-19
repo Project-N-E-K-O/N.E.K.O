@@ -121,13 +121,13 @@ class FoodRecommendRouter(PluginRouter):
         # Push the card
         card_lines = []
         for r in recs[:5]:
-            line = f"📍 {r['name']}  {r['distance']}"
+            line = f"{r['name']}  {r['distance']}"
             if r.get("rating"):
-                line += f"  ⭐{r['rating']}"
+                line += f"  {r['rating']}/5"
             card_lines.append(line)
 
         push_lifekit_content(plugin, [
-            {"type": "text", "text": f"🍜 {loc['city']} — " + i18n.t("runtime.food_title", query=query)},
+            {"type": "text", "text": f"{loc['city']} — " + i18n.t("runtime.food_title", query=query)},
             {"type": "text", "text": "\n".join(card_lines)},
         ])
 

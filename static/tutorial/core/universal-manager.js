@@ -1786,12 +1786,15 @@ class UniversalTutorialManager {
 
         // 修改原因：托盘示意图已迁移到教程静态资源目录，保持弹窗资源归属一致。
         overlay.innerHTML = `
-            <div class="neko-day1-systray-card">
-                <button class="neko-day1-systray-close" type="button" aria-label="${this.safeEscapeHtml(t('common.close', '关闭'))}">×</button>
+            <div class="neko-day1-systray-card nk-popup nk-glass--sky">
+                <header class="nk-popup__head">
+                    <i class="nk-star nk-star--mark" aria-hidden="true"></i>
+                    <h2 class="nk-popup__title" id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '托盘图标位置', macFallback: '菜单栏图标位置' })}</h2>
+                    <button class="neko-day1-systray-close nk-popup__close" type="button" aria-label="${this.safeEscapeHtml(t('common.close', '关闭'))}"><svg class="nk-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
+                </header>
                 <div class="neko-day1-systray-layout">
                     <div class="neko-day1-systray-media">
                         <div class="neko-day1-systray-location-copy">
-                            <h2 id="neko-day1-systray-intro-title">${platformEscape({ key: 'tutorial.systray.location.title', fallback: '托盘图标位置', macFallback: '菜单栏图标位置' })}</h2>
                             <p>${platformEscape({ key: 'tutorial.systray.location.desc', fallback: 'N.E.K.O 的图标会出现在屏幕右下角的系统托盘里，点击一下就能找到它。', macFallback: 'N.E.K.O 的图标位于屏幕顶部的 macOS 菜单栏。' })}</p>
                             <p class="neko-day1-systray-note">${platformEscape({ key: 'tutorial.systray.location.note', fallback: '如果看不到，可以先展开托盘的小箭头，查看全部图标。', macFallback: '在顶部菜单栏找到图中的 N.E.K.O 图标。' })}</p>
                         </div>
@@ -1826,11 +1829,12 @@ class UniversalTutorialManager {
                     </div>
                 </div>
                 <div class="neko-day1-systray-actions">
-                    <button class="neko-day1-systray-primary" type="button">${this.safeEscapeHtml(t('common.confirm', '确认'))}</button>
+                    <button class="neko-day1-systray-primary nk-btn nk-btn--primary" type="button"><span>${this.safeEscapeHtml(t('common.confirm', '确认'))}</span></button>
                 </div>
             </div>
         `;
 
+        if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') window.NekoIcons.hydrate(overlay);
         const close = () => this.closeDay1SystrayIntroModal();
         overlay.addEventListener('click', (event) => {
             if (event.target === overlay) {

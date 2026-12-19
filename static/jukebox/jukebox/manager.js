@@ -368,9 +368,12 @@ Object.assign(window.Jukebox, {
           this._managerWindow.close();
           this._managerWindow = null;
         } else {
+          // 默认宽敞些，列表能多看几行；小屏幕按能用的大小收
+          const width = Math.min(680, (window.screen.availWidth || 680) - 40);
+          const height = Math.min(760, (window.screen.availHeight || 760) - 40);
           this._managerWindow = window.open(
             '/jukebox/manager', 'neko-jukebox-manager',
-            'width=480,height=600,resizable=yes'
+            `width=${width},height=${height},resizable=yes`
           );
         }
         return;
@@ -405,26 +408,39 @@ Object.assign(window.Jukebox, {
       const wrapper = Jukebox.State.container;
       if (!wrapper || !this.element) return;
       const wrapperRect = wrapper.getBoundingClientRect();
-      const panelWidth = 450;
       const gap = 10;
+      const edge = 12;
       const viewportWidth = document.documentElement.clientWidth;
-      const maxLeft = Math.max(0, viewportWidth - panelWidth);
-      let left = wrapperRect.left - panelWidth - gap;
-      let top = wrapperRect.bottom - this.element.offsetHeight;
-      // 如果左侧空间不够，放到右侧
-      if (left < 0) {
-        left = wrapperRect.right + gap;
+      const viewportHeight = document.documentElement.clientHeight;
+      const roomLeft = wrapperRect.left - gap - edge;
+      const roomRight = viewportWidth - wrapperRect.right - gap - edge;
+      const room = Math.max(roomLeft, roomRight);
+      // 宽度写在样式里。挨着点歌台放，差一点就收窄一点；差得多就不挤，原样居中浮在上面
+      const comfortable = 560;
+      if (this.element.offsetWidth > room && room >= comfortable) {
+        this.element.style.width = Math.floor(room) + 'px';
       }
-      // 限制在视口内
-      left = Math.min(Math.max(0, left), maxLeft);
-      top = Math.max(0, top);
+      const panelWidth = this.element.offsetWidth;
+      const panelHeight = this.element.offsetHeight;
+      let left;
+      let top;
+      if (panelWidth <= room) {
+        left = panelWidth <= roomLeft ? wrapperRect.left - panelWidth - gap : wrapperRect.right + gap;
+        top = wrapperRect.bottom - panelHeight;
+      } else {
+        left = (viewportWidth - panelWidth) / 2;
+        top = (viewportHeight - panelHeight) / 2;
+      }
+      left = Math.max(0, Math.round(left));
+      top = Math.max(0, Math.round(top));
       this.element.style.left = left + 'px';
       this.element.style.top = top + 'px';
     },
 
     create: function() {
       const panel = document.createElement('div');
-      panel.className = 'jukebox-sam-panel';
+      panel.className = window.__NEKO_JUKEBOX_MANAGER_STANDALONE__
+        ? 'jukebox-sam-panel' : 'jukebox-sam-panel nk-jukebox-embed';
       panel.style.display = 'none'; // 默认隐藏
       panel.innerHTML = `
         ${window.__NEKO_JUKEBOX_MANAGER_STANDALONE__ ? '' : `
@@ -480,6 +496,9 @@ Object.assign(window.Jukebox, {
       // 绑定统一拖拽导入事件
       this.bindUnifiedDropEvents(panel);
 
+      if (!window.__NEKO_JUKEBOX_MANAGER_STANDALONE__ && window.NekoJukeboxDress) {
+        window.NekoJukeboxDress.applyManager(panel);
+      }
       this.element = panel;
       this.bindEvents(panel);
       this.load();

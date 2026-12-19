@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Project N.E.K.O. uses three principal Python service processes. The Main Server owns the UI and live sessions, the Memory Server owns durable memory, and the Agent Server keeps and carries out the tasks the character dispatches. HTTP/WebSocket carry service and browser traffic; ZeroMQ carries the Agent event bridge.
+Project N.E.K.O. has three Python services. Main owns the UI and live sessions, Memory owns durable memory, and Agent records and carries out the character's tasks. The launcher can run them together or in separate processes.
 
 ## System diagram
 
@@ -20,6 +20,8 @@ The Agent process also hosts an embedded user-plugin FastAPI service on `127.0.0
 
 ## Communication map
 
+This map shows separate processes. The [merged launcher](/architecture/three-servers) normally delivers managed internal requests and Agent events on the shared event loop.
+
 ```text
 Browser
   │ HTTP + WebSocket
@@ -34,7 +36,7 @@ Main Server :48911
        PULL :48962 <─────── Agent PUSH      ACKs, task updates, reports
 ```
 
-The Main process binds all three ZeroMQ sockets; the Agent process connects the mirror sockets. Agent-to-Main results have no HTTP fallback.
+In separate processes Main binds the three ZeroMQ sockets and Agent connects to them. In merged mode with direct event delivery, Main keeps PUB and the plugin PULL socket. Agent reports have no HTTP fallback.
 
 ## Key runtime patterns
 
@@ -52,7 +54,7 @@ Text input uses `OmniOfflineClient`; audio input uses `OmniRealtimeClient`. The 
 - External TTS provider workers run in per-character threads behind request/response queues.
 - The Agent ZeroMQ bridge uses background receive threads around synchronous sockets so it works with the Windows Proactor loop.
 - The embedded user-plugin HTTP server runs in its own thread but shares the Agent process.
-- Memory and Agent state are process-local and are accessed through their public HTTP/ZeroMQ contracts, not by importing another process's runtime objects.
+- Memory and Agent own their state in both modes. Callers use service routes and the event bridge.
 
 ## Next
 

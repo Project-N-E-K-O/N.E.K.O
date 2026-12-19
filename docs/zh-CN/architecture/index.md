@@ -1,6 +1,6 @@
 # 架构概览
 
-Project N.E.K.O. 由三个主要 Python 服务进程组成：主服务器拥有 UI 与实时会话；记忆服务器拥有持久记忆；Agent 服务器记录并执行角色派发的任务。HTTP/WebSocket 承载服务和浏览器流量，ZeroMQ 承载 Agent 事件桥。
+Project N.E.K.O. 由三个 Python 服务组成。主服务器负责 UI 和实时会话，记忆服务器负责持久记忆，Agent 服务器记录并执行角色派发的任务。启动器可以合并运行这三个服务，也可以分进程运行。
 
 ## 系统架构图
 
@@ -20,6 +20,8 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
 
 ## 通信图
 
+下图展示多进程模式。[合并模式](/zh-CN/architecture/three-servers)默认在共享事件循环上投递受管内部请求和 Agent 事件。
+
 ```text
 浏览器
   │ HTTP + WebSocket
@@ -34,7 +36,7 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
        PULL :48962 <─────── Agent PUSH      ACK、任务更新、汇报
 ```
 
-三个 ZeroMQ socket 都由主进程 bind；Agent 进程连接对应的镜像 socket。Agent → Main 结果没有 HTTP fallback。
+多进程下，Main 绑定三个 ZeroMQ socket，Agent 连接对应的 socket。合并模式启用事件直连时，Main 保留 PUB 和接收插件消息的 PULL。Agent 汇报没有 HTTP 回退。
 
 ## 关键运行时模式
 
@@ -52,7 +54,7 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
 - 外部 TTS provider worker 运行在逐角色线程中，通过请求/响应队列通信。
 - Agent ZeroMQ bridge 使用后台接收线程包装同步 socket，以兼容 Windows Proactor loop。
 - 内嵌 user-plugin HTTP server 在自己的线程运行，但与 Agent 共用一个进程。
-- Memory 与 Agent 状态都是进程本地状态；其他进程通过公开 HTTP/ZeroMQ 契约访问，而不是 import 对方运行时对象。
+- Memory 与 Agent 在两种模式下都各自管理状态，调用方通过服务路由和事件桥访问。
 
 ## 下一步
 

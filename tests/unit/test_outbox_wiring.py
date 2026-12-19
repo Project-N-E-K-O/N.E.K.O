@@ -1062,7 +1062,7 @@ async def test_lifecycle_recovery_replays_outbox_when_reload_fails(tmp_path, mon
     client_factory = httpx.AsyncClient
     monkeypatch.setattr(
         httpx, "AsyncClient",
-        lambda **kwargs: client_factory(transport=httpx.ASGITransport(app=app), **kwargs),
+        lambda **kwargs: client_factory(**{**kwargs, "transport": httpx.ASGITransport(app=app)}),
     )
     monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
     monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())

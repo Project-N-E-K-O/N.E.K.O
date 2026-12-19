@@ -675,12 +675,15 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(light_sample.locator(".sample-message")).to_have_css("background-color", "rgb(216, 137, 98)")
             expect(page.locator("#theme-preview-dark")).to_be_hidden()
             install = page.locator("#theme-install")
-            install.hover()
-            expect(install).to_have_css("background-color", "rgb(6, 107, 157)")
-            expect(install).to_have_css("color", "rgb(255, 255, 255)")
+            # The lit button comes from the design library: its ink follows the light / dark ground.
+            on_lit = "el => getComputedStyle(el).color === (() => { const p = document.createElement('i');" \
+                " p.style.color = 'var(--nk-on-lit)'; el.before(p); const c = getComputedStyle(p).color; p.remove(); return c; })()"
+            light_ink = install.evaluate("el => getComputedStyle(el).color")
+            assert install.evaluate("el => getComputedStyle(el).backgroundImage").startswith("linear-gradient")
+            page.wait_for_function("(" + on_lit + ")(document.getElementById('theme-install'))")
             page.evaluate("document.documentElement.dataset.theme = 'dark'")
-            expect(install).to_have_css("background-color", "rgb(161, 219, 247)")
-            expect(install).to_have_css("color", "rgb(16, 46, 64)")
+            page.wait_for_function("ink => getComputedStyle(document.getElementById('theme-install')).color !== ink", arg=light_ink)
+            page.wait_for_function("(" + on_lit + ")(document.getElementById('theme-install'))")
             page.evaluate("delete document.documentElement.dataset.theme")
             page.locator("#theme-cancel").click()
             expect(page.locator("#theme-preview")).to_be_hidden()
@@ -881,3 +884,19 @@ def test_host_settings_preview_install_apply_and_reset(
             expect(chat.locator(".chat-body")).to_have_css("backdrop-filter", "none")
             assert panel.bounding_box() == box
             chat.close()
+
+
+def test_theme_settings_title_bar_stays_while_scrolling(page: Page, theme_settings_app):
+    app, _store = theme_settings_app
+    page.set_viewport_size({"width": 720, "height": 240})
+    with _serve_app(app) as origin:
+        page.goto(origin + "/settings/theme-packages")
+        expect(page.locator(".theme-intro")).to_be_visible()
+        top = page.evaluate(
+            """() => {
+                window.scrollTo(0, 120);
+                return [window.scrollY, document.querySelector('.theme-heading').getBoundingClientRect().top];
+            }"""
+        )
+    assert top[0] > 0
+    assert top[1] == 0

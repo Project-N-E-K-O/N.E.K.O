@@ -1,6 +1,6 @@
 # アーキテクチャ概要
 
-Project N.E.K.O. は三つの主要 Python service process で構成されます。Main Server は UI と live session、Memory Server は durable memory、Agent Server はキャラクターが任せたタスクの記録と実行を所有します。HTTP/WebSocket が service/browser traffic を、ZeroMQ が Agent event bridge を運びます。
+Project N.E.K.O. は 3 つの Python サービスで構成されます。Main Server は UI とライブセッション、Memory Server は永続メモリ、Agent Server はキャラクターが任せたタスクの記録と実行を担当します。ランチャーは単一プロセスでも複数プロセスでも起動できます。
 
 ## システム図
 
@@ -20,6 +20,8 @@ Agent process はさらに isolated thread で、`127.0.0.1:48916` に embedded 
 
 ## 通信マップ
 
+以下の図は複数プロセスの場合です。[単一プロセス](/ja/architecture/three-servers)では、管理対象の内部リクエストと Agent イベントは通常、共有イベントループ上で配信されます。
+
 ```text
 Browser
   │ HTTP + WebSocket
@@ -34,7 +36,7 @@ Main Server :48911
        PULL :48962 <─────── Agent PUSH      ACK、task update、報告
 ```
 
-三つの ZeroMQ socket はすべて Main process が bind し、Agent process が対応する mirror socket へ connect します。Agent → Main result に HTTP fallback はありません。
+複数プロセスでは Main が 3 つの ZeroMQ ソケットをバインドし、Agent が接続します。プロセス内でイベントを配信する場合も、Main は PUB とプラグイン用の PULL を維持します。Agent の報告に HTTP フォールバックはありません。
 
 ## 主要な runtime pattern
 
@@ -52,7 +54,7 @@ Text input は `OmniOfflineClient`、audio input は `OmniRealtimeClient` を使
 - 外部 TTS provider worker は character 別 thread で request/response queue を使います。
 - Agent ZeroMQ bridge は synchronous socket を background receive thread で包み、Windows Proactor loop に対応します。
 - Embedded user-plugin HTTP server は独自 thread で動きますが、Agent と process を共有します。
-- Memory/Agent state は process-local です。他 process は相手の runtime object を import せず、公開 HTTP/ZeroMQ contract を使います。
+- どちらのモードでも Memory と Agent はそれぞれの状態を管理します。呼び出し側はサービスのルートとイベントブリッジを使います。
 
 ## 次へ
 

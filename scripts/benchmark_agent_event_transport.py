@@ -1,13 +1,18 @@
 """Synthetic turn-check → ACK round-trip benchmark. No user or model traffic.
 
 Run from the repository root with
-    uv run python -m scripts.benchmark_agent_event_transport --pairs 3 --samples 300
+    uv run python -m scripts.benchmark_agent_event_transport --pairs 6 --samples 500 --json-control
+
+The optional control changes only the in-process copy strategy. Keep the
+payload and immediate ACK identical to the original microbenchmark.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import nullcontext
+from itertools import permutations
 import json
 import math
 import os
@@ -17,7 +22,9 @@ from types import SimpleNamespace
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from main_logic import agent_event_bus as bus
+import orjson
+
+from main_logic import agent_event_bus as bus, agent_event_transport
 from utils.merged_runtime import bind_merged_runtime
 
 
@@ -79,17 +86,32 @@ async def _measure(mode: str, payloads: list[int], samples: int) -> dict[int, li
             await asyncio.gather(main.stop(), agent.stop())
 
 
-async def _run(pairs: int, samples: int) -> None:
+def _json_snapshot(event, wire=None):
+    # The original direct lane encoded and decoded every envelope.
+    return wire if wire is not None else orjson.dumps(event)
+
+
+async def _run(pairs: int, samples: int, json_control: bool = False) -> None:
     if bus.zmq is None:
         raise RuntimeError("This benchmark requires pyzmq")
     modes = ["zmq", "inprocess"]
+    if json_control:
+        modes.append("inprocess-json")
+    orders = list(permutations(modes))
     payloads = [512, 8192, 65536]
     results = {(mode, size): [] for mode in modes for size in payloads}
+    tails = {key: [] for key in results}
     for index in range(pairs):
-        for mode in modes if index % 2 == 0 else reversed(modes):
-            measured = await _measure(mode, payloads, samples)
+        # Balance mode order and rotate sizes so one size is not always last.
+        shift = index % len(payloads)
+        sizes = payloads[shift:] + payloads[:shift]
+        for mode in orders[index % len(orders)]:
+            control = mode == "inprocess-json"
+            with patch.object(agent_event_transport, "_snapshot", _json_snapshot) if control else nullcontext():
+                measured = await _measure("inprocess" if control else mode, sizes, samples)
             for size, times in measured.items():
                 results[mode, size].extend(times)
+                tails[mode, size].append(round(sorted(times)[math.ceil(len(times) * 0.95) - 1], 2))
     print(json.dumps({
         "system": platform.system(),
         "python": platform.python_version(),
@@ -101,6 +123,7 @@ async def _run(pairs: int, samples: int) -> None:
                 "user_text_bytes": size,
                 "samples": len(times),
                 "p50_us": round(median(times), 2),
+                "p95_by_run_us": tails[mode, size],
                 "p95_us": round(sorted(times)[math.ceil(len(times) * 0.95) - 1], 2),
             }
             for (mode, size), times in results.items()
@@ -112,7 +135,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=3)
     parser.add_argument("--samples", type=int, default=300)
+    parser.add_argument("--json-control", action="store_true",
+                        help="Run the old full JSON round trip on the same direct path as a third arm")
     args = parser.parse_args()
     if min(args.pairs, args.samples) < 1:
         parser.error("pairs and samples must be positive")
-    asyncio.run(_run(args.pairs, args.samples))
+    asyncio.run(_run(args.pairs, args.samples, args.json_control))

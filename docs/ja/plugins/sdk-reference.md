@@ -205,6 +205,8 @@ handler は `async def` 関数である必要があります。登録時は呼�
 self.register_static_ui("static")  # <plugin_dir>/static/index.html を配信
 ```
 
+エントリー URL（`/plugin/{plugin_id}/ui` と `/plugin/{plugin_id}/ui/`）は常に `no-store` で返されます。その他のファイル（`/plugin/{plugin_id}/ui/index.html` を直接リクエストした場合を含む）の既定値は `cache_control="no-cache"` です。ブラウザは使用のたびに再検証し、ファイルが変わっていなければホストは `304 Not Modified` を返します（ETag / Last-Modified は更新時刻とサイズから生成）。そのためプラグインを更新すると次回の読み込みから反映されます。（置き換えたファイルのサイズと更新時刻が旧ファイルと同じ場合、たとえば展開ツールが元のタイムスタンプを保持した場合は ETag が変わらず、クライアントは引き続き `304` を受け取ることがあります。その場合はファイルの更新時刻を変えるか、ファイル名を変更してください。）明示的に指定した `cache_control` はそのまま送られます。
+
 #### `include_router(router, *, prefix) -> None`
 
 大規模または機能分割された通常 Plugin を整理するために `PluginRouter` を mount します。

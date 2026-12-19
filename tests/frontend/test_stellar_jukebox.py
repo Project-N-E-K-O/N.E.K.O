@@ -1387,3 +1387,111 @@ def test_jukebox_manager_lists_keep_a_row_in_a_low_window(page: Page, viewport):
     box = page.locator(".sam-btn-export-all").last.bounding_box()
     assert box["y"] + box["height"] <= viewport[1] + 1, box
     assert page.locator(".sam-close-btn").bounding_box()["y"] >= 0
+
+
+HOME_JUKEBOX_HARNESS_HTML = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<link rel="stylesheet" href="/static/css/neko-ui.css">
+<script>window.t = (key, fallback) => (typeof fallback === 'string' ? fallback : key);</script>
+<script src="/static/avatar/avatar-ui-icons.js"></script>
+</head><body class="nk-dialogs">
+<script src="/static/jukebox/jukebox-loader.js"></script>
+</body></html>"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(
+    ("viewport", "beside"),
+    [((1440, 900), True), ((1180, 860), True), ((1000, 860), False)],
+)
+def test_home_jukebox_manager_is_roomy_and_wears_the_window_look(page: Page, viewport, beside: bool):
+    """The manager opened inside the home page: same controls as its own window, never squeezed.
+
+    It stands beside the jukebox while there is room for it, and floats centred at its full
+    size when there is not.
+    """
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_function("() => window.Jukebox?.SongActionManager?.element", timeout=15000)
+    page.wait_for_function(
+        "() => ['jukebox-window-css', 'jukebox-manager-css'].every((id) => document.getElementById(id)?.sheet)"
+    )
+    page.evaluate("() => window.Jukebox.SongActionManager.show()")
+    page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    seen = page.evaluate(
+        """() => {
+            const panel = document.querySelector('.jukebox-sam-panel.nk-jukebox-embed');
+            const box = panel.getBoundingClientRect();
+            const player = document.querySelector('.jukebox-container').getBoundingClientRect();
+            const has = (selector, name) => [...panel.querySelectorAll(selector)].every((el) => el.classList.contains(name));
+            return {
+                width: box.width, left: box.left, right: box.right, height: box.height,
+                player: player.left, view: [innerWidth, innerHeight],
+                secondary: has('.sam-btn-export-all', 'nk-btn--secondary'),
+                danger: has('.sam-btn-song-danger', 'nk-btn--danger'),
+                primary: has('.sam-click-add', 'nk-btn--primary'),
+                closeIcon: Boolean(panel.querySelector('.sam-close-btn > svg[data-nk-icon="x"]')),
+                uploadFirst: panel.querySelector('.sam-footer').firstElementChild.classList.contains('sam-unified-hint'),
+            };
+        }"""
+    )
+    assert seen["secondary"] and seen["danger"] and seen["primary"] and seen["closeIcon"] and seen["uploadFirst"]
+    assert seen["width"] >= 560
+    assert seen["height"] >= min(760, seen["view"][1] - 24) - 1
+    assert seen["left"] >= 0 and seen["right"] <= seen["view"][0]
+    if beside:
+        assert seen["right"] <= seen["player"]
+    else:
+        assert seen["width"] == 680
+        assert abs((seen["left"] + seen["right"]) / 2 - seen["view"][0] / 2) <= 1
+
+
+@pytest.mark.frontend
+def test_home_jukebox_manager_stops_at_its_narrowest_without_sliding(page: Page):
+    """Dragging the left edge past the narrowest width must not push the panel to the right."""
+    page.set_viewport_size({"width": 500, "height": 900})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_function("() => window.Jukebox?.SongActionManager?.element", timeout=15000)
+    page.wait_for_function("() => document.getElementById('jukebox-manager-css')?.sheet")
+    # The panel was built in a small window that has grown since.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.evaluate("""() => {
+        const wrapper = document.querySelector('.jukebox-wrapper');
+        Object.assign(wrapper.style, { left: '920px', top: '20px', right: 'auto', bottom: 'auto' });
+    }""")
+    page.evaluate("() => window.Jukebox.SongActionManager.show()")
+    page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    edges = "() => { const b = document.querySelector('.jukebox-sam-panel').getBoundingClientRect(); return [b.left, b.right]; }"
+    left, right = page.evaluate(edges)
+    page.mouse.move(left + 1, 500)
+    page.mouse.down()
+    page.mouse.move(left + 500, 500, steps=8)
+    page.mouse.up()
+    new_left, new_right = page.evaluate(edges)
+    assert abs(new_right - right) <= 1
+    assert abs((new_right - new_left) - 560) <= 1
+
+
+@pytest.mark.frontend
+def test_home_jukebox_song_list_scrolls_even_without_the_dress_script(page: Page):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.route("**/jukebox-dress.js*", lambda route: route.fulfill(status=404, body="not found"))
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=15000)
+    page.wait_for_function("() => document.getElementById('jukebox-window-css')?.sheet")
+    scrolled = page.evaluate(
+        """() => {
+            const list = document.querySelector('.jukebox-content');
+            const row = document.querySelector('#jukebox-song-list tr');
+            for (let i = 0; i < 60; i += 1) row.parentNode.appendChild(row.cloneNode(true));
+            list.scrollTop = 200;
+            return [Boolean(list.querySelector('.jukebox-table-scroll')), getComputedStyle(list).overflowY, list.scrollTop];
+        }"""
+    )
+    assert scrolled == [False, "auto", 200]

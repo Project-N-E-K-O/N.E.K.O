@@ -11,11 +11,11 @@
 ```text
 主服务器                                      智能体服务器 (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ 喵能力宿主 (nekopower/host/)      │
+│ LLMSessionManager         │  ASGI / HTTP    │ 喵能力宿主 (nekopower/host/)      │
 │  工具：dispatch_task      │ ──────────────> │  ├─ 任务大脑                     │
 │        query_tasks        │ <──── 回执 ──── │  │   台账 · 决策模型             │
 │ cross_server.py           │                 │  ├─ task agent 管理              │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ 能力网关                     │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ 能力网关                     │
 │ pending_agent_callbacks   │ ── 事后检查 ──> │  └─ 权限                         │
 │                           │ <──── 汇报 ──── │ 内嵌插件服务 (:48916)            │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -186,7 +186,7 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 
 ## 汇报回流
 
-每条汇报先写进台账的 outbox，再经 ZeroMQ 发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
+每条汇报先写进台账的 outbox，再经事件桥发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
 
 | outbox 类型 | 含义 | 发送时的事件 |
 |---|---|---|
@@ -218,7 +218,7 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 
 ## 传输映射
 
-HTTP 负责控制和查询，监听 `127.0.0.1:48915`；内嵌插件服务监听 `127.0.0.1:48916`。事件走同步 ZeroMQ socket，在后台线程接收，因此也兼容 Windows Proactor 事件循环。
+[合并模式](/zh-CN/architecture/three-servers)下，内部请求默认直连 ASGI，事件在共享循环上投递。多进程下，控制和查询走 `127.0.0.1:48915` 的 HTTP 服务，事件走下表的 ZeroMQ socket。后台线程负责同步接收，支持 Windows Proactor 事件循环。内嵌插件服务仍在 `127.0.0.1:48916` 监听 HTTP。
 
 | 默认地址 | 模式 | 方向 | 用途 |
 |---|---|---|---|
@@ -256,7 +256,7 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 |---|---|
 | 任务工具和处理函数 | `main_logic/core/tool_calling.py`、`config/prompts/prompts_task_tools.py` |
 | 轮次结束时触发事后检查 | `main_logic/cross_server.py` |
-| ZeroMQ 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
+| 事件 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
 | 派发、查询、事后检查 | `nekopower/host/task_brain.py` |
 | 插件筛选和决策模型 | `nekopower/host/selection.py`、`decision.py` |
 | 台账、outbox、汇报、等级成长 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |

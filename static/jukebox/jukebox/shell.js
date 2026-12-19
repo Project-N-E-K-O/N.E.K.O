@@ -419,7 +419,8 @@ Object.assign(window.Jukebox, {
     Jukebox.loadPlaybackPreferences();
 
     const wrapper = document.createElement('div');
-    wrapper.className = 'jukebox-wrapper';
+    // 独立窗口的样式类挂在 body 上；开在首页里时挂在这块面板自己身上（jukebox_window.css 两种都认）
+    wrapper.className = window.__NEKO_JUKEBOX_STANDALONE__ ? 'jukebox-wrapper' : 'jukebox-wrapper nk-jukebox-window';
 
     const sidePanel = Jukebox.SongActionManager.create();
 
@@ -575,6 +576,11 @@ Object.assign(window.Jukebox, {
       Jukebox.setupTooltip(sortLockButton, () => Jukebox.getSongSortLockTooltip());
     }
     Jukebox.updateSongSortLockControls(jukeboxContainer);
+
+    // 独立窗口在自己的模板里做这一步（要等样式表挪好位置），首页里就在这里做
+    if (!window.__NEKO_JUKEBOX_STANDALONE__ && window.NekoJukeboxDress) {
+      window.NekoJukeboxDress.apply(jukeboxContainer);
+    }
 
     // Standalone 点歌台的桌面端拖拽/缩放统一交给 static/jukebox/jukebox-standalone.js，
     // 避免在 open() 首帧先写入旧的 app-region 热区，导致标题按钮命中缓存异常。
@@ -875,7 +881,6 @@ Object.assign(window.Jukebox, {
     const handles = panel.querySelectorAll('.sam-resize-handle');
     if (!handles.length) return;
 
-    const MIN_WIDTH = 420;
     const MIN_HEIGHT = 360;
     const VIEWPORT_MARGIN = 12;
 
@@ -891,6 +896,8 @@ Object.assign(window.Jukebox, {
       const rect = panel.getBoundingClientRect();
       const startLeft = rect.left;
       const startTop = rect.top;
+      // 和 jukebox_manager.css 里的 min-width 一致；每次按下时算，窗口大小可能已经变过
+      const MIN_WIDTH = Math.min(560, window.innerWidth - VIEWPORT_MARGIN * 2);
       const maxWidth = Math.max(MIN_WIDTH, window.innerWidth - VIEWPORT_MARGIN);
       const maxHeight = Math.max(MIN_HEIGHT, window.innerHeight - VIEWPORT_MARGIN);
 

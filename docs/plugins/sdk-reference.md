@@ -215,6 +215,8 @@ Register a static web UI directory for this plugin.
 self.register_static_ui("static")  # serves <plugin_dir>/static/index.html
 ```
 
+The entry URL (`/plugin/{plugin_id}/ui` and `/plugin/{plugin_id}/ui/`) is always served with `no-store`. Every other file, including a direct request for `/plugin/{plugin_id}/ui/index.html`, defaults to `cache_control="no-cache"`: the browser revalidates them on each use and the host answers `304 Not Modified` while a file is unchanged (ETag / Last-Modified derived from mtime and size), so an updated plugin takes effect on the next load. (If a replaced file keeps both the old size and the old modification time, for example when an unpacker preserves timestamps, its ETag does not change and clients may still get `304`; touch the file or change its name.) An explicit `cache_control` value is sent as-is.
+
 #### `include_router(router, *, prefix) -> None`
 
 Mount a `PluginRouter` to organize a large or feature-split normal plugin.
