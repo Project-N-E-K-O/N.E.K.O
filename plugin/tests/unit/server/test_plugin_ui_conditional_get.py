@@ -315,6 +315,12 @@ def test_repeated_if_none_match_fields_are_combined(plugin_env) -> None:
         ({"if-modified-since": "Sunday, 31-Dec-23 23:59:59 GMT"}, False),
         # A date later than the server clock is invalid and ignored.
         ({"if-modified-since": "Fri, 01 Jan 2100 00:00:00 GMT"}, False),
+        # Numeric offsets convert to UTC: 01:00 +0100 == 00:00 GMT; 00:30 +0100 is earlier.
+        ({"if-modified-since": "Mon, 01 Jan 2024 01:00:00 +0100"}, True),
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:30:00 +0100"}, False),
+        # Dates beyond datetime's range must not raise.
+        ({"if-modified-since": "Fri, 31 Dec 9999 23:59:59 -0100"}, False),
+        ({"if-modified-since": "Mon, 01 Jan 0001 00:00:00 +0100"}, False),
     ],
 )
 def test_is_not_modified(request_headers: dict[str, str], expected: bool) -> None:

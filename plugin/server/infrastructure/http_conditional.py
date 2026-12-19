@@ -13,7 +13,6 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_tz
 
-
 from fastapi import Request
 from fastapi.responses import Response
 
@@ -67,10 +66,11 @@ def _parse_http_date(value: str) -> datetime | None:
     # asctime() dates carry no zone; HTTP dates are always UTC (RFC 9110 5.6.7).
     offset = parsed[9] or 0
     try:
-        naive = datetime(*parsed[:6])
+        return datetime(*parsed[:6], tzinfo=timezone.utc) - timedelta(seconds=offset)
     except (TypeError, ValueError, OverflowError):
+        # Out-of-range fields or an offset pushing the date past datetime's
+        # range: treat as not a valid HTTP date.
         return None
-    return naive.replace(tzinfo=timezone.utc) - timedelta(seconds=offset)
 
 
 def _not_modified_since(if_modified_since: str, last_modified: str | None) -> bool:
