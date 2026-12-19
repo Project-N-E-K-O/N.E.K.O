@@ -111,8 +111,8 @@
 }
 
 :root .neko-social-embed-close svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;   /* 窗口钮图标统一 16px（登记表 x） */
+  height: 16px;
   display: block;
   pointer-events: none;
 }

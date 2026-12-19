@@ -6722,7 +6722,7 @@ describe('App', () => {
     expect(onComposerRemoveAttachment).toHaveBeenCalledWith('img-1');
   });
 
-  it('renders a single CSS-drawn remove icon for full chat attachments', () => {
+  it('renders a single shared remove icon for full chat attachments', () => {
     const { container } = render(
       <App
         chatSurfaceMode="full"
@@ -6734,7 +6734,9 @@ describe('App', () => {
 
     const removeButton = screen.getByRole('button', { name: 'Remove image: Screenshot 1' });
     expect(removeButton.textContent).toBe('');
-    expect(removeButton.childElementCount).toBe(0);
+    // 叉是登记表的 x 图标，只有这一个
+    expect(removeButton.childElementCount).toBe(1);
+    expect(removeButton.querySelector(':scope > svg.nk-icon[data-nk-icon="x"]')).not.toBeNull();
     expect(container.querySelector('.composer-panel > .composer-attachments')).not.toBeNull();
   });
 

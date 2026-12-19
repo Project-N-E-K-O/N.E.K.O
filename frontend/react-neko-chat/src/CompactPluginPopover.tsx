@@ -297,6 +297,7 @@ export function CompactPluginPopoverContent({
               >
                 <NekoIcon
                   name={resolveQuickActionIcon(action.icon)}
+                  entry
                   className="compact-tool-pop-cell-icon compact-plugin-qa-icon"
                 />
                 <span className="compact-tool-pop-cell-label">{action.name}</span>

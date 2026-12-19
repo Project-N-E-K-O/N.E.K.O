@@ -76,7 +76,7 @@
           @click.stop="$emit('open-ui', availableUiAction)"
         >
           <span>{{ t('plugins.ui.open') }}</span>
-          <ArrowRight class="plugin-ui-action__arrow" aria-hidden="true" />
+          <ChevRightIcon class="plugin-ui-action__arrow" aria-hidden="true" />
         </el-button>
       </footer>
     </div>
@@ -86,7 +86,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowRight } from '@element-plus/icons-vue'
+import { iconChevRight } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import StatusIndicator from '@/components/common/StatusIndicator.vue'
 import PluginAutoStartBadge from './PluginAutoStartBadge.vue'
 import PluginCardMotif from './PluginCardMotif.vue'
@@ -99,6 +100,7 @@ import { resolvePluginDisplayText } from '@/utils/pluginDisplay'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 import { isPartlyUnconfirmed } from '@/utils/pluginCapabilities'
 import type { PluginListAction, PluginMeta, PluginInstallSourceDetailMarket } from '@/types/api'
+const ChevRightIcon = nekoElIcon(iconChevRight)
 
 interface Props {
   plugin: PluginMeta & { status?: string; enabled?: boolean; autoStart?: boolean; type?: string }

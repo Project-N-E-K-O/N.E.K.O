@@ -4479,13 +4479,18 @@ export function init(): void {
                 subEl.className = 'neko-mic-action-sub-label';
                 subEl.textContent = subLabel == null ? '' : String(subLabel);
                 Object.assign(subEl.style, { display: 'block', maxWidth: '100%', fontSize: '11px', color: 'var(--neko-popup-text-sub)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
-                // Match settings menu chevron (Chat Settings / Animation / Advanced).
-                var arrow = document.createElement('span');
-                arrow.textContent = '\u203A';
+                // 行尾的小箭头：和设置窗口里去别处的那几行同一个图标（登记表的 chev-right，16px）。没有登记表时退回字符 ›
+                var arrow;
+                if (window.NekoIcons) {
+                    arrow = window.NekoIcons.create('chev-right', { className: 'nk-icon--sm' });
+                } else {
+                    arrow = document.createElement('span');
+                    arrow.textContent = '\u203A';
+                    arrow.style.fontSize = '16px';
+                    arrow.style.lineHeight = '1';
+                }
                 Object.assign(arrow.style, {
-                    fontSize: '16px',
                     color: 'var(--neko-popup-text-sub, #999)',
-                    lineHeight: '1',
                     flexShrink: '0'
                 });
                 textWrap.appendChild(labelEl);

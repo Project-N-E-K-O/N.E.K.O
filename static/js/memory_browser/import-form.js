@@ -4,15 +4,12 @@
 
     function createMemoryBrowserImportForm({
         window = root, document = window.document, getCurrentCatName, syncVisitMemoryTrigger, translate, setElementText, importExternalMemory,
+        memoryIcon,
     }) {
         // 「导入外部记忆」面板：来源格式那个下拉（样式库的工厂建的），选中的是什么问它要
         let externalImportFormat = null;
         // 按钮左边那一行现在写的是不是过程和结果；不是的时候写的是提示（还没选文件、点了以后会先给你看）
         let externalImportStatusKind = '';
-        const EXTERNAL_IMPORT_FILE_ICON = [
-            'M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5v-15ZM5 19.5A1.5 1.5 0 0 0 6.5 21H19',
-            'M12 7.5c.3 1.6 1.2 2.5 2.8 2.8-1.6.3-2.5 1.2-2.8 2.8-.3-1.6-1.2-2.5-2.8-2.8 1.6-.3 2.5-1.2 2.8-2.8Z'
-        ];
 
         function setExternalImportStatus(message, kind) {
             const status = document.getElementById('external-memory-import-status');
@@ -49,15 +46,7 @@
             list.textContent = '';
             files.forEach(function (file) {
                 const row = document.createElement('li');
-                const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-                icon.setAttribute('class', 'nk-icon');
-                icon.setAttribute('viewBox', '0 0 24 24');
-                icon.setAttribute('aria-hidden', 'true');
-                EXTERNAL_IMPORT_FILE_ICON.forEach(function (d) {
-                    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                    path.setAttribute('d', d);
-                    icon.appendChild(path);
-                });
+                const icon = memoryIcon('file');
                 const name = document.createElement('span');
                 name.className = 'memory-import-file-name';
                 name.textContent = file.name;

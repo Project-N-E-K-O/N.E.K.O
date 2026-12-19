@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import MessageImageBlock from './MessageImageBlock';
 import { usePowerDetailOpener, type OpenPowerDetailHandler } from './PowerDetailContext';
 import type { ChatMessage, PowerDetailRef, TaskOutcomeBlock as TaskOutcomeBlockData } from './message-schema';
@@ -192,13 +193,14 @@ export default function TaskOutcomeBlock({
               <button
                 key={`${artifact.url}-${index}`}
                 type="button"
-                className="task-outcome-artifact-file"
+                className="task-outcome-artifact-file has-trailing-icon"
                 disabled={!interactive || !openPowerDetail}
                 data-compact-history-ignore-selection="true"
                 {...hit(`artifact-${index}`)}
                 onClick={() => openDetail('artifacts')}
               >
-                {artifact.caption || artifact.url} ↗
+                <span>{artifact.caption || artifact.url}</span>
+                <NekoIcon name="external" className="chat-trailing-icon" />
               </button>
             )
           ))}
@@ -229,14 +231,15 @@ export default function TaskOutcomeBlock({
       <footer className="task-outcome-footer">
         <button
           type="button"
-          className="task-outcome-detail-button"
+          className="task-outcome-detail-button has-trailing-icon"
           disabled={!interactive || !openPowerDetail}
           data-task-outcome-open-detail="true"
           data-compact-history-ignore-selection="true"
           {...hit('open-detail')}
           onClick={() => openDetail(defaultDetailTab)}
         >
-          {detailButtonLabel} ↗
+          <span>{detailButtonLabel}</span>
+          <NekoIcon name="external" className="chat-trailing-icon" />
         </button>
       </footer>
     </section>

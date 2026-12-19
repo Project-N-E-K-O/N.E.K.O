@@ -10,11 +10,6 @@
         // 这里只管窗里面：左栏目录换页、重画时留住焦点、左栏底下浮起来的小张、她的小圆像、空着时的样子。
         // 「口癖压制」「已放行」两页的内容在 memory_habitual_phrases.js，经 window.nekoMemorySheet 用同一套。
         const MEMORY_SHEET_NARROW_QUERY = '(max-width: 1079px)';
-        const MEMORY_SHEET_ICONS = {
-            flag: ['M7 20.5V3.8', 'M7 4.6l10.2 3.9L7 12.4'],
-            next: ['m9 6 6 6-6 6']
-        };
-
         function memorySheetElement(tag, className, text) {
             const el = document.createElement(tag);
             if (className) el.className = className;
@@ -22,18 +17,22 @@
             return el;
         }
 
-        function memorySheetIcon(name) {
-            const ns = 'http://www.w3.org/2000/svg';
-            const svg = document.createElementNS(ns, 'svg');
+        // 这一页的图标都从图标登记表（static/avatar/avatar-ui-icons.js）拿。登记表还没加载时先放一个占位，
+        // 登记表加载完会自己填（NekoIcons.hydrate）
+        function memoryIcon(name, className) {
+            if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+                return window.NekoIcons.create(name, className ? { className: className } : undefined);
+            }
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('viewBox', '0 0 24 24');
-            svg.setAttribute('class', 'nk-icon nk-icon--sm');
+            svg.setAttribute('class', 'nk-icon' + (className ? ' ' + className : ''));
             svg.setAttribute('aria-hidden', 'true');
-            MEMORY_SHEET_ICONS[name].forEach(function (d) {
-                const path = document.createElementNS(ns, 'path');
-                path.setAttribute('d', d);
-                svg.appendChild(path);
-            });
+            svg.setAttribute('data-nk-icon', name);
             return svg;
+        }
+
+        function memorySheetIcon(name) {
+            return memoryIcon(name, 'nk-icon--sm');
         }
 
         function memorySheetButton(variant, label, focusKey, onClick) {
@@ -254,7 +253,7 @@
         }
 
         return {
-            memorySheetElement, memorySheetIcon, memorySheetButton, formatMemorySheetTime,
+            memoryIcon, memorySheetElement, memorySheetIcon, memorySheetButton, formatMemorySheetTime,
             focusMemorySheet, repaintMemorySheet, fillMemorySheetBlank, initMemorySheet,
         };
     }

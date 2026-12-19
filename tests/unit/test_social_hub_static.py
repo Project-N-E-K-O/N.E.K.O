@@ -256,13 +256,15 @@ def test_social_hub_renders_own_community_identity_and_presence_picker():
     assert ".neko-social-hub-presence-menu" in styles
     assert "neko-social-hub-self-title-row" in source
     assert "titleRow.appendChild(toggle)" in source
-    assert "document.createElementNS('http://www.w3.org/2000/svg', 'svg')" in source
-    assert "arrow.setAttribute('aria-hidden', 'true')" in source
-    assert "arrowPath.setAttribute('d', 'M3 6 L8 11 L13 6')" in source
+    # The presence arrow is the shared icon-registry chev-down (aria-hidden comes from the registry / fallback).
+    assert "toggle.appendChild(hubIcon('chev-down', 'nk-icon--xs neko-social-hub-presence-arrow'))" in source
+    assert "svg.setAttribute('aria-hidden', 'true')" in source
     assert ".neko-social-hub-self-title-row" in styles
-    assert ".neko-social-hub-presence-arrow path" in styles
+    assert ".neko-social-hub-presence-arrow {" in styles
     assert ".neko-social-hub-presence-toggle" in styles
-    assert "transform: translateY(-4px)" in styles
+    # The registry arrow is drawn centred in its box, so the toggle no longer needs a hand-tuned optical nudge.
+    toggle_rule = styles[styles.index(".neko-social-hub-presence-toggle {"):]
+    assert "translateY" not in toggle_rule[:toggle_rule.index("}")]
     assert ".neko-social-hub-presence-picker.is-open .neko-social-hub-presence-arrow" not in styles
     assert ".neko-social-hub-status-dot.away" in styles
     assert ".neko-social-hub-status-dot.invisible" in styles

@@ -40,7 +40,7 @@
       <span class="focus-bar__title" :title="pluginDisplayText.name">{{ pluginDisplayText.name }}</span>
       <el-button
         size="small"
-        :icon="ScaleToOriginal"
+        :icon="ShrinkIcon"
         :title="t('plugins.ui.exitFocusHint')"
         data-testid="focus-exit"
         @click="focusRequested = false"
@@ -54,7 +54,7 @@
       <!-- Which side comes first is known once the plugin's pages and whether it runs are: the bar
            is there already, and neither side shows only to be taken away again. -->
       <p v-else-if="!side" class="plugin-detail__wait" role="status" data-testid="surfaces-loading">
-        <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
+        <el-icon class="is-loading" aria-hidden="true"><SpinnerIcon /></el-icon>
         <span>{{ t(plugin ? 'plugins.ui.loading' : 'common.loading') }}</span>
       </p>
 
@@ -236,7 +236,8 @@ import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, provide,
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useResizeObserver } from '@vueuse/core'
-import { Loading, ScaleToOriginal } from '@element-plus/icons-vue'
+import { iconShrink, iconSpinner } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
@@ -272,6 +273,8 @@ import {
   pickPrimaryPanelSurface,
   renderablePanelSurfaces as selectRenderablePanelSurfaces,
 } from '@/utils/pluginSurfaces'
+const ShrinkIcon = nekoElIcon(iconShrink)
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 /** How long opening the page waits to hear whether the plugin runs (which side comes first). */
 const LANDING_WAIT_MS = 1500

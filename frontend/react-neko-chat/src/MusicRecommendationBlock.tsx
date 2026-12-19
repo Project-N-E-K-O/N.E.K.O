@@ -1,7 +1,7 @@
 import { useRecommendationExposure } from './useRecommendationExposure';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { i18n } from './i18n';
-import RecommendationIcon from './RecommendationIcon';
+import { NekoIcon } from './NekoIcon';
 import type { ChatMessage, MessageAction, MessageBlock } from './message-schema';
 
 type MusicBlock = Extract<MessageBlock, { type: 'music_recommendation' }>;
@@ -52,7 +52,7 @@ export default function MusicRecommendationBlock({ block, message, interactive, 
       {presentation === 'card' ? <img src={block.track.cover || fallbackCover} alt="" loading="lazy" referrerPolicy="no-referrer"
         onError={event => { if (!event.currentTarget.src.endsWith(fallbackCover)) event.currentTarget.src = fallbackCover; }} /> : ['pending', 'saving'].includes(block.state) ? (
         <span className="music-recommendation-icon neko-recommendation-icon" aria-hidden="true">
-          <RecommendationIcon kind="music" />
+          <NekoIcon name="music" className="recommendation-neko-artwork" />
         </span>
       ) : null}
       <div>{presentation === 'card' ? <div className="music-recommendation-label">{i18n('music.recommendation.title', 'Music recommendation')}</div> : null}
@@ -62,11 +62,11 @@ export default function MusicRecommendationBlock({ block, message, interactive, 
     <div role="status">{block.error ? i18n('music.recommendation.saveFailed', 'Could not save your choice. Please try again.') : status}</div>
     {interactive && block.state === 'pending' ? <div className="message-block-buttons">
       <button type="button" className="message-action-button variant-primary" onClick={() => choose('accepted')}>
-        <svg className="music-recommendation-btn-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8 3 3 6-6" /></svg>
+        <NekoIcon name="check" className="music-recommendation-btn-icon" />
         <span>{i18n('music.recommendation.accept', 'Listen')}</span>
       </button>
       <button type="button" className="message-action-button variant-secondary" onClick={() => choose('skipped')}>
-        <svg className="music-recommendation-btn-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m5 5 6 6m0-6-6 6" /></svg>
+        <NekoIcon name="x" className="music-recommendation-btn-icon" />
         <span>{i18n('music.recommendation.skip', 'Not now')}</span>
       </button>
     </div> : null}

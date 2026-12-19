@@ -3,8 +3,9 @@
     <p class="authoring-guide__summary">{{ fill(page.summary) }}</p>
     <details class="authoring-guide__details" :open="open">
       <summary>
-        <el-icon aria-hidden="true"><Reading /></el-icon>
+        <el-icon aria-hidden="true"><HelpIcon /></el-icon>
         <span>{{ guide.labels.guide }}</span>
+        <NekoIcon :icon="iconChevDown" class="fold-chev" />
       </summary>
       <div class="authoring-guide__body">
         <section v-for="section in page.sections" :key="section.title" class="authoring-guide__section">
@@ -38,11 +39,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Reading } from '@element-plus/icons-vue'
+import { iconChevDown, iconHelp } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringGuideCommand from '@/components/authoring/AuthoringGuideCommand.vue'
 import { fillGuide, publishGuide, type GuideNoteId, type GuideParams } from '@/components/authoring/publishGuide'
 import type { PublishPageId } from '@/components/authoring/publishFlow'
 import { openExternalUrl } from '@/utils/openExternal'
+const HelpIcon = nekoElIcon(iconHelp)
 
 /**
  * The beginner guide of one publish page: a summary that is always shown, and
@@ -106,20 +110,18 @@ function unsafeNote(id: GuideNoteId | undefined) {
   display: none;
 }
 
-.authoring-guide__details > summary::after {
-  content: '';
-  margin-inline-start: auto;
-  width: 6px;
-  height: 6px;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.authoring-guide__details > summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  margin-inline-start: auto;
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.authoring-guide__details[open] > summary::after {
-  transform: rotate(45deg);
+.authoring-guide__details[open] > summary > .fold-chev {
+  transform: none;
 }
 
 .authoring-guide__details > summary:hover {
@@ -189,7 +191,7 @@ function unsafeNote(id: GuideNoteId | undefined) {
 
 @media (prefers-reduced-motion: reduce) {
   .authoring-guide__details > summary,
-  .authoring-guide__details > summary::after {
+  .authoring-guide__details > summary > .fold-chev {
     transition: none;
   }
 }

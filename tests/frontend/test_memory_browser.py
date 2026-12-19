@@ -10781,7 +10781,7 @@ def test_memory_browser_export_icon_stands_still_with_reduced_motion(
         name = trigger.evaluate(
             """button => {
                 button.dataset.exportState = 'pending';
-                return getComputedStyle(button, '::before').animationName;
+                return getComputedStyle(button.querySelector('[data-export-icon="pending"]')).animationName;
             }"""
         )
         assert (name != "none") is turning, (motion, name)

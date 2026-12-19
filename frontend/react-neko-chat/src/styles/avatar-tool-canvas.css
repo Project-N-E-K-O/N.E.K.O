@@ -120,27 +120,10 @@
   line-height: 1;
 }
 
-.avatar-tool-interaction-add button svg,
-.avatar-tool-interaction-node-icon svg {
-  width: 14px;
-  height: 14px;
-  overflow: visible;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-}
-
-.avatar-tool-interaction-add button svg path:first-child,
-.avatar-tool-interaction-node-icon svg path:first-child {
-  fill: currentColor;
-  stroke: currentColor;
-}
-
-.avatar-tool-interaction-add button svg circle,
-.avatar-tool-interaction-node-icon svg circle {
-  fill: none;
+.avatar-tool-interaction-kind-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-preset-picker {
@@ -169,14 +152,10 @@
   line-height: 1;
 }
 
-.avatar-tool-preset-trigger svg {
+.avatar-tool-preset-icon {
+  display: block;
   width: 16px;
   height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.6;
 }
 
 .avatar-tool-preset-trigger[aria-expanded="true"] {
@@ -302,7 +281,7 @@
   background: var(--nk-surface-sunken);
 }
 
-.avatar-tool-preset-guide-images > span:not(.avatar-tool-preset-guide-repeat) {
+.avatar-tool-preset-guide-images > span {
   display: inline-flex;
   align-items: center;
   gap: var(--nk-s-2);
@@ -316,9 +295,10 @@
 
 .avatar-tool-preset-guide-arrow,
 .avatar-tool-preset-guide-repeat {
+  display: block;
+  width: 16px;
+  height: 16px;
   color: var(--nk-primary-ink);
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
 }
 
 .avatar-tool-preset-guide-flow {
@@ -378,15 +358,10 @@
   cursor: pointer;
 }
 
-.avatar-tool-edge-style svg {
+.avatar-tool-edge-style-icon {
+  display: block;
   width: 20px;
-  height: 14px;
-  overflow: visible;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
+  height: 20px;
 }
 
 /* ---------- 画布节点 ---------- */
@@ -648,6 +623,12 @@
   font-size: var(--nk-fs-xl);
 }
 
+.avatar-tool-initial-image-placeholder {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
 .avatar-tool-initial-image-preview img {
   display: block;
   width: 100%;
@@ -785,13 +766,9 @@
 }
 
 .avatar-tool-overview-map-icon {
+  display: block;
   width: 16px;
   height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.5;
 }
 
 .avatar-tool-overview-position-trigger,
@@ -845,10 +822,9 @@
 }
 
 .avatar-tool-overview-collapse-icon {
-  width: 10px;
-  height: 2px;
-  border-radius: var(--nk-r-pill);
-  background: currentColor;
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-overview-open {
@@ -938,28 +914,16 @@
 }
 
 .avatar-tool-overview-position-icon {
-  position: relative;
   display: block;
-  width: 16px;
-  height: 12px;
-  box-sizing: border-box;
-  border: 1px solid currentColor;
-  border-radius: 3px;
+  width: 20px;
+  height: 20px;
   opacity: 0.78;
 }
 
-.avatar-tool-overview-position-icon > span {
-  position: absolute;
-  width: 5px;
-  height: 4px;
-  border-radius: 1px;
-  background: currentColor;
-}
-
-.avatar-tool-overview-position-icon.is-top-left > span { left: 2px; top: 2px; }
-.avatar-tool-overview-position-icon.is-top-right > span { right: 2px; top: 2px; }
-.avatar-tool-overview-position-icon.is-bottom-left > span { left: 2px; bottom: 2px; }
-.avatar-tool-overview-position-icon.is-bottom-right > span { right: 2px; bottom: 2px; }
+/* 登记表 dock-corner 画的是左上角，另外三个角翻过去 */
+.avatar-tool-overview-position-icon.is-top-right { transform: scaleX(-1); }
+.avatar-tool-overview-position-icon.is-bottom-left { transform: scaleY(-1); }
+.avatar-tool-overview-position-icon.is-bottom-right { transform: scale(-1, -1); }
 
 .avatar-tool-workspace-empty {
   position: absolute;

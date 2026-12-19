@@ -58,6 +58,10 @@ export function initMinimizedMessageView(): void {
         const copy = frame.querySelector<HTMLElement>('.neko-minimized-message-copy')!;
         const textBlock = copy.firstElementChild as HTMLElement;
         const close = frame.querySelector<HTMLButtonElement>('.neko-minimized-message-close')!;
+        // 关闭叉走图标登记表（x）；登记表没加载时由样式表里的蒙版画（见 minimized-chat-message.css）
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            close.appendChild(window.NekoIcons.create('x'));
+        }
         let messageKey: string | undefined;
         let lastTasksSignature = '';
         let visibilityAnimation: Animation | undefined;
@@ -171,7 +175,13 @@ export function initMinimizedMessageView(): void {
                         detailBtn.type = 'button';
                         detailBtn.className = 'neko-minimized-task-btn';
                         detailBtn.dataset.previewAction = 'open_power_detail';
-                        detailBtn.textContent = (labels.detailLabel || '详文') + ' ↗';
+                        // 行尾「去外面看」的记号走图标登记表（external）；登记表没加载时退回字符
+                        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+                            detailBtn.textContent = labels.detailLabel || '详文';
+                            detailBtn.appendChild(window.NekoIcons.create('external', { className: 'nk-icon--xs' }));
+                        } else {
+                            detailBtn.textContent = (labels.detailLabel || '详文') + ' ↗';
+                        }
                         detailBtn.addEventListener('click', event => {
                             event.stopPropagation();
                             emitAction({ kind: 'open_power_detail', detailRef });

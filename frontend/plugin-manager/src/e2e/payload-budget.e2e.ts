@@ -106,7 +106,17 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // #4827 (TitlebarPower refresh guard), and #4830 (~998.3 KB JS / ~136.6 KB
   // CSS measured), while RemoteUnlockCard, ChannelsTab, SettingChangesTab,
   // AskBox, RuntimeScheduler, DeveloperAdvisoryList, and the authoring
-  // dependency page stay lazy-loaded.
+  // dependency page stay lazy-loaded. The stylesheet budget is raised to
+  // 140_000 (+2.0 KB) with the shared icon registry (static/avatar/
+  // avatar-ui-icons.js, read at build time into virtual:neko-icons and drawn by
+  // NekoIcon.vue): measured before / after, entry 38_710 / 39_025 JS and
+  // 58_590 / 61_343 CSS, whole route 1_000_655 / 986_036 JS (-14.6 KB: the
+  // @element-plus/icons-vue components gone, each icon carried by the chunk of
+  // the file drawing it) and 136_604 / 138_789 CSS (+2.2 KB: the base .nk-icon
+  // rules and the entry icon's two layers, cut-paper and line, which the
+  // sidebar's entry icons need on the first screen). The icon motion section
+  // of neko-ui.css (~10.7 KB) waits for the first pointer move or key press
+  // (src/main.ts) and stays off the first screen.
   expect(scriptBytes).toBeLessThan(1_005_000)
-  expect(stylesheetBytes).toBeLessThan(138_000)
+  expect(stylesheetBytes).toBeLessThan(140_000)
 })

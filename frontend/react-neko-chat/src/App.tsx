@@ -159,7 +159,9 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
     send,
   });
   // The control stays hidden until the host provides a send path.
-  const audioMessageControl = send && target ? <AudioMessageComposer composer={audioComposer} /> : null;
+  const audioMessageControl = send && target
+    ? <AudioMessageComposer composer={audioComposer} entryMic={props.chatSurfaceMode === 'full'} />
+    : null;
   const surfaceProps = { ...props, composerDisabled: !!props.composerDisabled || audioComposer.active,
     audioMessageControl, audioMessageActive: audioComposer.active,
   };
@@ -601,7 +603,9 @@ const StoreSurfaceDispatcher = memo(function StoreSurfaceDispatcher({
     disabled: dispatch.composerDisabled || dispatch.composerHidden || audioGuideLocked,
     send,
   });
-  const audioMessageControl = send && target ? <AudioMessageComposer composer={audioComposer} /> : null;
+  const audioMessageControl = send && target
+    ? <AudioMessageComposer composer={audioComposer} entryMic={dispatch.isFull} />
+    : null;
   const onAudioMessageActiveChange = dispatch.onAudioMessageActiveChange;
   useEffect(() => {
     onAudioMessageActiveChange?.(audioComposer.active, audioComposer.phase);
@@ -1924,7 +1928,9 @@ function CompactChatApp(props: CompactChatAppProps) {
                   onComposerRemoveAttachment?.(attachment.id);
                 }
               }}
-            />
+            >
+              <NekoIcon name="x" className="composer-attachment-remove-icon" />
+            </button>
           </figure>
         ))}
       </div>

@@ -1,4 +1,5 @@
 import type { CaptureProvider, CaptureSource } from './desktop-capture-provider';
+import type { NekoIconsApi } from '../foundation/neko-icons-types';
 
 export type MicLeaseOwner = 'none' | 'game' | 'core';
 export type VoiceInputState =
@@ -301,6 +302,7 @@ interface CaptureHost extends CaptureControls {
         observePopupLayout?(popup: HTMLElement, update: () => void, options: { anchors: Element[] }): MicPopupLayout;
     };
     NekoUI: CaptureUI;
+    NekoIcons?: NekoIconsApi;
     nekoFramePacing?: { requestPacedFrame(callback: () => void): () => void };
     nekoLocalMutationSecurity?: {
         refreshToken?(): Promise<unknown>;

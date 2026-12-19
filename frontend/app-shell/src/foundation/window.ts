@@ -7,6 +7,7 @@ import type { MirrorGlobals, MirrorHost } from './messaging-types';
 import type { TerminalGlobals, WindowTable } from './terminal-types';
 import type { GameGlobals } from './game-route-types';
 import type { WidgetGlobals, Telemetry } from './widget-types';
+import type { NekoIconsApi } from './neko-icons-types';
 
 export type TranslationParams = Record<string, unknown> & { defaultValue?: string };
 export interface CharacterConfig { lanlan_name: string }
@@ -105,6 +106,7 @@ interface FoundationGlobals extends SessionGlobals, GameGlobals, TerminalGlobals
     __NEKO_DESKTOP_RUNTIME__?: { isLinuxX11?: boolean };
     opener: Window | null;
     CustomEvent: typeof CustomEvent;
+    NekoIcons?: NekoIconsApi;
     lanlan_config?: CharacterConfig;
     pageConfigReady?: Promise<unknown>;
     startPageConfigLoad?(): void;

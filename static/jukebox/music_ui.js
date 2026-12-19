@@ -94,19 +94,42 @@
         musicBar.classList.add(`is-${state}`);
     };
 
+    // 图标统一走登记表（window.NekoIcons，static/avatar/avatar-ui-icons.js）。聊天窗页面里登记表比这个脚本晚加载，
+    // 所以每次用到时现取路径（下面是 getter），不在加载时取。
+    // 尺寸写在 music_ui.css（.music-bar-play / .music-bar-volume-btn / .music-bar-close 的 svg）：播放、暂停、关闭 14px，音量三态 15px。
+    // 14px 的几颗带样式库 nk-icon--xs（线画到 2 格），不自己写线宽
+    const MUSIC_UI_XS_ICONS = new Set(['media-play', 'media-pause', 'x']);
+    const musicUiIconSvg = (name) => {
+        const icons = window.NekoIcons;
+        const inner = icons && typeof icons.path === 'function' ? icons.path(name) : '';
+        const cls = MUSIC_UI_XS_ICONS.has(name) ? 'nk-icon nk-icon--xs' : 'nk-icon';
+        return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-nk-icon="${name}">${inner}</svg>`;
+    };
+    // 换状态：按钮里已经有登记表的 <svg> 就原地换（NekoIcons.set），没有就整颗重写
+    const setMusicButtonIcon = (button, name) => {
+        if (!button) return;
+        const svg = button.querySelector('svg.nk-icon[data-nk-icon]');
+        const icons = window.NekoIcons;
+        if (svg && icons && typeof icons.set === 'function') {
+            if (svg.getAttribute('data-nk-icon') !== name || !svg.childElementCount) icons.set(svg, name);
+            svg.classList.toggle('nk-icon--xs', MUSIC_UI_XS_ICONS.has(name));
+            return;
+        }
+        button.innerHTML = musicUiIconSvg(name);
+    };
     const MUSIC_UI_ICONS = {
-        play: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5L8 5.5z"/></svg>',
-        pause: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/></svg>',
-        volumeHigh: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.8a8.8 8.8 0 0 1 0 12.4"/></svg>',
-        volumeLow: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>',
-        volumeMute: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>',
-        close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+        get play() { return musicUiIconSvg('media-play'); },
+        get pause() { return musicUiIconSvg('media-pause'); },
+        get volumeHigh() { return musicUiIconSvg('volume'); },
+        get volumeLow() { return musicUiIconSvg('volume-low'); },
+        get volumeMute() { return musicUiIconSvg('volume-off'); },
+        get close() { return musicUiIconSvg('x'); }
     };
 
-    const getVolumeIconSvg = (vol) => {
-        if (vol === 0) return MUSIC_UI_ICONS.volumeMute;
-        if (vol < 0.5) return MUSIC_UI_ICONS.volumeLow;
-        return MUSIC_UI_ICONS.volumeHigh;
+    const getVolumeIconName = (vol) => {
+        if (vol === 0) return 'volume-off';
+        if (vol < 0.5) return 'volume-low';
+        return 'volume';
     };
 
     const setMusicPlayButtonState = (musicBar, isPlaying) => {
@@ -114,7 +137,7 @@
         const apBtn = musicBar.querySelector('.music-bar-play');
         if (apBtn) {
             const tText = musicT(isPlaying ? 'music.pause' : 'music.play', isPlaying ? 'Pause' : 'Play');
-            apBtn.innerHTML = isPlaying ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
+            setMusicButtonIcon(apBtn, isPlaying ? 'media-pause' : 'media-play');
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -1569,7 +1592,7 @@
                 if (volumeFill) volumeFill.style.height = (per * 100) + '%';
                 if (volumeHandle) volumeHandle.style.bottom = (per * 100) + '%';
                 if (volumeBtn) {
-                    volumeBtn.innerHTML = getVolumeIconSvg(per);
+                    setMusicButtonIcon(volumeBtn, getVolumeIconName(per));
                 }
             };
             const adjustVolume = (clientY) => {
@@ -1801,7 +1824,7 @@
         if (apBtn) {
             const playing = !state.paused && !state.loadError;
             const tText = musicT(playing ? 'music.pause' : 'music.play', playing ? 'Pause' : 'Play');
-            apBtn.innerHTML = playing ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
+            setMusicButtonIcon(apBtn, playing ? 'media-pause' : 'media-play');
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -1820,7 +1843,7 @@
             if (volumeFill) volumeFill.style.height = per + '%';
             if (volumeHandle) volumeHandle.style.bottom = per + '%';
             if (volumeBtn) {
-                volumeBtn.innerHTML = getVolumeIconSvg(state.volume);
+                setMusicButtonIcon(volumeBtn, getVolumeIconName(state.volume));
             }
         }
         return true;
@@ -3248,7 +3271,7 @@
                     volumeFill.style.height = percent + '%';
                     volumeHandle.style.bottom = percent + '%';
 
-                    volumeBtn.innerHTML = getVolumeIconSvg(vol);
+                    setMusicButtonIcon(volumeBtn, getVolumeIconName(vol));
 
                     const volText = musicT('music.volume', 'Volume: ') + Math.round(percent) + '%';
                     volumeBtn.setAttribute('title', volText);

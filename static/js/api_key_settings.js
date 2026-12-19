@@ -859,17 +859,8 @@ function showCurrentApiKey(message, rawKey = '', hasKey = false) {
     const currentApiKeyDiv = document.getElementById('current-api-key');
     if (!currentApiKeyDiv) return;
 
-    // 清空现有内容
+    // 清空现有内容（这一块整个被样式表藏着，只当状态存放处用，不再放图标）
     currentApiKeyDiv.textContent = '';
-
-    // 创建图标
-    const img = document.createElement('img');
-    img.src = '/static/icons/exclamation.png';
-    img.alt = '';
-    img.style.width = '48px';
-    img.style.height = '48px';
-    img.style.verticalAlign = 'middle';
-    currentApiKeyDiv.appendChild(img);
 
     // 创建文本节点
     const textNode = document.createTextNode(message);

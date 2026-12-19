@@ -47,7 +47,7 @@
         data-yui-guide-id="market-install-details"
         @click="store.toggleDetails()"
       >
-        <el-icon><component :is="store.detailsExpanded ? ArrowUp : ArrowDown" /></el-icon>
+        <el-icon class="install-progress__chev" :class="{ 'is-open': store.detailsExpanded }"><ChevDownIcon /></el-icon>
         <span>{{ store.detailsExpanded ? t('market.installDetailsHide') : t('market.installDetails') }}</span>
       </button>
 
@@ -61,10 +61,10 @@
           :data-state="step.state"
         >
           <span class="install-step__marker" aria-hidden="true">
-            <el-icon v-if="step.state === 'done'"><Check /></el-icon>
-            <el-icon v-else-if="step.state === 'failed'"><CloseBold /></el-icon>
-            <el-icon v-else-if="step.state === 'active'" class="is-spinning"><Loading /></el-icon>
-            <el-icon v-else-if="step.state === 'stopped'"><Remove /></el-icon>
+            <el-icon v-if="step.state === 'done'"><CheckIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'failed'"><XCircleIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'active'" class="is-spinning"><SpinnerIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'stopped'"><MinusIcon /></el-icon>
           </span>
           <span class="install-step__label">{{ t(step.labelKey) }}</span>
           <span v-if="step.id === 'download' && store.transferText" class="install-step__hint">
@@ -131,11 +131,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowDown, ArrowUp, Check, CloseBold, Loading, Remove } from '@element-plus/icons-vue'
-
+import { iconCheck, iconChevDown, iconMinus, iconSpinner, iconXCircle } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { GITHUB_PROXY_SOURCES } from '@/composables/useGithubMirrorSource'
 import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
 import { normalizePluginInstallErrorCode, pluginPackageSizeDetails } from '@/utils/pluginInstallError'
+const CheckIcon = nekoElIcon(iconCheck)
+const ChevDownIcon = nekoElIcon(iconChevDown)
+const MinusIcon = nekoElIcon(iconMinus)
+const SpinnerIcon = nekoElIcon(iconSpinner)
+const XCircleIcon = nekoElIcon(iconXCircle)
 
 interface Props {
   /** Tighter layout for the update float window: no bar label, thin bar. */
@@ -368,6 +373,15 @@ const rollbackIncomplete = computed(() => {
   color: var(--nk-ink-2);
 }
 
+/* one chev-down for both: turned over while the details are open */
+.install-progress__chev {
+  transition: transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.install-progress__chev.is-open {
+  transform: rotate(180deg);
+}
+
 .is-spinning {
   animation: install-progress-spin 0.8s linear infinite;
 }
@@ -380,6 +394,10 @@ const rollbackIncomplete = computed(() => {
 @media (prefers-reduced-motion: reduce) {
   .is-spinning {
     animation: none;
+  }
+
+  .install-progress__chev {
+    transition: none;
   }
 
   .install-progress__details {

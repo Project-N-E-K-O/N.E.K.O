@@ -2408,6 +2408,10 @@ function showVoicePreviewErrorNotice(message, options = {}) {
     const mark = document.createElement('span');
     mark.className = 'voice-preview-notice-mark';
     mark.setAttribute('aria-hidden', 'true');
+    // 图标走登记表（static/avatar/avatar-ui-icons.js，模板里先加载）；没加载到时只留圆底
+    if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+        mark.appendChild(window.NekoIcons.create('warning'));
+    }
 
     const title = document.createElement('h3');
     title.className = 'voice-preview-notice-title';
@@ -2632,9 +2636,12 @@ function setVoicePreviewButtonState(btn, state) {
         if (!voicePreviewOriginalButtonContents.has(btn)) {
             voicePreviewOriginalButtonContents.set(btn, btn.innerHTML);
         }
-        btn.textContent = state === 'playing'
+        // 这两态的图标在 ::before 上（voice_clone.css），这里只放字；字包一层 span 和平时一样对齐
+        const stateLabel = document.createElement('span');
+        stateLabel.textContent = state === 'playing'
             ? (window.t ? window.t('voice.previewing') : '正在预览')
             : (window.t ? window.t('voice.loading') : '...');
+        btn.replaceChildren(stateLabel);
         btn.disabled = true;
         btn.dataset.previewState = state;
     });
@@ -2863,6 +2870,18 @@ async function playPreview(voiceId, btn, options = {}) {
 
 // 加载音色列表
 let voiceListLoadGeneration = 0;
+
+// 列表行里的操作按钮：登记表图标（static/avatar/avatar-ui-icons.js，模板里先加载；没加载到时只出字）
+// 加一段 <span> 字（span 才吃得到 .nk-btn > span 的字高裁切，图标和字才对得齐）
+function fillVoiceActionButton(btn, iconName, text) {
+    if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+        btn.appendChild(window.NekoIcons.create(iconName, { className: 'nk-icon--xs' }));
+    }
+    const label = document.createElement('span');
+    label.textContent = text;
+    btn.appendChild(label);
+}
+
 async function loadVoices() {
     const generation = ++voiceListLoadGeneration;
     const container = document.getElementById('voice-list-container');
@@ -3013,11 +3032,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                const previewImg = document.createElement('img');
-                previewImg.src = '/static/icons/sound.png';
-                previewImg.alt = '';
-                previewBtn.appendChild(previewImg);
-                previewBtn.appendChild(document.createTextNode(previewText));
+                fillVoiceActionButton(previewBtn, 'volume', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3095,11 +3110,7 @@ async function loadVoices() {
             previewBtn.className = 'voice-preview-btn';
             previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
             const previewText = window.t ? window.t('voice.preview') : '预览';
-            const previewImg = document.createElement('img');
-            previewImg.src = '/static/icons/sound.png';
-            previewImg.alt = '';
-            previewBtn.appendChild(previewImg);
-            previewBtn.appendChild(document.createTextNode(previewText));
+            fillVoiceActionButton(previewBtn, 'volume', previewText);
             const previewOptions = { source, provider, origin, overwrite_status, overwrite_operation_id, remote_revision };
             const previousPreview = activeVoicePreviewSessions.get(String(voiceId));
             if (previousPreview && previousPreview.cacheIdentity !== voicePreviewCacheIdentity(previewOptions)) {
@@ -3114,11 +3125,7 @@ async function loadVoices() {
             const deleteBtn = document.createElement('button');
             deleteBtn.className = 'voice-delete-btn nk-btn nk-btn--danger nk-btn--sm';
             const deleteText = window.t ? window.t('voice.delete') : '删除';
-            const deleteImg = document.createElement('img');
-            deleteImg.src = '/static/icons/delete.png';
-            deleteImg.alt = '';
-            deleteBtn.appendChild(deleteImg);
-            deleteBtn.appendChild(document.createTextNode(deleteText));
+            fillVoiceActionButton(deleteBtn, 'trash', deleteText);
             deleteBtn.onclick = (event) => {
                 event.stopPropagation();
                 deleteVoice(voiceId, displayName);
@@ -3246,11 +3253,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                const previewImg = document.createElement('img');
-                previewImg.src = '/static/icons/sound.png';
-                previewImg.alt = '';
-                previewBtn.appendChild(previewImg);
-                previewBtn.appendChild(document.createTextNode(previewText));
+                fillVoiceActionButton(previewBtn, 'volume', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3333,11 +3336,7 @@ async function loadVoices() {
                     previewBtn.className = 'voice-preview-btn';
                     previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                     const previewText = window.t ? window.t('voice.preview') : '预览';
-                    const previewImg = document.createElement('img');
-                    previewImg.src = '/static/icons/sound.png';
-                    previewImg.alt = '';
-                    previewBtn.appendChild(previewImg);
-                    previewBtn.appendChild(document.createTextNode(previewText));
+                    fillVoiceActionButton(previewBtn, 'volume', previewText);
                     attachVoicePreviewButton(voiceId, previewBtn);
                     previewBtn.onclick = (event) => {
                         event.stopPropagation();

@@ -180,17 +180,10 @@
   outline-offset: 2px;
 }
 
-.avatar-tool-manager-icon-button img {
-  display: none;
-}
-
-.avatar-tool-manager-icon-button::before {
-  content: "";
-  width: 14px;
-  height: 14px;
-  background: currentColor;
-  -webkit-mask: url('/static/icons/close_button.png') center / contain no-repeat;
-  mask: url('/static/icons/close_button.png') center / contain no-repeat;
+.avatar-tool-manager-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-manager-body {
@@ -290,9 +283,12 @@
   border-radius: var(--nk-r-pill);
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink-base);
-  font-size: var(--nk-fs-2xl);
-  font-weight: var(--nk-fw-thin);
-  line-height: 1;
+}
+
+.avatar-tool-manager-create-plus > .nk-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 /* ---------- 编辑器工作台容器（内嵌弹窗 / 独立页共用） ---------- */
@@ -335,9 +331,10 @@
   text-indent: 0;
 }
 
-.avatar-tool-workspace-back span {
-  font-size: var(--nk-fs-md);
-  line-height: 1;
+.avatar-tool-workspace-back-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-workspace-back:focus-visible,
@@ -491,13 +488,11 @@
 }
 
 .avatar-tool-privacy-caret {
+  display: block;
   flex: none;
-  width: 12px;
-  height: 12px;
-  background: currentColor;
+  width: 16px;
+  height: 16px;
   opacity: 0.72;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-  mask: var(--nk-caret-mask) center / contain no-repeat;
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 

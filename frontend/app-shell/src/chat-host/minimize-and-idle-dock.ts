@@ -2019,10 +2019,16 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     // 办完 = 点亮的圆里一个猫爪；在办的使魔不挂记号（悬浮窗里也不挂）。几件事、什么事写在预览气泡最上面，
     // 记号本身不再弹悬停提示（以前那条提示会压在气泡上）。桌面壳的小球照旧收 badge_text。
     var BALL_MARK_OF_MODE: Record<string, string> = { waiting: 'ask', failed: 'failed', done: 'done' };
-    var BALL_MARK_SVG: Record<string, string> = {
-        ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.1a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.3"/><path d="M8 12.2v.05"/></svg>',
-        failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.4v4.4"/><path d="M8 11.6v.05"/></svg>'
-    };
+    // 问号、感叹号走图标登记表（question、exclaim：不带圈的字形，圈和底色是记号自己的）；
+    // 有底色的小记号里线要粗，加 nk-icon--bold。办完的猫爪由样式表画
+    var BALL_MARK_ICON: Record<string, string> = { ask: 'question', failed: 'exclaim' };
+    function fillBallMark(badge: any, kind: string) {
+        badge.innerHTML = '';
+        var name = BALL_MARK_ICON[kind];
+        if (name && window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            badge.appendChild(window.NekoIcons.create(name, { className: 'nk-icon--bold' }));
+        }
+    }
 
     function applyBallBadgeDom(state: any) {
         var shell = I.getShell();
@@ -2030,9 +2036,11 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var kind = BALL_MARK_OF_MODE[state.mode] || '';
         if (state.mode !== 'none') {
             var badge = ensureNekoPowerAskBadge(shell);
-            if (badge.getAttribute('data-kind') !== kind) {
+            // 记号里该有图标却还空着的也重画：图标登记表可能比这段脚本晚加载（chat.html 里就是），
+            // 那时只写上了 data-kind、没画出字形；不补这一条，同一种状态之后的刷新都会被跳过，记号一直是空圈
+            if (badge.getAttribute('data-kind') !== kind || (BALL_MARK_ICON[kind] && !badge.firstElementChild)) {
                 badge.setAttribute('data-kind', kind);
-                badge.innerHTML = BALL_MARK_SVG[kind] || '';
+                fillBallMark(badge, kind);
             }
             shell.setAttribute('data-neko-ball-badge-mode', state.mode);
         } else {

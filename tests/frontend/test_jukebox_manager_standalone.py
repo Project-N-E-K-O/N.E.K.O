@@ -923,13 +923,15 @@ def test_jukebox_manager_song_tags_filter_hidden_actions(mock_page: Page):
           SAM.showHiddenActions = false;
           SAM.showHiddenSongs = true;
           SAM.renderSongs(panel);
+          // 默认动画前的标记是登记表 star 图标（不是文字），读成「★ 」前缀保持原来的断言
+          const tagText = (node) => (node.querySelector('svg[data-nk-icon="star"]') ? '★ ' : '') + node.textContent.trim();
           const filtered = Array.from(panel.querySelectorAll('.sam-item-bindings .sam-binding-tag'))
-            .map((node) => node.textContent.trim());
+            .map(tagText);
 
           SAM.showHiddenActions = true;
           SAM.renderSongs(panel);
           const withHidden = Array.from(panel.querySelectorAll('.sam-item-bindings .sam-binding-tag'))
-            .map((node) => node.textContent.trim());
+            .map(tagText);
 
           return { filtered, withHidden };
         }

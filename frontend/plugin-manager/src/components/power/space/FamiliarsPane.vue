@@ -189,7 +189,9 @@
             <div v-if="sideAnswer && sideAnswer.commissionId === selected.commission?.id" class="side-answer nk-accent-card" data-testid="familiar-side-answer">
               <div class="side-answer-head">
                 <span class="side-answer-label">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
-                <button type="button" class="side-close" :aria-label="t('common.close')" @click="sideAnswer = null">×</button>
+                <button type="button" class="side-close" :aria-label="t('common.close')" @click="sideAnswer = null">
+                  <NekoIcon :icon="iconX" class="side-close__icon" />
+                </button>
               </div>
               <p class="text">{{ sideAnswer.text }}</p>
             </div>
@@ -288,6 +290,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useI18n } from 'vue-i18n'
 import {
   askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getFamiliarPullRequest, getProjectBoard, getRoleModels, getTemplates,
@@ -1249,9 +1253,8 @@ onBeforeUnmount(() => {
   height: 24px;
   border: 0;
   border-radius: 50%;
+  padding: 0;
   background: transparent;
-  font-size: var(--nk-fs-lg);
-  line-height: 1;
   cursor: pointer;
   color: var(--nk-ink-3);
   transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease);
@@ -1260,6 +1263,11 @@ onBeforeUnmount(() => {
 .side-close:hover {
   background: var(--nk-primary-soft);
   color: var(--nk-ink);
+}
+
+.side-close__icon {
+  width: 16px;
+  height: 16px;
 }
 
 .besides {

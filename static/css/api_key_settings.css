@@ -180,14 +180,10 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
   font: var(--nk-type-title); letter-spacing: calc(var(--nk-ls, 1) * .12em);
 }
 :is(#key-book-toggle-btn, #subscriptions-toggle-btn, #custom-api-toggle-btn) > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-:is(#key-book-toggle-btn, #subscriptions-toggle-btn, #custom-api-toggle-btn) > .dropdown-icon { display: none; }
-:is(#key-book-toggle-btn, #subscriptions-toggle-btn, #custom-api-toggle-btn)::after {
-  content: ""; flex: none; width: 18px; height: 18px; background: var(--nk-ink-3);
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat; mask: var(--nk-caret-mask) center / contain no-repeat;
-  transition: rotate var(--nk-t-base) var(--nk-ease);
-}
-:is(#key-book-toggle-btn, #subscriptions-toggle-btn, #custom-api-toggle-btn):is(.rotated, [aria-expanded="true"])::after { rotate: 180deg; }
-:is(#key-book-toggle-btn, #subscriptions-toggle-btn, #custom-api-toggle-btn):hover::after { background: var(--nk-primary-ink); }
+/* 右端的展开箭头：登记表 chev-down（svg） */
+.ai-fold-caret { display: block; flex: none; width: 18px; height: 18px; color: var(--nk-ink-3); transition: rotate var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease); }
+:is(#key-book-toggle-btn, #subscriptions-toggle-btn, #custom-api-toggle-btn):is(.rotated, [aria-expanded="true"]) > .ai-fold-caret { rotate: 180deg; }
+:is(#key-book-toggle-btn, #subscriptions-toggle-btn, #custom-api-toggle-btn):hover > .ai-fold-caret { color: var(--nk-primary-ink); }
 :is(#key-book-options, #subscriptions-options, #custom-api-options) { padding: 6px 0 14px; }
 /* 订阅那一屏只有这一块，屏标题已经写了名字：不再重复一行标题（进这一屏时 api_key_home.js 会把它展开） */
 .ai-main[data-view="plans"] #subscriptions-toggle-btn { display: none; }
@@ -268,13 +264,16 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
   color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track);
   text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--nk-line-strong);
 }
+/* 箭头只能留在伪元素里（按钮的字整段由多语言替换，放不进 svg）：蒙版和登记表 chev-right 同形（线宽 1.5、圆头圆角），展开时转成朝下 */
 :root .ai-how::after {
-  content: ""; flex: none; width: 6px; height: 6px; margin-inline-start: -1px; border: solid currentColor; border-width: var(--nk-stroke) var(--nk-stroke) 0 0; rotate: 45deg;
-  transition: rotate var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease);
+  content: ""; flex: none; width: 16px; height: 16px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6L15 12L9 18'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6L15 12L9 18'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: rotate var(--nk-t-base) var(--nk-ease);
 }
 :root .ai-how:hover { text-decoration-color: var(--nk-primary); }
 :root .ai-how:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
-:root .ai-how[aria-expanded="true"]::after { rotate: 135deg; translate: 0 -2px; }
+:root .ai-how[aria-expanded="true"]::after { rotate: 90deg; }
 /* 两把 Key 的灯放进输入框里靠左：输入框和旁边的下拉上下、左右都对得齐 */
 .ai-pair .connectivity-input-row { position: relative; }
 .ai-pair .connectivity-input-row > .connectivity-light { position: absolute; z-index: 1; left: 17px; top: 24px; translate: 0 -50%; }
@@ -316,9 +315,9 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 :root .api-provider-dropdown-trigger:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
 .api-provider-dropdown-current { flex: 1 1 auto; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .api-provider-dropdown-current.placeholder { color: var(--nk-ink-3); }
+/* 下拉箭头：登记表 chev-down（svg，脚本建的） */
 .api-provider-dropdown-arrow {
-  flex: none; width: 16px; height: 16px; background: currentColor; opacity: .7;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat; mask: var(--nk-caret-mask) center / contain no-repeat;
+  display: block; flex: none; width: 16px; height: 16px; opacity: .7;
   transition: rotate var(--nk-t-base) var(--nk-ease);
 }
 .api-provider-dropdown.open .api-provider-dropdown-arrow { rotate: 180deg; }
@@ -346,13 +345,14 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 /* 问号气泡：三个元素的包含关系是脚本认的（.tooltip-container > .tooltip-icon + .tooltip-content），位置由脚本算。
    气泡是 popover：打开时在浏览器的顶层（滚动区的遮罩裁不到它），收着时不参与排版 */
 .tooltip-container { position: relative; display: inline-block; }
+/* 问号是登记表的 help（圆里一个问号，20px 细线），整颗就是这个图标 */
 .tooltip-icon {
   display: inline-grid; place-items: center; box-sizing: border-box; width: 20px; height: 20px; border-radius: 50%; cursor: help;
-  color: var(--nk-primary-ink); background: var(--nk-primary-soft);
-  font: 500 var(--nk-fs-xs)/1 var(--nk-font); letter-spacing: 0;
+  color: var(--nk-primary-ink);
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease;
 }
-.tooltip-icon:is(:hover, :focus-visible) { background: var(--nk-primary); color: var(--nk-surface-solid); }
+.tooltip-icon > .nk-icon { display: block; width: 20px; height: 20px; }
+.tooltip-icon:is(:hover, :focus-visible) { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 .tooltip-icon:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
 .tooltip-content {
   position: fixed; inset: auto; z-index: var(--nk-z-toast); margin: 0; overflow: visible; box-sizing: border-box; width: min(560px, calc(100vw - 40px)); max-width: calc(100vw - 40px); padding: 0;
@@ -514,13 +514,12 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   border-color: var(--nk-primary); background: var(--nk-primary-soft); box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 .model-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 0; min-width: 0; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track); }
-.model-title-icon { display: none; }   /* 旧的彩色小图标不再用；元素留着，脚本和多语言还会给它写 alt */
-/* 箭头：元素里的字（一个小三角）不显示，画成样式库的小箭头；开合时脚本给它写内联的 transform: rotate() */
+/* 箭头：里面是登记表 chev-down（svg）；开合时脚本给外面这层写内联的 transform: rotate()，绕它自己的中心转 */
 .toggle-icon {
-  flex: none; width: 16px; height: 16px; overflow: hidden; font-size: 0; line-height: 0; color: transparent; background: var(--nk-ink-3);
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat; mask: var(--nk-caret-mask) center / contain no-repeat;
+  flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--nk-ink-3);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
+.toggle-icon > .nk-icon { display: block; width: 16px; height: 16px; }
 /* 内容区：收着是 max-height 0，脚本加 expanded 展开，收起的过程中是 is-collapsing，同一行另一张也开着时是 is-reflowing */
 .model-content { box-sizing: border-box; max-height: 0; overflow: hidden; transition: max-height 300ms ease-in-out, margin-top 300ms ease-in-out; }
 .model-content.is-reflowing {
@@ -599,6 +598,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   background: var(--nk-surface-solid); color: var(--nk-ink); border: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2);
 }
 .modal-warning h3 { margin: 0 0 12px; color: var(--nk-ink); font: var(--nk-type-title); letter-spacing: calc(var(--nk-ls, 1) * .1em); }
+/* 标题前的警告图标（登记表 warning），和字一起按 flex 居中 */
+.modal-warning .modal-warning__title { display: flex; align-items: center; gap: 8px; }
 .modal-warning p, .modal-warning li { margin: 0 0 8px; color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-md)/1.7 var(--nk-font); }
 .modal-warning ul { margin: 12px 0; padding-inline-start: 1.4em; }
 /* 角色多的时候只滚名单，标题和按钮一直露着 */
@@ -630,8 +631,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   position: relative; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nk-ink-2); cursor: pointer;
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease;
 }
-.api-guide-close::before, .api-guide-close::after { content: ""; position: absolute; width: 14px; height: 1.5px; border-radius: 1px; background: currentColor; rotate: 45deg; }
-.api-guide-close::after { rotate: -45deg; }
+.api-guide-close > .nk-icon { display: block; }   /* 叉是登记表 x（16px），按钮 grid 居中 */
 :root .api-guide-close:hover { background: var(--nk-danger-soft); color: var(--nk-danger); }
 .api-guide-content { display: grid; gap: 16px; padding: 14px 26px 26px; color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-md)/1.7 var(--nk-font); }
 .api-guide-content p { margin: 0; }

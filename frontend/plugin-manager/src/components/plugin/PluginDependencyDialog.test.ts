@@ -14,8 +14,6 @@ vi.mock('@/api/plugins', () => api)
 vi.mock('@/composables/usePythonDependenciesI18n', () => ({
   usePythonDependenciesI18n: () => ({ t: (key: string, values?: Record<string, unknown>) => (values ? `${key} ${JSON.stringify(values)}` : key) }),
 }))
-vi.mock('@element-plus/icons-vue', () => ({ Loading: defineComponent({ setup: () => () => h('i') }) }))
-
 const apps: Array<ReturnType<typeof createApp>> = []
 const flush = async () => {
   for (let n = 0; n < 10; n++) await nextTick()

@@ -382,15 +382,6 @@
   box-shadow: none;
 }
 
-:root:root .neko-recommendation-icon .recommendation-neko-artwork {
-  filter: none;
-  stroke: var(--nk-on-lit);
-}
-
-:root:root .neko-recommendation-icon .recommendation-neko-cutout {
-  fill: var(--nk-on-lit);
-}
-
 /* 小游戏 / 一起看 / 小剧场邀请卡 */
 :root:root .mini-game-invite {
   border: var(--nk-stroke) solid var(--nk-line-strong);
@@ -568,8 +559,9 @@
 }
 
 :root:root .music-recommendation-btn-icon {
-  width: 15px;
-  height: 15px;
+  display: block;
+  width: 16px;
+  height: 16px;
   flex: none;
 }
 

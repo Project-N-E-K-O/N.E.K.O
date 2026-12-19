@@ -75,12 +75,6 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   }),
 }))
 
-vi.mock('@element-plus/icons-vue', () => ({
-  Document: defineComponent(() => () => h('span')),
-  Loading: defineComponent(() => () => h('span')),
-  WarningFilled: defineComponent(() => () => h('span')),
-}))
-
 type MountedFrame = {
   container: HTMLDivElement
   errors: ReturnType<typeof vi.fn>

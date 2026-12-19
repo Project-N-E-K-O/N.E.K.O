@@ -118,7 +118,7 @@
   min-width: 0;
   min-height: 58px;
   margin: 0;
-  padding: 7px 4px 6px;
+  padding: 6.5px 4px;
   border: 0;
   border-radius: var(--nk-r-row);
   background: transparent;
@@ -240,9 +240,13 @@
   height: 21px;
 }
 
+/* 插件钮开着（「保持」）：和别的圆钮一样，只把主色压深成文字色，粉色照旧 */
+.compact-tool-orb.is-active .compact-plugin-motif { --motif-primary: currentColor; }
+
 .compact-plugin-motif {
   --motif-day-mix: clamp(0, calc(var(--nk-refract-opacity, 0) / 0.78), 1);
-  --motif-primary: color-mix(in srgb, var(--nk-lit-a) 84%, var(--nk-primary-ink-base) 16%);
+  /* 晴窗的主色和入口图标的「纸」同一个蓝（样式库 --nk-icon-paper）；没有这个变量的配色退回原来的混色 */
+  --motif-primary: var(--nk-icon-paper, color-mix(in srgb, var(--nk-lit-a) 84%, var(--nk-primary-ink-base) 16%));
   --motif-secondary: color-mix(in srgb, var(--nk-pink) 76%, var(--nk-lit-b) 24%);
   --motif-blush: var(--nk-pink);
   --motif-line: color-mix(in srgb, var(--nk-ink) 76%, var(--nk-line-strong) 24%);
@@ -643,9 +647,10 @@
 }
 
 .compact-plugin-pop-btn-icon {
+  display: block;
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
 }
 
 .compact-plugin-quick,

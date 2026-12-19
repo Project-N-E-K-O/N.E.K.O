@@ -19,7 +19,8 @@
 
 .neko-visit-cat-scene {
   --vc-refract: var(--nk-menu-refract-opacity, calc(var(--nk-refract-opacity, 0) * .26));
-  --vc-return-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14L4 9l5-5'/%3E%3Cpath d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E");
+  /* 和登记表 return 同形（线宽 1.5、圆头圆角）。图标元素是 static/visit/cat-scene.js 建的 span，只能用蒙版画 */
+  --vc-return-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18.75 12.75V8.25A4.5 4.5 0 0 0 9.75 8.25V20.25M14.25 15.75L9.75 20.25L5.25 15.75'/%3E%3C/svg%3E");
   position: fixed;
   inset: 0;
   z-index: 100040;
@@ -228,8 +229,8 @@
 :root .neko-visit-cat-return-icon {
   flex: none;
   display: inline-block;
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   background: currentColor;
   -webkit-mask: var(--vc-return-mask) center / contain no-repeat;
           mask: var(--vc-return-mask) center / contain no-repeat;

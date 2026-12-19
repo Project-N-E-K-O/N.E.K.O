@@ -73,7 +73,7 @@
           data-yui-guide-id="log-export"
           @click="handleExportLog"
         >
-          <el-icon aria-hidden="true"><Download /></el-icon>
+          <el-icon aria-hidden="true"><DownloadIcon /></el-icon>
           <span>{{ $t('logs.exportLog') }}</span>
         </el-button>
 
@@ -84,7 +84,7 @@
           data-yui-guide-id="log-open-directory"
           @click="handleOpenDirectory"
         >
-          <el-icon aria-hidden="true"><Folder /></el-icon>
+          <el-icon aria-hidden="true"><FolderIcon /></el-icon>
           <span>{{ $t('logs.openLogDirectory') }}</span>
         </el-button>
 
@@ -170,21 +170,7 @@
         </div>
       </template>
       <div v-else class="log-empty" role="status">
-        <svg
-          class="log-empty__icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M5 4h10l4 4v12H5z" />
-          <path d="M15 4v4h4" />
-          <path d="M8.5 12h7" />
-          <path d="M8.5 16h4.5" />
-        </svg>
+        <NekoIcon :icon="iconLogsEntry" class="log-empty__icon" />
         <span class="log-empty__text" data-test="empty">{{ emptyText }}</span>
       </div>
     </div>
@@ -195,13 +181,17 @@
 import { computed, nextTick, onMounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { Download, Folder } from '@element-plus/icons-vue'
+import { iconDownload, iconFolder, iconLogsEntry } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { useLogSession } from '@/composables/useLogSession'
 import { getPluginLogDirectory, getPluginLogExportUrl } from '@/api/logs'
 import { openLocalPath } from '@/utils/openExternal'
 import { API_BASE_URL, PANEL_FILL_HEIGHT } from '@/utils/constants'
 import { useEnterKey } from '@/utils/enterKey'
 import type { LogEntry } from '@/types/api'
+const DownloadIcon = nekoElIcon(iconDownload)
+const FolderIcon = nekoElIcon(iconFolder)
 
 const props = withDefaults(defineProps<{
   pluginId: string
@@ -837,7 +827,6 @@ onMounted(async () => {
   width: 28px;
   height: 28px;
   color: var(--nk-ink-3);
-  opacity: 0.72;
 }
 
 .log-empty__text {

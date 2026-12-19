@@ -222,10 +222,12 @@ body.cookies-guide-page .app-header.nk-page-header {
   letter-spacing: var(--nk-type-hint-track);
 }
 
-.security-note svg {
+/* 安全提醒：登记表 shield。和右边第一行（标题）的行盒上下对中，字号变了也跟着走 */
+.security-note > .nk-icon {
+  display: block;
   flex: none;
   color: var(--nk-primary-ink-base);
-  margin-top: 2px;
+  margin-top: calc((1lh - 20px) / 2);
 }
 
 .security-note strong {

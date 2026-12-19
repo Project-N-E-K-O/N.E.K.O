@@ -170,6 +170,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             delete uploadStatus.dataset.tone;
         }
     };
+    // 上传状态行里的成功、失败、警告：图标（登记表 check-circle / x-circle / warning）和字分两段，
+    // 不再往文字里拼 ✓ ✗ ⚠（兜底文案里带的这几个符号在这里去掉）
+    const setUploadStatusMessage = (text, icon) => {
+        if (!uploadStatus) return;
+        const message = String(text == null ? '' : text).replace(/^\s*[✓✗⚠]\uFE0F?\s*/, '');
+        uploadStatus.replaceChildren();
+        if (icon && window.NekoIcons) {
+            uploadStatus.append(window.NekoIcons.create(icon, { className: 'nk-icon--sm mm-upload-status__icon' }));
+        }
+        const textSpan = document.createElement('span');
+        textSpan.textContent = message;
+        uploadStatus.append(textSpan);
+    };
     const modelTypeSelect = document.getElementById('model-type-select');
     const modelTypeSelectBtn = document.getElementById('model-type-select-btn');
     const modelTypeDropdown = document.getElementById('model-type-dropdown');
@@ -560,7 +573,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'model-type-dropdown',
                 textSpanId: 'model-type-text',
                 iconClass: 'model-type-icon',
-                iconSrc: '/static/icons/model_type_icon.png?v=1',
+                iconName: 'box',
                 defaultText: window.i18next?.t('live2d.modelType') || '模型类型',
                 defaultTextKey: 'live2d.modelType',
                 iconAlt: window.i18next?.t('live2d.modelType') || '模型类型',
@@ -609,7 +622,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'live2d-model-dropdown',
                 textSpanId: 'live2d-model-select-text',
                 iconClass: 'live2d-model-select-icon',
-                iconSrc: '/static/icons/live2d_model_select_icon.png?v=1',
+                iconName: 'box',
                 defaultText: window.i18next?.t('live2d.selectModel') || '选择模型',
                 defaultTextKey: 'live2d.selectModel',  // i18n key
                 iconAlt: window.i18next?.t('live2d.selectModel') || '选择模型',
@@ -628,7 +641,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'motion-dropdown',
                 textSpanId: 'motion-select-text',
                 iconClass: 'motion-select-icon',
-                iconSrc: '/static/icons/motion_select_icon.png?v=1',
+                iconName: 'motion',
                 defaultText: window.i18next?.t('live2d.selectMotion') || '选择动作',
                 defaultTextKey: 'live2d.selectMotion',
                 iconAlt: window.i18next?.t('live2d.selectMotion') || '选择动作',
@@ -646,7 +659,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'expression-dropdown',
                 textSpanId: 'expression-select-text',
                 iconClass: 'expression-select-icon',
-                iconSrc: '/static/icons/expression_chosen.png?v=1',
+                iconName: 'smile',
                 defaultText: window.i18next?.t('live2d.selectExpression') || '选择表情',
                 defaultTextKey: 'live2d.selectExpression',
                 iconAlt: window.i18next?.t('live2d.selectExpression') || '选择表情',
@@ -664,7 +677,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'persistent-expression-dropdown',
                 textSpanId: 'persistent-expression-text',
                 iconClass: 'persistent-expression-icon',
-                iconSrc: '/static/icons/persistent_expression_icon.png?v=1',
+                iconName: 'pin',
                 defaultText: window.i18next?.t('live2d.selectPersistentExpression') || '常驻表情',
                 defaultTextKey: 'live2d.selectPersistentExpression',
                 iconAlt: window.i18next?.t('live2d.selectPersistentExpression') || '常驻表情',
@@ -681,7 +694,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'vrm-model-dropdown',
                 textSpanId: 'vrm-model-select-text',
                 iconClass: 'vrm-model-select-icon',
-                iconSrc: '/static/icons/live2d_model_select_icon.png?v=1',
+                iconName: 'box',
                 defaultText: window.i18next?.t('live2d.selectVRMModel') || '选择模型',
                 defaultTextKey: 'live2d.selectVRMModel',
                 iconAlt: window.i18next?.t('live2d.selectVRMModel') || '选择模型',
@@ -701,7 +714,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'vrm-animation-dropdown',
                 textSpanId: 'vrm-animation-select-text',
                 iconClass: 'vrm-animation-select-icon',
-                iconSrc: '/static/icons/motion_select_icon.png?v=1',
+                iconName: 'motion',
                 defaultText: window.i18next?.t('live2d.vrmAnimation.selectAnimation') || '选择动作',
                 defaultTextKey: 'live2d.vrmAnimation.selectAnimation',
                 iconAlt: window.i18next?.t('live2d.vrmAnimation.selectAnimation') || '选择动作',
@@ -733,7 +746,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'vrm-expression-dropdown',
                 textSpanId: 'vrm-expression-select-text',
                 iconClass: 'vrm-expression-select-icon',
-                iconSrc: '/static/icons/expression_chosen.png?v=1',
+                iconName: 'smile',
                 defaultText: window.i18next?.t('live2d.vrmExpression.selectExpression') || '选择表情',
                 defaultTextKey: 'live2d.vrmExpression.selectExpression',
                 iconAlt: window.i18next?.t('live2d.vrmExpression.selectExpression') || '选择表情',
@@ -753,7 +766,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'mmd-animation-dropdown',
                 textSpanId: 'mmd-animation-select-text',
                 iconClass: 'mmd-animation-select-icon',
-                iconSrc: '/static/icons/motion_select_icon.png?v=1',
+                iconName: 'motion',
                 defaultText: window.i18next?.t('live2d.mmdAnimation.selectAnimation') || '选择VMD动画',
                 defaultTextKey: 'live2d.mmdAnimation.selectAnimation',
                 iconAlt: window.i18next?.t('live2d.mmdAnimation.selectAnimation') || '选择VMD动画',
@@ -773,7 +786,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dropdownId: 'pngtuber-state-preview-dropdown',
                 textSpanId: 'pngtuber-state-preview-select-text',
                 iconClass: 'pngtuber-state-preview-icon',
-                iconSrc: '/static/icons/motion_select_icon.png?v=1',
+                iconName: 'panel',
                 defaultText: window.i18next?.t('live2d.pngtuberStatePreview') || '状态预览',
                 defaultTextKey: 'live2d.pngtuberStatePreview',
                 iconAlt: window.i18next?.t('live2d.pngtuberStatePreview') || '状态预览',
@@ -884,13 +897,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateMotionPlayButtonIcon() {
         if (!playMotionBtn) return;
         const icon = playMotionBtn.querySelector('.motion-play-icon');
-        if (icon) {
-            // 始终显示播放图标，强制设置为播放图标，绝不使用暂停图标
-            icon.src = '/static/icons/motion_play_icon.png?v=3';
-            // 确保图标路径正确，如果检测到暂停图标路径，立即修正
-            if (icon.src.includes('pause')) {
-                icon.src = '/static/icons/motion_play_icon.png?v=3';
-            }
+        // 始终显示播放图标，绝不使用暂停图标
+        if (icon && window.NekoIcons && icon.getAttribute('data-nk-icon') !== 'media-play') {
+            window.NekoIcons.set(icon, 'media-play');
         }
         setButtonAccessibilityLabel(playMotionBtn, '.motion-play-icon', 'common.play', '播放');
     }
@@ -957,20 +966,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateBackToMainButtonText() {
         // 确保按钮结构存在
         let textSpan = document.getElementById('back-text');
-        let backImg = backToMainBtn.querySelector('.back-icon');
-        let pawImg = backToMainBtn.querySelector('.paw-icon');
+        let backIcon = backToMainBtn.querySelector('.back-icon');
 
         // 如果结构被破坏了，重新创建
-        if (!textSpan || !backImg || !pawImg) {
-            backToMainBtn.innerHTML = '<img src="/static/icons/back_to_main_button.png?v=1" alt="" class="back-icon" draggable="false"><span class="round-stroke-text" id="back-text" data-text="返回主页">返回主页</span><img src="/static/icons/paw_ui.png?v=1" alt="" class="paw-icon" draggable="false">';
+        if (!textSpan || !backIcon) {
+            backToMainBtn.innerHTML = '<svg class="nk-icon nk-icon--sm back-icon" data-nk-icon="chev-left" aria-hidden="true"></svg><span class="round-stroke-text" id="back-text" data-text="返回主页">返回主页</span>';
             textSpan = document.getElementById('back-text');
+            backIcon = backToMainBtn.querySelector('.back-icon');
         }
 
         const isPopupWindow = isModelManagerPopupWindow();
+        // 弹出窗口里这颗钮是「关闭」，图标跟着换成叉
+        if (backIcon && window.NekoIcons) {
+            const iconName = isPopupWindow ? 'x' : 'chev-left';
+            if (backIcon.getAttribute('data-nk-icon') !== iconName || !backIcon.childElementCount) {
+                window.NekoIcons.set(backIcon, iconName);
+            }
+        }
         if (textSpan) {
             let text;
             if (isPopupWindow) {
-                text = t('common.close', '✖ 关闭');
+                text = t('common.close', '关闭');
             } else {
                 text = t('live2d.backToMain', '返回主页');
             }
@@ -991,12 +1007,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateUploadButtonText() {
         // 确保按钮结构存在
         let textSpan = document.getElementById('upload-text');
-        let importImg = uploadBtn.querySelector('.import-icon');
+        let importIcon = uploadBtn.querySelector('.import-icon');
 
         // 如果结构被破坏了，重新创建
-        if (!textSpan || !importImg) {
-            uploadBtn.innerHTML = '<img src="/static/icons/import_model_button_icon.png?v=1" alt="" class="import-icon"><span class="round-stroke-text" id="upload-text" data-text="导入模型">导入模型</span>';
+        if (!textSpan || !importIcon) {
+            uploadBtn.innerHTML = '<svg class="nk-icon nk-icon--sm import-icon" data-nk-icon="import" aria-hidden="true"></svg><span class="round-stroke-text" id="upload-text" data-text="导入模型">导入模型</span>';
             textSpan = document.getElementById('upload-text');
+            if (window.NekoIcons) window.NekoIcons.hydrate(uploadBtn);
         }
 
         // 根据模型类型更新文字 - 统一显示"导入模型"
@@ -4213,14 +4230,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!isCurrent()) return null;
             if (saveSuccess) {
                 const rotationDegrees = (detectedRotation.y * 180 / Math.PI).toFixed(1);
-                uploadStatus.textContent = t('live2d.vrmUpload.orientationFixed',
-                    `✓ 模型朝向已修正并保存 (${rotationDegrees}度)`, { degrees: rotationDegrees });
+                setUploadStatusMessage(t('live2d.vrmUpload.orientationFixed',
+                    `模型朝向已修正并保存 (${rotationDegrees}度)`, { degrees: rotationDegrees }), 'check-circle');
             } else {
-                uploadStatus.textContent = t('live2d.vrmUpload.orientationFixedButSaveFailed', '⚠ 朝向已修正但保存失败');
+                setUploadStatusMessage(t('live2d.vrmUpload.orientationFixedButSaveFailed', '朝向已修正但保存失败'), 'warning');
                 console.error(`[上传检测] 保存失败: ${modelUrl}`);
             }
         } else {
-            uploadStatus.textContent = t('live2d.vrmUpload.cannotSaveOrientation', '⚠ 无法保存朝向配置');
+            setUploadStatusMessage(t('live2d.vrmUpload.cannotSaveOrientation', '无法保存朝向配置'), 'warning');
             console.error('[上传检测] saveUserPreferences方法不存在');
         }
         if (!isCurrent()) return null;
@@ -4234,13 +4251,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             const detected = await detectUploadedVrmOrientation(modelUrl);
             if (detected === false && !vrmSelectionLoadsDisposed) {
-                uploadStatus.textContent = t('live2d.vrmUpload.orientationDetectionFailed', '⚠ 朝向检测失败，但模型已上传');
+                setUploadStatusMessage(t('live2d.vrmUpload.orientationDetectionFailed', '朝向检测失败，但模型已上传'), 'warning');
             }
             return detected;
         } catch (orientationError) {
             if (vrmSelectionLoadsDisposed) return null;
             console.warn('检测模型朝向时出错，将继续添加到列表:', orientationError);
-            uploadStatus.textContent = t('live2d.vrmUpload.orientationDetectionFailed', '⚠ 朝向检测失败，但模型已上传');
+            setUploadStatusMessage(t('live2d.vrmUpload.orientationDetectionFailed', '朝向检测失败，但模型已上传'), 'warning');
             return false;
         }
     }
@@ -4566,14 +4583,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!playVrmAnimationBtn) return;
         playVrmAnimationBtn.classList.toggle('is-playing', Boolean(isVrmAnimationPlaying));
         const icon = playVrmAnimationBtn.querySelector('.vrm-animation-play-icon');
-        if (icon) {
-            if (isVrmAnimationPlaying) {
-                // 显示暂停图标
-                icon.src = '/static/icons/vrm_pause_icon.png?v=1';
-            } else {
-                // 显示播放图标
-                icon.src = '/static/icons/motion_play_icon.png?v=1';
-            }
+        if (icon && window.NekoIcons) {
+            window.NekoIcons.set(icon, isVrmAnimationPlaying ? 'media-pause' : 'media-play');
         }
         setButtonAccessibilityLabel(
             playVrmAnimationBtn,
@@ -5269,12 +5280,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!playMmdAnimationBtn) return;
         playMmdAnimationBtn.classList.toggle('is-playing', Boolean(isMmdAnimationPlaying));
         const icon = playMmdAnimationBtn.querySelector('.mmd-animation-play-icon');
-        if (icon) {
-            if (isMmdAnimationPlaying) {
-                icon.src = '/static/icons/vrm_pause_icon.png?v=1';
-            } else {
-                icon.src = '/static/icons/motion_play_icon.png?v=1';
-            }
+        if (icon && window.NekoIcons) {
+            window.NekoIcons.set(icon, isMmdAnimationPlaying ? 'media-pause' : 'media-play');
         }
         setButtonAccessibilityLabel(
             playMmdAnimationBtn,
@@ -7497,7 +7504,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const result = await response.json();
 
             if (result.success) {
-                uploadStatus.textContent = t('live2d.uploadSuccess', `✓ ${result.message}`, { message: result.message });
+                setUploadStatusMessage(t('live2d.uploadSuccess', `${result.message}`, { message: result.message }), 'check-circle');
                 setUploadStatusTone('success');
 
                 // 重新加载模型列表
@@ -7532,7 +7539,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }, 1500);
             } else {
-                uploadStatus.textContent = t('live2d.uploadFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) });
+                setUploadStatusMessage(t('live2d.uploadFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) }), 'x-circle');
                 setUploadStatusTone('error');
                 setTimeout(() => {
                     uploadStatus.textContent = '';
@@ -7540,7 +7547,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } catch (error) {
             console.error('上传失败:', error);
-            uploadStatus.textContent = t('live2d.uploadError', `✗ 上传失败: ${error.message}`, { error: error.message });
+            setUploadStatusMessage(t('live2d.uploadError', `上传失败: ${error.message}`, { error: error.message }), 'x-circle');
             setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
@@ -7574,7 +7581,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const result = await response.json();
 
             if (result.success) {
-                uploadStatus.textContent = `✓ ${t('live2d.pngtuberImportSuccess', 'PNGTuber model imported successfully.')}`;
+                setUploadStatusMessage(t('live2d.pngtuberImportSuccess', 'PNGTuber model imported successfully.'), 'check-circle');
                 if (uploadStatus.dataset) uploadStatus.dataset.tone = 'success';
                 const refreshed = uploadCurrent() ? await loadPNGTuberModels({ isStale: () => !uploadCurrent() }) : false;
                 if (refreshed === false && uploadCurrent()) {
@@ -7598,13 +7605,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 setTimeout(() => { uploadStatus.textContent = ''; }, 3000);
             } else {
-                uploadStatus.textContent = `✗ ${result.error}`;
+                setUploadStatusMessage(result.error, 'x-circle');
                 if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
                 setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
             }
         } catch (error) {
             console.error('上传PNGTuber模型失败:', error);
-            uploadStatus.textContent = `✗ 上传失败: ${error.message}`;
+            setUploadStatusMessage(`上传失败: ${error.message}`, 'x-circle');
             if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
             setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
         } finally {
@@ -7666,7 +7673,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 检查文件类型（VRM）
         const vrmFile = files.find(f => f.name.toLowerCase().endsWith('.vrm'));
         if (!vrmFile) {
-            uploadStatus.textContent = t('live2d.uploadVRMFailed', '✗ 请选择 .vrm 或 .zip 文件', { error: '请选择 .vrm 或 .zip 文件' });
+            setUploadStatusMessage(t('live2d.uploadVRMFailed', '请选择 .vrm 或 .zip 文件', { error: '请选择 .vrm 或 .zip 文件' }), 'x-circle');
             setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
@@ -7711,7 +7718,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const result = await response.json();
 
             if (result.success) {
-                uploadStatus.textContent = t('live2d.uploadVRMSuccess', `✓ ${result.message}`, { message: result.message });
+                setUploadStatusMessage(t('live2d.uploadVRMSuccess', `${result.message}`, { message: result.message }), 'check-circle');
                 setUploadStatusTone('success');
 
                 // 【新增】在上传成功后，先检测并修正模型朝向，然后再添加到列表
@@ -7732,7 +7739,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     } catch (orientationError) {
                         console.warn('检测模型朝向时出错，将继续添加到列表:', orientationError);
                         if (!vrmSelectionLoadsDisposed) {
-                            uploadStatus.textContent = t('live2d.vrmUpload.orientationDetectionFailed', '⚠ 朝向检测失败，但模型已上传');
+                            setUploadStatusMessage(t('live2d.vrmUpload.orientationDetectionFailed', '朝向检测失败，但模型已上传'), 'warning');
                         }
                     }
                 }
@@ -7784,7 +7791,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }, 1500);
             } else {
-                uploadStatus.textContent = t('live2d.uploadVRMFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) });
+                setUploadStatusMessage(t('live2d.uploadVRMFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) }), 'x-circle');
                 setUploadStatusTone('error');
                 setTimeout(() => {
                     uploadStatus.textContent = '';
@@ -7792,7 +7799,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } catch (error) {
             console.error('上传失败:', error);
-            uploadStatus.textContent = t('live2d.uploadVRMError', `✗ 上传失败: ${error.message}`, { error: error.message });
+            setUploadStatusMessage(t('live2d.uploadVRMError', `上传失败: ${error.message}`, { error: error.message }), 'x-circle');
             setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
@@ -8273,12 +8280,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             : '';
         const skippedPart = skippedMessage ? `，${skippedMessage}` : '';
         if (successCount > 0) {
-            const successMessage = t('live2d.deleteSuccess', '✓ 成功删除 {{count}} 个模型', { count: successCount }) + (failCount > 0 ? `，${t('live2d.deleteFailed', '失败 {{count}} 个', { count: failCount })}` : '') + skippedPart;
+            const successMessage = t('live2d.deleteSuccess', '成功删除 {{count}} 个模型', { count: successCount }) + (failCount > 0 ? `，${t('live2d.deleteFailed', '失败 {{count}} 个', { count: failCount })}` : '') + skippedPart;
             await showAlert(successMessage);
         } else if (failCount > 0) {
             const failedPart = t('live2d.deleteFailed', '失败 {{count}} 个', { count: failCount, reason: lastErrorMessage });
             const reasonPart = lastErrorMessage ? `：${lastErrorMessage}` : '';
-            await showAlert(`✗ ${failedPart}${reasonPart}${skippedPart}`);
+            await showAlert(`${failedPart}${reasonPart}${skippedPart}`);
         } else if (skippedMessage) {
             // 全部被拦下：不弹「失败 0 个」误报，但弹窗是唯一持久的结果反馈
             await showAlert(skippedMessage);

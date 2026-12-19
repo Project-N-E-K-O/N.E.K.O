@@ -19,9 +19,9 @@
         >
           <span class="authoring-stepper__marker" aria-hidden="true">
             <i v-if="step.state === 'done'" class="authoring-stepper__paw" />
-            <el-icon v-else-if="step.state === 'failed'"><CircleClose /></el-icon>
-            <el-icon v-else-if="step.state === 'waiting'"><Clock /></el-icon>
-            <el-icon v-else-if="step.state === 'unknown'"><QuestionFilled /></el-icon>
+            <el-icon v-else-if="step.state === 'failed'"><XCircleIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'waiting'"><ClockIcon /></el-icon>
+            <el-icon v-else-if="step.state === 'unknown'"><HelpIcon /></el-icon>
             <template v-else>{{ index }}</template>
           </span>
           <span class="authoring-stepper__text">
@@ -39,8 +39,12 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { CircleClose, Clock, QuestionFilled } from '@element-plus/icons-vue'
+import { iconClock, iconHelp, iconXCircle } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import type { PublishPageId, PublishStep, PublishStepState } from '@/components/authoring/publishFlow'
+const ClockIcon = nekoElIcon(iconClock)
+const HelpIcon = nekoElIcon(iconHelp)
+const XCircleIcon = nekoElIcon(iconXCircle)
 
 /** The publish pages as one row of page tabs; a click asks the page to show that page. */
 defineProps<{

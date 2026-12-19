@@ -17,14 +17,10 @@
                 dot = document.createElement('span');
                 dot.className = 'nk-status-dot nk-status-dot--ok';
                 dot.setAttribute('aria-hidden', 'true');
-                const icon = document.createElement('img');
-                icon.src = '/static/icons/reminder_icon.png?v=1';
-                icon.alt = '';
-                icon.className = 'reminder-icon';
                 currentSpan = document.createElement('span');
                 currentSpan.id = 'status-text';
                 currentSpan.textContent = fallbackText;
-                statusDiv.append(dot, icon, currentSpan);
+                statusDiv.append(dot, currentSpan);
             }
             return { dot, textSpan: currentSpan };
         };

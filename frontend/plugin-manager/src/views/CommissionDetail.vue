@@ -2,7 +2,7 @@
   <div class="commission-detail" data-testid="commission-detail">
     <div class="top-bar">
       <el-button size="small" data-testid="commission-detail-back" @click="goBack">
-        ← {{ t('power.commissions.detail.back') }}
+        <NekoIcon :icon="iconChevLeft" /><span class="nk-capbox">{{ t('power.commissions.detail.back') }}</span>
       </el-button>
       <span class="grow" />
       <el-button
@@ -153,7 +153,9 @@
       <div v-if="sideAnswer" class="side-answer block" data-testid="commission-detail-side-answer">
         <div class="side-answer-head">
           <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
-          <button type="button" class="side-close" @click="sideAnswer = ''">×</button>
+          <button type="button" class="side-close" :aria-label="t('common.close')" :title="t('common.close')" @click="sideAnswer = ''">
+            <NekoIcon :icon="iconX" class="side-close__icon" />
+          </button>
         </div>
         <p class="text">{{ sideAnswer }}</p>
       </div>
@@ -249,7 +251,7 @@
               class="mini-btn"
               @click="selectTab('diff')"
             >
-              {{ t('power.commissions.detail.overview.viewDiff') }} →
+              <span class="nk-capbox">{{ t('power.commissions.detail.overview.viewDiff') }}</span><NekoIcon :icon="iconChevRight" class="mini-btn__icon" />
             </button>
           </div>
           <ul class="file-chips">
@@ -510,6 +512,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import { iconChevLeft, iconChevRight, iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import {
@@ -1277,7 +1281,9 @@ h2 { margin: 0 0 8px; font: var(--nk-type-row); letter-spacing: var(--nk-type-ro
 .side-answer { padding: 8px 12px; border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-primary); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
 .side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
 .side-answer .text { -webkit-user-select: text; user-select: text; }
-.side-close { border: 0; background: none; font-size: var(--nk-fs-lg); line-height: 1; cursor: pointer; color: var(--nk-ink-2); }
+.side-close { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; color: var(--nk-ink-2); }
+.side-close:hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
+.side-close__icon { width: 16px; height: 16px; }
 .tab-bar { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--nk-line); margin-bottom: 14px; }
 .tab-btn { appearance: none; border: 0; border-bottom: 2px solid transparent; background: none; padding: 8px 14px; font: inherit; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
 .tab-btn:hover { color: var(--nk-ink); }
@@ -1289,6 +1295,8 @@ h2 { margin: 0 0 8px; font: var(--nk-type-row); letter-spacing: var(--nk-type-ro
 .section:last-child { margin-bottom: 0; }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .section-actions { display: flex; gap: 6px; }
+.mini-btn:has(> .mini-btn__icon) { display: inline-flex; align-items: center; gap: 4px; }
+.mini-btn__icon { width: 12px; height: 12px; }
 .mini-btn { font: inherit; font-size: var(--nk-fs-xs); padding: 2px 9px; border-radius: var(--nk-r-pill); border: 1px solid var(--nk-edge); background: var(--nk-surface-2); color: var(--nk-primary-ink-base); cursor: pointer; }
 .mini-btn:hover { border-color: var(--nk-edge); background: var(--nk-secondary-hover-bg); filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
 .plain-block { margin: 0; padding: 10px 12px; border-radius: var(--nk-r-row); background: var(--nk-surface-sunken); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); line-height: 1.55; letter-spacing: 0; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }

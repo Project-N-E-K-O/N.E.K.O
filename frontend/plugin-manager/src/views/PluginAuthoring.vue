@@ -2,7 +2,7 @@
   <div class="authoring-page" data-testid="authoring-workbench">
     <header class="authoring-header" :class="{ 'authoring-header--project': !!current }">
       <div class="authoring-header__title">
-        <el-button v-if="requestedProject" :icon="ArrowLeft" @click="goHome">{{
+        <el-button v-if="requestedProject" :icon="ChevLeftIcon" @click="goHome">{{
           t('authoring.back')
         }}</el-button>
         <div class="authoring-header__heading">
@@ -26,21 +26,21 @@
       <div class="authoring-header__actions">
         <el-button
           v-if="!current || activeTab === 'overview'"
-          :icon="Refresh"
+          :icon="RefreshIcon"
           :loading="loading"
           @click="refresh"
           >{{ t('authoring.refresh') }}</el-button
         >
         <template v-if="current">
           <el-button
-            :icon="FolderOpened"
+            :icon="FolderIcon"
             :disabled="busy || current.status === 'missing'"
             @click="openFolder(current)"
             >{{ t('authoring.openFolder') }}</el-button
           >
           <el-button
             v-if="current.loaded"
-            :icon="Document"
+            :icon="LogsIcon"
             :disabled="busy"
             @click="openLogs(current)"
             >{{ t('authoring.viewLogs') }}</el-button
@@ -49,7 +49,7 @@
             v-if="current.loaded"
             type="primary"
             plain
-            :icon="Position"
+            :icon="ExternalIcon"
             :disabled="busy"
             @click="openPluginPage(current)"
             >{{ t('authoring.openPluginPage') }}</el-button
@@ -57,7 +57,7 @@
           <el-button
             type="danger"
             class="authoring-header__danger"
-            :icon="Delete"
+            :icon="TrashIcon"
             :disabled="busy"
             @click="confirmRemove(current)"
             >{{ t('authoring.removeProject') }}</el-button
@@ -73,16 +73,16 @@
             :href="tutorialUrl"
             target="_blank"
             rel="noopener noreferrer"
-            :icon="Reading"
+            :icon="HelpIcon"
             @click="handleExternalLinkClick($event, tutorialUrl)"
             @auxclick.middle="handleExternalLinkClick($event, tutorialUrl)"
           >{{
             t('authoring.help')
           }}</el-button>
-          <el-button :icon="FolderAdd" :disabled="busy" @click="addExisting">{{
+          <el-button :icon="FolderPlusIcon" :disabled="busy" @click="addExisting">{{
             t('authoring.addExisting')
           }}</el-button>
-          <el-button type="primary" :icon="Plus" @click="createVisible = true">{{
+          <el-button type="primary" :icon="PlusIcon" @click="createVisible = true">{{
             t('authoring.newProject')
           }}</el-button>
         </template>
@@ -135,7 +135,7 @@
     <div v-else-if="requestedProject" class="authoring-empty-card nk-card">
       <EmptyState
         :description="loaded ? t('authoring.projectNotFound') : ''"
-        :icon="FolderOpened"
+        :icon="iconFolderEntry"
       />
     </div>
 
@@ -156,17 +156,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import {
-  ArrowLeft,
-  Delete,
-  Document,
-  FolderAdd,
-  FolderOpened,
-  Plus,
-  Position,
-  Reading,
-  Refresh,
-} from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
+import { iconChevLeft, iconExternal, iconFolder, iconFolderEntry, iconFolderPlus, iconHelp, iconLogs, iconPlus, iconRefresh, iconTrash } from 'virtual:neko-icons'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import AuthoringProjectList from '@/components/authoring/AuthoringProjectList.vue'
@@ -188,6 +179,15 @@ import {
   type AuthoringProject,
   type CreatedPluginProject,
 } from '@/api/pluginProjects'
+const ChevLeftIcon = nekoElIcon(iconChevLeft)
+const ExternalIcon = nekoElIcon(iconExternal)
+const FolderIcon = nekoElIcon(iconFolder)
+const FolderPlusIcon = nekoElIcon(iconFolderPlus)
+const HelpIcon = nekoElIcon(iconHelp)
+const LogsIcon = nekoElIcon(iconLogs)
+const PlusIcon = nekoElIcon(iconPlus)
+const RefreshIcon = nekoElIcon(iconRefresh)
+const TrashIcon = nekoElIcon(iconTrash)
 
 const { t, locale } = useI18n()
 const router = useRouter()

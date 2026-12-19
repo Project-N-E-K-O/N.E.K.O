@@ -1031,20 +1031,10 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   outline-offset: 1px;
 }
 
-/* 话筒用线描图标那一颗，CSS 画的那颗藏掉 */
-.compact-chat-surface-frame .audio-message-mic-glyph {
-  display: none;
-}
-
+/* compact 的话筒 20px，算小图标：不按入口画（AudioMessageComposer 只在 full 形态给 entry），两个主题都是细线 */
 .compact-chat-surface-frame .audio-message-mic-icon {
-  display: block;
   width: 20px;
   height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 /* ---------- 录语音消息：铺满文字那一行 ---------- */

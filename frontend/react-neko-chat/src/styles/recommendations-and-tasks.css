@@ -161,7 +161,7 @@
 .nekopower-ask-setting-diff-before code, .nekopower-ask-setting-diff-after code { font: 12px/1.45 Consolas, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 .nekopower-ask-setting-diff-before code { opacity: .8; }
 .nekopower-ask-setting-diff-after code { font-weight: 600; }
-.nekopower-ask-setting-diff-arrow { opacity: .6; }
+.nekopower-ask-setting-diff-arrow { display: block; flex: none; align-self: center; width: 14px; height: 14px; opacity: .6; }
 [data-theme="dark"] .nekopower-ask-setting-badge { background: rgba(226, 164, 67, .22); color: #f0be67; }
 [data-theme="dark"] .nekopower-ask-setting-badge.is-persona { background: rgba(239, 138, 138, .2); color: #f4a4a4; }
 [data-theme="dark"] .nekopower-ask-setting-badge.is-low { background: rgba(141, 180, 255, .2); color: #a8c6ff; }
@@ -184,7 +184,8 @@
 .proactive-recommendation-category { flex: none; }
 .proactive-recommendation-meta small { font: inherit; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .proactive-recommendation-icon { display: grid; place-items: center; width: 34px; height: 34px; margin-top: 1px; flex: none; border-radius: 11px; background: var(--recommendation-tint); color: var(--recommendation-accent); }
-.proactive-recommendation-icon svg { width: 20px; height: 20px; }
+/* 卡片上是 24px 的入口图标，气泡里是 18px 的细线 */
+.proactive-recommendation-icon .proactive-recommendation-glyph { display: block; width: 24px; height: 24px; }
 .proactive-recommendation-heading strong { font-size: 14px; font-weight: 600; line-height: 1.65; }
 .proactive-recommendation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 1px; }
 .proactive-recommendation .proactive-recommendation-action {
@@ -193,7 +194,7 @@
   border: 1px solid transparent; border-radius: 10px; font: inherit; font-size: 12px; line-height: 1.5; font-weight: 500;
   box-shadow: none; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease;
 }
-.proactive-recommendation-action svg { width: 15px; height: 15px; flex: none; }
+.proactive-recommendation-action svg { display: block; width: 16px; height: 16px; flex: none; }
 .proactive-recommendation .proactive-recommendation-accept { color: #39718d; background: var(--recommendation-tint); border-color: rgba(103, 163, 189, .18); }
 .proactive-recommendation .proactive-recommendation-skip { color: #637687; background: transparent; }
 .proactive-recommendation .proactive-recommendation-action:hover:not(:disabled) { transform: none; filter: none; background: #e0eff5; }
@@ -207,7 +208,7 @@
 .proactive-recommendation-bubble { gap: 11px; }
 .proactive-recommendation-bubble .proactive-recommendation-heading { gap: 9px; }
 .proactive-recommendation-bubble .proactive-recommendation-icon { width: 26px; height: 26px; border-radius: 8px; }
-.proactive-recommendation-bubble .proactive-recommendation-icon svg { width: 17px; height: 17px; }
+.proactive-recommendation-bubble .proactive-recommendation-icon .proactive-recommendation-glyph { width: 18px; height: 18px; }
 .proactive-recommendation-bubble .proactive-recommendation-heading strong { font-size: 13px; line-height: 1.65; }
 .compact-proactive-recommendation-prompt:has(> .proactive-recommendation-bubble) { padding: 14px; border-color: rgba(108, 151, 174, .18); box-shadow: 0 4px 14px rgba(34, 64, 82, .07); }
 [data-theme="dark"] .proactive-recommendation { --recommendation-text: var(--nts-rec-text, #e2e9ee); --recommendation-muted: #9aaab6; --recommendation-accent: #94c5da; --recommendation-tint: var(--nts-accent-bg, #304653); --recommendation-line: #41545f; }
@@ -244,7 +245,7 @@
    button and every button in the row keeps the same height. */
 .mini-game-invite-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; margin-top: 12px; }
 .mini-game-invite-action { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px; min-width: 0; width: 100%; padding: 6px; border: 1px solid #bfcde2; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; font: inherit; font-size: 12px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; transition: opacity 120ms ease-out, box-shadow 120ms ease-out, background-color 120ms ease-out; }
-.mini-game-invite-choice-icon { display: block; flex: none; width: 14px; height: 14px; color: currentColor; }
+.mini-game-invite-choice-icon { display: block; flex: none; width: 16px; height: 16px; color: currentColor; }
 /* A label too long to sit beside its icon drops under it as a whole, so long
    words (ru/pt/es) are not split mid-word in a narrow button. */
 .mini-game-invite-action { flex-wrap: wrap; row-gap: 2px; }
@@ -297,13 +298,9 @@
   color: #43cafa;
   box-shadow: 0 0 7px rgba(67, 202, 250, .12);
 }
-.neko-recommendation-icon .recommendation-neko-artwork {
-  width: 24px;
-  height: 24px;
-  filter: drop-shadow(0 0 1.5px rgba(67, 202, 250, .35));
-}
-.music-recommendation-icon .recommendation-neko-artwork,
-.proactive-recommendation-bubble .neko-recommendation-icon .recommendation-neko-artwork { width: 20px; height: 20px; }
+/* 推荐卡头的图标（登记表 NekoIcon）：音乐推荐气泡 20px 细线，邀请卡 28px 入口图标 */
+.neko-recommendation-icon .recommendation-neko-artwork { display: block; }
+.music-recommendation-icon .recommendation-neko-artwork { width: 20px; height: 20px; }
 .mini-game-invite-icon .recommendation-neko-artwork { width: 28px; height: 28px; }
 
 /* Quiet edge tools: keep history geometry intact and share the cyan toolbar ink. */
@@ -331,7 +328,8 @@
   flex: 0 0 auto;
   width: 32px;
   height: 32px;
-  padding: 6px;
+  /* 不留内边距：20px 的图标放进 32px 的钮，靠 place-items 居中（原来 6px 内边距加 1px 边只剩 18px，图标被挤到右下 1px） */
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 50%;
   background: transparent;
@@ -343,27 +341,30 @@
   transition: background 160ms ease, border-color 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
 }
 
+/* 橡皮（登记表 eraser）和清完的勾（check）叠在同一格里，按 data-cleared 换着显 */
 .chat-clear-screen-art {
+  display: grid;
   width: 20px;
   height: 20px;
-  overflow: visible;
   pointer-events: none;
 }
 
-.chat-clear-screen-brush {
-  transform-origin: 12px 12px;
-  transition: transform 180ms ease, opacity 140ms ease;
+.chat-clear-screen-art > .nk-icon {
+  grid-area: 1 / 1;
+  display: block;
+  width: 20px;
+  height: 20px;
 }
 
-.chat-clear-screen-sparkles {
-  opacity: .65;
-  transition: opacity 180ms ease;
+.chat-clear-screen-brush {
+  transform-origin: 50% 50%;
+  transition: transform 180ms ease, opacity 140ms ease;
 }
 
 .chat-clear-screen-check {
   opacity: 0;
-  stroke-dasharray: 18;
-  stroke-dashoffset: 18;
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
   transition: opacity 140ms ease, stroke-dashoffset 240ms ease;
 }
 
@@ -376,10 +377,6 @@
 
 .chat-clear-screen-button:hover:not(:disabled) .chat-clear-screen-brush {
   transform: rotate(-10deg) translateY(-1px);
-}
-
-.chat-clear-screen-button:hover:not(:disabled) .chat-clear-screen-sparkles {
-  opacity: 1;
 }
 
 .chat-clear-screen-button:focus-visible {
@@ -401,8 +398,7 @@
   background: rgba(79, 204, 235, .1);
 }
 
-.chat-clear-screen-button[data-cleared="true"] .chat-clear-screen-brush,
-.chat-clear-screen-button[data-cleared="true"] .chat-clear-screen-sparkles {
+.chat-clear-screen-button[data-cleared="true"] .chat-clear-screen-brush {
   opacity: 0;
 }
 
@@ -458,7 +454,6 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-clear-screen-button,
   .chat-clear-screen-brush,
-  .chat-clear-screen-sparkles,
   .chat-clear-screen-check {
     transition: none;
   }
@@ -520,6 +515,19 @@
 [data-theme="dark"] .message-code-copy-button.is-copied {
   border-color: #6fcf8d;
   color: #6fcf8d;
+}
+
+/* 按钮文字后面跟一个「在外部打开」小图标（登记表 external）：图标和字一起居中 */
+:root:root .has-trailing-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-trailing-icon {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 /* ======================== NekoPower Ask Deep Link ======================== */

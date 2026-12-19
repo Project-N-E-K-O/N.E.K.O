@@ -28,15 +28,15 @@
     <div class="wt-header__actions">
       <div class="neko-window-controls">
         <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="Pin window" aria-label="Pin window" aria-pressed="false">
-          <span class="neko-window-pin-icon" aria-hidden="true"></span>
+          <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
         </button>
         <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="Minimize" aria-label="Minimize">
-          <span class="neko-window-minimize-icon"></span>
+          <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
         </button>
         <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="Maximize" aria-label="Maximize">
-          <span class="neko-window-maximize-icon"></span>
+          <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
         </button>
-        <button id="exit" type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="watchTogether.exit" data-i18n-aria="watchTogether.exit" title="Exit" aria-label="Exit"></button>
+        <button id="exit" type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="watchTogether.exit" data-i18n-aria="watchTogether.exit" title="Exit" aria-label="Exit"><svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
       </div>
     </div>
   </header>
@@ -66,7 +66,7 @@
             <video id="video" playsinline controlslist="nofullscreen nodownload noplaybackrate" disablepictureinpicture></video>
             <button id="play" type="button" disabled>
               <span class="wt-play-disc" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+                <svg class="nk-icon" data-nk-icon="media-play"></svg>
               </span>
               <span class="wt-play-pill" data-i18n="watchTogether.play">Watch together</span>
             </button>
@@ -138,7 +138,7 @@
             <div class="wt-avatar-stage">
               <div id="avatar"></div>
             </div>
-            <button id="avatar-resize" type="button" data-i18n-title="watchTogether.resizeAvatar" data-i18n-aria="watchTogether.resizeAvatar" aria-label="Resize companion"></button>
+            <button id="avatar-resize" type="button" data-i18n-title="watchTogether.resizeAvatar" data-i18n-aria="watchTogether.resizeAvatar" aria-label="Resize companion"><svg class="nk-icon" data-nk-icon="resize"></svg></button>
           </aside>
         </div>
 
@@ -159,8 +159,8 @@
             </select>
             <span id="rate-mount" class="wt-rate-mount"></span>
           </label>
-          <button id="stage-size" type="button" class="nk-btn nk-btn--secondary nk-btn--sm wt-icon-btn" aria-expanded="false" data-i18n="common.maximize">Maximize</button>
-          <button id="stage-fullscreen" type="button" class="nk-btn nk-btn--secondary nk-btn--sm wt-icon-btn" data-i18n="live2d.toggleFullscreen">Toggle fullscreen</button>
+          <button id="stage-size" type="button" class="nk-btn nk-btn--secondary nk-btn--sm wt-icon-btn" aria-expanded="false"><svg class="nk-icon nk-icon--sm" data-nk-icon="expand"></svg><span class="wt-icon-btn__label" data-i18n="common.maximize">Maximize</span></button>
+          <button id="stage-fullscreen" type="button" class="nk-btn nk-btn--secondary nk-btn--sm wt-icon-btn"><svg class="nk-icon nk-icon--sm" data-nk-icon="fullscreen"></svg><span class="wt-icon-btn__label" data-i18n="live2d.toggleFullscreen">Toggle fullscreen</span></button>
         </nav>
 
         <section class="upnext wt-upnext-strip">
@@ -183,7 +183,7 @@
         </div>
         <form id="prepare" class="wt-finder-form" onsubmit="return false">
           <label class="nk-field wt-finder-field">
-            <span class="nk-icon" id="wt-finder-icon" aria-hidden="true"></span>
+            <svg class="nk-icon" id="wt-finder-icon" data-nk-icon="link"></svg>
             <input id="url" type="text" maxlength="300" spellcheck="false" aria-label="Paste a Bilibili link or type a topic" data-i18n-aria="watchTogether.finderPlaceholder" data-i18n-placeholder="watchTogether.finderPlaceholder" placeholder="Paste a Bilibili link / BV ID, or type a topic">
           </label>
           <p class="wt-finder-detect" id="wt-finder-detect" hidden></p>
@@ -194,7 +194,7 @@
           <button id="prepare-button" type="submit" form="prepare" class="nk-btn nk-btn--secondary nk-btn--sm" disabled data-i18n="watchTogether.prepare">Prepare</button>
         </form>
         <details class="hint wt-rule-fold">
-          <summary data-i18n="watchTogether.discoveryRuleSummary">How videos are picked</summary>
+          <summary><svg class="nk-icon nk-icon--sm wt-rule-fold__chev" data-nk-icon="chev-right"></svg><span data-i18n="watchTogether.discoveryRuleSummary">How videos are picked</span></summary>
           <p data-i18n="watchTogether.discoveryRule">Prefers lively, upbeat short videos; leaves it to chance when blank, or searches along your topic.</p>
         </details>
       </section>
@@ -217,7 +217,7 @@
 
   <footer class="wt-dev-footer">
     <details class="wt-dev-gate" id="wt-dev-gate">
-      <summary data-i18n="watchTogether.devConsoleTitle">Developer console</summary>
+      <summary><svg class="nk-icon nk-icon--sm wt-dev-gate__chev" data-nk-icon="chev-right"></svg><span data-i18n="watchTogether.devConsoleTitle">Developer console</span></summary>
       <div class="wt-dev-gate__panel">
         <span class="wt-dev-gate__warn" data-i18n="watchTogether.devConsoleGateWarn">For developer debugging and troubleshooting only (contains spoiler scripts and internal usage; not needed for normal viewing).</span>
         <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" id="btn-open-dev-console" data-i18n="watchTogether.devConsoleOpen">Open developer console</button>

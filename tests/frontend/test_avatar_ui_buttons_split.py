@@ -193,6 +193,9 @@ def _run_avatar_buttons_smoke_click_and_layout(
         "pet-shell-smoke" if loader == "pet-shell" else "base-bundle-smoke",
     )
     page.add_script_tag(content=f"class {manager_name} {{}}; window.{manager_name} = {manager_name};")
+    # Orb icons come from the icon registry; the home page loads it (and the menu styles) before the buttons.
+    page.add_script_tag(path=str(PROJECT_ROOT / "static/avatar/avatar-ui-icons.js"))
+    page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-avatar-menu.css"))
 
     if loader == "pet-shell":
         assert PET_SHELL_BUNDLE_PATH.is_file() and PET_SHELL_BUNDLE_PATH.stat().st_size > 0
@@ -271,9 +274,11 @@ def _run_avatar_buttons_smoke_click_and_layout(
     expect(toolbar).to_be_visible()
     expect(return_button).to_be_visible()
 
-    # Cat return recomputes the toolbar with a fractional scale. The raster
-    # icon must share the button's exact box/origin instead of introducing a
+    # Cat return recomputes the toolbar with a fractional scale. The icon
+    # layer must share the button's exact box/origin instead of introducing a
     # second translate layer which Chromium may round to another device pixel.
+    # The orb icon is the registry's entry icon (one layer, centered in it).
+    assert main_button.locator("svg.nk-orb__icon.nk-icon--entry[data-nk-icon='mic']").count() == 1
     page.evaluate(
         """prefix => {
             const toolbar = document.getElementById(`${prefix}-floating-buttons`);
@@ -284,7 +289,7 @@ def _run_avatar_buttons_smoke_click_and_layout(
     )
     icon_geometry = main_button.evaluate(
         """button => {
-            const icon = button.querySelector('img');
+            const icon = button.querySelector('.nk-orb__icons');
             const buttonRect = button.getBoundingClientRect();
             const iconRect = icon.getBoundingClientRect();
             return {
@@ -297,7 +302,6 @@ def _run_avatar_buttons_smoke_click_and_layout(
                     height: iconRect.height - buttonRect.height,
                 },
                 transform: getComputedStyle(icon).transform,
-                imageRendering: getComputedStyle(icon).imageRendering,
             };
         }"""
     )
@@ -306,7 +310,6 @@ def _run_avatar_buttons_smoke_click_and_layout(
     assert abs(icon_geometry["sizeDelta"]["width"]) < 0.001
     assert abs(icon_geometry["sizeDelta"]["height"]) < 0.001
     assert icon_geometry["transform"] == "none"
-    assert icon_geometry["imageRendering"] == "auto"
 
     return_button.click()
     assert page.evaluate("window.__avatarReturnClicks") == 1

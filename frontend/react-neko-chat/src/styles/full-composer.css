@@ -281,21 +281,6 @@
   color: var(--nk-ink-2);
   box-shadow: var(--nk-shadow-1);
 }
-:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn::before {
-  left: 50%;
-  right: auto;
-  top: 50%;
-  width: 9px;
-  height: 9px;
-  border-radius: 0;
-  transform: translate(-50%, -50%);
-  background: currentColor;
-  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
-  mask: var(--nk-x-mask) center / contain no-repeat;
-}
-:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn::after {
-  content: none;
-}
 :root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn:hover {
   background: var(--nk-surface-solid);
   color: var(--nk-danger);
@@ -417,21 +402,6 @@
   opacity: 1;
   transform: none;
 }
-:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove::before {
-  left: 50%;
-  right: auto;
-  top: 50%;
-  width: 10px;
-  height: 10px;
-  border-radius: 0;
-  transform: translate(-50%, -50%);
-  background: currentColor;
-  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
-  mask: var(--nk-x-mask) center / contain no-repeat;
-}
-:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove::after {
-  content: none;
-}
 :root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove:hover:not(:disabled) {
   background: var(--nk-surface-solid);
   color: var(--nk-danger);
@@ -523,19 +493,9 @@
   color: var(--nk-primary-ink);
 }
 /* 话筒换成和工具钮同一套线描（CSS 画的那颗藏掉） */
-:root footer.composer-panel.chat-surface-mode-full .audio-message-mic-glyph {
-  display: none;
-}
 :root footer.composer-panel.chat-surface-mode-full .audio-message-mic-icon {
-  display: block;
   width: 22px;
   height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  pointer-events: none;
 }
 :root footer.composer-panel.chat-surface-mode-full .audio-message-strip {
   min-height: 48px;
@@ -552,18 +512,6 @@
   height: 32px;
   margin-inline-start: 0;
   border-radius: var(--nk-r-pill);
-}
-:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-cancel::before {
-  width: 14px;
-  height: 14px;
-  border-radius: 0;
-  background: currentColor;
-  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
-  mask: var(--nk-x-mask) center / contain no-repeat;
-  transform: translate(-50%, -50%);
-}
-:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-cancel::after {
-  content: none;
 }
 :root footer.composer-panel.chat-surface-mode-full .audio-message-clock {
   font: 500 var(--nk-fs-sm)/1 var(--nk-font-num);

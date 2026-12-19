@@ -451,8 +451,11 @@ test('vrm-expression-controls populates expressions and toggles play/stop state 
     const selectBtn = createFakeElement('button', { id: 'vrm-expression-select-btn' });
     const dropdown = createFakeElement('div', { id: 'vrm-expression-dropdown' });
     const triggerBtn = createFakeElement('button', { id: 'trigger-vrm-expression-btn', disabled: true });
-    const playIcon = createFakeElement('img', { classes: ['vrm-expression-play-icon'] });
+    const playIcon = createFakeElement('svg', { classes: ['vrm-expression-play-icon'] });
+    playIcon.setAttribute('data-nk-icon', 'media-play');
     triggerBtn.appendChild(playIcon);
+    // 登记表 NekoIcons.set 的桩：只记下换成了哪个名字
+    const fakeNekoIcons = { set(svg, name) { svg.setAttribute('data-nk-icon', name); return svg; } };
 
     const doc = createFakeDocument({
         'vrm-expression-select': select,
@@ -485,6 +488,7 @@ test('vrm-expression-controls populates expressions and toggles play/stop state 
         setIsVrmExpressionPlaying: (val) => { isPlaying = val; },
         showStatus: () => {},
         t: (_k, fallback) => fallback,
+        NekoIcons: fakeNekoIcons,
     });
     controls.bindEvents();
     controls.loadVRMExpressions();
@@ -504,13 +508,13 @@ test('vrm-expression-controls populates expressions and toggles play/stop state 
     assert.equal(isPlaying, true);
     assert.equal(vrmManager.expression.autoReturnToNeutral, false);
     assert.deepEqual(exprCalls[0], ['set', 'happy']);
-    assert.equal(playIcon.src, '/static/icons/vrm_pause_icon.png?v=1');
+    assert.equal(playIcon.getAttribute('data-nk-icon'), 'media-pause');
 
     // Click again -> stop expression
     triggerBtn.dispatchEvent({ type: 'click' });
     assert.equal(isPlaying, false);
     assert.deepEqual(exprCalls[1], ['reset']);
-    assert.equal(playIcon.src, '/static/icons/motion_play_icon.png?v=1');
+    assert.equal(playIcon.getAttribute('data-nk-icon'), 'media-play');
 });
 
 test('lighting-mmd-controls guards non-VRM lighting apply, preserves popup-ui MMD storage fields, and deduplicates server loads', async () => {

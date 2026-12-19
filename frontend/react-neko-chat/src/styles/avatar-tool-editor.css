@@ -306,31 +306,25 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .avatar-tool-editable-name > input {
   width: auto;
   min-width: 6ch;
-  max-width: calc(100% - 20px);
+  max-width: calc(100% - 22px);
   flex: 0 1 auto;
   field-sizing: content;
 }
 
-/* 保留原 img 节点以兼容单测断言，视觉用单色线性 SVG 蒙版自动跟随日夜配色 */
+/* 名字后面那支笔：登记表 edit，平时淡、悬停或在改时跟主色 */
 .avatar-tool-editable-name-icon {
-  display: none;
-}
-
-.avatar-tool-editable-name::after {
-  content: "";
-  width: 14px;
-  height: 14px;
+  display: block;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
-  background: var(--nk-ink-3);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20h9'/%3E%3Cpath d='M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20h9'/%3E%3Cpath d='M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  color: var(--nk-ink-3);
   pointer-events: none;
-  transition: background-color var(--nk-t-base) var(--nk-ease);
+  transition: color var(--nk-t-base) var(--nk-ease);
 }
 
-.avatar-tool-editable-name:hover::after,
-.avatar-tool-editable-name:focus-within::after {
-  background: var(--nk-primary-ink);
+.avatar-tool-editable-name:hover .avatar-tool-editable-name-icon,
+.avatar-tool-editable-name:focus-within .avatar-tool-editable-name-icon {
+  color: var(--nk-primary-ink);
 }
 
 .avatar-tool-interaction-name-input::placeholder,
@@ -398,6 +392,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 .avatar-tool-select-wrap::after {
+  /* 原生下拉框的箭头只能画在伪元素上：蒙版是样式库的 --nk-caret-mask，和登记表 chev-down 同形 */
   content: "";
   position: absolute;
   top: 50%;
@@ -473,14 +468,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   object-fit: contain;
 }
 
-.avatar-tool-interaction-image-preview svg {
+.avatar-tool-interaction-image-placeholder {
+  display: block;
   width: 22px;
   height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.5;
 }
 
 .avatar-tool-interaction-field select:hover:not(:disabled),
@@ -584,14 +575,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   color: var(--nk-primary-ink);
 }
 
-.avatar-tool-interaction-inspector-empty > span svg {
+.avatar-tool-interaction-inspector-empty-icon {
+  display: block;
   width: 24px;
   height: 24px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.7;
 }
 
 .avatar-tool-interaction-inspector-empty strong {
@@ -897,6 +884,12 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   font-size: var(--nk-fs-xl);
 }
 
+.avatar-tool-image-card-placeholder {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
 .avatar-tool-image-card-preview img {
   position: absolute;
   inset: 0;
@@ -1096,9 +1089,12 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   border-radius: var(--nk-r-pill);
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink);
-  font-size: var(--nk-fs-2xl);
-  font-weight: var(--nk-fw-thin);
-  line-height: 1;
+}
+
+.avatar-tool-image-add-card > span > .nk-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 .avatar-tool-image-add-card strong {
@@ -1347,22 +1343,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.avatar-tool-manager-remove::before,
-.avatar-tool-manager-remove::after {
-  content: "";
-  position: absolute;
-  width: 9px;
-  height: 1.5px;
-  border-radius: var(--nk-r-pill);
-  background: currentColor;
-}
-
-.avatar-tool-manager-remove::before {
-  transform: rotate(45deg);
-}
-
-.avatar-tool-manager-remove::after {
-  transform: rotate(-45deg);
+.avatar-tool-manager-remove-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .avatar-tool-manager-remove:hover {

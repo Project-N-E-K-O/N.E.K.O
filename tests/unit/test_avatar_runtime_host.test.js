@@ -1531,13 +1531,12 @@ test('11. Tutorial skip avoids activating PNGTuber, Live2D showContainer restore
         await host.activate({ kind: 'live2d', prepareOnly: true });
         assert.equal(canvas.style.pointerEvents, 'none', 'locked Live2D showContainer must keep pointerEvents=none');
 
-        // cleanupUI extra fields: _popupTimers cleared, _lockIconElement/_lockIconImages nulled, tickers nulled even when pixi_app is null.
+        // cleanupUI extra fields: _popupTimers cleared, _lockIconElement nulled, tickers nulled even when pixi_app is null.
         l2d.pixi_app = null;
         l2d._popupTimers = { mic: 701, screen: 702 };
         l2d._lockIconTicker = () => {};
         l2d._floatingButtonsTicker = () => {};
         l2d._lockIconElement = makeFakeElement('live2d-lock-icon');
-        l2d._lockIconImages = { locked: 'a.png' };
         l2d.cleanupFloatingButtons = () => {};
         l2d.closeAllPopups = () => {};
 
@@ -1548,7 +1547,6 @@ test('11. Tutorial skip avoids activating PNGTuber, Live2D showContainer restore
         assert.equal(l2d._lockIconTicker, null, 'cleanupUI must null _lockIconTicker even when pixi_app is null');
         assert.equal(l2d._floatingButtonsTicker, null, 'cleanupUI must null _floatingButtonsTicker even when pixi_app is null');
         assert.equal(l2d._lockIconElement, null);
-        assert.equal(l2d._lockIconImages, null);
     } finally {
         harness.cleanup();
     }

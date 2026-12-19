@@ -33,7 +33,7 @@
           <template #sub>
             <span class="update-item__versions">
               <span class="update-item__version">{{ candidate.currentVersion || '—' }}</span>
-              <span aria-hidden="true">→</span>
+              <NekoIcon :icon="iconArrowRight" class="update-item__arrow" />
               <span class="update-item__version update-item__version--target">{{ candidate.latestVersion }}</span>
               <span class="update-item__channel">· {{ t(`plugins.installSource.channelLabels.${candidate.channel}`) }}</span>
             </span>
@@ -155,6 +155,8 @@
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
+import { iconArrowRight } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
@@ -333,6 +335,7 @@ async function handleUpdateAll(): Promise<void> {
 .update-list__rows { margin-inline: calc(-1 * var(--nk-s-4)); }
 .update-item :deep(.list-row__sub) { display: flex; flex-direction: column; gap: 4px; white-space: normal; }
 .update-item__versions { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+.update-item__arrow { align-self: center; width: 14px; height: 14px; }
 .update-item__version { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .update-item__version--target { color: var(--nk-ink); font-weight: 600; }
 .update-item__channel { color: var(--nk-ink-3); }

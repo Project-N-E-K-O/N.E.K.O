@@ -221,7 +221,9 @@
             trigger.setAttribute('aria-haspopup', 'listbox');
             trigger.setAttribute('aria-expanded', 'false');
             trigger.setAttribute('aria-label', getProviderDropdownPlaceholder(select));
-            trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><span class="api-provider-dropdown-arrow" aria-hidden="true"></span>';
+            // 下拉箭头是图标登记表的 chev-down：先写占位，登记表在就当场填上（不在时它加载完会自己填）
+            trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><svg class="nk-icon api-provider-dropdown-arrow" data-nk-icon="chev-down" aria-hidden="true"></svg>';
+            if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') window.NekoIcons.hydrate(trigger);
 
             const menu = document.createElement('div');
             menu.className = 'api-provider-dropdown-menu';

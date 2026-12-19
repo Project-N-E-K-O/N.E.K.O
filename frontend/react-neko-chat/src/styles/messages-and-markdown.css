@@ -629,8 +629,11 @@
   pointer-events: auto;
 }
 
-.message-image-save svg {
+.message-image-save .message-image-save-icon {
+  display: block;
   flex-shrink: 0;
+  width: 16px;
+  height: 16px;
 }
 
 .message-image-save:hover:not([aria-disabled="true"]) {

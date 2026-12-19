@@ -8,6 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import { resolveAvatarToolDisplayName } from './avatar-tools/avatarToolNames';
 import type { LocalAvatarToolLimits } from './avatar-tools/localTools';
 import type {
@@ -111,7 +112,7 @@ function ImagePreview({
       }}
       onError={() => onDimensionsChange(image.id, null)}
     />
-  ) : <span aria-hidden="true">＋</span>;
+  ) : <NekoIcon name="image" className="avatar-tool-image-card-placeholder" />;
 }
 
 export default function AvatarToolImagePanel({
@@ -255,7 +256,10 @@ export default function AvatarToolImagePanel({
                 if (file) onAddImage(file);
               }}
             />
-            <span aria-hidden="true">＋</span>
+            <span aria-hidden="true">
+              {/* 忙的时候整张卡停用，但状态写在 label 的 is-disabled 上，样式库认不到：自己收成单色 */}
+              <NekoIcon name="image-add" entry className={busy ? 'nk-icon--mono' : undefined} />
+            </span>
             <strong>{i18n('chat.avatarToolCreateAddToolImage', 'Add tool image')}</strong>
             <small>{i18n(
               'chat.avatarToolCreateImageLimit',
@@ -286,12 +290,7 @@ export default function AvatarToolImagePanel({
                 onChange={event => onUpdateName(selectedImage.id, event.target.value)}
                 placeholder={selectedImageDefaultName}
               />
-              <img
-                className="avatar-tool-editable-name-icon"
-                src="/static/icons/edit.png"
-                alt=""
-                aria-hidden="true"
-              />
+              <NekoIcon name="edit" className="avatar-tool-editable-name-icon" />
             </label>
             <div className="avatar-tool-image-detail-heading-actions">
               <label className="avatar-tool-image-detail-initial-control">

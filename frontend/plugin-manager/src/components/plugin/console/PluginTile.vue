@@ -55,7 +55,10 @@ import { useI18n } from 'vue-i18n'
 import ConsoleCard from '@/components/console/ConsoleCard.vue'
 import StateDot from '@/components/console/StateDot.vue'
 import ActionMenu, { type ActionMenuItem } from '@/components/console/ActionMenu.vue'
-import type { ConsoleIconName } from '@/components/console/ConsoleIcon.vue'
+import {
+  iconBolt, iconExternal, iconHelp, iconInfo, iconLogs, iconMediaPlay, iconMediaStop, iconPanel, iconRefreshAll,
+  iconSliders, iconTrash, iconWrench, type NekoIconDef,
+} from 'virtual:neko-icons'
 import PluginCardMotif from '@/components/plugin/PluginCardMotif.vue'
 import type { ResolvedPluginListAction } from '@/composables/usePluginListContextActions'
 import type { PluginWorkbenchItem } from '@/composables/usePluginWorkbench'
@@ -98,9 +101,10 @@ const starting = computed(() => isStarting(props.plugin))
 
 const state = computed(() => pluginState(props.plugin, w, { hasUpdate: props.hasUpdate }))
 
-const ICON_OF: Record<string, ConsoleIconName> = {
-  open_detail: 'detail', open_config: 'sliders', open_logs: 'logs', open_panel: 'panel', open_guide: 'guide',
-  open_ui: 'external', start: 'play', stop: 'stop', reload: 'refresh', build: 'build', delete: 'trash',
+// The same meaning has the same icon everywhere: "reload" is refresh-all here and in the detail menu.
+const ICON_OF: Record<string, NekoIconDef> = {
+  open_detail: iconInfo, open_config: iconSliders, open_logs: iconLogs, open_panel: iconPanel, open_guide: iconHelp,
+  open_ui: iconExternal, start: iconMediaPlay, stop: iconMediaStop, reload: iconRefreshAll, build: iconWrench, delete: iconTrash,
 }
 
 /**
@@ -119,7 +123,7 @@ const menuItems = computed<ActionMenuItem[]>(() => {
         id: action.id,
         command: `${ACTION_COMMAND}${action.id}`,
         label: action.label,
-        icon: ICON_OF[action.id] ?? 'action',
+        icon: ICON_OF[action.id] ?? iconBolt,
         disabled: action.disabled,
         danger: action.id === 'delete',
         divided: index === 0 && items.length > 0,

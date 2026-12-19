@@ -566,8 +566,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
             nekoSessionControl: sessionControl,
         });
         const btn = { dataset: { active: initialActive } };
-        const imgOff = { style: { opacity: '0.75' } };
-        const imgOn = { style: { opacity: '0' } };
         const config = { id: 'mic', popupToggle: false };
         const ctx = {
             window: win,
@@ -575,8 +573,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
             CustomEvent: FakeCustomEvent,
             Boolean,
             btn,
-            imgOff,
-            imgOn,
             config,
         };
         vm.createContext(ctx);
@@ -588,8 +584,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
                 onClick({ stopPropagation() {} });
             },
             btn,
-            imgOff,
-            imgOn,
             dispatched: win.dispatched,
             queriedLegacyIds: doc.queriedLegacyIds,
         };
@@ -600,9 +594,8 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
     activeStore.setMicState({ active: true }, 'starting');
     const h1 = createMicClickHarness({ sessionControl: activeStore, isMicStarting: true, initialActive: 'false' });
     h1.click();
+    // 圆钮亮起只看 data-active（图标只有一层，不再换透明度）
     assert.equal(h1.btn.dataset.active, 'true');
-    assert.equal(h1.imgOff.style.opacity, '0');
-    assert.equal(h1.imgOn.style.opacity, '1');
     assert.equal(h1.dispatched.length, 0);
     assert.deepEqual(h1.queriedLegacyIds, []);
 
@@ -626,8 +619,6 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
     const h4 = createMicClickHarness({ sessionControl: undefined, isMicStarting: true, initialActive: 'false' });
     h4.click();
     assert.equal(h4.btn.dataset.active, 'true');
-    assert.equal(h4.imgOff.style.opacity, '0');
-    assert.equal(h4.imgOn.style.opacity, '1');
     assert.equal(h4.dispatched.length, 0);
 
     const h5 = createMicClickHarness({ sessionControl: undefined, isMicStarting: false, initialActive: 'false' });

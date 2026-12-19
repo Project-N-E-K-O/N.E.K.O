@@ -261,10 +261,38 @@ export function init(): void {
         button.className = 'neko-window-control-btn';
         button.setAttribute('data-neko-window-control', control);
         setWindowControlButtonLabel(button, key, fallback);
-        var icon = doc.createElement('span');
-        icon.className = iconClass;
-        button.appendChild(icon);
+        // 和各模板的 .neko-window-controls 同一种写法：登记表占位，插进页面后由 hydrateWindowControlIcons 填
+        button.innerHTML = windowControlIconHtml(control, iconClass);
         return button;
+    }
+
+    function windowControlIconSvg(name: string, extraClass: string): string {
+        return '<svg class="nk-icon nk-icon--sm ' + extraClass + '" data-nk-icon="' + name + '" aria-hidden="true"></svg>';
+    }
+
+    function windowControlIconHtml(control: string, iconClass: string): string {
+        if (control === 'maximize') {
+            return '<span class="' + iconClass + '" aria-hidden="true">'
+                + windowControlIconSvg('win-max', 'neko-window-max-shape')
+                + windowControlIconSvg('win-restore', 'neko-window-restore-shape') + '</span>';
+        }
+        const name = control === 'pin' ? 'pin' : (control === 'minimize' ? 'win-min' : 'x');
+        return windowControlIconSvg(name, iconClass);
+    }
+
+    // 子窗口的标题栏是整段字符串写进去的，那边没有登记表：直接把路径填进去
+    function filledWindowControlIconSvg(name: string, extraClass: string): string {
+        const icons = window.NekoIcons;
+        const inner = icons && typeof icons.path === 'function' ? icons.path(name) : '';
+        return '<svg class="nk-icon nk-icon--sm ' + extraClass + '" viewBox="0 0 24 24" data-nk-icon="' + name
+            + '" aria-hidden="true" focusable="false">' + inner + '</svg>';
+    }
+
+    // 预览窗是另一个窗口：优先用它自己的图标登记表，没有就借本页的（填图只改 svg 的属性和内容，跨文档没问题）
+    function hydrateWindowControlIcons(doc: Document | null, root: ParentNode | null): void {
+        const view: PreviewWindow | null = doc ? doc.defaultView : null;
+        const icons = (view && view.NekoIcons) || window.NekoIcons;
+        if (icons && typeof icons.hydrate === 'function' && root) icons.hydrate(root);
     }
 
     function ensureWindowControlsForDocument(doc: Document) {
@@ -2895,19 +2923,17 @@ export function init(): void {
         closeButton.type = 'button';
         closeButton.className = 'chat-export-preview-close close-btn';
         closeButton.setAttribute('aria-label', translateLabel('common.close', 'Close'));
-        var closeIcon = doc.createElement('img');
-        closeIcon.src = '/static/icons/close_button.png';
-        closeIcon.alt = translateLabel('common.close', 'Close');
-        closeIcon.draggable = false;
-        closeButton.appendChild(closeIcon);
+        closeButton.innerHTML = windowControlIconSvg('x', 'neko-window-close-icon');
 
         header.appendChild(title);
         header.appendChild(summary);
         if (windowControls) {
             windowControls.appendChild(closeButton);
             header.appendChild(windowControls);
+            hydrateWindowControlIcons(doc, windowControls);
         } else {
             header.appendChild(closeButton);
+            hydrateWindowControlIcons(doc, closeButton);
         }
 
         var selectionSection = doc.createElement('div');
@@ -3017,7 +3043,6 @@ export function init(): void {
             minimizeButton: minimizeButton,
             maximizeButton: maximizeButton,
             closeButton: closeButton,
-            closeIcon: closeIcon,
             selectionToolbar: selectionToolbar,
             selectAllButton: selectAllButton,
             selectNoneButton: selectNoneButton,
@@ -3096,7 +3121,6 @@ export function init(): void {
             title.setAttribute('data-text', title.textContent);
             modal.frame.setAttribute('title', translateLabel('chat.exportPreviewTitle', 'Export Preview'));
             previewImage.alt = translateLabel('chat.exportPreviewTitle', 'Export Preview');
-            closeIcon.alt = translateLabel('common.close', 'Close');
             selectAllButton.textContent = translateLabel('chat.exportSelectAll', 'Select All');
             selectNoneButton.textContent = translateLabel('chat.exportSelectNone', 'Clear');
             selectInvertButton.textContent = translateLabel('chat.exportSelectInvert', 'Invert');
@@ -3584,7 +3608,6 @@ export function init(): void {
                 modal.title.setAttribute('data-text', modal.title.textContent);
                 modal.frame.setAttribute('title', translateLabel('chat.exportPreviewTitle', 'Export Preview'));
                 modal.previewImage.alt = translateLabel('chat.exportPreviewTitle', 'Export Preview');
-                if (modal.closeIcon) modal.closeIcon.alt = translateLabel('common.close', 'Close');
                 modal.selectAllButton.textContent = translateLabel('chat.exportSelectAll', 'Select All');
                 modal.selectNoneButton.textContent = translateLabel('chat.exportSelectNone', 'Clear');
                 modal.selectInvertButton.textContent = translateLabel('chat.exportSelectInvert', 'Invert');
@@ -3853,11 +3876,11 @@ export function init(): void {
             + '<button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden '
             + 'data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" '
             + 'data-neko-pin-label="' + pinLabel + '" data-neko-unpin-label="' + unpinLabel + '" title="' + pinLabel
-            + '" aria-label="' + pinLabel + '" aria-pressed="false"><span class="neko-window-pin-icon" aria-hidden="true"></span></button>'
+            + '" aria-label="' + pinLabel + '" aria-pressed="false">' + filledWindowControlIconSvg('pin', 'neko-window-pin-icon') + '</button>'
             + '<button onclick="window.close()" title="' + closeLabel + '" style="-webkit-app-region:no-drag;'
             + 'background:none;border:none;color:#fff;font-size:20px;cursor:pointer;width:36px;height:36px;'
             + 'display:flex;align-items:center;justify-content:center;border-radius:4px;flex-shrink:0;" '
-            + 'onmouseover="this.style.background=\'#e81123\'" onmouseout="this.style.background=\'none\'">&times;</button>'
+            + 'onmouseover="this.style.background=\'#e81123\'" onmouseout="this.style.background=\'none\'">' + filledWindowControlIconSvg('x', 'neko-window-close-icon') + '</button>'
             + '</div>'
             + '</div>';
     }

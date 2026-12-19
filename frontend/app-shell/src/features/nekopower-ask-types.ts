@@ -1,3 +1,5 @@
+import type { NekoIconsApi } from '../foundation/neko-icons-types';
+
 /** Wire fields consumed from /api/agent/questions and nekopower_question frames. */
 export type TranslationParams = Record<string, unknown>;
 type PermissionChoice = 'once' | 'session' | 'always' | 'deny';
@@ -357,6 +359,7 @@ export interface AskWindow {
     t?(key: string, options?: string | TranslationParams): string;
     AgentHUD?: { openPowerWindow?(ref: PowerDetailRef): void };
     NekoUI?: AskControls;
+    NekoIcons?: NekoIconsApi;
     reactChatWindowHost?: AskChatHost;
     NekoPowerAsk: NekoPowerAsk;
     addEventListener<K extends keyof AskEvents>(type: K, listener: (event: CustomEvent<AskEvents[K]>) => void): void;

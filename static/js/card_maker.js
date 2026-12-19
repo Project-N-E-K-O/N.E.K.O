@@ -136,14 +136,8 @@
         ['fist-primary-icon.png', 'fist-secondary-icon.png']
     ].map(group => group.map(iconStickerPath));
 
-    const STICKER_VARIANT_ICON = [
-        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">',
-        '<polyline points="17 1 21 5 17 9"/>',
-        '<path d="M3 11V9a4 4 0 0 1 4-4h14"/>',
-        '<polyline points="7 23 3 19 7 15"/>',
-        '<path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
-        '</svg>'
-    ].join('');
+    // 贴纸格上「切换形态」：登记表 swap（占位，插进页面后 NekoIcons.hydrate 填）
+    const STICKER_VARIANT_ICON = '<svg class="nk-icon nk-icon--sm" data-nk-icon="swap" aria-hidden="true"></svg>';
 
     // ====== DOM 缓存 ======
     const $ = (sel) => document.querySelector(sel);
@@ -344,6 +338,9 @@
             lockRatioBox.addEventListener('click', () => {
                 const isActive = lockRatioBox.classList.toggle('active');
                 lockRatioBox.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+                // 锁上是 lock，松开换成 unlock（以前两态是同一把锁）
+                const lockIcon = lockRatioBox.querySelector('.lock-ratio-icon');
+                if (lockIcon && window.NekoIcons) window.NekoIcons.set(lockIcon, isActive ? 'lock' : 'unlock');
             });
         }
         const switchVariantBtn = $('#sticker-switch-variant-btn');
@@ -1932,7 +1929,9 @@
         // "导入自定义贴纸"按钮
         const importItem = document.createElement('div');
         importItem.className = 'sticker-item sticker-import-btn';
-        importItem.innerHTML = '<svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+        // 贴纸格里「导入自定义贴纸」那一格：登记表 plus（plus 只有细线，按小图标画，尺寸在 card_maker.css 里给）
+        importItem.innerHTML = '<svg class="nk-icon nk-icon--sm sticker-import-icon" data-nk-icon="plus" aria-hidden="true"></svg>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(importItem);
         importItem.title = t('cardExport.importSticker', '导入自定义贴纸');
         importItem.addEventListener('click', () => importCustomSticker());
         grid.appendChild(importItem);
@@ -1989,6 +1988,7 @@
             switchBtn.type = 'button';
             switchBtn.className = 'sticker-variant-toggle-btn';
             switchBtn.innerHTML = STICKER_VARIANT_ICON;
+            if (window.NekoIcons) window.NekoIcons.hydrate(switchBtn);
             const label = t('cardExport.switchStickerVariant', '切换形态');
             switchBtn.title = label;
             switchBtn.setAttribute('aria-label', label);
@@ -2880,7 +2880,8 @@
         item.className = 'layer-item is-model' + (modelLayerSelected ? ' selected' : '');
         item.dataset.layerIdx = orderIdx;
         item.draggable = true;
-        item.innerHTML = `<span class="layer-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="10" r="3"/><path d="M6 21v-1a6 6 0 0112 0v1"/></svg></span><span class="layer-item-name">${t('cardExport.modelLayer', '模型')}</span><span class="layer-drag-handle">⠿</span>`;
+        item.innerHTML = `<span class="layer-item-icon"><svg class="nk-icon nk-icon--sm" data-nk-icon="user" aria-hidden="true"></svg></span><span class="layer-item-name">${t('cardExport.modelLayer', '模型')}</span><span class="layer-drag-handle"><svg class="nk-icon nk-icon--sm" data-nk-icon="grip" aria-hidden="true"></svg></span>`;
+        if (window.NekoIcons) window.NekoIcons.hydrate(item);
 
         item.addEventListener('click', () => {
             selectModelLayer();
@@ -2908,7 +2909,8 @@
         const delBtn = document.createElement('span');
         delBtn.className = 'layer-delete-btn';
         delBtn.title = t('cardExport.removeSticker', '删除选中');
-        delBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+        delBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(delBtn);
         delBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             removeStickerById(s.id);
@@ -2916,7 +2918,8 @@
 
         const handle = document.createElement('span');
         handle.className = 'layer-drag-handle';
-        handle.textContent = '⠿';
+        handle.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="grip" aria-hidden="true"></svg>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(handle);
 
         item.appendChild(thumb);
         item.appendChild(name);

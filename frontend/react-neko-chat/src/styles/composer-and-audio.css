@@ -97,6 +97,8 @@
   position: absolute;
   top: 4px;
   right: 4px;
+  display: inline-grid;
+  place-items: center;
   width: 18px;
   height: 18px;
   padding: 0;
@@ -111,25 +113,11 @@
   transition: background 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
 }
 
-.composer-attachment-remove::before,
-.composer-attachment-remove::after {
-  content: "";
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  top: 50%;
-  height: 1.5px;
-  border-radius: 999px;
-  background: currentColor;
-  transform-origin: center;
-}
-
-.composer-attachment-remove::before {
-  transform: translateY(-50%) rotate(45deg);
-}
-
-.composer-attachment-remove::after {
-  transform: translateY(-50%) rotate(-45deg);
+.composer-attachment-remove-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
 }
 
 .composer-attachment-remove:hover:not(:disabled) {
@@ -263,43 +251,12 @@
   color: var(--audio-ink);
 }
 
-.audio-message-mic-glyph {
-  position: relative;
-  width: 16px;
-  height: 18px;
-  background:
-    linear-gradient(currentColor, currentColor) center bottom / 7px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) center bottom / 1.5px 5px no-repeat;
-}
-
-.audio-message-mic-glyph::before,
-.audio-message-mic-glyph::after {
-  position: absolute;
-  left: 50%;
-  box-sizing: border-box;
-  transform: translateX(-50%);
-  border: 1.5px solid currentColor;
-  content: "";
-}
-
-.audio-message-mic-glyph::before {
-  top: 0;
-  width: 7px;
-  height: 11px;
-  border-radius: 5px;
-}
-
-.audio-message-mic-glyph::after {
-  top: 6px;
-  width: 13px;
-  height: 8px;
-  border-top: 0;
-  border-radius: 0 0 8px 8px;
-}
-
-/* 线描话筒（NekoIcon）默认不显示；换成晴窗 / 星辉样子的形态里自己打开它、藏掉上面 CSS 画的那颗 */
+/* 话筒（登记表 mic）。full 形态 22px，compact 形态 20px（各自在下面给尺寸） */
 .audio-message-mic-icon {
-  display: none;
+  display: block;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
 }
 
 .audio-message-strip {
@@ -431,24 +388,16 @@
   color: var(--audio-muted);
 }
 
-.audio-message-cancel::before,
-.audio-message-cancel::after {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 13px;
-  height: 1.5px;
-  border-radius: 1px;
-  background: currentColor;
-  content: "";
+.audio-message-strip .audio-message-cancel {
+  display: inline-grid;
+  place-items: center;
 }
 
-.audio-message-cancel::before {
-  transform: translate(-50%, -50%) rotate(45deg);
-}
-
-.audio-message-cancel::after {
-  transform: translate(-50%, -50%) rotate(-45deg);
+.audio-message-cancel-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
 }
 
 .audio-message-strip :is(.audio-message-stop, .audio-message-send) {
@@ -467,11 +416,10 @@
 }
 
 .audio-message-stop-icon {
-  width: 8px;
-  height: 8px;
+  display: block;
+  width: 14px;
+  height: 14px;
   flex: none;
-  border-radius: 2px;
-  background: currentColor;
 }
 
 .audio-message-stop-label {
@@ -485,20 +433,12 @@
   }
 }
 
+/* 播放 / 暂停（登记表 media-play / media-pause，同一个盒子，切换不跳）。三角已经在图里做过视觉居中 */
 .audio-message-play-icon {
-  width: 0;
-  height: 0;
+  display: block;
+  width: 14px;
+  height: 14px;
   flex: none;
-  border-block: 4px solid transparent;
-  border-inline-start: 6px solid currentColor;
-}
-
-[data-playing="true"] > .audio-message-play-icon {
-  box-sizing: border-box;
-  width: 7px;
-  height: 9px;
-  border: 0;
-  border-inline: 2px solid currentColor;
 }
 
 .message-audio-block {
@@ -548,9 +488,6 @@
   background: var(--audio-surface);
 }
 
-.message-audio-play-disc:not([data-playing="true"]) .audio-message-play-icon {
-  margin-inline-start: 1px;
-}
 
 .message-audio-play .audio-message-track {
   width: 42px;
@@ -571,8 +508,12 @@
   margin-inline-start: auto;
   padding: 0;
   color: var(--audio-muted);
-  font-size: 18px;
-  line-height: 1;
+}
+
+.message-audio-more-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .message-audio-menu {
@@ -786,25 +727,10 @@
   transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.composer-tool-clear-btn::before,
-.composer-tool-clear-btn::after {
-  content: "";
-  position: absolute;
-  left: 3px;
-  right: 3px;
-  top: 50%;
-  height: 1.5px;
-  border-radius: 999px;
-  background: currentColor;
-  transform-origin: center;
-}
-
-.composer-tool-clear-btn::before {
-  transform: translateY(-50%) rotate(45deg);
-}
-
-.composer-tool-clear-btn::after {
-  transform: translateY(-50%) rotate(-45deg);
+.composer-tool-clear-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
 }
 
 .composer-tool-clear-btn:hover {

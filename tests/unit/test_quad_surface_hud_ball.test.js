@@ -1320,12 +1320,17 @@ test('ball mark CSS draws the head marks of the task HUD above the ball, never t
     assert.ok(hideRule, 'high-specificity collapsing/expanding hide rule found');
     assert.match(hideRule.body, /\bdisplay:\s*none;/);
 
-    // 记号的样子和任务悬浮窗是同一套：两个 SVG 的路径和悬浮窗的 MARKS 一字不差
+    // 记号的样子和任务悬浮窗是同一套：两边都用登记表里的图标，问话、没办成各用同一个名字
     const hud = fs.readFileSync(path.join(ROOT, 'static/agent-hud/agent-hud-view.js'), 'utf8');
+    const hudMarks = hud.match(/const MARK_ICONS = \{([^}]*)\}/);
+    assert.ok(hudMarks, 'task HUD mark icon names found');
     for (const k of ['ask', 'failed']) {
-        const hudSvg = hud.match(new RegExp(`${k}: '(<svg[^']*</svg>)'`))[1];
-        assert.ok(DOCK_SOURCE.includes(`${k}: '${hudSvg}'`), `${k} mark matches the task HUD`);
+        const hudName = hudMarks[1].match(new RegExp(`${k}: '([\\w-]+)'`))[1];
+        assert.ok(DOCK_SOURCE.includes(`${k}: '${hudName}'`), `${k} mark uses the same registry icon as the task HUD`);
     }
+    // 两边画法也一样：有底色的小记号里的字形都加粗（nk-icon--bold）
+    assert.match(hud, /className: 'nk-icon--bold'/, 'task HUD mark glyphs are bold');
+    assert.match(DOCK_SOURCE, /className: 'nk-icon--bold'/, 'ball mark glyphs are bold');
 });
 
 // =========================================================================

@@ -848,8 +848,8 @@ def test_mic_main_action_matches_settings_chevron_and_hover_expands():
     source = _read(APP_AUDIO_CAPTURE_PATH)
     action_button = _js_function_block(source, "createMainActionButton")
 
-    assert "arrow.textContent = '\\u203A';" in action_button or 'arrow.textContent = "\u203A";' in action_button or "arrow.textContent = '\u203A';" in action_button
-    assert "fontSize: '16px'" in action_button
+    # 行尾箭头和设置窗口去别处的那几行同一个图标：登记表的 chev-right（16px）
+    assert "window.NekoIcons.create('chev-right', { className: 'nk-icon--sm' })" in action_button
     assert "button.dataset.nekoMicMainAction = actionKey;" in action_button
     assert "openMicActionPanel(actionKey, onClick, event)" in action_button
     assert "button.addEventListener('mouseenter'" in action_button

@@ -17,8 +17,9 @@
 }
 
 .composer-icon-popover .full-avatar-tool-settings-icon {
-  width: 32px;
-  height: 32px;
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 .composer-icon-popover[data-avatar-tool-button-count="4"] .composer-icon-button:nth-child(1),

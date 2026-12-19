@@ -10,8 +10,10 @@ import {
   extractNekoUiBlackgold,
   extractNekoUiCore,
   extractNekoUiFloatbarScript,
+  extractNekoUiIconMotion,
   extractNekoUiPaw,
 } from './src/assets/styles/nekoUiExtract.mjs'
+import { nekoIconsPlugin } from './src/assets/icons/nekoIcons.mjs'
 
 const NEKO_UI_CSS_PATH = fileURLToPath(new URL('../../static/css/neko-ui.css', import.meta.url))
 const NEKO_UI_JS_PATH = fileURLToPath(new URL('../../static/neko-ui.js', import.meta.url))
@@ -22,6 +24,9 @@ const VIRTUAL_NEKO_BLACKGOLD_ID = 'virtual:neko-ui-blackgold.css'
 const RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID = `\0${VIRTUAL_NEKO_BLACKGOLD_ID}`
 const VIRTUAL_NEKO_PAW_ID = 'virtual:neko-ui-paw.css'
 const RESOLVED_VIRTUAL_NEKO_PAW_ID = `\0${VIRTUAL_NEKO_PAW_ID}`
+// 图标动效（悬停、聚焦、按下时图标动一下）：不进首屏，src/main.ts 等第一次指针移动或按键时再加载
+const VIRTUAL_NEKO_ICON_MOTION_ID = 'virtual:neko-ui-icon-motion.css'
+const RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID = `\0${VIRTUAL_NEKO_ICON_MOTION_ID}`
 // 浮动滚动条的脚本：从 static/neko-ui.js 切出「浮动滚动条」「悬停滚动」两节，和主程序跑同一份代码（样子在 virtual:neko-ui-core.css 里）
 const VIRTUAL_NEKO_FLOATBAR_ID = 'virtual:neko-floatbar.js'
 const RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID = `\0${VIRTUAL_NEKO_FLOATBAR_ID}`
@@ -35,6 +40,7 @@ function nekoUiCorePlugin(): Plugin {
       if (id === VIRTUAL_NEKO_UI_ID) return RESOLVED_VIRTUAL_NEKO_UI_ID
       if (id === VIRTUAL_NEKO_BLACKGOLD_ID) return RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID
       if (id === VIRTUAL_NEKO_PAW_ID) return RESOLVED_VIRTUAL_NEKO_PAW_ID
+      if (id === VIRTUAL_NEKO_ICON_MOTION_ID) return RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID
       if (id === VIRTUAL_NEKO_FLOATBAR_ID) return RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID
       return null
     },
@@ -46,7 +52,8 @@ function nekoUiCorePlugin(): Plugin {
       if (
         id !== RESOLVED_VIRTUAL_NEKO_UI_ID &&
         id !== RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID &&
-        id !== RESOLVED_VIRTUAL_NEKO_PAW_ID
+        id !== RESOLVED_VIRTUAL_NEKO_PAW_ID &&
+        id !== RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID
       ) {
         return null
       }
@@ -58,6 +65,9 @@ function nekoUiCorePlugin(): Plugin {
       if (id === RESOLVED_VIRTUAL_NEKO_PAW_ID) {
         return extractNekoUiPaw(source)
       }
+      if (id === RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID) {
+        return extractNekoUiIconMotion(source)
+      }
       return extractNekoUiCore(source, { assetPrefix: '@neko-ui-assets' })
     },
     handleHotUpdate(ctx) {
@@ -67,6 +77,7 @@ function nekoUiCorePlugin(): Plugin {
           RESOLVED_VIRTUAL_NEKO_UI_ID,
           RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID,
           RESOLVED_VIRTUAL_NEKO_PAW_ID,
+          RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID,
         ]
       } else if (sameFile(ctx.file, NEKO_UI_JS_PATH)) {
         // Nothing accepts this update, so the page reloads instead of installing the listeners twice.
@@ -240,6 +251,8 @@ export default defineConfig({
   },
   plugins: [
     nekoUiCorePlugin(),
+    // 图标登记表（static/avatar/avatar-ui-icons.js）→ virtual:neko-icons，组件是 src/components/common/NekoIcon.vue
+    nekoIconsPlugin(),
     vue(),
     nekoPawAutoImportPlugin(),
     ...autoImportComponents,

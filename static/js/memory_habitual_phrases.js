@@ -355,7 +355,10 @@
         toggle.appendChild(element('span', 'memory-sheet-meta', open ? '' : translate(
             'memory.habitualLast', 'last {{date}}', { date: formatDate(entry.last_seen_at) }
         )));
-        const caret = element('i', 'memory-sheet-caret');
+        // 展开箭头：图标登记表的 chev-down（memory_browser.js 先加载，借它的小函数）
+        const caret = typeof window.nekoMemoryIcon === 'function'
+            ? window.nekoMemoryIcon('chev-down', 'nk-icon--sm memory-sheet-caret')
+            : element('i', 'memory-sheet-caret');
         caret.setAttribute('aria-hidden', 'true');
         toggle.appendChild(caret);
         toggle.addEventListener('click', function () { toggleEntry(key); });

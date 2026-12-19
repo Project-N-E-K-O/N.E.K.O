@@ -67,6 +67,19 @@ function mountApp() {
     console.warn('Could not load the floating scrollbars', error)
     document.documentElement.setAttribute('data-nk-scrollbar', 'native')
   })
+  // Icon motion (the 「图标动效」 section of neko-ui.css): an icon only moves the moment a control
+  // it sits in is hovered, focused or pressed, so its styles wait for the first pointer move or
+  // key press instead of riding on the first screen. Icons at rest look the same without them.
+  const iconMotionTriggers = ['pointerover', 'keydown'] as const
+  const loadIconMotion = () => {
+    for (const type of iconMotionTriggers) window.removeEventListener(type, loadIconMotion, true)
+    void import('virtual:neko-ui-icon-motion.css').catch(error => {
+      console.warn('Could not load the icon motion', error)
+    })
+  }
+  for (const type of iconMotionTriggers) {
+    window.addEventListener(type, loadIconMotion, { capture: true, passive: true })
+  }
   // Former language switching reloaded the whole page. Refresh localized
   // plugin metadata on a committed locale only, without resetting user work.
   let initialLocalePending = Boolean(localeStartup)
