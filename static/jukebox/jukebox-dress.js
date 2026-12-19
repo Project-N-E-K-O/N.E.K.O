@@ -228,7 +228,7 @@
       var sleeveEl = container.querySelector('.jukebox-sleeve');
       function syncCover(song) {
           var id = coverFor(song);
-          // 贴纸脚本没到时先留一张空封套，下次同步再补
+          // 贴纸脚本没到时先留一张空封套，到了再补（见文件末尾）
           if (!sleeveEl || sleeveEl.dataset.cover === id || !window.NekoStickers) return;
           sleeveEl.dataset.cover = id;
           sleeveEl.replaceChildren(window.NekoStickers.create(id, { className: 'nk-sticker--stage' }));
@@ -425,4 +425,8 @@
 
   if (window.i18n && typeof window.i18n.on === 'function') window.i18n.on('languageChanged', sync);
   window.addEventListener('localechange', sync);
+
+  // 贴纸脚本不和播放脚本排队，可能比这里晚到
+  var stickersScript = document.getElementById('neko-stickers-script');
+  if (stickersScript && !window.NekoStickers) stickersScript.addEventListener('load', sync, { once: true });
 })();

@@ -774,13 +774,14 @@
       link.href = STYLE_PATHS[id] + assetQuery;
       document.head.appendChild(link);
     });
-    // 封套上的贴纸，和外壳的整理（提示收成一条、正在播放那一块）。排在各分片前面执行；没加载到也不耽误点歌
+    // 外壳的整理（提示收成一条、正在播放那一块）排在各分片前面执行；没加载到也不耽误点歌。
+    // 封套上的贴纸只是装饰，单独走，不和它们排队：到得晚就由 jukebox-dress.js 补上
     Object.keys(DRESS_PATHS).forEach(function(id) {
       if (!document.head || document.getElementById(id)) return;
       var script = document.createElement('script');
       script.id = id;
       script.src = DRESS_PATHS[id] + assetQuery;
-      script.async = false;
+      script.async = id === 'neko-stickers-script';
       document.head.appendChild(script);
     });
   }

@@ -1529,6 +1529,7 @@ def test_jukebox_now_playing_sleeve_and_record(page: Page):
             titleLines: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)),
         };
     }"""
+    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", timeout=10000)
     idle = page.evaluate(look)
     assert idle["sleeve"] and idle["sticker"] and idle["width"] == 104
     assert idle["cover"] == "cat-headphones"
@@ -1675,3 +1676,25 @@ def test_jukebox_paused_record_keeps_its_angle_across_the_small_layout(page: Pag
     page.wait_for_selector(".jukebox-controls-row.has-sleeve")
     assert page.locator(".jukebox-record").is_visible()
     assert page.evaluate(angles) == before
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("where", ["window", "home"])
+def test_jukebox_works_before_the_cover_stickers_arrive(page: Page, where):
+    page.set_viewport_size({"width": 480, "height": 720} if where == "window" else {"width": 1440, "height": 900})
+    _install_common_routes(
+        page, html_routes={"/jukebox": _render_template("jukebox.html"), "/home-harness": HOME_JUKEBOX_HARNESS_HTML}
+    )
+    held = []
+    page.route("**/neko-stickers.js*", lambda route: held.append(route))
+    if where == "window":
+        page.goto("http://neko.test/jukebox", wait_until="commit")
+    else:
+        page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+        page.evaluate("() => { window.__nekoJukeboxToggle(); }")
+    page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=10000)
+    page.wait_for_selector(".jukebox-controls-row.has-sleeve", timeout=10000)
+    assert len(held) == 1
+    assert page.locator(".jukebox-sleeve > .nk-sticker").count() == 0
+    held[0].fallback()
+    page.wait_for_selector(".jukebox-sleeve > .nk-sticker", timeout=10000)
