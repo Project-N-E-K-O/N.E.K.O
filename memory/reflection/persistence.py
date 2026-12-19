@@ -57,6 +57,24 @@ from ._shared import (
     REFLECTION_TERMINAL_STATUSES,
 )
 
+
+def _forget_archive_paths(engine, name: str) -> list[str]:
+    """Find archive-only surfaced IDs, including legacy-only stores."""
+    from memory.archive_shards import REFLECTION_ARCHIVE_DIRNAME, archive_read_paths
+    from utils.archive_layout import safe_to_export_flat_archive
+
+    directory = getattr(engine, '_reflections_archive_dir', None)
+    if callable(directory):
+        return archive_read_paths(directory(name), include_legacy_reflections=True)
+
+    legacy = getattr(engine, '_reflections_legacy_archive_path', None)
+    if not callable(legacy):
+        return []
+    path = legacy(name)
+    folder = os.path.join(os.path.dirname(path), REFLECTION_ARCHIVE_DIRNAME)
+    return [path] if safe_to_export_flat_archive(path, folder) else []
+
+
 class PersistenceMixin:
     def _subject_forget_epoch(self, name: str, subject) -> int:
         """Return the process-local erase generation for one scoped subject."""
@@ -469,26 +487,24 @@ class PersistenceMixin:
                 if isinstance(s, dict) and s.get('reflection_id') is not None
             }
             unresolved_surfaced_ids = surfaced_ids - removed_ids
-            archive_dir_getter = getattr(
-                self, '_reflections_archive_dir', None,
-            )
-            if unresolved_surfaced_ids and callable(archive_dir_getter):
+            if unresolved_surfaced_ids:
                 from memory.archive_shards import (
+                    REFLECTION_ARCHIVE_LEGACY_FILENAME,
                     ShardCorruptError,
                     _aread_shard,
-                    archive_read_paths,
                 )
 
-                archive_dir = archive_dir_getter(name)
-                for shard_path in await asyncio.to_thread(
-                    archive_read_paths, archive_dir, include_legacy_reflections=True,
-                ):
+                try:
+                    archive_paths = await asyncio.to_thread(_forget_archive_paths, self, name)
+                except OSError as exc:
+                    raise RuntimeError("reflection archive unreadable during forget") from exc
+                for shard_path in archive_paths:
                     try:
                         archived_rows = await _aread_shard(shard_path)
-                    except ShardCorruptError as exc:
-                        raise RuntimeError(
-                            f"reflection archive unreadable during forget: {exc}"
-                        ) from exc
+                    except (ShardCorruptError, ValueError, RecursionError) as exc:
+                        legacy = os.path.basename(shard_path) == REFLECTION_ARCHIVE_LEGACY_FILENAME
+                        label = "legacy reflection archive" if legacy else "reflection archive"
+                        raise RuntimeError(f"{label} unreadable during forget") from exc
                     for archived in archived_rows:
                         if not isinstance(archived, dict):
                             continue
