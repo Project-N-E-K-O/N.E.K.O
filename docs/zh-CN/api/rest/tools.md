@@ -103,7 +103,7 @@ X-Neko-Tool-Registration-Token: <token>
 
 如果是和已经存下的注册冲突，错误是 `cross-source ledger overwrite refused`。那条注册面向所有角色时，`role` 是 `"*"`。
 
-如果没有加载任何角色，或者所有角色都失败了，`ok` 是 `false`，`error` 是 `"no role accepted the registration"`。没有加载角色时，`failed_roles` 是空的。如果是每个会话都没能更新，工具仍然处于已注册状态，所以调用方应该发送 `/unregister`。
+如果没有加载任何角色，或者所有角色都失败了，`ok` 是 `false`，`error` 是 `"no role accepted the registration"`。没有加载角色时，`failed_roles` 是空的。如果是每个会话都没能更新，工具仍然处于已注册状态，所以调用方应该发送 `/unregister`：`role` 和注册时相同，`expected_source` 填自己的 `source`，`expected_registration_id` 填这次响应里的 `registration_id`。这样，之后重新注册成功的同名工具不会被误删。
 
 ## 回调
 

@@ -103,7 +103,7 @@ A tool is replaced only by a registration with the same `source`. If another plu
 
 A conflict with a stored registration has the error `cross-source ledger overwrite refused`. Its `role` is `"*"` if that registration is for all characters.
 
-If no character is loaded, or every one of them failed, `ok` is `false` and `error` is `"no role accepted the registration"`. `failed_roles` is empty when no character is loaded. When every session update failed, the tool stays registered, so the caller should send `/unregister`.
+If no character is loaded, or every one of them failed, `ok` is `false` and `error` is `"no role accepted the registration"`. `failed_roles` is empty when no character is loaded. When every session update failed, the tool stays registered, so the caller should send `/unregister`: with the same `role`, its own `source` as `expected_source`, and the `registration_id` of this answer as `expected_registration_id`. Then a newer registration of the same tool stays.
 
 ## Callback
 

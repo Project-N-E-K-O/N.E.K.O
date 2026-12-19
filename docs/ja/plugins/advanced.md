@@ -174,6 +174,12 @@ class MyBridgePlugin(NekoAdapterPlugin):
 `transport` が自分で接続を持っていても、ゲートウェイはリクエストを待ち受けず、答えも送りません。そのループは自分で書きます。
 
 ```python
+import asyncio
+import contextlib
+
+from plugin.sdk.adapter import Err, GatewayError, GatewayResponse, Ok
+
+
 async def _listen(self):
     serving = asyncio.create_task(self._serve())
     while not self._stop.is_set() and not serving.done():
@@ -207,7 +213,6 @@ async def _serve(self):
         await self.gateway.stop()
 ```
 
-- `GatewayError` と `GatewayResponse` は `plugin.sdk.adapter` にあります。
 - `_listen()` は自前のスレッドで動かしてください。`_stop`、起動、停止まで含めた例が、[バックグラウンド処理](./runtime-model#background-work)にあります。
 - `recv()` は `await` で待つようにします。そうすればキャンセルできます。リクエストがあれば `ExternalRequest` を入れた `Ok(request)` を、なければ `Err` を返してください。
 - アダプターがポートを開くなら、`system.network:listen` を宣言します。サーバーに接続するなら、`system.network:connect` を宣言します。[権限](./permissions)を参照してください。

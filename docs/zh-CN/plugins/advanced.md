@@ -174,6 +174,12 @@ class MyBridgePlugin(NekoAdapterPlugin):
 如果你的 transport 有自己的连接，网关不会替你等请求，也不会替你发答复。这个循环要自己写：
 
 ```python
+import asyncio
+import contextlib
+
+from plugin.sdk.adapter import Err, GatewayError, GatewayResponse, Ok
+
+
 async def _listen(self):
     serving = asyncio.create_task(self._serve())
     while not self._stop.is_set() and not serving.done():
@@ -207,7 +213,6 @@ async def _serve(self):
         await self.gateway.stop()
 ```
 
-- `GatewayError` 和 `GatewayResponse` 来自 `plugin.sdk.adapter`。
 - 在你自己的线程里运行 `_listen()`。[后台任务](./runtime-model#background-work)里有一个完整的例子，包括 `_stop`、怎么启动和停止。
 - `recv()` 要用 `await` 等待，这样才能被取消。有请求时返回 `Ok(request)`，里面是 `ExternalRequest`；没有请求就返回 `Err`。
 - 适配器要打开端口，就声明 `system.network:listen`。要连接服务器，就声明 `system.network:connect`。见[权限](./permissions)。

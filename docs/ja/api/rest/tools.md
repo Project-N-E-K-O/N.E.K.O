@@ -103,7 +103,7 @@ X-Neko-Tool-Registration-Token: <token>
 
 保存済みの登録と衝突した場合のエラーは `cross-source ledger overwrite refused` です。その登録が全キャラクター向けなら、`role` は `"*"` になります。
 
-キャラクターが一人も読み込まれていないか、全員で失敗した場合は、`ok` が `false`、`error` が `"no role accepted the registration"` になります。キャラクターが読み込まれていなければ、`failed_roles` は空です。すべてのセッションの更新に失敗した場合、ツールは登録されたまま残るので、呼び出し元は `/unregister` を送ってください。
+キャラクターが一人も読み込まれていないか、全員で失敗した場合は、`ok` が `false`、`error` が `"no role accepted the registration"` になります。キャラクターが読み込まれていなければ、`failed_roles` は空です。すべてのセッションの更新に失敗した場合、ツールは登録されたまま残るので、呼び出し元は `/unregister` を送ってください。`role` は登録時と同じにし、`expected_source` に自分の `source`、`expected_registration_id` にこの応答の `registration_id` を入れます。こうすれば、あとから登録し直した同じ名前のツールは消えません。
 
 ## コールバック
 
