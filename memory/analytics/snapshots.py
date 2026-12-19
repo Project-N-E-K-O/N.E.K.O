@@ -51,6 +51,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
 from memory import cold_store
+from memory.archive_shards import LEGACY_ARCHIVE_RECEIPTS, pending_flat_archive
 from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import get_config_manager
@@ -391,6 +392,11 @@ def create_snapshot_sync(
     for relpath in _collect_managed_relpaths(char_dir):
         src = char_dir / relpath
         if src.is_file():
+            # Snapshot compression changes the original bytes. Do not turn
+            # a migrated but locked source into a new, unrecognized import.
+            receipt = LEGACY_ARCHIVE_RECEIPTS.get(relpath)
+            if receipt and not pending_flat_archive(src, (char_dir / receipt).parent):
+                continue
             data = src.read_bytes()
             dst = snap_dir / (relpath + _COMPRESSED_SUFFIX)
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -642,6 +648,14 @@ def _restore_snapshot_files_sync(
                 protect=(snapshot_id,),
             )
             current_managed = _collect_managed_relpaths(char_dir)
+            # An explicit restore of an old archive supersedes the matching
+            # migration receipt, even when the restored bytes are identical.
+            # Journal the deletion for rollback and replay. A snapshot is
+            # never allowed to supply a receipt of its own.
+            current_managed.extend(
+                receipt for source, receipt in LEGACY_ARCHIVE_RECEIPTS.items()
+                if source in recorded_files and (char_dir / receipt).is_file()
+            )
             orig_bytes = {rel: (char_dir / rel).read_bytes() for rel in current_managed}
             donors = _vector_donors(orig_bytes.values())
             target_bytes = {rel: _materialize(staged[rel], donors) for rel in recorded_files}
@@ -687,7 +701,7 @@ def _restore_snapshot_files_sync(
                 # write after this callback fails.
                 progress["swapped"] = True
             view["restored_files"] = restored
-            view["removed_files"] = removed
+            view["removed_files"] = [name for name in removed if name not in LEGACY_ARCHIVE_RECEIPTS.values()]
             _record_restore_outcome(char_dir, payload, _COMPLETED_RESTORES_FILENAME)
             _drop_thread_locked_caches(character_name, fact_store, directives_manager)
 
@@ -937,6 +951,13 @@ _RESTORE_INTERRUPTED = "interrupted"  # each file at target or pre, not all targ
 _RESTORE_CHANGED = "changed"        # some file at neither: changed after the restore
 
 
+def _retired_archive_receipts(target: dict) -> set[str]:
+    return {
+        receipt for source, receipt in LEGACY_ARCHIVE_RECEIPTS.items()
+        if target.get(source) is not None and receipt in target and target[receipt] is None
+    }
+
+
 def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
     snapshot_id = payload.get("snapshot_id")
     target = payload.get("target_files")
@@ -945,8 +966,11 @@ def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
         not isinstance(snapshot_id, str)
         or not isinstance(target, dict)
         or not isinstance(pre, dict)
-        or not all(_is_allowed_snapshot_relpath(rel) for rel in (*target, *pre))
     ):
+        return None
+    receipts = _retired_archive_receipts(target)
+    if not all(_is_allowed_snapshot_relpath(rel) or (rel in receipts and isinstance(pre.get(rel), str))
+               for rel in (*target, *pre)):
         return None
     return snapshot_id, target, pre
 
@@ -954,6 +978,9 @@ def _restore_payload_parts(payload: dict) -> tuple[str, dict, dict] | None:
 def _compare_with_restore(char_dir: Path, target: dict, pre: dict):
     """``(state, live bytes, current fingerprints, relpaths)`` of the managed files."""
     live = {rel: (char_dir / rel).read_bytes() for rel in _collect_managed_relpaths(char_dir)}
+    for receipt in _retired_archive_receipts(target):
+        if (char_dir / receipt).is_file():
+            live[receipt] = (char_dir / receipt).read_bytes()
     relpaths = set(live) | set(target) | set(pre)
     current = {rel: content_fingerprint(live[rel]) if rel in live else None for rel in relpaths}
     if any(current[rel] not in (target.get(rel), pre.get(rel)) for rel in relpaths):

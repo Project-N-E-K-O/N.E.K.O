@@ -27,10 +27,21 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from collections.abc import Iterable
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from utils.archive_layout import (
+    MIGRATION_SENTINEL_FILENAME,
+    REFLECTION_ARCHIVE_LEGACY_FILENAME,
+    archive_row_key,
+    parse_archive_rows,
+    pending_flat_archive,
+    plan_fact_archive_shards,
+    validate_fact_archive_replacement,
+)
 from utils.file_utils import atomic_write_json
 
 # Late-bound package reference: tests monkeypatch
@@ -225,8 +236,14 @@ def _report_skipped_fact_archive_file(character_dir: Path, src: Path, reason: st
     )
 
 
-def _merge_fact_archive_rows(loaded_files: list[tuple[Path, list[Any]]]) -> list[dict[str, Any]]:
-    """Merge archive rows across files, later copies of an identity replacing earlier ones."""
+def _merge_fact_archive_rows(
+    loaded_files: list[tuple[Path, list[Any]]], *, require_equivalent_copies: bool = False,
+) -> list[dict[str, Any]]:
+    """Keep the last scoped copy, retaining every row without a stable identity.
+
+    Shards have read precedence over older files. A standalone legacy snapshot
+    has no such precedence: only identical retry copies can be folded safely.
+    """
     merged: list[dict[str, Any]] = []
     positions: dict[tuple[str, str, str, str], int] = {}
     for _src, loaded in loaded_files:
@@ -236,6 +253,8 @@ def _merge_fact_archive_rows(loaded_files: list[tuple[Path, list[Any]]]) -> list
             ident = _fact_archive_row_identity(row)
             if ident is not None and ident in positions:
                 previous = merged[positions[ident]]
+                if require_equivalent_copies and archive_row_key(previous) != archive_row_key(row):
+                    raise ValueError("conflicting archived fact")
                 replacement = row
                 if previous.get("arbitration_archived_at") and not row.get("arbitration_archived_at"):
                     replacement = dict(row)
@@ -277,13 +296,29 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
 
     flat_path = character_dir / "facts_archive.json"
     shard_paths = _list_fact_archive_shard_paths(character_dir)
+    use_flat = pending_flat_archive(flat_path, character_dir / "fact_archive")
     if not shard_paths:
-        if not flat_path.is_file():
-            return None
-        return flat_path.read_bytes(), [flat_path]
+        if not use_flat:
+            # An already migrated source may survive an unlink failure. Even
+            # after the final shard is emptied, never upload those rows again
+            # via the per-character mirror's raw-file fallback.
+            return (b"[]", []) if flat_path.is_file() else None
+        # Older writers used compact JSON or CRLF. Compare the same canonical
+        # payload as a re-sharded copy, without rewriting the cloud manifest or
+        # attempting to salvage malformed rows into a partial snapshot.
+        raw = flat_path.read_bytes()
+        try:
+            rows = parse_archive_rows(raw)
+            merged = _merge_fact_archive_rows([(flat_path, rows)], require_equivalent_copies=True)
+            payload = _dump_fact_archive(merged)
+        except (ValueError, RecursionError):
+            # Preserve the original for recovery. Import must see the malformed
+            # or conflicting rows and reject them before replacing local data.
+            payload = raw
+        return payload, [flat_path]
 
     candidate_files: list[Path] = []
-    if flat_path.is_file():
+    if use_flat:
         candidate_files.append(flat_path)
     candidate_files.extend(shard_paths)
 
@@ -324,6 +359,104 @@ def _materialize_facts_archive_bytes(character_dir: Path) -> tuple[bytes, list[P
         loaded_files = writable
         payload = _dump_fact_archive(_merge_fact_archive_rows(loaded_files))
     return payload, [src for src, _loaded in loaded_files]
+
+
+@dataclass(frozen=True)
+class _StagedFactArchive:
+    directory: Path
+    checksums: dict[str, str]
+
+    def verify(self, directory: Path) -> None:
+        # A valid JSON array can still be incomplete. Compare the exact files
+        # and bytes we planned, not just what survived the previous write.
+        if {child.name for child in directory.iterdir()} != self.checksums.keys() or any(
+            _sha256_file(directory / name) != checksum for name, checksum in self.checksums.items()
+        ):
+            raise OSError("fact archive verification failed")
+
+
+RuntimeTargets = dict[Path, Path | _StagedFactArchive]
+
+
+def _stage_imported_archives(
+    stage_root: Path,
+    runtime_targets: RuntimeTargets,
+    character_dirs: Iterable[Path],
+) -> tuple[set[Path], set[Path]]:
+    """Plan archive replacements and return obsolete files and shard directories.
+
+    A whole fact shard directory is one backup target, even on a first import
+    when rollback must remove it entirely. Local cold shards are independent.
+    """
+    obsolete_files: set[Path] = set()
+    obsolete_dirs: set[Path] = set()
+    flats: dict[Path, Path | None] = {directory / "facts_archive.json": None for directory in character_dirs}
+    for target, staged in runtime_targets.items():
+        if isinstance(staged, _StagedFactArchive):
+            raise ValueError("archive replacement was already prepared")
+        if target.name == "facts_archive.json":
+            flats[target] = staged
+        elif target.name == REFLECTION_ARCHIVE_LEGACY_FILENAME:
+            # A pre-fingerprint receipt hides *any* later flat import. Retire
+            # only this obsolete receipt, never the local reflection shards.
+            marker = target.parent / "reflection_archive" / MIGRATION_SENTINEL_FILENAME
+            receipt = _load_json_if_exists(marker)
+            if (
+                isinstance(receipt, dict)
+                and receipt.get("source") == target.name
+                and "source_sha256" not in receipt
+                and (not target.is_file() or target.read_bytes() != staged.read_bytes())
+            ):
+                obsolete_files.add(marker)
+
+    for flat, source in sorted(flats.items()):
+        folder = flat.parent / "fact_archive"
+        existing = _list_fact_archive_shard_paths(flat.parent)
+        if pending_flat_archive(flat, folder):
+            validate_fact_archive_replacement(
+                parse_archive_rows(flat.read_bytes()),
+                (parse_archive_rows(path.read_bytes()) for path in existing),
+                identity_fn=_fact_archive_row_identity,
+            )
+        if flat.is_file():
+            obsolete_files.add(flat)
+        if source is None:
+            if folder.exists():
+                obsolete_dirs.add(folder)
+            continue
+        shards = plan_fact_archive_shards(
+            parse_archive_rows(source.read_bytes()),
+            identity_fn=_fact_archive_row_identity,
+            occupied=(path.relative_to(flat.parent).as_posix() for path in existing),
+        )
+        # Only our generated files can enter this private directory, even if
+        # the cloud manifest also contains a path under the staging root.
+        workspace = Path(tempfile.mkdtemp(prefix="archive-", dir=stage_root))
+        checksums = {}
+        for relative, entries in shards.items():
+            data = _dump_fact_archive(entries)
+            checksums[Path(relative).name] = _sha256_bytes(data)
+            _stage_bytes_file(workspace, relative, data)
+        archive = _StagedFactArchive(workspace / "fact_archive", checksums)
+        archive.verify(archive.directory)
+        del runtime_targets[flat]
+        runtime_targets[folder] = archive
+    return obsolete_files, obsolete_dirs
+
+
+def _apply_runtime_targets(runtime_targets: RuntimeTargets) -> None:
+    """Publish a prepared snapshot with the caller's backup and write fence held."""
+    for target, staged in runtime_targets.items():
+        if isinstance(staged, _StagedFactArchive):
+            # Replace the old shards and migration marker together. On failure
+            # the enclosing transaction restores the entire previous directory.
+            if target.exists():
+                shutil.rmtree(target)
+            for name in staged.checksums:
+                _facade._apply_runtime_file(staged.directory / name, target / name)
+            staged.verify(target)
+        else:
+            _facade._apply_runtime_file(staged, target)
 
 
 def _stage_file_copy(stage_root: Path, relative_path: str, source_path: Path) -> Path:

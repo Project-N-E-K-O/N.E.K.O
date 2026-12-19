@@ -28,9 +28,9 @@ A new shard is created when today's most recent shard already has
 ``ARCHIVE_FILE_MAX_ENTRIES`` entries (RFC §3.5.4).
 
 The one-shot migration imports older flat archives for facts and
-reflections. Steam cloud restore and a remote long-term snapshot can
-still install a flat fact archive after startup. Keep it readable with
-any newer shards until a complete migration succeeds.
+reflections. Sync and Steam publish searchable facts as shards. Only
+unconverted archives (including deferred or conflicting imports) need
+the compatibility reader below.
 """
 from __future__ import annotations
 
@@ -48,6 +48,19 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from config import ARCHIVE_FILE_MAX_ENTRIES
+from utils.archive_layout import (
+    FACT_ARCHIVE_DATE_FIELDS,
+    MIGRATION_SENTINEL_FILENAME,
+    REFLECTION_ARCHIVE_LEGACY_FILENAME,
+    archive_day,
+    archive_object as _migration_object,
+    archive_row_key as _migration_row_key,
+    archive_source_stamp,
+    fact_archive_buckets,
+    parse_archive_rows,
+    pending_flat_archive,
+    validate_fact_archive_replacement,
+)
 from utils.file_utils import (
     atomic_write_json,
     atomic_write_json_async,
@@ -67,18 +80,15 @@ REFLECTION_ARCHIVE_DIRNAME = "reflection_archive"
 PERSONA_ARCHIVE_DIRNAME = "persona_archive"
 FACT_ARCHIVE_DIRNAME = "fact_archive"
 FACT_ARCHIVE_LEGACY_FILENAME = "facts_archive.json"
-REFLECTION_ARCHIVE_LEGACY_FILENAME = "reflections_archive.json"
+LEGACY_ARCHIVE_RECEIPTS = {
+    FACT_ARCHIVE_LEGACY_FILENAME: f"{FACT_ARCHIVE_DIRNAME}/{MIGRATION_SENTINEL_FILENAME}",
+    REFLECTION_ARCHIVE_LEGACY_FILENAME: f"{REFLECTION_ARCHIVE_DIRNAME}/{MIGRATION_SENTINEL_FILENAME}",
+}
 
 # Shard filename: <YYYY-MM-DD>_<uuid8>.json
 # uuid8 captured for migration uniqueness assertions; date captured to
 # group multiple-shard same-day appends.
 _SHARD_RE = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})_(?P<uuid8>[0-9a-f]{8})\.json$")
-
-# Sentinel file written under the archive dir once the legacy flat-file
-# migration has been applied for that character. Lets us short-circuit
-# `migrate_flat_archive_to_shards` on every boot without re-scanning the
-# directory contents.
-MIGRATION_SENTINEL_FILENAME = ".migrated_from_flat"
 
 
 def _new_uuid8() -> str:
@@ -112,9 +122,9 @@ def archive_read_paths(archive_dir: str, *, include_legacy_reflections: bool = F
     the source twice. Writers and journal compaction use real shards only.
     """
     paths = [os.path.join(archive_dir, name) for name, _, _ in _list_shard_files(archive_dir)]
-    if include_legacy_reflections and not os.path.exists(os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)):
+    if include_legacy_reflections:
         legacy = os.path.join(os.path.dirname(os.path.normpath(archive_dir)), REFLECTION_ARCHIVE_LEGACY_FILENAME)
-        if os.path.isfile(legacy):
+        if pending_flat_archive(legacy, archive_dir):
             paths.append(legacy)
     return paths
 
@@ -570,15 +580,7 @@ def _entries_grouped_by_archived_date(
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        date_str = today_str
-        for field in date_fields:
-            raw_ts = entry.get(field)
-            if isinstance(raw_ts, str) and raw_ts:
-                try:
-                    date_str = datetime.fromisoformat(raw_ts).date().isoformat()
-                    break
-                except ValueError:
-                    continue
+        date_str = archive_day(entry, date_fields, today_str)
         buckets.setdefault(date_str, []).append(entry)
     return buckets
 
@@ -590,37 +592,19 @@ def _write_shards_for_date(
     `date_str` as their date prefix. Returns the number of shard files
     written.
     """
-    written = 0
-    chunk_idx = 0
-    while chunk_idx < len(entries):
-        chunk = entries[chunk_idx:chunk_idx + ARCHIVE_FILE_MAX_ENTRIES]
-        # Re-roll on collision against existing shards from concurrent
-        # daily writes; very unlikely but cheap.
-        existing_names = {fn for fn, _, _ in _list_shard_files(archive_dir)}
-        while True:
-            candidate = f"{date_str}_{_new_uuid8()}.json"
-            if candidate not in existing_names:
-                break
-        path = os.path.join(archive_dir, candidate)
-        atomic_write_json(path, chunk, indent=2, ensure_ascii=False)
-        written += 1
-        chunk_idx += ARCHIVE_FILE_MAX_ENTRIES
-    return written
-
-
-def _migration_object(pairs: list[tuple[str, object]]) -> dict:
-    # A normal JSON reader silently discards all but the last repeated key.
-    row = dict(pairs)
-    if len(row) != len(pairs):
-        raise ValueError("duplicate archive key")
-    return row
-
-
-def _migration_row_key(row: dict) -> bytes:
-    if not isinstance(row, dict):
-        raise ValueError("invalid archive entry")
-    return json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False,
-                      separators=(",", ":")).encode("utf-8")
+    # Readers sort by name. Assign chunks in that same order, regardless
+    # of UUID generation order, so a restart does not reorder source rows.
+    limit = ARCHIVE_FILE_MAX_ENTRIES
+    existing = {fn for fn, _, _ in _list_shard_files(archive_dir)}
+    names = set()
+    while len(names) * limit < len(entries):
+        candidate = f"{date_str}_{_new_uuid8()}.json"
+        if candidate not in existing:
+            names.add(candidate)
+    for index, name in enumerate(sorted(names)):
+        chunk = entries[index * limit:(index + 1) * limit]
+        atomic_write_json(os.path.join(archive_dir, name), chunk, indent=2, ensure_ascii=False)
+    return len(names)
 
 
 def _migration_pending_rows(
@@ -844,7 +828,8 @@ def migrate_flat_archive_to_shards_sync(
         logger.warning("[ArchiveShard] Deferring %s migration (%s)", label, type(exc).__name__)
         return False, 0, 0
 
-    buckets = _entries_grouped_by_archived_date(pending, date_fields=date_fields)
+    buckets = (fact_archive_buckets(pending) if date_fields == FACT_ARCHIVE_DATE_FIELDS
+               else _entries_grouped_by_archived_date(pending, date_fields=date_fields))
     total_entries = len(data)
     parent = os.path.dirname(os.path.abspath(archive_dir))
     os.makedirs(parent, exist_ok=True)
@@ -861,6 +846,8 @@ def migrate_flat_archive_to_shards_sync(
         atomic_write_json(staged_sentinel, {
             "migrated_at": datetime.now().isoformat(),
             "source": os.path.basename(flat_path),
+            "source_sha256": hashlib.sha256(source).hexdigest(),
+            "source_stamp": archive_source_stamp(flat_path),
             "entries": total_entries,
             "shards": total_shards,
         })
@@ -901,11 +888,6 @@ async def amigrate_flat_archive_to_shards(
 
 # ── sharded searchable fact archive helpers ────────────────────────────
 
-FACT_ARCHIVE_DATE_FIELDS: tuple[str, ...] = (
-    "archived_at", "weak_archived_at", "created_at",
-)
-
-
 def fact_archive_dir(character_dir: str) -> str:
     """Return the sharded fact-archive directory under a character folder."""
     return os.path.join(str(character_dir), FACT_ARCHIVE_DIRNAME)
@@ -942,10 +924,36 @@ def fact_archive_file_paths(character_dir: str, *, legacy_path: str | None = Non
     """Return existing archive paths: legacy flat file (if any) followed by shards."""
     paths: list[str] = []
     flat = legacy_path or fact_archive_legacy_path(character_dir)
-    if os.path.exists(flat):
+    if pending_flat_archive(flat, fact_archive_dir(character_dir)):
         paths.append(flat)
     paths.extend(fact_archive_shard_paths(character_dir))
     return paths
+
+
+def fact_archive_replacement_paths(character_dir: str) -> list[str]:
+    """Files retired by a journaled replacement under the character lock.
+
+    Keep a deferred mixed archive intact when its rows cannot be safely
+    reconciled. A normal read can pick a winning copy by identity, but it
+    does not authorize discarding a conflicting source on disk.
+    """
+    from memory.facts._shared import _fact_scoped_identity
+
+    folder = fact_archive_dir(character_dir)
+    flat = fact_archive_legacy_path(character_dir)
+    existing = fact_archive_shard_relatives(character_dir)
+    if pending_flat_archive(flat, folder):
+        rows = parse_archive_rows(read_bytes_tolerating_replace(flat))
+        validate_fact_archive_replacement(
+            rows, (parse_archive_rows(read_bytes_tolerating_replace(os.path.join(character_dir, path)))
+                   for path in existing),
+            identity_fn=_fact_scoped_identity,
+        )
+    if os.path.isfile(flat):
+        existing.append(FACT_ARCHIVE_LEGACY_FILENAME)
+    if os.path.isfile(os.path.join(folder, MIGRATION_SENTINEL_FILENAME)):
+        existing.append(f"{FACT_ARCHIVE_DIRNAME}/{MIGRATION_SENTINEL_FILENAME}")
+    return existing
 
 
 def fact_archive_latest_mtime(character_dir: str, *, legacy_path: str | None = None) -> float | None:

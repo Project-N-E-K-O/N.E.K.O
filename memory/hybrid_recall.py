@@ -1050,7 +1050,7 @@ def _project_archive_row(row: dict) -> dict:
 
 
 async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
-    """Load searchable archived facts (legacy ``facts_archive.json`` + ``fact_archive/`` shards).
+    """Load searchable facts using the archive store's native sources.
 
     Returns ``[]`` on missing / parse error — archive miss is non-fatal for recall.
     Stores one character-level composite entry in ``_POOL_CACHE`` (occupying a single
@@ -1061,8 +1061,14 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
     from memory.archive_shards import fact_archive_file_paths
     from memory.facts._shared import _fact_scoped_identity
 
+    def archive_sources():
+        # Store resolution can touch the filesystem. The logical cache key is
+        # stable across migrations; only the storage layer selects read paths.
+        key = fact_store._facts_archive_path(lanlan_name)
+        return key, fact_archive_file_paths(os.path.dirname(key), legacy_path=key)
+
     try:
-        legacy_path = fact_store._facts_archive_path(lanlan_name)
+        cache_key, paths = await asyncio.to_thread(archive_sources)
     except Exception as exc:
         logger.warning(
             "[hybrid_recall] %s: 无法解析 facts_archive 路径: %s",
@@ -1070,18 +1076,6 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
         )
         return []
 
-    char_dir = os.path.dirname(legacy_path)
-    try:
-        paths = await asyncio.to_thread(
-            fact_archive_file_paths, char_dir, legacy_path=legacy_path,
-        )
-    except OSError as exc:
-        logger.warning(
-            "[hybrid_recall] %s: 列举 facts_archive 分片失败: %s", lanlan_name, exc,
-        )
-        return []
-
-    cache_key = legacy_path if isinstance(legacy_path, str) and legacy_path else None
     if not paths:
         if cache_key is not None:
             _POOL_CACHE.pop(cache_key, None)

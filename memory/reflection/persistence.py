@@ -476,14 +476,13 @@ class PersistenceMixin:
                 from memory.archive_shards import (
                     ShardCorruptError,
                     _aread_shard,
-                    _list_shard_files,
+                    archive_read_paths,
                 )
 
                 archive_dir = archive_dir_getter(name)
-                for filename, _date, _uuid in await asyncio.to_thread(
-                    _list_shard_files, archive_dir,
+                for shard_path in await asyncio.to_thread(
+                    archive_read_paths, archive_dir, include_legacy_reflections=True,
                 ):
-                    shard_path = os.path.join(archive_dir, filename)
                     try:
                         archived_rows = await _aread_shard(shard_path)
                     except ShardCorruptError as exc:
@@ -499,35 +498,6 @@ class PersistenceMixin:
                             and entry_matches_subject(
                                 archived, memory_subject,
                             )
-                        ):
-                            removed_ids.add(reflection_id)
-
-            unresolved_surfaced_ids = surfaced_ids - removed_ids
-            legacy_archive_getter = getattr(
-                self, '_reflections_legacy_archive_path', None,
-            )
-            if unresolved_surfaced_ids and callable(legacy_archive_getter):
-                legacy_archive_path = legacy_archive_getter(name)
-                if await asyncio.to_thread(os.path.exists, legacy_archive_path):
-                    try:
-                        legacy_rows = await read_json_async(legacy_archive_path)
-                    except (json.JSONDecodeError, OSError) as exc:
-                        raise RuntimeError(
-                            "legacy reflection archive unreadable during "
-                            f"forget: {exc}"
-                        ) from exc
-                    if not isinstance(legacy_rows, list):
-                        raise RuntimeError(
-                            "legacy reflection archive is not a list during "
-                            "forget"
-                        )
-                    for archived in legacy_rows:
-                        if not isinstance(archived, dict):
-                            continue
-                        reflection_id = archived.get('id')
-                        if (
-                            reflection_id in unresolved_surfaced_ids
-                            and entry_matches_subject(archived, memory_subject)
                         ):
                             removed_ids.add(reflection_id)
 

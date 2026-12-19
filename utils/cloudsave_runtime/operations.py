@@ -111,6 +111,8 @@ from .snapshots import (
     build_cloudsave_character_detail,
 )
 from .staging import (
+    RuntimeTargets,
+    _apply_runtime_targets,
     _build_manifest_fingerprint,
     _cleanup_empty_parent_dirs,
     _create_staging_workspace,
@@ -122,6 +124,7 @@ from .staging import (
     _save_local_tombstones_state,
     _sha256_file,
     _stage_file_copy,
+    _stage_imported_archives,
     _stage_json_file,
     retire_recent_keys_before_replace,
     _stage_memory_file,
@@ -497,13 +500,7 @@ def _stage_facts_archive_file(
     with local snapshot hashing so local and cloud fingerprints match byte-for-byte
     after flat-to-shard migration without importing layer-2 ``memory``.
     """
-    from .staging import _list_fact_archive_shard_paths, _materialize_facts_archive_bytes, _stage_bytes_file
-
-    flat_path = character_dir / "facts_archive.json"
-    if not _list_fact_archive_shard_paths(character_dir):
-        if not flat_path.is_file():
-            return None
-        return _stage_memory_file(stage_root, relative_path, flat_path)
+    from .staging import _materialize_facts_archive_bytes, _stage_bytes_file
 
     materialized = _materialize_facts_archive_bytes(character_dir)
     if materialized is None:
@@ -1112,7 +1109,7 @@ def import_cloudsave_character_unit(
             cloud_state,
         )
 
-        runtime_targets: dict[Path, Path] = {
+        runtime_targets: RuntimeTargets = {
             Path(config_manager.get_runtime_config_path("characters.json")): characters_stage_path,
             config_manager.character_tombstones_state_path: tombstones_stage_path,
             config_manager.cloudsave_local_state_path: cloud_state_stage_path,
@@ -1127,18 +1124,16 @@ def import_cloudsave_character_unit(
             runtime_targets[Path(config_manager.memory_dir) / character_name / filename] = target_stage_path
             expected_memory_filenames.add(filename)
 
-        delete_file_targets: set[Path] = set()
-        delete_dir_targets: set[Path] = set()
         target_memory_dir = Path(config_manager.memory_dir) / character_name
+        delete_file_targets, delete_dir_targets = _stage_imported_archives(
+            stage_root, runtime_targets, [target_memory_dir],
+        )
         for filename in MANAGED_MEMORY_FILENAMES:
             if filename in expected_memory_filenames:
                 continue
             candidate = target_memory_dir / filename
             if candidate.exists():
                 delete_file_targets.add(candidate)
-        fact_archive_shard_dir = target_memory_dir / "fact_archive"
-        if fact_archive_shard_dir.exists():
-            delete_dir_targets.add(fact_archive_shard_dir)
         # Keyed local bookkeeping must advance/roll back with rewritten memories; retaining it would mark rolled-back writes complete/staged.
         delete_file_targets |= keyed_write_bookkeeping_paths(target_memory_dir)
         # Preserve tombstone fences against pre-clear requests, removing only the erased marker; restored data
@@ -1195,8 +1190,7 @@ def import_cloudsave_character_unit(
                     recent_deleted=deletion_snapshot,
                 )
 
-                for target_path, staged_path in runtime_targets.items():
-                    _facade._apply_runtime_file(staged_path, target_path)
+                _apply_runtime_targets(runtime_targets)
 
                 for target_path in sorted(delete_file_targets):
                     if target_path.exists():
@@ -2363,7 +2357,7 @@ def import_local_cloudsave_snapshot(
             "__runtime__/profiles/characters.json",
             characters_payload,
         )
-        runtime_targets: dict[Path, Path] = {
+        runtime_targets: RuntimeTargets = {
             Path(config_manager.get_runtime_config_path("characters.json")): characters_stage_path,
         }
 
@@ -2426,9 +2420,12 @@ def import_local_cloudsave_snapshot(
         )
         runtime_targets[config_manager.character_tombstones_state_path] = tombstones_state_stage_path
 
-        delete_file_targets: set[Path] = set()
+        # Only character-level deletions affect the recent.json registry.
         delete_dir_targets: set[Path] = set()
-        delete_shard_dir_targets: set[Path] = set()
+        delete_file_targets, delete_shard_dir_targets = _stage_imported_archives(
+            stage_root, runtime_targets,
+            (Path(config_manager.memory_dir) / name for name in applied_character_names),
+        )
         for character_name in applied_character_names:
             character_dir = Path(config_manager.memory_dir) / character_name
             for filename in MANAGED_MEMORY_FILENAMES:
@@ -2436,11 +2433,6 @@ def import_local_cloudsave_snapshot(
                 target_path = character_dir / filename
                 if relative_path not in staged_entries and target_path.exists():
                     delete_file_targets.add(target_path)
-            fact_archive_shard_dir = character_dir / "fact_archive"
-            if fact_archive_shard_dir.exists():
-                # Keep shard subdirectories separate from character-level delete_dir_targets
-                # so downstream recent.json cleanup never interprets "fact_archive" as a character name.
-                delete_shard_dir_targets.add(fact_archive_shard_dir)
             # Keyed local bookkeeping advances/rolls back with rewritten memories (see keyed_write_bookkeeping_paths).
             delete_file_targets |= keyed_write_bookkeeping_paths(character_dir)
             stripped_tombstones = keyed_tombstones_without_completion(character_dir)
@@ -2598,8 +2590,7 @@ def import_local_cloudsave_snapshot(
                                               fresh_names=fresh_character_names, replaced=replaced_characters)
                     except Exception as exc:
                         logger.warning("cloudsave import: removed characters not recorded: %r", exc)
-                for target_path, staged_path in runtime_targets.items():
-                    _facade._apply_runtime_file(staged_path, target_path)
+                _apply_runtime_targets(runtime_targets)
 
                 for target_path in sorted(delete_file_targets):
                     if target_path.exists():

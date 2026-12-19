@@ -24,7 +24,7 @@ from services.chat_sync.long_term_events import changed
 from services.chat_sync.writer import ChatSyncWriter, WriterBusy, registered_writer, store_connection
 from utils.asyncio_retirement import await_retirement
 from utils.config_manager.reserved_schema import get_character_uid
-from utils.file_utils import atomic_write_json, atomic_write_text
+from utils.file_utils import atomic_write_bytes, atomic_write_json, atomic_write_text
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 
 from . import review, runtime
@@ -155,6 +155,18 @@ async def _views_locked(name):
                 pass
 
 
+def _journal_before_image(path):
+    """Keep v1 journal strings and the exact UTF-8 bytes, including line endings.
+
+    Text-mode newline conversion invalidates a migration receipt's source
+    digest, making a retained, already retired flat file readable on replay.
+    """
+    try:
+        return path.read_bytes().decode('utf-8')
+    except FileNotFoundError:
+        return None
+
+
 def _recover_snapshot(name):
     """Restore local before-images even after login, grant, or writer loss."""
     directory = Path(runtime._config_manager.memory_dir) / name
@@ -186,7 +198,7 @@ def _recover_snapshot(name):
                 if original is None:
                     target.unlink(missing_ok=True)
                 else:
-                    atomic_write_text(target, original)
+                    atomic_write_bytes(target, original.encode('utf-8'))
             except OSError as error:
                 errors.append(error)
         if errors:
@@ -1022,6 +1034,8 @@ def _write_snapshot(name, payload, *, check_only=False):
 
 
 def _write_snapshot_locked(name, payload, *, check_only=False):
+    from memory.archive_shards import fact_archive_replacement_paths
+
     writer = _authority()
     if writer is None:
         return False
@@ -1048,6 +1062,10 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                                          remote['document'].get('evidence', {}).get('retirements', []))
             with runtime.fact_store._get_lock(name):
                 _read_native_views(name)
+                # Avoid journaling a replacement which cannot safely retire
+                # the existing archive. The original inbox can be retried.
+                if not applied:
+                    fact_archive_replacement_paths(str(Path(runtime._config_manager.memory_dir) / name))
             return True
         operation = f'download:{remote["revision"]}'
         if applied:
@@ -1118,24 +1136,17 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                         unpublished |= key in withdrawals
             if unpublished:
                 _unpublished_after_apply.add(name)
-            from memory.archive_shards import (
-                FACT_ARCHIVE_DIRNAME,
-                MIGRATION_SENTINEL_FILENAME,
-                fact_archive_shard_paths,
-            )
-
-            files = view_files(views)
-            old_fact_archive_relatives = [
-                f"{FACT_ARCHIVE_DIRNAME}/{Path(shard_path).name}"
-                for shard_path in fact_archive_shard_paths(str(directory))
-            ]
-            before = {relative: (directory / relative).read_text(encoding='utf-8')
-                      if (directory / relative).is_file() else None
+            # Journal every new shard and every retired file (including a
+            # pre-migration flat source and its receipt) before publishing.
+            # A retry after index failure restores the entire previous set.
+            old_fact_archive_relatives = fact_archive_replacement_paths(str(directory))
+            files = view_files(views, occupied=old_fact_archive_relatives)
+            before = {relative: _journal_before_image(directory / relative)
                       for relative in [*files, *old_fact_archive_relatives]}
             receipt_path = adapter.local_path(binding)
             journal = {'version': 1, 'phase': 'pending', 'before': before,
                        'receipt': {'filename': receipt_path.name,
-                                   'before': receipt_path.read_text(encoding='utf-8') if receipt_path.is_file() else None}}
+                                   'before': _journal_before_image(receipt_path)}}
             atomic_write_json(directory / JOURNAL, journal, ensure_ascii=False)
             try:
                 advance_view_generation(directory)
@@ -1143,8 +1154,6 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                     atomic_write_json(directory / relative, value, ensure_ascii=False, indent=2)
                 for relative in old_fact_archive_relatives:
                     (directory / relative).unlink(missing_ok=True)
-                sentinel_path = directory / FACT_ARCHIVE_DIRNAME / MIGRATION_SENTINEL_FILENAME
-                sentinel_path.unlink(missing_ok=True)
                 # The mark is saved with the new base: if the process exits before the
                 # capture below is queued, the periodic check still finds it.
                 adapter.write_local(binding, epoch, pending=None, republish=unpublished, base={

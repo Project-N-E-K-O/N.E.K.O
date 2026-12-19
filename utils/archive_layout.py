@@ -1,0 +1,167 @@
+"""On-disk archive layout shared by local sync and Steam snapshot import.
+
+A portable archive is one ordered array. Prepare the *entire* native file
+set before entering the caller's existing publish/rollback transaction.
+Planning is pure. The compatibility reader uses only local files.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Callable, Iterable
+from datetime import datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from config import ARCHIVE_FILE_MAX_ENTRIES
+from utils.file_utils import read_bytes_tolerating_replace, read_json_tolerating_replace
+
+MIGRATION_SENTINEL_FILENAME = ".migrated_from_flat"
+REFLECTION_ARCHIVE_LEGACY_FILENAME = "reflections_archive.json"
+
+FACT_ARCHIVE_DATE_FIELDS = ("archived_at", "weak_archived_at", "created_at")
+
+
+def archive_object(pairs: list[tuple[str, object]]) -> dict:
+    """A repeated key would lose the original value during conversion."""
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate archive key")
+    return row
+
+
+def archive_row_key(row: dict) -> bytes:
+    if not isinstance(row, dict):
+        raise ValueError("invalid archive entry")
+    return json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def parse_archive_rows(raw: bytes) -> list[dict]:
+    rows = json.loads(raw.decode("utf-8"), object_pairs_hook=archive_object)
+    if not isinstance(rows, list):
+        raise ValueError("invalid archive")
+    for row in rows:
+        archive_row_key(row)
+    return rows
+
+
+def archive_source_stamp(source: str | Path) -> list[int]:
+    """Detect a replaced source without reopening a committed archive on every read."""
+    info = os.stat(source)
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def pending_flat_archive(source: str | Path, folder: str | Path) -> bool:
+    """Read deferred imports, never a verified copy left by an unlink failure.
+
+    A receipt for another source cannot retire a later restore. Only mixed
+    directories require examining the receipt. Older reflection receipts
+    predate fingerprints and already suppressed the source on commit.
+    """
+    if not os.path.isfile(source):
+        return False
+    marker = os.path.join(folder, MIGRATION_SENTINEL_FILENAME)
+    if not os.path.isfile(marker):
+        return True
+    try:
+        receipt = read_json_tolerating_replace(marker)
+        if not isinstance(receipt, dict) or receipt.get("source") != os.path.basename(source):
+            return True
+        if "source_sha256" not in receipt:
+            return os.path.basename(source) != REFLECTION_ARCHIVE_LEGACY_FILENAME
+        if receipt.get("source_stamp") == archive_source_stamp(source):
+            return False
+        return receipt["source_sha256"] != hashlib.sha256(read_bytes_tolerating_replace(source)).hexdigest()
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
+def _archive_identities(rows: list[dict], identity_fn: Callable[[dict], object]) -> dict:
+    identities = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid archive entry")
+        identity = identity_fn(row)
+        if identity is None:
+            identities[None] = None
+        elif identity not in identities:
+            identities[identity] = row
+        elif archive_row_key(identities[identity]) != archive_row_key(row):
+            raise ValueError("conflicting archived fact")
+    return identities
+
+
+def validate_fact_archive_replacement(
+    legacy_rows: list[dict], existing_shards: Iterable[list[dict]], *, identity_fn: Callable[[dict], object],
+) -> None:
+    """Do not retire different versions of a fact based on read precedence alone."""
+    identities = _archive_identities(legacy_rows, identity_fn)
+    for shard in existing_shards:
+        if None in identities:
+            raise ValueError("unresolved legacy archive")
+        for row in shard:
+            identity = identity_fn(row)
+            if identity in identities and archive_row_key(identities[identity]) != archive_row_key(row):
+                raise ValueError("conflicting archived fact")
+
+
+def archive_day(row: dict, fields: tuple[str, ...], default: str) -> str:
+    for field in fields:
+        value = row.get(field)
+        if isinstance(value, str) and value:
+            try:
+                return datetime.fromisoformat(value).date().isoformat()
+            except ValueError:
+                continue
+    return default
+
+
+def fact_archive_buckets(rows: list[dict]) -> dict[str, list[dict]]:
+    """Keep imported history out of the open partition scanned by every append.
+
+    Shard dates are storage partitions. Historical rows keep their own
+    timestamps. Older clients can export unordered or undated rows. Group
+    such a batch under the last closed day instead of reordering it, and
+    clamp today's and future timestamps so later retries always win.
+    """
+    closed = (datetime.now().date() - timedelta(days=1)).isoformat()
+    buckets: dict[str, list[dict]] = {}
+    previous = ""
+    for row in rows:
+        day = min(archive_day(row, FACT_ARCHIVE_DATE_FIELDS, closed), closed)
+        if day < previous:
+            return {closed: rows}
+        buckets.setdefault(day, []).append(row)
+        previous = day
+    return buckets or {closed: rows}
+
+
+def plan_fact_archive_shards(
+    rows: list[dict],
+    *,
+    identity_fn: Callable[[dict], object],
+    occupied: Iterable[str] = (),
+) -> dict[str, list[dict]]:
+    """Produce fresh, bounded shards in the source's exact read order.
+
+    An explicit empty archive still has a native representation so its
+    cloud fingerprint differs from absence.
+    """
+    _archive_identities(rows, identity_fn)
+    buckets = fact_archive_buckets(rows)
+    reserved = set(occupied)
+    result = {}
+    for day, group in buckets.items():
+        limit = ARCHIVE_FILE_MAX_ENTRIES
+        count = max(1, (len(group) + limit - 1) // limit)
+        names = set()
+        while len(names) < count:
+            name = f"fact_archive/{day}_{uuid4().hex[:8]}.json"
+            if name not in reserved:
+                names.add(name)
+        for index, name in enumerate(sorted(names)):
+            result[name] = group[index * limit:(index + 1) * limit]
+    return result
