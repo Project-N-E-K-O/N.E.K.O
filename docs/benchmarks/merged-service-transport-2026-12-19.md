@@ -1,10 +1,10 @@
 # 合并模式的服务直连与长消息延迟
 
-同一启动器管理的 Main、Memory、Agent 在同一进程和事件循环内就绪后，普通内部请求默认直达 ASGI 应用，轮次检查、回执、汇报和本地广播默认直接投递。分进程启动时继续使用 HTTP 和 ZeroMQ。此次调整保留了原来的启动方式、服务端口、插件收发和外部订阅。适用范围及手动切换方式见[三服务器设计](/zh-CN/architecture/three-servers)。
+同一启动器管理的 Main、Memory、Agent 在同一进程和事件循环内就绪后，普通内部请求默认直达 ASGI 应用，轮次检查、回执、汇报和本地广播默认直接投递。分进程启动时继续使用 HTTP 和 ZeroMQ。此次调整保留了原来的启动方式、服务端口、插件收发和外部订阅。适用范围及手动切换方式见[三服务器设计](https://project-neko.online/zh-CN/architecture/three-servers)。
 
 ## 上次的长消息反转
 
-[12 月 18 日的基线](./agent-event-transport-2026-12-18)记录了两次 64 KiB 直连回执 P95 高于 ZeroMQ 的结果。一次为 1,262.2 对 721.6 微秒。当天只保存了汇总值，缺少逐请求的阶段耗时和机器负载。对 `d4b69ccf4a` 原样复跑 8 对、每次 500 个样本，64 KiB 直连 P95 为 160.3 微秒，ZeroMQ 为 462.0 微秒。**本次没有复现历史反转，能定位的是随消息大小增加的额外开销。**
+[12 月 18 日的基线](./agent-event-transport-2026-12-18.md)记录了两次 64 KiB 直连回执 P95 高于 ZeroMQ 的结果。一次为 1,262.2 对 721.6 微秒。当天只保存了汇总值，缺少逐请求的阶段耗时和机器负载。对 `d4b69ccf4a` 原样复跑 8 对、每次 500 个样本，64 KiB 直连 P95 为 160.3 微秒，ZeroMQ 为 462.0 微秒。**本次没有复现历史反转，能定位的是随消息大小增加的额外开销。**
 
 - 原直连为了隔离发送方后续修改，在共享循环里把整个字典转成 JSON 再解码。对原实现单独分段计时，每档 1,800 次。取各档最慢 5% 的请求，512 B 和 64 KiB 的编解码耗时中位数分别为 2.1 和 116.1 微秒，剩余工作为 54.3 和 66.5 微秒。64 KiB 的 90 个慢样本中只有一次与 Python 循环垃圾回收重叠。ZeroMQ 同样使用 JSON，接收端在自己的线程解码。
 - 单独移出正文、让其他字段仍经过 JSON 时，64 KiB 回执 P95 从 162.1 降到 70.5 微秒，每种方式各测了 2,600 次。现在对键为字符串且值均为普通标量的字典只复制外层，保留文本对象，检查整数范围和 UTF-8 合法性。嵌套对象、非有限浮点数、时间等仍按原 JSON 规则快照。会话广播对外发布的字节可供本地解码复用，Agent 不再订阅同一份广播。
@@ -43,7 +43,7 @@ Windows 10.0.26100，Python 3.11.18，pyzmq 27.3.0，orjson 3.13.0，tiktoken 0.
 
 ### 64 KiB 中文轮次的版本对照
 
-为区分直连收益和两种传输共享的分词变化，在与 `d4b69ccf4a` 源码树一致的工作区也执行两条 Agent 业务命令，去掉 `--default-direct`，显式选择旧直连。每种配置 480 轮，单位毫秒。旧版与新版分开运行，同一版本内交替传输顺序。跨版本的差值也包含运行时负载差异。
+为区分直连收益和两种传输共享的分词变化，旧版对照在 `d4b69ccf4a` 的业务代码上运行新版的 Agent 基准脚本。脚本获取和运行步骤见文末“旧版对照”。每种配置 480 轮，单位毫秒。旧版与新版分开运行，同一版本内交替传输顺序。跨版本的差值也包含运行时负载差异。
 
 | 并发角色 | P95 | 原版 ZeroMQ | 原版直连 | 新版 ZeroMQ | 新版直连 |
 |---:|---|---:|---:|---:|---:|
@@ -98,7 +98,11 @@ Windows 10.0.26100，Python 3.11.18，pyzmq 27.3.0，orjson 3.13.0，tiktoken 0.
 
 ## 复现
 
-从仓库根目录执行。Agent 业务脚本需要预先缓存 `o200k_base`，可指定 `TIKTOKEN_CACHE_DIR`。脚本使用合成数据和临时存储，缺少分词器时会中止。
+两个版本的 Agent 业务脚本都需要预先缓存 `o200k_base`，可指定 `TIKTOKEN_CACHE_DIR`。脚本使用合成数据和临时存储，缺少分词器时会中止。
+
+### 新版测量
+
+以下五条命令在新版 `a4d7293aca` 的仓库根目录执行。
 
 ```powershell
 uv run python -m scripts.benchmark_agent_event_transport --pairs 6 --samples 800 --json-control
@@ -109,3 +113,27 @@ uv run python -m scripts.benchmark_memory_history_workload --pairs 4 --samples 2
 ```
 
 `tests/unit/test_transport_process_modes.py` 另起子进程核对 Memory 写入、重读、Agent 请求和外部订阅，并对比默认合并与手动回退。应用已受理的写入在超时后不重发，服务退出时按原有时限排空。健康检查、关停、流式调用、独立插件及外部订阅继续使用网络。
+
+### 旧版对照
+
+`d4b69ccf4a` 没有这两份业务脚本。版本对照只使用 `scripts/benchmark_agent_event_workload.py`。`scripts/benchmark_memory_history_workload.py` 用于另行验证旧版写入，不参与上方的 Agent 计时。
+
+从包含两个提交的仓库根目录执行。若本地缺少 `a4d7293aca`，可先运行 `git fetch origin refs/pull/5043/head` 获取该 PR 的历史。选择尚不存在的工作树目录。下列命令只从受测新版取出两份脚本，业务模块仍来自旧版。省略 `--default-direct` 后，脚本会分别显式选择 ZeroMQ 和旧直连。
+
+```powershell
+git worktree add --detach ../neko-w34-base d4b69ccf4a
+git -C ../neko-w34-base restore --source=a4d7293aca --worktree -- scripts/benchmark_agent_event_workload.py scripts/benchmark_memory_history_workload.py
+Push-Location ../neko-w34-base
+try {
+    uv run python -m scripts.benchmark_agent_event_workload --pairs 6 --samples 80 --concurrency 1
+    uv run python -m scripts.benchmark_agent_event_workload --pairs 6 --samples 80 --concurrency 4
+} finally {
+    Pop-Location
+}
+```
+
+要单独验证旧版 Memory 的 `/cache` 和 `/settle`，可在 `../neko-w34-base` 根目录运行以下命令。旧版仅对这两种写入支持直连，重开读取的 `--reopen` 对照仅适用于新版。
+
+```powershell
+uv run python -m scripts.benchmark_memory_history_workload --pairs 1 --samples 2 --sizes 512 65536
+```

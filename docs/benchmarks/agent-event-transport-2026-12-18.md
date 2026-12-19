@@ -1,12 +1,12 @@
 # Merged event transport measurements, 2026-12-18
 
-> Historical baseline. See the [next measurement](./merged-service-transport-2026-12-19) for the updated defaults, full turn checks and Memory workloads.
+> Historical baseline. See the [next measurement](./merged-service-transport-2026-12-19.md) for the updated defaults, full turn checks and Memory workloads.
 
 These measurements led to keeping ZeroMQ as the default on December 18. The opt-in path saved about 0.35–0.38 ms at the median in a Windows microbenchmark. Large requests had worse tail latency in both runs. These measurements do not establish a user-visible improvement to voice or task completion time.
 
 ## Reproduction
 
-Check out [revision `ee4027ae3f`](https://github.com/Project-N-E-K-O/N.E.K.O/tree/ee4027ae3fb228fd86f272af46546f501fdb1455) and run the command below from the root of that checkout. At that revision, the direct transport encoded and decoded the entire event as JSON. The [December 19 implementation](./merged-service-transport-2026-12-19) uses a scalar snapshot for this payload.
+Check out [revision `ee4027ae3f`](https://github.com/Project-N-E-K-O/N.E.K.O/tree/ee4027ae3fb228fd86f272af46546f501fdb1455) and run the command below from the root of that checkout. At that revision, the direct transport encoded and decoded the entire event as JSON. The [December 19 implementation](./merged-service-transport-2026-12-19.md) uses a scalar snapshot for this payload.
 
 ```powershell
 uv run python -m scripts.benchmark_agent_event_transport --pairs 8 --samples 500
