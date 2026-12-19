@@ -1,44 +1,77 @@
 <div align="center">
 
-![Logo](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/neko_logo_new.jpg)
+[English](../README.MD) · **简体中文** · [日本語](README_ja.md) · [Русский](README_ru.md) · [한국어](README_ko.md)
 
-[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · **简体中文** · [日本語](README_ja.md) · [Русский](README_ru.md) · [한국어](README_ko.md)
+<img src="../assets/neko_logo_new.jpg" width="540" alt="向你招手的 Yui">
 
 # Project N.E.K.O. 猫娘计划
 
-**开源的数字生命计划，和一个人与猫娘共同生活的社区。**
+**构建数字生命，从实时全模态交互开始**<br>
+*她住在你的桌面上。暂时。*
 
-> **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism（网络型情感知性生命体）
-
-[![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/LICENSE)
-[![Commit](https://img.shields.io/github/last-commit/Project-N-E-K-O/N.E.K.O?color=green)](https://github.com/Project-N-E-K-O/N.E.K.O/commits)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Us-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.gg/5kgHfepNJr)
-![QQ群](https://custom-icon-badges.demolab.com/badge/QQ群-1092413003-00BFFF?style=flat&logo=tencent-qq)
-[![Steam](https://img.shields.io/badge/Steam-%23000000.svg?logo=steam&logoColor=white)](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=badge_zh_cn)
-
-[![Docs](https://img.shields.io/badge/📖_开发者文档-project--neko.online-40C5F1?style=for-the-badge)](https://project-neko.online/zh-CN/)
-[![Website](https://img.shields.io/badge/🐾_官网-project--neko.cn-F5A3C7?style=for-the-badge)](https://project-neko.cn)
-[![插件市场](https://img.shields.io/badge/🔌_插件市场-market.project--neko.cn-7C5CFF?style=for-the-badge)](https://market.project-neko.cn)
-[![喵宇宙社区](https://img.shields.io/badge/🃏_喵宇宙社区-community.project--neko.cn-FF8A3D?style=for-the-badge)](https://community.project-neko.cn)
+[**Steam 免费下载**](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=intro_zh_cn) · [源码启动](#quick-start) · [文档](https://project-neko.online/zh-CN/) · [插件市场](https://market.project-neko.cn)
 
 </div>
 
-本 README 面向开发者。只想使用 N.E.K.O. 的话，请在 [Steam](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=intro_zh_cn) 免费下载，或访问官网 [project-neko.cn](https://project-neko.cn)。
+N.E.K.O. 是一个开源的 AI 伙伴框架。你可以直接把 Yui 接到桌面上，也可以给自己的角色配上声音、形象和记忆。
 
----
+## 一起玩点什么？
 
-> *一切皆会话。*\
-> *整个 N.E.K.O.，都是她。*\
+- **打游戏**　她能看懂你正在玩的游戏，陪你吐槽、出谋划策，甚至亲自上场。除了内置的羽毛球、你画我猜等小游戏，社区还教会了她在《胡闹厨房 2》里当你的 2P，在《战争雷霆》里当你的副驾驶，在 Minecraft 里和你一起冒险，等等。
+- **看视频**　把你收藏夹里那些舍不得删的视频，和她再看一遍。
+- **去串门**　介绍她认识朋友家的猫娘。她们聊了些什么，下次见面还会记得。
+
+## 整个 N.E.K.O.，都是她。
+
+<div align="center">
+
+**Talker** *gives her a voice.*　 **Thinker** *gives her judgment.*<br>
+**Worker** *gives her agency.*　 **Persona** *gives her identity.*<br>
+**Brainstem** *brings them to life.*
+
+<a href="public/cognition.svg"><img src="public/cognition.svg" width="620" alt="Yui 身边的四种认知分工，由 Brainstem 协调"></a>
+
+</div>
+
+**一切皆会话。**
+
+> 「诶，你帮我查查二阶段那招到底怎么躲，我再试一把。」
+
+她一边翻着攻略，一边陪你吐槽这个离谱的判定。直到你突然在麦克风里大喊了一声：
+
+> 「过了！！！」
+>
+> 「啊？？？我才刚找到攻略，你怎么就给它打死了？！」
+
+那份攻略或许永远用不上了。但她没有错过你最开心的那一秒。
+
+我们想要的就是这样的陪伴。交谈、思考、研究和行动可以各有一段会话。查攻略的过程留在后台，只有当下用得上的结论才会回到对话里。你一开口，Brainstem 就能先停下播报，让她听你说完。
+
+*上面是设计示例。游戏和能力支持取决于相应插件和配置。*
+
 > *她因与你相遇而改变，也始终拥有成为自己的自由。*
 
-**写给开发者** · [为什么我们要把 N.E.K.O. 做成一个复杂系统？](zh-CN/guide/design-philosophy.md)
+[设计理念](zh-CN/guide/design-philosophy.md) · [认知架构](https://project-neko.online/zh-CN/architecture/#cognition) · [关于 N.E.K.O.](https://project-neko.online/zh-CN/about)
 
-## 这是什么
+## 为什么说「暂时」？
 
-OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己的 AI。它运行在自己的机器上，记得自己，能替自己做事，而且越处越熟。N.E.K.O. 把这套思路带进了更广泛的陪伴里。你的伙伴能用实时语音和你聊天、看得到你的屏幕、记得你们相处的日子，还会陪你打游戏、参与你的社交。底层是一个基于 Apache 2.0 开源的本地运行时，集成了实时语音与视觉、仿生长期记忆、有形象的化身、主动行为、Agent 工具和插件 SDK。围绕它，一个有温度的社区正在建成，用户们写插件、锻造并分享故事卡、让伙伴们互相串门。
+从电脑桌面到你的书桌，她只挪了几十厘米。
 
-## 亮点
+我们正在做桌面镜，也在探索全息舱、玩偶、机器人和更多形态。换了身体，她还记得昨晚那一局吗？
+
+<p align="center">
+  <img src="../assets/companions.webp" width="760" alt="桌面镜、全息舱与玩偶的 AI 概念图">
+  <br><em>桌面镜、全息舱与玩偶的 AI 概念图</em>
+</p>
+
+也许有一天，你在客厅里抱着她，随口提起那款游戏。
+
+> 「哦！就是那个我攻略还没查完你就打过了的？」
+
+## 功能
+
+<details>
+<summary><b>游戏、插件与社区</b></summary>
 
 ### 🎮 陪你打游戏
 
@@ -56,7 +89,7 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
   - YUI 精选的信息流、每周遗珠精选、创作者榜、积分商城。
 - **按人、按群分开的记忆**：伙伴可以为每个人、每个群分别保存记忆。串门已经在用，群聊类插件也可以基于它来做。
 
-### 🔌 已经很热闹的插件市场
+### 社区插件
 
 截至 2026 年 10 月，**[插件市场 market.project-neko.cn](https://market.project-neko.cn)** 已有 100+ 个插件、10K+ 次下载、50+ 位活跃开发者。几个社区热门：
 
@@ -77,21 +110,10 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
   - 设备之间同步聊天和长期记忆（需手动开启）；
   - Steam 云存档；
   - 手机端正在内测。
-- **规划中**：配套智能硬件，包括但不限于镜子、玩偶、无人机、机器人。目标是让同一个伙伴、同一份记忆在每台设备上延续。
 
-### 运行环境
+</details>
 
-| 方面 | 支持情况 |
-|---|---|
-| **模型** | 主流 Realtime API 与兼容 ChatCompletion 的 API、无需 Key 的免费托管线路，以及本地或自托管部署 |
-| **语音** | 主流云端 TTS / ASR，加上本地引擎（CosyVoice、GPT-SoVITS、faster-whisper），支持声音克隆 |
-| **形象** | Live2D、VRM、MMD、PNGTuber，另有桌面挂件模式 |
-| **平台** | Windows / macOS / Linux 桌面（Steam 同步上架）、Docker、源码；手机端内测中 |
-| **界面语言** | 英语、简体中文、繁体中文、日语、韩语、俄语、西班牙语、葡萄牙语 |
-
-## 功能
-
-<details open>
+<details>
 <summary><b>实时对话</b></summary>
 
 - **实时语音**：走 Realtime API（OpenAI 协议与 Gemini 两套）。文字聊天是另一种独立模式，基于标准 ChatCompletion；语音会话启动失败时会报错，不会自动切换到文字模式。
@@ -105,7 +127,7 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
 
 </details>
 
-<details open>
+<details>
 <summary><b>仿生记忆：三个领域，五层结构</b></summary>
 
 设计参照人从经历中学习的方式：不同类型的经验，会沉淀成不同的认知结构。经验依次流过五层：
@@ -136,7 +158,7 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
 
 </details>
 
-<details open>
+<details>
 <summary><b>形象、Agent、插件与云服务</b></summary>
 
 - **形象**：
@@ -166,7 +188,7 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
 | **丝滑的多端同步**：一个伙伴、一份记忆、所有设备 | 桌面端聊天与长期记忆同步、Steam 云存档；手机端内测中 | 手机端正式发布 |
 | **插件市场与云服务**：外置算力，包括但不限于 LLM、语音、决策、视觉识别 | 插件市场、知识包市场、Steam 创意工坊、免费托管的语音 / 文本 / 视觉 / TTS 线路 | 更多托管能力 |
 | **伙伴社交平台** | 串门、喵宇宙社区 | 日常分析、聊天室 |
-| **配套智能硬件**：包括但不限于镜子、玩偶、无人机、机器人 | — | 筹划中 |
+| **配套智能硬件** | 桌面镜研发中 | 全息舱、玩偶、无人机和机器人等 |
 
 和相近产品的区别：
 
@@ -190,7 +212,22 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
 
 相关项目：[K.U.R.O.](https://github.com/Project-N-E-K-O/K.U.R.O) 是基于 N.E.K.O. 技术栈的首款 AI Native 独立游戏，正在开发中，可在其 [Release 页面](https://github.com/Project-N-E-K-O/K.U.R.O/releases) 下载 Demo。
 
+<a id="quick-start"></a>
+
 ## 快速开始（源码）
+
+<details>
+<summary>运行环境</summary>
+
+| 方面 | 支持情况 |
+|---|---|
+| **模型** | 主流 Realtime API 与兼容 ChatCompletion 的 API、无需 Key 的免费托管线路，以及本地或自托管部署 |
+| **语音** | 主流云端 TTS / ASR，加上本地引擎（CosyVoice、GPT-SoVITS、faster-whisper），支持声音克隆 |
+| **形象** | Live2D、VRM、MMD、PNGTuber，另有桌面挂件模式 |
+| **平台** | Windows / macOS / Linux 桌面（Steam 同步上架）、Docker、源码；手机端内测中 |
+| **界面语言** | 英语、简体中文、繁体中文、日语、韩语、俄语、西班牙语、葡萄牙语 |
+
+</details>
 
 环境要求：
 
@@ -213,9 +250,22 @@ uv run python launcher.py
 
 打开启动器输出的地址（通常是 `http://127.0.0.1:48911`），在 `/api_key` 配置服务商。手动分开启动各服务只用于排查问题。详见 [开发环境搭建](https://project-neko.online/zh-CN/guide/dev-setup) 与 [源码手动部署](https://project-neko.online/zh-CN/deployment/manual)。
 
+<details>
+<summary>Docker (Linux)</summary>
+
 **Docker（Linux）**：需要 Docker Compose v2.24 或更高版本。在 `docker/` 目录下把 `env.template` 复制为 `.env`，在里面填好服务商和 API Key（`NEKO_CORE_API` / `NEKO_CORE_API_KEY`），再执行 `docker compose up -d`。默认监听 HTTP 48911 和 HTTPS 48912，可用 `NEKO_HTTP_PORT` / `NEKO_HTTPS_PORT` 修改。数据卷、TLS、镜像标签、从旧挂载布局升级、故障排查等，见 [Docker 部署文档](https://project-neko.online/zh-CN/deployment/docker) 与 [`docker/README_Docker.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docker/README_Docker.md)。
 
+</details>
+
 ## 文档
+
+[官网](https://project-neko.cn) · [喵宇宙社区](https://community.project-neko.cn) · [Discord](https://discord.gg/5kgHfepNJr)
+
+**N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism（网络型情感知性生命体）
+
+[![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](https://www.python.org/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/LICENSE)
+[![Commit](https://img.shields.io/github/last-commit/Project-N-E-K-O/N.E.K.O?color=green)](https://github.com/Project-N-E-K-O/N.E.K.O/commits)
 
 本页以外的内容，以开发者文档 **[project-neko.online](https://project-neko.online/zh-CN/)** 为准：
 
@@ -237,6 +287,9 @@ uv run python launcher.py
 - 交流可以去 [Discord](https://discord.gg/5kgHfepNJr) 或开发者 QQ 群 1092413003。
 
 ## 遥测说明
+
+<details>
+<summary>默认开启，设置 <code>DO_NOT_TRACK=1</code> 可关闭。展开查看上报内容和设置方法</summary>
 
 N.E.K.O. **默认开启 Token 用量遥测**：不上报对话内容，设备只以假名化标识区分（见下方说明）。遥测用于跟踪版本兼容性、模型用量分布和错误率。
 
@@ -276,6 +329,8 @@ N.E.K.O. **默认开启 Token 用量遥测**：不上报对话内容，设备只
 - 客户端元数据与上报：[`utils/token_tracker/telemetry.py`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/utils/token_tracker/telemetry.py) 和 [`utils/token_tracker/reporting.py`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/utils/token_tracker/reporting.py)。
 - 服务端传输与存储：[`local_server/telemetry_server/README.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/local_server/telemetry_server/README.md)。请求用 HMAC-SHA256 签名防篡改，只接受 ±5 分钟内的请求以防重放，每台设备每小时最多 120 次。原始事件只追加写入；旧事件由管理员清理接口删除（默认清理 180 天前的数据），多久执行一次由服务端运维决定；同一个清理接口也会删除按日记录的使用指标；设备表和按日 Token 用量聚合表会随时间更新，按日聚合数据长期保留。删除账号时，其 Steam64 ID 会被列入黑名单，已存的 Steam64 关联也会被删除；但已经收到的原始事件不会被改写，里面的 ID 会保留到清理接口把这些事件删掉为止。
 - 上报由本地保存 Token 数据的那个 60 秒后台循环顺带触发（进程退出时也会单独保存一次本地数据）；另有一道独立的间隔检查，保证每个服务进程大约最多每 60 秒上报一次。
+
+</details>
 
 ## 许可证
 

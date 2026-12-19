@@ -616,17 +616,17 @@ function buildSidebar(lang: 'en' | 'zh-CN' | 'ja') {
 function buildNav(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
-      guide: 'Guide', arch: 'Architecture', api: 'API', plugins: 'Plugins',
+      about: 'About N.E.K.O.', guide: 'Guide', arch: 'Architecture', api: 'API', plugins: 'Plugins',
       config: 'Config', more: 'More', modules: 'Core Modules', frontend: 'Frontend',
       deploy: 'Deployment', contrib: 'Contributing', records: 'Project Records',
     },
     'zh-CN': {
-      guide: '指南', arch: '架构', api: 'API', plugins: '插件',
+      about: '关于 N.E.K.O.', guide: '指南', arch: '架构', api: 'API', plugins: '插件',
       config: '配置', more: '更多', modules: '核心模块', frontend: '前端',
       deploy: '部署', contrib: '贡献', records: '项目记录',
     },
     ja: {
-      guide: 'ガイド', arch: 'アーキテクチャ', api: 'API', plugins: 'プラグイン',
+      about: 'N.E.K.O. について', guide: 'ガイド', arch: 'アーキテクチャ', api: 'API', plugins: 'プラグイン',
       config: '設定', more: 'その他', modules: 'コアモジュール', frontend: 'フロントエンド',
       deploy: 'デプロイ', contrib: 'コントリビュート', records: 'プロジェクト記録',
     },
@@ -641,6 +641,7 @@ function buildNav(lang: 'en' | 'zh-CN' | 'ja') {
     {
       text: t.more,
       items: [
+        { text: t.about, link: `${p}/about` },
         { text: t.modules, link: `${p}/modules/` },
         { text: t.frontend, link: `${p}/frontend/` },
         { text: t.deploy, link: `${p}/deployment/` },
@@ -658,10 +659,10 @@ function buildNav(lang: 'en' | 'zh-CN' | 'ja') {
 export default defineConfig({
   rewrites: SOURCE_REWRITES,
   title: 'Project N.E.K.O.',
-  description: 'Code-backed developer documentation for Project N.E.K.O.',
+  description: 'Build an AI companion around Live models with N.E.K.O., an open-source framework for real-time voice, memory, avatars and tools.',
 
   head: [
-    ['link', { rel: 'icon', href: '/favicon.ico' }],
+    ['link', { rel: 'icon', href: '/favicon.ico?v=2' }],
   ],
 
   // Custom domain: project-neko.online → base must be '/'
@@ -808,7 +809,7 @@ export default defineConfig({
     // manifest to preserve corresponding-page switches where a mirror exists.
     i18nRouting: false,
     availablePageRoutes,
-    logo: '/logo.jpg',
+    logo: '/favicon.ico?v=2',
     siteTitle: 'N.E.K.O. Docs',
 
     nav: buildNav('en'),
