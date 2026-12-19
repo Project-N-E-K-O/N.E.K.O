@@ -182,7 +182,7 @@
             var node = $(id);
             if (node) node.disabled = busy;
         });
-        document.querySelectorAll('[data-theater-pin-session], [data-theater-view-session]').forEach(function (node) { node.disabled = busy; });
+        syncArchiveActionAvailability();
         renderActions();
         if (!busy && pendingEndSelection) {
             var receipt = pendingEndSelection;
@@ -739,6 +739,11 @@
             setBusy(false);
         }
     }
+    function syncArchiveActionAvailability() {
+        document.querySelectorAll('[data-theater-pin-session], [data-theater-view-session]').forEach(function (node) {
+            node.disabled = state.busy || !bindingReady();
+        });
+    }
     function renderActions() {
         var kind = sessionKind();
         var memoryOnly = !!(selectedStory() || {}).memory_only;
@@ -826,6 +831,7 @@
         // 选角控件的可用性取决于忙碌、进行中的会话与待处理的结束回执，跟着动作条一起刷新，
         // 免得回执清掉之后控件还停在停用状态。
         renderCast();
+        syncArchiveActionAvailability();
     }
     var lastAnimatedStoryId = '';
     function renderStories(flashStoryId) {
@@ -964,14 +970,14 @@
             pin.textContent = archive.pinned
                 ? t('theater.unpinPerformance', '取消收藏')
                 : t('theater.pinPerformance', '收藏');
-            pin.disabled = state.busy;
+            pin.disabled = state.busy || !bindingReady();
             pin.addEventListener('click', function () { toggleArchivePin(archive); });
             var view = document.createElement('button');
             view.type = 'button';
             view.className = 'theater-memory-view nk-btn nk-btn--secondary nk-btn--sm';
             view.dataset.theaterViewSession = String(archive.session_id || '');
             view.textContent = t('theater.viewPerformance', '查看');
-            view.disabled = state.busy;
+            view.disabled = state.busy || !bindingReady();
             view.addEventListener('click', function () { viewMemoryArchive(archive); });
             var actions = document.createElement('div');
             actions.className = 'theater-memory-actions';
@@ -1020,7 +1026,7 @@
         return lines.join('\n\n');
     }
     async function viewMemoryArchive(summary) {
-        if (state.busy || !summary || !summary.session_id) return;
+        if (state.busy || !bindingReady() || !summary || !summary.session_id) return;
         var viewStoryId = state.storyId;
         var viewSessionId = String(summary.session_id);
         var viewCharacterEpoch = characterEpoch;
@@ -1052,9 +1058,9 @@
     var memoryArchivesRequestEpoch = 0;
     var storyArchiveScopeEpoch = 0;
     var lastMemoryArchivesRequest = null;
-    // 选剧读取确认旧会话已替换/不存在时清理的旧回执；若旧回执核对仍在途，
-    // 用它区分“被选剧清理”与“被其他流程改写”，让核对流程仍能收尾并交接档案刷新。
-    var pendingReceiptClearedBySelection = null;
+    // 选剧读取确认旧会话已替换/不存在时清除的旧回执会在对象上打标；若旧回执核对仍在途，
+    // 用它区分“被选剧清理”与“被其他流程改写”，让核对流程仍能静默收尾并交接档案刷新。
+    // 使用回执自身标记而非单个全局引用，避免后续其他剧本的回执清除覆盖记录。
     // selectStory 的首次详情档案读取失败会留下可清除的档案列表错误；之后的补读或收藏刷新成功时，
     // 只在错误仍对应当前详情、进度状态已确认且反馈未被其他消息替换时清除，不误清进度读取错误。
     var archiveListError = null;
@@ -1489,7 +1495,7 @@
                     prevPendingEnd && prevPendingForStory && !prevWasCandidate && nextPendingEnd === null
                 );
                 if (state.pendingEnd === prevPendingEnd) state.pendingEnd = nextPendingEnd;
-                if (clearedOldReceiptForSelection) pendingReceiptClearedBySelection = prevPendingEnd;
+                if (clearedOldReceiptForSelection) prevPendingEnd.clearedBySelection = true;
                 memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 setDetailLeaving(detailEl, false);
@@ -2162,7 +2168,9 @@
             return true;
         }
         function receiptClearedForSelectionHandoff() {
-            return state.pendingEnd == null && pendingReceiptClearedBySelection === receipt;
+            return receipt.clearedBySelection === true
+                && promptScopeMatches()
+                && String(receipt.story_id || '') === String(state.storyId || '');
         }
         function releasePromptOwnership() {
             if (memoryPromptOwnerToken !== promptOwnerToken) return false;
@@ -2176,31 +2184,56 @@
             }
             return true;
         }
-        function hasValidArchiveSuccessorRequest(handedOffRequest) {
-            var latest = lastMemoryArchivesRequest;
+        function isPromptArchiveRequest(record) {
             return Boolean(
-                latest
-                && latest !== handedOffRequest
-                && latest.promise
-                && latest.failed !== true
-                && latest.storyId === receipt.story_id
-                && latest.characterEpoch === promptCharacterEpoch
-                && latest.archiveScopeEpoch === storyArchiveScopeEpoch
-                && latest.requestEpoch === memoryArchivesRequestEpoch
+                record
+                && record.promise
+                && record.failed !== true
+                && record.storyId === receipt.story_id
+                && record.characterEpoch === promptCharacterEpoch
+                && record.archiveScopeEpoch === storyArchiveScopeEpoch
+                && record.requestEpoch === memoryArchivesRequestEpoch
+                && state.storyId === receipt.story_id
             );
         }
-        async function awaitHandedOffArchiveRequest(handedOffRequest) {
-            if (!handedOffRequest || !handedOffRequest.promise) return;
-            var requestOutcome;
-            try {
-                requestOutcome = await handedOffRequest.promise;
-                if (requestOutcome === true) return;
+        async function waitForPendingSelectionSameScope() {
+            while (true) {
+                var pending = pendingStorySelection;
+                if (
+                    !pending
+                    || String(pending.storyId || '') !== String(receipt.story_id || '')
+                    || pending.characterEpoch !== promptCharacterEpoch
+                ) return;
+                try { await pending.promise; } catch (_) {}
                 if (!promptScopeMatches()) return;
-                if (requestOutcome === false && hasValidArchiveSuccessorRequest(handedOffRequest)) return;
-            } catch (_) {
-                // 交接时请求仍在途；若它随后失败，旧档发布已确认，必须补读一次避免列表停留在发布前。
-                if (!promptScopeMatches()) return;
+                if (pendingStorySelection === pending) return;
             }
+        }
+        async function settlePublishedArchiveList(publishedEpoch) {
+            await waitForPendingSelectionSameScope();
+            if (!promptScopeMatches()) return;
+            while (true) {
+                if (!promptScopeMatches()) return;
+                var latest = lastMemoryArchivesRequest;
+                if (!isPromptArchiveRequest(latest)) break;
+                var outcome;
+                try {
+                    // 仍有效的在途请求（含发布前发出的收藏刷新）先等它完成并采用其结果，
+                    // 避免补读把仍会更新收藏状态的成功响应作废；是否需要补读在结果之后再判断。
+                    outcome = await latest.promise === true;
+                } catch (_) {
+                    outcome = false;
+                }
+                if (!promptScopeMatches()) return;
+                // 等待期间若出现更新的当前请求，继续跟踪最新请求；过期请求的 false 不当作成功。
+                if (lastMemoryArchivesRequest !== latest || memoryArchivesRequestEpoch !== latest.requestEpoch) continue;
+                if (!isPromptArchiveRequest(latest)) break;
+                // 只有发布确认后发出的成功请求才能确定列表包含刚发布的档案；
+                // 发布前发出的列表即使成功也只更新收藏等状态，之后仍须补读一次。
+                if (outcome === true && latest.requestEpoch > publishedEpoch) return;
+                break;
+            }
+            if (!promptScopeMatches()) return;
             try {
                 await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
             } catch (_) {
@@ -2281,6 +2314,12 @@
                     if (state.pendingEnd !== receipt && !receiptClearedForSelectionHandoff()) return;
                     if (clearStalePublishedPrompt()) return;
                     if (!publishResult || publishResult.ok !== true || publishResult.archive_public_pending === true) {
+                        if (receiptClearedForSelectionHandoff()) {
+                            // 被选剧清除的旧回执，其迟到的失败或待发布结果不得改写当前反馈或当前回执。
+                            renderActions();
+                            if (promptModalOwned()) hideModal();
+                            return;
+                        }
                         // 只有服务端明确返回 ok 且 archive_public_pending=true 才可断言待发布；
                         // 请求失败或结果未知只提示重新打开剧本核对，不断言“尚未发布”。
                         var publishPendingConfirmed = Boolean(
@@ -2320,39 +2359,11 @@
                     publishedArchiveRequestEpoch = memoryArchivesRequestEpoch;
                     if (receiptClearedForSelectionHandoff()) {
                         // 旧回执已被选剧确认替换/不存在：不恢复询问或显示成功提示，只让当前详情看到刚发布的档案。
+                        // 当前回执可能属于另一个剧本或更新的回执，保持不动。
                         renderActions();
                         if (promptModalOwned()) hideModal();
                         releasePromptOwnership();
-                        if (!promptScopeMatches()) return;
-                        var pendingClearedSelection = pendingStorySelection;
-                        if (
-                            pendingClearedSelection
-                            && String(pendingClearedSelection.storyId || '') === String(receipt.story_id || '')
-                            && pendingClearedSelection.characterEpoch === promptCharacterEpoch
-                        ) {
-                            try { await pendingClearedSelection.promise; } catch (_) {}
-                            if (!promptScopeMatches()) return;
-                        }
-                        var postPublishArchiveRequest = lastMemoryArchivesRequest;
-                        var postPublishArchiveRequestValid = Boolean(
-                            postPublishArchiveRequest
-                            && postPublishArchiveRequest.promise
-                            && postPublishArchiveRequest.failed !== true
-                            && postPublishArchiveRequest.requestEpoch > publishedArchiveRequestEpoch
-                            && postPublishArchiveRequest.storyId === receipt.story_id
-                            && postPublishArchiveRequest.characterEpoch === promptCharacterEpoch
-                            && postPublishArchiveRequest.archiveScopeEpoch === storyArchiveScopeEpoch
-                            && postPublishArchiveRequest.requestEpoch === memoryArchivesRequestEpoch
-                        );
-                        if (postPublishArchiveRequestValid) {
-                            await awaitHandedOffArchiveRequest(postPublishArchiveRequest);
-                        } else {
-                            try {
-                                await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
-                            } catch (_) {
-                                if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
-                            }
-                        }
+                        if (promptScopeMatches()) await settlePublishedArchiveList(publishedArchiveRequestEpoch);
                         return;
                     }
                     if (!state.session) {
@@ -2420,15 +2431,14 @@
                             if (stalePromptModal()) return;
                             if (clearStalePublishedPrompt()) return;
                             if (!recheckNewer) {
-                                state.pendingEnd = null;
+                                if (state.pendingEnd === receipt) state.pendingEnd = null;
                                 renderActions();
                                 hideModal();
+                                releasePromptOwnership();
                                 if (promptScopeMatches()) {
                                     // 旧档已发布成功，即使稍后核对也刷新一次已发布的档案列表；
                                     // 较新演绎仍保持“尚未核实”，不能当作已保存。
-                                    try {
-                                        await loadMemoryArchives(receipt.story_id, promptCharacterEpoch);
-                                    } catch (_) {}
+                                    await settlePublishedArchiveList(publishedArchiveRequestEpoch);
                                     if (promptScopeMatches()) {
                                         setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
                                     }
@@ -2444,108 +2454,7 @@
                             // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表按需静默刷新。
                             await finishDecidedReceipt(false);
                             releasePromptOwnership();
-                            if (promptScopeMatches()) {
-                                // 当前详情已按同一故事/角色/档案作用域发出且仍有效（在途或已成功）的选剧档案请求时，
-                                // 交给它完成并采用结果；在途的收藏刷新也先等待并采用其结果，只有它失败、缺失或
-                                // 被更新的档案请求取代时才由对应请求补读，避免额外补读使成功收藏刷新过期，
-                                // 且不得覆盖进度未知等较新的错误提示。
-                                var currentSelectionArchiveRequested = Boolean(
-                                    lastMemoryArchivesRequest
-                                    && lastMemoryArchivesRequest.source === 'selection'
-                                    && lastMemoryArchivesRequest.failed !== true
-                                    && lastMemoryArchivesRequest.storyId === receipt.story_id
-                                    && lastMemoryArchivesRequest.characterEpoch === promptCharacterEpoch
-                                    && lastMemoryArchivesRequest.archiveScopeEpoch === storyArchiveScopeEpoch
-                                    && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
-                                );
-                                if (currentSelectionArchiveRequested) {
-                                    // 交接给仍在途的选剧档案请求；它随后失败时必须补读已发布的旧档。
-                                    await awaitHandedOffArchiveRequest(lastMemoryArchivesRequest);
-                                } else {
-                                    var pinRefreshRequest = lastMemoryArchivesRequest;
-                                    var pinRefreshTracked = Boolean(
-                                        pinRefreshRequest
-                                        && pinRefreshRequest.source === 'pin'
-                                        && pinRefreshRequest.failed !== true
-                                        && pinRefreshRequest.promise
-                                        && pinRefreshRequest.storyId === receipt.story_id
-                                        && pinRefreshRequest.characterEpoch === promptCharacterEpoch
-                                        && pinRefreshRequest.archiveScopeEpoch === storyArchiveScopeEpoch
-                                        && pinRefreshRequest.requestEpoch === memoryArchivesRequestEpoch
-                                    );
-                                    var pinRefreshIssuedAfterPublish = Boolean(
-                                        pinRefreshTracked
-                                        && pinRefreshRequest.requestEpoch > publishedArchiveRequestEpoch
-                                    );
-                                    var pinRefreshSucceeded = false;
-                                    if (pinRefreshTracked) {
-                                        try {
-                                            pinRefreshSucceeded = await pinRefreshRequest.promise === true;
-                                        } catch (_) {
-                                            pinRefreshSucceeded = false;
-                                        }
-                                        if (!promptScopeMatches()) return;
-                                    }
-                                    // 发布确认前发出的收藏刷新即使成功也不包含刚发布的档案，必须等它完成后补读。
-                                    var pinRefreshAdopted = Boolean(pinRefreshSucceeded && pinRefreshIssuedAfterPublish);
-                                    if (!pinRefreshAdopted && pinRefreshTracked) {
-                                        // 等待期间已有更新的档案请求时，只复用确实成功的结果；
-                                        // 后继请求失败，或只推进世代而没有新请求时，都必须补读。
-                                        var successorRequest = (
-                                            pinRefreshRequest.requestEpoch !== memoryArchivesRequestEpoch
-                                            && lastMemoryArchivesRequest
-                                            && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
-                                        ) ? lastMemoryArchivesRequest : null;
-                                        var awaitedSuccessorRequest = null;
-                                        for (var successorAttempt = 0; successorRequest && successorAttempt < 3; successorAttempt += 1) {
-                                            if (successorRequest.failed === true || !successorRequest.promise) break;
-                                            awaitedSuccessorRequest = successorRequest;
-                                            try {
-                                                pinRefreshAdopted = await successorRequest.promise === true;
-                                            } catch (_) {
-                                                pinRefreshAdopted = false;
-                                            }
-                                            if (!promptScopeMatches()) return;
-                                            if (pinRefreshAdopted) break;
-                                            var latestArchiveRequest = lastMemoryArchivesRequest;
-                                            if (
-                                                !latestArchiveRequest
-                                                || latestArchiveRequest === successorRequest
-                                                || latestArchiveRequest.requestEpoch !== memoryArchivesRequestEpoch
-                                            ) break;
-                                            successorRequest = latestArchiveRequest;
-                                        }
-                                    }
-                                    if (!pinRefreshAdopted) {
-                                        // 后继等待达到上限时，仍有效的最新档案请求（尚未被等待/接手）继续负责本次列表刷新；
-                                        // 补读不能递增请求世代把仍在途的有效请求作废。只有它不存在、已接手失败或已过期时才补读。
-                                        var handedOffArchiveRequest = lastMemoryArchivesRequest;
-                                        var handedOffValidRequest = Boolean(
-                                            pinRefreshTracked
-                                            && handedOffArchiveRequest
-                                            && handedOffArchiveRequest !== pinRefreshRequest
-                                            && handedOffArchiveRequest !== awaitedSuccessorRequest
-                                            && handedOffArchiveRequest.failed !== true
-                                            && handedOffArchiveRequest.promise
-                                            && handedOffArchiveRequest.storyId === receipt.story_id
-                                            && handedOffArchiveRequest.characterEpoch === promptCharacterEpoch
-                                            && handedOffArchiveRequest.archiveScopeEpoch === storyArchiveScopeEpoch
-                                            && handedOffArchiveRequest.requestEpoch === memoryArchivesRequestEpoch
-                                            && state.storyId === receipt.story_id
-                                        );
-                                        if (handedOffValidRequest) {
-                                            // 等待最后仍有效的在手请求；它随后失败时补读，不能只把列表留在错误状态。
-                                            await awaitHandedOffArchiveRequest(handedOffArchiveRequest);
-                                        } else {
-                                            try {
-                                                await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
-                                            } catch (_) {
-                                                if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            if (promptScopeMatches()) await settlePublishedArchiveList(publishedArchiveRequestEpoch);
                             return;
                         }
                     }

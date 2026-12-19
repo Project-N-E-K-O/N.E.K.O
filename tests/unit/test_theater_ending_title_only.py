@@ -132,6 +132,7 @@ def test_archive_view_keeps_actual_body_and_hides_only_ending_summary(legacy, ti
     scenario = r"""
   FakeElement.prototype.querySelector = function (selector) { return element(this.key + ' ' + selector); };
   docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, {ok: true, enabled: false, character_id: ''});
   await respond(/\/stories$/, {ok: true, character_id: 'cat_a',
     stories: [{story_id: 'story_a', title: '测试剧本', revision: 2, display_intro: {}}]});
   await respond(/\/session\/active\?/, {ok: true, session: null});
