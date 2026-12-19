@@ -2283,6 +2283,43 @@ async def test_start_after_losing_standby_rechecks_under_the_operation_lock(
 
 
 @pytest.mark.asyncio
+async def test_nothing_gets_between_the_recheck_and_the_start(
+    isolated_lazy_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user who makes the plugin on demand again is answered before or after the start, not in between."""
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+
+    _store, service = isolated_lazy_env
+    order: list[str] = []
+
+    async def _start(_self: Any, plugin_id: str, *_args: Any, **_kwargs: Any) -> dict[str, object]:
+        order.append("start")
+        state.runtime_registry.attach_host(plugin_id, _FakeHost(plugin_id))
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
+        _start,
+    )
+    _put_in_standby(service, "switched", tmp_path)
+    _change_meta(service, "switched", runtime_activation="always")
+
+    async def _make_on_demand_again() -> None:
+        async with plugin_operation_lock.hold():
+            order.append("on demand")
+            _change_meta(service, "switched", runtime_activation="on_demand")
+
+    async with plugin_operation_lock.hold():
+        sweep = asyncio.create_task(service.run_sweep_once(now_epoch=1000.0))
+        await asyncio.sleep(0.3)
+        change = asyncio.create_task(_make_on_demand_again())
+        await asyncio.sleep(0.1)
+    await asyncio.gather(sweep, change)
+
+    assert order == ["start", "on demand"]
+
+
+@pytest.mark.asyncio
 async def test_unknown_schema_rejects_standby_and_trigger_wakes_before_redacting(
     isolated_lazy_env,
     monkeypatch: pytest.MonkeyPatch,

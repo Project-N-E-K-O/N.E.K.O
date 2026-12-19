@@ -40,10 +40,7 @@ from plugin.core.tenant_policy_types import (
 )
 from plugin.logging_config import get_logger
 from utils.asyncio_executor import to_thread_through_cancellation
-from plugin.server.application.plugins.operation_lock import (
-    plugin_operation_lock,
-    serialized_plugin_operation,
-)
+from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.autostart_approvals import (
     get_autostart_pending_snapshot_status,
@@ -720,6 +717,7 @@ class LazyActivationService:
         self._can_freeze_timeout = max(0.5, float(can_freeze_timeout))
         self._wake_waiting_on: dict[str, dict[int, set[str]]] = {}
         self._warm_trigger_tasks: set[asyncio.Task[Any]] = set()
+        self._outgrown_starts: set[asyncio.Task[bool]] = set()
         self._sweep_task: asyncio.Task[None] | None = None
         self._sweep_stop: asyncio.Event | None = None
 
@@ -1700,8 +1698,12 @@ class LazyActivationService:
         # 2. Start sleeping plugins that no longer qualify for standby. Startup
         # autostart skipped them only because they did, and it does not run again.
         for pid in await asyncio.to_thread(self._outgrown_standby_ids_sync):
+            # Shielded, so stopping the sweep at shutdown does not wait for the start.
+            start = asyncio.create_task(self._start_outgrown_plugin(pid), name=f"outgrown_start:{pid}")
+            self._outgrown_starts.add(start)
+            start.add_done_callback(self._outgrown_starts.discard)
             try:
-                if await self._start_outgrown_plugin(pid):
+                if await asyncio.shield(start):
                     woken.append(pid)
             except asyncio.CancelledError:
                 raise
@@ -1829,25 +1831,29 @@ class LazyActivationService:
 
         return {"woken": woken, "frozen": frozen, "vetoed": vetoed}
 
+    @serialized_plugin_operation
     async def _start_outgrown_plugin(self, plugin_id: str) -> bool:
-        """Start one sleeping plugin that stopped qualifying for standby, once."""
-        # An upgrade may be under way and still roll back: ask again when it is over.
-        async with plugin_operation_lock.hold():
-            if not await asyncio.to_thread(self._outgrown_standby_ids_sync, (plugin_id,)):
-                return False
-            stop_generation = self.get_stop_generation(plugin_id)
+        """Start one sleeping plugin that stopped qualifying for standby, once.
+
+        Asks again under the operation lock and keeps it until the plugin runs: an
+        upgrade may have rolled back meanwhile, or the user changed the setting back.
+        """
+        from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+        if not await asyncio.to_thread(self._outgrown_standby_ids_sync, (plugin_id,)):
+            return False
+        logger.info("Starting plugin '{}': it no longer qualifies for standby", plugin_id)
         try:
-            # Woken like by a call: shared with callers, and not waited for at shutdown.
-            await self.ensure_awake(
+            await PluginLifecycleService().start_standby_plugin(
                 plugin_id,
-                reason="outgrew_standby",
-                expected_stop_generation=stop_generation,
+                expected_stop_generation=self.get_stop_generation(plugin_id),
             )
         except Exception:
             # As with startup autostart, a failed start is not retried: a plugin
             # still marked asleep here would be started again by every sweep.
             await asyncio.to_thread(self._registry.mark_standby_plugins, (), demote_ids=(plugin_id,))
             raise
+        self.record_standby_wake_completed(plugin_id)
         return True
 
     @serialized_plugin_operation
