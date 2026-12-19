@@ -1306,10 +1306,10 @@ def test_character_card_manager_lead_card_follows_the_current_character(page: Pa
             window._workshopCurrentCatgirl = '星野';
             renderCharaCardsView();
             const to = document.querySelector('.chara-card-item.active').style.getPropertyValue('--ccm-to').split(' ').map(parseFloat);
-            scroller.scrollTop = 0;
             return { stuck, to };
         }"""
     )
+    page.wait_for_function("() => document.querySelector('.main-content').scrollTop === 0")   # back up, whoever made the switch
     settled = "() => !document.querySelector('.card-stage, .card-place, .is-resizing, .is-crowned')"
     page.wait_for_function(settled, timeout=6000)
     page.evaluate("() => { window._workshopCurrentCatgirl = '清夏'; renderCharaCardsView(); }")
@@ -1407,6 +1407,26 @@ def test_character_card_manager_redraw_keeps_each_card_apart(page: Page):
         }"""
     )
     assert faces == {"twins": [True, True], "different": True, "saved": [True], "refreshed": [True], "left": [[True, True]]}, faces
+
+    # An old-format card may even share the name of the character in use: still one lead card, and since switching, hiding
+    # and deleting go by name, the namesake offers none of them
+    namesake = page.evaluate(
+        """() => {
+            const all = window.characterCards;
+            window.characterCards = [{ id: 998, name: '小葵', tags: [] }, ...all];
+            renderCharaCardsView({ animate: false });
+            const twin = Array.from(document.querySelectorAll('.chara-card-item:not(.active)')).find((el) => el.querySelector('.card-name').textContent === '小葵');
+            const result = {
+                leads: ['.chara-card-item.active', '.card-lead-slot', '.card-crown', '.card-badge'].map((part) => document.querySelectorAll(part).length),
+                saved: document.querySelector('.chara-card-item.active').dataset.cardKey.startsWith('saved'),
+                usable: twin.querySelectorAll('button:not(:disabled)').length,
+                buttons: twin.querySelectorAll('button').length,
+            };
+            window.characterCards = all;
+            return result;
+        }"""
+    )
+    assert namesake == {"leads": [1, 1, 1, 1], "saved": True, "usable": 0, "buttons": 2}, namesake
 
     # In a narrow window the new lead keeps its size and only slides; the light still waits for the landing,
     # and clicks stay off until the last card has stopped

@@ -411,11 +411,15 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
     grid.className = 'chara-cards-grid';
     grid.dataset.current = currentCatgirl || '';
     // 页面刚打开：先画出了卡片，随后才知道当前是谁。不是谁换了谁，直接到位
-    const justOpened = !!currentCatgirl && !container.querySelector('.chara-cards-grid')?.dataset.current;
+    const shownCurrent = container.querySelector('.chara-cards-grid')?.dataset.current;
+    const justOpened = !!currentCatgirl && !shownCurrent;
 
     // 当前角色站主角位，排在最前面。顺序直接写进结构里，按 Tab 走的先后和看到的一样
-    const isCurrentCard = card => (card.originalName || card.name) === currentCatgirl;
-    const ordered = [...cards.filter(isCurrentCard), ...cards.filter(card => !isCurrentCard(card))];
+    // 主角只有一位：旧格式的角色卡可以和它同名，先认存档里的那张
+    const lead = currentCatgirl
+        ? cards.find(card => card.originalName === currentCatgirl) || cards.find(card => card.name === currentCatgirl)
+        : null;
+    const ordered = lead ? [lead, ...cards.filter(card => card !== lead)] : cards;
 
     // 重画前记下每张卡在哪、多大，卡面图是哪张
     const before = new Map();
@@ -431,7 +435,9 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
     const sameName = new Map();
     ordered.forEach(card => {
         const name = card.originalName || card.name;
-        const isCurrent = isCurrentCard(card);
+        const isCurrent = card === lead;
+        // 和主角同名的旧格式卡：切换、删除、隐藏都按名字走，落到的会是正在用的那位，所以不给点
+        const isNamesake = !isCurrent && !!currentCatgirl && name === currentCatgirl;
         const isHidden = (hiddenKeys || []).includes(name);
 
         const item = document.createElement('div');
@@ -449,7 +455,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
         };
 
         // 左上角隐藏/显示按钮
-        if (!isCurrent) {
+        if (!isCurrent && !isNamesake) {
             const cornerBtn = document.createElement('button');
             cornerBtn.className = 'card-hide-corner';
             cornerBtn.type = 'button';
@@ -545,12 +551,14 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
                 e.stopPropagation();
                 workshopSwitchCatgirl(name);
             };
+            switchBtn.disabled = isNamesake;
             actionsRow.appendChild(switchBtn);
 
             if (!isCurrent) {
                 const deleteBtn = document.createElement('button');
                 deleteBtn.type = 'button';
                 deleteBtn.className = 'card-action-btn delete-btn card-action-btn--icon nk-btn nk-btn--danger';
+                deleteBtn.disabled = isNamesake;
                 const deleteCardLabel = window.t ? window.t('character.deleteCard') : '删除角色卡';
                 deleteBtn.title = deleteCardLabel;
                 deleteBtn.setAttribute('aria-label', deleteCardLabel);
@@ -587,7 +595,10 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
     } else {
         container.appendChild(grid);
     }
-    if (before.size && !justOpened && (!options || options.animate !== false)) moveCharaCards(grid, before);   // card-motion.js
+    if (before.size && !justOpened && (!options || options.animate !== false)) {   // 下面两个在 card-motion.js
+        moveCharaCards(grid, before);
+        if (shownCurrent && currentCatgirl && shownCurrent !== currentCatgirl) revealLeadCharaCard();
+    }
 }
 
 // 列表视图渲染

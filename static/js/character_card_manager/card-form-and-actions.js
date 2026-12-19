@@ -3603,7 +3603,6 @@ async function workshopSwitchCatgirl(name) {
         const switched = await applyCurrentCatgirlSelection(name, { oldCatgirl, oldRevision: guard.switchRevision });
         if (switched === true) {
             showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
-            if (typeof revealLeadCharaCard === 'function') revealLeadCharaCard();
         }
     } catch (error) {
         console.error('切换猫娘失败:', error);
