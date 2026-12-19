@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from plugin.config.schema import PluginRuntimeSchema
+from plugin.core.runtime_registry import PluginLifecycleState
 from plugin.core.state import state
 from plugin.core.tenant_policy_types import PluginAssignmentOverride
 from plugin.runs import trigger_service
@@ -134,8 +135,8 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         saved_lifecycle_store = list(state._lifecycle_store)
         saved_event_store = list(state._event_store)
     try:
-        state.plugins.clear()
-        state.plugin_hosts.clear()
+        # Lifecycle records outlive the plugin tables, so drop them along with those.
+        state.runtime_registry.clear_all(clear_lazy_state=True)
         state.event_handlers.clear()
         state._lifecycle_queue = None
         with state._bus_store_lock:
@@ -147,9 +148,8 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield store, service
     finally:
         service.reset_for_tests()
-        state.plugins.clear()
+        state.runtime_registry.clear_all(clear_lazy_state=True)
         state.plugins.update(saved_plugins)
-        state.plugin_hosts.clear()
         state.plugin_hosts.update(saved_hosts)
         state.event_handlers.clear()
         state.event_handlers.update(saved_handlers)
@@ -1982,6 +1982,247 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
     assert res1["success"] is True
     assert other_loop_result == [res1]
     assert start_count == 1
+
+
+def _put_in_standby(service: LazyActivationService, plugin_id: str, tmp_path: Path, **kwargs: Any) -> Path:
+    """Register an on-demand plugin with real source and reconcile it into standby."""
+    plugin_dir = tmp_path / plugin_id
+    plugin_dir.mkdir()
+    (plugin_dir / "plugin.toml").write_text(f"[plugin]\nid = '{plugin_id}'\n", encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text("class P:\n    pass\n", encoding="utf-8")
+    state.runtime_registry.register_plugin_meta(
+        plugin_id,
+        _sample_meta(plugin_id, config_path=str(plugin_dir / "plugin.toml"), **kwargs),
+    )
+    service.reconcile_standby_states_sync((plugin_id,))
+    assert state.runtime_registry.get_lifecycle_state(plugin_id) is PluginLifecycleState.STANDBY
+    return plugin_dir
+
+
+def _change_meta(service: LazyActivationService, plugin_id: str, /, **changes: Any) -> None:
+    """Publish new metadata and reconcile, as a registry refresh does."""
+    state.runtime_registry.update_plugin_meta(plugin_id, lambda meta: {**(meta or {}), **changes})
+    service.reconcile_standby_states_sync((plugin_id,))
+
+
+def _gain_llm_tool(service: LazyActivationService, plugin_id: str, plugin_dir: Path) -> None:
+    (plugin_dir / "__init__.py").write_text(
+        "class P:\n    @llm_tool(name='search')\n    async def s(self): pass\n", encoding="utf-8"
+    )
+    service.reconcile_standby_states_sync((plugin_id,))
+
+
+@pytest.fixture
+def recorded_starts(isolated_lazy_env, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """Replace the host start with one that attaches a fake host and records its arguments."""
+    del isolated_lazy_env
+    starts: list[tuple[str, dict[str, Any]]] = []
+
+    async def _start(_self: Any, plugin_id: str, restore_state: bool = False, **kwargs: Any) -> dict[str, object]:
+        starts.append((plugin_id, {"restore_state": restore_state, **kwargs}))
+        state.runtime_registry.attach_host(plugin_id, _FakeHost(plugin_id))
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
+        _start,
+    )
+    return starts
+
+
+_LOST_STANDBY = {
+    "llm_tool": lambda service, pid, pdir: _gain_llm_tool(service, pid, pdir),
+    "custom_event": lambda service, pid, _pdir: _change_meta(service, pid, has_custom_events=True),
+    "local_service": lambda service, pid, _pdir: _change_meta(service, pid, service={"enabled": True}),
+    "always_active": lambda service, pid, _pdir: _change_meta(service, pid, runtime_activation="always"),
+    "no_entry_preview": lambda service, pid, _pdir: _change_meta(service, pid, entries_preview=[]),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lose_standby", _LOST_STANDBY.values(), ids=_LOST_STANDBY)
+async def test_plugin_that_outgrows_standby_is_started(
+    isolated_lazy_env, recorded_starts, tmp_path: Path, lose_standby: Any
+) -> None:
+    """Nothing else starts it: startup autostart has passed and its wake paths no longer apply."""
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "outgrown", tmp_path)
+    assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+
+    lose_standby(service, "outgrown", plugin_dir)
+
+    assert (await service.run_sweep_once(now_epoch=1010.0))["woken"] == ["outgrown"]
+    assert [pid for pid, _kwargs in recorded_starts] == ["outgrown"]
+    # The same gate as a batch start: the stored switches are read again.
+    assert recorded_starts[0][1]["autostart"] is True
+    assert (await service.run_sweep_once(now_epoch=1020.0))["woken"] == []
+    assert len(recorded_starts) == 1
+
+
+@pytest.mark.asyncio
+async def test_entry_call_wakes_a_plugin_that_outgrew_standby(
+    isolated_lazy_env, recorded_starts, tmp_path: Path
+) -> None:
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "outgrown", tmp_path)
+    _gain_llm_tool(service, "outgrown", plugin_dir)
+
+    rows = {row["id"]: row for row in query_service._build_plugin_list_sync()}
+    assert rows["outgrown"]["status"] == "standby"
+    result = await trigger_service.trigger_plugin(plugin_id="outgrown", entry_id="ping", args={})
+
+    assert result.success is True
+    assert [pid for pid, _kwargs in recorded_starts] == ["outgrown"]
+
+
+@pytest.mark.asyncio
+async def test_idle_frozen_plugin_that_outgrows_standby_is_started(
+    isolated_lazy_env, recorded_starts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store, service = isolated_lazy_env
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.clear_plugin_llm_tools",
+        AsyncMock(return_value={"ok": True}),
+    )
+    plugin_dir = _put_in_standby(service, "napping", tmp_path, idle_freeze_seconds=30)
+    wake_at = datetime.fromtimestamp(5000.0, tz=timezone.utc).isoformat()
+    state.runtime_registry.attach_host(
+        "napping", _FakeHost("napping", idle_secs=60.0, can_freeze_reply={"allow": True, "wake_at": wake_at})
+    )
+    assert (await service.run_sweep_once(now_epoch=1000.0))["frozen"] == ["napping"]
+    assert service.get_next_wake_at("napping") == wake_at
+
+    _gain_llm_tool(service, "napping", plugin_dir)
+
+    # Long before wake_at: a running plugin keeps its own schedule.
+    assert (await service.run_sweep_once(now_epoch=1010.0))["woken"] == ["napping"]
+    assert recorded_starts[0][1]["restore_state"] is True
+    assert service.get_next_wake_at("napping") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "block",
+    [
+        pytest.param(
+            lambda service, pid, _mp: state.runtime_registry.begin_stop(pid, manual=True), id="stopped_by_user"
+        ),
+        pytest.param(
+            lambda _service, pid, mp: mp.setattr(
+                "plugin.server.application.runtime.lazy_activation_service.get_autostart_pending_snapshot_status",
+                lambda: (frozenset({pid}), True),
+            ),
+            id="not_approved",
+        ),
+        pytest.param(
+            lambda _service, _pid, mp: mp.setattr(
+                "plugin.server.application.plugins.consent_service.denied_plugin_ids", lambda ids: set(ids)
+            ),
+            id="consent_denied",
+        ),
+        pytest.param(lambda service, pid, _mp: _change_meta(service, pid, source="project"), id="workbench_project"),
+        pytest.param(
+            lambda service, pid, _mp: _change_meta(service, pid, runtime_auto_start=False), id="autostart_off"
+        ),
+        pytest.param(lambda service, pid, _mp: _change_meta(service, pid, runtime_enabled=False), id="disabled"),
+        pytest.param(lambda service, pid, _mp: _change_meta(service, pid, runtime_load_state="failed"), id="broken"),
+        pytest.param(
+            lambda service, pid, _mp: _change_meta(service, pid, runtime_source_missing=True), id="source_missing"
+        ),
+        pytest.param(lambda _service, pid, _mp: state.mark_plugin_frozen(pid), id="frozen_by_user"),
+    ],
+)
+async def test_plugin_that_may_not_autostart_stays_down_after_losing_standby(
+    isolated_lazy_env, recorded_starts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: Any
+) -> None:
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "held_back", tmp_path)
+    block(service, "held_back", monkeypatch)
+    _gain_llm_tool(service, "held_back", plugin_dir)
+
+    assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+    assert service.is_standby_sync("held_back") is False
+    assert recorded_starts == []
+
+
+@pytest.mark.asyncio
+async def test_plugin_that_never_stood_by_is_not_started(
+    isolated_lazy_env, recorded_starts, tmp_path: Path
+) -> None:
+    """Not running is not enough: an ordinary plugin that failed or was just installed stays as it is."""
+    _store, service = isolated_lazy_env
+    state.runtime_registry.register_plugin_meta("ordinary", _sample_meta("ordinary", activation="always"))
+    # Auto-start turned off ended its standby, so turning it on again is only a preference.
+    plugin_dir = _put_in_standby(service, "toggled", tmp_path)
+    _change_meta(service, "toggled", runtime_auto_start=False)
+    _gain_llm_tool(service, "toggled", plugin_dir)
+    _change_meta(service, "toggled", runtime_auto_start=True)
+
+    assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+    assert recorded_starts == []
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_plugin_that_outgrew_standby_keeps_it_down(
+    isolated_lazy_env, recorded_starts, tmp_path: Path
+) -> None:
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "outgrown", tmp_path)
+    _gain_llm_tool(service, "outgrown", plugin_dir)
+
+    assert (await PluginLifecycleService().stop_plugin("outgrown"))["was_standby"] is True
+    assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+    assert recorded_starts == []
+
+
+@pytest.mark.asyncio
+async def test_failed_start_after_losing_standby_is_not_retried(
+    isolated_lazy_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Like autostart at launch: one attempt, then the plugin is simply not running."""
+    from plugin.server.domain.errors import ServerDomainError
+
+    _store, service = isolated_lazy_env
+    attempts: list[str] = []
+
+    async def _refuse(_self: Any, plugin_id: str, *_args: Any, **_kwargs: Any) -> dict[str, object]:
+        attempts.append(plugin_id)
+        raise ServerDomainError(code="PLUGIN_PYTHON_DEPENDENCIES_PENDING", message="deps", status_code=400)
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
+        _refuse,
+    )
+    plugin_dir = _put_in_standby(service, "needs_deps", tmp_path)
+    _gain_llm_tool(service, "needs_deps", plugin_dir)
+
+    for now in (1000.0, 1010.0):
+        assert (await service.run_sweep_once(now_epoch=now))["woken"] == []
+    assert attempts == ["needs_deps"]
+    assert service.is_standby_sync("needs_deps") is False
+
+
+@pytest.mark.asyncio
+async def test_start_after_losing_standby_rechecks_under_the_operation_lock(
+    isolated_lazy_env, recorded_starts, tmp_path: Path
+) -> None:
+    """An upgrade that rolls back while the sweep waits leaves the old version in standby."""
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "upgrading", tmp_path)
+    async with plugin_operation_lock.hold():
+        _gain_llm_tool(service, "upgrading", plugin_dir)
+        sweep = asyncio.create_task(service.run_sweep_once(now_epoch=1000.0))
+        await asyncio.sleep(0.3)
+        assert not sweep.done()
+        (plugin_dir / "__init__.py").write_text("class Restored:\n    pass\n", encoding="utf-8")
+
+    assert (await sweep)["woken"] == []
+    assert recorded_starts == []
+    assert service.is_standby_sync("upgrading") is True
 
 
 @pytest.mark.asyncio

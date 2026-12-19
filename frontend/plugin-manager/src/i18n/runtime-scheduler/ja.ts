@@ -225,6 +225,10 @@ const messages: RuntimeSchedulerMessages = {
         title: '{plugin_id} が動的実行を使用しています',
         desc: '{first_file}:{first_line} で {first_detail} を検出しました。静的インポートにすると共有審査を通過できます',
       },
+      DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS: {
+        title: '{plugin_id} は asyncio で子プロセスを起動しています',
+        desc: '{first_file}:{first_line} で {first_detail} を検出しました。Windows の共有プロセスでは動作しません。asyncio.to_thread の中で subprocess.run を使えばどちらでも動作します',
+      },
       DEV_BLOCKED_FROM_SHARED_SERVICE: {
         title: '{plugin_id} は管理ローカルサービスを宣言しています',
         desc: '[plugin.service] は仕様上、専用プロセスで実行されます',

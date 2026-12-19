@@ -96,6 +96,7 @@ _HARD_REASON_TO_DEV_CODE: dict[str, str] = {
     "global_state_mutation": "DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION",
     "dynamic_blind_spot": "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC",
     "dynamic_exec_blind_spot": "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC",
+    "asyncio_subprocess": "DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS",
     "managed_service": "DEV_BLOCKED_FROM_SHARED_SERVICE",
     "managed_local_service": "DEV_BLOCKED_FROM_SHARED_SERVICE",
 }
@@ -111,6 +112,7 @@ _FINDING_KIND_BY_DEV_CODE: dict[str, frozenset[str]] = {
     "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC": frozenset(
         {"dynamic_blind_spot", "dynamic_exec_blind_spot"}
     ),
+    "DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS": frozenset({"asyncio_subprocess"}),
     "DEV_BLOCKED_FROM_SHARED_SERVICE": frozenset({"managed_service", "managed_local_service"}),
 }
 
