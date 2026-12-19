@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -159,10 +160,17 @@ async def test_space_keeper_archives_7d_to_30d_and_cleans_over_30d(tmp_path):
         # Pre-compress expired session to verify >30d cleanup deletes .jsonl.gz as well.
         assert compress_transcript(dir_of(sess_expired)) is not None
 
+        loop_thread = threading.get_ident()
+
+        def resolve_session(session):
+            # The directory resolver may inspect a registered driver's receipt.
+            assert threading.get_ident() != loop_thread
+            return dir_of(session)
+
         keeper = SpaceKeeper(
             space=space,
             ledger=ledger,
-            session_dir_of=dir_of,
+            session_dir_of=resolve_session,
             clock=lambda: now[0],
         )
 
