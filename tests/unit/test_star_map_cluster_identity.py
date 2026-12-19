@@ -74,11 +74,16 @@ class _Host:
 
         return build_star_map(NAME, memory_dir=self.root)
 
-    async def label(self, reply: dict, *, force: bool, now: datetime = T0, language: str = "zh-CN") -> dict:
+    async def label(
+        self, reply: dict, *, force: bool, now: datetime = T0, language: str = "zh-CN", meanwhile=None,
+    ) -> dict:
+        """``meanwhile`` runs while the model call is in flight."""
         from memory.analytics import star_map
 
         async def _ainvoke(prompt):
             self.prompts.append(prompt)
+            if meanwhile is not None:
+                await meanwhile()
             return MagicMock(content=json.dumps(reply, ensure_ascii=False))
 
         llm = MagicMock(ainvoke=AsyncMock(side_effect=_ainvoke), aclose=AsyncMock())
@@ -278,6 +283,22 @@ async def test_manual_run_names_every_cluster_again(host):
     res = await host.label(reply, force=True, now=T0 + timedelta(hours=1))
     assert res["labels"] == {"0": "早晨拿铁", "1": "周五影院"}
     assert [c["motif"] for c in res["star_map"]["clusters"]] == ["cat-teacup", "ribbon"]
+
+
+@pytest.mark.asyncio
+async def test_late_background_result_does_not_undo_a_manual_refresh(host):
+    host.save_facts(_topics(t0=9, t1=8))
+    await host.label(NAMED, force=True)
+    host.save_facts(_topics(t0=9, t1=8, t2=3))
+    later = T0 + timedelta(days=8)
+
+    async def _manual():
+        reply = {"0": {"title": "早晨拿铁"}, "1": {"title": "周五影院"}, "2": {"title": "像素农场"}}
+        await host.label(reply, force=True, now=later + timedelta(seconds=5))
+
+    res = await host.label({"2": {"title": "深夜游戏"}}, force=False, now=later, meanwhile=_manual)
+    assert (res["skipped"], res["reason"]) == (True, "superseded")
+    assert host.cache()["labels"] == {"0": "早晨拿铁", "1": "周五影院", "2": "像素农场"}
 
 
 @pytest.mark.asyncio

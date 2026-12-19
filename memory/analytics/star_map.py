@@ -594,8 +594,18 @@ def _record_label_failure_sync(char_dir: Path, now_dt: datetime) -> None:
         )
 
 
-def _write_label_cache_sync(char_dir: Path, cache_payload: dict[str, Any]) -> None:
+def _write_label_cache_sync(
+    char_dir: Path,
+    cache_payload: dict[str, Any],
+    *,
+    based_on: dict[str, Any] | None = None,
+) -> bool:
+    """Save the cache; with ``based_on``, only if no newer naming was saved since that read."""
     with _LABEL_CACHE_WRITE_LOCK:
+        if based_on is not None:
+            current = _load_cluster_label_cache(char_dir)
+            if current.get("generated_at") != based_on.get("generated_at"):
+                return False
         char_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(
             str(char_dir / _STAR_MAP_CACHE_FILENAME),
@@ -603,6 +613,7 @@ def _write_label_cache_sync(char_dir: Path, cache_payload: dict[str, Any]) -> No
             indent=2,
             ensure_ascii=False,
         )
+    return True
 
 
 async def _arequest_cluster_labels(
@@ -791,7 +802,13 @@ async def alabel_star_map_clusters(
         "labels": labels,
         "clusters": [name for _, name in sorted(names.items())],
     }
-    await asyncio.to_thread(_write_label_cache_sync, char_dir, cache_payload)
+    # The background run carries over names it read before the model call; if the
+    # user refreshed all names meanwhile, theirs stay.
+    saved = await asyncio.to_thread(
+        _write_label_cache_sync, char_dir, cache_payload, based_on=None if force else existing_cache,
+    )
+    if not saved:
+        return {"skipped": True, "reason": "superseded", "labels": {}}
 
     refreshed = await abuild_star_map(character_name, memory_dir=memory_dir, now=now_dt)
     return {
