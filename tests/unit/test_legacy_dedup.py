@@ -449,8 +449,8 @@ async def test_a_chain_of_folds_archives_each_fact_against_the_final_survivor(me
 async def test_the_mark_is_owed_for_publishing_before_it_is_written(memory, monkeypatch):
     directory, facts = memory
     await _seed(directory, facts)
-    owed = []
-    monkeypatch.setattr('app.memory_server.long_term_sync.aqueue_capture_after_extraction', AsyncMock(side_effect=owed.append))
+    owed = AsyncMock()
+    monkeypatch.setattr('app.memory_server.long_term_sync.aqueue_capture_after_extraction', owed)
     from utils import file_utils
     real = file_utils.atomic_write_json
 
@@ -461,7 +461,7 @@ async def test_the_mark_is_owed_for_publishing_before_it_is_written(memory, monk
     monkeypatch.setattr('app.memory_server.legacy_dedup.atomic_write_json', failing)
     with pytest.raises(OSError):
         await _run(_Model([]))
-    assert owed == [NAME]
+    owed.assert_awaited_once_with(NAME, expected_domain=None)
 
 
 @pytest.mark.asyncio
@@ -473,10 +473,11 @@ async def test_a_restore_travels_as_a_live_fact_and_happens_once(memory):
     # Imported archived rows carry their sync state; the copy must not inherit it.
     _rewrite_cold(directory, lambda row: {**row, '_sync_metadata': {
         'status': 'superseded', 'archivedAt': 1, 'supersededById': 'old'}} if row['id'] == 'dup' else row)
-    owed = []
+    owed = AsyncMock()
     from app.memory_server import long_term_sync as lts
-    lts.aqueue_capture_after_extraction = AsyncMock(side_effect=owed.append)
-    assert await runner.restore(NAME) == 1 and owed == [NAME]
+    lts.aqueue_capture_after_extraction = owed
+    assert await runner.restore(NAME) == 1
+    owed.assert_awaited_once_with(NAME, expected_domain=None)
     [back] = [row for row in facts._facts[NAME] if row.get('restored_from') == 'dup']
     assert '_sync_metadata' not in back
     from memory.long_term_sync import export_document, read_views
@@ -568,8 +569,8 @@ async def test_a_publish_is_asked_for_again_until_the_server_confirms_the_mark(m
     directory, facts = memory
     await _seed(directory, facts)
     await _run(_Model([]))
-    owed = []
-    monkeypatch.setattr(lts, 'aqueue_capture_after_extraction', AsyncMock(side_effect=owed.append))
+    owed = AsyncMock()
+    monkeypatch.setattr(lts, 'aqueue_capture_after_extraction', owed)
     confirmed = {}
     import threading
     threads = []
@@ -578,15 +579,21 @@ async def test_a_publish_is_asked_for_again_until_the_server_confirms_the_mark(m
         threads.append(threading.current_thread())
         return confirmed
     monkeypatch.setattr(lts, 'confirmed_maintenance', read_confirmed)
-    assert await _run(_Model([])) is None and owed == [NAME]
+    assert await _run(_Model([])) is None
+    owed.assert_awaited_once_with(NAME, expected_domain=None)
     # It takes a file lock and reads SQLite: never on the event loop's thread.
     assert threads and threads[0] is not threading.main_thread()
-    assert await _run(_Model([])) is None and owed == [NAME, NAME]
+    owed.reset_mock()
+    assert await _run(_Model([])) is None
+    owed.assert_awaited_once_with(NAME, expected_domain=None)
+    owed.reset_mock()
     confirmed[legacy_dedup.MAINTENANCE_KEY] = legacy_dedup.VERSION
-    assert await _run(_Model([])) is None and owed == [NAME, NAME]
+    assert await _run(_Model([])) is None
+    owed.assert_not_awaited()
     # A character that does not sync has nothing to confirm.
     monkeypatch.setattr(lts, 'confirmed_maintenance', lambda name: None)
-    assert await _run(_Model([])) is None and owed == [NAME, NAME]
+    assert await _run(_Model([])) is None
+    owed.assert_not_awaited()
 
 
 @pytest.mark.asyncio

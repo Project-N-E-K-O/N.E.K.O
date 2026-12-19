@@ -664,3 +664,269 @@ async def test_same_operation_is_retried_across_owed_rechecks(window):
     assert not w.native._capture(NAME, None, UID, True)
     assert local_state(w)['pending'] == pending
     assert not w.owed.exists()
+
+
+@pytest.fixture
+def judgment(window, monkeypatch):
+    """A confirmed organizer, one pending fact and two real event-backed targets."""
+    from app.memory_server import routes, signal_extraction as signal
+    from memory import organizer
+    from tests.unit.test_evidence_apply_signal import _install
+
+    w = window
+    log, store, persona, reflections, cm = _install(str(w.config.memory_dir))
+    cm.app_docs_dir = w.config.app_docs_dir
+    cm.local_state_dir = w.config.local_state_dir
+    for role, manager in (('fact_store', store), ('persona_manager', persona), ('reflection_engine', reflections),
+                          ('event_log', log)):
+        monkeypatch.setattr(signal.runtime, role, manager)
+    w.store, w.log, w.signal = store, log, signal
+    w.facts = w.directory / 'facts.json'
+    created = '2026-04-22T10:00:00'
+    w.row = dict(id='shared', entity='master', text='Tea', importance=7,
+                 signal_processed=False, created_at=created, source_message_ids=['sync:' + MID])
+    atomic_write_json(w.facts, [w.row])
+    target = dict(text='Tea', reinforcement=1, created_at=created)
+    atomic_write_json(reflections._reflections_path(NAME), [
+        dict(target, id='r1', entity='master', status='confirmed', source_fact_ids=[]),
+    ])
+    atomic_write_json(persona._persona_path(NAME), {'master': {'facts': [dict(target, id='p1')]}})
+    document = export_document(read_views(w.directory), 3_000_000)
+    device = w.native._device_id(w.runtime.writer)
+    document['organizer'] = organizer.claim(device, organizer.RANK_DESKTOP_EVIDENCE, 3_000_000)
+    base = {'revision': 1, 'document': document, 'nativeEntries': document['entries']}
+    w.adapter.write_local(w.binding, w.runtime.writer.epoch(), base=base, pending=None, sent=[])
+    monkeypatch.setattr(organizer, '_gate', w.native.organizes)
+    monkeypatch.setattr(routes, '_published_locale_identities', {})
+    monkeypatch.setattr(reflections, 'aauto_promote_stale', AsyncMock())
+    monkeypatch.setattr(store, '_aload_signal_targets', AsyncMock(return_value=[{'id': 'r1'}, {'id': 'p1'}]))
+    votes = [dict(signal='reinforces', source_fact_id='shared', target_type=kind, entity_key='master', target_id=target)
+             for kind, target in [('reflection', 'r1'), ('persona', 'p1')]]
+    monkeypatch.setattr(store, '_allm_detect_signals', AsyncMock(return_value=votes))
+    assert w.native.organizes(NAME)
+    return w
+
+
+def _judge_tick(w, monkeypatch, path):
+    if path == 'pending':
+        return w.signal._judge_pending(NAME)
+
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    signal = w.signal
+    monkeypatch.setattr(signal, '_signal_check_state', {NAME: {'turns_since': 1, 'last_check_ts': None}})
+    monkeypatch.setattr(signal, '_signal_check_should_run', lambda *args: True)
+    monkeypatch.setattr(signal.gates, '_ais_powerful_memory_enabled', AsyncMock(return_value=True))
+    monkeypatch.setattr(signal.outbox_infra, '_cache_index_ready', AsyncMock(return_value=True))
+    monkeypatch.setattr(signal, '_extract_user_messages_from_rows', lambda rows: [ENTRY['text']])
+    monkeypatch.setattr(signal, '_extract_role_tagged_messages_from_rows',
+                        lambda rows: received_messages.message_dicts([ENTRY]))
+    monkeypatch.setattr(signal, '_run_signal_check_with_character_locale', lambda name, operation: operation(name))
+    rows = AsyncMock(return_value=[(datetime.now().isoformat(), 'synthetic')])
+    monkeypatch.setattr(signal.runtime, 'time_manager', SimpleNamespace(aretrieve_original_by_timeframe=rows))
+    monkeypatch.setattr(w.store, '_allm_extract_facts', AsyncMock(return_value=[]))
+    return signal._periodic_signal_extraction_loop(single_tick=True)
+
+
+def _judgment_state(w):
+    views = read_views(w.directory)
+    return (views['facts'][0]['signal_processed'], views['reflections'][0]['reinforcement'],
+            views['persona']['master']['facts'][0]['reinforcement'], len(w.log.read_since(NAME, None)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['pending', 'a'])
+@pytest.mark.parametrize('when_waiting', ['unchanged', 'snapshot', 'replacement', 'paused', 'marker', 'busy'])
+async def test_judgment_rechecks_original_window_under_settlement(judgment, monkeypatch, path, when_waiting):
+    from app.memory_server import routes
+    w = judgment
+    lock = w.native.runtime._get_settle_lock(NAME)
+    waiting = asyncio.Event()
+    acquire = lock.acquire
+    persist = w.store._get_persist_alock(NAME)
+
+    async def observe():
+        waiting.set()
+        return await acquire()
+
+    def no_space(*args):
+        raise OSError('synthetic storage fault')
+
+    with monkeypatch.context() as patch:
+        async with lock:
+            patch.setattr(lock, 'acquire', observe)
+            task = asyncio.create_task(_judge_tick(w, monkeypatch, path))
+            await asyncio.wait_for(waiting.wait(), 10)
+            assert w.store._allm_detect_signals.await_count == 1
+            if when_waiting in ('replacement', 'snapshot'):
+                if when_waiting == 'snapshot':
+                    advance_view_generation(w.directory)
+                else:
+                    routes._replace_locale_identity(NAME)
+                atomic_write_json(w.facts, [dict(w.row, text='Fresh tea')])
+                w.store._facts.clear()
+            elif when_waiting == 'paused':
+                await w.runtime.pause(UID)
+            elif when_waiting == 'marker':
+                patch.setattr(DesktopLongTermAdapter, 'mark_capture_owed', no_space)
+            elif when_waiting == 'busy':
+                await persist.acquire()
+        try:
+            await asyncio.wait_for(task, 10)
+        finally:
+            if when_waiting == 'busy':
+                persist.release()
+    success = when_waiting == 'unchanged'
+    assert _judgment_state(w) == ((True, 1.5, 1.5, 2) if success else (False, 1, 1, 0))
+    if path == 'a':
+        assert bool(w.signal._signal_check_state[NAME].get('last_check_ts')) == success
+    if success:
+        assert w.owed.exists()
+    if when_waiting in ('marker', 'busy'):
+        w.runtime.writer.check()
+        await w.native.close()
+        w.store._facts.clear()
+        await w.signal._judge_pending(NAME)
+        assert _judgment_state(w) == (True, 1.5, 1.5, 2)
+        assert w.owed.exists()
+        await w.native.close()
+        assert await w.native.resume_owed_capture(NAME)
+        await asyncio.wait_for(w.native._capture_tasks[NAME], 10)
+        pending = local_state(w)['pending']['document']
+        fact = next(e for e in pending['entries'] if e['id'] == 'shared')
+        assert fact['metadata']['signalJudged']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('target', ['reflection', 'persona'])
+async def test_busy_judgment_target_does_not_block_settlement_or_duplicate_other_votes(judgment, target):
+    w = judgment
+    rt = w.signal.runtime
+    engine = rt.reflection_engine if target == 'reflection' else rt.persona_manager
+    async with engine._get_alock(NAME):
+        task = asyncio.create_task(w.signal._judge_pending(NAME))
+        # A blocked writer is not cancellable until it retires. Release its
+        # lock before surfacing a timeout so the fixture can still shut down.
+        done, _ = await asyncio.wait([task], timeout=5)
+        released = not rt._get_settle_lock(NAME).locked()
+    await asyncio.wait_for(task, 5)
+    assert done and released
+    assert _judgment_state(w) == ((False, 1, 1.5, 1) if target == 'reflection' else (False, 1.5, 1, 1))
+    await w.signal._judge_pending(NAME)
+    assert _judgment_state(w) == (True, 1.5, 1.5, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('target', ['reflection', 'persona', 'fact'])
+@pytest.mark.parametrize('fault', ['changed', 'storage'])
+async def test_judgment_checks_each_worker_before_mutating(judgment, monkeypatch, target, fault):
+    """The journal append, not just the final fact flag, must wait for the fence."""
+    w = judgment
+    method = 'amark_signal_processed' if target == 'fact' else 'aapply_signal'
+    owner = {'fact': w.store, 'reflection': w.signal.runtime.reflection_engine,
+             'persona': w.signal.runtime.persona_manager}[target]
+    original = getattr(owner, method)
+
+    async def interleave(*args, **kwargs):
+        if fault == 'changed':
+            advance_view_generation(w.directory)
+        else:
+            def fail(*args):
+                raise OSError('synthetic write failure')
+            patch.setattr(DesktopLongTermAdapter, 'mark_capture_owed', fail)
+        return await original(*args, **kwargs)
+
+    hit = AsyncMock(side_effect=interleave)
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, method, hit)
+        await w.signal._judge_pending(NAME)
+    hit.assert_awaited_once()
+    expected = {'reflection': (1, 1, 0), 'persona': (1.5, 1, 1), 'fact': (1.5, 1.5, 2)}
+    assert _judgment_state(w) == (False, *expected[target])
+    assert w.owed.exists()
+    w.runtime.writer.check()
+    if fault == 'storage':
+        # The next pass must not cast a second vote for a committed target.
+        await w.signal._judge_pending(NAME)
+        assert _judgment_state(w) == (True, 1.5, 1.5, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['weak', 'nonprivate'])
+@pytest.mark.parametrize('replace', [False, True])
+async def test_judgment_guard_also_covers_dequeue_without_model(judgment, monkeypatch, kind, replace):
+    from memory.scopes import MemorySubject
+
+    w = judgment
+    row = dict(w.row, importance=2) if kind == 'weak' else dict(
+        w.row, **MemorySubject.group_chat('qq', '1234').as_entry_fields(),
+    )
+    atomic_write_json(w.facts, [row])
+    original = w.store.aload_facts
+
+    async def read(name):
+        old = await original(name)
+        if replace:
+            advance_view_generation(w.directory)
+            atomic_write_json(w.facts, [dict(w.row, text='New private fact', importance=row['importance'])])
+            w.store._facts.clear()
+        return old
+
+    monkeypatch.setattr(w.store, 'aload_facts', read)
+    await w.signal._judge_pending(NAME)
+    assert _judgment_state(w) == (not replace, 1, 1, 0)
+    assert w.owed.exists() == (not replace)
+    w.store._allm_detect_signals.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bound', [True, False])
+@pytest.mark.parametrize('worker', ['fact', 'event'])
+async def test_cancelling_judgment_keeps_admission_until_the_worker_retires(judgment, monkeypatch, worker, bound):
+    w = judgment
+    if not bound:
+        await w.runtime.pause(UID)
+    gate = w.signal.runtime.lifecycle_gate
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    manager, method = (w.store, 'mark_signal_processed') if worker == 'fact' else (w.log, 'record_and_save')
+    write = getattr(manager, method)
+
+    def stall(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(15)
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(manager, method, stall)
+    task = asyncio.create_task(w.signal._judge_pending(NAME))
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        for _ in range(3):
+            task.cancel()
+            await asyncio.sleep(0)
+        with gate.releasing_character(NAME):
+            assert not await gate.wait_for_periodic_writes(NAME, loop.time() + .05)
+        assert not task.done()
+        assert w.signal.runtime._get_settle_lock(NAME).locked()
+        assert w.store._get_persist_alock(NAME).locked()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled() and w.owed.exists() == bound
+    assert await gate.wait_for_periodic_writes(NAME, loop.time() + 1)
+
+
+@pytest.mark.asyncio
+async def test_prestart_cancellation_does_not_discard_the_next_capture(window):
+    from app.memory_server.post_turn import cancel_character_post_turn_tasks
+    w = window
+    w.native._spawn_extraction_capture(NAME, UID)
+    old = w.native._extraction_captures[NAME]
+    await cancel_character_post_turn_tasks(NAME)
+    assert old.cancelled()
+    w.native._spawn_extraction_capture(NAME, UID)
+    assert w.native._extraction_captures[NAME] is not old
+    await cancel_character_post_turn_tasks(NAME)
+    assert NAME not in w.native._extraction_captures

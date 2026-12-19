@@ -74,7 +74,7 @@ def _save_marker(directory, marker):
         atomic_write_json(target, marker, ensure_ascii=False, indent=2)
 
 
-async def _publish_marker(name):
+async def _publish_marker(name, capture_domain):
     """Carry this device's completed run into the snapshot, so no other device repeats it."""
     directory = _directory(name)
     state_path = directory / 'long_term_portable.json'
@@ -100,14 +100,14 @@ async def _publish_marker(name):
     from .long_term_sync import aqueue_capture_after_extraction
     # The capture is owed before the mark lands: a process that exits in between
     # still publishes it after restart, while the mark alone would look done here.
-    await aqueue_capture_after_extraction(name)
+    await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
     # Same lock as facts and extraction progress, which share this file.
     async with runtime.fact_store._get_persist_alock(name):
         await _await_recent_mutation_to_completion(save)
     return True
 
 
-async def _owe_until_confirmed(name, directory):
+async def _owe_until_confirmed(name, directory, capture_domain):
     """Owe a capture on every idle round until the server's snapshot carries this device's run.
 
     The owed mark can be lost (a capture already running clears it before the run
@@ -124,7 +124,7 @@ async def _owe_until_confirmed(name, directory):
     except Exception:  # noqa: BLE001 - the next idle round asks again
         return
     if confirmed is not None and int(confirmed.get(legacy_dedup.MAINTENANCE_KEY) or 0) < local:
-        await long_term_sync.aqueue_capture_after_extraction(name)
+        await long_term_sync.aqueue_capture_after_extraction(name, expected_domain=capture_domain)
 
 
 async def _arbitrate(name, batch, rows):
@@ -286,13 +286,15 @@ async def run(name, *, still_idle=lambda: True):
     Returns the finished marker, or None while there is nothing to do or the
     run waits for a later idle round.
     """
+    from .long_term_sync import begin_maintenance_capture
+    capture_domain = await begin_maintenance_capture(name)
     directory = _directory(name)
     # The sync state can run to megabytes: read it off the event loop.
     done = await asyncio.to_thread(
         lambda: max(legacy_dedup.local_version(directory), legacy_dedup.published_version(directory)))
     if done >= legacy_dedup.VERSION:
-        await _publish_marker(name)
-        await _owe_until_confirmed(name, directory)
+        await _publish_marker(name, capture_domain)
+        await _owe_until_confirmed(name, directory, capture_domain)
         return None
     if not organizer.allowed(name):
         return None
@@ -379,7 +381,7 @@ async def run(name, *, still_idle=lambda: True):
     await asyncio.to_thread(_save_marker, directory, marker)
     logger.info(f"[LegacyDedup] {name}: 完成，{len(marker['pairs'])} 对中降级 {len(mapping)} 条，"
                 f"改指反思 {reflections_changed} 条、画像 {persona_changed} 条")
-    await _publish_marker(name)
+    await _publish_marker(name, capture_domain)
     return marker
 
 
@@ -390,6 +392,8 @@ async def restore(name):
     because reusing their ids would let a peer's snapshot, which lists them as
     cold, fold them away again at the next merge. Returns how many facts came back.
     """
+    from .long_term_sync import begin_maintenance_capture
+    capture_domain = await begin_maintenance_capture(name)
     directory = _directory(name)
     marker = legacy_dedup.read_marker(directory)
     if not marker or marker.get('stage') != 'done' or not marker.get('archived'):
@@ -405,5 +409,5 @@ async def restore(name):
         marker = {**marker, 'restored': sorted(done | {row['restored_from'] for row in added})}
         await asyncio.to_thread(_save_marker, directory, marker)
         from .long_term_sync import aqueue_capture_after_extraction
-        await aqueue_capture_after_extraction(name)
+        await aqueue_capture_after_extraction(name, expected_domain=capture_domain)
     return len(added)

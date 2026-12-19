@@ -158,17 +158,22 @@ async def test_the_organizer_judges_waiting_facts_without_a_conversation_of_its_
     from types import SimpleNamespace
     from app.memory_server import signal_extraction
     calls = []
+    import asyncio
+    commit = AsyncMock(side_effect=lambda: calls.append(('stage', NAME)))
     store = SimpleNamespace(
+        _get_persist_alock=lambda name: asyncio.Lock(),
+        aload_facts=AsyncMock(return_value=[{'id': 'from-phone', 'signal_processed': False}]),
         adetect_pending_signals=AsyncMock(return_value=([{'target': 'r1'}], ['from-phone'])),
-        amark_signal_processed=AsyncMock(side_effect=lambda name, ids: calls.append(('mark', ids))))
+        amark_signal_processed=AsyncMock(side_effect=lambda name, ids, **kw: calls.append(('mark', ids))))
     engine = SimpleNamespace(aauto_promote_stale=AsyncMock(return_value=0))
     monkeypatch.setattr(signal_extraction.runtime, 'fact_store', store)
     monkeypatch.setattr(signal_extraction.runtime, 'reflection_engine', engine)
     monkeypatch.setattr(signal_extraction.runtime, 'persona_manager', object())
-    dispatched = AsyncMock(side_effect=lambda name, signals, source: calls.append(('dispatch', signals)) or True)
+    dispatched = AsyncMock(side_effect=lambda name, signals, source, **kw: calls.append(('dispatch', signals)) or True)
     monkeypatch.setattr(signal_extraction, '_adispatch_evidence_signals', dispatched)
     async def begin(store, name):
-        return SimpleNamespace(check_current=AsyncMock(), schedule=AsyncMock(side_effect=lambda: calls.append(('publish', name))))
+        return SimpleNamespace(name=name, store=store, domain=None, commit_judgment=commit,
+                               schedule=AsyncMock(side_effect=lambda: calls.append(('publish', name))))
     monkeypatch.setattr('app.memory_server.extraction_handoff.begin_extraction', begin)
 
     await signal_extraction._judge_pending(NAME)
@@ -176,11 +181,13 @@ async def test_the_organizer_judges_waiting_facts_without_a_conversation_of_its_
     gate[NAME] = True
     await signal_extraction._judge_pending(NAME)
     # Scores are applied before the facts are marked judged, and both leave in one snapshot.
-    assert calls == [('dispatch', [{'target': 'r1'}]), ('mark', ['from-phone']), ('publish', NAME)]
+    assert calls == [('stage', NAME), ('dispatch', [{'target': 'r1'}]), ('mark', ['from-phone']), ('publish', NAME)]
+    assert dispatched.await_args.kwargs['commit'] is commit
+    assert store.amark_signal_processed.await_args.kwargs['commit'] is commit
     calls.clear()
-    dispatched.side_effect = lambda name, signals, source: False
+    dispatched.side_effect = lambda name, signals, source, **kw: False
     await signal_extraction._judge_pending(NAME)
-    assert calls == []
+    assert calls == [('stage', NAME)]
 
 
 def _synced(owner_fixture):  # noqa: F811

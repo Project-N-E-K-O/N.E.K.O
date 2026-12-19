@@ -556,11 +556,12 @@ class SignalsMixin:
             return persisted_this_round, [], []
         signals, batch_fact_ids = await self.adetect_pending_signals(
             lanlan_name, reflection_engine=reflection_engine, persona_manager=persona_manager,
+            **({'handoff': handoff} if handoff else {}),
         )
         return persisted_this_round, signals, batch_fact_ids
 
     async def adetect_pending_signals(
-        self, lanlan_name: str, reflection_engine=None, persona_manager=None,
+        self, lanlan_name: str, reflection_engine=None, persona_manager=None, *, handoff=None,
     ) -> tuple[list[dict], list[str]]:
         """Stage-2 alone: judge facts still waiting, wherever they were extracted.
 
@@ -581,6 +582,8 @@ class SignalsMixin:
         # this source filter adds protection if new paths forget to set signal_processed.
         # Legacy facts without source default to 'user_observation' for compatibility.
         all_facts = await self.aload_facts(lanlan_name)
+        if handoff is not None:
+            await handoff.check_current()
         unprocessed = [
             f for f in all_facts
             if not f.get('signal_processed', True)
@@ -609,7 +612,11 @@ class SignalsMixin:
                 lanlan_name, len(stray), len(stray) - len(stray_ids),
             )
             if stray_ids:
-                await self.amark_signal_processed(lanlan_name, stray_ids)
+                if handoff is None:
+                    await self.amark_signal_processed(lanlan_name, stray_ids)
+                else:
+                    async with self._get_persist_alock(lanlan_name):
+                        await self.amark_signal_processed(lanlan_name, stray_ids, commit=handoff.commit_judgment)
         # Defense in depth: dequeue pre-existing weak clues (importance < 5)
         # without invoking the Stage-2 thinking LLM. Re-verify importance < 5
         # under the persist lock so a concurrent dedup promotion to >= 5 cannot
@@ -619,7 +626,9 @@ class SignalsMixin:
             unprocessed = [f for f in unprocessed if safe_importance(f, 5) >= 5]
             weak_ids = [f['id'] for f in weak_clues if f.get('id')]
             if weak_ids:
-                await self._amark_weak_clues_signal_processed(lanlan_name, weak_ids)
+                await self._amark_weak_clues_signal_processed(
+                    lanlan_name, weak_ids, **({'commit': handoff.commit_judgment} if handoff else {}),
+                )
         if not unprocessed:
             return [], []
 
@@ -661,6 +670,8 @@ class SignalsMixin:
         fresh = [f for f in batch if any(f.get('id') not in o.get('covered_fact_ids', ()) for o in existing_observations)]
         if not fresh:
             return [], list(sources)
+        if handoff is not None:
+            await handoff.check_current()
         signals = await self._allm_detect_signals(
             lanlan_name, fresh, existing_observations,
         )

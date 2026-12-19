@@ -120,11 +120,16 @@ class ExtractionHandoff:
             yield
 
     @contextmanager
-    def writing(self, target):
+    def writing(self, target, *, judgment=False):
         """Serialize each file commit with grant changes, downloads and cloud replacement."""
-        with current_grant(self.name) as grant:
+        with current_grant(self.name, blocking=not judgment) as grant:
             with cloudsave_writable_transaction(self.store._config_manager, operation='save', target=target):
                 self._check_views(grant)
+                if judgment and grant is not None:
+                    published = long_term_sync._published_organizer(self.name)
+                    if (not published or published[0] != self.uid or not published[2]
+                            or published[2]['deviceId'] != published[1]):
+                        raise ExtractionDeferred('extraction_organizer_changed')
 
                 def before_write():
                     if grant is not None:
@@ -138,6 +143,24 @@ class ExtractionHandoff:
         def write():
             with self.writing(target):
                 return operation(*args, **kwargs)
+
+        with runtime.lifecycle_gate.periodic_write(self.name) as admitted:
+            if not admitted:
+                raise ExtractionDeferred('extraction_retired')
+            return await _await_recent_mutation_to_completion(write)
+
+    async def commit_judgment(self, operation=None, *args, **kwargs):
+        """Stage the batch, then fence each fact flag and vote journal write.
+
+        The first call precedes dispatch. A later call may run after waiting
+        for the target's lock, so it must re-check the same grant and view.
+        Never wait for a busy chat writer under the settlement lock.
+        """
+        def write():
+            with self.writing(f'memory/{self.name}', judgment=True) as before_write:
+                before_write()
+                if operation is not None:
+                    return operation(*args, **kwargs)
 
         with runtime.lifecycle_gate.periodic_write(self.name) as admitted:
             if not admitted:

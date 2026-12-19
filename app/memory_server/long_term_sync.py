@@ -22,6 +22,7 @@ from memory.recent import _await_recent_mutation_to_completion as _complete_file
 from services.chat_sync.long_term_protocol import head
 from services.chat_sync.long_term_events import changed
 from services.chat_sync.writer import ChatSyncWriter, WriterBusy, registered_writer, store_connection
+from utils.asyncio_retirement import await_retirement
 from utils.config_manager.reserved_schema import get_character_uid
 from utils.file_utils import atomic_write_json, atomic_write_text
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
@@ -651,11 +652,22 @@ async def aqueue_capture(name, *, force=False):
     _queue_capture_with_uid(name, uid, force=force)
 
 
-def _maintenance_domain(name):
+def _maintenance_domain(name) -> str | None:
     """A contention with an in-flight rebind must not borrow the next grant."""
     from .extraction_handoff import current_grant
     with current_grant(name, blocking=False) as grant:
         return grant.domain if grant else None
+
+
+async def begin_maintenance_capture(name) -> str | None:
+    """Pin the grant before reading a ledger, checking confirmation or restoring rows."""
+    from .extraction_handoff import ExtractionDeferred
+    try:
+        return await asyncio.to_thread(_maintenance_domain, name)
+    except (WriterBusy, OSError, ValueError, sqlite3.Error, ExtractionDeferred):
+        # Continue local maintenance offline. Neither a failed lookup nor a
+        # disabled binding can authorize a capture after a subsequent enable.
+        return None
 
 
 def _touch_owed_mark(name, expected_domain):
@@ -678,20 +690,25 @@ def _touch_owed_mark(name, expected_domain):
 
 
 def _spawn_extraction_capture(name, uid=None):
-    if name in _extraction_captures:
+    pending = _extraction_captures.get(name)
+    if pending is not None and not pending.done():
         return
 
-    async def run():
-        try:
-            await asyncio.sleep(EXTRACTION_CAPTURE_DELAY_SECONDS)
-        finally:
+    def finished(task):
+        # A character release can cancel the task before run() even starts.
+        if _extraction_captures.get(name) is task:
             _extraction_captures.pop(name, None)
+
+    async def run():
+        await asyncio.sleep(EXTRACTION_CAPTURE_DELAY_SECONDS)
         if uid is not None:
             _queue_capture_with_uid(name, uid, verify_uid=True, force=None)
         else:
             await aqueue_capture(name, force=None)
 
-    _extraction_captures[name] = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+    task = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+    _extraction_captures[name] = task
+    task.add_done_callback(finished)
 
 
 def queue_capture_after_extraction(name):
@@ -702,20 +719,20 @@ def queue_capture_after_extraction(name):
     _spawn_extraction_capture(name, uid)
 
 
-async def aqueue_capture_after_extraction(name):
-    """Pin the grant before offloading maintenance registration."""
-    from .extraction_handoff import ExtractionDeferred
+_CURRENT_GRANT = object()
+
+
+async def aqueue_capture_after_extraction(name, *, expected_domain=_CURRENT_GRANT):
+    """Register the original grant, including an explicitly offline start."""
     with runtime.lifecycle_gate.periodic_write(name) as admitted:
         if not admitted:
             return
-        try:
-            domain = await asyncio.to_thread(_maintenance_domain, name)
-        except (WriterBusy, OSError, ValueError, ExtractionDeferred):
-            # Keep existing intents. Legacy maintenance rechecks confirmation
-            # on its next pass, and must not grant authority to a later binding.
-            return
-        if domain is not None:
-            uid = await _complete_file_commit(_touch_owed_mark, name, domain)
+        # Only a standalone request starts here. A maintenance operation that
+        # already read local data must carry the domain it saw at entry.
+        if expected_domain is _CURRENT_GRANT:
+            expected_domain = await begin_maintenance_capture(name)
+        if expected_domain is not None:
+            uid = await _complete_file_commit(_touch_owed_mark, name, expected_domain)
             if uid is not None:
                 _spawn_extraction_capture(name, uid)
 
@@ -1227,7 +1244,9 @@ async def consume(uid):
         return False
     async with _views_locked(name):
         await _complete_file_commit(_recover_snapshot, name)
-        await runtime.reconciler.areconcile(name)
+        # Replaying a journaled snapshot can already be writing in a worker.
+        # Keep foreground admission and the view locks until it actually stops.
+        await await_retirement(runtime.reconciler.areconcile(name))
         def commit():
             text = path.read_text(encoding='utf-8')
             payload = json.loads(text)

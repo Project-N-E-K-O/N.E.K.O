@@ -17,6 +17,7 @@
 - 服务层在读取接收批次和本机提取窗口前固定角色、当前 FactStore、角色发布代次和视图代次。同步中的角色另固定授权域。读取后、模型返回后、实际落盘时重新核对。旧 store、同名新角色、失效授权、尚未应用的下载、未恢复的快照和云存档写围栏会阻止旧结果提交。未启用同步时仍校验本地身份，但不写发布标记。
 - 只有用户参与过的内容才进入提取。A 遍读取用户发言，B 遍在用户发言界定的区间内读取双方内容。远端到达只补 A 遍，保留 15 分钟等待和等待结束后的最新快照检查。确认空提取可以推进进度，模型失败保留未读状态。待审候选依赖的 ID 在候选结清前不计入进度。
 - `FactStore` 在每角色的持久化锁内落盘事实。在进度文件即将增加 ID 时，工作线程在同步写锁和云存档写围栏内先原子登记待办，再替换进度文件。旧待审条目结清时，如登记或进度写入失败，保留队列中的证据供下次重放。独立的 `memory` 使用方无需依赖服务层。
+- 用户发言触发的判分和空闲时处理的待判事实都沿用读取窗口时的身份。取得结算锁和事实锁后重新核对原视图和整理权，先登记待办，再投票。每条反思、画像投票都在写入事件日志前复核，事实的已判标记最后提交。无需模型判分的弱线索和误入队列的非私聊事实也经过相同检查。
 - 活跃索引、回填、事实持久化、常驻记忆写入与待办登记受角色写入准入保护。已提交给线程的写入必须结束后才释放登记。模型调用、常驻候选判定及网络请求均在这些写入区间之外。
 - 保留 60 秒合并捕获。定时任务或旧同步唤醒只处理现有的合法待办。维护入口异步核验授权后登记，授权变更时停止。捕获把本机视图与已确认基线和最新待上传文档进行比较。内容未变时无需新操作号，待上传内容相同时沿用原操作号。新待上传文档落盘或已确认无需新增上传后，才能清除同一授权域的待办。
 
@@ -29,6 +30,8 @@
 | 事实写入后，登记前 | 本机事实可能已保存，提取进度不变。重试沿用现有事实去重。 |
 | 登记成功后，进度写入前 | 恢复时允许一次多余的比较。原批次可重试。 |
 | 进度已写，工作线程尚未返回 | 重启后沿用已读进度，只补发快照。重复取消不能提前解除写入登记。 |
+| 判分等锁期间角色或视图被替换 | 即便新档案沿用原事实 ID，旧判分也不能更新新档案。 |
+| 投票或已判标记写入失败，或后台写锁正在使用 | 事实保留待判状态。反思或画像锁忙时，先让其他目标完成，再释放结算锁。下轮可能再次调用判分模型，已成功的投票通过来源回执去重。 |
 | 旧版遗留的已读接收批次 | 清理前比较本批已处理的用户 ID。优先看当前 `pending.document.progress.a`，没有待上传时才看 `base.document.progress.a`，有缺口先登记再清理。已被替换的 `sent` 记录只供回执识别。 |
 | 登记、进度或存储失败 | 收到的批次保留。写入阶段的存储错误按 UID、授权域和最早批次退避，从 120 秒加倍至最多 15 分钟。该退避只在当前进程内有效，独立于模型失败计数。 |
 | 写锁争用或下载未完成 | 捕获在释放视图锁后退避。下载保留收件文件，已完成应用的诊断清理保留重试记录。写锁忙不会隔离健康的同步数据库。 |
@@ -63,7 +66,7 @@
 在仓库根目录运行下列命令。集成测试使用临时存储、合成角色与消息、真实 FactStore 和隔离的 SQLite 同步状态。模拟服务返回上传回执，模型响应由测试提供。
 
 ```powershell
-uv run python -m pytest -q tests/integration/test_long_term_capture_handoff.py
+uv run python -m pytest -q tests/integration/test_long_term_capture_handoff.py tests/unit/test_evidence_apply_signal.py tests/unit/test_event_log.py
 uv run python -m pytest -q tests/unit/test_extraction_progress.py tests/unit/test_received_extraction.py tests/unit/test_retirement_review_cap.py tests/unit/test_ai_aware_stage1_path_b.py tests/unit/test_memory_group7_storage_and_io.py
 uv run python -m pytest -q tests/unit/test_cold_start_memory_flush.py tests/unit/test_settle_summary_preemption.py tests/unit/test_memory_loop_scheduler.py tests/unit/test_memory_organizer.py
 uv run python -m pytest -q tests/unit/test_long_term_memory_sync.py tests/unit/test_chat_sync_runtime.py tests/unit/test_chat_sync_writer.py

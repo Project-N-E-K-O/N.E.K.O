@@ -320,11 +320,12 @@ class RecheckManualMixin:
         """
         self._mark_fact_flag(name, fact_ids, 'signal_processed')
 
-    async def amark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
-        await _facts_facade.asyncio.to_thread(self.mark_signal_processed, name, fact_ids)
+    async def amark_signal_processed(self, name: str, fact_ids: list[str], *, commit=None) -> None:
+        submit = commit if commit is not None else _facts_facade.asyncio.to_thread
+        await submit(self.mark_signal_processed, name, fact_ids)
 
     async def _amark_weak_clues_signal_processed(
-        self, name: str, fact_ids: list[str],
+        self, name: str, fact_ids: list[str], *, commit=None,
     ) -> None:
         """Mark weak clues (< 5) processed under the persist lock, re-checking importance.
 
@@ -363,7 +364,8 @@ class RecheckManualMixin:
                     if changed:
                         self.save_facts(name, _fact_lock_held=True)
 
-            await _facts_facade.asyncio.to_thread(_mark_locked)
+            submit = commit if commit is not None else _facts_facade.asyncio.to_thread
+            await submit(_mark_locked)
 
     def _recheck_mem(self) -> tuple[dict, threading.Lock]:
         """Return the recheck failure mirror and its guard, creating them once.

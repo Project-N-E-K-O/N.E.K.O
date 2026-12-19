@@ -22,7 +22,7 @@ plus the evidence-signal dispatch helper and the negative-keyword hook.
 """
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime, timedelta
 
 from config import (
@@ -267,7 +267,7 @@ def _signal_check_window_start(name: str, now: datetime) -> datetime:
 
 
 async def _adispatch_evidence_signals(
-    lanlan_name: str, signals: list[dict], source: str,
+    lanlan_name: str, signals: list[dict], source: str, *, commit=None,
 ) -> bool:
     """Apply each signal through ReflectionEngine / PersonaManager aapply_signal.
 
@@ -317,6 +317,7 @@ async def _adispatch_evidence_signals(
             if target_type == 'reflection':
                 await runtime.reflection_engine.aapply_signal(
                     lanlan_name, target_id, delta, source=source,
+                    **({'commit': commit} if commit is not None else {}),
                 )
             elif target_type == 'persona':
                 entity_key = s.get('entity_key')
@@ -327,6 +328,7 @@ async def _adispatch_evidence_signals(
                     continue
                 await runtime.persona_manager.aapply_signal(
                     lanlan_name, entity_key, target_id, delta, source=source,
+                    **({'commit': commit} if commit is not None else {}),
                 )
             else:
                 logger.warning(f"[Signal] {lanlan_name}: 未知 target_type={target_type}")
@@ -357,14 +359,17 @@ def _organizes(name: str) -> bool:
     return organizer.allowed(name)
 
 
-async def _commit_fact_judgments(name, signals, batch_ids):
+async def _commit_fact_judgments(name, signals, batch_ids, *, handoff=None):
     from .long_term_sync import _authority, _published_organizer
+    from .extraction_handoff import ExtractionDeferred
+    from utils.asyncio_retirement import await_retirement
     from services.chat_sync.writer import WriterBusy
     from memory.facts._shared import awaiting_arbitration
     if not signals and not batch_ids:
         return True
     try:
-        linked = await asyncio.to_thread(_published_organizer, name) is not None
+        linked = (handoff.domain is not None if handoff is not None
+                  else await asyncio.to_thread(_published_organizer, name) is not None)
     except Exception:
         return False  # Unreadable ownership cannot authorize a shared judgment.
 
@@ -373,28 +378,50 @@ async def _commit_fact_judgments(name, signals, batch_ids):
         with writer.locked(blocking=False) if writer else nullcontext():
             return _published_organizer(name) is not None and _organizes(name)
 
-    # Snapshot application uses this lock. No model request runs inside it.
-    guard = runtime._get_settle_lock(name) if linked else nullcontext()
-    async with guard:
-        if linked:
-            try:
-                if not await asyncio.to_thread(still_organizes):
-                    return False
-            except WriterBusy:
-                # Release settle now. Judgments remain unmarked for the next poll.
-                return False
-            ready = {f['id'] for f in await runtime.fact_store.aload_facts(name) if isinstance(f, dict)
+    store = runtime.fact_store
+
+    async def apply():
+        if linked or handoff is not None:
+            ready = {f['id'] for f in await store.aload_facts(name) if isinstance(f, dict)
                      and f.get('id') and not f.get('signal_processed', True) and not awaiting_arbitration(f)}
-            if not set(batch_ids) <= ready or any(s.get('source_fact_id') not in batch_ids for s in signals):
+            if not set(batch_ids) <= ready:
                 return False
+        if linked and any(s.get('source_fact_id') not in batch_ids for s in signals):
+            return False
         # A standalone character can bind later. Its judged messages must survive the first upload too.
-        signals = [dict(s, _track_fact_vote=True) if linked or (
+        votes = [dict(s, _track_fact_vote=True) if linked or (
             s.get('source_fact_id') in batch_ids and 'source_message_ids' in s) else s for s in signals]
-        if signals and not await _adispatch_evidence_signals(name, signals, source=EVIDENCE_SOURCE_USER_FACT):
+        guard = {'commit': handoff.commit_judgment} if handoff is not None else {}
+        if votes and not await _adispatch_evidence_signals(name, votes, source=EVIDENCE_SOURCE_USER_FACT, **guard):
             return False
         if batch_ids:
-            await runtime.fact_store.amark_signal_processed(name, batch_ids)
+            await store.amark_signal_processed(name, batch_ids, **guard)
         return True
+
+    # A snapshot can reuse fact IDs while the judge waits for settlement.
+    # Recheck the original token *after* acquiring the actual commit locks.
+    async with AsyncExitStack() as held:
+        if linked or handoff is not None:
+            await held.enter_async_context(runtime._get_settle_lock(name))
+        try:
+            if handoff is None:
+                if linked and not await asyncio.to_thread(still_organizes):
+                    return False
+                return await apply()
+            if store is not handoff.store or name != handoff.name:
+                return False
+            try:
+                async with asyncio.timeout(0):
+                    await held.enter_async_context(store._get_persist_alock(name))
+            except TimeoutError:
+                return False  # Do not hold settlement behind another fact writer.
+            if not held.enter_context(runtime.lifecycle_gate.periodic_write(name)):
+                return False
+            await handoff.commit_judgment()
+            return await await_retirement(apply())
+        except (WriterBusy, ExtractionDeferred):
+            # No processed flag on contention or stale identity. Retry from disk.
+            return False
 
 
 async def _judge_pending(name: str) -> None:
@@ -413,12 +440,11 @@ async def _judge_pending(name: str) -> None:
             name,
             reflection_engine=runtime.reflection_engine,
             persona_manager=runtime.persona_manager,
+            **({'handoff': handoff} if handoff else {}),
         )
         if not batch_fact_ids:
             return
-        if handoff is not None:
-            await handoff.check_current()
-        if not await _commit_fact_judgments(name, signals, batch_fact_ids):
+        if not await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff):
             return
         # The scores and the judged marks leave in one snapshot.
         if handoff is not None:
@@ -905,7 +931,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 # while mark_done still ran, permanently losing evidence after one aapply failure.
                 if handoff is not None:
                     await handoff.check_current()
-                dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids)
+                dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids, handoff=handoff)
                 # Share extraction progress even when judging must be retried.
                 if handoff is not None:
                     await handoff.schedule()

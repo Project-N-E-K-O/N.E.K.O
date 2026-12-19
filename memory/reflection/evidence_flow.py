@@ -68,6 +68,7 @@ class EvidenceFlowMixin:
 
     async def aapply_signal(
         self, lanlan_name: str, reflection_id: str, delta: dict, source: str,
+        *, commit=None,
     ) -> bool:
         """Mutate one reflection's evidence via EVT_REFLECTION_EVIDENCE_UPDATED.
 
@@ -78,13 +79,14 @@ class EvidenceFlowMixin:
         at a stale id; signals are best-effort).
         """
         from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
+        from memory.evidence import signal_target_lock
         if self._event_log is None:
             raise RuntimeError(
                 "[Reflection.aapply_signal] event_log 未注入；"
                 "ReflectionEngine() 构造时须传入 event_log"
             )
 
-        async with self._get_alock(lanlan_name):
+        async with signal_target_lock(self._get_alock(lanlan_name), defer_if_busy=commit is not None):
             reflections_full = await self._aload_reflections_full(lanlan_name)
             entry = self._find_reflection_in_list(reflections_full, reflection_id)
             if entry is None:
@@ -149,6 +151,7 @@ class EvidenceFlowMixin:
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,
+                **({'commit': commit} if commit is not None else {}),
             )
             return True
 

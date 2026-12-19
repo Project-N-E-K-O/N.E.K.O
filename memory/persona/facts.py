@@ -535,6 +535,7 @@ class FactsMixin:
     async def aapply_signal(
         self, name: str, entity_key: str, entry_id: str,
         delta: dict, source: str,
+        *, commit=None,
     ) -> bool:
         """Mutate an entry's evidence counters via EVT_PERSONA_EVIDENCE_UPDATED.
 
@@ -547,12 +548,13 @@ class FactsMixin:
         (unknown entry — migration marker case handled by caller).
         """
         from memory.event_log import EVT_PERSONA_EVIDENCE_UPDATED
+        from memory.evidence import signal_target_lock
         if self._event_log is None:
             raise RuntimeError(
                 "[Persona.aapply_signal] event_log 未注入；PersonaManager() 构造时须传入 event_log"
             )
 
-        async with self._get_alock(name):
+        async with signal_target_lock(self._get_alock(name), defer_if_busy=commit is not None):
             persona = await self._aensure_persona_locked(name)
             section = persona.get(entity_key)
             if not isinstance(section, dict):
@@ -616,6 +618,7 @@ class FactsMixin:
                 sync_load_view=_sync_load,
                 sync_mutate_view=_sync_mutate,
                 sync_save_view=_sync_save,
+                **({'commit': commit} if commit is not None else {}),
             )
             return True
 
