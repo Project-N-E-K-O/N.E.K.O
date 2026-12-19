@@ -122,5 +122,5 @@ def capture(turn: expression.Turn) -> Offer | None:
     interval = desk.timer.interval() if timed else None
     return Offer(
         options, f"mode={desk.mode or 'default'} timer={phase}", apply, slots=slots,
-        focus=timed, event=("timer", interval.revision) if interval else None,
+        focus=timed, event=("timer", interval.revision) if interval else None, target=(desk.revision,), bound=current,
     )

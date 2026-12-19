@@ -103,6 +103,7 @@ class Bookmark:
 
     def __init__(self, desk, text):
         self.body = text
+        self.identity = object()
         self.session = getattr(desk.owner.manager, "session", None)
         self._expires = desk.clock() + _LIFETIME
         self._expiry = asyncio.get_running_loop().call_later(_LIFETIME, self.close)

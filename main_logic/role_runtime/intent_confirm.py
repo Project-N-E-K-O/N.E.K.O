@@ -45,6 +45,7 @@ class _Question:
         self.deadline = loop.time() + CARD_SECONDS
         self.choice = loop.create_future()
         self.delivered = False
+        self.observe = None
 
     def same_target(self):
         manager = self.turn.owner.manager
@@ -95,7 +96,7 @@ class _Inbox:
             self.interrupt()
 
 
-async def ask(turn: Turn, question: str, *, on_decline=None) -> bool:
+async def ask(turn: Turn, question: str, *, observe=None) -> bool:
     """Wait in the existing background task. A click is not an execution receipt."""
     owner = turn.owner
     manager = owner.manager
@@ -120,6 +121,9 @@ async def ask(turn: Turn, question: str, *, on_decline=None) -> bool:
         if remaining <= 0 or inbox.pending is not card or not card.same_target():
             return False
         card.delivered = True
+        card.observe = observe
+        if observe is not None:
+            observe("sent", card.deadline)
         await asyncio.wait((card.choice,), timeout=remaining)
         choice = card.choice.result() if card.choice.done() and inbox.pending is card else None
     except Exception:
@@ -127,6 +131,12 @@ async def ask(turn: Turn, question: str, *, on_decline=None) -> bool:
         return False
     finally:
         _open.pop(card.task_id, None)
+        # Only an immediately following input can interrupt a sent question
+        # and still refer to it. Do not erase the next turn's own notice.
+        if (card.observe is not None and turn.revision == owner.input_revision
+                and (not card.choice.done() or card.choice.result() is False)):
+            card.observe(None, card.deadline)
+        card.observe = None
         if inbox.pending is card:
             inbox.interrupt()
         # A delayed close names only this question, never the next one.
@@ -135,8 +145,6 @@ async def ask(turn: Turn, question: str, *, on_decline=None) -> bool:
                 await card.controller.send_json(card.frame(closed=True))
     if not card.same_target():
         return False
-    if choice == "no" and on_decline is not None:
-        on_decline()
     return choice == "yes"
 
 
@@ -171,6 +179,11 @@ def answer(task_id: str, payload: dict, managers) -> bool | None:
     affirmative = choice == "yes" and plain and not extra
     # A declined, delivered question can focus the next input. Cancellation,
     # timeout and malformed responses are never evidence of an interaction.
-    card.choice.set_result(choice if plain and not extra and choice in ("yes", "no") else None)
+    decision = choice if plain and not extra and choice in ("yes", "no") else None
+    card.choice.set_result(decision)
+    # The next input can interrupt the close frame. Record the actual answer
+    # synchronously, and never carry an affirmative or invalid answer forward.
+    if card.observe is not None:
+        card.observe("declined" if decision == "no" else None, card.deadline)
     # Never show a qualified or malformed Yes as accepted.
     return affirmative or choice == "no"

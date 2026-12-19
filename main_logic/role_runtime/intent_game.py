@@ -206,4 +206,5 @@ def capture(turn) -> Offer | None:
     scene = guess.scene if game == "drawing_guess" and guess else None
     shown = games.handbook.shown
     event = ("game", activation, game, scene, last is not None, shown[0] if shown else None)
-    return Offer(options, context, apply, slots=slots, focus=True, event=event)
+    return Offer(options, context, apply, slots=slots, focus=True, event=event, target=event,
+                 bound=lambda: current() and games.handbook.shown is shown and games.guess is guess)

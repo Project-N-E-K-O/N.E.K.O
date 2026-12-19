@@ -183,4 +183,13 @@ def capture(turn: Turn) -> Offer | None:
 
     # shown_cover requires a delivered card in the immediately preceding turn.
     event = (turn.revision - 1,) if "life_feedback" in options else None
-    return Offer(options, context, apply, slots=slots, focus=event is not None, event=event)
+    version = studio.preference_version
+    target = (mode, version, event) if not studio.writing else None
+
+    def bound():
+        return (turn.owner.component("life") is studio and studio.desk.mode == mode
+                and studio.preference_version is version and not studio.writing
+                and (sample is None or studio.shown_cover(turn) is sample))
+
+    return Offer(options, context, apply, slots=slots, focus=event is not None, event=event,
+                 target=target, bound=bound if target is not None else None)

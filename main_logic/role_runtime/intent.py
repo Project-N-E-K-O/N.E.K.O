@@ -21,3 +21,8 @@ class Offer:
     # (a stable version or identifier, never user text) supplies an opportunity.
     focus: bool = field(default=False, kw_only=True)
     event: tuple | None = field(default=None, kw_only=True)
+    # Local comparison only. A new version invalidates references to an older
+    # question but is not by itself a reason to spend another request.
+    target: tuple | None = field(default=None, kw_only=True, repr=False)
+    # Check the live object during this turn without retaining its closure in a receipt.
+    bound: Callable[[], bool] | None = field(default=None, kw_only=True, repr=False)
