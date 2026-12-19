@@ -111,7 +111,7 @@ def _put_cached_i18n_bundle(bundle_file: Path, version: tuple[int, int], payload
 # Plugins/backends push to /ui-api/push; frontend pages connect to /ui-api/events for immediate updates.
 _sse_clients: dict[str, list[asyncio.Queue]] = {}
 _sse_clients_lock = asyncio.Lock()
-# Maximum per-client queue buffer (slow/blocked clients cannot grow it indefinitely); discard new messages when full.
+# Maximum per-client queue buffer (slow/blocked clients cannot grow it indefinitely); the oldest one is dropped when full.
 _SSE_QUEUE_MAX = 100
 # Push body limit (bytes): 1MB, enough for neko avatar chat overlays while bounding memory from malicious local chunked requests.
 _PUSH_MAX_BODY = 1024 * 1024
@@ -298,7 +298,7 @@ async def _await_action_or_disconnect(
 async def _get_plugin_static_dir(plugin_id: str) -> Path | None:
     """Get the plugin's static-file directory.
     
-    Return it only after the plugin explicitly calls register_static_ui().
+    Either registered with register_static_ui() or inferred from a static/index.html.
     
     Args:
         plugin_id: Plugin ID

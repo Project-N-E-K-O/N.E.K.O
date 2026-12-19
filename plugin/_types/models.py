@@ -166,7 +166,7 @@ class HealthCheckResponse(BaseModel):
 # Models related to plugin-pushed messages — v2 schema: plugin/sdk/shared/core/push_message_schema.py
 # Deprecated fields (message_type / description / content / binary_data / binary_url /
 # mime / delivery / reply / unsafe / fast_mode）
-# Removed in v0.9 (see docs/changelog). The model no longer performs strict validation; host-side
+# Will be removed in a later release (see docs/changelog). The model no longer performs strict validation; host-side
 # translate_push_message + proactive_bridge are the single authoritative translation and dispatch path.
 
 
@@ -174,7 +174,7 @@ class PluginPushMessageRequest(BaseModel):
     """Plugin-pushed message request (v2 + v1 compatibility).
 
     v2 fields: visibility / ai_behavior / parts.
-    v1 fields (deprecated, removed in v0.9): message_type / content /
+    v1 fields (deprecated, to be removed): message_type / content /
     binary_data / binary_url / mime / description / delivery / reply / unsafe /
     fast_mode. Both sets of fields coexist for compatibility with older callers; authoritative translation is in
     ``plugin.sdk.shared.core.push_message_schema``。
@@ -195,7 +195,7 @@ class PluginPushMessageRequest(BaseModel):
     ai_behavior: Optional[str] = Field(default=None, description="LLM 行为：respond | read | blind")
     parts: Optional[List[Dict[str, Any]]] = Field(default=None, description="OpenAI 风格内容 parts 列表")
 
-    # v1 legacy (deprecated, removed in v0.9)
+    # v1 legacy (deprecated, to be removed)
     message_type: Optional[str] = Field(default=None, description="DEPRECATED: 旧的消息类型 discriminator")
     description: Optional[str] = Field(default=None, description="DEPRECATED")
     content: Optional[str] = Field(default=None, description="DEPRECATED: 用 parts=[{'type':'text',...}]")

@@ -1381,8 +1381,8 @@ class PluginContext:
         """Push a message from a plugin to the host.
 
         The v2 (canonical) parameters are ``visibility`` (list of
-        ``"chat"`` / ``"hud"`` channels where the user sees the parts
-        verbatim), ``ai_behavior`` (one of ``"respond"`` / ``"read"`` /
+        ``"chat"`` / ``"hud"`` channels where the user sees the parts),
+        ``ai_behavior`` (one of ``"respond"`` / ``"read"`` /
         ``"blind"``), and ``parts`` (ordered list of content parts).
         See :mod:`plugin.sdk.shared.core.push_message_schema` for the full
         schema and example part shapes.
@@ -1390,8 +1390,8 @@ class PluginContext:
         All other parameters (``message_type``, ``content``, ``binary_data``,
         ``binary_url``, ``mime``, ``delivery``, ``reply``, ``description``,
         ``unsafe``, ``fast_mode``) are deprecated.  They still work for the
-        deprecation window but emit ``DeprecationWarning`` and are scheduled
-        for removal in v0.9 (see ``docs/changelog``).
+        deprecation window but emit ``DeprecationWarning`` and will be
+        removed in a later release (see ``docs/changelog``).
 
         The returned ``submitted`` flag only reports whether the SDK's
         authoritative local submission path accepted responsibility for the
@@ -1483,7 +1483,7 @@ class PluginContext:
         #   2. ``metadata["description"]`` (already-migrated v2 callers
         #      that moved the label there during the migration)
         #   3. empty string (native v2 callers that never set a label)
-        # TODO(v0.9): drop this field, the kwarg, the metadata fallback,
+        # TODO(push_message v1 removal): drop this field, the kwarg, the metadata fallback,
         # and the query_service fallback together; new callers should put
         # any human label in ``metadata`` if they want it surfaced.
         if isinstance(description, str):

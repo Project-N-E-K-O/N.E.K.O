@@ -143,7 +143,9 @@ def handle_release_check(args: argparse.Namespace) -> int:
             issues.extend(
                 _diagnose_market_release(
                     plugin_dir,
-                    repository_root=repository_root,
+                    # origin is read from the plugin's own checkout under the
+                    # built-in root too: that is where the tutorial puts it.
+                    repository_root=repository_root or _own_checkout(plugin_dir),
                     plugin_id=source.plugin_id,
                     version=source.version,
                     github_repository=getattr(args, "_release_repository", None),
@@ -229,13 +231,18 @@ def _repository_root(plugin_dir: Path, defaults: CliDefaults) -> Path | None:
     return None if root == defaults.repo_root.resolve() else root
 
 
+def _own_checkout(plugin_dir: Path) -> Path | None:
+    """The plugin directory when it is a git checkout of its own, as init leaves it."""
+    toplevel = git_output(plugin_dir, "rev-parse", "--show-toplevel")
+    return plugin_dir if toplevel and Path(toplevel).resolve() == plugin_dir.resolve() else None
+
+
 def _link_scan_ignored_paths(plugin_dir: Path, defaults: CliDefaults) -> list[str] | None:
     """Read ignored paths only from a plugin checkout, never the host repository."""
     if _is_builtin_source_plugin_dir(plugin_dir, defaults):
         # A nested checkout can identify local dependencies even though the
         # built-in root skips repository readiness checks for CI mounts.
-        toplevel = git_output(plugin_dir, "rev-parse", "--show-toplevel")
-        if not toplevel or Path(toplevel).resolve() != plugin_dir.resolve():
+        if _own_checkout(plugin_dir) is None:
             return []
     elif _repository_root(plugin_dir, defaults) is None:
         return []

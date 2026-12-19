@@ -1309,7 +1309,7 @@ class DemoPlugin:
         assert path == "__init__.py"
         assert line.isdigit()
         assert "migrate to" in detail
-        assert "before removal in v0.9" in detail
+        assert "will be removed in a later release" in detail
         assert "已弃用" in detail
         assert "非推奨" in detail
 
@@ -2903,9 +2903,6 @@ def test_advanced_scaffold_with_github_actions_uses_ruff_clean_imports(
                 "lifecycle",
                 "entry_point",
                 "timer",
-                "message",
-                "store",
-                "settings",
             ],
             create_github_actions=True,
         ),
@@ -2920,20 +2917,16 @@ def test_advanced_scaffold_with_github_actions_uses_ruff_clean_imports(
 from plugin.sdk.plugin import (
     NekoPluginBase,
     Ok,
-    PluginSettings,
-    PluginStore,
     lifecycle,
-    message,
     neko_plugin,
     plugin_entry,
     timer_interval,
 )
 '''
     )
-    assert "    class Settings(PluginSettings):\n        pass\n" in plugin_source
 
 
-def test_advanced_scaffold_always_generates_async_lifecycle_timer_and_message_handlers(
+def test_advanced_scaffold_always_generates_async_lifecycle_and_timer_handlers(
     tmp_path: Path,
 ) -> None:
     target_dir = tmp_path / "async_default_demo"
@@ -2944,7 +2937,6 @@ def test_advanced_scaffold_always_generates_async_lifecycle_timer_and_message_ha
                 "lifecycle",
                 "entry_point",
                 "timer",
-                "message",
             ],
             create_github_actions=True,
         ),
@@ -2956,11 +2948,9 @@ def test_advanced_scaffold_always_generates_async_lifecycle_timer_and_message_ha
     assert "    async def on_startup(self, **_):" in plugin_source
     assert "    async def on_shutdown(self, **_):" in plugin_source
     assert "    async def heartbeat(self, **_):" in plugin_source
-    assert "    async def handle_message(self, text: str = \"\", **_):" in plugin_source
     assert "\n    def on_startup(" not in plugin_source
     assert "\n    def on_shutdown(" not in plugin_source
     assert "\n    def heartbeat(" not in plugin_source
-    assert "\n    def handle_message(" not in plugin_source
 
     issues = validate_plugin_dir(target_dir, strict=True)
     assert not [msg for level, msg in issues if level == "error"], issues
@@ -4466,3 +4456,94 @@ def test_validate_plugin_dir_supports_isolation_in_plugin_and_runtime_tables(
         assert any("[plugin].isolation" in msg for msg in bad_errors), bad_errors
         assert any("[plugin_runtime].isolation" in msg for msg in bad_errors), bad_errors
 
+@pytest.mark.parametrize("table, complaint", [
+    ('default_action = "entry"\nentry_id = "hello"\nmotif = "cat-bell"\n', None),
+    ('default_action = "entry"\n', "toolbar.entry_id is required"),
+    ('default_action = "anything"\n', "[plugin.toolbar].default_action"),
+    ('colour = "red"\n', "[plugin.toolbar].colour"),
+])
+def test_check_knows_the_toolbar_table_and_says_what_the_host_would_drop(tmp_path: Path, table, complaint) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    manifest = plugin_dir / "plugin.toml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + f"\n[plugin.toolbar]\n{table}", encoding="utf-8",
+    )
+    said = [(level, msg) for level, msg in validate_plugin_dir(plugin_dir) if "toolbar" in msg]
+    assert [level for level, _msg in said] == ([] if complaint is None else ["error"])
+    assert complaint is None or complaint in said[0][1]
+
+
+@pytest.mark.parametrize("decorator, refused", [
+    ('@plugin_entry(id="late")', True),
+    ('@llm_tool(name="late")', True),
+    ('@lifecycle(id="startup")', True),
+    ('@lifecycle(id="unfreeze")', True),
+    # These two may be plain functions.
+    ('@lifecycle(id="shutdown")', False),
+    ('@lifecycle(id="can_freeze")', False),
+    # What a decorator of the plugin's own returns cannot be told from the source.
+    ('@plugin_entry(id="late")\n@make_async', False),
+])
+def test_check_reports_a_handler_the_host_refuses_to_run(tmp_path: Path, decorator, refused) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    source = plugin_dir / "__init__.py"
+    before = source.read_text(encoding="utf-8")
+    for word, expected in (("def", refused), ("async def", False)):
+        source.write_text(
+            before + "\nfrom plugin.sdk.plugin import lifecycle, llm_tool, plugin_entry\n\n"
+            f"{decorator}\n{word} late(self):\n    return None\n",
+            encoding="utf-8",
+        )
+        said = [level for level, msg in validate_plugin_dir(plugin_dir) if "must decorate an async def" in msg]
+        assert said == (["error"] if expected else []), word
+
+
+@pytest.mark.parametrize("timeout, refused", [(300, False), (300.5, True)])
+def test_check_reports_a_tool_timeout_main_server_refuses(tmp_path: Path, timeout, refused) -> None:
+    from main_routers.tool_router import ToolRegisterRequest
+    from pydantic import ValidationError
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    source = plugin_dir / "__init__.py"
+    source.write_text(
+        source.read_text(encoding="utf-8") + "\nfrom plugin.sdk.plugin import llm_tool\n\n"
+        f'@llm_tool(name="slow", timeout={timeout})\nasync def slow(self):\n    return None\n',
+        encoding="utf-8",
+    )
+    said = [level for level, msg in validate_plugin_dir(plugin_dir) if "@llm_tool timeout" in msg]
+    assert said == (["error"] if refused else [])
+    # The bound is main_server's.
+    request = {"name": "slow", "callback_url": "http://127.0.0.1/x", "timeout_seconds": timeout}
+    if refused:
+        with pytest.raises(ValidationError):
+            ToolRegisterRequest(**request)
+    else:
+        ToolRegisterRequest(**request)
+
+
+def test_market_check_reads_origin_of_a_plugin_in_the_builtin_root(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """init puts the plugin, with a repository of its own, where git checks are skipped."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    for name in ("GITHUB_REPOSITORY", "GITHUB_REF_NAME", "GITHUB_REF_TYPE"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "neko"
+    monkeypatch.setattr(neko_plugin_cli, "resolve_default_paths", lambda: CliDefaults(
+        root / "plugin", root / "target", root / "plugin/plugins", root / "profiles",
+    ))
+    plugin_dir = root / "plugin" / "plugins" / "builtin_demo"
+    assert neko_plugin_cli.main(["init", "builtin_demo", "--output", str(plugin_dir)]) == 0
+    check = ["check", "-r", "--market-release", "--skip-tests", "builtin_demo"]
+    capsys.readouterr()
+
+    assert neko_plugin_cli.main(check) == 1
+    assert "git remote 'origin' is not configured for market release" in capsys.readouterr().err
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/alice/n.e.k.o_plugin_builtin_demo.git"],
+        cwd=plugin_dir, check=True, capture_output=True,
+    )
+    assert neko_plugin_cli.main(check) == 0
