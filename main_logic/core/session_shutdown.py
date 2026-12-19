@@ -477,7 +477,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
             try:
                 await host._close_owned_session(session)
             except Exception as exc:
-                logger.debug("[%s] %s: orphan close failed: %s", host.lanlan_name, stage, exc)
+                logger.debug("%s: orphan close failed: %s", stage, type(exc).__name__)
             try:
                 await asyncio.wait(
                     {listener}, timeout=getattr(host, "_core_voice_listener_cancel_timeout_s", 2.0),
@@ -539,7 +539,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
             try:
                 await host._close_owned_session(owner.session)
             except Exception as exc:
-                logger.debug("Final Swap Sequence: old session close failed: %s", exc)
+                logger.debug("Final Swap Sequence: old session close failed: %s", type(exc).__name__)
 
         try:
             if not still_current():
@@ -598,7 +598,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
         try:
             close_task.result()
         except Exception as exc:
-            logger.debug("Final Swap Sequence: %s close failed (ignored): %s", stage, exc)
+            logger.debug("Final Swap Sequence: %s close failed (ignored): %s", stage, type(exc).__name__)
 
     def finish_hot_swap(
         self, new_session, *, cancelled: bool, selected_extras: list, extra_callbacks: list,
@@ -827,7 +827,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
                 raise
             except Exception as exc:
                 record.handoff_error = exc
-                logger.exception("Session ASR teardown failed before handoff: %s", exc)
+                logger.error("Session ASR teardown failed before handoff: %s", type(exc).__name__)
                 # _close_independent_asr detaches manager-owned callbacks
                 # before awaiting provider cleanup. A post-detach cleanup
                 # error is reported to the current end request, but it must
@@ -841,7 +841,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
                     record.renewal_complete = True
                 except Exception as exc:
                     record.handoff_error = exc
-                    logger.exception("Session renewal failed during retirement")
+                    logger.error("Session renewal failed during retirement: %s", type(exc).__name__)
                 owns_state = host.session is None and host._session_generation == record.generation
         if owns_state and not record.stream_state_cleared:
             if record.was_active:
@@ -898,7 +898,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
                 record.memory_boundary_sent = True
             except Exception as exc:
                 record.handoff_error = exc
-                logger.exception("Session memory settlement failed during retirement")
+                logger.error("Session memory settlement failed during retirement: %s", type(exc).__name__)
         elif record.was_active and not callable(after_memory_settlement) and not record.memory_boundary_sent:
             host.sync_message_queue.put(host._session_end_message())
             record.memory_boundary_sent = True
@@ -910,7 +910,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
                 record.departure_notified = True
             except Exception as exc:
                 record.handoff_error = exc
-                logger.exception("Session departure notification failed")
+                logger.error("Session departure notification failed: %s", type(exc).__name__)
 
     async def retire_session_resources_owned(
         self, record: Retirement, *, by_server, reset_starting_count, after_memory_settlement,

@@ -77,7 +77,7 @@ def _schedule_memory_retry(
             try:
                 await recover()
             except Exception as exc:
-                logger.warning("工坊角色记忆状态恢复重试失败: %s", exc)
+                logger.warning("工坊角色记忆状态恢复重试失败: %s", type(exc).__name__)
                 delay = min(delay * 2, _RESUME_RETRY_MAX_DELAY_SECONDS)
                 continue
             return
