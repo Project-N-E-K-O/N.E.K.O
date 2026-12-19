@@ -480,6 +480,25 @@ def test_known_failure_is_reported_when_annotations_cannot_be_read(error):
     assert created["labels"] == ["main-red"]
 
 
+def test_one_unreadable_job_does_not_hide_the_timeout_of_another():
+    current = _run(5, "cancelled", "2026-01-05T00:00:00Z")
+    jobs = [_job(97, "unreadable", "cancelled"), _job(98, "electron", "cancelled")]
+    gh = FakeGitHub(current, _history(current), failed_jobs=jobs)
+    gh.annotations = {98: TIMED_OUT}
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/97/" in path:
+            raise RuntimeError("HTTP 502")
+        return original(path)
+
+    gh.get = broken_annotations
+    assert mr.hit_time_limit(gh, current) is True
+    gh.annotations = {98: SUPERSEDED}
+    with pytest.raises(RuntimeError):  # unknown must not read as "not a timeout"
+        mr.hit_time_limit(gh, current)
+
+
 def test_late_green_run_still_reports_a_newer_failure_below_an_unexplained_cancellation():
     current = _run(5, "success", "2026-01-05T00:00:00Z")
     failed = _run(8, "failure", "2026-01-08T00:00:00Z", sha="c" * 40)

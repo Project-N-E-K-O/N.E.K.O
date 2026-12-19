@@ -391,7 +391,17 @@ def job_timeout(gh: GitHub, job: dict) -> str | None:
 
 
 def hit_time_limit(gh: GitHub, run: dict) -> bool:
-    return any(job_timeout(gh, job) for job in run_jobs(gh, run))
+    """Whether any job timed out; raises only if none is known to have and some job's reason cannot be read."""
+    error: Exception | None = None
+    for job in run_jobs(gh, run):
+        try:
+            if job_timeout(gh, job):
+                return True
+        except (RuntimeError, OSError) as exc:
+            error = exc
+    if error is not None:
+        raise error
+    return False
 
 
 def mark_timeouts(gh: GitHub, run: dict, runs: list[dict]) -> list[int]:
