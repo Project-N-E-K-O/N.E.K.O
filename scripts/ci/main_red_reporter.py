@@ -394,30 +394,32 @@ def hit_time_limit(gh: GitHub, run: dict) -> bool:
     return any(job_timeout(gh, job) for job in run_jobs(gh, run))
 
 
-def mark_timeouts(gh: GitHub, run: dict, runs: list[dict]) -> None:
+def mark_timeouts(gh: GitHub, run: dict, runs: list[dict]) -> list[int]:
     """Turn the conclusion of the newest run after ``run`` into "timed_out" if a timeout is what cancelled it.
 
     Stops at the newest run that is decisive already: what main looked like
-    before that does not change the report, so older runs cost no requests. When
-    a newer run's reason cannot be read, a failed ``run`` is still reported (it
-    is known to be red), but a green one raises: it would close the issue
-    although that newer run may have timed out.
+    before that does not change the report, so older runs cost no requests.
+
+    Returns the ids of the runs passed on the way whose reason could not be
+    read. Each may be a timeout newer than everything decisive, so a known
+    failure can still be reported, but nothing may be called green again.
     """
+    unexplained: list[int] = []
     for other in sorted(runs, key=_order, reverse=True):
         if _order(other) <= _order(run) or other.get("conclusion") in DECISIVE:
-            return
+            break
         if other.get("conclusion") != "cancelled":
             continue
         try:
             timed_out = hit_time_limit(gh, other)
         except (RuntimeError, OSError) as exc:
-            if run.get("conclusion") == "success":
-                raise
             print(f"warning: could not tell why run {other['id']} was cancelled: {exc}", file=sys.stderr)
+            unexplained.append(other["id"])
             continue
         if timed_out:
             other["conclusion"] = "timed_out"
-            return
+            break
+    return unexplained
 
 
 def collect_failure(gh: GitHub, run: dict, runs: list[dict]) -> FailureReport:
@@ -507,7 +509,7 @@ def run_reporter(
     if run.get("conclusion") not in DECISIVE:
         return [f"skip: conclusion is {run.get('conclusion')!r}"]
     runs = run_history(gh, run)
-    mark_timeouts(gh, run, runs)
+    unexplained = mark_timeouts(gh, run, runs)
     newer = newer_decisive_run(run, runs)
     if newer is not None:
         if check_newer:
@@ -527,6 +529,9 @@ def run_reporter(
     if run["conclusion"] == "success":
         if issue is None:
             return [f"noop: {name} is green and no issue is open"]
+        if unexplained:
+            # Fail instead of skipping, so that the report can be re-run.
+            raise RuntimeError(f"not closing issue #{issue['number']}: newer runs {unexplained} may have timed out")
         actions.append(f"comment and close issue #{issue['number']}")
         if not dry_run:
             gh.call("POST", f"/repos/{repo}/issues/{issue['number']}/comments", {"body": render_recovery(name, run)})

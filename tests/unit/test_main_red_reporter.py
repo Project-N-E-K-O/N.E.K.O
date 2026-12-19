@@ -480,6 +480,25 @@ def test_known_failure_is_reported_when_annotations_cannot_be_read(error):
     assert created["labels"] == ["main-red"]
 
 
+def test_late_green_run_still_reports_a_newer_failure_below_an_unexplained_cancellation():
+    current = _run(5, "success", "2026-01-05T00:00:00Z")
+    failed = _run(8, "failure", "2026-01-08T00:00:00Z", sha="c" * 40)
+    unexplained = _run(9, "cancelled", "2026-01-09T00:00:00Z")
+    gh = FakeGitHub(current, [unexplained, failed, *_history(current)])
+    gh.jobs_by_run = {8: [_job(99, "full", "failure")], 9: [_job(98, "electron", "cancelled")]}
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/98/" in path:
+            raise RuntimeError("HTTP 502")
+        return original(path)
+
+    gh.get = broken_annotations
+    mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    created = next(w[2] for w in gh.writes if w[1] == f"/repos/{REPO}/issues")
+    assert mr.run_marker(failed) in created["body"]
+
+
 def test_green_run_closes_nothing_when_a_newer_cancellation_cannot_be_explained():
     current = _run(5, "success", "2026-01-05T00:00:00Z")
     newer = _run(9, "cancelled", "2026-01-09T00:00:00Z")
@@ -493,7 +512,7 @@ def test_green_run_closes_nothing_when_a_newer_cancellation_cannot_be_explained(
         return original(path)
 
     gh.get = broken_annotations
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="not closing issue #8"):
         mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
     assert gh.writes == []
 
