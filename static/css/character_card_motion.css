@@ -1,0 +1,406 @@
+/* =====================================================================
+   角色卡的动效：卡面的光、跟手倾斜、换主角时的那一段
+   ---------------------------------------------------------------------
+   和 static/js/character_card_manager/card-motion.js 一对。颜色、时长都从样式库的变量来，两套主题不另写选择器；
+   --ccm-day 晴窗 1、星辉 0，和贴纸用同一个量分。减少动效时全部不播。
+   一条总规矩：光是卡这件东西自己的（卡面的高光、烫箔的牌框、落座那一下），不往页面上泼。
+   窗口的背景、标题栏都静着（见下面第 1 节）。
+   ===================================================================== */
+
+/* 光打在卡面的哪儿：0 到 1，卡的左上到右下。鼠标在卡上时由脚本写，落座时由动画带着走一遍 */
+@property --ccm-px { syntax: "<number>"; inherits: true; initial-value: .5; }
+@property --ccm-py { syntax: "<number>"; inherits: true; initial-value: .5; }
+
+/* ---------- 1. 背景和标题栏静下来 ---------- */
+body.character-card-manager-page { --nk-glass-breathe: none; }
+.character-card-manager-page > .nk-page-header { --nk-title-fx: none; }
+
+/* ---------- 2. 卡面上的光 ---------- */
+/* 照实体闪卡的样子做，五层，从下到上：
+   .card-foil    镭射膜的颜色。只在高光周围显出来，用颜色减淡叠：深色的头发、线稿不沾色，不会像上一版那样在脸上抹一道彩条
+   .card-pearl   珠光：高光外圈落在浅色上的一点彩
+   .card-glare   高光本身：一团白光跟着指针走，叠加模式，亮而不蒙雾
+   .card-glitter 碎闪：只有高光照到的那一小片亮起来，手一动就换一批
+   .card-shine   一道斜着扫过去的反光（平时主角卡隔几秒一次、落座一次），盖在牌框上面 */
+.chara-cards-grid {
+  --ccm-day: clamp(0, calc(var(--nk-refract-opacity, 0) / .78), 1);
+  --ccm-move-t: calc(var(--nk-t-slow) * .55 + 520ms);
+  --ccm-move-ease: cubic-bezier(.5, 0, .12, 1);
+  --ccm-land: calc(var(--ccm-move-t) * .89);   /* 落座的时刻，和脚本里的 CARD_LANDING_AT 一致 */
+  --ccm-glitter: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Cdefs%3E%3Cpath id='s' d='M0-1Q.15-.15 1 0Q.15.15 0 1Q-.15.15-1 0Q-.15-.15 0-1Z'/%3E%3C/defs%3E%3Cuse href='%23s' transform='translate(14 18)scale(6)'/%3E%3Cuse href='%23s' transform='translate(52 10)scale(3)'/%3E%3Cuse href='%23s' transform='translate(86 26)scale(8)'/%3E%3Cuse href='%23s' transform='translate(36 44)scale(4)'/%3E%3Cuse href='%23s' transform='translate(70 56)scale(5)'/%3E%3Cuse href='%23s' transform='translate(12 70)scale(4)'/%3E%3Cuse href='%23s' transform='translate(46 84)scale(8)'/%3E%3Cuse href='%23s' transform='translate(92 88)scale(4)'/%3E%3Ccircle cx='28' cy='6' r='1.2'/%3E%3Ccircle cx='66' cy='32' r='1.2'/%3E%3Ccircle cx='22' cy='54' r='1.4'/%3E%3Ccircle cx='96' cy='54' r='1.2'/%3E%3Ccircle cx='74' cy='78' r='1.2'/%3E%3Ccircle cx='28' cy='96' r='1.2'/%3E%3C/svg%3E");
+  /* 镭射膜的三个颜色：跟主题走（晴窗青、粉、淡紫的珠光；星辉金、粉金、紫）。压暗了再减淡，亮部才不会烧成一片白 */
+  --ccm-holo-a: color-mix(in srgb, var(--nk-lit-a) 34%, #000);
+  --ccm-holo-b: color-mix(in srgb, var(--nk-pink) 30%, #000);
+  --ccm-holo-c: color-mix(in srgb, color-mix(in srgb, var(--nk-line-strong) 70%, var(--nk-pink)) 30%, #000);
+  /* 珠光的三个颜色：粉、蓝、紫。不用金，印在脸上像气色不好 */
+  --ccm-pearl-a: color-mix(in srgb, var(--nk-pink) 34%, #fff);
+  --ccm-pearl-b: color-mix(in srgb, var(--nk-line-strong) 34%, #fff);
+  --ccm-pearl-c: color-mix(in srgb, color-mix(in srgb, var(--nk-line-strong) 50%, var(--nk-pink)) 34%, #fff);
+}
+
+.card-foil,
+.card-pearl,
+.card-glare,
+.card-glitter {
+  --ccm-at: calc(var(--ccm-px) * 100%) calc(var(--ccm-py) * 100%);
+  position: absolute;
+  inset: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--nk-t-base) var(--nk-ease);
+}
+
+.card-foil {
+  background:
+    repeating-linear-gradient(118deg,
+      var(--ccm-holo-a) 0, var(--ccm-holo-b) 12%, var(--ccm-holo-c) 24%, var(--ccm-holo-a) 36%)
+    calc(var(--ccm-px) * 100%) calc(var(--ccm-py) * 100%) / 240% 240%;
+  -webkit-mask: radial-gradient(farthest-corner circle at var(--ccm-at), #000 8%, rgb(0 0 0 / .4) 38%, transparent 72%);
+          mask: radial-gradient(farthest-corner circle at var(--ccm-at), #000 8%, rgb(0 0 0 / .4) 38%, transparent 72%);
+  mix-blend-mode: color-dodge;
+}
+
+/* 珠光：高光外面一圈淡淡的彩，落在浅色的地方（白裙子、浅底）。正片叠底，深色上看不出来，和上面那层正好一深一浅分着管 */
+.card-pearl {
+  background:
+    repeating-linear-gradient(118deg, var(--ccm-pearl-a) 0, var(--ccm-pearl-b) 15%, var(--ccm-pearl-c) 30%, var(--ccm-pearl-a) 45%)
+    calc(100% - var(--ccm-px) * 100%) calc(100% - var(--ccm-py) * 100%) / 300% 300%;
+  -webkit-mask: radial-gradient(farthest-corner circle at var(--ccm-at), transparent 6%, #000 30%, rgb(0 0 0 / .5) 52%, transparent 78%);
+          mask: radial-gradient(farthest-corner circle at var(--ccm-at), transparent 6%, #000 30%, rgb(0 0 0 / .5) 52%, transparent 78%);
+  mix-blend-mode: multiply;
+}
+
+.card-glare {
+  background: radial-gradient(farthest-corner circle at var(--ccm-at),
+    rgb(255 255 255 / .9), rgb(255 255 255 / .34) 20%, transparent 58%);
+  mix-blend-mode: overlay;
+}
+
+.card-glitter {
+  background: #fff;
+  -webkit-mask: var(--ccm-glitter) 0 0 / 78px, radial-gradient(farthest-corner circle at var(--ccm-at), #000 5%, transparent 27%);
+          mask: var(--ccm-glitter) 0 0 / 78px, radial-gradient(farthest-corner circle at var(--ccm-at), #000 5%, transparent 27%);
+  -webkit-mask-composite: source-in;
+          mask-composite: intersect;
+}
+
+/* 扫过去的那道反光：一宽一细两道硬边白光，中间留一条缝，像镜面上划过去的光 */
+.card-shine {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.card-shine::before {
+  content: "";
+  position: absolute;
+  top: -30%;
+  left: 0;
+  width: 46%;
+  height: 160%;
+  rotate: 20deg;
+  translate: -150% 0;
+  background: linear-gradient(90deg,
+    transparent, rgb(255 255 255 / calc(.3 + var(--ccm-day) * .26)) 46%, rgb(255 255 255 / calc(.38 + var(--ccm-day) * .3)) 60%, transparent 60.5%,
+    transparent 72%, rgb(255 255 255 / calc(.3 + var(--ccm-day) * .26)) 72.5% 80%, transparent 80.5%);
+}
+
+/* 鼠标刚移上来时样式库那道斜光（.card-avatar::before，在 character_card_manager.css）：收窄，星辉里也给一点亮度 */
+.card-avatar::before {
+  width: 30%;
+  translate: calc(var(--nk-sheen) * 560% - 180%) 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / calc(.2 + var(--ccm-day, 0) * .2)), transparent);
+}
+
+/* 主角卡的牌框是烫箔的：线、珠、菱用点亮的那两个颜色，倾斜时箔上的亮处跟着走 */
+.chara-card-item.active .card-frame::after {
+  background: var(--ccm-foil-line) calc(var(--ccm-px) * 100%) 0 / 200% 100%;
+}
+
+/* ---------- 3. 鼠标移上去 ---------- */
+.card-avatar {
+  transition: transform var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chara-card-item:hover > .card-avatar {
+    z-index: 1;
+    transform: perspective(700px) rotateX(calc((.5 - var(--ccm-py)) * 13deg)) rotateY(calc((var(--ccm-px) - .5) * 15deg)) scale(1.03);
+    transition-duration: 140ms;
+    transition-timing-function: linear;
+    box-shadow:
+      calc((.5 - var(--ccm-px)) * 14px) calc(12px + (.5 - var(--ccm-py)) * 10px) 24px -6px rgb(12 20 60 / calc(.42 - var(--ccm-day) * .2));
+  }
+
+  .has-lead-room .chara-card-item.active:hover > .card-avatar {
+    transform: perspective(1400px) rotateX(calc((.5 - var(--ccm-py)) * 7deg)) rotateY(calc((var(--ccm-px) - .5) * 9deg)) scale(1.012);
+  }
+
+  .chara-card-item:hover .card-foil { opacity: calc(.62 + var(--ccm-day) * .14); }
+  .chara-card-item:hover .card-pearl { opacity: .55; }
+  .chara-card-item:hover .card-glare { opacity: calc(.7 - var(--ccm-day) * .08); }
+  .chara-card-item:hover .card-glitter { opacity: .9; }
+
+  /* ---------- 4. 平时只有主角卡隔几秒划过一道反光 ---------- */
+  .chara-card-item.active:not(:hover, .is-crowned, .is-resizing) .card-shine::before {
+    animation: chara-shine-idle 6.4s cubic-bezier(.4, 0, .3, 1) 2.2s infinite backwards;
+  }
+}
+
+@keyframes chara-shine-idle {
+  0% { translate: -150% 0; }
+  17%, 100% { translate: 340% 0; }
+}
+
+@keyframes chara-shine-pass {
+  from { translate: -150% 0; }
+  to { translate: 340% 0; }
+}
+
+/* ---------- 5. 卡片挪位置（moveCharaCards） ---------- */
+/* 从原来的位置滑过去，周围的让位。换当前角色时，两位主角边走边变大、变小：卡面、牌框、字都按当时的大小重新排，线不变粗，
+   也没有两张图叠着的重影，所以这里动了宽高（只有这两张，而且已经离开网格，不牵动别的卡）。飞向主角位的那张在最上面。
+   姿态：先被拎起来（放大一点、往回仰一下），沿一条微微上拱的线过去，身子只侧一点点；到位时略微冲过头再坐稳。
+   上一版侧身三十多度，大卡看着像一扇门在转，画也歪得认不出，所以收到十度以内 */
+.chara-cards-grid.is-rearranging {
+  perspective: 1600px;
+  perspective-origin: 50% 320px;
+  animation: chara-cards-settle var(--ccm-move-t);   /* 挪着的时候不收点击：鼠标底下会换成别的卡，连着点的第二下不能切到别人 */
+}
+
+/* 让位的：一张接一张动起来，身子跟着歪一下 */
+.chara-card-item.is-moving {
+  animation:
+    chara-card-slide calc(var(--ccm-move-t) * .86) var(--ccm-move-ease) calc(var(--ccm-turn, 0) * var(--ccm-move-t) * .03) backwards,
+    chara-card-yield calc(var(--ccm-move-t) * .86) ease-in-out calc(var(--ccm-turn, 0) * var(--ccm-move-t) * .03) backwards;
+}
+
+.chara-cards-grid > .chara-card-item.is-resizing {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  max-height: none;
+  background: linear-gradient(var(--ccm-card-fill), var(--ccm-card-fill)), var(--nk-glass-ice);   /* 从别的卡上面经过，底下垫一层不透的 */
+  animation:
+    chara-card-resize var(--ccm-move-t) var(--ccm-move-ease) both,
+    chara-card-yield var(--ccm-move-t) ease-in-out both;
+}
+
+/* 飞向主角位的：离桌面远了，影子又深又散；外面一圈点亮色的细边 */
+.chara-cards-grid > .chara-card-item.is-resizing.active {
+  z-index: 3;
+  animation-name: chara-card-resize, chara-card-fly;
+  animation-timing-function: var(--ccm-move-ease), linear;
+  box-shadow:
+    0 0 0 1px var(--nk-lit-a),
+    0 34px 54px -14px rgb(10 18 56 / calc(.6 - var(--ccm-day) * .28)),
+    0 0 22px color-mix(in srgb, var(--nk-lit-a) calc(34% - var(--ccm-day) * 10%), transparent);
+}
+
+.chara-cards-grid > .chara-card-item.is-crowned {
+  z-index: 3;
+}
+
+.chara-card-item.is-resizing > .card-avatar {
+  flex: 1 1 0;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+/* 按钮行：当上主角的收起来，让出主角位的长出来 */
+.chara-card-item.is-resizing > .card-actions-row {
+  flex: none;
+  box-sizing: border-box;
+  overflow: hidden;
+  animation: chara-card-row var(--ccm-move-t) var(--ccm-move-ease) both;
+}
+
+.chara-card-item.is-resizing > .card-actions-row.is-leaving {
+  animation-name: chara-card-row-leave;
+  animation-duration: calc(var(--ccm-move-t) * .6);
+}
+
+@keyframes chara-cards-settle {
+  from, to { pointer-events: none; }
+}
+
+@keyframes chara-card-slide {
+  from { translate: var(--ccm-from); }
+}
+
+@keyframes chara-card-yield {
+  40% { transform: rotateY(calc(var(--ccm-lean, 0) * 7deg)) rotateZ(calc(var(--ccm-lean, 0) * 1.2deg)) scale(.965); }
+}
+
+@keyframes chara-card-resize {
+  from { translate: var(--ccm-from); width: var(--ccm-from-w); height: var(--ccm-from-h); }
+  to { translate: var(--ccm-to); width: var(--ccm-to-w); height: var(--ccm-to-h); }
+}
+
+@keyframes chara-card-fly {
+  0% { transform: none; animation-timing-function: cubic-bezier(.2, .7, .3, 1); }
+  14% { transform: translateY(-6px) rotateZ(calc(var(--ccm-lean, 0) * -1.6deg)) scale(1.09); animation-timing-function: ease-in-out; }
+  48% { transform: translateY(-22px) rotateY(calc(var(--ccm-lean, 0) * 9deg)) rotateZ(calc(var(--ccm-lean, 0) * 2.4deg)) scale(1.07); animation-timing-function: cubic-bezier(.5, 0, .7, .6); }
+  86% { transform: scale(.985); animation-timing-function: cubic-bezier(.2, .8, .3, 1); }
+  94% { transform: scale(1.008); animation-timing-function: ease-out; }
+  100% { transform: none; }
+}
+
+@keyframes chara-card-row {
+  from { height: 0; margin-top: -8px; padding-top: 0; border-top-color: transparent; opacity: 0; }
+  to { height: 36px; margin-top: 0; }
+}
+
+@keyframes chara-card-row-leave {
+  from { height: 36px; margin-top: 0; }
+  60% { opacity: 0; }
+  to { height: 0; margin-top: -8px; padding-top: 0; border-top-color: transparent; opacity: 0; }
+}
+
+/* ---------- 6. 新的主角落座（crownCharaCard） ---------- */
+/* 落座那一下全在卡身上和卡边一小圈以内，光从星冠那儿来：星冠「叮」地亮出一道横着的细光，牌框跟着点着、往里透一圈，
+   两圈光环贴着卡边荡出去，高光带着镭射色从左上扫到右下，边上迸几颗小星。脸始终看得清：卡面不过曝、不蒙色。
+   两层舞台：一层垫在卡后面（只有一团贴着卡边的柔光），一层盖在最上面。超出的裁掉，不撑出滚动条 */
+.card-stage {
+  position: absolute;
+  inset: -120px -120px 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.chara-cards-grid.is-crowning { isolation: isolate; }
+
+.card-stage.is-back { z-index: -1; }
+.card-stage.is-front { z-index: 5; }
+
+.card-bloom,
+.card-ring,
+.card-flare {
+  position: absolute;
+  opacity: 0;
+}
+
+/* 卡后面的柔光：贴着卡边一圈，往外四十来像素就没了 */
+.card-bloom {
+  border-radius: calc(var(--nk-r-ctl) + 6px);
+  box-shadow:
+    0 0 26px 6px color-mix(in srgb, var(--nk-lit-a) calc(70% - var(--ccm-day) * 25%), transparent),
+    0 0 64px 18px color-mix(in srgb, var(--nk-lit-b) calc(38% + var(--ccm-day) * 14%), transparent);
+  animation: chara-bloom calc(var(--nk-t-glow) + 300ms) cubic-bezier(.2, .7, .3, 1) calc(var(--ccm-land) - 60ms) both;
+}
+
+/* 光环：贴着卡边亮起来，往外荡开一点就散。两圈，后一圈细、慢半拍 */
+.card-ring {
+  border-radius: var(--nk-r-ctl);
+  box-shadow:
+    0 0 0 2.5px color-mix(in srgb, var(--nk-lit-a) calc(60% + var(--ccm-day) * 40%), #fff),
+    0 0 0 5px color-mix(in srgb, var(--nk-lit-b) 70%, transparent),
+    0 0 20px 5px color-mix(in srgb, var(--nk-lit-a) calc(60% - var(--ccm-day) * 28%), transparent);
+  animation: chara-ring 620ms cubic-bezier(.15, .7, .3, 1) var(--ccm-land) both;
+}
+
+.card-ring + .card-ring {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--nk-lit-b) 85%, #fff);
+  animation-duration: 820ms;
+  animation-delay: calc(var(--ccm-land) + 110ms);
+}
+
+/* 星冠亮出的那道光：横着一条细长的、竖着一条短的，中间一团光心。画在卡的顶边上，不盖脸也不碰旁边的卡 */
+.card-flare {
+  height: 150px;
+  margin-top: -75px;
+  --ccm-flare: color-mix(in srgb, var(--nk-lit-a) calc(60% + var(--ccm-day) * 40%), #fff);
+  background:
+    radial-gradient(closest-side, #fff, color-mix(in srgb, var(--ccm-flare) 70%, transparent) 45%, transparent) 50% 50% / 100% 3px no-repeat,
+    radial-gradient(closest-side, color-mix(in srgb, var(--ccm-flare) 60%, transparent), transparent) 50% 50% / 78% 14px no-repeat,
+    radial-gradient(closest-side, #fff, color-mix(in srgb, var(--ccm-flare) 80%, transparent) 40%, transparent) 50% 50% / 4px 100% no-repeat,
+    radial-gradient(closest-side, #fff 12%, color-mix(in srgb, var(--ccm-flare) 55%, transparent) 34%, transparent) 50% 50% / 84px 84px no-repeat;
+  animation: chara-flare 760ms cubic-bezier(.15, .75, .3, 1) var(--ccm-land) both;
+}
+
+@keyframes chara-bloom {
+  from { opacity: 0; transform: scale(.97); }
+  16% { opacity: 1; }
+  to { opacity: 0; transform: scale(1.02); }
+}
+
+/* 牌框点着：卡面四边往里透一圈光，中间不动 */
+@keyframes chara-edge-flare {
+  from { opacity: 0; }
+  18% { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes chara-ring {
+  from { opacity: 0; transform: scale(.992); }
+  14% { opacity: 1; }
+  to { opacity: 0; transform: scale(1.06, 1.042); }
+}
+
+@keyframes chara-flare {
+  from { opacity: 0; transform: scale(.1, .3); }
+  22% { opacity: 1; transform: scale(1); }
+  45% { opacity: .9; transform: scale(1.04, .8); }
+  to { opacity: 0; transform: scale(1.16, .2); }
+}
+
+/* 小星：位置和走法由脚本给（scatterCardSparks），这里只有样子。用裁切画星，不用蒙版：二十几颗一起动，蒙版要多出一倍的层 */
+.card-stage > i {
+  position: absolute;
+  background: #fff;
+  clip-path: polygon(50% 0, 54% 40%, 60% 46%, 100% 50%, 60% 54%, 54% 60%, 50% 100%, 46% 60%, 40% 54%, 0 50%, 40% 46%, 46% 40%);
+  filter: drop-shadow(0 0 2px var(--nk-lit-a));
+}
+
+.card-stage > i:nth-of-type(3n + 1) { background: var(--nk-lit-a); }
+.card-stage > i:nth-of-type(5n + 2) { background: var(--nk-lit-b); }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 落座：高光带着镭射色和碎闪，从左上走到右下 */
+  .is-crowned > .card-avatar {
+    animation: chara-light-pass calc(var(--nk-t-glow) * .85) cubic-bezier(.35, 0, .3, 1) calc(var(--ccm-land) + 60ms) both;
+  }
+
+  .is-crowned :is(.card-foil, .card-glare, .card-glitter) {
+    animation: chara-light-show calc(var(--nk-t-glow) * .85) linear calc(var(--ccm-land) + 60ms) both;
+  }
+
+  .is-crowned .card-shine::before {
+    animation: chara-shine-pass calc(var(--nk-t-glow) * .8) cubic-bezier(.4, 0, .3, 1) calc(var(--ccm-land) + 120ms) both;
+  }
+
+  .is-crowned > .card-avatar::after {
+    box-shadow:
+      inset 0 0 0 2px var(--nk-lit-a),
+      inset 0 0 26px 4px color-mix(in srgb, var(--nk-lit-a) calc(90% - var(--ccm-day) * 35%), transparent),
+      inset 0 0 90px 10px color-mix(in srgb, var(--nk-lit-b) 55%, transparent);
+    animation: chara-edge-flare calc(var(--nk-t-glow) * .7) cubic-bezier(.2, .6, .3, 1) calc(var(--ccm-land) - 40ms) both;
+  }
+
+  /* 星冠落座时才戴上 */
+  .is-crowned > .card-crown {
+    animation: chara-crown-on var(--nk-t-slow) cubic-bezier(.2, .7, .2, 1) calc(var(--ccm-land) + 80ms) backwards;
+  }
+
+  .is-crowned > .card-crown::before {
+    animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) calc(var(--ccm-land) + 140ms) both;
+  }
+}
+
+@keyframes chara-light-pass {
+  from { --ccm-px: -.15; --ccm-py: .05; }
+  to { --ccm-px: 1.15; --ccm-py: .95; }
+}
+
+@keyframes chara-light-show {
+  0%, 100% { opacity: 0; }
+  14%, 74% { opacity: .62; }
+}
+
+@keyframes chara-crown-on {
+  from { opacity: 0; scale: .2; }
+}

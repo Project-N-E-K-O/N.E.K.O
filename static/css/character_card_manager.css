@@ -235,11 +235,8 @@ body.nk-standalone-page.character-card-manager-page {
   text-align: center;
 }
 
+/* 还没选角色：同一个 3:4 的框，里面是一张等她入镜的空相片（empty-photo.js）。和选了以后的封面一样大，下面的东西不跳 */
 .character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) {
-  aspect-ratio: auto;
-  min-height: 84px;
-  max-height: none;
-  padding: 14px 12px;
   background: color-mix(in srgb, var(--nk-surface-sunken) 46%, transparent);
   border: 1px dashed var(--nk-line);
   box-shadow: none;
@@ -250,8 +247,8 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) .cover-placeholder {
-  position: static;
-  inset: auto;
+  flex-direction: column;
+  gap: var(--nk-s-2);
   padding: 0;
 }
 
@@ -572,15 +569,144 @@ body.nk-standalone-page.character-card-manager-page {
 
 /* ---------- 5. 角色卡网格视图与列表视图（高密度紧凑画廊） ---------- */
 .chara-cards-container {
+  container: chara-cards / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--nk-s-4);
 }
 
 .chara-cards-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 14px;
+}
+
+/* 主角位：当前角色的卡占两列两行，卡面跟着长高。
+   538px 正好放得下三列（170 × 3 加两道 14 的缝），再窄就回到一张一格；剩下的高度太矮时（has-lead-room 由脚本量）也一样。
+   窗口矮的时候大卡收到正好整张看得见（--ccm-lead-room），比旁边两行矮出来的那截，滚动时由它自己跟着走、不露空 */
+@container chara-cards (min-width: 538px) {
+  .has-lead-room .chara-cards-grid {
+    align-items: start;
+  }
+
+  .has-lead-room .chara-card-item.active {
+    position: sticky;
+    top: var(--nk-s-4);
+    grid-column: span 2;
+    grid-row: span 2;
+    align-self: stretch;
+    max-height: var(--ccm-lead-room);
+  }
+
+  .has-lead-room .chara-card-item.active > .card-avatar {
+    flex-shrink: 1;
+    min-height: 0;
+  }
+
+  /* 卡面被裁矮时留住上半截，脸在那儿 */
+  .has-lead-room .chara-card-item.active .card-face-img {
+    object-position: 50% 20%;
+  }
+
+  /* 大卡的牌框比小卡厚一档：外细里粗两道线，四角一颗星、往两边各伸一片细叶，左右和底边正中一颗菱（顶边正中是星冠）。画法和小卡那套一样（见下面 .card-frame） */
+  .has-lead-room .chara-card-item.active .card-frame {
+    --ccm-frame-mat: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='11.5'/%3E%3Crect y='100%25' width='100%25' height='11.5' transform='translate(0 -11.5)'/%3E%3Crect width='11.5' height='100%25'/%3E%3Crect x='100%25' width='11.5' height='100%25' transform='translate(-11.5)'/%3E%3Ccircle cx='11' cy='11' r='17'/%3E%3Ccircle cx='100%25' cy='11' r='17' transform='translate(-11)'/%3E%3Ccircle cx='11' cy='100%25' r='17' transform='translate(0 -11)'/%3E%3Ccircle cx='100%25' cy='100%25' r='17' transform='translate(-11 -11)'/%3E%3C/svg%3E");
+    --ccm-frame-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cstyle%3Esvg svg%7Boverflow:visible%7D.t%7Bwidth:calc(100%25 - 56px)%7D.h%7Bwidth:calc(50%25 - 38px)%7D.v%7Bheight:calc(50%25 - 38px)%7D.o%7Bwidth:calc(100%25 - 22px)%7D.p%7Bheight:calc(100%25 - 22px)%7D%3C/style%3E%3Cdefs%3E%3Cg id='c'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.7' d='M28 11A17 17 0 0 1 11 28'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='.8' d='M11 4.4H9A4.6 4.6 0 0 0 4.4 9V11'/%3E%3Cpath d='M14.4 5.8Q15.5 13.3 23 14.4 15.5 15.5 14.4 23 13.3 15.5 5.8 14.4 13.3 13.3 14.4 5.8Z'/%3E%3Cpath d='M27 7.7Q44 5.2 72 7.7 44 10.2 27 7.7ZM7.7 27Q5.2 44 7.7 72 10.2 44 7.7 27Z'/%3E%3Ccircle cx='77' cy='7.7' r='1.2'/%3E%3Ccircle cx='7.7' cy='77' r='1.2'/%3E%3C/g%3E%3Cg id='m'%3E%3Cpath d='M0 2.2L5.4 7.7 0 13.2-5.4 7.7Z'/%3E%3Cpath d='M9 7.7Q18 5.4 34 7.7 18 10 9 7.7ZM-9 7.7Q-18 5.4-34 7.7-18 10-9 7.7Z'/%3E%3C/g%3E%3C/defs%3E%3Crect class='t' x='28' y='10.2' height='1.7'/%3E%3Crect class='h' x='28' y='100%25' height='1.7' transform='translate(0 -11.9)'/%3E%3Crect class='h' x='50%25' y='100%25' height='1.7' transform='translate(10 -11.9)'/%3E%3Crect class='v' x='10.2' y='28' width='1.7'/%3E%3Crect class='v' x='10.2' y='50%25' width='1.7' transform='translate(0 10)'/%3E%3Crect class='v' x='100%25' y='28' width='1.7' transform='translate(-11.9)'/%3E%3Crect class='v' x='100%25' y='50%25' width='1.7' transform='translate(-11.9 10)'/%3E%3Crect class='o' x='11' y='4' height='.8'/%3E%3Crect class='o' x='11' y='100%25' height='.8' transform='translate(0 -4.8)'/%3E%3Crect class='p' x='4' y='11' width='.8'/%3E%3Crect class='p' x='100%25' y='11' width='.8' transform='translate(-4.8)'/%3E%3Cuse href='%23c'/%3E%3Csvg x='100%25'%3E%3Cuse href='%23c' transform='scale(-1 1)'/%3E%3C/svg%3E%3Csvg y='100%25'%3E%3Cuse href='%23c' transform='scale(1 -1)'/%3E%3C/svg%3E%3Csvg x='100%25' y='100%25'%3E%3Cuse href='%23c' transform='scale(-1 -1)'/%3E%3C/svg%3E%3Csvg x='50%25' y='100%25'%3E%3Cuse href='%23m' transform='scale(1 -1)'/%3E%3C/svg%3E%3Csvg y='50%25'%3E%3Cuse href='%23m' transform='rotate(-90)'/%3E%3C/svg%3E%3Csvg x='100%25' y='50%25'%3E%3Cuse href='%23m' transform='rotate(90)'/%3E%3C/svg%3E%3C/svg%3E");
+  }
+
+  /* 卡纸：晴窗是珠光纸（蓝、粉、白来回），星辉只在深靛里透一点金 */
+  .has-lead-room .chara-card-item.active .card-frame::before {
+    --ccm-mat-a: color-mix(in srgb, var(--nk-lit-a) calc(7% + var(--ccm-day) * 14%), var(--nk-surface-solid));
+    --ccm-mat-b: color-mix(in srgb, var(--nk-lit-b) calc(4% + var(--ccm-day) * 24%), var(--nk-surface-solid));
+    background: linear-gradient(135deg,
+      var(--ccm-mat-a), var(--ccm-mat-b) 34%, var(--nk-surface-solid) 52%, var(--ccm-mat-b) 70%, var(--ccm-mat-a));
+  }
+
+  .has-lead-room .chara-card-item.active .card-avatar > .card-face-img {
+    inset: 11px;
+    width: calc(100% - 22px);
+    height: calc(100% - 22px);
+  }
+
+  /* 外边一圈烫箔的边，和牌框的线是同一种箔 */
+  .has-lead-room .chara-card-item.active::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    padding: 2px;
+    border-radius: inherit;
+    background: var(--ccm-foil-line);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+            mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+            mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  /* 铭牌：名字放大居中，两边各一道渐隐的细线收在一颗星上，「当前」在名字底下 */
+  .has-lead-room .chara-card-item.active .card-header-row {
+    display: grid;
+    grid-template-columns: minmax(28px, 1fr) minmax(0, auto) minmax(28px, 1fr);
+    align-items: center;
+    gap: 1px 12px;
+    padding: 2px 6px 3px;
+  }
+
+  .has-lead-room .chara-card-item.active .card-header-row::before,
+  .has-lead-room .chara-card-item.active .card-header-row::after {
+    content: "";
+    grid-row: 1;
+    grid-column: 1;
+    height: 11px;
+    background: var(--ccm-foil-line);
+    -webkit-mask: linear-gradient(90deg, transparent, #000) 0 50% / calc(100% - 16px) 1.2px no-repeat, var(--nk-star-mask) 100% 50% / 11px 11px no-repeat;
+            mask: linear-gradient(90deg, transparent, #000) 0 50% / calc(100% - 16px) 1.2px no-repeat, var(--nk-star-mask) 100% 50% / 11px 11px no-repeat;
+  }
+
+  .has-lead-room .chara-card-item.active .card-header-row::after {
+    grid-column: 3;
+    transform: scaleX(-1);
+  }
+
+  .has-lead-room .chara-card-item.active .card-name {
+    grid-row: 1;
+    grid-column: 2;
+    font: var(--nk-fw-title-strong) var(--nk-fs-xl)/1.3 var(--nk-font-display);
+    letter-spacing: var(--nk-type-card-track);
+    padding-inline-start: var(--nk-type-card-track);   /* 字距加在每个字后面，前面补一份才真居中 */
+  }
+
+  .has-lead-room .chara-card-item.active .card-badge {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: center;
+    height: 18px;
+    background: none;
+  }
+
+  .has-lead-room .chara-card-item.active > .card-crown {
+    --ccm-crown-d: 24px;
+    --ccm-crown-side: 10px;
+    --ccm-crown-w: 54px;
+  }
+
+  .has-lead-room .chara-card-item.active .card-avatar-placeholder {
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+  }
+
+  .has-lead-room .chara-card-item.active .card-avatar-placeholder > .nk-sticker {
+    --nk-sticker-w: 184px;
+  }
+
+  /* 大卡上的按钮（切换没成功时的重试、浏览器里的「在新窗口打开」）不跟着卡片拉宽 */
+  .has-lead-room .chara-card-item.active .card-action-btn:not(.is-leaving > *) {
+    flex: 0 0 auto;
+    align-self: flex-end;
+    min-width: 160px;
+    margin-inline-start: auto;
+  }
 }
 
 .chara-card-item {
@@ -590,8 +716,9 @@ body.nk-standalone-page.character-card-manager-page {
   gap: 8px;
   padding: 9px;
   border-radius: var(--nk-r-ctl);
+  --ccm-card-fill: var(--nk-card);
   border: 1px solid var(--nk-card-edge);
-  background: var(--nk-card);
+  background: var(--ccm-card-fill);
   box-shadow: var(--nk-card-shadow);
   color: var(--nk-ink);
   transition:
@@ -607,8 +734,14 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .chara-card-item.active {
+  --ccm-card-fill: color-mix(in srgb, var(--nk-card) 86%, var(--nk-primary-soft));
+  /* 烫箔：点亮的那两个颜色来回渐变，中间夹两道反白。主角卡的牌框、外边、铭牌都是它。星辉里粉少一点，以金为主 */
+  --ccm-foil-b: color-mix(in srgb, var(--nk-lit-b) calc(40% + var(--ccm-day) * 60%), var(--nk-lit-a));
+  --ccm-foil-hi: color-mix(in srgb, var(--nk-lit-a) 30%, #fff);
+  --ccm-foil-line: linear-gradient(118deg,
+    var(--nk-lit-a), var(--ccm-foil-b) 22%, var(--ccm-foil-hi) 36%, var(--nk-lit-a) 50%,
+    var(--ccm-foil-b) 72%, var(--ccm-foil-hi) 86%, var(--nk-lit-a));
   border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-card) 86%, var(--nk-primary-soft));
   box-shadow: var(--nk-lit-glow), var(--nk-card-shadow);
 }
 
@@ -672,11 +805,147 @@ body.nk-standalone-page.character-card-manager-page {
   overflow: hidden;
 }
 
+/* 还没设卡面的：星辉里中间透一点靛光，不是一块死黑；晴窗不变 */
+.chara-cards-grid .card-avatar {
+  background:
+    radial-gradient(85% 70% at 50% 44%, color-mix(in srgb, var(--nk-line-strong) calc(30% - var(--ccm-day, 1) * 30%), transparent), transparent),
+    var(--nk-surface-sunken);
+}
+
+/* 当前角色的卡没有底下那一行按钮，省出来的高度给卡面 */
+.chara-card-item.active > .card-avatar {
+  flex: 1 0 auto;
+}
+
 .card-face-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+/* 图放在牌框的里沿以内，不垫到卡纸底下去：用户自己做的卡面，画到最边上的东西不会被卡纸盖掉。图也不参与这一格有多高 */
+.card-avatar > .card-face-img {
+  position: absolute;
+  inset: 6px;
+  width: calc(100% - 12px);
+  height: calc(100% - 12px);
+}
+
+/* 牌框：卡面四周一圈卡纸，四角是内凹的圆口、角里一颗小珠，顶边底边正中各一颗小菱。
+   两张蒙版：一张是卡纸，一张是线、珠、菱。图里四个角各按自己那个角定位，四条边按百分比拉长，所以卡片多宽多高都对得上，
+   不跟着缩放。颜色不在图里，是这两层的底色。卡纸宽 6.5px，线压在它的里沿上 */
+.card-frame {
+  --ccm-frame-mat: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='7'/%3E%3Crect y='100%25' width='100%25' height='7' transform='translate(0 -7)'/%3E%3Crect width='7' height='100%25'/%3E%3Crect x='100%25' width='7' height='100%25' transform='translate(-7)'/%3E%3Ccircle cx='6.5' cy='6.5' r='9'/%3E%3Ccircle cx='100%25' cy='6.5' r='9' transform='translate(-6.5)'/%3E%3Ccircle cx='6.5' cy='100%25' r='9' transform='translate(0 -6.5)'/%3E%3Ccircle cx='100%25' cy='100%25' r='9' transform='translate(-6.5 -6.5)'/%3E%3C/svg%3E");
+  --ccm-frame-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cstyle%3Esvg svg%7Boverflow:visible%7D.a%7Bfill:none;stroke:%23000;stroke-width:1.2%7D.h%7Bwidth:calc(50%25 - 23px)%7D.v%7Bheight:calc(100%25 - 31px)%7D%3C/style%3E%3Cg opacity='.8'%3E%3Crect class='h' x='15.5' y='6' height='1'/%3E%3Crect class='h' x='50%25' y='6' height='1' transform='translate(7.5)'/%3E%3Crect class='h' x='15.5' y='100%25' height='1' transform='translate(0 -7)'/%3E%3Crect class='h' x='50%25' y='100%25' height='1' transform='translate(7.5 -7)'/%3E%3Crect class='v' x='6' y='15.5' width='1'/%3E%3Crect class='v' x='100%25' y='15.5' width='1' transform='translate(-7)'/%3E%3Cpath class='a' d='M15.5 6.5A9 9 0 0 1 6.5 15.5'/%3E%3Csvg x='100%25'%3E%3Cpath class='a' d='M-15.5 6.5A9 9 0 0 0-6.5 15.5'/%3E%3C/svg%3E%3Csvg y='100%25'%3E%3Cpath class='a' d='M15.5-6.5A9 9 0 0 0 6.5-15.5'/%3E%3C/svg%3E%3Csvg x='100%25' y='100%25'%3E%3Cpath class='a' d='M-15.5-6.5A9 9 0 0 1-6.5-15.5'/%3E%3C/svg%3E%3C/g%3E%3Ccircle cx='9.9' cy='9.9' r='1.6'/%3E%3Ccircle cx='100%25' cy='9.9' r='1.6' transform='translate(-9.9)'/%3E%3Ccircle cx='9.9' cy='100%25' r='1.6' transform='translate(0 -9.9)'/%3E%3Ccircle cx='100%25' cy='100%25' r='1.6' transform='translate(-9.9 -9.9)'/%3E%3Csvg x='50%25'%3E%3Cpath d='M0 3.3L3.2 6.5 0 9.7-3.2 6.5Z'/%3E%3C/svg%3E%3Csvg x='50%25' y='100%25'%3E%3Cpath d='M0-3.3L3.2-6.5 0-9.7-3.2-6.5Z'/%3E%3C/svg%3E%3C/svg%3E");
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.card-frame::before,
+.card-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.card-frame::before {
+  background: var(--nk-surface-solid);
+  -webkit-mask: var(--ccm-frame-mat) 0 0 / 100% 100% no-repeat;
+          mask: var(--ccm-frame-mat) 0 0 / 100% 100% no-repeat;
+}
+
+.card-frame::after {
+  background: var(--nk-line-strong);
+  -webkit-mask: var(--ccm-frame-line) 0 0 / 100% 100% no-repeat;
+          mask: var(--ccm-frame-line) 0 0 / 100% 100% no-repeat;
+}
+
+/* 当前角色：卡纸染一点主色，线、珠、菱换成主色 */
+.chara-card-item.active .card-frame::before {
+  background: color-mix(in srgb, var(--nk-primary) 14%, var(--nk-surface-solid));
+}
+
+.chara-card-item.active .card-frame::after {
+  background: var(--nk-primary);
+}
+
+/* 星冠：三颗星骑在当前那张卡的顶边正中，中间大、两边小而低。和点亮的东西角上的星同一个画法（晴窗粉，星辉金） */
+.card-crown {
+  --ccm-crown-d: 18px;
+  --ccm-crown-side: 8px;
+  --ccm-crown-w: 40px;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 2;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim));
+}
+
+.card-crown::before,
+.card-crown::after {
+  content: "";
+  position: absolute;
+  background: var(--nk-star-corner);
+}
+
+.card-crown::before {
+  inset: calc(var(--ccm-crown-d) / -2);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+.card-crown::after {
+  top: calc(2px - var(--ccm-crown-side) / 2);
+  left: calc(var(--ccm-crown-w) / -2);
+  width: var(--ccm-crown-w);
+  height: var(--ccm-crown-side);
+  -webkit-mask: var(--nk-star-mask) left / contain no-repeat, var(--nk-star-mask) right / contain no-repeat;
+          mask: var(--nk-star-mask) left / contain no-repeat, var(--nk-star-mask) right / contain no-repeat;
+}
+
+/* 鼠标移到卡上的那一下。晴窗：一道斜光从左到右扫过卡面（多亮、走多久用样式库 nk-sheen 的量，星辉里它的亮度是 0）；
+   星辉：卡面里沿亮起一圈金线再收（--nk-shell-fx 是 nk-edge-ignite），当前那张的星冠迸一下。跟手倾斜和闪卡反光在 character_card_motion.css */
+.card-avatar::before,
+.card-avatar::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.card-avatar::before {
+  top: -30%;
+  left: 0;
+  width: 62%;
+  height: 160%;
+  rotate: 18deg;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / var(--nk-sheen-a, 0)), transparent);
+  translate: calc(var(--nk-sheen) * 400% - 130%) 0;
+}
+
+.card-avatar::after {
+  inset: 0;
+  border-radius: inherit;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chara-card-item:hover > .card-avatar::before {
+    animation: nk-sheen var(--nk-t-shell) cubic-bezier(.45, 0, .35, 1) both;
+  }
+
+  .chara-card-item:hover > .card-avatar::after {
+    animation: var(--nk-shell-fx, nk-sheen) var(--nk-t-shell) cubic-bezier(.45, 0, .35, 1) both;
+  }
+
+  .chara-card-item:hover > .card-crown::before {
+    animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+  }
 }
 
 .card-avatar-placeholder {

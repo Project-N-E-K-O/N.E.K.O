@@ -667,7 +667,8 @@
                     }
                 },
                 {
-                    element: '.chara-card-item:first-child .card-action-btn.switch-btn, .chara-list-item:first-child .list-action-btn.switch-btn',
+                    // 当前角色的卡排在第一张，上面没有「切换角色」：指到下一张
+                    element: '.chara-card-item:not(.active) .card-action-btn.switch-btn, .chara-list-item:not(.active) .list-action-btn.switch-btn',
                     popover: {
                         title: this.t('tutorial.chara_manager.step11.title', '切换猫娘'),
                         description: this.t('tutorial.chara_manager.step11.desc', '点击此按钮可以将这个猫娘设为当前活跃角色。切换后主页会使用该角色的形象和性格。')
