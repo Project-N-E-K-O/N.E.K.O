@@ -33,13 +33,14 @@ that works in both:
 A plugin always gets its own process when one of these is true:
 
 - `isolation = "dedicated"` is set in `[plugin]` or `[plugin_runtime]`. Set it for
-  long CPU work, for process-wide state, and for subprocesses with `asyncio`.
+  long CPU work and for process-wide state.
 - It has a `vendor/` folder, a `uv.lock`, or a `[plugin.service]`.
 - It contains compiled modules, or imports `ctypes` or `cffi`.
 - It changes `os.environ`, `sys.path`, `sys.modules`, `sys.stdout`, the working
   directory, or signal handlers.
 - It uses `exec`, `eval`, `compile`, or `__import__`, or calls
   `importlib.import_module` with a name that is not a literal string.
+- It uses `asyncio.create_subprocess_exec` or `asyncio.create_subprocess_shell`.
 - Its source cannot be scanned: a syntax error, over 200 Python files, or a file
   over 1 MiB.
 
@@ -70,7 +71,7 @@ not something to fix.
   `await asyncio.to_thread(blocking_fn, ...)`.
 - For a subprocess, use `await asyncio.to_thread(subprocess.run, [...], timeout=30)`.
   `asyncio.create_subprocess_exec` raises `NotImplementedError` in a shared
-  worker on Windows.
+  worker on Windows. If a library uses it, set `isolation = "dedicated"`.
 - On timeout the handler is cancelled. Let `CancelledError` propagate. Work in
   `asyncio.to_thread` keeps running, so give it its own deadline.
 - `Err(...)` and uncaught exceptions both reach the caller as a failed call.

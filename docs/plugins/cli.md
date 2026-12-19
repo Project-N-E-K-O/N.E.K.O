@@ -258,4 +258,4 @@ Then push the tag yourself, for example `git tag v0.1.0` and `git push origin v0
 
 `.github`, `.vscode` and `.gitignore` can be at the top of the repository. GitHub finds them there. A local `precheck` still reports them as missing in the plugin folder.
 
-A second optional input, `package-name`, gives the package another file name. `publish` does not find a package with another name, so release it in the same way.
+A second optional input, `package-name`, gives the package another file name. Write it right below `plugin-id` and `plugin-directory` as a plain value, without quotes or a comment. It also works for a plugin in its own repository: `publish` reads the name from `release.yml`.

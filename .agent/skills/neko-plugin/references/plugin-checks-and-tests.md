@@ -76,6 +76,5 @@ Write tests that need no running N.E.K.O:
   `plugin_id`, `logger = None`, `config_path`, and what else the code uses. First
   set `NEKO_STORAGE_SELECTED_ROOT` to `tmp_path` with `monkeypatch.setenv`, or
   the test writes to the plugin's real data folder.
-- In a checkout's built-in plugin folder and on GitHub, tests do not see
-  `vendor/`. If a tested module imports such a package, add
-  `<plugin_dir>/vendor` to `sys.path` in `tests/conftest.py`.
+- `check -r`, `precheck`, and GitHub put the plugin's own `vendor/` on the import
+  path. Plain `pytest` does not.

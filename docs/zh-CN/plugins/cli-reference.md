@@ -142,17 +142,7 @@ def test_empty_name_falls_back() -> None:
 - 用编造的数据，文件只写到 pytest 的 `tmp_path` 里。不要用真实的对话、真实的 API 密钥或线上服务。
 - 想测试用户拒绝某个权限后插件怎么做，见 [FakePermissions](./permissions#test-with-fakepermissions)。
 
-插件在 `plugin/plugins/` 里时，以及在 GitHub 上，测试都看不到 `vendor/` 里的包。如果要测的模块导入了其中的包，就加上这个文件：
-
-```python
-# tests/conftest.py
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor"))
-```
-
-之后 `check` 会对这个文件打印运行提示 `DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION`。不用理它：带 `vendor/` 的插件本来就有自己的独立进程。
+用 `check -r`、`precheck` 以及在 GitHub 上跑测试时，测试能导入插件自己 `vendor/` 里的包，和插件运行时一样。直接运行 `pytest` 则找不到它们，所以要测的模块用到这些包时，请用 `check -r`。
 
 ## 建议和运行提示 {#advisory-and-runtime-hints}
 
@@ -178,6 +168,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor"))
 | `DEV_IDLE_WAKEUP_HINT` | 插件有定时器或后台循环，N.E.K.O 判断不了它什么时候可以冻结 | 可以考虑加一个 [`can_freeze` 钩子](./decorators#sleep-and-wake-up) |
 | `DEV_BLOCKED_FROM_SHARED_VENDOR`、`_NATIVE`、`_SERVICE` | 插件自带了包、原生代码或本地服务，所以有[自己的独立进程](./runtime-model#where-your-plugin-runs) | 什么都不用做 |
 | `DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION`、`_DYNAMIC_EXEC` | 同上，原因是它改了整个进程的状态（`os.environ`、`sys.path`、`os.chdir`），或者运行了动态代码 | 能去掉就去掉这些代码 |
+| `DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS` | 同上，原因是它用 `asyncio.create_subprocess_exec` 或 `_shell` 启动程序 | 可以的话改用 `asyncio.to_thread(subprocess.run, ...)` |
 
 如果插件在[共享进程](./runtime-model#where-your-plugin-runs)里运行，**开发者中心 > 运行与租户**还会显示两种提示：异步代码里的阻塞调用，以及停止后遗留的线程。插件工坊里的项目有自己的独立进程，所以不会出现这两种。
 

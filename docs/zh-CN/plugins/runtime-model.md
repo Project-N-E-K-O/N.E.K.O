@@ -57,6 +57,7 @@ class DiaryPlugin(NekoPluginBase):
 - 有[本地 HTTP 服务](./static-ui#local-http-service)。
 - 改动了整个进程共用的状态：`os.environ`、`sys.path`、`sys.modules`、`sys.stdout`、工作目录或信号处理函数。只读不改没关系。
 - 用了 `exec`、`eval`、`compile`（`re.compile` 不算）或 `__import__`，或者调用 `importlib.import_module` 时，模块名不是直接写出来的字符串。
+- 用了 `asyncio.create_subprocess_exec` 或 `asyncio.create_subprocess_shell`。
 - 源码没法检查：有语法错误、Python 文件超过 200 个，或者有文件超过 1 MiB。
 
 除了语法错误，这些都不算毛病，只是会多占些内存。如果是你的文件或代码造成的，`neko-plugin check` [会告诉你](./cli-reference#advisory-and-runtime-hints)。用户也可以在**插件 > 运行与租户**里给任何插件单独分一个进程。
@@ -100,7 +101,7 @@ isolation = "dedicated"
 | 其他耗时的函数 | `await asyncio.to_thread(function, argument)` |
 
 - 交给 `asyncio.to_thread` 的函数没法取消。超时之后，它还会一直跑到自己返回，所以要给它单独设个时限。如果插件停止时它还在跑，你的 `shutdown` 钩子可能就不会运行。
-- 不要用 `asyncio.create_subprocess_exec` 和 `asyncio.create_subprocess_shell`。在 Windows 的共享进程里，它们会抛出 `NotImplementedError`。如果某个库非用它们不可，就设 `isolation = "dedicated"`。
+- 要启动别的程序，尽量用 `asyncio.to_thread(subprocess.run, ...)`。`asyncio.create_subprocess_exec` 和 `asyncio.create_subprocess_shell` 在 Windows 的共享进程里会抛出 `NotImplementedError`，所以用了它们的插件会有自己的进程。N.E.K.O 只看你自己的代码：如果是某个库在用，就设 `isolation = "dedicated"`。
 
 日志里出现这两条消息，说明循环被阻塞了：
 
@@ -323,6 +324,7 @@ idle_freeze_seconds = 300
 
 - **什么时候唤醒**：它的入口被调用时，另一个[需要它某个入口](./plugin-toml#plugin-dependency)的插件启动时，用户启动它时，或者到了它自己约好的时间。
 - **什么时候不会唤醒**：点击[聊天卡片](./chat-cards)上的按钮不会唤醒它。如果是用户把它停掉的，调用也不会让它启动。
+- **更新之后**：如果新版本多了不能等着的东西，比如聊天工具或面板，N.E.K.O 会在大约 10 秒内自动启动它。
 - **什么算空闲**：没有调用在运行，也没有新的调用进来。定时器、推送和后台任务都不算调用，所以拦不住冻结。如果你有这些东西，就加一个 [`can_freeze`](./decorators#sleep-and-wake-up) 钩子。它可以说「现在不行」，也可以要求在某个时间唤醒自己。
 
 唤醒就是一次完整的启动，所以第一次调用会慢一些。冻结时依次是：`can_freeze`（两次）、`freeze`、保存状态、`shutdown`。之后唤醒时依次是：`startup`、`unfreeze`。

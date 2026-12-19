@@ -7,7 +7,7 @@
 入口是 `lifecycle_service.create_plugin_host`：先解析生效配置，再问 `TenantPlanner.resolve_placement`，得到 `SharedPluginHost`（共享进程里的一员）或 `PluginProcessHost`（独立进程）。判定顺序固定：
 
 1. 总开关关掉 → 独立。环境变量 `NEKO_PLUGIN_SHARED_HOST_ENABLED` 优先于存下来的开关，默认开。
-2. 技术上不合格 → 独立，用户也不能强行放进共享。不合格的情形：工作台项目、`isolation = "dedicated"`（`[plugin]` 或 `[plugin_runtime]` 任一处）、带 `vendor/` 或 `uv.lock`、编译过的模块、`ctypes` / `cffi`、`[plugin.service]`、改进程全局状态、动态执行、扫描不完整（超过 200 个文件、单文件超过 1 MiB、语法错误）。
+2. 技术上不合格 → 独立，用户也不能强行放进共享。不合格的情形：工作台项目、`isolation = "dedicated"`（`[plugin]` 或 `[plugin_runtime]` 任一处）、带 `vendor/` 或 `uv.lock`、编译过的模块、`ctypes` / `cffi`、`[plugin.service]`、改进程全局状态、动态执行、用 asyncio 启动子进程（Windows 共享进程的 selector 循环不支持）、扫描不完整（超过 200 个文件、单文件超过 1 MiB、语法错误）。
 3. 用户手动指定的去向。
 4. 看门狗对这个版本的降级记录。
 5. 来源：内置进 `builtin_shared`（最多 16 个），市场进 `market_shared`（最多 12 个），手动安装和导入的默认独立。市场插件还要过信誉这一关（`tenant_planner.py` 的 `_evaluate_market_reputation`）：等级是 `restricted`、分数低于门槛，或 `shared_host_eligible` 为 `false` 的，也走独立。
@@ -40,6 +40,7 @@
 `lazy_activation_service.py`，完全 opt-in（`[plugin_runtime].activation = "on_demand"`，或用户在运行时页面改）。
 
 - 资格由 `is_lazy_standby_eligible` 判定。会主动找上门的能力一律排除：`@llm_tool`、`@custom_event`、`reply_tail.register`、Hosted UI 面板、`[plugin.service]`、适配器、工作台项目。入口没有带 `properties` 的静态参数结构也排除。
+- 已经在睡的插件升级后不再符合资格时，仍算待命、照样能被调用唤醒，直到定时巡检（默认 10 秒）把它启动；只试一次，失败不重试。
 - 唤醒点只有四处：`trigger_service`（`/runs`）、`dispatch_service`（跨插件调用）、依赖它的插件启动（`lifecycle_service`）、`wake_at` 到期。**Hosted UI 的 context 和 action 不会唤醒**，所以带面板的插件必须排除；想放开，先给 `ui_query_service` 加唤醒。
 - `can_freeze` 在冻结前会被问两次，所以作者那边的约定是「不许有副作用」。出错、超时、返回值类型不对都算否决。
 - 冻结会停掉这个插件，照常跑 `shutdown`。独立进程随之退出；共享进程里只卸载它自己，没有别的插件了才停进程，所以进程级的状态不一定清掉。恢复是一次完整的新启动；只有真的恢复了保存的状态才跑 `unfreeze`。

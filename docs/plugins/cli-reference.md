@@ -142,17 +142,7 @@ def test_empty_name_falls_back() -> None:
 - Use made-up data, and write files only to the `tmp_path` of pytest. Never use real conversations, real API keys or live services.
 - To test what your plugin does when a permission is refused, see [FakePermissions](./permissions#test-with-fakepermissions).
 
-Tests of a plugin in `plugin/plugins/`, and tests on GitHub, do not see the packages in `vendor/`. If a tested module imports one, add this file:
-
-```python
-# tests/conftest.py
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor"))
-```
-
-`check` then prints the runtime hint `DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION` for this file. Ignore it: a plugin with `vendor/` has its own process anyway.
+With `check -r`, with `precheck` and on GitHub, the tests can import the packages in your plugin's `vendor/`, as the running plugin does. Plain `pytest` does not find them, so use `check -r` if a tested module needs one.
 
 ## Advisory and runtime hints
 
@@ -178,6 +168,7 @@ Only `check` without `-r` prints these. They never make it fail. A runtime hint 
 | `DEV_IDLE_WAKEUP_HINT` | The plugin has a timer or a background loop, so N.E.K.O cannot tell when it may sleep | Consider a [`can_freeze` handler](./decorators#sleep-and-wake-up) |
 | `DEV_BLOCKED_FROM_SHARED_VENDOR`, `_NATIVE`, `_SERVICE` | The plugin gets [its own process](./runtime-model#where-your-plugin-runs), because it ships packages, native code or a local service | Nothing |
 | `DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION`, `_DYNAMIC_EXEC` | The same, because it changes process-wide state (`os.environ`, `sys.path`, `os.chdir`) or runs dynamic code | Remove that code if you can |
+| `DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS` | The same, because it starts programs with `asyncio.create_subprocess_exec` or `_shell` | Use `asyncio.to_thread(subprocess.run, ...)` if you can |
 
 If the plugin runs in a [shared worker](./runtime-model#where-your-plugin-runs), **Developer center > Runtime & tenants** shows two more: blocking calls in async code, and threads left behind after a stop. A Plugin forge project has its own process, so it never gets these two.
 

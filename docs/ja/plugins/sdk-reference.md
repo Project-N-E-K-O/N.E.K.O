@@ -216,18 +216,19 @@ forecast = result.value
 | `call_entry_json("plugin:entry", args=None, timeout=10.0)` | 上と同じ。ただし、dict でも `None` でもなければ `Err` |
 | `call_event("plugin:event_type:event_id", params=None, timeout=10.0)`、`call_event_json(...)` | [カスタムイベント](./decorators#custom-event)に対して、上の二つと同じことをします |
 | `call(plugin_id=, event_type=, event_id=, params=None, timeout=10.0)` | 上と同じ。三つの部分を別々に渡します |
-| `list(timeout=5.0)` | dict のリスト：`plugin_id`、`name`、`description`、`version`、`sdk_version`、`status` |
-| `list_ids(timeout=5.0)` | ID のリスト |
+| `list(enabled=None, timeout=5.0)` | dict のリスト：`plugin_id`、`name`、`description`、`version`、`sdk_version`、`status`、`enabled`。`enabled=True` か `False` を渡すと、当てはまるプラグインだけ |
+| `list_ids(enabled=None, timeout=5.0)` | 上と同じ。ID だけのリスト |
 | `get(plugin_id, timeout=5.0)` | そのプラグインの dict、または `None` |
-| `exists(plugin_id, timeout=5.0)` | インストール済みなら `True`。オフになっていることもあります |
+| `exists(plugin_id, timeout=5.0)` | インストール済みなら `True`。無効になっていることもあります |
 | `require(plugin_id, timeout=5.0)` | dict。インストールされていなければ `Err` |
+| `require_enabled(plugin_id, timeout=5.0)` | 上と同じ。プラグインが無効なときも `Err` |
 
 `timeout` はキーワード引数で渡してください。
 
 - **値**：相手のエントリーが `Ok(data)` を返すと、`data` が届きます。`self.finish(data=...)` を返すと、`finish()` が作ったオブジェクトが丸ごと届き、データは `result.value["data"]` に入っています。
 - **時間**：何を渡しても、一回の呼び出しは最長 60 秒です。エントリーの中では、自分のエントリーの時間が切れたときにも終わります。もっと長くかかる処理では、相手のエントリーがすぐに結果を返し、残りはあとで知らせるようにします。
 - **待機**：[オンデマンドで起動する](./runtime-model#start-on-demand)プラグインは、呼び出されると起動します。
-- **オンかオフか**：`require_enabled()` と、`list()` と `list_ids()` の `enabled=` 引数は機能しません。プラグインがオンかどうかを、N.E.K.O が知らせないからです。そのままエントリーを呼び、エラーを処理してください。
+- **有効でも、動いているとは限りません**：今動いているかどうかは `status` でわかります。呼び出しが届くまでに変わることもあるので、呼び出しのエラーは必ず処理してください。
 
 | `result.error.code` | 意味 |
 | --- | --- |
@@ -459,7 +460,7 @@ class MessageCounterPlugin(NekoPluginBase):
 | --- | --- | --- |
 | `messages` | プラグインが `push_message` で送ったもの | `content`（テキストの部分、または `None`）、`source`、`priority`、`metadata`、`message_id` |
 | `events` | Agent、プラグイン管理画面、チャットのツールバー、HTML ページからのエントリー呼び出し。パネルやほかのプラグインからの呼び出しは入りません。`type` は `"plugin_triggered"` です | `entry_id`、`args`、`event_id` |
-| `lifecycle` | プラグインの起動と停止。`type` は、たとえば `"plugin_started"`、`"plugin_stopped"`、`"plugin_idle_frozen"`、`"plugin_deleted"` | `lifecycle_id` |
+| `lifecycle` | プラグインの起動と停止。`type` は、たとえば `"plugin_started"`、`"plugin_stopped"`、`"plugin_idle_frozen"`、`"plugin_deleted"` | `lifecycle_id`、`detail`（一部のイベントに付く追加情報の dict。なければ `None`） |
 | `frames` | 最近 AI モデルに送られた画像 | [フレーム](#frames)を参照 |
 | `conversations` | [会話](#conversations)の古い形 | `conversations_v2` を使ってください |
 

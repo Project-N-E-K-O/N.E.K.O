@@ -57,6 +57,7 @@ class DiaryPlugin(NekoPluginBase):
 - [ローカル HTTP サービス](./static-ui#local-http-service)を持っている。
 - `os.environ`、`sys.path`、`sys.modules`、`sys.stdout`、作業ディレクトリ、シグナルハンドラーなど、プロセス全体の状態を変更している。読むだけなら問題ありません。
 - `exec`、`eval`、`compile`（`re.compile` は除く）、`__import__` を使っている。または、文字列で直接書かれていない名前を `importlib.import_module` に渡している。
+- `asyncio.create_subprocess_exec` か `asyncio.create_subprocess_shell` を使っている。
 - ソースコードを検査できない。構文エラーがある、Python ファイルが 200 個を超える、1 MiB を超えるファイルがある、のいずれかの場合です。
 
 構文エラーを除けば、どれも間違いではありません。メモリを多めに使うだけです。ファイルやコードが原因でこうなるときは、`neko-plugin check` が[教えてくれます](./cli-reference#advisory-and-runtime-hints)。ユーザーも、**プラグイン > ランタイム**で好きなプラグインを専用プロセスに切り替えられます。
@@ -100,7 +101,7 @@ isolation = "dedicated"
 | そのほかの遅い関数 | `await asyncio.to_thread(function, argument)` |
 
 - `asyncio.to_thread` に渡した関数は、途中でキャンセルできません。タイムアウトのあとも、自分で戻るまで動き続けます。関数そのものにも制限時間を付けてください。プラグインを止めるときにまだ動いていると、`shutdown` ハンドラーが実行されないことがあります。
-- `asyncio.create_subprocess_exec` と `asyncio.create_subprocess_shell` は使わないでください。Windows の共有ワーカーでは `NotImplementedError` になります。ライブラリがどうしても必要とするなら、`isolation = "dedicated"` を設定します。
+- プログラムを起動するときは、なるべく `asyncio.to_thread(subprocess.run, ...)` を使ってください。`asyncio.create_subprocess_exec` と `asyncio.create_subprocess_shell` は Windows の共有ワーカーで `NotImplementedError` になるため、これらを使うプラグインは専用プロセスで動きます。N.E.K.O が調べるのは自分で書いたコードだけです。ライブラリが使っている場合は、`isolation = "dedicated"` を設定してください。
 
 次の二つのログは、ループがふさがっているしるしです。
 
@@ -323,6 +324,7 @@ idle_freeze_seconds = 300
 
 - **再開するとき**：エントリーが呼ばれたとき、[そのエントリーを必要とする](./plugin-toml#plugin-dependency)ほかのプラグインが起動したとき、ユーザーが起動したとき、プラグインが自分で頼んでおいた時刻になったとき。
 - **再開しないとき**：[チャットカード](./chat-cards)のボタンを押しても再開しません。ユーザーが止めたプラグインは、呼び出しがあっても起動しません。
+- **更新のあと**：チャットツールやパネルのように、待機したままでは使えないものが新しいバージョンで増えると、N.E.K.O がおよそ 10 秒以内に自動で起動します。
 - **アイドルとみなすとき**：実行中の呼び出しがなく、新しい呼び出しも来ない間です。タイマー、プッシュ、バックグラウンド処理は呼び出しに数えないので、プラグインを起こしておくことはできません。そうした処理があるなら、[`can_freeze`](./decorators#sleep-and-wake-up) ハンドラーを足してください。スリープを断ったり、決まった時刻に起こすよう頼んだりできます。
 
 再開は一からの起動なので、最初の呼び出しは時間がかかります。スリープに入るときは、`can_freeze`（二回）、`freeze`、状態の保存、`shutdown` の順に動きます。再開するときは、`startup`、`unfreeze` の順です。

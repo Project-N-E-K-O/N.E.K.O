@@ -216,18 +216,19 @@ All methods are `async` and return a [`Result`](#results-and-errors).
 | `call_entry_json("plugin:entry", args=None, timeout=10.0)` | The same, but `Err` if it is something else than a dict or `None` |
 | `call_event("plugin:event_type:event_id", params=None, timeout=10.0)`, `call_event_json(...)` | The same for a [custom event](./decorators#custom-event) |
 | `call(plugin_id=, event_type=, event_id=, params=None, timeout=10.0)` | The same, with the three parts given one by one |
-| `list(timeout=5.0)` | A list of dicts: `plugin_id`, `name`, `description`, `version`, `sdk_version`, `status` |
-| `list_ids(timeout=5.0)` | A list of ids |
+| `list(enabled=None, timeout=5.0)` | A list of dicts: `plugin_id`, `name`, `description`, `version`, `sdk_version`, `status`, `enabled`. With `enabled=True` or `False`, only those plugins |
+| `list_ids(enabled=None, timeout=5.0)` | The same as a list of ids |
 | `get(plugin_id, timeout=5.0)` | The dict of one plugin, or `None` |
-| `exists(plugin_id, timeout=5.0)` | `True` when the plugin is installed. It may still be switched off |
+| `exists(plugin_id, timeout=5.0)` | `True` when the plugin is installed. It may still be disabled |
 | `require(plugin_id, timeout=5.0)` | The dict, or `Err` when the plugin is not installed |
+| `require_enabled(plugin_id, timeout=5.0)` | The same, and also `Err` when the plugin is disabled |
 
 Pass `timeout` by name.
 
 - **The value.** If the other entry returns `Ok(data)`, you get `data`. If it returns `self.finish(data=...)`, you get the whole envelope, and the data is in `result.value["data"]`.
 - **The time.** A call takes at most 60 seconds, whatever you pass. Inside an entry it also ends when your own entry runs out of time. For longer work, let the other entry return at once and report later.
 - **Standby.** A plugin that [starts on demand](./runtime-model#start-on-demand) is started by the call.
-- **Switched off or not.** `require_enabled()` and the `enabled=` argument of `list()` and `list_ids()` do not work: N.E.K.O does not report whether a plugin is switched on. Call the entry and handle the error.
+- **Enabled does not mean running.** `status` tells whether the plugin runs at the moment. It can change before your call arrives, so handle the error of the call in any case.
 
 | `result.error.code` | Meaning |
 | --- | --- |
@@ -459,7 +460,7 @@ A `ConversationMessage` has these fields:
 | --- | --- | --- |
 | `messages` | What plugins sent with `push_message` | `content` (the text parts, or `None`), `source`, `priority`, `metadata`, `message_id` |
 | `events` | Calls of entries by the Agent, the plugin manager, the chat toolbar or an HTML page. Calls by a panel or another plugin are missing. `type` is `"plugin_triggered"` | `entry_id`, `args`, `event_id` |
-| `lifecycle` | Plugins that start and stop. `type` is for example `"plugin_started"`, `"plugin_stopped"`, `"plugin_idle_frozen"` or `"plugin_deleted"` | `lifecycle_id` |
+| `lifecycle` | Plugins that start and stop. `type` is for example `"plugin_started"`, `"plugin_stopped"`, `"plugin_idle_frozen"` or `"plugin_deleted"` | `lifecycle_id`, `detail` (a dict with more about some events, else `None`) |
 | `frames` | The last pictures that were sent to the AI model | See [Frames](#frames) |
 | `conversations` | An older form of [conversations](#conversations) | Use `conversations_v2` |
 

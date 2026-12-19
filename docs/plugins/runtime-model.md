@@ -57,6 +57,7 @@ A plugin always gets its own process if one of these is true:
 - It has a [local HTTP service](./static-ui#local-http-service).
 - It changes process-wide state: `os.environ`, `sys.path`, `sys.modules`, `sys.stdout`, the working directory, or signal handlers. Reading them is fine.
 - It uses `exec`, `eval`, `compile` (not `re.compile`) or `__import__`, or calls `importlib.import_module` with a name that is not written out as a string.
+- It uses `asyncio.create_subprocess_exec` or `asyncio.create_subprocess_shell`.
 - Its source cannot be checked: a syntax error, more than 200 Python files, or a file over 1 MiB.
 
 Apart from a syntax error, nothing here is wrong. It only costs more memory. `neko-plugin check` [tells you](./cli-reference#advisory-and-runtime-hints) when your files or your code cause it. The user can also give any plugin its own process under **Plugins > Runtime**.
@@ -100,7 +101,7 @@ Typical blocking calls: `time.sleep`, `requests`, `urllib`, `subprocess.run`, `s
 | any other slow function | `await asyncio.to_thread(function, argument)` |
 
 - A function in `asyncio.to_thread` cannot be cancelled. After a timeout it goes on until it returns, so give it a limit of its own. If it still runs when the plugin is stopped, your `shutdown` handler may not run.
-- Do not use `asyncio.create_subprocess_exec` or `asyncio.create_subprocess_shell`. In a shared worker on Windows they raise `NotImplementedError`. If a library needs them, set `isolation = "dedicated"`.
+- To start a program, prefer `asyncio.to_thread(subprocess.run, ...)`. `asyncio.create_subprocess_exec` and `asyncio.create_subprocess_shell` raise `NotImplementedError` in a shared worker on Windows, so a plugin that uses them gets its own process. N.E.K.O looks only at your code: if a library uses them, set `isolation = "dedicated"`.
 
 Two messages in the log point to a blocked loop:
 
@@ -323,6 +324,7 @@ On standby, nothing of the plugin runs: no timer, no bus subscription, no backgr
 
 - **It wakes up** when an entry is called, when another plugin starts that [needs one of its entries](./plugin-toml#plugin-dependency), when the user starts it, or at a time it asked for.
 - **It does not wake up** from a click on a button of a [chat card](./chat-cards). If the user stopped it, a call does not start it either.
+- **After an update** that adds something which cannot wait, such as a chat tool or a panel, N.E.K.O starts the plugin by itself within about 10 seconds.
 - **It is idle** while no call is running and no new call comes in. Timers, pushes and background jobs do not count as calls, so they do not keep it awake. If you have those, add a [`can_freeze`](./decorators#sleep-and-wake-up) handler. It can say no, or ask to be woken at a certain time.
 
 Waking up is a full start, so the first call takes longer. The handlers run in this order: `can_freeze` (twice), `freeze`, saving the state, `shutdown`. Later: `startup`, then `unfreeze`.

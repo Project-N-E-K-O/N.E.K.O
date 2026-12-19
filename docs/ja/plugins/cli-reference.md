@@ -142,17 +142,7 @@ def test_empty_name_falls_back() -> None:
 - データには架空のものを使い、ファイルは pytest の `tmp_path` にだけ書きます。本物の会話、本物の API キー、実際に動いているサービスを使ってはいけません。
 - 権限を拒否されたときのプラグインの動きをテストするには、[FakePermissions](./permissions#test-with-fakepermissions) を参照してください。
 
-`plugin/plugins/` にあるプラグインのテストと、GitHub で動くテストからは、`vendor/` のパッケージが見えません。テスト対象のモジュールがそれをインポートする場合は、次のファイルを加えます。
-
-```python
-# tests/conftest.py
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor"))
-```
-
-すると `check` は、このファイルについてランタイムのヒント `DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION` を出します。無視してかまいません。`vendor/` のあるプラグインは、もともと専用プロセスで動くからです。
+`check -r`、`precheck`、GitHub で動くテストは、プラグインが動いているときと同じように、プラグイン自身の `vendor/` のパッケージをインポートできます。`pytest` をそのまま実行したときは見つからないので、テスト対象のモジュールがそれを使うなら `check -r` を使ってください。
 
 ## アドバイスとランタイムのヒント {#advisory-and-runtime-hints}
 
@@ -178,6 +168,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor"))
 | `DEV_IDLE_WAKEUP_HINT` | タイマーかバックグラウンドのループがあるため、いつスリープさせてよいか N.E.K.O にはわかりません | [`can_freeze` ハンドラー](./decorators#sleep-and-wake-up)を検討します |
 | `DEV_BLOCKED_FROM_SHARED_VENDOR`、`_NATIVE`、`_SERVICE` | パッケージ、ネイティブコード、ローカルサービスのどれかを含むため、[専用プロセス](./runtime-model#where-your-plugin-runs)で動きます | 何もしなくてかまいません |
 | `DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION`、`_DYNAMIC_EXEC` | プロセス全体の状態（`os.environ`、`sys.path`、`os.chdir`）を変えるか、動的なコードを実行するため、同じく専用プロセスで動きます | できれば、そのコードを取り除きます |
+| `DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS` | `asyncio.create_subprocess_exec` か `_shell` でプログラムを起動するため、同じく専用プロセスで動きます | できれば `asyncio.to_thread(subprocess.run, ...)` に変えます |
 
 プラグインが[共有ワーカー](./runtime-model#where-your-plugin-runs)で動いているときは、**開発者センター > ランタイムとテナント**に、さらに二つのヒントが出ます。非同期コードの中のブロッキング呼び出しと、停止したあとに残ったスレッドです。プラグイン工房のプロジェクトは専用プロセスで動くので、この二つは出ません。
 

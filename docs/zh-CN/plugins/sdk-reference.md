@@ -216,18 +216,19 @@ forecast = result.value
 | `call_entry_json("plugin:entry", args=None, timeout=10.0)` | 同上，但内容既不是 dict 也不是 `None` 时给 `Err` |
 | `call_event("plugin:event_type:event_id", params=None, timeout=10.0)`、`call_event_json(...)` | 同上，调用的是[自定义事件](./decorators#custom-event) |
 | `call(plugin_id=, event_type=, event_id=, params=None, timeout=10.0)` | 同上，三个部分分开写 |
-| `list(timeout=5.0)` | 一组 dict：`plugin_id`、`name`、`description`、`version`、`sdk_version`、`status` |
-| `list_ids(timeout=5.0)` | 一组 id |
+| `list(enabled=None, timeout=5.0)` | 一组 dict：`plugin_id`、`name`、`description`、`version`、`sdk_version`、`status`、`enabled`。写 `enabled=True` 或 `False` 时，只给对应的插件 |
+| `list_ids(enabled=None, timeout=5.0)` | 同上，只给 id |
 | `get(plugin_id, timeout=5.0)` | 某个插件的 dict，没有就是 `None` |
-| `exists(plugin_id, timeout=5.0)` | 插件装了就是 `True`，但它可能是关着的 |
+| `exists(plugin_id, timeout=5.0)` | 插件装了就是 `True`，但它可能被停用了 |
 | `require(plugin_id, timeout=5.0)` | 插件的 dict，没装时是 `Err` |
+| `require_enabled(plugin_id, timeout=5.0)` | 同上，插件被停用时也是 `Err` |
 
 `timeout` 要写成关键字参数。
 
 - **拿到的值。** 对方入口返回 `Ok(data)`，你拿到的就是 `data`。对方返回 `self.finish(data=...)`，你拿到的是外面那一整层，数据在 `result.value["data"]`。
 - **时间。** 不管你写多少，一次调用最多 60 秒。在入口里调用时，你自己的入口超时了，它也跟着结束。更久的活，让对方入口先返回，做完再报告。
 - **待命。** [按需启动](./runtime-model#start-on-demand)的插件，会因为这次调用而启动。
-- **插件是开是关。** `require_enabled()` 不管用，`list()` 和 `list_ids()` 的 `enabled=` 参数也不管用：N.E.K.O 不会告诉你某个插件是开着还是关着。直接调用，再处理错误。
+- **没停用不等于在运行。** 插件此刻是不是在运行，看 `status`。等你的调用到了，情况可能已经变了，所以调用出错总是要处理。
 
 | `result.error.code` | 含义 |
 | --- | --- |
@@ -459,7 +460,7 @@ class MessageCounterPlugin(NekoPluginBase):
 | --- | --- | --- |
 | `messages` | 各个插件用 `push_message` 发出的内容 | `content`（文字部分，或 `None`）、`source`、`priority`、`metadata`、`message_id` |
 | `events` | Agent、插件管理器、聊天工具栏或 HTML 页面对入口的调用。面板和其他插件的调用不在里面。`type` 是 `"plugin_triggered"` | `entry_id`、`args`、`event_id` |
-| `lifecycle` | 插件的启动和停止。`type` 比如 `"plugin_started"`、`"plugin_stopped"`、`"plugin_idle_frozen"` 或 `"plugin_deleted"` | `lifecycle_id` |
+| `lifecycle` | 插件的启动和停止。`type` 比如 `"plugin_started"`、`"plugin_stopped"`、`"plugin_idle_frozen"` 或 `"plugin_deleted"` | `lifecycle_id`、`detail`（有些事件附带的更多信息，是 dict；没有就是 `None`） |
 | `frames` | 最近发给 AI 模型的几张画面 | 见[画面](#frames) |
 | `conversations` | [对话](#conversations)的旧形式 | 请用 `conversations_v2` |
 

@@ -183,8 +183,9 @@ if not result["submitted"]:
 
 - `await self.plugins.call_entry("<plugin>:<entry>", {...}, timeout=10.0)`:
   `Ok(value)` or `Err` with `.error.code`. At most 60 s.
-- `list()`, `list_ids()`, `exists(id)`, `get(id)`: what is installed. They do
-  not tell whether a plugin is switched on: call the entry and handle the error.
+- `list()`, `list_ids()`, `exists(id)`, `get(id)`: what is installed, also the
+  disabled ones (`enabled`). `require_enabled(id)` refuses those. Whether a plugin
+  runs is in `status`: call the entry and handle the error.
 - Too many calls at once fail with code `BUSY`. Limit how many you start
   together.
 - `self.ctx.call_chain`: who called this entry (`callers`, `origin`). A hint,
