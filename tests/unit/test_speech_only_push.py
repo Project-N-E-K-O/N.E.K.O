@@ -214,8 +214,12 @@ async def test_calls_twice_without_speech_end_the_turn_undelivered(provider):
     executed = []
     client = _seeded(_client(provider, handler=_recording_handler(executed)))
     client.script = [_round_step(provider, "c1")]
+    client._publish_conversation_turn = AsyncMock()
+    client._fire_bus_task = lambda coro: coro.close()
     assert await client.prompt_ephemeral("======播报======", drop_tool_calls=True) is False
     assert len(client.requests) == 2
+    # The provider did receive the instruction: plugins reading the bus see it, once.
+    assert [c.args[0] for c in client._publish_conversation_turn.call_args_list] == ["======播报======"]
     assert executed == []
     assert _emitted(client) == []
     assert _history_shape(client) == _SEEDED

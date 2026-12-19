@@ -501,6 +501,9 @@ class _GenaiMixin:
                     [name for _id, name, _args, _raw, _extra in collected_tool_calls],
                     dropped_tool_calls,
                 )
+                # An answer of calls alone yielded nothing so far: tell the
+                # caller the request was answered, so it publishes its copies.
+                yield _answered_chunk()
                 return
             if saw_tool_call_fragment and self._has_tool_handler():
                 # Ordering invariant, symmetric with OpenAI _tools.py's finalize/yield-tail-before-notify:
