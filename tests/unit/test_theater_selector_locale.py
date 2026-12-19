@@ -6551,3 +6551,94 @@ def test_selector_same_version_republish_failure_refresh_preserves_start_error()
         "__REFRESH_RESOLVE__",
         "resolveRequest(refresh, 503, { ok: false, reason: 'archives_unavailable' });",
     ))
+
+
+_CHECK_LATER_RECONFIRMED_NEWER_ARCHIVE_CANCELS_OLD_PROMPT_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 40; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+  }
+  async function settle() {
+    for (let i = 0; i < 15; i += 1) await tick();
+  }
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', current_character: true, stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await settle();
+
+  const api = window.__theaterInternals;
+  api.state.session = { session_id: 'session_old', status: 'ended', ended_reason: 'completed', revision: 6, lifecycle_revision: 6 };
+  api.state.sessionLoading = false;
+  api.state.sessionStatusUnknown = false;
+  api.state.pendingEnd = {
+    story_id: 'story_a', session_id: 'session_old', revision: 5,
+    end_receipt_id: 'receipt_old', archive_status: 'written',
+    public_pending: true, archive_request_id: 'archive_old',
+  };
+  const promptPromise = api.maybePromptMemory();
+  const publish = await waitFor(/\/session\/archive$/);
+  resolveRequest(publish, 200, { ok: true });
+  const verifyNewer = await waitFor(/\/session\/active\?story_id=story_a$/);
+  // 发布确认后、旧档核对失败前，后台进入一次仍在途的档案列表刷新。
+  const staleRefreshPromise = api.loadMemoryArchives('story_a', undefined, 'selection');
+  const staleRefresh = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(verifyNewer, 503, { ok: false, reason: 'active_unavailable' });
+  await settle();
+  assert.equal(element('#theater-modal').hidden, false, '较新演绎核对失败后应显示旧档核对弹窗');
+
+  // 选择稍后核对后，后台恢复等待该在途档案读取。
+  element('#theater-modal-cancel').listeners.click.call(element('#theater-modal-cancel'));
+  await settle();
+  await promptPromise;
+
+  // 补读返回前重新选择同一剧本；/active 确认较新的结束回执已记录。
+  const card = element('#theater-story-list').children[0];
+  assert.ok(card && card.dataset.storyId === 'story_a', '场景前提：应存在可重新选择的 Story A 卡片');
+  card.listeners.click.call(card);
+  await settle();
+  const reselectActive = await waitFor(/\/session\/active\?story_id=story_a$/);
+  resolveRequest(reselectActive, 200, {
+    ok: true,
+    session: { session_id: 'session_new', status: 'ended', ended_reason: 'completed', revision: 7, lifecycle_revision: 7 },
+    end_receipt_id: 'receipt_new',
+    archive_status: 'written',
+    archive_public_pending: false,
+  });
+  const reselectArchives = await waitFor(/\/memory\/archives\?story_id=story_a$/);
+  resolveRequest(reselectArchives, 200, { ok: true, archives: [] });
+  await settle();
+  assert.equal(api.state.session && api.state.session.session_id, 'session_new', '场景前提：重选后应采用较新会话');
+  assert.equal(element('#theater-inline-feedback').hidden, true, '场景前提：重选完成后不应显示旧核对提示');
+
+  // 旧后台档案读取随后成功返回，不得再提示“较新演绎尚未核对”。
+  resolveRequest(staleRefresh, 200, { ok: true, archives: [] });
+  await settle();
+  await staleRefreshPromise;
+  const feedback = element('#theater-inline-feedback');
+  assert.doesNotMatch(feedback.textContent, /暂时无法核对较新演绎/, '已确认较新演绎记录后不得再提示旧核对');
+  assert.equal(feedback.hidden, true, '旧后台核对流程不得重新显示过时提示');
+  assert.equal(element('#theater-selector-status').textContent, '就绪', '页面状态应保持就绪');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_check_later_reconfirmed_newer_archive_cancels_old_prompt():
+    _run_node(_EXPOSED_SELECTOR_HARNESS + _CHECK_LATER_RECONFIRMED_NEWER_ARCHIVE_CANCELS_OLD_PROMPT_SCENARIO)

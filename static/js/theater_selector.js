@@ -1058,6 +1058,8 @@
     }
     var memoryArchivesRequestEpoch = 0;
     var storyArchiveScopeEpoch = 0;
+    // 每次选剧由 /session/active 重新确认会话状态（含明确 404）时推进，用于取消旧后台流程的过时核对提示。
+    var sessionReconfirmationEpoch = 0;
     var lastMemoryArchivesRequest = null;
     // 选剧读取确认旧会话已替换/不存在时清除的旧回执会在对象上打标；若旧回执核对仍在途，
     // 用它区分“被选剧清理”与“被其他流程改写”，让核对流程仍能静默收尾并交接档案刷新。
@@ -1488,6 +1490,7 @@
                 // Session 就绪且旧详情淡出完成后立即补齐按钮条并同步地址栏；若详情已提前展示，仅平滑更新动作区而不整栏重刷。
                 await leaveDone;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
+                var selectionSessionConfirmed = Boolean(result && (result.ok === true || result._status === 404));
                 state.session = nextSession;
                 state.sessionStatusUnknown = sessionStatusUnknown;
                 var loadedSessionId = state.session ? String(state.session.session_id || '') : '';
@@ -1497,6 +1500,7 @@
                 );
                 if (state.pendingEnd === prevPendingEnd) state.pendingEnd = nextPendingEnd;
                 if (clearedOldReceiptForSelection) prevPendingEnd.clearedBySelection = true;
+                if (selectionSessionConfirmed) sessionReconfirmationEpoch += 1;
                 memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 setDetailLeaving(detailEl, false);
@@ -2249,10 +2253,13 @@
         function recoverPublishedArchivesAfterDecision() {
             if (!promptScopeMatches()) return;
             var decisionFeedbackEpoch = feedbackEpoch;
+            var decisionReconfirmationEpoch = sessionReconfirmationEpoch;
             settlePublishedArchiveList(publishedArchiveRequestEpoch, decisionFeedbackEpoch).then(function (loaded) {
                 if (!loaded || !promptScopeMatches() || state.sessionLoading || state.sessionStatusUnknown) return;
                 // 后台补读期间玩家可能已经看到新的反馈；清空提示不推进世代，只有真正的新反馈才阻止接续提示。
                 if (feedbackEpoch !== decisionFeedbackEpoch) return;
+                // 玩家重新选剧并由 /session/active 重新确认会话状态后，旧流程不得再补写“较新演绎尚未核对”提示。
+                if (sessionReconfirmationEpoch !== decisionReconfirmationEpoch) return;
                 setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
             }).catch(function () {
                 // settlePublishedArchiveList handles its request failures and reports them through archiveListError.
