@@ -3,6 +3,8 @@
     const api = root.NekoClickGuide = root.NekoClickGuide || {};
     api.createRunId = prefix => prefix + (typeof root.crypto?.randomUUID === 'function'
         ? root.crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+    // 她趴在卡片上沿时露出来的高度，和 click-guide.css 里 .has-lean::after 的高一致；桌面壳照这个留位置
+    const LEAN_HEIGHT = 86;
     api.createRunner = function ({ steps, labels, onEnd, onStep, presentation,
         startIndex = 0, initialHistory = [], initialSkipped = [], backAtStart = false, greets = false }) {
         let index = -1;
@@ -393,6 +395,7 @@
                     targetExpected: expectsTarget(display), cardFallback: readinessFailed,
                     title: title.textContent, body: body.textContent,
                     progress: progress.textContent, status: status.textContent, labels,
+                    cardStyle: { section: section.textContent, count: count.textContent, lean: greeting ? LEAN_HEIGHT : 0 },
                     nextLabel: next.textContent, nextDisabled: next.disabled || busy,
                     backDisabled: back.disabled || busy };
                 presentation?.update(presentationFrame);

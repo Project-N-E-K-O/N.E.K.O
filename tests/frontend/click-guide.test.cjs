@@ -1121,6 +1121,7 @@ test('native presentation receives geometry and actions, and releases on exit', 
     assert.equal(doc.querySelector('.click-guide-layer').style.visibility, 'hidden');
     assert.ok(doc.querySelector('.click-guide-layer').classList.contains('click-guide-native'));
     assert.equal(frame.rect.left, 94);
+    assert.deepEqual(JSON.parse(JSON.stringify(frame.cardStyle)), { section: '', count: '1 / 2', lean: 0 });
     actions.next();
     await delay(25);
     assert.equal(guide.index, 1);
@@ -1241,6 +1242,33 @@ test('native restore keeps the real ball click required while the target is pres
     await delay(70);
     assert.equal(doc.querySelector('.click-guide-next').disabled, true);
     assert.equal(doc.querySelector('.click-guide-status').textContent, '');
+    await guide.stop('skipped'); dom.window.close();
+});
+
+test('the desktop card is told how to look like the page card', async () => {
+    const { dom, api, doc } = setup();
+    const css = fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/click-guide.css'), 'utf8');
+    const frames = [];
+    dom.window.nekoTutorialOverlay = { clickGuideUpdate: async payload => { frames.push(payload.frame); return { ok: true }; },
+        clickGuideClose: async () => {} };
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/native.js'), 'utf8'));
+    doc.documentElement.lang = 'ja';
+    doc.documentElement.dataset.theme = 'dark';
+    doc.documentElement.setAttribute('data-nk-palette', 'blackgold');
+    const guide = api.createRunner({ labels, greets: true, presentation: api.createNativePresentation(),
+        steps: [{ title: 'Hello' }, { title: 'Second' }] });
+    await guide.start();
+    await delay(120);
+    const first = frames.at(-1);
+    assert.equal(first.dark, true);
+    assert.equal(first.cardStyle.palette, 'blackgold');
+    assert.equal(first.cardStyle.lang, 'ja');
+    assert.equal(first.cardStyle.count, '1 / 2');
+    assert.equal(first.cardStyle.lean, Number(css.match(/\.has-lean::after \{[^}]*?\bheight: (\d+)px/)[1]),
+        'the strip the desktop window leaves must match what the stylesheet draws');
+    doc.querySelector('.click-guide-next').click();
+    await delay(120);
+    assert.equal(frames.at(-1).cardStyle.lean, 0);
     await guide.stop('skipped'); dom.window.close();
 });
 

@@ -66,7 +66,7 @@ NekoClickGuide.createRunner({
 
 开孔使用单层 SVG 裁切，高亮在遮罩上方、提示卡片下方；二者共用坐标与圆角。一般步骤取消内缩、尺寸过渡和缩放脉冲，避免描边与开孔分离。历史条通过 `focusRect` 测量 `::before` 的可见蓝线；2/13 初始只在展开条上显示 Ghost Cursor，点击后立即扩大开孔，高亮框在 0.3 秒内展开到记录面板，短暂展示时隐藏光标；3/13 保持面板可见高亮，同时以第二开孔/高亮框聚焦蓝色收起条。收起条高亮及 Ghost Cursor 叠在记录区高亮之上，记录区高亮本身不带光标。胶囊总览使用 `padding: 0` 与目标本身的圆角。圆形复用七日教程现有图片，不额外叠加猫耳。需要点击时 Ghost Cursor 位于真实按钮中央；张开和点击两张猫爪图片互斥切换，不叠在一起。
 
-网页里的提示卡片用样式库的「小弹窗」零件（`.nk-popup .nk-popup--sm .nk-glass--sky`）：整块晴空，标题旁一颗星，右上角只写第几步，正文放在一张 `.nk-card` 里，按钮是结束（幽灵钮，靠左）、上一步（次按钮）、下一步（主按钮）。开头那一步和选择教程的卡片上沿趴着她（`yui-lean.png`，`.has-lean`），头顶没地方或会盖住要点的东西时不出现。卡片不再铺底图。选择卡片与子页返回卡片用同一套。桌面端的卡片由桌面壳自己画，`cardBackgroundUrl` 传空。
+网页里的提示卡片用样式库的「小弹窗」零件（`.nk-popup .nk-popup--sm .nk-glass--sky`）：整块晴空，标题旁一颗星，右上角只写第几步，正文放在一张 `.nk-card` 里，按钮是结束（幽灵钮，靠左）、上一步（次按钮）、下一步（主按钮）。开头那一步和选择教程的卡片上沿趴着她（`yui-lean.png`，`.has-lean`），头顶没地方或会盖住要点的东西时不出现。卡片不再铺底图。选择卡片与子页返回卡片用同一套。桌面端的卡片窗口由桌面壳开，样子仍以这边为准：每帧带 `cardStyle`（分组名、第几步、她趴着要留的高度、配色、语言），壳据此加载这边的 `neko-ui.css` 和 `click-guide.css`，用同一套类名画；样式没取到时退回壳自带的旧样子。她露出来的高度写在 `runner.js` 的 `LEAN_HEIGHT`，要和 `.has-lean::after` 的高一致。`cardBackgroundUrl` 传空，只给不认 `cardStyle` 的老壳用。
 
 文案以当前可执行动作为主句，概览仅说明入口用途；轮盘和悬浮总览的高亮按钮明确提示“只推进引导，不执行功能”。同一套 `clickGuide` 文案维护八种语言。
 
@@ -108,7 +108,7 @@ NekoClickGuide.createRunner({
 
 ## 桌面呈现与跨窗口协调
 
-桌面需要配套使用 `N.E.K.O.-PC` 的实现。关键文件是 `src/click-guide-overlay-service.js`、`src/preload/entries/click-guide-overlay.js`、`src/preload/shared/common.js` 和 `src/ipc-channels.js`。
+桌面需要配套使用 `N.E.K.O.-PC` 的实现。关键文件是 `src/main/tutorial/click-guide-overlay-service.js`、`src/preload/entries/click-guide-overlay.js`、`src/preload/shared/common.js` 和 `src/ipc-channels.js`。
 
 原生显示层由整屏 SVG 遮罩、四个透明点击阻挡窗口、高亮窗口、可交互卡片窗口组成。这些窗口挂到当前 Pet 或 Chat 所有者窗口；卡片的顶层相对层级高于遮罩和高亮，进入新步骤及所有者重新激活时重提卡片，避免锁定位置步骤被模型窗口遮住。遮罩与高亮忽略鼠标，空洞露出真实按钮；历史收起时额外绘制第二开孔与高亮框，透明阻挡窗口仍只放行蓝色收起条。隐藏网页中的高亮副本。坐标由所有者窗口 content bounds 和 zoom 换算，布局使用目标屏幕的 `workArea`，避免 macOS 菜单栏挤占顶边。
 
