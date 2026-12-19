@@ -731,6 +731,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_bus_frames=None,
         generation_is_active=lambda: True,
         tool_rounds=None,
+        may_run=None,
     ) -> int:
         """Run each tool call through ``on_tool_call`` and mutate
         ``messages`` in place: append one assistant turn announcing all
@@ -803,6 +804,7 @@ class _ToolingMixin(_TurnContextMixin):
                 arguments=parse_arguments_json(c.arguments),
                 call_id=c.id or f"call_{i}",
                 raw_arguments=c.arguments or "",
+                may_run=may_run,
             )
             for i, c in enumerate(calls)
         ]
@@ -1834,15 +1836,30 @@ class _ToolingMixin(_TurnContextMixin):
         if chunk is not None:
             yield chunk
 
-    def _drop_tool_calls(self, names: list, dropped: list) -> None:
-        """Record the calls a speech-only turn discards (``prompt_ephemeral``'s
-        ``drop_tool_calls``). Both tool loops end the turn right after this,
-        before anything is executed, saved or reported to the round hooks."""
-        dropped.extend(names or ["unnamed"])
-        logger.info(
-            "OmniOfflineClient: speech-only turn, dropped tool call(s) %s",
-            dropped,
-        )
+    def _gate_tool_calls(self, calls: list, call_gate: tuple) -> set:
+        """The names among ``calls`` that ``prompt_ephemeral``'s ``may_call``
+        allows; the others are recorded as dropped. Both tool loops ask before
+        anything is executed, saved or reported to the round hooks, and end
+        the turn when nothing is left to run.
+
+        ``calls`` are ``(name, extra_content)``. Gemini signs only the first of
+        parallel calls and refuses a saved round whose first call is unsigned;
+        a signature cannot move to another call. So when the signed one goes
+        and an unsigned one would lead the round, all of them go."""
+        may_call, dropped = call_gate
+        names = [name for name, _extra in calls]
+        kept = [(name, extra) for name, extra in calls if may_call(name)]
+        if kept and not kept[0][1] and any(extra for _name, extra in calls):
+            kept = []
+        allowed = {name for name, _extra in kept}
+        turned_away = [name for name in names if name not in allowed]
+        if turned_away or not names:
+            dropped.extend(turned_away or ["unnamed"])
+            logger.info(
+                "OmniOfflineClient: dropped tool call(s) outside this turn's scope: %s",
+                turned_away or ["unnamed"],
+            )
+        return allowed
 
     def _filter_tool_leak_content(
         self,
@@ -1868,7 +1885,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_image_slots = overrides.pop("_tool_image_slots", None)
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
-        dropped_tool_calls = overrides.pop("_dropped_tool_calls", None)
+        call_gate = overrides.pop("_call_gate", None)
         tool_rounds, instruction, request_view = self._turn_request_view(overrides)
         proposal = instruction.proposal if isinstance(instruction, TurnContext) else None
         response_generation = overrides.pop("_response_generation", None)
@@ -2054,13 +2071,14 @@ class _ToolingMixin(_TurnContextMixin):
                     getattr(self, "model", None),
                     getattr(self, "_last_prompt_tokens", None),
                 )
-            if dropped_tool_calls is not None and deltas_per_chunk:
+            if call_gate is not None and deltas_per_chunk:
                 from utils.llm_client import ChatOpenAI as _ChatOpenAI
-                self._drop_tool_calls(
-                    [call.name for call in _ChatOpenAI.collect_tool_calls(deltas_per_chunk)],
-                    dropped_tool_calls,
+                allowed_names = self._gate_tool_calls(
+                    [(call.name, call.extra_content) for call in _ChatOpenAI.collect_tool_calls(deltas_per_chunk)],
+                    call_gate,
                 )
-                return
+                if not allowed_names:
+                    return
             if (
                 finish_reason == "tool_calls"
                 and deltas_per_chunk
@@ -2087,6 +2105,8 @@ class _ToolingMixin(_TurnContextMixin):
                 from utils.llm_client import ChatOpenAI as _ChatOpenAI
                 from utils.llm_client import LLMStreamChunk as _LLMStreamChunk
                 calls = _ChatOpenAI.collect_tool_calls(deltas_per_chunk)
+                if call_gate is not None:
+                    calls = [call for call in calls if call.name in allowed_names]
                 executed_this_round = await self._execute_and_append_openai_tool_calls(
                     messages, calls,
                     # Strip any leaked <think> CoT before it lands in history:
@@ -2101,6 +2121,7 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_bus_frames=tool_bus_frames,
                     generation_is_active=generation_is_active,
                     tool_rounds=tool_rounds,
+                    may_run=call_gate[0] if call_gate is not None else None,
                 )
                 if not generation_is_active():
                     # Calls that ran before the cancellation stay in history

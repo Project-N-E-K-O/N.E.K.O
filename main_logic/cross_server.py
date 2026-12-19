@@ -184,6 +184,18 @@ def _turn_to_check(messages: list[dict]) -> tuple[str, str, bool, str | None] | 
     return user_text, reply_text, bool(user_message.get("attachments")), source_ref
 
 
+def _line_before_turn(messages: list[dict]) -> str:
+    """What she said last before the latest user message; "" when the user spoke before that too."""
+    last_user = max(
+        (index for index, item in enumerate(messages) if isinstance(item, dict) and item.get("role") == "user"),
+        default=0,
+    )
+    before = messages[last_user - 1] if last_user else None
+    if not isinstance(before, dict) or before.get("role") != "assistant":
+        return ""
+    return str(before.get("content") or "").strip()
+
+
 def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int | None:
     """Snapshot the monotonic self-settings write generation for staleness fencing."""
     try:
@@ -275,6 +287,7 @@ async def _publish_turn_check_with_fallback(
             external_intent=external_intent,
             language=language,
             **({} if builtin_toolkit else {"builtin_toolkit": False}),
+            **({"before_text": before_text} if (before_text := _line_before_turn(messages)) else {}),
             **({"source_message_ref": source_ref} if source_ref else {}),
             **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
             **({"user_turn_serial": user_turn_serial} if _is_plain_int(user_turn_serial) else {}),

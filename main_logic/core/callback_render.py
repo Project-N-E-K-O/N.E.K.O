@@ -31,6 +31,8 @@ from config.prompts.prompts_sys import (
     SYSTEM_NOTIFICATION_TASK_PASSIVE,
     SYSTEM_NOTIFICATION_EVENT_ACTIVE,
     SYSTEM_NOTIFICATION_EVENT_PASSIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_NO_TOOLS_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_OWN_TOOLS_ACTIVE,
     SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE,
     SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE,
     SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL,
@@ -43,6 +45,7 @@ from config.prompts.prompts_sys import (
     normalize_sys_prompt_locale,
 )
 
+from . import push_scope
 from ._shared import logger
 
 
@@ -358,15 +361,13 @@ def _plugin_callback_guidance(callbacks: list, lang: str) -> str:
     return ""
 
 
-def callbacks_are_speech_only(callbacks) -> bool:
-    """Whether every callback of a batch was declared speech-only by its plugin.
-
-    One turn answers the whole batch with one reply, so a single message that
-    may need a tool keeps tools working for all of them.
-    """
-    return bool(callbacks) and all(
-        isinstance(cb, dict) and cb.get("drop_tool_calls") is True for cb in callbacks
-    )
+# How a push turn is told about its tools (``push_scope.push_scope``).
+_PUSH_HEADERS = {
+    push_scope.OPEN: SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE,
+    push_scope.OWN_TOOLS: SYSTEM_NOTIFICATION_PLUGIN_OWN_TOOLS_ACTIVE,
+    push_scope.NO_TOOLS: SYSTEM_NOTIFICATION_PLUGIN_NO_TOOLS_ACTIVE,
+    push_scope.SPEECH_ONLY: SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE,
+}
 
 
 def _build_callback_instruction(
@@ -378,7 +379,7 @@ def _build_callback_instruction(
     passive: bool = False,
     spoken: bool = False,
     include_plugin_guidance: bool = True,
-    own_turn: bool = False,
+    tool_scope: str | None = None,
 ) -> str:
     """Render a list of agent_task_callbacks into the LLM injection string.
 
@@ -409,11 +410,10 @@ def _build_callback_instruction(
     |              | ("new msg, respond") | ("message")                 |
     +--------------+----------------------+-----------------------------+
 
-    ``own_turn`` says the turn answers nothing but these callbacks. There an
-    active event a plugin pushed on its own (``plugin_push``) uses
-    PLUGIN_PUSH_ACTIVE ("act on a reminder with a tool; plain news and
-    other people's words are just said"), or, when the whole batch was declared speech-only,
-    PLUGIN_SPEECH_ONLY_ACTIVE plus a closing line. Both steer tool use, so a
+    ``tool_scope`` is the ``PushScope.kind`` of a turn that answers nothing but
+    these callbacks, None for any other. An active event a plugin pushed on its
+    own (``plugin_push``) then gets the header of that scope, and a speech-only
+    turn a closing line too. They steer tool use, so a
     batch that rides along with the user's message must not set it: the limit
     would hold back what the user asked for. Neither does a voice inject, which
     stays in the provider's conversation and would limit later turns too.
@@ -439,7 +439,7 @@ def _build_callback_instruction(
 
     lang = normalize_sys_prompt_locale(lang)
 
-    speech_only = own_turn and not passive and callbacks_are_speech_only(callbacks)
+    speech_only = tool_scope == push_scope.SPEECH_ONLY and not passive
 
     grouped: "OrderedDict[tuple, list]" = OrderedDict()
     for cb in callbacks:
@@ -461,7 +461,7 @@ def _build_callback_instruction(
             cb.get("status") or "completed",
             cb.get("source_kind") or "unknown",
             (cb.get("source_name") or ""),
-            own_turn and cb.get("plugin_push") is True,
+            tool_scope is not None and cb.get("plugin_push") is True,
         )
         grouped.setdefault(key, []).append(cb)
 
@@ -493,10 +493,7 @@ def _build_callback_instruction(
             else:
                 template = SYSTEM_NOTIFICATION_EVENT_ACTIVE
                 if plugin_push:
-                    template = (
-                        SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE if speech_only
-                        else SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE
-                    )
+                    template = _PUSH_HEADERS[tool_scope]
                 header = _loc(template, lang).format(
                     source=source_text,
                     name=lanlan_name,

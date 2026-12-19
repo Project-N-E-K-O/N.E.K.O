@@ -148,7 +148,7 @@ class _GenaiMixin:
         tool_image_slots = overrides.pop("_tool_image_slots", None)
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
-        dropped_tool_calls = overrides.pop("_dropped_tool_calls", None)
+        call_gate = overrides.pop("_call_gate", None)
         tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
         proposal = getattr(_instruction, "proposal", None)
         # Loop rounds this attempt completed, read by an OpenAI fallback: it
@@ -496,15 +496,16 @@ class _GenaiMixin:
                     getattr(self, "_last_prompt_tokens", None),
                 )
 
-            if dropped_tool_calls is not None and saw_tool_call_fragment:
-                self._drop_tool_calls(
-                    [name for _id, name, _args, _raw, _extra in collected_tool_calls],
-                    dropped_tool_calls,
+            if call_gate is not None and saw_tool_call_fragment:
+                allowed_names = self._gate_tool_calls(
+                    [(name, extra) for _id, name, _args, _raw, extra in collected_tool_calls], call_gate,
                 )
-                # An answer of calls alone yielded nothing so far: tell the
-                # caller the request was answered, so it publishes its copies.
-                yield _answered_chunk()
-                return
+                if not allowed_names:
+                    # An answer of calls alone yielded nothing so far: tell the
+                    # caller the request was answered, so it publishes its copies.
+                    yield _answered_chunk()
+                    return
+                collected_tool_calls = [call for call in collected_tool_calls if call[1] in allowed_names]
             if saw_tool_call_fragment and self._has_tool_handler():
                 # Ordering invariant, symmetric with OpenAI _tools.py's finalize/yield-tail-before-notify:
                 # emit every leak-filter-held pretool fragment before
@@ -602,6 +603,7 @@ class _GenaiMixin:
                         arguments=tc_args,
                         call_id=tc_id or f"call_{i}",
                         raw_arguments=tc_raw,
+                        may_run=call_gate[0] if call_gate is not None else None,
                     )
                     for i, (tc_id, tc_name, tc_args, tc_raw, _tc_extra)
                     in enumerate(collected_tool_calls)
