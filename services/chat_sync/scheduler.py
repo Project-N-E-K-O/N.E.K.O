@@ -275,7 +275,10 @@ class ChatSyncScheduler:
                          "AND blocked_generation=? AND last_error='long_term_archive_subject_unavailable'",
                          (domain, generation))
 
-    def failure(self, domain, channel, generation, session, exc, *, selector=False) -> None:
+    def failure(
+        self, domain, channel, generation, session, exc, *,
+        selector=False, preserve_due: bool = False, restore_due_at: int | None = None,
+    ) -> None:
         """Retain safe retry metadata without storing server bodies or credentials."""
         code, status = str(exc), getattr(exc, "status_code", None)
         transient = isinstance(exc, OSError) or code in {"chat_sync_unavailable", "chat_sync_network_unavailable",
@@ -337,7 +340,12 @@ class ChatSyncScheduler:
                          + outcome + " WHERE domain=? AND channel=?", (
                              retry, failures, blocked, blocked_session, safe_code, domain, channel,
                          ))
-            if code in {"chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable"}:
+            if restore_due_at is not None:
+                conn.execute(
+                    "UPDATE scheduler_tasks SET due_at=? WHERE domain=? AND channel=?",
+                    (int(restore_due_at), domain, channel),
+                )
+            elif not preserve_due and code in {"chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable"}:
                 # Retry temporary login verification at its error deadline,
                 # without also waiting for the ordinary two-minute poll.
                 conn.execute("UPDATE scheduler_tasks SET due_at=0 WHERE domain=? AND channel=?", (domain, channel))

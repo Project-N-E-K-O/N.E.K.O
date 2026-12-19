@@ -965,6 +965,200 @@ async def test_profile_approve_cannot_repopulate_outbox_after_local_delete_and_s
 
 
 @pytest.mark.asyncio
+async def test_orphan_reconcile_preserves_six_hour_due_on_read_timeout_and_session_unavailable(tmp_path, config, monkeypatch):
+    """Transport timeout and session_unavailable keep the 6h orphan due_at while normal channels still clear due_at."""
+    service = CloudDeleteService()
+    runtime, _, _session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID) is True
+        service.requests.clear()
+
+        # 1) httpx.ReadTimeout on /profile must preserve the 6-hour due_at across 31s intervals.
+        timeout_calls = {"count": 0}
+
+        async def raise_timeout(request):
+            if request.url.path.endswith(f"/{UID}/profile"):
+                timeout_calls["count"] += 1
+                raise httpx.ReadTimeout("simulated timeout", request=request)
+
+        service.on_request = raise_timeout
+        for _ in range(3):
+            await runtime.reconcile_deleted_characters()
+            runtime.test_clock[0] += 31_000
+        assert timeout_calls["count"] == 1
+
+        # Once the 6-hour interval expires, reconciliation runs again.
+        runtime.test_clock[0] += ORPHAN_RETIREMENT_INTERVAL_MS
+        await runtime.reconcile_deleted_characters()
+        assert timeout_calls["count"] == 2
+
+        # 2) chat_sync_session_unavailable also preserves the 6-hour due_at.
+        runtime.test_clock[0] += ORPHAN_RETIREMENT_INTERVAL_MS + 1_000
+        service.on_request = None
+        session_calls = {"count": 0}
+
+        async def unavailable_session():
+            session_calls["count"] += 1
+            raise ValueError("chat_sync_session_unavailable")
+
+        monkeypatch.setattr(runtime, "_session", unavailable_session)
+        await runtime.reconcile_deleted_characters()
+        runtime.test_clock[0] += 31_000
+        await runtime.reconcile_deleted_characters()
+        assert session_calls["count"] == 1
+
+        # 3) Normal sync channels (e.g. pull) still clear due_at=0 on chat_sync_network_unavailable.
+        assert runtime.scheduler.claim(DOMAIN.key(), "pull", 1, "sess") is True
+        assert runtime.scheduler.due_at(DOMAIN.key(), "pull") > 0
+        runtime.scheduler.failure(DOMAIN.key(), "pull", 1, "sess", ValueError("chat_sync_network_unavailable"))
+        assert runtime.scheduler.due_at(DOMAIN.key(), "pull") == 0
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_character_uid_and_before_send_require_epoch_session_switch_fail_closed(tmp_path, config, monkeypatch):
+    """Malformed _reserved.character_uid fails closed, and account switch during require_epoch aborts DELETE."""
+    service = CloudDeleteService()
+    runtime, _, session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+
+        # 1) Corrupting _reserved.character_uid must not cause Synthetic to be tombstoned as missing.
+        config.data["猫娘"]["Synthetic"]["_reserved"]["character_uid"] = "corrupted-uid"
+        assert await runtime.migrate_orphan_bindings() == 0
+        await runtime.reconcile_deleted_characters()
+        assert runtime.state.binding(UID)["enabled"] == 1
+        assert runtime.state.binding(UID)["local_deleted_at"] is None
+        with pytest.raises(ValueError, match="chat_sync_unavailable"):
+            await runtime.profiles.delete_cloud_role("9" * 32)
+        assert service.delete_calls == []
+
+        # Restore valid UID, then verify session switch during require_epoch inside before_send blocks DELETE.
+        config.data["猫娘"]["Synthetic"]["_reserved"]["character_uid"] = UID
+        target_uid = "6" * 32
+        real_require_epoch = runtime.writer.require_epoch
+        calls = {"count": 0}
+
+        def switch_during_final_require_epoch(expected):
+            calls["count"] += 1
+            result = real_require_epoch(expected)
+            # Call 1: delete_cloud_role top; 2-3: initial _check_unbound_locked; 4: persist_intent;
+            # 5-6: before_send _check_unbound_locked (6 is the final require_epoch before _same_session).
+            if calls["count"] == 6:
+                session["snapshot"]["access_token"] = "switched-during-writer-wait"
+                session["snapshot"]["local_user_id"] = "other-user"
+            return result
+
+        monkeypatch.setattr(runtime.writer, "require_epoch", switch_during_final_require_epoch)
+        with pytest.raises(ValueError, match="chat_sync_session_changed"):
+            await runtime.profiles.delete_cloud_role(target_uid)
+        assert service.delete_calls == []
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_delete_cleanup_blocks_reactivation_and_import_rejects_concurrent_delete(tmp_path, config, monkeypatch):
+    """Pending delete cleanup blocks direct activation and finishes before re-import; mid-import delete fails complete_import."""
+    from services.chat_sync import host as chat_sync_host
+    from tests.unit.test_character_profile_sync import head
+
+    service = ProfileService()
+    runtime, _, _session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+
+        # 1) Simulate forget() failing during local delete -> delete_cleanup_pending stays 1.
+        fail_forget = {"flag": True}
+        forgotten = []
+
+        def flaky_forget(uid):
+            forgotten.append(uid)
+            if fail_forget["flag"]:
+                raise OSError("locked long-term snapshot")
+
+        runtime.long_term_memory = SimpleNamespace(adapter=SimpleNamespace(forget=flaky_forget))
+        config.data["猫娘"].pop("Synthetic")
+        with pytest.raises(OSError, match="locked long-term snapshot"):
+            await runtime.on_character_deleted(UID)
+        pending_binding = runtime.state.binding(UID)
+        assert pending_binding["enabled"] == 0
+        assert pending_binding["local_deleted_at"] is None
+        assert pending_binding["delete_cleanup_pending"] == 1
+
+        # Direct activate() refuses while delete_cleanup_pending == 1.
+        with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+            runtime.state.activate(pending_binding, "a" * 32)
+
+        # Re-importing while forget() still fails aborts cleanly without reactivating or quarantining.
+        service.head = head(
+            {"schemaVersion": 1, "name": "Synthetic", "nickname": "N", "systemPrompt": "P", "fields": [], "persona": None},
+            1,
+        )
+        with pytest.raises(OSError, match="locked long-term snapshot"):
+            await runtime.profiles.import_role(UID, service.head["revision"], service.head["profileHash"])
+        assert runtime.state.binding(UID)["enabled"] == 0
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 1
+        runtime.writer.check()
+
+        # Once forget() succeeds, re-import clears delete_cleanup_pending; if local delete runs during
+        # init_one_catgirl, import_role must raise chat_sync_binding_changed instead of returning enabled=True.
+        fail_forget["flag"] = False
+
+        async def delete_during_init(name, is_new=False):
+            config.data["猫娘"].pop(name, None)
+            await runtime.on_character_deleted(UID)
+
+        monkeypatch.setattr(chat_sync_host, "get_init_one_catgirl", lambda: delete_during_init)
+        with pytest.raises(ValueError, match="chat_sync_binding_changed"):
+            await runtime.profiles.import_role(UID, service.head["revision"], service.head["profileHash"])
+        assert runtime.state.binding(UID)["enabled"] == 0
+        assert runtime.state.binding(UID)["delete_cleanup_pending"] == 0
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_unfinished_import_read_error_on_one_role_does_not_block_other_role_410_reconcile(tmp_path, config, monkeypatch):
+    """A profiles.sqlite3 error reading unfinished_import for one missing role still lets another role purge on 410."""
+    from main_routers.characters_router import crud
+    from services.chat_sync import host as chat_sync_host
+
+    runtime, _service, _session = await retiring_runtime(tmp_path, config)
+    try:
+        other_uid = "b" * 32
+        # Add a second binding whose local role is missing and whose unfinished_import read raises sqlite3.Error.
+        from services.chat_sync.ledger import ChatDomain
+        other_domain = ChatDomain(OWNER, other_uid).key()
+        runtime.state.prepare_binding(ChatDomain(OWNER, other_uid))
+        config.data["猫娘"].pop("Other")
+
+        real_unfinished = runtime.profiles.store.unfinished_import
+
+        def flaky_unfinished(domain):
+            if domain == other_domain:
+                raise sqlite3.OperationalError("corrupt import row")
+            return real_unfinished(domain)
+
+        monkeypatch.setattr(runtime.profiles.store, "unfinished_import", flaky_unfinished)
+        monkeypatch.setattr(runtime.profiles.adapter, "delete", AsyncMock(return_value=True))
+        await runtime.reconcile_deleted_characters()
+        # UID (whose cloud profile returns 410) was still purged cleanly despite other_uid's import read error.
+        assert runtime.state.binding(UID) is None
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_local_tombstone_cleanup_error_does_not_block_independent_410_retirement(tmp_path, config, monkeypatch):
     """A transient queue-DB error during local orphan tombstoning still lets cloud 410 purge proceed."""
     from main_routers.characters_router import crud

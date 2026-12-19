@@ -71,7 +71,10 @@ async def aload_authoritative_characters(config, *, allow_corrupt_entries: bool 
         raise
     if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
         raise ValueError("character_config_not_authoritative")
-    if not allow_corrupt_entries and any(not isinstance(raw, dict) for raw in characters["猫娘"].values()):
+    if not allow_corrupt_entries and any(
+        not isinstance(raw, dict) or get_character_uid(raw) is None
+        for raw in characters["猫娘"].values()
+    ):
         raise ValueError("character_config_not_authoritative")
     return characters
 
@@ -440,7 +443,9 @@ class ProfileStore:
     def complete_import(self, domain):
         """Mark completion only after configuration and binding persistence succeed."""
         with closing(self._connect()) as conn, conn:
-            conn.execute("UPDATE profile_imports SET completed=1 WHERE domain=?", (domain,))
+            cursor = conn.execute("UPDATE profile_imports SET completed=1 WHERE domain=? AND completed=0", (domain,))
+            if cursor.rowcount != 1:
+                raise ValueError("chat_sync_binding_changed")
 
 
 class DesktopProfileAdapter:
@@ -863,25 +868,31 @@ class DesktopProfileSync:
                         "enabled": bool(binding and binding["enabled"]), "profileHash": _digest(encode_character_profile(existing_profile))}
             async def commit(operation, *args, expected_binding=None):
                 """Before binding exists, pin creation to the same locally guarded account."""
+                from services.chat_sync.runtime import _ForgetFileError
                 await self.runtime._same_session(fingerprint)
                 def apply():
-                    with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
-                        self.runtime.writer.require_epoch(writer_epoch)
-                        if self.runtime._closing:
-                            raise ValueError("chat_sync_closing")
-                        binding = self.runtime.state.binding(uid)
-                        if expected_binding is not None and not self.runtime.state.same_binding(binding, expected_binding):
-                            raise ValueError("chat_sync_binding_changed")
-                        if binding and binding["owner_id"] != head["ownerId"]:
-                            raise ValueError("chat_sync_account_mismatch")
-                        return operation(*args)
+                    try:
+                        with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                            self.runtime.writer.require_epoch(writer_epoch)
+                            if self.runtime._closing:
+                                raise ValueError("chat_sync_closing")
+                            binding = self.runtime.state.binding(uid)
+                            if expected_binding is not None and not self.runtime.state.same_binding(binding, expected_binding):
+                                raise ValueError("chat_sync_binding_changed")
+                            if binding and binding["owner_id"] != head["ownerId"]:
+                                raise ValueError("chat_sync_account_mismatch")
+                            return operation(*args)
+                    except _ForgetFileError as exc:
+                        raise exc.cause from None
                 return await asyncio.to_thread(apply)
             # prepare_binding provides the existing durable request ID and rejects
             # old-owner reuse before config creation or any cloud write.
-            # Run prepare_binding and import_intent under one commit lock acquisition
-            # so a concurrent orphan scan cannot observe the fresh binding before
-            # the unfinished import marker is recorded.
+            # Run pending delete cleanup, prepare_binding, and import_intent under one
+            # commit lock acquisition so an interrupted delete cannot reactivate with
+            # stale memory snapshots and a concurrent orphan scan cannot observe the
+            # fresh binding before the unfinished import marker is recorded.
             def prepare_and_record_intent():
+                self.runtime.finish_pending_delete_cleanup_locked(uid)
                 binding = self.runtime.state.prepare_binding(ChatDomain(head["ownerId"], uid))
                 return binding, self.store.import_intent(domain, head)
 
@@ -913,12 +924,27 @@ class DesktopProfileSync:
                 name, existing = await self.adapter.import_new(uid, retained["profile"], partial(commit, expected_binding=prepared),
                                                                default_version=version)
 
-            await self.runtime.enable(uid, name, expected_writer_epoch=writer_epoch, before_send=current, install_import=install)
+            activated = await self.runtime.enable(uid, name, expected_writer_epoch=writer_epoch, before_send=current, install_import=install)
             local = await self.local(uid)
             await commit(self.store.remote, domain, retained)
             # Initialize only after card and selector are durable, including when an interrupted import resumes.
             await _host.get_init_one_catgirl()(name, is_new=False)
-            await commit(self.store.complete_import, domain)
+            from utils.asyncio_executor import to_thread_through_cancellation
+            from utils.character_memory import character_config_mutation_lock
+            async with character_config_mutation_lock:
+                await self.runtime._same_session(fingerprint)
+                def finalize_import():
+                    with self.runtime.session_commit_guard(fingerprint), self.runtime._commit_lock, self.runtime.writer.locked():
+                        self.runtime.writer.require_epoch(writer_epoch)
+                        if self.runtime._closing:
+                            raise ValueError("chat_sync_closing")
+                        current_binding = self.runtime.state.binding(uid)
+                        if (not self.runtime.state.same_binding(current_binding, activated)
+                                or not current_binding or not current_binding["enabled"]
+                                or current_binding.get("local_deleted_at") is not None):
+                            raise ValueError("chat_sync_binding_changed")
+                        self.store.complete_import(domain)
+                await to_thread_through_cancellation(finalize_import)
             return {"characterSyncId": uid, "displayName": name, "existing": existing, "enabled": True,
                     "profileHash": local["local_hash"]}
 
@@ -957,8 +983,8 @@ class DesktopProfileSync:
                         raise ValueError("chat_sync_delete_bound_forbidden")
                 if await asyncio.to_thread(self.store.unfinished_import, domain) is not None:
                     raise ValueError("chat_sync_delete_bound_forbidden")
-                await self.runtime._same_session(fingerprint)
                 await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+                await self.runtime._same_session(fingerprint)
 
             from utils.character_memory import character_config_mutation_lock
 

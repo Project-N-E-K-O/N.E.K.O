@@ -1080,6 +1080,7 @@ def test_cloud_delete_browser_flow_in_light_and_dark_themes(theme, width):
             page.route("**/*", lambda route: route.abort())
             page.set_content(f'<html data-theme="{theme}"><body></body></html>')
             page.add_style_tag(path=str(ROOT / "static/css/chat_sync.css"))
+            page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
             page.evaluate("""labels => {
                 window.deletedRequests = [];
                 window.t = (key, values) => {
