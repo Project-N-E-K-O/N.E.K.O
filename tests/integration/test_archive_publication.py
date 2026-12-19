@@ -396,7 +396,7 @@ async def test_late_star_map_result_cannot_write_a_new_publication(
         await resume.wait()
         if model_failure:
             raise RuntimeError("mock model failed")
-        return {"0": "old label"}
+        return {"0": {"label": "old label", "motif": None}}
 
     async def direct(name, op, *args):
         return await op(*args)
@@ -406,10 +406,11 @@ async def test_late_star_map_result_cannot_write_a_new_publication(
     monkeypatch.setattr(evidence_loops, "_amaybe_sweep_subject_archive", AsyncMock())
     monkeypatch.setattr(star_map, "abuild_star_map", AsyncMock(return_value={
         "ready": True, "clusters": [{"id": 0, "samples": ["synthetic"]}], "corpus_hash": "old",
+        "points": [{"uid": "fact:master:f1", "cluster_id": 0}],
     }))
     monkeypatch.setattr(star_map, "assert_cloudsave_writable", Mock())
     monkeypatch.setattr(star_map, "_arequest_cluster_labels", request)
-    save = Mock()
+    save = Mock(return_value=True)
     monkeypatch.setattr(star_map, "_write_label_cache_sync", save)
     monkeypatch.setattr(star_map, "_record_label_failure_sync", save)
     tick = asyncio.create_task(evidence_loops._run_archive_sweep_round())

@@ -1273,7 +1273,7 @@ class _ArchivePass:
             # The label model has already completed by the time we get here.
             async with runtime.reflection_engine._get_alock(self.name):
                 if not await self.same_view():
-                    return False
+                    return None
                 return await write()
 
         return await self.commit(under_view_lock)
@@ -1298,8 +1298,9 @@ async def _amaybe_refresh_star_map_labels(
     Runs only while ``powerful_memory_enabled`` is on: with it off this makes no
     model call at all. Otherwise skips at zero LLM cost when fewer than
     ``STAR_MAP_MIN_EMBEDDED_ENTRIES`` entries have vectors, when the corpus hash
-    has not changed, when cached labels are newer than 7 days, or when the last
-    automatic attempt failed less than 7 days ago.
+    has not changed and no cached name was dropped, when cached labels are newer than 7 days, when the last
+    automatic attempt failed less than 7 days ago, or when every cluster still
+    has its cached name. Only clusters without one are sent to the model.
     """
     sweep = sweep or await _ArchivePass.capture(name)
     if not await gates._ais_powerful_memory_enabled():
