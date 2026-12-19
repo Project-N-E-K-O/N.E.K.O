@@ -221,15 +221,21 @@ async def test_calls_twice_without_speech_end_the_turn_undelivered(provider):
     assert _history_shape(client) == _SEEDED
 
 
-async def test_a_push_that_expired_meanwhile_is_not_asked_for_again():
+@pytest.mark.parametrize("change", ["expired", "superseded"])
+async def test_a_push_outdated_meanwhile_is_not_asked_for_again(change):
     client = _seeded(_client(handler=_recording_handler([])))
     manager = _make_mgr(session=client)
-    callback = _cb(speech_only=True)
+    callback = {**_cb(speech_only=True), "coalesce_key": "score"}
+    manager.enqueue_agent_callback(callback)
+    manager.pending_agent_callbacks = []
 
-    async def expire():
-        callback[CALLBACK_EXPIRES_AT_KEY] = 0.001
+    async def outdate():
+        if change == "expired":
+            callback[CALLBACK_EXPIRES_AT_KEY] = 0.001
+        else:
+            manager.enqueue_agent_callback({**_cb(speech_only=True), "coalesce_key": "score"})
 
-    client.script = [[expire, *_round_step("openai", "c1")], _text_step("openai", "又击毁一辆！")]
+    client.script = [[outdate, *_round_step("openai", "c1")], _text_step("openai", "又击毁一辆！")]
     assert await manager._deliver_agent_callbacks_text([callback]) is False
     assert len(client.requests) == 1
     assert _emitted(client) == []

@@ -2187,6 +2187,14 @@ class ProactiveMixin:
                 self._retract_unavailable_topic_hook_snapshots(active_callbacks)
                 return all(not cb.get(DELIVERY_RETRACTED_KEY) for cb in active_callbacks)
 
+            def _speech_can_send() -> bool:
+                # A speech-only turn may ask again: not with a push that
+                # expired or was superseded while the first answer streamed.
+                self._retract_stale_coalesced(active_callbacks)
+                return len(self.filter_deliverable_callbacks(active_callbacks)) == len(
+                    active_callbacks
+                )
+
             if not speech_only:
                 bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
             try:
@@ -2199,10 +2207,7 @@ class ProactiveMixin:
                         **({"allow_tools": False, "_before_request": _report_can_send} if speech_only else {}),
                         **({
                             "drop_tool_calls": True,
-                            # It may ask again: never with a push expired meanwhile.
-                            "_before_request": lambda: not any(
-                                callback_is_expired(cb) for cb in active_callbacks
-                            ),
+                            "_before_request": _speech_can_send,
                         } if callbacks_are_speech_only(active_callbacks) else {}),
                     )
                 except asyncio.CancelledError:
