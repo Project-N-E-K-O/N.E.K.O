@@ -148,7 +148,7 @@ Send the header `X-CSRF-Token` with every `POST`, `PUT`, `PATCH` and `DELETE` re
 
 Without the helper, read `csrf_token` from `GET /security/csrf-token` and send it as `X-CSRF-Token`. If the answer is `403` with the response header `X-CSRF-Failure: token`, get a new token and try once more.
 
-A page that N.E.K.O serves itself also works without a token on a normal installation, because N.E.K.O then checks only where the request comes from. A page at another address or port needs the token. The operator of a public server can make the token mandatory. Such a server refuses the page with `403` and the code `csrf_validation_failed`. A wrong token is always refused.
+A page that N.E.K.O serves itself also works without a token on a normal installation, because N.E.K.O then checks only where the request comes from. Do not count on a page at another address or port: the operator has to [allow its origin](/config/environment-vars#plugin-runtime) first. The operator of a public server can make the token mandatory. Such a server refuses the page with `403` and the code `csrf_validation_failed`. A wrong token is always refused.
 
 TSX panels and chat cards do not need this. N.E.K.O sends the token for them.
 
