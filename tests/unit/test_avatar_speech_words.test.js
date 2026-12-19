@@ -1,0 +1,310 @@
+// 她头边气泡里的字（static/avatar/avatar-speech-words.js）和它在表情气泡里的出场、收起
+// （static/avatar/avatar-reaction-bubble.js）。两份脚本原样放进 jsdom 里跑，时钟是手动走的。
+// jsdom 不排版、没有画布，量字退回「每个字 17px」，一行能放 14 个字；真浏览器里的样子在 PR 的截图里看。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const ROOT = path.resolve(__dirname, '../..');
+const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
+const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
+
+const TWO = '外面好像停雨了，要不要一起出去走走？我想去上次那家店看看有没有新出的布丁。';
+const LONG = '好呀，那我把这个周末从头到尾排一遍，你听听看合不合适。周六上午先睡到自然醒，起来以后把攒了一个星期的衣服洗掉，'
+    + '趁着出太阳晾到阳台上。中午别点外卖了，冰箱里还有上次剩下的番茄和鸡蛋，我教你做一个很简单的盖饭，十五分钟就能吃上。'
+    + '下午三点出发去公园，那个时候人最少，风也不大。周日我想留白，什么都不排。';
+
+function load(t, { folded = true, face, text, desktop = false } = {}) {
+    const dom = new JSDOM(`<!doctype html><body>
+        <div id="react-chat-window-overlay"><div id="react-chat-window-shell" class="${folded ? 'is-minimized' : ''}"></div></div>
+        <div id="live2d-container"></div></body>`, { runScripts: 'outside-only', pretendToBeVisual: true });
+    const w = dom.window;
+    t.after(() => w.close());
+    let now = 1000;
+    let nextId = 1;
+    const timers = new Map();
+    const add = (fn, ms) => { timers.set(nextId, { at: now + Math.max(0, Number(ms) || 0), fn }); return nextId++; };
+    w.setTimeout = add;
+    w.clearTimeout = (id) => timers.delete(id);
+    w.requestAnimationFrame = (fn) => add(() => fn(now), 16);
+    w.cancelAnimationFrame = (id) => timers.delete(id);
+    w.Date.now = () => now;
+    w.performance.now = () => now;
+    w.matchMedia = () => ({ matches: true });   // 减少动态效果：星不飞，当场算到了
+    const clock = {
+        async run(ms) {
+            const until = now + ms;
+            for (;;) {
+                const due = [...timers].filter(([, timer]) => timer.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+                if (!due) break;
+                timers.delete(due[0]);
+                now = Math.max(now, due[1].at);
+                due[1].fn();
+                await Promise.resolve();
+            }
+            now = until;
+            for (let i = 0; i < 10; i += 1) await Promise.resolve();
+        },
+        get now() { return now; },
+    };
+    w.appState = { avatarReactionBubbleEnabled: face !== false, avatarBubbleTextEnabled: text !== false };
+    if (desktop) w.__NEKO_MULTI_WINDOW__ = true;
+    const bounds = { left: 700, top: 100, right: 1000, bottom: 700, width: 300, height: 600, centerX: 850, centerY: 400 };
+    w.live2dManager = { getModelScreenBounds: () => bounds, getHeadScreenAnchor: () => ({ x: 850, y: 190 }), getCurrentModel: () => ({}) };
+    w.document.getElementById('live2d-container').getClientRects = () => [bounds];
+    // 字占多大：每个字 17px、每行 26px
+    const isPage = (el) => el.classList && el.classList.contains('avatar-speech-words-page');
+    Object.defineProperty(w.HTMLElement.prototype, 'scrollWidth', { get() { return isPage(this) ? 17 * Math.max(...[...this.children].map((line) => line.textContent.length)) : 0; } });
+    Object.defineProperty(w.HTMLElement.prototype, 'offsetHeight', { get() { return isPage(this) ? 26 * this.children.length : 0; } });
+    const announced = [];
+    w.addEventListener('neko-head-words', (event) => announced.push([event.detail.phase, event.detail.turnId]));
+    w.eval(read('static/avatar/avatar-speech-words.js'));
+    w.eval(read('static/avatar/avatar-reaction-bubble.js'));
+    const page = {
+        w, clock, announced,
+        fire: (name, detail) => w.dispatchEvent(new w.CustomEvent(name, { detail })),
+        bubble: () => w.document.getElementById('avatar-reaction-bubble'),
+        visible: () => page.bubble().classList.contains('is-visible'),
+        writing: () => page.bubble().classList.contains('has-words'),
+        current: () => [...w.document.querySelectorAll('.avatar-speech-words-page')].filter((el) => !el.classList.contains('is-leaving')).at(-1),
+        lines: () => [...(page.current()?.children || [])].map((line) => line.textContent),
+        said: () => [...(page.current()?.children || [])].map((line) => line.children[0].textContent + line.children[1].textContent).join(''),
+        fold: (on) => w.document.getElementById('react-chat-window-shell').classList.toggle('is-minimized', on),
+        // 一轮话：字一段一段到，声音从现在起放 seconds 秒，每 200 毫秒报一次进度
+        speak(turnId, seconds) {
+            const start = now;
+            page.fire('neko-assistant-speech-start', { turnId });
+            const beat = () => {
+                const at = (now - start) / 1000;
+                const active = at < seconds;
+                const state = { active, turnId, playbackTurnId: turnId, audioContextTime: at, playbackStartAudioTime: 0, playbackEndAudioTime: seconds, updatedAt: now };
+                w.NekoSpeechPlaybackState = state;
+                page.fire('neko-speech-playback-state', state);
+                if (active) add(beat, 200);
+                else page.fire('neko-assistant-speech-end', { turnId });
+            };
+            beat();
+        },
+    };
+    return page;
+}
+
+const ready = async (t, options) => {
+    const page = load(t, options);
+    if (!page.w.document.getElementById('avatar-reaction-bubble')) page.w.document.dispatchEvent(new page.w.Event('DOMContentLoaded'));
+    await page.clock.run(0);
+    return page;
+};
+
+/* ---------- 分页 ---------- */
+
+test('pages keep every character, hold three rows at most, and share a page only when two rows are enough', async (t) => {
+    const { w } = await ready(t);
+    const { paginate, MAX_ROWS, SHARED_ROWS } = w.NekoSpeechWords;
+    const fits = (text) => text.trimEnd().length <= 14;
+    const cut = (text) => Array.from(paginate([text], fits, MAX_ROWS, SHARED_ROWS), (page) => Array.from(page));
+    for (const text of [TWO, LONG, 'ok', 'See https://example.com/a/very/long/address/that/never/ends now.', '。。。', '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十']) {
+        const pages = cut(text);
+        assert.equal(pages.flat().join(''), text);
+        assert.ok(pages.every((page) => page.length <= MAX_ROWS), JSON.stringify(pages));
+        assert.ok(pages.flat().every(fits), JSON.stringify(pages));
+    }
+    assert.deepEqual(cut(TWO), [['外面好像停雨了，', '要不要一起出去走走？'], ['我想去上次那家店看看', '有没有新出的布丁。']].map((page, i) => (i ? cut(TWO)[1] : page)));
+    assert.deepEqual(cut('在呢。我听着。'), [['在呢。我听着。']]);
+});
+
+test('what is already laid out does not move when the next sentence arrives', async (t) => {
+    const { w } = await ready(t);
+    const { paginate, MAX_ROWS, SHARED_ROWS } = w.NekoSpeechWords;
+    const fits = (text) => text.trimEnd().length <= 14;
+    const all = JSON.parse(JSON.stringify(paginate([LONG], fits, MAX_ROWS, SHARED_ROWS)));
+    const half = LONG.slice(0, LONG.indexOf('中午'));
+    const first = JSON.parse(JSON.stringify(paginate([half], fits, MAX_ROWS, SHARED_ROWS)));
+    assert.deepEqual(all.slice(0, first.length - 1), first.slice(0, -1));
+});
+
+/* ---------- 出场、节奏、收起 ---------- */
+
+test('while the chat is a ball her words are written beside her head, in step with her voice', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    assert.equal(page.writing(), true);
+    assert.equal(page.w.document.querySelector('.avatar-speech-words').dataset.kind, 'thinking');
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    page.speak('t1', TWO.length / 5);
+    await page.clock.run(1500);
+    const early = page.said();
+    assert.ok(early.length >= 4 && early.length <= 11, early);
+    assert.ok(TWO.startsWith(early));
+    // 第二句翻到新的一页，前一页不留在上面
+    await page.clock.run(4200);
+    assert.ok(page.said().startsWith('我想去'), page.said());
+    await page.clock.run(6000);
+    assert.equal(page.visible(), false);
+    assert.equal(page.writing(), false);
+    assert.deepEqual(page.announced.at(0), ['speaking', 't1']);
+    assert.deepEqual(page.announced.at(-1), ['end', 't1']);
+});
+
+test('a long speech is not cut off by the ten seconds an ordinary mood bubble gets', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    page.speak('t1', LONG.length / 5);
+    const bubble = () => page.w.document.querySelector('.avatar-speech-words');
+    let widest = 0;
+    for (let second = 0; second < 25; second += 1) {
+        await page.clock.run(1000);
+        assert.equal(page.visible(), true, `gone after ${second + 1} s`);
+        const width = parseFloat(bubble().style.width);
+        assert.ok(width >= widest, 'the bubble may grow but never shrinks while she talks');
+        widest = width;
+    }
+    // Never taken away and brought back in between either.
+    assert.deepEqual(page.announced.filter(([phase]) => phase === 'end'), []);
+    await page.clock.run(LONG.length * 200);
+    assert.equal(page.visible(), false);
+});
+
+test('a half-written sentence waits until everything before it has been shown', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '外面好像停雨了，要不要一起出去走走？我想去上次那家店看' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    await page.clock.run(400);
+    const first = ['外面好像停雨了，', '要不要一起出去走走？'];
+    assert.deepEqual(page.lines(), first);
+    // The rest of the sentence arrives while the first page is being read: that page stays as it is.
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '外面好像停雨了，要不要一起出去走走？我想去。对了，伞呢？' });
+    await page.clock.run(1200);
+    assert.deepEqual(page.lines(), first);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '外面好像停雨了，要不要一起出去走走？我想去上次那家店看' });
+    await page.clock.run(2600);
+    assert.ok(page.lines().join('').startsWith('我想去上次那家店看'), page.lines().join('/'));
+});
+
+test('without a voice the words walk at reading speed and then leave', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(700);
+    assert.equal(page.said(), '在呢。');
+    await page.clock.run(3000);
+    assert.equal(page.visible(), false);
+});
+
+test('a voice that starts after the words are through keeps them until she has finished speaking', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(2300);
+    assert.equal(page.said(), '在呢。');
+    page.speak('t1', 3);
+    await page.clock.run(2500);
+    assert.equal(page.visible(), true);
+    await page.clock.run(4000);
+    assert.equal(page.visible(), false);
+});
+
+test('cancelling her voice takes the words away at once', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.speak('t1', 20);
+    await page.clock.run(1000);
+    page.fire('neko-assistant-speech-cancel', { turnId: 't1' });
+    assert.equal(page.visible(), false);
+    assert.deepEqual(page.announced.at(-1), ['end', 't1']);
+});
+
+/* ---------- 话只出在一处 ---------- */
+
+test('with the chat open the words stay in the chat and the mood bubble is what it was', async (t) => {
+    const page = await ready(t, { folded: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    page.speak('t1', 20);
+    page.fire('neko-assistant-emotion-ready', { turnId: 't1', emotion: 'happy' });
+    await page.clock.run(1000);
+    assert.equal(page.visible(), true);
+    assert.equal(page.writing(), false);
+    assert.equal(page.bubble().classList.contains('has-emotion-art'), true);
+    assert.deepEqual(page.announced, []);
+    await page.clock.run(9500);
+    assert.equal(page.visible(), false, 'ten seconds at most, as before');
+});
+
+test('folding the chat half way carries on from where her voice is', async (t) => {
+    const page = await ready(t, { folded: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    page.speak('t1', LONG.length / 5);
+    await page.clock.run(14000);
+    assert.equal(page.visible(), false);
+    page.fold(true);
+    await page.clock.run(500);
+    assert.equal(page.writing(), true);
+    const at = LONG.indexOf(page.said().slice(0, 6));
+    assert.ok(at > 30 && at < 80, `${at}: ${page.said()}`);
+    page.fold(false);
+    await page.clock.run(200);
+    assert.equal(page.writing(), false);
+    assert.deepEqual(page.announced.at(-1), ['end', 't1']);
+});
+
+test('on the desktop the chat page says whether it is folded; until it does, nothing is written', async (t) => {
+    const page = await ready(t, { desktop: true });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    assert.equal(page.writing(), false);
+    page.fire('neko:idle-chat-minimized-state', { available: true, minimized: false, screenRect: null });
+    page.fire('neko-assistant-turn-start', { turnId: 't2' });
+    assert.equal(page.writing(), false);
+    page.fire('neko:idle-chat-minimized-state', { available: true, minimized: true, screenRect: { left: 10, top: 10, width: 51, height: 51 } });
+    page.fire('neko-assistant-turn-start', { turnId: 't3' });
+    assert.equal(page.writing(), true);
+});
+
+/* ---------- 两个开关 ---------- */
+
+test('the two switches combine: words only, mood only, neither', async (t) => {
+    const wordsOnly = await ready(t, { face: false });
+    wordsOnly.fire('neko-assistant-turn-start', { turnId: 't1' });
+    assert.equal(wordsOnly.writing(), true);
+    assert.equal(wordsOnly.bubble().dataset.face, 'off');
+
+    const moodOnly = await ready(t, { text: false });
+    moodOnly.fire('neko-assistant-turn-start', { turnId: 't1' });
+    assert.equal(moodOnly.visible(), true);
+    assert.equal(moodOnly.writing(), false);
+
+    const neither = await ready(t, { face: false, text: false });
+    neither.fire('neko-assistant-turn-start', { turnId: 't1' });
+    neither.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    neither.speak('t1', 3);
+    await neither.clock.run(1000);
+    assert.equal(neither.visible(), false);
+
+    const openAndNoMood = await ready(t, { face: false, folded: false });
+    openAndNoMood.fire('neko-assistant-turn-start', { turnId: 't1' });
+    assert.equal(openAndNoMood.visible(), false);
+});
+
+test('switching the words off while she talks leaves the mood bubble', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.speak('t1', 20);
+    await page.clock.run(1000);
+    page.w.avatarBubbleTextEnabled = false;
+    page.fire('neko-avatar-bubble-text-setting-changed', { enabled: false });
+    assert.equal(page.writing(), false);
+    assert.equal(page.visible(), true);
+});

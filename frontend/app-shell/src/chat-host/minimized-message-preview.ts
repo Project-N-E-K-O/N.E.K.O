@@ -64,6 +64,27 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
     let desktopRequested = false;
     let desktopPinned = false;
     const previewShownTerminalKeys = new Set();
+    // 她正在头边说这一轮的话（static/avatar/avatar-speech-words.js）：球上的未读小星先不亮，等她说完、那颗星落到球上再亮。
+    // 那一页隔一两秒报一次；报信断了（页面关了、换了角色）到点就照平常亮。
+    const HEAD_WORDS_STALE_MS = 8000;
+    let headWordsTurnId: string | null = null;
+    let headWordsTimer: any = 0;
+
+    function setHeadWords(turnId: string | null) {
+        window.clearTimeout(headWordsTimer);
+        headWordsTimer = turnId === null ? 0 : window.setTimeout(() => setHeadWords(null), HEAD_WORDS_STALE_MS);
+        if (turnId === headWordsTurnId) return;
+        headWordsTurnId = turnId;
+        // 只有球上的未读标记变了，气泡的内容和大小没变，不用重摆。
+        I.syncMinimizedChatMessage({ relayout: false });
+    }
+
+    function handleHeadWords(detail: any) {
+        if (!detail || typeof detail !== 'object') return;
+        const turnId = detail.turnId ? String(detail.turnId) : '';
+        if (detail.phase === 'speaking') setHeadWords(turnId);
+        else if (detail.phase === 'end' && (headWordsTurnId === null || turnId === headWordsTurnId)) setHeadWords(null);
+    }
 
     function recordPreviewShownTasks(list: any) {
         if (!Array.isArray(list)) return;
@@ -1458,6 +1479,14 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         restoredReplyKeys = null;
         readKeys.clear();
     });
+    // 网页里她和聊天在同一页；桌面端她在另一页，走广播。
+    window.addEventListener('neko-head-words', (event: any) => handleHeadWords(event.detail));
+    if (window.__NEKO_MULTI_WINDOW__ === true && typeof window.BroadcastChannel === 'function') {
+        try {
+            const channel = new window.BroadcastChannel('neko_head_words');
+            channel.onmessage = (event: any) => handleHeadWords(event.data);
+        } catch (_) { /* 没有广播就照平常亮 */ }
+    }
     window.addEventListener('localechange', () => I.syncMinimizedChatMessage());
     window.addEventListener('neko-theme-changed', () => I.syncMinimizedChatMessage());
 
@@ -1482,7 +1511,7 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         }
         const tasksPreview = getTasksPreview();
         const hasContent = Boolean(message) || tasksPreview.length > 0;
-        const unread = minimized && !!message && !readKeys.has(message.key);
+        const unread = minimized && !!message && !readKeys.has(message.key) && headWordsTurnId === null;
         shell.toggleAttribute('data-minimized-message-unread', unread);
         shell.toggleAttribute('data-minimized-message-available', minimized && hasContent);
         if (handle) {

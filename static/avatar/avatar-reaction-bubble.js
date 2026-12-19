@@ -60,6 +60,7 @@
         tallModelOffsetRatio: -0.4,
         threeDModelOffsetRatio: -0.16,
         horizontalAnchorOffsetBubbleRatio: 0.13,
+        wordsOutsetRatio: 0.12,
         threeDHorizontalAnchorOffsetBubbleRatio: 0.02,
         accessoryDropBasePx: 0,
         accessoryDropRatio: 1.2,
@@ -479,8 +480,269 @@
         // Bubble debug overlay has been removed from production runtime.
     }
 
+    /* ---------- 头边写她说的话 ----------
+       写什么、怎么翻页在 avatar-speech-words.js；这里决定这一轮写不写、什么时候收、摆在哪。
+       聊天条展开着时话在条里，头边不写；收成球（或者聊天整个收起来了）才写。同一句话只出一处。 */
+    let words = null;
+    let wordsDoneTurnId = null;
+    let wordsAnnouncedAt = 0;
+    let wordsChannel = null;
+    // 桌面端聊天在别的页面里，它有没有收成球、球在屏幕哪里，由那一页报过来；网页直接看本页的聊天窗
+    const chatWindow = { known: false, available: true, minimized: false, screenRect: null };
+    // 这一轮到目前为止的字，聊天条展开着时也记着：说到一半收成球，头边能从一半接着写
+    const spoken = { turnId: null, segments: [], ended: false };
+
+    function isFaceEnabled() {
+        return window.avatarReactionBubbleEnabled === true || S.avatarReactionBubbleEnabled === true;
+    }
+
+    function isBubbleTextEnabled() {
+        var value = typeof window.avatarBubbleTextEnabled !== 'undefined'
+            ? window.avatarBubbleTextEnabled
+            : S.avatarBubbleTextEnabled;
+        return value !== false;
+    }
+
+    function isChatFolded() {
+        if (window.__NEKO_MULTI_WINDOW__ === true) {
+            return chatWindow.known && (chatWindow.minimized || !chatWindow.available);
+        }
+        var shell = document.getElementById('react-chat-window-shell');
+        if (!shell) {
+            return false;
+        }
+        var overlay = document.getElementById('react-chat-window-overlay');
+        return !!(overlay && overlay.hidden) || shell.classList.contains('is-minimized');
+    }
+
+    function shouldWriteWords() {
+        return !!window.NekoSpeechWords && isBubbleTextEnabled() && isChatFolded();
+    }
+
+    function isWriting() {
+        return !!(words && words.active);
+    }
+
+    // 还没写完：这时谁来收气泡都先不收，写完了由 handleWordsDone 来收
+    function wordsHoldBubble() {
+        return isWriting() && words.hasText && wordsDoneTurnId !== words.turnId;
+    }
+
+    function ensureWords() {
+        if (!words) {
+            words = window.NekoSpeechWords.create({
+                host: frameEl,
+                onResize: syncPositionOnce,
+                onProgress: function () {
+                    keepFollowingWhileVisible();
+                    announceWords('speaking', words.turnId);
+                },
+                onDone: handleWordsDone
+            });
+        }
+        return words;
+    }
+
+    // 告诉聊天那一页「这一轮她正在头边说」：球上的未读小星等她说完、那颗星落到球上再亮
+    function announceWords(phase, turnId) {
+        var at = now();
+        if (phase === 'speaking' && at - wordsAnnouncedAt < 1500) {
+            return;
+        }
+        wordsAnnouncedAt = phase === 'speaking' ? at : 0;
+        var detail = { phase: phase, turnId: turnId, at: at };
+        window.dispatchEvent(new CustomEvent('neko-head-words', { detail: detail }));
+        if (window.__NEKO_MULTI_WINDOW__ !== true || typeof BroadcastChannel !== 'function') {
+            return;
+        }
+        try {
+            wordsChannel = wordsChannel || new BroadcastChannel('neko_head_words');
+            wordsChannel.postMessage(detail);
+        } catch (_) { /* 聊天那一页收不到就照平常亮未读 */ }
+    }
+
+    function startWords(turnId, fromMiddle) {
+        ensureWords();
+        wordsDoneTurnId = null;
+        bubbleEl.classList.add('has-words');
+        words.begin(turnId);
+        words.setSide(state.side);
+        words.setPlayback(window.NekoSpeechPlaybackState || null);
+        if (spoken.turnId === turnId) {
+            spoken.segments.forEach(function (segment) {
+                words.setText(turnId, segment.id, segment.text);
+            });
+            if (spoken.ended) {
+                words.settle(turnId);
+            }
+            if (fromMiddle) {
+                words.catchUp();
+            }
+        }
+        announceWords('speaking', turnId);
+    }
+
+    function stopWords() {
+        if (bubbleEl) {
+            bubbleEl.classList.remove('has-words');
+        }
+        if (!isWriting()) {
+            return;
+        }
+        var turnId = words.turnId;
+        words.stop();
+        if (wordsDoneTurnId !== turnId) {
+            announceWords('end', turnId);
+        }
+    }
+
+    function handleWordsDone(turnId) {
+        if (!isWriting() || state.turnId !== turnId) {
+            return;
+        }
+        var from = words.tip();
+        wordsDoneTurnId = turnId;
+        beginHide(turnId, 0);
+        window.setTimeout(function () {
+            window.NekoSpeechWords.flyStar(from, getYarnStarPoint()).then(function () {
+                announceWords('end', turnId);
+            });
+        }, TIMING.fadeDurationMs);
+    }
+
+    // 她说到一半聊天条收成了球、或者展开了：话跟着换地方
+    function syncWordsRoute() {
+        if (!state.visible || state.phase === 'fading') {
+            return;
+        }
+        var want = shouldWriteWords();
+        if (want === isWriting()) {
+            return;
+        }
+        if (want) {
+            startWords(state.turnId, true);
+            applyVisualState();
+            return;
+        }
+        stopWords();
+        if (!isFaceEnabled()) {
+            forceHide(true);
+            return;
+        }
+        // 剩下的是平常的表情气泡，从现在起重新算它能待多久
+        state.shownAt = now();
+        scheduleMaxVisibleFallback(state.turnId);
+        if (state.turnEndedAt > 0 && state.speechStartedAt <= 0) {
+            beginHide(state.turnId, TIMING.textOnlyHoldMs);
+        }
+        applyVisualState();
+    }
+
+    // 毛线球左肩上放未读小星的位置，换算成本页的坐标；不知道球在哪时不飞
+    function getYarnStarPoint() {
+        var left = null;
+        var top = null;
+        if (window.__NEKO_MULTI_WINDOW__ === true) {
+            var rect = chatWindow.minimized ? chatWindow.screenRect : null;
+            if (!rect || !Number.isFinite(rect.left) || !Number.isFinite(rect.top)) {
+                return null;
+            }
+            left = rect.left - (Number(window.screenX) || 0);
+            top = rect.top - (Number(window.screenY) || 0);
+        } else {
+            var shell = document.getElementById('react-chat-window-shell');
+            if (!shell || !shell.classList.contains('is-minimized') || shell.hasAttribute('data-neko-cat1-play-hidden')) {
+                return null;
+            }
+            var box = shell.getBoundingClientRect();
+            if (!(box.width > 0)) {
+                return null;
+            }
+            left = box.left;
+            top = box.top;
+        }
+        return { x: left + 5, y: top + 5.5 };
+    }
+
+    function handleCaption(detail) {
+        var turnId = normalizeTurnId(detail && detail.turnId);
+        var text = detail && typeof detail.text === 'string' ? detail.text : '';
+        if (!turnId || !text) {
+            return;
+        }
+        if (spoken.turnId !== turnId) {
+            spoken.turnId = turnId;
+            spoken.segments = [];
+            spoken.ended = false;
+        }
+        var id = detail.segmentId === undefined || detail.segmentId === null ? '' : String(detail.segmentId);
+        var known = spoken.segments.find(function (segment) { return segment.id === id; });
+        if (known) {
+            known.text = text;
+        } else {
+            spoken.segments.push({ id: id, text: text });
+        }
+        if (isWriting()) {
+            words.setText(turnId, id, text);
+        }
+    }
+
+    function handlePlaybackState(detail) {
+        if (isWriting()) {
+            words.setPlayback(detail);
+            return;
+        }
+        // 气泡已经收了，她还在说，这时聊天条收成了球：剩下的话接着写在头边
+        if (state.visible || !detail || detail.active !== true || !spoken.turnId || !spoken.segments.length) {
+            return;
+        }
+        var ids = [detail.playbackTurnId, detail.turnId].map(normalizeTurnId);
+        if (ids.indexOf(spoken.turnId) < 0 || wordsDoneTurnId === spoken.turnId || isGoodbyeActive() || !shouldWriteWords()) {
+            return;
+        }
+        showThinking(spoken.turnId, true);
+    }
+
+    // PNGTuber 只有一张图，没有头的位置：按图的上面一截估。只给写字的气泡用，平常的表情气泡照旧不在它身上出现
+    function getPngtuberAnchor() {
+        var image = Array.from(document.querySelectorAll('#pngtuber-container .pngtuber-image')).find(function (node) {
+            return node.getClientRects().length > 0;
+        });
+        var bounds = image ? normalizeRectLike(Element.prototype.getBoundingClientRect.call(image)) : null;
+        if (!bounds) {
+            return null;
+        }
+        return { type: 'pngtuber', bounds: bounds, head: { x: bounds.centerX, y: bounds.top + bounds.height * 0.26 } };
+    }
+
+    // 她身边那列圆钮亮着时，写字的气泡让开它：先往外让，外面放不下就往上让
+    function dodgeControls(left, top, width, height, side, viewportWidth) {
+        var gap = 10;
+        var boxes = Array.from(document.querySelectorAll('[id$="-floating-buttons"], [id$="-lock-icon"]')).map(function (node) {
+            var style = window.getComputedStyle(node);
+            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) < 0.05) {
+                return null;
+            }
+            var box = node.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 ? box : null;
+        }).filter(function (box) {
+            return box && box.left < left + width && box.right > left && box.top < top + height && box.bottom > top;
+        });
+        if (!boxes.length) {
+            return { x: 0, y: 0 };
+        }
+        var inner = Math.min.apply(null, boxes.map(function (box) { return box.left; }));
+        var outer = Math.max.apply(null, boxes.map(function (box) { return box.right; }));
+        var x = side === 'left' ? inner - gap - (left + width) : outer + gap - left;
+        if (left + x >= TIMING.edgeMarginPx && left + width + x <= viewportWidth - TIMING.edgeMarginPx) {
+            return { x: x, y: 0 };
+        }
+        var y = Math.min.apply(null, boxes.map(function (box) { return box.top; })) - gap - (top + height);
+        return top + y >= TIMING.edgeMarginPx ? { x: 0, y: y } : { x: 0, y: 0 };
+    }
+
     function syncEnabledFromSettings() {
-        state.enabled = !!(window.avatarReactionBubbleEnabled === true || S.avatarReactionBubbleEnabled === true);
+        state.enabled = isFaceEnabled() || shouldWriteWords();
         if (!state.enabled) {
             forceHide(true);
         }
@@ -493,6 +755,7 @@
         bubbleEl.dataset.theme = state.theme || 'thinking';
         bubbleEl.dataset.phase = state.phase || 'idle';
         bubbleEl.dataset.side = state.side || 'right';
+        bubbleEl.dataset.face = isFaceEnabled() ? 'on' : 'off';
         contentEl.textContent = state.content || '';
 
         bubbleEl.classList.toggle('is-hidden', !state.visible);
@@ -1590,6 +1853,9 @@
         if (anchorInfo && anchorInfo.type === 'live2d' && !isPlausibleLive2dAnchorInfo(anchorInfo)) {
             anchorInfo = null;
         }
+        if (!anchorInfo && isWriting()) {
+            anchorInfo = getPngtuberAnchor();
+        }
         if (anchorInfo && anchorInfo.type === 'live2d') {
             anchorInfo = stabilizeLive2dAnchorInfo(anchorInfo);
         }
@@ -1971,8 +2237,17 @@
         var tailInset = Math.round(width * -0.06);
         var preferredRightX = rightAnchorX - tailInset;
         var preferredLeftX = leftAnchorX - width + tailInset;
-        var rightFits = preferredRightX + width <= viewportWidth - margin;
-        var leftFits = preferredLeftX >= margin;
+        // 写字时气泡从靠近她的那个下角往外、往上长，比外框宽：选哪一边按这一轮最宽会到多少算，说到一半不换边
+        var writing = isWriting();
+        var reach = writing ? Math.max(width, words.maxReach) : width;
+        if (writing) {
+            // 写字的气泡待得久，尾巴往外退一点，别一直搭在她眼睛上
+            var outset = width * TIMING.wordsOutsetRatio;
+            preferredRightX += outset;
+            preferredLeftX -= outset;
+        }
+        var rightFits = preferredRightX + reach <= viewportWidth - margin;
+        var leftFits = preferredLeftX + width - reach >= margin;
         var accessoryDropPx = Math.min(
             TIMING.accessoryDropMaxPx,
             TIMING.accessoryDropBasePx + accessoryOvershootPx * TIMING.accessoryDropRatio
@@ -2035,8 +2310,8 @@
         }
 
         if (!rightFits && !leftFits) {
-            var rightOverflow = Math.max(0, preferredRightX + width - (viewportWidth - margin));
-            var leftOverflow = Math.max(0, margin - preferredLeftX);
+            var rightOverflow = Math.max(0, preferredRightX + reach - (viewportWidth - margin));
+            var leftOverflow = Math.max(0, margin - (preferredLeftX + width - reach));
             if (leftOverflow < rightOverflow) {
                 side = 'left';
                 x = preferredLeftX;
@@ -2046,7 +2321,15 @@
             }
         }
 
-        x = Math.max(margin, Math.min(x, viewportWidth - width - margin));
+        var wordsSize = writing ? words.size : null;
+        var extraWidth = wordsSize ? Math.max(0, wordsSize.width - width) : 0;
+        // 多出来的高度；再加上趴在上沿的表情猫
+        var extraHeight = wordsSize ? Math.max(0, wordsSize.height + 34 - height) : 0;
+        y = Math.max(margin + extraHeight, y);
+        x = Math.max(
+            margin + (side === 'left' ? extraWidth : 0),
+            Math.min(x, viewportWidth - width - margin - (side === 'right' ? extraWidth : 0))
+        );
         state.side = side;
         state.anchorX = side === 'left' ? leftAnchorX : rightAnchorX;
         state.anchorY = anchorY;
@@ -2200,6 +2483,15 @@
         }
 
         bubbleEl.dataset.side = side;
+        if (wordsSize) {
+            words.setSide(side);
+            var dodge = dodgeControls(
+                side === 'left' ? roundedX + width - wordsSize.width : roundedX,
+                roundedY + height - wordsSize.height,
+                wordsSize.width, wordsSize.height, side, viewportWidth
+            );
+            words.el.style.translate = Math.round(dodge.x) + 'px ' + Math.round(dodge.y) + 'px';
+        }
         if (state.lastRenderX === null || Math.abs(state.lastRenderX - roundedX) >= TIMING.positionSnapPx) {
             bubbleEl.style.left = roundedX + 'px';
             state.lastRenderX = roundedX;
@@ -2230,6 +2522,7 @@
         var tick = function () {
             state.followRafId = 0;
             state.followPacedCancel = null;
+            syncWordsRoute();
             if (!state.visible) {
                 state.followUntilAt = 0;
                 return;
@@ -2333,6 +2626,7 @@
         clearTurnTimers();
         clearInteractionSync();
         stopFollowLoop();
+        stopWords();
         state.visible = false;
         state.phase = 'idle';
         state.theme = 'thinking';
@@ -2377,7 +2671,7 @@
 
     function scheduleMaxVisibleFallback(turnId) {
         clearTimer('maxVisibleTimerId');
-        if (!turnId || !state.visible) {
+        if (!turnId || !state.visible || wordsHoldBubble()) {
             return;
         }
 
@@ -2392,7 +2686,7 @@
         }
 
         state.maxVisibleTimerId = window.setTimeout(function () {
-            if (state.turnId !== turnId || !state.visible) {
+            if (state.turnId !== turnId || !state.visible || wordsHoldBubble()) {
                 return;
             }
             logBubbleLifecycle('scheduleMaxVisibleFallback:force_hide', {
@@ -2413,6 +2707,9 @@
             logBubbleLifecycle('beginHide:skip_turn_mismatch', {
                 requestedTurnId: normalizedTurnId
             });
+            return;
+        }
+        if (state.visible && wordsHoldBubble()) {
             return;
         }
 
@@ -2436,6 +2733,9 @@
                 logBubbleLifecycle('beginHide:skip_pre_fade_turn_mismatch', {
                     requestedTurnId: normalizedTurnId
                 });
+                return;
+            }
+            if (wordsHoldBubble()) {
                 return;
             }
             state.phase = 'fading';
@@ -2522,7 +2822,7 @@
         }, resolvedDelayMs);
     }
 
-    function showThinking(turnId) {
+    function showThinking(turnId, fromMiddle) {
         if (!syncEnabledFromSettings() || isGoodbyeActive()) {
             return;
         }
@@ -2533,6 +2833,7 @@
         clearTurnTimers();
         stopFollowLoop();
         ensureDom();
+        stopWords();
         resetPositionTracking();
 
         state.turnId = turnId;
@@ -2545,13 +2846,19 @@
         state.side = 'right';
         state.shownAt = now();
         state.turnEndedAt = 0;
-        state.speechStartedAt = 0;
+        state.speechStartedAt = fromMiddle ? now() : 0;
 
+        if (shouldWriteWords()) {
+            startWords(turnId, fromMiddle);
+        }
         applyVisualState();
         syncPositionOnce();
         keepFollowingWhileVisible();
         scheduleMaxVisibleFallback(turnId);
         scheduleThinkingTimeout(turnId);
+        if (fromMiddle) {
+            scheduleEmotionFallback(turnId, TIMING.speechStartNeutralGraceMs);
+        }
         logBubbleLifecycle('showThinking:applied', {
             requestedTurnId: turnId
         });
@@ -2676,6 +2983,12 @@
         logBubbleLifecycle('handleTurnEnd:enter', {
             detailTurnId: turnId
         });
+        if (turnId && spoken.turnId === turnId) {
+            spoken.ended = true;
+        }
+        if (turnId && isWriting()) {
+            words.settle(turnId);
+        }
         if (!turnId || state.turnId !== turnId || !state.visible) {
             logBubbleLifecycle('handleTurnEnd:skip', {
                 detailTurnId: turnId
@@ -2722,10 +3035,20 @@
     }
 
     function handleSettingChanged(detail) {
-        state.enabled = !!(detail && detail.enabled === true);
-        if (!state.enabled) {
-            forceHide(true);
+        if (detail && typeof detail.enabled === 'boolean' && window.avatarReactionBubbleEnabled !== detail.enabled) {
+            window.avatarReactionBubbleEnabled = detail.enabled;
         }
+        if (syncEnabledFromSettings() && state.visible) {
+            applyVisualState();
+        }
+    }
+
+    function handleChatWindowState(detail) {
+        chatWindow.known = true;
+        chatWindow.available = detail.available !== false;
+        chatWindow.minimized = chatWindow.available && detail.minimized === true;
+        chatWindow.screenRect = detail.screenRect || null;
+        syncWordsRoute();
     }
 
     function handleResize() {
@@ -2773,6 +3096,25 @@
         });
         window.addEventListener('neko-avatar-reaction-bubble-setting-changed', function (event) {
             handleSettingChanged(event.detail || {});
+        });
+        window.addEventListener('neko-avatar-bubble-text-setting-changed', function () {
+            if (syncEnabledFromSettings()) {
+                syncWordsRoute();
+            }
+        });
+        window.addEventListener('neko-compact-caption-update', function (event) {
+            handleCaption(event.detail || {});
+        });
+        window.addEventListener('neko-speech-playback-state', function (event) {
+            handlePlaybackState(event.detail || null);
+        });
+        window.addEventListener('neko-assistant-speech-unavailable', function (event) {
+            if (isWriting()) {
+                words.markSilent(normalizeTurnId(event.detail && event.detail.turnId));
+            }
+        });
+        window.addEventListener('neko:idle-chat-minimized-state', function (event) {
+            handleChatWindowState(event.detail || {});
         });
         window.addEventListener('resize', handleResize);
         window.addEventListener('vrm-model-loaded', handleModelLoaded);

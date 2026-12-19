@@ -2038,6 +2038,27 @@ test('a same-window reply stays unread when its deferred preview is dismissed be
     assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), false, 'read once actually shown');
 });
 
+test('the ball keeps its unread star dark while the same words are being written beside her head', () => {
+    const h = loadBallAndPreview({ electron: false });
+    const unread = () => h.shell.hasAttribute('data-minimized-message-unread');
+    const say = (phase, turnId) => h.win.dispatchEvent({ type: 'neko-head-words', detail: { phase, turnId } });
+    h.parts.syncMinimizedChatMessage();
+    say('speaking', 't1');
+    h.parts.handleMinimizedChatMessageChange({ key: 'reply-1', text: '新的回复' });
+    assert.equal(unread(), false);
+    // The end of an earlier turn says nothing about this one.
+    say('end', 't0');
+    assert.equal(unread(), false);
+    say('end', 't1');
+    assert.equal(unread(), true, 'she is done: the star lights up');
+
+    // Her page went away without saying so.
+    say('speaking', 't2');
+    assert.equal(unread(), false);
+    h.timers.filter((t) => !t.cleared && t.ms === 8000).at(-1).fn();
+    assert.equal(unread(), true);
+});
+
 test('a same-window task replaced while the preview waited to open stays unread', () => {
     const { h, viewportCatchesUp } = openSameWindowPreviewHarness();
     const failedA = { id: 'c_fail_a', type: 'task_agent', status: 'failed', terminal_at: Date.now(), outcome_brief: '编译失败', familiar: { title: '小码' } };

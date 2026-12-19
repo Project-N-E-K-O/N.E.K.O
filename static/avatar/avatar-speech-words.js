@@ -1,0 +1,648 @@
+/**
+ * 她头边气泡里的字（window.NekoSpeechWords）。
+ *
+ * 分工：
+ *   - avatar-reaction-bubble.js 管气泡什么时候出来、收起来、摆在她头边哪里，以及表情；
+ *   - 这个文件管「里面写什么」：她这一轮说的话跟着声音一个字一个字露出来、一页一页往下翻，
+ *     气泡的猫形外壳跟着字拉长（耳朵、星芒、胡须、尾巴不变形，只拉中间），表情猫趴在上沿；
+ *     说完以后一颗星从她头边飞回毛线球上。
+ *
+ * 字从哪来：neko-compact-caption-update（和聊天条里她那一行同一份，一轮分几段，每段给的是到目前为止的全文）。
+ * 节奏从哪来：neko-speech-playback-state（播放进度，和聊天条同一套换算）；没有声音时按固定速度走。
+ *
+ * 一页最多三行、每行最多 MAX_LINE 宽；短句两行以内才并成一页。一轮里气泡只长不缩：翻一页胀缩一次会晃眼。
+ * 已经露出来的字不会因为后面的字到了就换行重排：翻到过的页锁住；没写完的那句先不排，等露到它时再排。
+ */
+(function () {
+    'use strict';
+
+    const TIMING = Object.freeze({
+        tickMs: 50,
+        maxCharsPerSecond: 8,       // 和聊天条一样：声音再快，字也不比这个快
+        catchUpRatio: 1.6,          // 翻页停顿欠下的，追着补
+        afterSpeechCharsPerSecond: 12,   // 声音先停了，剩下的字走完的速度
+        aheadRatio: 0.5,            // 字跑到声音前面了，慢下来等
+        noSpeechDelayMs: 1200,      // 字到了这么久还没声音，就先按固定速度走
+        pageHoldMs: 520,            // 一页说完停一下再翻
+        doneHoldMs: 1300,           // 全说完再停一会儿
+        stalledMs: 12000            // 字和声音都这么久没动静：当它说完了（收尾的事件没到也不会一直挂着）
+    });
+    const MAX_LINE = 248;
+    const MAX_ROWS = 3;      // 一句话自己最多占几行
+    const SHARED_ROWS = 2;   // 几句话并在一页里最多占几行：挤满三行的几句话不如一句一页好读
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
+    /* ---------- 外壳：avatar-reaction-bubble.js 里「扁宽」那一张轮廓，能拉长 ---------- */
+    const CAT = {
+        scale: 0.8,
+        paths: {
+            fill: 'M 36 27 Q 43 25 60 32 C 78 29 95 27 110 26 C 142 23 174 26 193 34 Q 209 26 214 29 Q 218 32 220 46 Q 223 62 226 78 C 228 92 228 103 224 114 C 235 117 246 117 254 111 C 259 106 266 100 274 102 C 285 105 284 119 273 129 C 256 142 226 141 206 133 Q 200 138 188 141 C 158 147 118 148 84 145 C 42 141 20 126 18 102 C 16 86 18 72 24 60 Q 25 52 28 41 Q 30 29 36 27 Z',
+            earLeft: 'M 38 39 Q 40 36 44 37 L 51 40 Q 53 41 51 44 L 42 50 Q 39 52 38 48 Z',
+            earRight: 'M 208 39 Q 206 36 202 37 L 195 40 Q 193 41 195 44 L 204 50 Q 207 52 208 48 Z',
+            lineBody: 'M 60 32 Q 43 25 36 27 Q 30 29 28 41 Q 25 52 24 60 C 18 72 16 86 18 102 C 20 126 42 141 84 145 C 118 148 158 147 188 141 Q 200 138 206 133 C 226 141 256 142 273 129 C 284 119 285 105 274 102 C 266 100 259 106 254 111 C 246 117 235 117 224 114 C 227 104 228 96 227.5 87',
+            lineTop: 'M 110 26 C 142 23 174 26 193 34 Q 209 26 214 29 Q 218 32 220 46 Q 222 57 224.5 66',
+            starBig: 'M 66 8 Q 71 21 84 21 Q 74 28 82 42 Q 71 32 60 31 Q 69 23 66 8 Z',
+            starSmall: 'M 98 18 Q 98 26 104 29 Q 97 31 94 38 Q 93 31 88 28 Q 94 26 98 18 Z'
+        },
+        whiskers: ['M 224 73.5 L 232.5 71', 'M 225.5 81 L 234 80'],
+        // 字的左上角；原图大小时能放 132×68 的字；再小就不缩了
+        left: 32, top: 36, baseWidth: 132, baseHeight: 68, minWidth: 94, minHeight: 50
+    };
+    const PART_CLASS = {
+        fill: 'avatar-reaction-bubble-body-fill',
+        earLeft: 'avatar-reaction-bubble-ear-inner', earRight: 'avatar-reaction-bubble-ear-inner',
+        lineBody: 'avatar-reaction-bubble-outline', lineTop: 'avatar-reaction-bubble-outline',
+        whiskerTop: 'avatar-reaction-bubble-whisker', whiskerLow: 'avatar-reaction-bubble-whisker',
+        starBig: 'avatar-reaction-bubble-sparkle', starSmall: 'avatar-reaction-bubble-sparkle'
+    };
+    const round1 = (v) => Math.round(v * 10) / 10;
+
+    // 给定字占多大，算外壳：横向 x≤108 不动、x≥186 整体平移、中间拉开；纵向同理。
+    function catGeometry(textWidth, textHeight) {
+        const width = Math.max(CAT.minWidth, textWidth);
+        const height = Math.max(CAT.minHeight, textHeight);
+        const dx = (width - CAT.baseWidth) / CAT.scale;
+        const dy = (height - CAT.baseHeight) / CAT.scale;
+        const stretchX = (78 + dx) / 78;
+        const squeezeY = (38 + dy) / 38;
+        const mapX = (x) => (x <= 108 ? x : x >= 186 ? x + dx : 108 + (x - 108) * stretchX);
+        const mapY = dy >= 0
+            ? (y) => (y <= 88 ? y : y >= 98 ? y + dy : 88 + (y - 88) * (10 + dy) / 10)
+            : (y) => (y <= 60 ? y : y >= 98 ? y + dy : 60 + (y - 60) * squeezeY);
+        const map = (d) => {
+            let i = 0;
+            return d.replace(/-?\d+(?:\.\d+)?/g, (n) => String(round1((i++ % 2 === 0 ? mapX(+n) : mapY(+n)) * CAT.scale)));
+        };
+        const paths = {};
+        for (const name of Object.keys(CAT.paths)) paths[name] = map(CAT.paths[name]);
+        if (dy >= 0 || squeezeY >= 0.8) {
+            paths.whiskerTop = map(CAT.whiskers[0]);
+            paths.whiskerLow = map(CAT.whiskers[1]);
+        } else {
+            // 只有一行字时身体矮，两根胡须从同一个根上分开
+            const x = mapX(225.5) * CAT.scale;
+            const y = mapY(76.5) * CAT.scale;
+            paths.whiskerTop = `M ${round1(x)} ${round1(y - 0.6)} L ${round1(x + 6.6)} ${round1(y - 3.4)}`;
+            paths.whiskerLow = `M ${round1(x)} ${round1(y + 0.6)} L ${round1(x + 6.6)} ${round1(y + 3.4)}`;
+        }
+        return {
+            width: round1((300 + dx) * CAT.scale),
+            height: round1((154 + dy) * CAT.scale),
+            text: { left: CAT.left + (width - textWidth) / 2, top: CAT.top + (height - textHeight) / 2 },
+            tip: { x: round1(width + 91.2), y: round1(height + 15.2) },
+            bodyRight: width + 52,
+            paths
+        };
+    }
+    // 一轮里气泡最宽会到多少：选放哪一边时按这个留地方，说到一半不换边
+    const MAX_REACH = catGeometry(MAX_LINE, 78).width;
+
+    /* ---------- 分行、分页 ---------- */
+    let wordSplitter = null;
+    function splitWords(text) {
+        if (!wordSplitter && typeof Intl !== 'undefined' && Intl.Segmenter) {
+            wordSplitter = new Intl.Segmenter(undefined, { granularity: 'word' });
+        }
+        if (!wordSplitter) return text.match(/[A-Za-z0-9'’-]+\s*|[\s\S]/g) || [];
+        const words = [];
+        for (const part of wordSplitter.segment(text)) {
+            // 标点、空格跟着前一个词走，不落到行首
+            if (!part.isWordLike && words.length) words[words.length - 1] += part.segment;
+            else words.push(part.segment);
+        }
+        return words;
+    }
+
+    /**
+     * 把一段话排成几行，所有字都在、顺序不变。fits(字) 回答一行放不放得下。
+     * 正好两行时尽量断在标点后面、两行差不多长；更多行时逐行放满，同样行数的话优先断在标点后面。
+     */
+    function wrapLines(text, fits) {
+        if (fits(text)) return [text];
+        const words = [];
+        for (const word of splitWords(text)) {
+            if (fits(word)) {
+                words.push(word);
+                continue;
+            }
+            // 一整串比一行还长（网址之类）：只能从中间断
+            let piece = '';
+            for (const ch of Array.from(word)) {
+                if (piece && !fits(piece + ch)) {
+                    words.push(piece);
+                    piece = '';
+                }
+                piece += ch;
+            }
+            if (piece) words.push(piece);
+        }
+        let best = null;
+        let head = '';
+        for (let i = 0; i < words.length - 1; i++) {
+            head += words[i];
+            const tail = text.slice(head.length);
+            if (!fits(head)) break;
+            if (!fits(tail)) continue;
+            const score = Math.abs(head.length - tail.length) - (/[，、。！？；：,.!?;:]\s*$/.test(head) ? 8 : 0)
+                + (/要$/.test(head) && /^不要/.test(tail) ? 20 : 0);
+            if (!best || score < best.score) best = { score, lines: [head, tail] };
+        }
+        if (best) return best.lines;
+        const pack = (preferPunctuation) => {
+            const lines = [];
+            let line = '';
+            for (const word of words) {
+                if (line && !fits(line + word)) {
+                    const cut = preferPunctuation && line.match(/^([\s\S]*[，、。！？；：,.!?;:]\s*)([^，、。！？；：,.!?;:]+)$/);
+                    if (cut && cut[1].length >= line.length * 0.5 && fits(cut[2] + word)) {
+                        lines.push(cut[1]);
+                        line = cut[2];
+                    } else {
+                        lines.push(line);
+                        line = '';
+                    }
+                }
+                line += word;
+            }
+            if (line) lines.push(line);
+            return lines;
+        };
+        const full = pack(false);
+        const soft = pack(true);
+        return soft.length <= full.length ? soft : full;
+    }
+
+    const SENTENCES = /[^。！？；!?;…]+[。！？；!?;…]*[”’」』）)]*\s*|[。！？；!?;…]+\s*/g;
+    const CLAUSES = /[^，、：,:]+[，、：,:]*\s*|[，、：,:]+\s*/g;
+
+    /** 几段话分成几页，每页是几行字。一段一段地接，句子尽量不拆；一句就超过一页的，在逗号处分。 */
+    function paginate(paragraphs, fits, maxRows, sharedRows) {
+        const rowsOf = (list) => list.reduce((n, part) => n + wrapLines(part, fits).length, 0);
+        const pages = [];
+        let page = [];
+        const flush = () => {
+            if (page.length) pages.push(page.flatMap((part) => wrapLines(part, fits)));
+            page = [];
+        };
+        for (const paragraph of paragraphs) {
+            if (!paragraph) continue;
+            (paragraph.match(SENTENCES) || [paragraph]).forEach((sentence, i) => {
+                const joined = i === 0 || !page.length
+                    ? page.concat(sentence)
+                    : page.slice(0, -1).concat(page[page.length - 1] + sentence);
+                if (rowsOf(joined) <= (page.length ? sharedRows : maxRows)) {
+                    page = joined;
+                    return;
+                }
+                flush();
+                if (rowsOf([sentence]) <= maxRows) {
+                    page = [sentence];
+                    return;
+                }
+                let part = '';
+                for (const clause of sentence.match(CLAUSES) || [sentence]) {
+                    if (part && rowsOf([part + clause]) > maxRows) {
+                        pages.push(wrapLines(part, fits));
+                        part = '';
+                    }
+                    part += clause;
+                    const lines = wrapLines(part, fits);
+                    if (lines.length > maxRows) {
+                        while (lines.length > maxRows) pages.push(lines.splice(0, maxRows));
+                        part = lines.join('');
+                    }
+                }
+                if (part) page = [part];
+            });
+        }
+        flush();
+        return pages;
+    }
+
+    /* ---------- 部件 ---------- */
+    function create(options) {
+        const host = options.host;
+        const doc = host.ownerDocument;
+        const el = (tag, className, parent) => {
+            const node = doc.createElement(tag);
+            if (className) node.className = className;
+            if (parent) parent.appendChild(node);
+            return node;
+        };
+        const root = el('div', 'avatar-speech-words', host);
+        root.setAttribute('aria-hidden', 'true');      // 字在聊天记录里有一份，读屏念那一份
+        root.hidden = true;
+        const svg = doc.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'avatar-speech-words-shell');
+        svg.setAttribute('focusable', 'false');
+        root.appendChild(svg);
+        const gradient = doc.createElementNS(SVG_NS, 'linearGradient');
+        gradient.id = 'neko-speech-words-fill';
+        for (const [name, value] of [['x1', 0], ['y1', 0], ['x2', 0], ['y2', 1]]) gradient.setAttribute(name, value);
+        for (const [offset, className] of [['0%', 'avatar-reaction-bubble-stop-top'], ['100%', 'avatar-reaction-bubble-stop-bottom']]) {
+            const stop = doc.createElementNS(SVG_NS, 'stop');
+            stop.setAttribute('offset', offset);
+            stop.setAttribute('class', className);
+            gradient.appendChild(stop);
+        }
+        const defs = doc.createElementNS(SVG_NS, 'defs');
+        defs.appendChild(gradient);
+        svg.appendChild(defs);
+        const group = doc.createElementNS(SVG_NS, 'g');
+        svg.appendChild(group);
+        const parts = {};
+        for (const name of Object.keys(PART_CLASS)) {
+            const path = doc.createElementNS(SVG_NS, 'path');
+            path.setAttribute('class', PART_CLASS[name]);
+            path.setAttribute('fill', name === 'fill' ? 'url(#neko-speech-words-fill)' : 'none');
+            group.appendChild(path);
+            parts[name] = path;
+        }
+        parts.starSmall.classList.add('avatar-speech-words-star-small');
+        // 能用 CSS 的 d 属性时形状自己过渡过去；不能用的（旧 Safari）直接换
+        const cssPath = !!(window.CSS && CSS.supports && CSS.supports('d', 'path("M0 0")'));
+        const body = el('div', 'avatar-speech-words-body nk-voice', root);
+        const dots = el('span', 'avatar-speech-words-dots', body);
+        for (let i = 0; i < 3; i++) el('i', '', dots);
+        const pagesEl = el('div', 'avatar-speech-words-pages', body);
+        el('div', 'avatar-speech-words-face', root);
+
+        const st = {
+            active: false, turnId: null, segments: [], settled: false,
+            pages: [], total: 0, laidOut: '', shown: 0, carry: 0, pageAt: -1, pageEl: null,
+            textWidth: 0, textHeight: 0, geometry: null, side: 'left',
+            timer: 0, lastTick: 0, holdUntil: 0, textAt: 0, movedAt: 0,
+            playback: null, speechStarted: false, silent: false, finished: false, doneTimer: 0
+        };
+
+        /* ---------- 量字 ---------- */
+        let ruler = null;
+        function measureWidth(text) {
+            if (!ruler) {
+                const style = getComputedStyle(body);
+                const context = doc.createElement('canvas').getContext('2d');
+                ruler = { context, spacing: parseFloat(style.letterSpacing) || 0, size: parseFloat(style.fontSize) || 17 };
+                if (context) context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            }
+            if (!ruler.context) return Array.from(text).length * ruler.size;
+            return ruler.context.measureText(text).width + ruler.spacing * text.length;
+        }
+        const fits = (text) => measureWidth(text.replace(/\s+$/, '')) <= MAX_LINE - 1;
+        function forgetRuler() {
+            ruler = null;
+            st.laidOut = '';
+        }
+        // 手写体晚到：到了以后按它重新排（还没露出来的那些）
+        if (doc.fonts && typeof doc.fonts.addEventListener === 'function') doc.fonts.addEventListener('loadingdone', forgetRuler);
+
+        /* ---------- 排版 ---------- */
+        const fullText = () => st.segments.map((segment) => segment.text).join('\n');
+
+        // 没写完的那句先不拿去排：它后面再来几个字，前面几行的断法就会变。露到它跟前了才排
+        function readyParagraphs() {
+            const paragraphs = st.segments.map((segment) => segment.text);
+            if (st.settled || !paragraphs.length) return paragraphs;
+            const last = paragraphs[paragraphs.length - 1];
+            const ends = Math.max(...['。', '！', '？', '；', '…', '!', '?', ';'].map((mark) => last.lastIndexOf(mark)));
+            const before = paragraphs.slice(0, -1).reduce((n, text) => n + text.length, 0);
+            const complete = last.slice(0, ends + 1);
+            if (before + complete.length <= st.shown) return paragraphs;
+            return paragraphs.slice(0, -1).concat(complete);
+        }
+
+        function layout() {
+            const paragraphs = readyParagraphs();
+            const key = paragraphs.join('\n');
+            if (key === st.laidOut) return;
+            st.laidOut = key;
+            // 已经翻到的页不动，只排它后面的字。正看着的那一页是半句话时例外：句子接着往下长，得跟着重排
+            const seen = st.pages.slice(0, st.pageAt + 1);
+            if (seen.length && !/[。！？；!?;…”’」』）)\s]$/.test(seen[seen.length - 1].lines.join(''))) seen.pop();
+            let at = seen.reduce((n, page) => n + page.length, 0);
+            let skip = at;
+            const rest = paragraphs.map((text) => {
+                const cut = Math.min(skip, text.length);
+                skip -= cut;
+                return text.slice(cut);
+            });
+            st.pages = seen.concat(paginate(rest, fits, MAX_ROWS, SHARED_ROWS).map((lines) => {
+                const page = { start: at, lines, length: lines.reduce((n, line) => n + line.length, 0) };
+                at += page.length;
+                return page;
+            }));
+            st.total = at;
+        }
+
+        function applyGeometry() {
+            const g = catGeometry(st.textWidth, st.textHeight);
+            st.geometry = g;
+            const flip = st.side === 'right';
+            root.style.width = g.width + 'px';
+            root.style.height = g.height + 'px';
+            root.style.transformOrigin = `${flip ? round1(g.width - g.tip.x) : g.tip.x}px ${g.tip.y}px`;
+            group.style.transform = flip ? `translateX(${g.width}px) scaleX(-1)` : 'none';
+            for (const name of Object.keys(parts)) {
+                parts[name].setAttribute('d', g.paths[name]);
+                if (cssPath) parts[name].style.setProperty('d', `path("${g.paths[name]}")`);
+            }
+            const textLeft = flip ? g.width - g.text.left - st.textWidth : g.text.left;
+            body.style.left = round1(textLeft) + 'px';
+            body.style.top = round1(g.text.top) + 'px';
+            body.style.width = st.textWidth + 'px';
+            body.style.height = st.textHeight + 'px';
+            // 表情猫趴在上沿，靠近尾巴那一头
+            const perch = g.bodyRight - 70;
+            root.style.setProperty('--speech-face-x', round1(flip ? g.width - perch : perch) + 'px');
+            root.classList.toggle('is-narrow', g.bodyRight < 190);
+            if (options.onResize) options.onResize();
+        }
+
+        /* ---------- 画 ---------- */
+        function showPage(index) {
+            const page = st.pages[index];
+            if (st.pageEl) {
+                const old = st.pageEl;
+                old.classList.add('is-leaving');
+                setTimeout(() => old.remove(), 700);
+            }
+            const pageEl = el('div', 'avatar-speech-words-page', pagesEl);
+            pageEl._lines = page.lines.map((text) => {
+                const line = el('div', 'avatar-speech-words-line', pageEl);
+                return {
+                    text, count: -1,
+                    said: el('span', '', line), fresh: el('span', 'avatar-speech-words-new', line), rest: el('span', 'avatar-speech-words-rest', line)
+                };
+            });
+            st.pageEl = pageEl;
+            st.pageAt = index;
+            root.dataset.kind = 'words';
+            renderPage(0);
+            // 一轮里只长不缩
+            const width = Math.max(st.textWidth, Math.min(MAX_LINE, Math.ceil(pageEl.scrollWidth)), 46);
+            const height = Math.max(st.textHeight, Math.round(pageEl.offsetHeight));
+            if (width !== st.textWidth || height !== st.textHeight || !st.geometry) {
+                st.textWidth = width;
+                st.textHeight = height;
+                applyGeometry();
+            }
+            if (options.onProgress) options.onProgress();
+        }
+
+        function renderPage(count) {
+            let left = count;
+            for (const line of st.pageEl._lines) {
+                const now = Math.max(0, Math.min(line.text.length, left));
+                left -= now;
+                if (line.count === now) continue;
+                const before = line.count < 0 ? now : Math.min(line.count, now);
+                line.said.textContent = line.text.slice(0, before);
+                line.fresh.textContent = line.text.slice(before, now);
+                line.rest.textContent = line.text.slice(now);
+                if (now > before) {
+                    line.fresh.style.animation = 'none';
+                    void line.fresh.offsetWidth;
+                    line.fresh.style.animation = '';
+                }
+                line.count = now;
+            }
+        }
+
+        function render() {
+            let index = st.pageAt;
+            if (index < 0) index = 0;
+            // 重新排过以后，同一个字可能换了页
+            while (index > 0 && st.pages[index] && st.shown < st.pages[index].start) index--;
+            const page = st.pages[index];
+            if (!page) return;
+            const same = index === st.pageAt && st.pageEl && st.pageEl._lines.map((line) => line.text).join('\n') === page.lines.join('\n');
+            if (!same) showPage(index);
+            renderPage(st.shown - page.start);
+        }
+
+        /* ---------- 节奏 ---------- */
+        function playbackNow() {
+            const state = st.playback;
+            if (!state || !state.active) return null;
+            const ids = [state.playbackTurnId, state.turnId].filter(Boolean).map(String);
+            if (ids.length && ids.indexOf(st.turnId) < 0) return null;
+            const time = state.audioContextTime + Math.max(0, (Date.now() - state.updatedAt) / 1000);
+            return { time, start: state.playbackStartAudioTime, duration: state.playbackEndAudioTime - state.playbackStartAudioTime };
+        }
+
+        function speed(now) {
+            const length = fullText().length;
+            const playback = playbackNow();
+            if (playback) {
+                if (playback.time < playback.start) return 0;
+                st.speechStarted = true;
+                st.movedAt = now;
+                if (!(playback.duration > 0.05)) return TIMING.maxCharsPerSecond;
+                const rate = length / Math.max(playback.duration, length / TIMING.maxCharsPerSecond);
+                const expected = length * Math.min(1, (playback.time - playback.start) / playback.duration);
+                if (expected - st.shown > 6) return rate * TIMING.catchUpRatio;
+                return st.shown - expected > 8 ? rate * TIMING.aheadRatio : rate;
+            }
+            if (st.speechStarted) return TIMING.afterSpeechCharsPerSecond;
+            if (st.silent || now - st.textAt >= TIMING.noSpeechDelayMs) return TIMING.maxCharsPerSecond;
+            return 0;
+        }
+
+        function tick() {
+            st.timer = 0;
+            if (!st.active) return;
+            const now = Date.now();
+            const seconds = Math.min(0.5, (now - st.lastTick) / 1000);
+            st.lastTick = now;
+            layout();
+            if (st.total > 0 && now >= st.holdUntil) {
+                const rate = speed(now);
+                const page = st.pages[Math.max(0, st.pageAt)];
+                const pageEnd = page ? page.start + page.length : st.total;
+                if (st.pageAt >= 0 && st.shown >= pageEnd && st.pageAt < st.pages.length - 1) {
+                    showPage(st.pageAt + 1);
+                    st.carry = 0;
+                } else if (rate > 0) {
+                    st.carry += rate * seconds;
+                    const step = Math.floor(st.carry);
+                    if (step > 0 && st.shown < pageEnd) {
+                        st.carry -= step;
+                        st.shown = Math.min(pageEnd, st.shown + step);
+                        st.movedAt = now;
+                        if (st.shown >= pageEnd && st.shown < st.total) st.holdUntil = now + TIMING.pageHoldMs;
+                    }
+                    render();
+                }
+            }
+            const allShown = st.settled && st.shown >= fullText().replace(/\n/g, '').length;
+            const stalled = now - Math.max(st.textAt, st.movedAt) > TIMING.stalledMs;
+            if ((allShown && !playbackNow()) || stalled) {
+                finish();
+                return;
+            }
+            schedule();
+        }
+        function schedule() {
+            if (st.active && !st.timer && !st.finished) st.timer = setTimeout(tick, TIMING.tickMs);
+        }
+
+        function finish() {
+            if (st.finished) return;
+            st.finished = true;
+            st.doneTimer = setTimeout(() => {
+                st.doneTimer = 0;
+                if (st.active && st.finished && options.onDone) options.onDone(st.turnId);
+            }, TIMING.doneHoldMs);
+        }
+        function unfinish() {
+            clearTimeout(st.doneTimer);
+            st.doneTimer = 0;
+            st.finished = false;
+        }
+
+        function clearPages() {
+            pagesEl.textContent = '';
+            st.pageEl = null;
+            st.pageAt = -1;
+        }
+
+        const api = {
+            el: root,
+            maxReach: MAX_REACH,
+            get active() { return st.active; },
+            get turnId() { return st.turnId; },
+            get hasText() { return st.segments.length > 0; },
+            get size() { return st.geometry ? { width: st.geometry.width, height: st.geometry.height } : null; },
+            /** 还在说（或者说完还在停着）：这时气泡不该收 */
+            get speaking() { return st.active && st.segments.length > 0; },
+
+            /** 新的一轮：先是三个点。 */
+            begin(turnId) {
+                api.stop();
+                Object.assign(st, {
+                    active: true, turnId: String(turnId), segments: [], settled: false, pages: [], total: 0, laidOut: '',
+                    shown: 0, carry: 0, textWidth: 46, textHeight: 26, geometry: null, lastTick: Date.now(), holdUntil: 0,
+                    textAt: Date.now(), movedAt: 0, speechStarted: false, silent: false, finished: false
+                });
+                root.hidden = false;
+                root.dataset.kind = 'thinking';
+                applyGeometry();
+            },
+            /** 一段话到目前为止的全文。 */
+            setText(turnId, segmentId, text) {
+                const clean = typeof text === 'string' ? text.trim() : '';
+                if (!st.active || String(turnId) !== st.turnId || !clean) return;
+                const id = segmentId === undefined || segmentId === null || segmentId === '' ? '' : String(segmentId);
+                const known = st.segments.find((segment) => segment.id === id);
+                if (known && known.text === clean) return;
+                if (known) known.text = clean;
+                else st.segments.push({ id, text: clean });
+                st.textAt = Date.now();
+                if (st.finished) unfinish();
+                if (!st.timer) st.lastTick = Date.now();
+                schedule();
+            },
+            /** 这一轮的字都到齐了。 */
+            settle(turnId) {
+                if (st.active && String(turnId) === st.turnId) st.settled = true;
+            },
+            /** 这一轮没有声音。 */
+            markSilent(turnId) {
+                if (st.active && (!turnId || String(turnId) === st.turnId)) st.silent = true;
+            },
+            setPlayback(state) {
+                st.playback = state && typeof state === 'object' ? state : null;
+                // 字先走完了声音才来：接着陪她说完再收
+                if (st.active && st.finished && playbackNow()) {
+                    unfinish();
+                    st.lastTick = Date.now();
+                    schedule();
+                }
+            },
+            /** 中途才轮到头边来写（聊天条刚收成球）：从声音说到的地方接着。 */
+            catchUp() {
+                const playback = playbackNow();
+                if (!playback || !(playback.duration > 0.05)) return;
+                layout();
+                const share = Math.max(0, Math.min(1, (playback.time - playback.start) / playback.duration));
+                st.shown = Math.min(st.total, Math.floor(st.total * share));
+                st.pageAt = st.pages.reduce((at, page, i) => (page.start <= st.shown ? i : at), 0) - 1;
+                if (st.pages.length) showPage(st.pageAt + 1);
+                render();
+            },
+            /** left：气泡在她左边，尾巴朝右；right 镜像。 */
+            setSide(side) {
+                const next = side === 'right' ? 'right' : 'left';
+                if (next === st.side) return;
+                st.side = next;
+                if (st.active) applyGeometry();
+            },
+            /** 尾巴尖在屏幕上的位置。 */
+            tip() {
+                if (!st.geometry) return null;
+                const rect = root.getBoundingClientRect();
+                const g = st.geometry;
+                return { x: rect.left + (st.side === 'right' ? g.width - g.tip.x : g.tip.x), y: rect.top + g.tip.y };
+            },
+            stop() {
+                clearTimeout(st.timer);
+                st.timer = 0;
+                unfinish();
+                st.active = false;
+                st.turnId = null;
+                root.hidden = true;
+                clearPages();
+            }
+        };
+        return api;
+    }
+
+    /* ---------- 说完以后，那颗星飞回毛线球上 ----------
+       晴窗拖着一小截毛线，慢慢打着转落下去；星辉是一道流光。from、to 是视口坐标。 */
+    function flyStar(from, to) {
+        const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (still || !from || !to || typeof Element.prototype.animate !== 'function') return Promise.resolve();
+        const night = getComputedStyle(document.documentElement).getPropertyValue('--nk-hang-yarn').trim() === 'none';
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'avatar-speech-star');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.dataset.night = night ? '1' : '0';
+        const bend = { x: Math.min(from.x, to.x) - 70, y: from.y * 0.55 + to.y * 0.45 };
+        const pointAt = (k) => {
+            const u = 1 - k;
+            return [u * u * from.x + 2 * u * k * bend.x + k * k * to.x, u * u * from.y + 2 * u * k * bend.y + k * k * to.y];
+        };
+        const STEPS = 48;
+        const points = Array.from({ length: STEPS + 1 }, (_, i) => pointAt(i / STEPS));
+        const walked = [0];
+        for (let i = 1; i <= STEPS; i++) walked.push(walked[i - 1] + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]));
+        const trail = document.createElementNS(SVG_NS, 'path');
+        trail.setAttribute('class', 'avatar-speech-star-trail');
+        trail.setAttribute('d', 'M' + points.map((p) => p.map((v) => v.toFixed(1)).join(' ')).join('L'));
+        const star = document.createElementNS(SVG_NS, 'path');
+        star.setAttribute('class', 'avatar-speech-star-body');
+        const r = night ? 7 : 8.5;
+        const k = r * 0.2;
+        star.setAttribute('d', `M0 ${-r}Q${k} ${-k} ${r} 0Q${k} ${k} 0 ${r}Q${-k} ${k} ${-r} 0Q${-k} ${-k} 0 ${-r}Z`);
+        svg.append(trail, star);
+        document.body.appendChild(svg);
+        const ease = night ? (t) => 1 - Math.pow(1 - t, 2) : (t) => t * t * (3 - 2 * t);
+        const tail = night ? 90 : 46;
+        const starFrames = [];
+        const trailFrames = [];
+        for (let i = 0; i <= 40; i++) {
+            const t = i / 40;
+            const at = ease(t);
+            const [x, y] = pointAt(at);
+            const distance = walked[Math.round(at * STEPS)];
+            const length = Math.min(distance, tail) * (1 - Math.max(0, (t - 0.75) / 0.25));
+            const size = t < 0.12 ? 0.4 + 5 * t : 1 - 0.25 * Math.max(0, (t - 0.8) / 0.2);
+            starFrames.push({ transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) rotate(${((night ? 90 : 360) * at).toFixed(1)}deg) scale(${size.toFixed(3)})` });
+            trailFrames.push({ strokeDasharray: `${length.toFixed(1)}px ${(walked[STEPS] + 80).toFixed(1)}px`, strokeDashoffset: `${(length - distance).toFixed(1)}px` });
+        }
+        const timing = { duration: night ? 460 : 820, fill: 'both' };
+        trail.animate(trailFrames, timing);
+        return star.animate(starFrames, timing).finished.catch(() => {}).then(() => svg.remove());
+    }
+
+    window.NekoSpeechWords = Object.freeze({ create, flyStar, paginate, wrapLines, TIMING, MAX_ROWS, SHARED_ROWS });
+})();

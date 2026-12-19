@@ -5084,6 +5084,7 @@
             "allowInterrupt": "Allow Interrupt",
             "mergeMessages": "Merge Messages",
             "avatarReactionBubble": "Expression Bubble",
+            "avatarBubbleText": "Bubble Text",
             "focusCognition": "Focus Mode",
             "focusCognitionTooltip": "When on, she focuses and thinks more deeply when you open up or ask something complex; off disables Focus entirely.",
             "autoMemoryRecall": "Auto-recall memories",
@@ -9304,6 +9305,7 @@
             "avatar": {
                 "expressionGroup": "Expression",
                 "bubbleHint": "Her thought and mood bubbles",
+                "bubbleTextHint": "While the chat is a yarn ball, her words appear beside her head",
                 "trackingHint": "Her eyes follow your mouse pointer",
                 "edgePeek": "Edge Peek",
                 "edgePeekHint": "Stay at the screen edge, and peek out when you interact",

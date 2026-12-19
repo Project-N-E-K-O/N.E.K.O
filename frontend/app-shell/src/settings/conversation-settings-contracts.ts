@@ -21,6 +21,7 @@ export interface ConversationSettings {
     independentAsrProviderPreference: string;
     voiceInputResourceOptimizationEnabled: boolean;
     avatarReactionBubbleEnabled: boolean;
+    avatarBubbleTextEnabled: boolean;
     slopFilterEnabled: boolean;
     captureSelfUiMaskEnabled: boolean;
     visitEnabled: boolean;

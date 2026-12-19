@@ -313,6 +313,8 @@ export function initAppState(): void {
         // 文字对话回复前自动想起相关记忆（被动注入）per-user 开关，默认开。
         autoMemoryRecallEnabled: true,
         avatarReactionBubbleEnabled: true,
+        // 聊天收成毛线球时，她说的话写在头边的气泡里（static/avatar/avatar-speech-words.js），默认开。
+        avatarBubbleTextEnabled: true,
         // 自然表达（slop reduction）总开关，默认开。promptOnly：仅改喂回模型的
         // 历史副本，用户看到的原文与持久化历史都不动（后端 utils/slop_filter.py）。
         slopFilterEnabled: true,
@@ -639,7 +641,7 @@ export function initAppState(): void {
         'proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled', 'proactiveVideoChatEnabled', 'proactivePersonalChatEnabled',
         'proactiveMusicEnabled', 'proactiveMemeEnabled', 'proactiveTheaterInviteEnabled',
         'mergeMessagesEnabled', 'focusModeEnabled', 'focusCognitionEnabled', 'autoMemoryRecallEnabled',
-        'proactiveChatInterval', 'proactiveVisionInterval', 'avatarReactionBubbleEnabled',
+        'proactiveChatInterval', 'proactiveVisionInterval', 'avatarReactionBubbleEnabled', 'avatarBubbleTextEnabled',
         'slopFilterEnabled', 'captureSelfUiMaskEnabled', 'visitEnabled', 'visitVoiceEnabled',
         'renderQuality', 'targetFrameRate',
     ];
