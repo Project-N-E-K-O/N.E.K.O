@@ -256,7 +256,28 @@ def _read(path: Path) -> str:
         return ""
 
 
+def _applies_shard_marker(value: ast.expr) -> bool:
+    """Whether ``value`` marks the module with a shard marker whatever the machine.
+
+    A marker behind a condition does not count: where the condition is false, no
+    shard job would run the tests and the plan of the full suite would lack them.
+    """
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return any(_applies_shard_marker(item) for item in value.elts)
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+        return _applies_shard_marker(value.left) or _applies_shard_marker(value.right)
+    if isinstance(value, ast.Call):
+        value = value.func
+    return (
+        isinstance(value, ast.Attribute)
+        and value.attr in SHARD_MARKERS
+        and isinstance(value.value, ast.Attribute)
+        and value.value.attr == "mark"
+    )
+
+
 def _shard_marked(tree: ast.Module) -> bool:
+    marked = False
     for node in tree.body:
         targets: list[ast.expr] = []
         value = None
@@ -266,15 +287,9 @@ def _shard_marked(tree: ast.Module) -> bool:
             targets, value = [node.target], node.value
         if value is None or not any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
             continue
-        for sub in ast.walk(value):
-            if (
-                isinstance(sub, ast.Attribute)
-                and sub.attr in SHARD_MARKERS
-                and isinstance(sub.value, ast.Attribute)
-                and sub.value.attr == "mark"
-            ):
-                return True
-    return False
+        # A later assignment replaces the earlier one; ``+=`` adds to it.
+        marked = _applies_shard_marker(value) or (marked and isinstance(node, ast.AugAssign))
+    return marked
 
 
 def _count_tests(tree: ast.Module) -> int:
@@ -1195,6 +1210,13 @@ def write_outputs(
     return report
 
 
+def _positive_int(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="repository root")
@@ -1202,7 +1224,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head", default="HEAD", help="head revision")
     parser.add_argument("--changed-files", help="read changed paths from this file (one per line) instead of git")
     parser.add_argument("--full", action="store_true", help="select every unmarked file, whatever changed")
-    parser.add_argument("--max-shards", type=int, default=MAX_SHARDS, help="shards of a full selection")
+    parser.add_argument("--max-shards", type=_positive_int, default=MAX_SHARDS, help="shards of a full selection")
     parser.add_argument("--out-dir", default="related-tests", help="where selection.json and shard-*.args go")
     parser.add_argument("--github-output", help="append step outputs to this file ($GITHUB_OUTPUT)")
     parser.add_argument("--summary", help="append a Markdown summary to this file ($GITHUB_STEP_SUMMARY)")

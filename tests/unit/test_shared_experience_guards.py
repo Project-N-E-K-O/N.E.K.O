@@ -19,6 +19,7 @@ from config.experience_settings import EXPERIENCE_OPS_PER_COMPRESS_MAX
 from config.prompts import prompts_memory as prompts
 from config.prompts.prompts_visit import find_visit_forbidden_terms
 from memory.experiences import EXPERIENCE_COLD_DIRNAME, EXPERIENCES_FILENAME
+from scripts.source_words import may_name
 
 ROOT = Path(__file__).resolve().parents[2]
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
@@ -40,7 +41,7 @@ EXPERIENCE_READERS = {
 
 def _imports_experiences(text: str, relative: str = "module.py") -> bool:
     """Whether the source at ``relative`` (a path from the repository root) imports memory.experiences."""
-    if "experiences" not in text and "experiences" not in relative:
+    if not may_name(text, "experiences") and "experiences" not in relative:
         # The name is in the import, or in the path a bare "from . import x" resolves against.
         return False
     try:

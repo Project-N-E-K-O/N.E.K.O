@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import may_name
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCALES_DIR = REPO_ROOT / "static" / "locales"
@@ -239,7 +241,7 @@ def _discover_emitted_status_codes() -> dict[str, list[str]]:
 
     for path in _iter_status_source_files():
         source = path.read_text(encoding="utf-8")
-        if not any(sink in source for sink in STATUS_MESSAGE_SINKS):
+        if not may_name(source, *STATUS_MESSAGE_SINKS):
             continue  # no sink is called here, so there is nothing to collect
         tree = ast.parse(source, filename=str(path))
         for node in ast.walk(tree):

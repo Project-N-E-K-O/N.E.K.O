@@ -36,6 +36,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../'
 # ConfigManager/core_config; mixing import and from-import triggers static style checks.
 import utils.config_manager as config_manager_pkg  # noqa: E402
 
+from scripts.source_words import may_name  # noqa: E402
 from tests.repo_ast_cache import parse_source_file
 
 ConfigManager = config_manager_pkg.ConfigManager
@@ -1699,7 +1700,7 @@ def test_paths_that_pick_a_voice_and_build_a_tts_url_settle_first():
         for source in (root / base).rglob('*.py'):
             try:
                 text = source.read_text(encoding='utf-8')
-                if 'get_voices_for_current_api' not in text or '_adjust_free_tts_url' not in text:
+                if not may_name(text, 'get_voices_for_current_api') or not may_name(text, '_adjust_free_tts_url'):
                     continue  # a match calls both
                 tree = ast.parse(text)
             except (SyntaxError, UnicodeDecodeError):

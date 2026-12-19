@@ -162,6 +162,11 @@ import re
 import sys
 from pathlib import Path
 
+try:
+    from scripts.source_words import spelled_out
+except ImportError:  # run as a file: only its own directory is on the path
+    from source_words import spelled_out
+
 FACADE_MODULE_ALIAS = "_core_facade"
 ASR_BRIDGE_OWNER_SUBMODULES = (
     "asr_pipeline",
@@ -261,13 +266,11 @@ def collect_patch_targets(tests_dir: Path):
     # Every rebind form below spells out the package, ``core`` (in the dotted
     # string, an import or an attribute) and one of these calls. The thousands
     # of test files without all three need no tree.
-    rebind_words = [word.encode() for word in PATCH_CALL_NAMES]
-    core_word = re.compile(rb"\bcore\b")
     for path in sorted(tests_dir.rglob("*.py")):
-        raw = path.read_bytes()
-        if b"main_logic" not in raw or not core_word.search(raw):
+        text = spelled_out(path.read_text(encoding="utf-8", errors="replace"))
+        if "main_logic" not in text or not re.search(r"\bcore\b", text):
             continue
-        if not any(word in raw for word in rebind_words):
+        if not any(word in text for word in PATCH_CALL_NAMES):
             continue
         try:
             tree = parse(path)

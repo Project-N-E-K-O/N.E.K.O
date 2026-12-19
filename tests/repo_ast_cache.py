@@ -37,6 +37,8 @@ import ast
 from functools import lru_cache
 from pathlib import Path
 
+from scripts.source_words import may_name
+
 
 @lru_cache(maxsize=None)
 def _parse(path_str: str) -> ast.Module:
@@ -63,7 +65,7 @@ def read_source_file(path: Path | str) -> str:
 
 
 def source_mentions(path: Path | str, *words: str) -> bool:
-    """Whether ``path``'s text contains at least one of ``words``.
+    """Whether ``path`` may hold at least one of ``words``, as a name or in a string.
 
     For a guard that looks for a construct few files hold: when every hit needs
     one of ``words`` (a called name, an import, a keyword), a file without them
@@ -71,8 +73,7 @@ def source_mentions(path: Path | str, *words: str) -> bool:
     and walking the trees of the whole repository takes most of a minute on a
     CI runner. Only pass words the detector cannot do without.
     """
-    text = read_source_file(path)
-    return any(word in text for word in words)
+    return may_name(read_source_file(path), *words)
 
 
 def clear() -> None:

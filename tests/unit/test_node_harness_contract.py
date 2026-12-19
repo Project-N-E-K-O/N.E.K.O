@@ -42,6 +42,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import spelled_out
 from tests import node_harness
 from tests.fake_clock import patch_module_clock
 from tests.node_harness import (
@@ -122,7 +123,7 @@ def test_node_harnesses_go_through_the_shared_launcher():
         scanned += 1
         # Every offending call needs both names: the module (or an import from
         # it) and something called node.
-        if not source_mentions(path, "subprocess") or "node" not in read_source_file(path).lower():
+        if not source_mentions(path, "subprocess") or "node" not in spelled_out(read_source_file(path)).lower():
             continue
         try:
             tree = parse_source_file(path)

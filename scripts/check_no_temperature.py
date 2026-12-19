@@ -93,6 +93,11 @@ import warnings
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
+try:
+    from scripts.source_words import may_name
+except ImportError:  # run as a file: only its own directory is on the path
+    from source_words import may_name
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # The whole repository. A package added later is covered without registering it.
@@ -486,7 +491,7 @@ def _parse_file(path: Path) -> ast.Module | None:
         # this check's business.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            if FIELD not in source and _parses(source, str(path)):
+            if not may_name(source, FIELD) and _parses(source, str(path)):
                 return None
             return ast.parse(source, filename=str(path))
     except SyntaxError as e:

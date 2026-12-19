@@ -107,7 +107,8 @@ jobs:
           name: full-suite-plan
           path: full-suite-plan/
           if-no-files-found: error
-          retention-days: 7
+          # "Re-run failed jobs" reuses this plan, and GitHub offers it for 30 days.
+          retention-days: 30
 
   unit-pytest:
     name: Unit pytest (Windows, shard ${{ matrix.shard }})

@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import spelled_out
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,7 +150,7 @@ def find_address_checks(source: str) -> list[tuple[int, str]]:
     Comparisons and ``endswith``-style calls count whether the host is written
     inline or through a module-level constant bound to it."""
     found: list[tuple[int, str]] = []
-    lowered = source.lower()
+    lowered = spelled_out(source).lower()
     if not any(fragment in lowered for fragment in PROVIDER_HOST_FRAGMENTS):
         return found  # _provider_host accepts no literal without one of them
     tree = ast.parse(source)

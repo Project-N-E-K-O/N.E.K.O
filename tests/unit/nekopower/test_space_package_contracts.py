@@ -37,6 +37,7 @@ from nekopower.host.space import models as space_models
 from nekopower.host.space import projects as space_projects
 from nekopower.host.space import storage as space_storage
 from nekopower.host.space import tidy as space_tidy
+from scripts.source_words import spelled_out
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TESTS_ROOT = _REPO_ROOT / "tests"
@@ -175,7 +176,8 @@ def _extract_attr_arg(call: ast.Call) -> tuple[str | None, ast.AST | None]:
 def _harvest_file_patch_targets(path: Path) -> tuple[set[str], set[str], list[str]]:
     """Return ``(top_level_targets, class_targets, unresolved_descriptions)`` in one test file."""
     source = path.read_text(encoding="utf-8")
-    if "nekopower.host" not in source or not re.search(r"\bspace\b", source):
+    text = spelled_out(source)
+    if "nekopower.host" not in text or not re.search(r"\bspace\b", text):
         return set(), set(), []  # the facade cannot be named without both
 
     tree = ast.parse(source, filename=str(path))

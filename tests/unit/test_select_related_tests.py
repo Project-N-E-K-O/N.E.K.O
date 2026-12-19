@@ -23,6 +23,7 @@ files by name.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -818,6 +819,29 @@ def test_cli_splits_a_requested_full_run_over_the_given_number_of_shards(git_rep
     files = [(out / f"shard-{i}.args").read_text(encoding="utf-8").splitlines() for i in matrix]
     assert all(files)
     assert sorted(path for shard in files for path in shard) == ALL_CANDIDATES
+
+
+@pytest.mark.parametrize("count", ["0", "-1"])
+def test_cli_refuses_a_shard_count_below_one(git_repo, tmp_path, count):
+    proc = _run_cli(git_repo, tmp_path / "out", "--full", "--max-shards", count)
+    assert proc.returncode == 2
+    assert "must be at least 1" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "marks, marked",
+    [
+        ("pytestmark = pytest.mark.runtime", True),
+        ("pytestmark = [pytest.mark.unit, pytest.mark.runtime]", True),
+        ("pytestmark = pytest.mark.unit\npytestmark += [pytest.mark.runtime]", True),
+        ("pytestmark = pytest.mark.runtime\npytestmark = pytest.mark.unit", False),
+        # Where the condition is false no shard job runs the file, so the full suite must.
+        ("pytestmark = pytest.mark.runtime if sys.platform == 'win32' else []", False),
+        ("pytestmark = pytest.mark.skipif(pytest.mark.runtime is None, reason='x')", False),
+    ],
+)
+def test_only_an_unconditional_marker_leaves_a_file_to_the_shard_jobs(marks, marked):
+    assert sel._shard_marked(ast.parse(marks)) is marked
 
 
 def test_cli_reports_nothing_to_run_for_a_docs_change(git_repo, tmp_path):

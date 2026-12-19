@@ -116,6 +116,11 @@ import sys
 from pathlib import Path
 from typing import Iterable, Iterator
 
+try:
+    from scripts.source_words import may_name
+except ImportError:  # run as a file: only its own directory is on the path
+    from source_words import may_name
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_PATHS: list[str] = ["."]
@@ -269,7 +274,7 @@ def _parse_file(path: Path) -> ast.Module | None:
     except (OSError, UnicodeDecodeError) as e:
         print(f"{path}: skipped — {e}", file=sys.stderr)
         return None
-    if not any(package in source for package in BANNED_PACKAGES) and _parses(source, str(path)):
+    if not may_name(source, *BANNED_PACKAGES) and _parses(source, str(path)):
         return None
     try:
         return ast.parse(source, filename=str(path))

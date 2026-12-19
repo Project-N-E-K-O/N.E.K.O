@@ -40,6 +40,7 @@ from typing import Any
 
 import pytest
 
+from scripts.source_words import spelled_out
 from tests.process_isolation import child_process_env
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -264,7 +265,8 @@ def _harvest_facade_patch_targets(
             continue
         scanned += 1
         raw = path.read_bytes()
-        if b"nekopower" not in raw or not re.search(rb"\bledger\b", raw):
+        text = spelled_out(raw.decode("utf-8", errors="replace"))
+        if "nekopower" not in text or not re.search(r"\bledger\b", text):
             continue  # no way to reach the facade without both names
         try:
             tree = ast.parse(raw, filename=str(path))

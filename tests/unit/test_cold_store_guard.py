@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import may_name
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # Names of the cold directories and of the helpers that resolve them.
@@ -42,7 +44,7 @@ def _reads_full_cold_rows(text: str) -> bool:
     the dotted path, and importing the functions themselves
     (``from memory.cold_store import read_full``).
     """
-    if "cold_store" not in text:
+    if not may_name(text, "cold_store"):
         return False  # every way above spells the module's name; skip the parse
     try:
         tree = ast.parse(text)
