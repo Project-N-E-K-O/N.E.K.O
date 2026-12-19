@@ -263,7 +263,7 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
         assert await call == (_RESULT if outcome in {"success", "fenced"} else None)
     (kwargs, client), = built
     assert kwargs["max_retries"] == 0
-    assert kwargs["max_completion_tokens"] == 192
+    assert kwargs["max_completion_tokens"] == 320
     assert not kwargs["use_shared_http_pool"] and not kwargs["explicit_cache"]
     assert kwargs["enable_cache_control"] is False
     assert not getattr(client, "_borrowed_async_http", False)

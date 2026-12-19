@@ -141,7 +141,7 @@ async def review(
         return await structured_json_completion(
             cfg, system + _RULES % limit, [{"type": "text", "text": payload}], job, validate,
             stage="caption_review", label="caption_review", token_budget=CAPTION_TOKENS,
-            max_completion_tokens=192, single_request=True, parse_response=_parse,
+            max_completion_tokens=320, single_request=True, parse_response=_parse,
             before_request=before_request, request_scope=request_scope,
         )
     except Exception:
