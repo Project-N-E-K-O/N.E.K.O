@@ -1446,3 +1446,25 @@ def test_home_jukebox_manager_is_roomy_and_wears_the_window_look(page: Page, vie
     else:
         assert seen["width"] == 680
         assert abs((seen["left"] + seen["right"]) / 2 - seen["view"][0] / 2) <= 1
+
+
+@pytest.mark.frontend
+def test_home_jukebox_manager_stops_at_its_narrowest_without_sliding(page: Page):
+    """Dragging the left edge past the narrowest width must not push the panel to the right."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _install_common_routes(page, html_routes={"/home-harness": HOME_JUKEBOX_HARNESS_HTML})
+    page.goto("http://neko.test/home-harness", wait_until="domcontentloaded")
+    page.evaluate("() => window.__nekoJukeboxToggle()")
+    page.wait_for_function("() => window.Jukebox?.SongActionManager?.element", timeout=15000)
+    page.wait_for_function("() => document.getElementById('jukebox-manager-css')?.sheet")
+    page.evaluate("() => window.Jukebox.SongActionManager.show()")
+    page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    edges = "() => { const b = document.querySelector('.jukebox-sam-panel').getBoundingClientRect(); return [b.left, b.right]; }"
+    left, right = page.evaluate(edges)
+    page.mouse.move(left + 1, 500)
+    page.mouse.down()
+    page.mouse.move(left + 500, 500, steps=8)
+    page.mouse.up()
+    new_left, new_right = page.evaluate(edges)
+    assert abs(new_right - right) <= 1
+    assert abs((new_right - new_left) - 560) <= 1
