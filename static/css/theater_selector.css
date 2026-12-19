@@ -45,7 +45,7 @@ body.theater-page {
   justify-content: space-between;
   gap: var(--nk-s-3);
   min-height: 56px;
-  padding: 10px 18px 10px 22px;
+  padding: 11px 18px 10px 22px;   /* 顶上多 1px 的原因见 neko-page.css 的页头 */
   background: var(--nk-page-sky-layers);
   background-blend-mode: normal, multiply, normal;
   border-bottom: 1px solid var(--nk-line);
@@ -1057,7 +1057,7 @@ min-height:0}
 
 @media (max-width: 480px) {
   .theater-selector-shell > .theater-title-bar {
-    padding: 8px 10px 8px 14px;
+    padding: 9px 10px 8px 14px;
   }
 
   .theater-title-copy {

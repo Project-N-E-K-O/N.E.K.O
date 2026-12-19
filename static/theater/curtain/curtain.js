@@ -72,13 +72,15 @@
       '#neko-gal-curtain .ngc-cut{position:absolute;right:4vw;top:8vh;width:34vw;height:22vw;border-radius:12px;background:center/cover no-repeat #111;',
       'box-shadow:0 18px 50px rgba(0,0,0,.45);border:2px solid rgba(255,255,255,.75);opacity:0;transform:translateY(-8px) scale(.98);transition:all .5s ease;}',
       '#neko-gal-curtain .ngc-cut.show{opacity:1;transform:none;}',
-      // Top-right ✕ ends the show (the desktop shell treats .neko-dialog elements as clickable).
+      // Top-right close button ends the show (the desktop shell treats .neko-dialog elements as clickable).
       '#neko-gal-curtain-x,#neko-gal-sources-btn{position:fixed;right:22px;top:22px;z-index:2147483000;width:40px;height:40px;border-radius:50%;display:none;',
       'align-items:center;justify-content:center;font:600 18px/1 system-ui,sans-serif;color:#fff;cursor:pointer;pointer-events:auto;',
       'background:rgba(18,18,22,.55);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.22);user-select:none;}',
       'body.neko-gal-curtain-on #neko-gal-curtain-x,body.neko-gal-curtain-on #neko-gal-sources-btn{display:flex;}',
+      // dark-mode.css dims every class containing "-icon" at night; these two are white on black in both themes.
+      '#neko-gal-curtain-x .nk-icon,#neko-gal-sources-btn .nk-icon{filter:none;}',
       // Next to the close button: a small panel to switch picture / music generation during a show.
-      '#neko-gal-sources-btn{right:72px;font-size:17px;}',
+      '#neko-gal-sources-btn{right:72px;}',
       '#neko-gal-sources{position:fixed;right:22px;top:72px;z-index:2147483000;display:none;min-width:230px;padding:8px 14px;border-radius:12px;',
       'background:rgba(18,18,22,.84);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.22);color:#fff;font:14px/1.4 system-ui,sans-serif;pointer-events:auto;}',
       'body.neko-gal-curtain-on #neko-gal-sources.show{display:block;}',
@@ -121,13 +123,13 @@
     document.body.appendChild(root);
     var x = document.createElement('button');
     x.type = 'button';
-    x.id = 'neko-gal-curtain-x'; x.className = 'neko-dialog'; x.textContent = '✕'; x.title = tr('theater.endPerformance', 'End performance');
+    x.id = 'neko-gal-curtain-x'; x.className = 'neko-dialog'; setIcon(x, 'x', '\u2715'); x.title = tr('theater.endPerformance', 'End performance');
     x.setAttribute('aria-label', x.title);
     x.addEventListener('click', function (e) { e.stopPropagation(); requestEnd(); });
     document.body.appendChild(x);
     var g = document.createElement('button');
     g.type = 'button';
-    g.id = 'neko-gal-sources-btn'; g.className = 'neko-dialog'; g.textContent = '\u2699'; g.title = tr('theater.galSourcesButton', 'Pictures and music');
+    g.id = 'neko-gal-sources-btn'; g.className = 'neko-dialog'; setIcon(g, 'gear', '\u2699'); g.title = tr('theater.galSourcesButton', 'Pictures and music');
     g.setAttribute('aria-label', g.title);
     g.addEventListener('click', function (e) { e.stopPropagation(); toggleSourcesPanel(); });
     document.body.appendChild(g);
@@ -150,6 +152,11 @@
     choicesEl = div(''); choicesEl.id = 'neko-gal-choices';
     choicesEl.className = 'neko-dialog';   // the desktop shell treats it as clickable
     document.body.appendChild(choicesEl);
+  }
+  // Icon from the shared registry (static/avatar/avatar-ui-icons.js); the character is the fallback on a page without it.
+  function setIcon(button, name, fallback) {
+    if (global.NekoIcons) button.appendChild(global.NekoIcons.create(name));
+    else button.textContent = fallback;
   }
   var choicesEl = null, srcPanel = null;
   function tapHer(x, y) {
@@ -461,7 +468,7 @@
       '- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 attempts per scene) and one prompt per illustration; a call refused for rate limiting is retried automatically.'));
     if (ask.indexOf('music') >= 0) parts.push(tr('theater.galMusicConsent',
       '- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 attempts per scene; a call refused for rate limiting is retried automatically).'));
-    parts.push(tr('theater.galMediaConsentLater', 'You can change this at any time during a show with the \u2699 button next to \u2715.'));
+    parts.push(tr('theater.galMediaConsentLater', 'You can change this at any time during a show with the "Pictures and music" button next to the close button.'));
     Promise.resolve(global.showConfirm(parts.join('\n\n'), tr('theater.galMediaConsentTitle', 'Pictures and music for the show'), {
       okText: tr('theater.galMediaConsentYes', 'Allow'), cancelText: tr('theater.galMediaConsentNo', 'Not now'), skin: 'theater'
     })).then(function (ok) {

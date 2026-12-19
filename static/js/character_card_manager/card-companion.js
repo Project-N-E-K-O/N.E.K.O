@@ -440,15 +440,15 @@ function _companionBuildPanel(state) {
     const quickRow = document.createElement('div');
     quickRow.className = 'card-companion-quick-row';
     const quickActions = [
-        { label: _cardAssistT('character.aiCompanionQuickAdvice', '💡 给点建议'),
+        { icon: 'chat', label: _cardAssistT('character.aiCompanionQuickAdvice', '给点建议'),
           send: _cardAssistT('character.aiCompanionQuickAdviceMsg',
                 '看一下当前的角色设定，给我几条具体的改进建议吧。'),
           requireMode: 'chat', adviceOnly: true },
-        { label: _cardAssistT('character.aiCompanionQuickCheck', '🔍 帮我审一下'),
+        { icon: 'search', label: _cardAssistT('character.aiCompanionQuickCheck', '帮我审一下'),
           send: _cardAssistT('character.aiCompanionQuickCheckMsg',
                 '审一下角色设定有没有矛盾、空泛或者重复的地方。'),
           requireMode: 'chat', adviceOnly: true },
-        { label: _cardAssistT('character.aiCompanionQuickRegen', '🎲 重写整张卡'),
+        { icon: 'refresh-all', label: _cardAssistT('character.aiCompanionQuickRegen', '重写整张卡'),
           send: _cardAssistT('character.aiCompanionQuickRegenMsg',
                 '把所有可见字段都按原本的角色定位重新写一遍。'),
           requireMode: 'chat', fullRewrite: true },
@@ -457,7 +457,7 @@ function _companionBuildPanel(state) {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'card-companion-quick-chip';
-        chip.textContent = qa.label;
+        _companionFillWithIcon(chip, qa.icon, qa.label);
         chip.dataset.requireMode = qa.requireMode || '';
         chip.addEventListener('click', function (e) {
             e.preventDefault();
@@ -613,7 +613,7 @@ function _companionGreet(state) {
     //   - 空白卡（profile name 之外没有任何已填字段）→ 走多轮 Asking 流程
     //     （awaiting_description → clarify → generate → chat）
     //   - 已经有 tag 的卡 → 跳过 Asking，直接进入 chat（AI Design）。
-    //     问候里列出现有字段做摘要，提示用 "💡/🔍" quick chip 让 AI 基于
+    //     问候里列出现有字段做摘要，提示用下面的 quick chip 让 AI 基于
     //     已有 tag 给建议；不预先消耗一次 LLM 调用。
     //
     // _cardAssistCollectCurrentFormData 已经用 _cardAssistIsReservedKey 过滤掉保留字段
@@ -655,7 +655,7 @@ function _companionEnterDesignMode(state, existingData, filledKeys) {
         '喵～我是设定捏人助手。看到你这只猫娘已经有点雏形啦，我先看看你已经填了什么：') +
         '\n\n' + lines.join('\n') +
         '\n\n' + _cardAssistT('character.aiCompanionDesignAsk',
-        '想让我帮你做点啥呢？直接告诉我就行（比如「让她更傲娇一点」、「招牌台词换一句」），也可以点下面的「🔍 帮我审一下」让我整体看看~');
+        '想让我帮你做点啥呢？直接告诉我就行（比如「让她更傲娇一点」、「招牌台词换一句」），也可以点下面的「帮我审一下」让我整体看看~');
     _companionAppendAssistant(state, greeting);
     // 注：不预先塞 chatHistory，让 quick chip 触发的"帮我审一下"消息成为第一条
     // user 输入，对话上下文更自然；current_card / target_field_keys 在每次
@@ -740,12 +740,10 @@ async function _companionRunClarify(state) {
         // form 找不到（用户切走了详情面板 / 关掉了）→ 早 return，不要白白吃一次
         // LLM 调用。同样的 short-circuit 在 _companionRunGenerate / _companionRunChat
         // 也加了，否则即使后端把 reply + actions 返回回来，前端 apply 阶段也只能
-        // 弹「⚠ 角色表单不在屏幕上了」，钱白花、用户体验冲突。
+        // 弹「角色表单不在屏幕上了」，钱白花、用户体验冲突。
         if (!_companionEnsureLiveForm(state)) {
             typing.remove();
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         const resp = await _cardAssistFetch('/api/card-assist/clarify', {
@@ -828,9 +826,7 @@ async function _companionRunGenerate(state) {
     try {
         if (!_companionEnsureLiveForm(state)) {
             typing.remove();
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         const resp = await _cardAssistFetch('/api/card-assist/generate', {
@@ -863,9 +859,7 @@ async function _companionRunGenerate(state) {
         // _companionTryAutoSave rebind 到新 form 又没有 in-flight replay 通路，会把不带
         // draft 的表单存下去、助手却报「已应用」（Codex #3332998069）。
         if (!_companionEnsureLiveForm(state)) {
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         const applyRes = _cardAssistApplyToForm(state.form, fields, fieldKeys,
@@ -877,15 +871,15 @@ async function _companionRunGenerate(state) {
         // 说明 LLM 没听话用错 key，老字段没被覆盖。
         const lines = [];
         if (applyRes.updated.length) {
-            lines.push(_cardAssistT('character.aiCompanionDraftUpdated', '✎ 改写') + '：' +
+            lines.push(_cardAssistT('character.aiCompanionDraftUpdated', '改写') + '：' +
                 applyRes.updated.map(function (k) { return k; }).join('、'));
         }
         if (applyRes.created.length) {
-            lines.push(_cardAssistT('character.aiCompanionDraftCreated', '+ 新增') + '：' +
+            lines.push(_cardAssistT('character.aiCompanionDraftCreated', '新增') + '：' +
                 applyRes.created.map(function (k) { return k; }).join('、'));
         }
         if (applyRes.skipped.length) {
-            lines.push(_cardAssistT('character.aiCompanionDraftSkipped', '⤬ 跳过') + '：' +
+            lines.push(_cardAssistT('character.aiCompanionDraftSkipped', '跳过') + '：' +
                 applyRes.skipped.map(function (k) { return k; }).join('、'));
         }
         const msg = _cardAssistT('character.aiCompanionDraftReady',
@@ -930,9 +924,7 @@ async function _companionRunChat(state) {
     try {
         if (!_companionEnsureLiveForm(state)) {
             typing.remove();
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         // 新卡首存正在飞行中（用户在 chat 模式点了 Save、又紧接着发消息）：别在它收尾前打
@@ -945,7 +937,7 @@ async function _companionRunChat(state) {
             typing.remove();
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionSaveInProgress',
-                    '⏳ 正在保存这张新卡，存好了我再帮你改喵～稍等一下再发一次吧。'));
+                    '正在保存这张新卡，存好了我再帮你改喵～稍等一下再发一次吧。'), 'clock');
             return;
         }
         // full_rewrite 已在函数开头一次性读出并清掉（见上），这里直接透传（Codex #3333137718）。
@@ -979,7 +971,7 @@ async function _companionRunChat(state) {
         }
         const summary = _companionApplyActions(state, actions);
         if (summary) {
-            _companionAppendSystem(state, summary);
+            _companionAppendSystem(state, summary, summary === _companionFormGoneText() ? 'warning' : '');
             _companionRefreshFormSnapshot(state);
             await _companionTryAutoSave(state);
         }
@@ -996,8 +988,7 @@ function _companionApplyActions(state, actions) {
     // form 可能已经被 buildCatgirlDetailForm 重新渲染过 → 尝试按 id 重新接上当前
     // 活着的同名表单。接不上才真的报错。
     if (!_companionEnsureLiveForm(state)) {
-        return _cardAssistT('character.aiCompanionFormGone',
-            '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。');
+        return _companionFormGoneText();
     }
     const updatedTags = [];
     const createdTags = [];
@@ -1100,8 +1091,8 @@ async function _companionTryAutoSave(state) {
             state._warnedNewCardSaveHint = true;
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionNewCardSaveHint',
-                    '💡 新卡片要先点一下下面的 Save 才能让我自动保存，' +
-                    '现在字段都已经写进表单了喵～'));
+                    '新卡片要先点一下下面的 Save 才能让我自动保存，' +
+                    '现在字段都已经写进表单了喵～'), 'info');
         }
         return;
     }
@@ -1172,7 +1163,7 @@ async function _companionTryAutoSave(state) {
             if (tcb) tcb.style.display = '';
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionAutoSaveFailed',
-                    '⚠ 自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'));
+                    '自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'), 'warning');
             return;
         }
         // 手动保存确认收尾后，再接上它可能 rebuild 出来的新 form（接不上 = 面板没了 → 放弃）
@@ -1240,8 +1231,8 @@ async function _companionTryAutoSave(state) {
                 state._warnedNewCardSaveHint = true;
                 _companionAppendSystem(state,
                     _cardAssistT('character.aiCompanionNewCardSaveHint',
-                        '💡 新卡片要先点一下下面的 Save 才能让我自动保存，' +
-                        '现在字段都已经写进表单了喵～'));
+                        '新卡片要先点一下下面的 Save 才能让我自动保存，' +
+                        '现在字段都已经写进表单了喵～'), 'info');
             }
             return;
         }
@@ -1264,7 +1255,7 @@ async function _companionTryAutoSave(state) {
         if (!ok) {
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionAutoSaveFailed',
-                    '⚠ 自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'));
+                    '自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'), 'warning');
         }
     }
 }
@@ -1486,10 +1477,27 @@ function _companionAppendUser(state, text) {
     return bubble;
 }
 
-function _companionAppendSystem(state, text) {
+// 一段字，前面可以带一个登记表图标（没给名字、登记表没加载时只有字）
+function _companionFillWithIcon(el, iconName, text) {
+    el.textContent = '';
+    if (iconName && window.NekoIcons) {
+        el.appendChild(window.NekoIcons.create(iconName, { className: 'nk-icon--xs' }));
+    }
+    const label = document.createElement('span');
+    label.textContent = text;
+    el.appendChild(label);
+}
+
+function _companionFormGoneText() {
+    return _cardAssistT('character.aiCompanionFormGone',
+        '角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。');
+}
+
+// iconName：这条提示是哪一种（warning 出错、info 说明、clock 等一下）；不给就只有字
+function _companionAppendSystem(state, text, iconName) {
     const bubble = document.createElement('div');
     bubble.className = 'card-companion-bubble-system';
-    bubble.textContent = _cardAssistNormalizeDisplayText(text);
+    _companionFillWithIcon(bubble, iconName, _cardAssistNormalizeDisplayText(text));
     state.threadEl.appendChild(bubble);
     _companionScrollToBottom(state);
     return bubble;
@@ -1520,7 +1528,7 @@ function _companionAppendError(state, err) {
     }
     const bubble = document.createElement('div');
     bubble.className = 'card-companion-bubble-system card-companion-error';
-    bubble.textContent = '⚠ ' + msg;
+    _companionFillWithIcon(bubble, 'warning', msg);
     state.threadEl.appendChild(bubble);
     _companionScrollToBottom(state);
     return bubble;

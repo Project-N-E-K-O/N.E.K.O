@@ -93,13 +93,17 @@ export function init(): void {
         panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-labelledby', id + '-title');
         var header = document.createElement('div'); header.className = 'chat-sync-dialog-header';
-        var icon = document.createElement('img'); icon.src = '/static/icons/set_on.png'; icon.alt = '';
+        // Icons are registry placeholders, filled below; a registry that loads later
+        // fills every placeholder already in the document by itself.
+        var icon = document.createElement('span'); icon.className = 'chat-sync-dialog-mark';
+        icon.innerHTML = '<svg class="nk-icon nk-icon--lg" data-nk-icon="gear" data-nk-entry aria-hidden="true"></svg>';
         var title = document.createElement('h2'); title.id = id + '-title'; title.textContent = text(titleKey);
         var close = document.createElement('button'); close.type = 'button'; close.className = 'chat-sync-close';
         close.setAttribute('aria-label', text('close'));
-        var closeIcon = document.createElement('img'); closeIcon.src = '/static/icons/close_button.png'; closeIcon.alt = '';
-        close.appendChild(closeIcon); close.addEventListener('click', function () { panel.close(); });
+        close.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+        close.addEventListener('click', function () { panel.close(); });
         header.appendChild(icon); header.appendChild(title); header.appendChild(close); panel.appendChild(header);
+        window.NekoIcons?.hydrate(header);
         return panel;
     }
     function promptProfile(message: string, confirmation?: boolean) {
