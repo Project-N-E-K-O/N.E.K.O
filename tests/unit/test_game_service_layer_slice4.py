@@ -26,6 +26,7 @@ from services.game.runtime import (
     passive_guard,
     pregame,
     protocol,
+    startup,
     termination,
 )
 from tests.fake_clock import patch_module_clock
@@ -59,6 +60,7 @@ def test_runtime_exports_remain_shared_and_annotations_resolve():
         passive_guard,
         pregame,
         protocol,
+        startup,
         termination,
     ):
         for obj in vars(module).values():
@@ -122,6 +124,29 @@ def test_scheduling_without_a_running_loop_never_constructs_an_orphan_coroutine(
     task.assert_not_called()
     assert not state["game_context_organizer"]["running"]
     assert "_game_context_organizer_task" not in state
+
+
+@pytest.mark.asyncio
+async def test_startup_does_not_open_an_inbox_if_the_admitted_lease_already_ended():
+    from tests.unit.game_route_test_helpers import TakeoverManagerDouble
+    from utils.takeover_lease import TakeoverKind, TakeoverLeaseRegistry, bind_session_manager_takeover_lease
+
+    lease = TakeoverLeaseRegistry().acquire("Lan", TakeoverKind.GAME, owner_id="s1")
+    assert lease.release()
+    state = {"game_route_active": True, lifecycle._TAKEOVER_LEASE_KEY: lease}
+    manager = TakeoverManagerDouble()
+    close = Mock()
+    unexpected = Mock(side_effect=AssertionError("already released by the lease hook"))
+    assert not await startup.start_takeover(
+        state, manager, game_type="watch-together", dispatcher=AsyncMock(),
+        bind_lease=bind_session_manager_takeover_lease, deactivate=termination._deactivate_unstarted_route,
+        release_lease=unexpected, release_takeover=unexpected, new_inbox=unexpected,
+        close_inbox=close, start_watch_speech=unexpected, log=Mock(),
+    )
+    assert state["exit_reason"] == "lease_terminated" and not state["game_route_active"]
+    assert lifecycle._TAKEOVER_TOKEN_KEY not in state and lifecycle._TAKEOVER_LEASE_KEY not in state
+    assert manager.takeover_owner() is None
+    close.assert_called_once_with(state, manager, handoff=False)
 
 
 @pytest.mark.asyncio
