@@ -520,6 +520,7 @@ def _qualifies_for_standby(
     *,
     policy_snapshot: TenantPolicySnapshot | None = None,
     policy_store: TenantPolicyStore | None = None,
+    unreadable_source_blocks: bool = True,
 ) -> bool:
     """Return True when ``plugin_id`` opted in and can be woken by everything it offers."""
     if not _is_standard_plugin_type(plugin_meta):
@@ -536,7 +537,11 @@ def _qualifies_for_standby(
         return False
     if not has_static_entries_preview(plugin_meta):
         return False
-    blocked = detect_standby_blocking_capabilities(plugin_id, plugin_meta)
+    blocked = [
+        reason
+        for reason in detect_standby_blocking_capabilities(plugin_id, plugin_meta)
+        if unreadable_source_blocks or reason != "source_unreadable"
+    ]
     if blocked:
         logger.debug(
             "Plugin '{}' excluded from standby/idle-freeze due to push-only capabilities: {}",
@@ -884,6 +889,8 @@ class LazyActivationService:
                 plugins_map[pid],
                 policy_snapshot=snap,
                 policy_store=self._policy_store,
+                # Shows nothing new about the plugin, and may be over in a moment.
+                unreadable_source_blocks=False,
             )
         ]
 

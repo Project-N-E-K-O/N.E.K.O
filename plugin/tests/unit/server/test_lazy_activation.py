@@ -2034,6 +2034,15 @@ def recorded_starts(isolated_lazy_env, monkeypatch: pytest.MonkeyPatch) -> list[
     return starts
 
 
+async def _until_queued_for_the_operation_lock(waiters: int) -> None:
+    """Wait until ``waiters`` operations stand in line for the lock the test holds."""
+    from plugin.server.application.plugins import operation_lock
+
+    async with asyncio.timeout(10):
+        while len(operation_lock._PROCESS_LOCK._waiters) < waiters:
+            await asyncio.sleep(0.01)
+
+
 _LOST_STANDBY = {
     "llm_tool": lambda service, pid, pdir: _gain_llm_tool(service, pid, pdir),
     "custom_event": lambda service, pid, _pdir: _change_meta(service, pid, has_custom_events=True),
@@ -2229,6 +2238,22 @@ async def test_unreadable_policy_is_no_reason_to_start_a_sleeping_plugin(
 
 
 @pytest.mark.asyncio
+async def test_unreadable_source_is_no_reason_to_start_a_sleeping_plugin(
+    isolated_lazy_env, recorded_starts, tmp_path: Path
+) -> None:
+    """It shows no new capability. One that is known counts, whatever else cannot be read."""
+    _store, service = isolated_lazy_env
+    plugin_dir = _put_in_standby(service, "half_written", tmp_path)
+    (plugin_dir / "extra.py").write_text("def broken(:\n", encoding="utf-8")
+    assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+    assert service.is_standby_sync("half_written") is True
+
+    _gain_llm_tool(service, "half_written", plugin_dir)
+    assert (await service.run_sweep_once(now_epoch=1010.0))["woken"] == ["half_written"]
+    assert [pid for pid, _kwargs in recorded_starts] == ["half_written"]
+
+
+@pytest.mark.asyncio
 async def test_stopping_the_service_does_not_wait_for_a_start_under_way(
     isolated_lazy_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2273,8 +2298,7 @@ async def test_start_after_losing_standby_rechecks_under_the_operation_lock(
     async with plugin_operation_lock.hold():
         _gain_llm_tool(service, "upgrading", plugin_dir)
         sweep = asyncio.create_task(service.run_sweep_once(now_epoch=1000.0))
-        await asyncio.sleep(0.3)
-        assert not sweep.done()
+        await _until_queued_for_the_operation_lock(1)
         (plugin_dir / "__init__.py").write_text("class Restored:\n    pass\n", encoding="utf-8")
 
     assert (await sweep)["woken"] == []
@@ -2311,9 +2335,9 @@ async def test_nothing_gets_between_the_recheck_and_the_start(
 
     async with plugin_operation_lock.hold():
         sweep = asyncio.create_task(service.run_sweep_once(now_epoch=1000.0))
-        await asyncio.sleep(0.3)
+        await _until_queued_for_the_operation_lock(1)
         change = asyncio.create_task(_make_on_demand_again())
-        await asyncio.sleep(0.1)
+        await _until_queued_for_the_operation_lock(2)
     await asyncio.gather(sweep, change)
 
     assert order == ["start", "on demand"]
