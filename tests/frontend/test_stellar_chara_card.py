@@ -1348,6 +1348,137 @@ def test_character_card_manager_lead_card_follows_the_current_character(page: Pa
 
 
 @pytest.mark.frontend
+def test_character_card_manager_redraw_keeps_each_card_apart(page: Page):
+    _mount_character_card_manager(page, theme="light", viewport=(1280, 820))
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelectorAll('.chara-card-item .card-face-img').length === 5")
+
+    # The light follows the pointer on the picture, not on the whole card; over the name and the buttons it stops at the edge
+    card = page.locator(".chara-card-item:not(.active)").first
+    face = card.locator(".card-avatar").bounding_box()
+    page.mouse.move(face["x"] + face["width"] * 0.3, face["y"] + face["height"] * 0.8)
+    light = "el => [el.style.getPropertyValue('--ccm-px'), el.style.getPropertyValue('--ccm-py')].map(Number)"
+    px, py = card.evaluate(light)
+    assert abs(px - 0.3) < 0.02 and abs(py - 0.8) < 0.02, (px, py)
+    page.mouse.move(face["x"] + face["width"] * 0.3, face["y"] + face["height"] + 20)
+    assert card.evaluate(light)[1] == 1
+    page.mouse.move(2, 2)
+
+    faces = page.evaluate(
+        """async () => {
+            const cards = (name) => Array.from(document.querySelectorAll('.chara-card-item')).filter((el) => el.querySelector('.card-name').textContent === name);
+            const imgs = (el) => Array.from(el.querySelectorAll('.card-face-img'));
+            // Two cards may share a name: an old-format card found in a model folder next to a saved character
+            window.characterCards = window.characterCards.concat([{ id: 999, name: '星野', tags: [] }]);
+            const made = [];
+            const create = document.createElement.bind(document);
+            const redraw = () => {
+                made.length = 0;
+                document.createElement = (tag) => { const el = create(tag); if (tag === 'img') made.push(el); return el; };
+                renderCharaCardsView();
+                document.createElement = create;
+            };
+            redraw();
+            for (let i = 0; i < 100 && cards('星野').some((el) => !imgs(el).length); i += 1) await new Promise((done) => setTimeout(done, 20));
+            const own = cards('星野').map((el) => imgs(el)[0]);
+            redraw();
+            const twins = cards('星野').map((el) => imgs(el).length === 1 && own.includes(imgs(el)[0]));
+
+            // A face saved while an older copy is still being fetched must not be replaced by that older copy
+            const late = (name) => made.find((img) => img.alt === name);
+            applyCardFaceUpdated('铃兰', 4242);
+            late('铃兰').onload();
+            late('清夏').onload();
+            return {
+                twins, different: own[0] !== own[1],
+                saved: imgs(cards('铃兰')[0]).map((img) => img.src.includes('4242')),
+                refreshed: imgs(cards('清夏')[0]).map((img) => img === late('清夏')),
+            };
+        }"""
+    )
+    assert faces == {"twins": [True, True], "different": True, "saved": [True], "refreshed": [True]}, faces
+
+    # In a narrow window the new lead keeps its size and only slides; the light still waits for the landing,
+    # and clicks stay off until the last card has stopped
+    page.evaluate("() => { window.characterCards = window.characterCards.filter((card) => card.id !== 999); renderCharaCardsView({ animate: false }); }")
+    page.set_viewport_size({"width": 560, "height": 1100})
+    page.wait_for_timeout(80)
+    timing = page.evaluate(
+        """async () => {
+            performance.now = () => 0;
+            window._workshopCurrentCatgirl = '白露';
+            renderCharaCardsView();
+            const ms = (value) => parseFloat(value) * 1000;
+            const end = (el) => { const s = getComputedStyle(el); return ms(s.animationDelay) + ms(s.animationDuration); };
+            const moving = Array.from(document.querySelectorAll('.is-moving'));
+            const result = { moving: moving.length, last: Math.max(...moving.map(end)), locked: end(document.querySelector('.chara-cards-grid')) };
+            for (let i = 0; i < 60 && !document.querySelector('.card-stage > i'); i += 1) await new Promise(requestAnimationFrame);
+            result.ring = ms(getComputedStyle(document.querySelector('.card-ring')).animationDelay);
+            result.spark = Math.min(...Array.from(document.querySelectorAll('.card-stage > i')).map((el) => el.getAnimations()[0].effect.getTiming().delay));
+            return result;
+        }"""
+    )
+    assert timing["moving"] == 6 and timing["last"] <= timing["locked"], timing
+    assert timing["ring"] > 300 and 0 <= timing["spark"] - timing["ring"] < 60, timing
+    # Asking for less motion half way through puts the show away at once
+    page.emulate_media(reduced_motion="reduce")
+    assert page.evaluate("() => Array.from(document.querySelectorAll('.card-stage')).map((el) => getComputedStyle(el).display)") == ["none", "none"]
+    page.wait_for_function("() => !document.querySelector('.card-stage, .is-crowned')", timeout=6000)
+
+
+@pytest.mark.frontend
+def test_character_card_manager_lead_card_never_covers_the_rows_below(page: Page):
+    _mount_character_card_manager(page, theme="dark", viewport=(1280, 820))
+    page.emulate_media(reduced_motion="reduce")
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelectorAll('.chara-card-item .card-face-img').length === 5")
+
+    # Nothing of the sweep of light is left on the picture while nobody points at the card
+    corner = page.locator(".chara-card-item:not(.active) .card-avatar").first
+    shown = corner.screenshot()
+    style = page.add_style_tag(content=".card-avatar::before, .card-shine { display: none !important; }")
+    assert corner.screenshot() == shown
+    style.evaluate("el => el.remove()")
+
+    page.evaluate(
+        """() => {
+            for (let i = 0; i < 14; i += 1) window.characterCards.push({ id: 900 + i, name: `多${i}`, tags: [] });
+            renderCharaCardsView({ animate: false });
+        }"""
+    )
+    for height in (820, 650):
+        page.set_viewport_size({"width": 1280, "height": height})
+        page.wait_for_timeout(80)
+        covered = page.evaluate(
+            """() => {
+                const scroller = document.querySelector('.main-content');
+                const lead = document.querySelector('.chara-card-item.active');
+                const others = Array.from(document.querySelectorAll('.chara-card-item:not(.active)'));
+                const result = { big: lead.offsetWidth > others[0].offsetWidth * 2, covered: [], room: scroller.scrollHeight - scroller.clientHeight };
+                for (let top = 0; top <= result.room; top += 90) {
+                    scroller.scrollTop = top;
+                    const a = lead.getBoundingClientRect();
+                    others.forEach((el) => {
+                        const b = el.getBoundingClientRect();
+                        if (b.left < a.right - 1 && b.right > a.left + 1 && b.top < a.bottom - 1 && b.bottom > a.top + 1) result.covered.push([top, el.querySelector('.card-name').textContent]);
+                    });
+                }
+                scroller.scrollTop = 0;
+                return result;
+            }"""
+        )
+        assert covered["big"] is True and covered["room"] > 600 and covered["covered"] == [], (height, covered)
+
+    # The card in use is filtered out; the one switched to still flies to the lead spot
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.emulate_media(reduced_motion="no-preference")
+    page.evaluate("() => filterCharaCards('星')")
+    assert page.locator(".chara-card-item").count() == 1
+    flying = page.evaluate("() => { window._workshopCurrentCatgirl = '星野'; renderCharaCardsView(); return document.querySelectorAll('.is-resizing.active').length; }")
+    assert flying == 1
+
+
+@pytest.mark.frontend
 def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
     _mount_character_card_manager(page, theme="light", viewport=(1280, 820))
     for lang, expected_copy in _EXPECTED_STYLE_COPY.items():

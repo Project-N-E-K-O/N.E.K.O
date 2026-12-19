@@ -586,16 +586,23 @@ body.nk-standalone-page.character-card-manager-page {
    538px 正好放得下三列（170 × 3 加两道 14 的缝），再窄就回到一张一格；剩下的高度太矮时（has-lead-room 由脚本量）也一样。
    窗口矮的时候大卡收到正好整张看得见（--ccm-lead-room），比旁边两行矮出来的那截，滚动时由它自己跟着走、不露空 */
 @container chara-cards (min-width: 538px) {
+  /* 吸顶的卡只认包着它的那一层：直接放在网格里，它会一路跟到网格底，压住后面几行，所以套一个格子 */
   .has-lead-room .chara-cards-grid {
     align-items: start;
+  }
+
+  .has-lead-room .card-lead-slot {
+    display: block;
+    grid-column: span 2;
+    grid-row: span 2;
+    align-self: stretch;
   }
 
   .has-lead-room .chara-card-item.active {
     position: sticky;
     top: var(--nk-s-4);
-    grid-column: span 2;
-    grid-row: span 2;
-    align-self: stretch;
+    box-sizing: border-box;
+    height: 100%;
     max-height: var(--ccm-lead-room);
   }
 
@@ -708,6 +715,9 @@ body.nk-standalone-page.character-card-manager-page {
     margin-inline-start: auto;
   }
 }
+
+/* 不放大的时候这层格子当不存在，卡和别的卡一样排 */
+.card-lead-slot { display: contents; }
 
 .chara-card-item {
   position: relative;

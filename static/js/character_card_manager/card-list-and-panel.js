@@ -409,6 +409,9 @@ function createCardDeco(className) {
 function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, options) {
     const grid = document.createElement('div');
     grid.className = 'chara-cards-grid';
+    grid.dataset.current = currentCatgirl || '';
+    // 页面刚打开：先画出了卡片，随后才知道当前是谁。不是谁换了谁，直接到位
+    const justOpened = !!currentCatgirl && !container.querySelector('.chara-cards-grid')?.dataset.current;
 
     // 当前角色站主角位，排在最前面。顺序直接写进结构里，按 Tab 走的先后和看到的一样
     const isCurrentCard = card => (card.originalName || card.name) === currentCatgirl;
@@ -416,21 +419,26 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
 
     // 重画前记下每张卡在哪、多大，卡面图是哪张
     const before = new Map();
-    container.querySelectorAll('.chara-cards-grid > .chara-card-item').forEach(item => {
+    container.querySelectorAll('.chara-cards-grid .chara-card-item').forEach(item => {
         const face = item.querySelector('.card-face-img');
-        before.set(item.querySelector('.card-name')?.textContent || '', {
+        before.set(item.dataset.cardKey, {
             item,
             rect: item.getBoundingClientRect(),
             face: face && face.complete && face.naturalWidth > 0 ? face : null,
         });
     });
 
+    const sameName = new Map();
     ordered.forEach(card => {
         const name = card.originalName || card.name;
         const isCurrent = isCurrentCard(card);
         const isHidden = (hiddenKeys || []).includes(name);
 
         const item = document.createElement('div');
+        // 重画前后靠它认出是同一张。名字会重（模型目录里旧格式的角色卡可以和档案同名），所以带上是第几张同名的
+        const nth = sameName.get(name) || 0;
+        sameName.set(name, nth + 1);
+        item.dataset.cardKey = `${nth} ${name}`;
         item.className = 'chara-card-item nk-card' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-card' : '');
         if (isHidden) item.style.opacity = '0.6';
         item.style.cursor = 'pointer';
@@ -474,7 +482,8 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
         // 加载已有的卡面图片（仅在服务器侧确实存在时才请求，避免 404 噪声）
         if (hasCardFace) {
             // 已经在页面上的图先接着用，新取的到了再换：不然每搜一个字、每换一次角色，卡面都要先闪回「暂未设置卡面」
-            const shownFace = before.has(name) ? before.get(name).face : null;
+            const shownFace = before.get(item.dataset.cardKey)?.face || null;
+            const shownSrc = shownFace?.src;
             if (shownFace) {
                 placeholderSpan.style.display = 'none';
                 avatar.insertBefore(shownFace, placeholderSpan);
@@ -483,9 +492,10 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
             avatarImg.className = 'card-face-img';
             avatarImg.alt = name;
             avatarImg.onload = () => {
+                // 取图期间这一格已经换过图了（又重画过一次，旧图挪到新的那张卡里去了；或者用户刚存了新卡面）：手上这张更旧，不放
+                if (avatar.querySelector('.card-face-img') !== shownFace || shownFace?.src !== shownSrc) return;
                 placeholderSpan.style.display = 'none';
-                // 取图期间又重画过一次的话，旧图已经挪到新的那张卡里去了，别动它
-                if (shownFace && shownFace.parentNode === avatar) shownFace.remove();
+                if (shownFace) shownFace.remove();
                 avatar.insertBefore(avatarImg, placeholderSpan);
             };
             const fetchFace = () => { avatarImg.src = `/api/characters/catgirl/${encodeURIComponent(name)}/card-face?t=${Date.now()}`; };
@@ -558,7 +568,15 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
             item.appendChild(actionsRow);
         }
         appendPinnedCharacterWindowButton(item, name, false);
-        grid.appendChild(item);
+        if (isCurrent) {
+            // 主角位是一个占两列两行的格子，卡放在里面：窗口矮、卡被压矮时，它只在这个格子里跟着滚，不会压到下面的卡
+            const slot = document.createElement('div');
+            slot.className = 'card-lead-slot';
+            slot.appendChild(item);
+            grid.appendChild(slot);
+        } else {
+            grid.appendChild(item);
+        }
     });
 
     const hiddenArea = container.querySelector('#hidden-catgirl-area');
@@ -568,7 +586,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, opti
     } else {
         container.appendChild(grid);
     }
-    if (before.size && (!options || options.animate !== false)) moveCharaCards(grid, before);   // card-motion.js
+    if (before.size && !justOpened && (!options || options.animate !== false)) moveCharaCards(grid, before);   // card-motion.js
 }
 
 // 列表视图渲染

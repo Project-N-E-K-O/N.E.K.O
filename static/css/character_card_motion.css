@@ -10,6 +10,8 @@
 /* 光打在卡面的哪儿：0 到 1，卡的左上到右下。鼠标在卡上时由脚本写，落座时由动画带着走一遍 */
 @property --ccm-px { syntax: "<number>"; inherits: true; initial-value: .5; }
 @property --ccm-py { syntax: "<number>"; inherits: true; initial-value: .5; }
+/* 换主角时落座的时刻。登记成时间，脚本才读得到算好的数 */
+@property --ccm-land { syntax: "<time>"; inherits: true; initial-value: 0s; }
 
 /* ---------- 1. 背景和标题栏静下来 ---------- */
 body.character-card-manager-page { --nk-glass-breathe: none; }
@@ -26,7 +28,7 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
   --ccm-day: clamp(0, calc(var(--nk-refract-opacity, 0) / .78), 1);
   --ccm-move-t: calc(var(--nk-t-slow) * .55 + 520ms);
   --ccm-move-ease: cubic-bezier(.5, 0, .12, 1);
-  --ccm-land: calc(var(--ccm-move-t) * .89);   /* 落座的时刻，和脚本里的 CARD_LANDING_AT 一致 */
+  --ccm-land: calc(var(--ccm-move-t) * .89);   /* 这时离终点不到两像素，光环套得准 */
   --ccm-glitter: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104'%3E%3Cdefs%3E%3Cpath id='s' d='M0-1Q.15-.15 1 0Q.15.15 0 1Q-.15.15-1 0Q-.15-.15 0-1Z'/%3E%3C/defs%3E%3Cuse href='%23s' transform='translate(14 18)scale(6)'/%3E%3Cuse href='%23s' transform='translate(52 10)scale(3)'/%3E%3Cuse href='%23s' transform='translate(86 26)scale(8)'/%3E%3Cuse href='%23s' transform='translate(36 44)scale(4)'/%3E%3Cuse href='%23s' transform='translate(70 56)scale(5)'/%3E%3Cuse href='%23s' transform='translate(12 70)scale(4)'/%3E%3Cuse href='%23s' transform='translate(46 84)scale(8)'/%3E%3Cuse href='%23s' transform='translate(92 88)scale(4)'/%3E%3Ccircle cx='28' cy='6' r='1.2'/%3E%3Ccircle cx='66' cy='32' r='1.2'/%3E%3Ccircle cx='22' cy='54' r='1.4'/%3E%3Ccircle cx='96' cy='54' r='1.2'/%3E%3Ccircle cx='74' cy='78' r='1.2'/%3E%3Ccircle cx='28' cy='96' r='1.2'/%3E%3C/svg%3E");
   /* 镭射膜的三个颜色：跟主题走（晴窗青、粉、淡紫的珠光；星辉金、粉金、紫）。压暗了再减淡，亮部才不会烧成一片白 */
   --ccm-holo-a: color-mix(in srgb, var(--nk-lit-a) 34%, #000);
@@ -111,7 +113,7 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
 /* 鼠标刚移上来时样式库那道斜光（.card-avatar::before，在 character_card_manager.css）：收窄，星辉里也给一点亮度 */
 .card-avatar::before {
   width: 30%;
-  translate: calc(var(--nk-sheen) * 560% - 180%) 0;
+  translate: calc(var(--nk-sheen) * 640% - 190%) 0;   /* 斜着放，底下那头往回收：停的地方要够远，不然右下角平时也露一小块 */
   background: linear-gradient(90deg, transparent, rgb(255 255 255 / calc(.2 + var(--ccm-day, 0) * .2)), transparent);
 }
 
@@ -168,8 +170,10 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
 .chara-cards-grid.is-rearranging {
   perspective: 1600px;
   perspective-origin: 50% 320px;
-  animation: chara-cards-settle var(--ccm-move-t);   /* 挪着的时候不收点击：鼠标底下会换成别的卡，连着点的第二下不能切到别人 */
+  animation: chara-cards-settle calc(var(--ccm-move-t) * 1.02);   /* 让位的最后一张比主角晚一点点停，等它。挪着的时候不收点击：鼠标底下会换成别的卡，连着点的第二下不能切到别人 */
 }
+
+.card-place { display: block; }
 
 /* 让位的：一张接一张动起来，身子跟着歪一下 */
 .chara-card-item.is-moving {
@@ -178,7 +182,7 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
     chara-card-yield calc(var(--ccm-move-t) * .86) ease-in-out calc(var(--ccm-turn, 0) * var(--ccm-move-t) * .03) backwards;
 }
 
-.chara-cards-grid > .chara-card-item.is-resizing {
+.chara-cards-grid .chara-card-item.is-resizing {
   position: absolute;
   top: 0;
   left: 0;
@@ -191,7 +195,7 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
 }
 
 /* 飞向主角位的：离桌面远了，影子又深又散；外面一圈点亮色的细边 */
-.chara-cards-grid > .chara-card-item.is-resizing.active {
+.chara-cards-grid .chara-card-item.is-resizing.active {
   z-index: 3;
   animation-name: chara-card-resize, chara-card-fly;
   animation-timing-function: var(--ccm-move-ease), linear;
@@ -201,7 +205,7 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
     0 0 22px color-mix(in srgb, var(--nk-lit-a) calc(34% - var(--ccm-day) * 10%), transparent);
 }
 
-.chara-cards-grid > .chara-card-item.is-crowned {
+.chara-cards-grid .chara-card-item.is-crowned {
   z-index: 3;
 }
 
@@ -242,12 +246,12 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
 }
 
 @keyframes chara-card-fly {
-  0% { transform: none; animation-timing-function: cubic-bezier(.2, .7, .3, 1); }
-  14% { transform: translateY(-6px) rotateZ(calc(var(--ccm-lean, 0) * -1.6deg)) scale(1.09); animation-timing-function: ease-in-out; }
-  48% { transform: translateY(-22px) rotateY(calc(var(--ccm-lean, 0) * 9deg)) rotateZ(calc(var(--ccm-lean, 0) * 2.4deg)) scale(1.07); animation-timing-function: cubic-bezier(.5, 0, .7, .6); }
-  86% { transform: scale(.985); animation-timing-function: cubic-bezier(.2, .8, .3, 1); }
-  94% { transform: scale(1.008); animation-timing-function: ease-out; }
-  100% { transform: none; }
+  0% { transform: perspective(1600px); animation-timing-function: cubic-bezier(.2, .7, .3, 1); }
+  14% { transform: perspective(1600px) translateY(-6px) rotateZ(calc(var(--ccm-lean, 0) * -1.6deg)) scale(1.09); animation-timing-function: ease-in-out; }
+  48% { transform: perspective(1600px) translateY(-22px) rotateY(calc(var(--ccm-lean, 0) * 9deg)) rotateZ(calc(var(--ccm-lean, 0) * 2.4deg)) scale(1.07); animation-timing-function: cubic-bezier(.5, 0, .7, .6); }
+  86% { transform: perspective(1600px) scale(.985); animation-timing-function: cubic-bezier(.2, .8, .3, 1); }
+  94% { transform: perspective(1600px) scale(1.008); animation-timing-function: ease-out; }
+  100% { transform: perspective(1600px); }
 }
 
 @keyframes chara-card-row {
@@ -403,4 +407,9 @@ body.character-card-manager-page { --nk-glass-breathe: none; }
 
 @keyframes chara-crown-on {
   from { opacity: 0; scale: .2; }
+}
+
+/* 播到一半用户打开了减少动效：舞台整个收起来（脚本那边到点照常清理） */
+@media (prefers-reduced-motion: reduce) {
+  .card-stage { display: none; }
 }

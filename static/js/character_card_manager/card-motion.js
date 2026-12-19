@@ -6,11 +6,14 @@
     const container = document.getElementById('chara-cards-container');
     if (!container) return;
     container.addEventListener('pointermove', event => {
-        const item = event.pointerType !== 'touch' && event.target.closest('.chara-cards-grid > .chara-card-item');
+        const item = event.pointerType !== 'touch' && event.target.closest('.chara-cards-grid .chara-card-item');
         if (!item) return;
+        // 按卡面算，不按整张卡算；卡面自己正斜着，所以用排版的位置，不量画面。指到名字和按钮上时停在卡面的边上
         const rect = item.getBoundingClientRect();
-        item.style.setProperty('--ccm-px', ((event.clientX - rect.left) / rect.width).toFixed(3));
-        item.style.setProperty('--ccm-py', ((event.clientY - rect.top) / rect.height).toFixed(3));
+        const face = item.querySelector('.card-avatar');
+        const along = (at, start, size) => Math.max(0, Math.min(1, (at - start) / size)).toFixed(3);
+        item.style.setProperty('--ccm-px', along(event.clientX, rect.left + item.clientLeft + face.offsetLeft, face.offsetWidth));
+        item.style.setProperty('--ccm-py', along(event.clientY, rect.top + item.clientTop + face.offsetTop, face.offsetHeight));
     });
 })();
 
@@ -20,14 +23,13 @@
 function moveCharaCards(grid, before) {
     const area = grid.getBoundingClientRect();
     if (!area.width || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
-    // 页面刚打开：先画出了卡片，随后才知道当前是谁。不是谁换了谁，直接到位
-    if (grid.querySelector('.chara-card-item.active') && ![...before.values()].some(({ item }) => item.classList.contains('active'))) return;
 
-    const wasOf = item => before.get(item.querySelector('.card-name').textContent);
+    const items = [...grid.querySelectorAll('.chara-card-item')];
+    const wasOf = item => before.get(item.dataset.cardKey);
     // 窗口矮、列表又滚下去时，大卡是吸在顶上的。换了主角会滚回最上面（revealLeadCharaCard），终点要按没吸住的位置算
-    const newLead = [...grid.children].find(item => item.classList.contains('active') && !wasOf(item)?.item.classList.contains('active'));
+    const newLead = items.find(item => item.classList.contains('active') && !wasOf(item)?.item.classList.contains('active'));
     if (newLead) newLead.style.position = 'static';
-    const cards = [...grid.children].map(item => ({
+    const cards = items.map(item => ({
         item,
         was: wasOf(item),
         to: item.getBoundingClientRect(),
@@ -54,7 +56,7 @@ function moveCharaCards(grid, before) {
 
         const place = createCardDeco('card-place');
         place.style.cssText = `grid-area: ${cell}; height: ${to.height}px`;
-        grid.insertBefore(place, item);
+        item.before(place);
         Object.entries({
             '--ccm-from': shift(from, area), '--ccm-from-w': `${from.width}px`, '--ccm-from-h': `${from.height}px`,
             '--ccm-to': shift(to, area), '--ccm-to-w': `${to.width}px`, '--ccm-to-h': `${to.height}px`,
@@ -91,13 +93,12 @@ const CARD_SHOW_PATIENCE_MS = 140;   // 头两帧超过这么久就不放光效�
 const CARD_BURST_SPARKS = 26;   // 落座时从卡的四个角迸出去多少颗小星
 const CARD_STAGE_REACH = 120;   // 舞台比网格往外多出多少，和样式表 .card-stage 的 inset 一致
 const CARD_AFTERGLOW_MS = 1500;   // 落座以后多久收摊
-const CARD_LANDING_AT = .89;   // 走到几成时算落座：这时离终点不到两像素，光环套得准；和样式表的 --ccm-land 一致
 
 // 落座那一下：卡后面一团贴边的柔光；两圈光环、星冠亮出的一道细光、边上迸出的小星。
 // 画在两层舞台上：一层垫在卡后面，一层盖在最上面。什么时候亮、怎么亮都在样式表里，这里只摆位置
 function crownCharaCard(grid, area, { item, to }) {
     // 要量的先量完再动手：改了样式再量，浏览器得当场重排一遍，慢的机器会卡一下
-    const moveMs = parseFloat(getComputedStyle(item).animationDuration) * 1000 || 700;
+    const landAt = parseFloat(getComputedStyle(grid).getPropertyValue('--ccm-land')) * 1000 || 700;   // 落座的时刻，样式表里定的
     const scroller = grid.closest('.main-content');
     // 往下最多铺到窗口底；再往下会把滚动条撑出来
     const below = scroller ? Math.max(0, Math.floor(scroller.getBoundingClientRect().bottom - area.bottom)) : 0;
@@ -116,9 +117,9 @@ function crownCharaCard(grid, area, { item, to }) {
     put(front, 'card-ring', box);
     put(front, 'card-ring', box);
     put(front, 'card-flare', `left: ${to.left - stage.left}px; top: ${to.top - stage.top}px; width: ${to.width}px`);   // 以星冠为中心
-    scatterCardSparks(front, to, stage, moveMs * CARD_LANDING_AT);
+    scatterCardSparks(front, to, stage, landAt);
 
-    const show = front.animate([{ opacity: 1 }, { opacity: 1 }], { duration: moveMs * CARD_LANDING_AT + CARD_AFTERGLOW_MS });
+    const show = front.animate([{ opacity: 1 }, { opacity: 1 }], { duration: landAt + CARD_AFTERGLOW_MS });
     show.finished.catch(() => {}).then(() => {
         back.remove();
         front.remove();
@@ -160,7 +161,7 @@ function scatterCardSparks(layer, to, stage, landAt) {
 
 // 当前角色总在第一张。列表滚下去的时候切换了角色，就滚回顶上，让用户看到换成了谁
 function revealLeadCharaCard() {
-    const grid = document.querySelector('.chara-cards-grid:has(> .chara-card-item.active)');
+    const grid = document.querySelector('.chara-cards-grid:has(.chara-card-item.active)');
     const scroller = grid && grid.closest('.main-content');
     if (!scroller || grid.getBoundingClientRect().top >= scroller.getBoundingClientRect().top) return;
     const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
