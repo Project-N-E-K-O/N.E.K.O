@@ -1,500 +1,280 @@
-# 注册 LLM 工具调用（Tool Calling）
+# 角色能调用的工具
 
-让 LLM 可以在对话过程中"调用"插件提供的功能。例如插件提供 `get_weather`，
-LLM 在用户问"北京天气怎么样"时会自动调用，等待返回结果，再用返回值生成
-最终回复。
+用 `@llm_tool`，角色在聊天中途就能调用你插件里的方法，比如先查一下天气，再回答用户。如果她要在同一条回复里用到插件的结果，就看这一页。
 
 ## 选择 `@plugin_entry` 还是 `@llm_tool` {#choosing-an-entry-type}
 
 | | `@plugin_entry` | `@llm_tool` |
 |---|---|---|
-| 是什么 | 插件的运行时入口 | 主对话模型工具表里的工具（main_server 的 `/api/tools` registry） |
-| 谁来用 | 插件管理器、其他插件、Hosted UI 动作，以及 Agent（喵能力，NekoPower）的插件选择：由 Agent 侧的模型挑选后调用 | 主对话模型，在聊天当下直接调用 |
-| 什么时候用 | **默认、推荐的形式**，插件对外提供能力都用它 | **克制使用**，只用于少数必须让主对话模型直接调用的能力 |
+| 谁来调用 | Agent（N.E.K.O 里负责办事的部分）、插件管理器、你的面板、其他插件 | 聊天模型，在她说话时直接调用。Agent 看不到它 |
+| 结果去哪里 | 谁调用就给谁。如果是在办任务，由 Agent 向她汇报 | 直接进入她正在写的回复 |
+| 适合做什么 | **大多数功能。** 耗时较长的、要改文件的，或者只是任务里的一步 | 少数几个她说话时就要用到的简短调用：查点东西、在游戏里走一步 |
 
-每个已注册 LLM 工具的 schema 都会随请求发给模型，多一个工具，模型的工具列表就长一截。
-一个插件通常只需要很少几个 LLM 工具；能用 `@plugin_entry` 表达的，就保持为插件入口。
-SDK 内部为了复用 IPC，会把 LLM 工具的 handler 存成保留前缀的动态入口（`__llm_tool__...`）；
-带这个前缀的入口不会进入 Agent 的插件选择，也不会提供给 task agent，两套 API 不会混在一起。
+- 优先用入口。她照样用得到：她把任务交给 Agent，Agent 再挑选入口。见 [Agent 怎么调用入口](./entries#how-the-agent-calls-an-entry)。
+- 每次聊天请求都会带上所有工具的描述和参数。每多一个工具，就多花一些 token，模型也更难选对。
+- 想两种方式都提供，就写两个小方法，共用一个辅助函数。
 
-本机制由 `main_logic/tool_calling.py` 的 `ToolRegistry` 支撑，对所有支持工具
-调用的 provider（OpenAI / Gemini / GLM / Qwen Omni / StepFun 等）统一抽象。
+## 最小示例 {#smallest-example}
 
-## 需要把工具暴露给模型时：用 `@llm_tool`（不要走原生 HTTP 注册）
-
-常规 `NekoPluginBase` 插件需要把工具暴露给对话模型时，**直接用 SDK 的 `@llm_tool` 装饰器**。
-注册、注销、回调路由、shutdown 清理它全都帮你做了，零样板：
+下面是一个插件完整的 `__init__.py`。如果还没有插件，先看[快速开始](./quick-start)。
 
 ```python
-from plugin.sdk.plugin import neko_plugin, NekoPluginBase, llm_tool, lifecycle, Ok
+import random
+
+from plugin.sdk.plugin import NekoPluginBase, llm_tool, neko_plugin
+
 
 @neko_plugin
-class WeatherPlugin(NekoPluginBase):
-    @lifecycle(id="startup")
-    async def startup(self, **_):
-        return Ok({"status": "ready"})
-
+class DicePlugin(NekoPluginBase):
     @llm_tool(
-        name="get_weather",
-        description="查询指定城市的天气。",
+        name="dice_roll",
+        description="掷一个骰子。用户想掷骰子，或者想要一个随机数时使用。",
         parameters={
             "type": "object",
             "properties": {
-                "city": {"type": "string", "description": "城市名，如 '北京'"},
+                "sides": {"type": "integer", "description": "骰子有几面，比如 6 或 20"},
             },
-            "required": ["city"],
         },
     )
-    async def get_weather(self, *, city: str):
-        return {"city": city, "temp_c": 22, "weather": "晴"}
+    async def roll(self, sides: int = 6, **_):
+        if not isinstance(sides, int) or not 2 <= sides <= 1000:
+            return {
+                "output": {"message": "没有掷。骰子的面数要在 2 到 1000 之间。"},
+                "is_error": True,
+                "error": "bad_sides",
+            }
+        return {"sides": sides, "result": random.randint(1, sides)}
 ```
 
-整个集成就这些。装饰器在插件构造期间被 SDK 基类自动发现；插件服务通过 HTTP
-向 `main_server` 注册工具，并把 LLM 的 dispatch 通过既有的 IPC 路由回插件
-进程；插件停止时，每个注册的工具会以 best-effort 方式从 `main_server` 清掉。
+启动插件，在聊天里让她掷一个 20 面的骰子。插件启动时 SDK 会注册这个工具，插件停止时再移除。`plugin.toml` 里什么都不用加。不要自己去调用 N.E.K.O 的本地服务器。
 
-helper **不**做的事：`main_server` 重启后或首启竞态后的自动重注册。注册仅在
-插件启动时触发一次；如果当时 `main_server` 不可达，工具会对模型不可见，需要
-插件 reload 或重新注册工具才能恢复，安全的做法见本页末尾的
-「main_server 重启会发生什么」一节。
+工具能不能用，先看这两条：
 
-下文讲插件服务替你使用的底层 HTTP 协议。
+- 方法必须是 `async def`。写成普通的 `def` 也能注册，她也看得到，但每次调用都会失败，报错是 `Entry must be 'async def'`。
+- 方法必须写在插件类上。写在 `PluginRouter` 的方法上，`@llm_tool` 不起任何作用，也没有提示。要用 router 里的功能，就在插件类上写一个简短的 `@llm_tool` 方法去调用它。
 
-[给角色写工具说明和推送内容](./character-dialogue.md) 提供了前台工具可选的接话说明，以及如何返回实际结果的示例。
+## 参数 {#parameters}
 
-## 架构
+| `@llm_tool` 的参数 | 默认值 | 含义 |
+|---|---|---|
+| `name` | 方法名 | 模型看到的名字。见[名字](#names) |
+| `description` | `""` | 工具做什么、什么时候用。模型只靠这段文字决定要不要用 |
+| `parameters` | 没有参数 | 调用参数的 JSON Schema，最外层必须是对象 |
+| `timeout` | `30.0` | 每次调用最多多少秒，大于 0，不超过 300。见[限制](#limits) |
+| `role` | `None` | 只给某一个角色。见[哪个角色能用这个工具](#which-character-gets-the-tool) |
+| `reply_tail` | `False` | 允许工具在回复后面附上图片。见[回复之后配图](./reply-tail) |
+| `permissions` | 声明过的全部权限 | 只让工具用 `plugin.toml` 里的一部分权限。见[收窄某个入口或工具](./permissions#narrow-one-entry-or-tool) |
 
-分两层叠在一起：
+JSON Schema 要自己写。`@llm_tool` 和 `@plugin_entry` 不同，不会从方法签名里读。不写 `parameters`，模型就以为这个工具没有参数。
 
-### 第一层 —— 插件服务通过 HTTP 调 main_server（内部）
+schema 尽量简单。它会原样发给用户的模型服务商，只要有一个 schema 被服务商拒绝，就可能让所有工具都不能用。只用 `type`、`description`、值为字符串的 `enum`、`format`、`nullable`、`properties`、`items` 和 `required`。不要用 `$ref`、`oneOf`、`anyOf`、值为数字的 `enum`，也不要把 `type` 写成列表。
 
-```text
-┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin server   │ ───────────────────────────▶│  Main Server         │
-│                  │  + registration credential  │  - ToolRegistry      │
-│  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /api/llm-tools/ │       call invocation      │    LLM clients       │
-└──────────────────┘                             └──────────────────────┘
-```
+### 哪些东西没人替你检查 {#what-is-not-checked-for-you}
 
-- 插件服务**通过 HTTP 注册**工具到 main_server 的 `LLMSessionManager.tool_registry`，
-  请求里带上本次启动的工具注册凭据
-- LLM 触发工具调用时，main_server **POST 到 `callback_url`**，这是插件服务上的路由
-- 插件服务经 IPC 把调用交给插件，再把插件返回的 JSON 结果交回 main_server，
-  由它喂回 LLM 继续生成
+schema 只是告诉模型该怎么填。方法运行之前，没有任何地方拿它来核对参数：
 
-这一层是宿主内部的契约：只有插件服务调用这些接口，其他调用方收到 HTTP `403`。
-要给模型提供工具，请做成插件并使用第二层。
-
-### 第二层 —— `@llm_tool` SDK helper（插件首选）
-
-```text
-                 (1) IPC: LLM_TOOL_REGISTER
-                          ┌──────────────────────────────┐
-                          ▼                              │
-┌────────────────────┐         ┌──────────────────────┐  │  ┌─────────────────┐
-│ Plugin process     │         │ user_plugin_server   │──┼─▶│  Main Server    │
-│  @llm_tool methods │         │ /api/llm-tools/      │  │  │  ToolRegistry   │
-│                    │◀────────│  callback/{pid}/{n}  │◀─┼──│ POSTs callback  │
-│  IPC trigger       │  (3)    │ POST main_server     │  │  │ when LLM picks  │
-└────────────────────┘  via    └──────────────────────┘  │  │ the tool        │
-                       host.trigger      ▲               │  └─────────────────┘
-                                          │              │           │
-                                          └──────────────┘           │
-                                              (2) HTTP /api/tools/register
-                                                  with callback_url pointing
-                                                  back at user_plugin_server
-```
-
-插件进程不直接和 `main_server` 说 HTTP，它发一条 IPC，host 翻译成第一层的
-HTTP 调用；main_server 的 dispatch 也走同一套 IPC trigger 管线（与
-`@plugin_entry` 完全一致）回到插件。
-
-## 注册接口
-
-::: warning 仅限插件服务
-`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host`
-只接受插件服务发来的请求：插件服务在 `X-Neko-Tool-Registration-Token`
-请求头里带上本次启动的凭据。其他调用方收到 HTTP `403`。插件用 `@llm_tool` 或 `self.register_llm_tool(...)`
-注册工具。`GET /api/tools` 不需要工具注册凭据。
-:::
-
-::: warning 不供插件代码使用
-插件进程不能直接调用 `main_server`（或 localhost 上任何 N.E.K.O 服务），也不能
-自己起 HTTP server 接收回调：端口和地址随安装和开发实例而不同，这些端点是内部
-接口、可能随时变化，而且会绕过 SDK 的权限检查。插件里请用 `@llm_tool` 或
-`self.register_llm_tool(...)`。下面的端点说明是插件服务使用的内部契约。
-:::
-
-所有端点都挂在 `MAIN_SERVER_PORT`（默认 `48911`），并强制 `verify_local_access`
-（仅允许本机回环 `127.0.0.1` / `::1` / `localhost`；启用 `NEKO_BEHIND_PROXY` 时，
-调用方必须通过本机回环直连且不附加 `X-Forwarded`、`X-Forwarded-*`、`X-Real-IP`
-或 `Forwarded` 转发头——未携带有效实例凭据的请求会先被实例认证中间件以 HTTP `401`
-拒绝，通过实例认证后仍携带转发头的请求则会被 `verify_local_access` 以 HTTP `403`
-拒绝）。启用
-`NEKO_BEHIND_PROXY` 或 `NEKO_ACTIVITY_TRACKER_REMOTE` 时，本机回环外部调用方同样
-需要携带有效的实例凭据（例如来自 `NEKO_INSTANCE_ACCESS_KEY` 或 `instance_access.key`
-的 `Authorization: Bearer <instance_key>`），否则请求会返回 HTTP `401`。如果同时启用了
-`NEKO_REQUIRE_HTTPS`，即使密钥有效，明文 `http://` 请求也会被 HTTP `401` 拒绝，必须通过
-HTTPS 连接——仅当同时启用 `NEKO_BEHIND_PROXY`、外层网关终止 TLS 且私有 HTTP 上游不对
-不可信客户端暴露时，才允许 `Host` 匹配 `https://` 的 `NEKO_INSTANCE_PUBLIC_ORIGIN`
-（仍需本机回环直连且不携带转发头）。
-
-### `POST /api/tools/register`
-
-```json
-{
-  "name": "get_weather",
-  "description": "查询指定城市的天气",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "city": {"type": "string", "description": "城市名称，如 '北京'"}
-    },
-    "required": ["city"]
-  },
-  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
-  "role": null,
-  "source": "my_plugin",
-  "timeout_seconds": 30
-}
-```
-
-| 字段 | 说明 |
+| 模型发来 | 你的方法收到 |
 |---|---|
-| `name` | 工具名（≤64 字符），LLM 看到的就是它 |
-| `description` | 描述给 LLM 看，决定它什么时候调用 |
-| `parameters` | JSON Schema（OpenAI 风格） |
-| `callback_url` | LLM 触发调用时 main_server POST 到的地址 |
-| `role` | `null` = 注册到所有猫娘；指定字符串 = 只给那个猫娘用 |
-| `source` | 自定义来源标签，方便后续按来源批量 `clear` |
-| `timeout_seconds` | 单次调用超时（≤300，默认 30） |
+| `required` 里的键没有给值 | 一次缺这个参数的调用；Python 里没有默认值就会抛出 `TypeError` |
+| 没有声明过的键 | 这个键也会传进来；没有 `**_` 就会抛出 `TypeError` |
+| 类型不对，比如该是 `20` 却给了 `"20"` | 类型不对的值，原样传入 |
+| 损坏的 JSON | 一个叫 `_raw` 的参数，里面是原文 |
+| 不是对象的 JSON | 一个叫 `value` 的参数 |
 
-返回：
+所以每个参数都要有默认值，要接受 `**_`，值也要自己检查，就像上面的示例那样。
 
-```json
-{ "ok": true, "registered": "get_weather", "affected_roles": ["小八"], "failed_roles": [] }
-```
+这些参数来自用户的对话，不要写进日志。
 
-`affected_roles` 为空则 `ok=false`，并附带 `failed_roles[*].error` 详细原因。
+## 返回什么 {#what-to-return}
 
-### `POST /api/tools/unregister`
+返回普通的 JSON 值：`str`、数字、`bool`、`list`、`dict`。里面有 `tuple`、`set` 或你自己的对象时，调用会失败（`Plugin result is not MessagePack-serializable`）。整个返回值都会进入她的上下文，所以要短。
 
-```json
-{ "name": "get_weather", "role": null }
-```
+| 你的方法 | 她得到 |
+|---|---|
+| 返回一个值，或者 `Ok(value)` | 这个值 |
+| 返回 `{"output": X, "is_error": True, "error": "code"}` | 只有 `X` |
+| 返回 `{"output": X, "images": [...]}` | `X` 和图片 |
+| 抛出异常，或者返回 `Err(...)` | 你的消息，外面套着一句技术性的话（`Plugin '...' entry '...' execution failed: ...`）。异常的类名会丢失 |
+| 运行时间超过 `timeout` | 超时错误 |
 
-可选字段：`expected_source`（只删这个 source 的工具，其他归属的放进 `refused_roles`）和
-`expected_registration_id`（只删 `/register` 返回的那个 `registration_id` 对应的那次注册；同名的其他注册放进
-`refused_roles`，带 `"reason": "different registration"` 和那次注册的 `registration_id`；只有传了 `expected_source` 且与工具的 source 一致、并且传了的 `expected_host_instance_id` 也一致时，才会带这两个字段）。`/register` 接受可选的 `registration_id`，并总是返回
-实际存下的那个。不带这些字段时行为不变。
+- 一定要说清楚发生了什么。`None` 到她那里是 `null`，她只能靠猜。
+- 密钥绝不能返回，也不能放在异常里。结果和错误信息都会发给用户的模型服务商。
+- 措辞怎么写，见[写给角色看的文字](./character-dialogue)。
 
-### `POST /api/tools/clear`
+### 错误 {#errors}
 
-```json
-{ "role": null, "source": "my_plugin" }
-```
+把说明放在 `output` 里面：
 
-`source` 是**必填字段**（≥1 字符），HTTP 接口只支持按来源清理。空值会
-被 422 拒绝。如果你需要"清空全部"语义，应该按来源逐个 `clear`，或者
-直接调内部 `mgr.clear_tools()` —— 后者支持 `source=None`。
-
-### `GET /api/tools[?role=<name>]`
-
-返回当前已注册的工具列表。
-
-## callback_url 协议
-
-main_server 在 LLM 触发工具调用时会向 `callback_url` 发 `POST`：
-
-**请求体**：
-
-```json
-{
-  "name": "get_weather",
-  "arguments": {"city": "北京"},
-  "call_id": "call_abc123",
-  "raw_arguments": "{\"city\":\"北京\"}"
+```python
+return {
+    "output": {"message": "没有找到叫这个名字的城市。"},
+    "is_error": True,
+    "error": "city_not_found",
 }
 ```
 
-`arguments` 是已 JSON-parse 的字典；`raw_arguments` 是原始字符串（极少数
-情况下 LLM 流出的 arguments 是非法 JSON 时可以从这里救）。
+`is_error` 和 `error` 只是让 N.E.K.O 把这次调用记为失败。只要有 `output`，她就看不到这两个键。如果写 `"output": None`，她读到的只有 `null`。
 
-**响应体**：
+预料之中的失败，请返回这种格式，不要抛出异常：这样她读到什么由你来定。
 
-```json
-{ "output": {"temp_c": 22, "weather": "晴"}, "is_error": false }
-```
+返回的 dict 里只要有 `is_error`，或者同时有 `output` 和 `images`，就一定会按这种格式处理。普通数据不要用这些键。只有 `output` 或只有 `images` 的 dict 算普通数据，会整个交给她，所以成功的结果不要再套一层 `output`。
 
-或失败：
+### 图片 {#pictures}
 
-```json
-{ "output": null, "is_error": true, "error": "city not found" }
-```
-
-**`output` 字段提取规则**：main_server 调用 `body.get("output", body)`，
-即响应体里**有 `output` 这个 key 时取它的值**喂给 LLM；没有 key 时把
-整个 body 当 output。所以建议**始终显式包一层 `{"output": ...}`**，
-否则 `is_error` / `error` 这些元数据会和你的真实结果混在一起被模型
-当 output 看见——这一般会让模型困惑。
-
-`output` 自身可以是任意 JSON（dict / list / 字符串 / 数字）。
-`is_error: true` 时 LLM 会感知到工具调用失败，会选择跳过或换工具。
-
-`callback_url` 可以是回环地址上的任意 path。使用 `@llm_tool` 时，这个路由由
-插件服务器提供（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。
-
-## main_server 重启会发生什么
-
-⚠️ **重要**：`tool_registry` 是 `LLMSessionManager` 的内存属性，**main_server
-重启会全部丢失**。
-
-用 `@llm_tool` 的插件，恢复要由用户触发（或由用户调用的某个入口触发）：插件没有
-合规的办法探测 main_server 是否重启过，也不能自己去轮询 main_server。
-
-- 首选：重载插件。新进程会重新注册所有 `@llm_tool`。
-- 不重载时：先调用 `self.unregister_llm_tool(name)`，再调用
-  `self.register_llm_tool(...)`（本地仍登记着同名工具时直接注册，会在通知宿主
-  前抛 `EntryConflictError`）。原来注册时的参数都要重新传一遍，尤其是 `role`
-  和 `reply_tail`：默认值是 `role=None`（对所有角色可见）和 `reply_tail=False`。
-
-无论哪种做法，只有注册到达时至少有一个匹配角色的会话管理器（`role=None` 时
-匹配任意角色，否则匹配 `role` 指定的角色），宿主才会记录这次注册；之后它会生效
-到这些角色上，并在之后新建的匹配角色上自动恢复。如果当时还没有匹配的角色（还没有
-加载任何角色，或 `role` 指定的角色不可用），这次注册不会被记录，之后也不会自动
-出现：等角色可用后再恢复。
-
-main_server 和插件服务必须持有同一份工具注册凭据。`uv run python launcher.py`、
-合并模式和 Docker 都会一起启动这两个服务，main_server 只会和插件服务一起重启。
-如果分开用命令启动，请用一对新的凭据文件把两个服务都重启（见 CONTRIBUTING）：
-单独重启的 main_server 拿到的是另一份凭据，仍在运行的插件服务发来的注册会收到
-HTTP `403`，直到插件服务也重启；重载插件不能解决这个问题。
-
-## 切换猫娘
-
-每个猫娘有独立的 `LLMSessionManager` 实例，但它们共享 plugin 注册的工具
-（取决于 `role` 字段）：
-
-- `role: null` 注册到所有猫娘 → 切换不需要重新注册
-- `role: "小八"` 只注册到指定猫娘 → 切到别的猫娘后这个工具不可用，需要
-  另外给那个猫娘也注册
-
-切换猫娘**不会重启** main_server，所以不会丢失 registry。
-
-## 同进程注册（高级）
-
-如果代码运行在同一 Python 进程（例如内置功能），
-可以绕过 HTTP 直接调 `LLMSessionManager.register_tool(...)`，让 `handler`
-是个本地 callable，省掉 HTTP 转发：
+工具可以给她一张图片看。下面的方法需要 `import asyncio` 和 `import base64`：
 
 ```python
-from main_logic.tool_calling import ToolDefinition
-
-async def handle_get_weather(args: dict) -> dict:
-    return {"temp_c": 22, "weather": "晴"}
-
-mgr.register_tool(ToolDefinition(
-    name="get_weather",
-    description="查询指定城市的天气",
-    parameters={...},
-    handler=handle_get_weather,             # in-process callable
-    metadata={"source": "builtin_weather"}, # source 标签塞 metadata
-))
+@llm_tool(name="chess_look_at_board", description="看一眼棋盘现在的样子。")
+async def look_at_board(self, **_):
+    jpeg = await asyncio.to_thread(self._render_board)  # 返回 bytes
+    return {
+        "output": {"move": 12, "to_move": "white"},
+        "images": [
+            {
+                "data_b64": base64.b64encode(jpeg).decode("ascii"),
+                "mime": "image/jpeg",
+                "vision_prompt": "现在的棋盘，从白方一侧看过去。",
+            }
+        ],
+    }
 ```
 
-需要 await 直到 wire 同步完成时用 `await mgr.register_tool_and_sync(...)`。
+| 限制 | 数值 |
+|---|---|
+| 格式 | JPEG 或 PNG。`mime` 必须和数据一致，也可以不写 |
+| `data_b64` | 不带 `data:` 前缀的 base64，最大 2 MiB。超过 500 KiB 会先压小，再以 JPEG 发送 |
+| 尺寸 | 宽 × 高最多 8,294,400 像素，相当于 3840 × 2160 |
+| 数量 | 每次调用 2 张，每条回复里所有工具加起来也是 2 张 |
+| `vision_prompt` | 图片的说明文字，超过 2000 个字符会截断 |
 
-## 注意事项
+- `output` 要写得不看图也能明白。语音会话里她一定看不到图，有些模型也读不了图片。
+- 有图片被丢弃、压小或没有显示时，结果里的 `_image_warnings` 会告诉她。调用本身不会因此失败。
+- 只有在工具返回图片的那一条回复里，她才看得到图。如果之后可能还要看，就在 `output` 里放一个 id，再做一个工具，按 id 返回图片。
+- 这些图片是给她看的。想给用户看图，请用[回复之后配图](./reply-tail)或 [push_message](./push-message)。
 
-- **不要在工具名里放敏感信息**：LLM 会在生成时把工具名写进 tool_calls，
-  最终持久化进对话历史
-- **不要返回或抛出密钥**：工具输出和错误文本会送回 LLM，也可能进入对话历史。请返回脱敏后的稳定错误码，并且不要把原始隐私 payload 写进 logger。
-- **`callback_url` 必须指向本机 loopback**：服务端会用 `urlparse` +
-  `ipaddress.ip_address` 校验 host 在 `127.0.0.0/8` / `::1` / 字面量
-  `localhost` 之内，否则注册请求会被 422 拒绝。这是**两道独立闸门**：
-  - `verify_local_access` 限制谁能调用 `/api/tools/register`（只允许
-    本机来源）
-  - `callback_url` host 白名单限制注册的回调地址（防止本地 caller 用
-    main_server 当 SSRF 出站代理）
-  跨主机的合法场景需要走独立的反向代理 + 显式授权流程
-- **`timeout_seconds ≤ 300`**：超过 5 分钟的同步工具应该改成"立即返回 +
-  通过 plugin 自己的事件机制异步推送结果"模式，否则会让对话整体卡死
-- **工具失败要返回明确的错误**：`is_error: true` + 一句人类可读的 `error`，
-  让 LLM 知道发生了什么；不要静默返回空结果，LLM 会困惑
-- **重复 register 是覆盖语义**：同名工具会被新的覆盖，可以用来热更新参数
-  schema
+## 名字 {#names}
 
-## SDK Helper 参考（`@llm_tool`）
+- 可以用字母、数字、`_`、`-` 和 `.`，长度 1 到 64 个字符，不能全是点。否则会抛出 `ValueError`；如果是 `@llm_tool` 抛出的，插件就加载不了。尽量不要用点，有些模型服务商可能会拒绝。
+- 所有插件和内置工具共用一套名字，先到先得。后来的同名注册会被拒绝，用 `@llm_tool` 时你的插件也收不到报错。所以名字开头要带上你自己的标识：用 `dice_roll`，不要用 `roll`。
+- 同一个插件里有两个同名的 `@llm_tool` 方法时，其中一个会被忽略，没有任何提示。
 
-### `@llm_tool` 装饰器
+## 运行时注册 {#register-at-run-time}
 
-定义在 `plugin/sdk/plugin/llm_tool.py`，从 SDK 顶层导入：
-`from plugin.sdk.plugin import llm_tool`。
+名字或参数取决于[设置](./storage#settings)时，就用这种方式。在下面的例子里，用户的电台是 `[radio]` 表里的一组名字：
 
 ```python
-@llm_tool(
-    *,
-    name: str | None = None,        # 默认取方法的 __name__
-    description: str = "",          # 给 LLM 看的
-    parameters: dict | None = None, # JSON Schema；默认无参数
-    timeout: float = 30.0,          # 单次调用超时（秒，≤ 300）
-    role: str | None = None,        # None = 全局，或指定猫娘名
-    reply_tail: bool = False,       # 选择接收原回复的图片上下文（_ctx.host_reply）
-)
+from plugin.sdk.plugin import NekoPluginBase, lifecycle, neko_plugin
+
+
+@neko_plugin
+class RadioPlugin(NekoPluginBase):
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        stations = await self.config.get("radio.stations", [])
+        if not stations:
+            return
+        self.register_llm_tool(
+            name="radio_play",
+            description="播放用户的一个电台。",
+            parameters={
+                "type": "object",
+                "properties": {"station": {"type": "string", "enum": stations}},
+                "required": ["station"],
+            },
+            handler=self._play,
+        )
+
+    async def _play(self, station: str = "", **_):
+        return {"playing": station}
 ```
 
-`reply_tail=True` 会把原回复的图片上下文作为 `_ctx.host_reply` 传给处理函数，
-所以处理函数必须接受 `_ctx` 或 `**kwargs`。实时语音和旧版前端不会提供它。见
-[原回复尾图接口](/plugin-reply-tail)。
+`name`、`description`、`parameters`（可以是 `None`）和 `handler` 必须给。`timeout`、`role`、`reply_tail` 和 `permissions` 的用法和装饰器里一样。处理函数必须是 `async def`，所以不能用 `lambda`。
 
-被装饰的方法以 kwargs 形式接收解析后的 JSON 参数。建议在签名里用 `*` 强制
-keyword-only，万一传进位置参数会立刻报错：
+| 调用 | 作用 |
+|---|---|
+| `register_llm_tool(...)` | 发出注册请求，马上返回 `True`。它不会告诉你工具有没有被接受 |
+| `unregister_llm_tool(name)` | 移除工具。你的插件没有这个名字的工具时返回 `False` |
+| `list_llm_tools()` | 列出你的插件登记了哪些工具，但看不出它们有没有被接受 |
+| `await register_llm_tool_async(...)` | 等到答复，再把答复返回给你 |
+| `await unregister_llm_tool_async(name)` | 同上，用于移除 |
 
-```python
-@llm_tool(name="search", parameters={...})
-async def search(self, *, query: str, limit: int = 10):
-    ...
-```
+要修改描述或参数，比如设置变了，就先移除工具，再带上全部参数重新注册。`role`、`timeout` 这些之前的值都不会保留。插件自己已经有同名工具时，再注册会抛出异常。
 
-`name` 必须匹配 `[A-Za-z0-9_.\-]{1,64}`，这样能直接拼进 callback URL 路径段
-不需要转义；而且不能全由点组成（`.`、`..`）：URL 路径会把这种名字规范化掉，
-工具永远调不到。装饰器、同步和 async 调用以及 host 都拒收这种名字（插件里抛
-`ValueError`，host 丢弃这样的注册或注销）。
-
-### `NekoPluginBase` 实例方法
-
-参数 schema 在运行期才能确定的工具（比如根据配置动态生成）走 imperative API：
-
-```python
-self.register_llm_tool(
-    name="custom_tool",
-    description="...",
-    parameters={"type": "object", "properties": {...}},
-    handler=my_async_callable,
-    timeout=30.0,
-    role=None,
-    reply_tail=False,
-)
-```
-
-`unregister_llm_tool(name)` 反向，`list_llm_tools()` 以 dict list 返回当前已
-注册的工具集合。重名会抛 `EntryConflictError`。
-
-这两个同步调用都是发出去就不管：返回 `True` 只表示插件本地已登记、已通知 host，
-不代表 `main_server` 真的接受了。需要真实结果时用 async 版本：
+### 确认有没有成功 {#find-out-whether-it-worked}
 
 ```python
 result = await self.register_llm_tool_async(
-    name="custom_tool",
-    description="...",
-    parameters={"type": "object", "properties": {...}},
-    handler=my_async_callable,
-    request_timeout=40.0,  # 最多等多少秒，不超过 60（默认 40）
+    name="radio_play",
+    description="播放用户的一个电台。",
+    parameters=schema,
+    handler=self._play,
 )
 if not result["ok"]:
-    self.logger.warning("tool not registered: {} {}", result["error"], result["failed_roles"])
-
-result = await self.unregister_llm_tool_async("custom_tool")
+    self.logger.warning("radio_play 不可用：%s %s", result["error"], result["message"])
 ```
 
-host 走和通知相同的 `main_server` 调用，把 `main_server` 的答复带回来：
+成不成功看 `ok`。它是 `False` 时，工具已经从你的插件里撤掉了，以后还可以用同一个名字再注册。`error` 里的这些错误码值得处理：
 
-| 字段 | `register_llm_tool_async` | `unregister_llm_tool_async` |
+| `error` | 含义 | 怎么办 |
 |---|---|---|
-| `ok` | 至少一个 role 接受了这个工具 | 已经没有 role 还挂着本插件的这个工具 |
-| `removed` | — | `main_server` 确实删掉了东西 |
-| `affected_roles` | 现在有这个工具的 role | 从中删掉了的 role |
-| `failed_roles` | `[{"role", "error"}]` 没接受的 role（部分成功时也会有） | `[{"role", "error"}]` 删除失败的 role |
-| `refused_roles` | — | `[{"role", "owned_by"}]` 同名工具属于其他 source 的 role，或（带 `"reason": "different registration"`）属于本插件另一次注册的 role，不会动它 |
-| `error` | `None` 或下面的错误码 | `None` 或下面的错误码 |
-| `message` | 可读的说明，或 `None` | 可读的说明，或 `None` |
-| `cleanup` | `None`，或注册失败后清理用的那次注销的结果（见下） | — |
+| `rejected` | 名字属于其他插件或内置工具，或者还没有加载任何角色 | 看 `failed_roles`。换个名字，或者晚点再试 |
+| `in_development` | 项目在插件工坊里标着「开发中」 | 把这个开关关掉 |
+| `main_server_unavailable`、`busy` | 什么都没有注册 | 晚点再试 |
+| `main_server_error` | 请求被拒绝，比如 `role` 里的角色不存在 | 看 `message`，改正参数 |
+| `timeout` | 没有收到答复。工具可能注册上了，也可能没有 | 先调用 `unregister_llm_tool_async(name)`，再重新注册 |
+| `not_registered` | 只在移除时出现：本来就没有可移除的 | 不用管 |
+| `partial_failure` | 只在移除时出现：有些角色还留着这个工具 | 再调用一次 |
 
-`error` 错误码：`rejected`（注册：没有 role 接受，例如名字已被其他 source 占用）、
-`in_development`（注册：插件属于开发中的工作台项目，它的工具不提供给主对话；什么都没发，`cleanup` 为 `None`）、
-`plugin_stopped`（注册：请求还在途中时插件被停止了；`main_server` 可能已存下的那条注册会按注册 id 尽力撤回，撤回失败时可能残留到该插件下一次清理）、
-`partial_failure`（注销：部分 role 失败）、`main_server_unavailable`（请求没能送到 `main_server`，什么都没生效）、
-`main_server_error`（HTTP 状态码 >= 400，例如 role 不存在）、`timeout`（没拿到能用的回复：`request_timeout` 内 host 没回复、请求已发出后
-`main_server` 没回复，或回复不是 JSON 对象；结果未知）、`host_unavailable`（请求没送到 host）、`busy`（同名前面的调用用掉了预算，或者入口的剩余时间在发出前就用完了，这次来不及发出；什么都没发，`cleanup` 为 `None`。补发的注销因为入口时间用完而没发出时，`cleanup` 里也是 `busy`。注销或 `cleanup` 已经发出的请求用掉了预算、剩下的不够再删它们报告的过期注册（见下文）时也是 `busy`：那次删除没有发出，这个注册仍列在 `refused_roles` 里）、`not_registered`（注销：插件本地没有这个名字的记录，
-`main_server` 上也没删到本插件的这个名字；本地有记录时同样的答复是 `ok=True, removed=False`，并删掉本地 handler）、`invalid_request`。
+其他错误码（`plugin_stopped`、`host_unavailable`、`invalid_request`）记进日志就行。
 
-本地状态跟着 `ok` 走，插件和 host 两边一致：
+- 注册失败后，SDK 可能会自己清理。如果 `result["cleanup"]` 不是 `None`，而且它的 `ok` 是 `False`，晚点再调用一次 `unregister_llm_tool_async(name)`。
+- 这两个调用最多等 `request_timeout` 秒（默认 40，最大 60），清理可能再加 15 秒。插件启动时没有这么多时间，所以在 `startup` 里要用不带 `_async` 的版本。见[超时](./runtime-model#timeouts)。
+- 同一个名字的调用会排队，一个接一个执行。不要对同一个名字混用两种版本。
+- 参数写错会抛出异常：`ValueError`（名字、`timeout`、`request_timeout`），`TypeError`（`handler` 不能调用），`PermissionDeniedError`（`permissions` 里有 `plugin.toml` 没声明的权限），`SdkError`（插件已经有这个名字的工具）。`register_llm_tool` 抛出的异常相同，只是不检查 `timeout`。
 
-- `register_llm_tool_async` 先装好 handler 再问 host（`main_server` 一登记模型就可能调用），
-  `ok` 为假或调用被取消时回滚，之后同名可以再注册。
-- 注册失败不一定代表 `main_server` 上什么都没发生：它先存下工具再逐个 role 同步，所有 role 同步都
-  失败时工具仍然留着；`timeout` 也说明不了到底生效没有。所以注册以 `rejected`、`timeout`、
-  `host_unavailable` 或 `plugin_stopped`（host 自己的撤回可能失败）失败后，SDK 会对这个名字补发一次注销，和这个名字的其他 async 调用按顺序排队，
-  结果放在 `cleanup` 里（最多让这次调用多花 15 秒）。其他错误说明什么都没存下，`cleanup` 为 `None`。
-  `cleanup["ok"]` 为假时，之后再调 `unregister_llm_tool_async(name)`。`timeout` 之后的清理只能尽力：
-  host 发出了注册却没拿到 `main_server` 的回复时，会先按注册 ID 尝试撤回，所以清理常常报 `removed=False`；而且
-  `main_server` 可能还在处理那次注册、在清理之后才存下工具，所以 `removed=False` 不能证明什么都没留下；
-  在意的话过一会儿再调一次 `unregister_llm_tool_async(name)`。被取消的注册只回滚本地，不补发注销。
-- 每次 `register_llm_tool_async` 都带一个自己的注册 ID，它的补发清理和之后的 `unregister_llm_tool_async`
-  只删这一次注册。所以超时了、但还在 `main_server` 上执行的清理或注销，删不掉同名的新注册；那个 role 会出现在
-  `refused_roles` 里，带 `"reason": "different registration"`。这样的注册已经过期（比如超时的注册后来才落地），
-  所以补发清理和 `unregister_llm_tool_async` 都会按 `main_server` 报告的 ID 把它也删掉（不会发不带 ID 的宽泛注销），
-  报告的注册全部删掉后才返回 `ok`。补发清理到这一步时如果插件本地又有了这个名字的 handler（例如别的线程用同步接口注册了它），
-  报告的注册可能正是那个在用的，补发清理就不删它，它仍留在 `refused_roles` 里。通过同步接口或 `@llm_tool` 注册的工具，以及本地已经
-  没有的名字，注销时不带 ID（删本插件的任何一次注册），和以前一样。
-- `unregister_llm_tool_async` 只在 `ok` 为真时删掉 handler；否则工具在插件里照旧登记，
-  和 host 一致，还挂着它的 role 照常能用，再调一次就是重试。
-- host 注销时总带上 `expected_source=plugin:{plugin_id}`（plugin_id 取自插件连接本身），
-  插件不可能删掉其他 source 的同名工具。
-- `unregister_llm_tool_async(name)` 对本地已经没有的名字也有效：照样发给 host、按全部 role 注销，
-  `main_server` 上的残留会被删掉。插件停止时也会尝试清掉本插件的所有工具，但只是尽力而为：
-  那一刻 `main_server` 连不上的话，工具可能还留着，等它恢复后要确认（或手动清掉）。
-- 同一个名字的 async 调用按调用顺序逐个执行，每个都等上一个的答复；来自不同事件循环（例如入口和定时器）的调用也一样。例如
-  `gather(register_llm_tool_async("t", ...), unregister_llm_tool_async("t"))` 里，注销要等注册拿到答复后才发出。
-  这里只保证顺序：每个调用的结果要各自检查（注销返回 `ok=False` 时本地 handler 会保留）。
-  不同名字之间互不等待。`request_timeout` 管整次调用，包括排在同名前面调用后面等待的时间；剩下的不够发请求时（少于 5 秒，预算很小时少于一半），返回 `busy`，这时什么都没发给 host。
-  从有截止时间的入口里调用时，每个请求（包括补发的注销）实际可用的时间取它自己的预算和入口剩余时间中较小的那个；
-  入口时间用完、请求根本没发出去时返回 `busy`（什么都没送到 host；补发的注销没发出时 `cleanup` 里是 `busy`）；已经发出、但没在时限内拿到回复的仍是 `timeout`。请求已送到 host、但在 host 的队列里排队时就过了期限的，也报 `timeout`：host 对它的回复和其他超时一样。
+## 哪个角色能用这个工具 {#which-character-gets-the-tool}
 
-参数错误和同步版本一样抛异常（`ValueError`、`TypeError`、`EntryConflictError`；名字不合法，包括全是点，
-两边都抛 `ValueError`）。async 版本另外在 `request_timeout` 不在 (0, 60] 内（host 的上限）、或注册时
-`timeout` 不在 (0, 300] 内（`main_server` 的上限）时抛 `ValueError`。host 和 `main_server` 的失败不抛异常。
-同一个工具名只用一种写法：同步调用不参与按名字的排队，且走不同的 IPC 通道，混用没有顺序保证。
-`@llm_tool` 装饰的方法在启动时走的就是这条通知通道；如果插件可能在启动后马上用
-`unregister_llm_tool_async` 注销它，就改用 `register_llm_tool_async` 注册，不要用装饰器。
+`role=None` 时，所有角色都能用，包括之后才加载的角色。写成 `role="Ling"`，就只有叫这个名字的角色能用。这个角色必须已经存在，否则工具不会注册。用户给她改名或者删掉她以后，工具也就没了。
 
-### 错误返回
+一个插件里，每个工具名只能有一份。想给两个角色用、不给第三个用，就注册两个名字不同的工具。
 
-普通值（`str` / `dict` / `int` ...）会作为成功结果回给 LLM。要不抛异常但向
-LLM 标记工具级错误，返回这个 shape：
+你的方法不知道是哪个角色在调用。如果一定要知道，就给每个角色各注册一个工具，名字和 `role` 都不同。带 `reply_tail=True` 的工具会多收到一个参数 `_ctx`，但只限于她正在回答用户打字发来的消息时。用 `(_ctx or {}).get("lanlan_name")` 读取名字。在语音会话里，或者她自己主动说话时，没有这个参数。
 
-```python
-return {"output": {"reason": "city not found"}, "is_error": True, "error": "CITY_NOT_FOUND"}
-```
+## 工具为什么没有出现 {#why-the-tool-does-not-show-up}
 
-handler 里直接 `raise` 也会被翻译成错误回给 LLM（异常类名 + message 作为
-error），插件本身不会崩溃 —— 只有那一次工具调用算失败。
+`@llm_tool` 只在插件启动时注册一次。失败了不会重试，你的插件也看不到错误。想知道原因，打开**开发者中心 > 服务器日志**，搜索工具名。看到 `LLM tool registered with main_server` 就说明成功了。用 `register_llm_tool_async` 可以在代码里得到同样的答案。
 
-### 生命周期与时序
-
-- `@llm_tool` 装饰过的方法在 `NekoPluginBase.__init__` 末尾自动注册，也就是
-  `super().__init__(ctx)` 一返回就完成；handler 真正执行要等到 LLM 选中该
-  工具，所以在子类 `__init__` 还没 setup 完的时候完成注册是安全的（config
-  字典、service client 等都在 handler 第一次被调用前已经就位）。
-- IPC 通知（`LLM_TOOL_REGISTER`）会缓存在插件 host 的 message queue 上。
-  如果通知到达时 `main_server` 还没起来，注册调用会失败、host 会打 warning
-  —— 等 `main_server` 起来后，按「main_server 重启会发生什么」一节的做法恢复。
-- 插件停止时，`lifecycle_service.stop_plugin` 会调
-  `plugin/server/messaging/llm_tool_registry.py::clear_plugin_tools`，发
-  `POST /api/tools/clear`，body 为
-  `{"source": "plugin:{plugin_id}", "role": null}`，一次性清掉该插件注册的
-  所有工具。这步是 best-effort：如果当时 `main_server` 不可达，记日志后
-  继续走 —— 进程重启或手动 `clear` 会自动收敛。
-
-### 各文件的角色
-
-| 文件 | 作用 |
+| 原因 | 怎么办 |
 |---|---|
-| `plugin/sdk/plugin/llm_tool.py` | `@llm_tool` 装饰器、`LlmToolMeta`、name 校验、方法收集器、async 结果类型（`LlmToolRegisterResult` / `LlmToolUnregisterResult`） |
-| `plugin/sdk/plugin/base.py` | `NekoPluginBase.register_llm_tool` / `unregister_llm_tool` / `list_llm_tools` 实例方法及其 `_async` 版本 + `__init__` 末尾自动注册 |
-| `plugin/core/communication.py` | host 端 IPC handler `_handle_llm_tool_register` / `_handle_llm_tool_unregister`（在 `_MESSAGE_ROUTING` 里按 type 路由） |
-| `plugin/server/messaging/handlers/llm_tools.py` | `_async` 版本背后的 host 端请求-响应 handler `LLM_TOOL_REGISTER_REQUEST` / `LLM_TOOL_UNREGISTER_REQUEST` |
-| `plugin/server/messaging/llm_tool_registry.py` | 进程级 (plugin_id → tool 名集合) 索引 + httpx 包装 main_server 的 `/api/tools/{register,unregister,clear}` |
-| `plugin/server/routes/llm_tools.py` | `/api/llm-tools/callback/{plugin_id}/{tool_name}` 路由，接收 main_server dispatch、走 `host.trigger` 转发到对应插件 |
-| `plugin/server/application/plugins/lifecycle_service.py` | 插件停止时调 `clear_plugin_tools` |
+| 插件没有运行 | 启动它。带工具的插件从不进入待命，所以 `activation = "on_demand"` 对它不起作用 |
+| 项目标着「开发中」（**插件工坊**里的一个开关。使魔是 N.E.K.O 里专门干活的 Agent，由它写的项目默认开着）。日志：`the plugin is in development` | 关掉开关。正在运行的插件会重载，并注册它的工具 |
+| 名字已经被其他插件或内置工具占用。日志：`cross-source overwrite refused` | 换个名字 |
+| `timeout` 超过 300。`@llm_tool` 和 `register_llm_tool` 会接受它，没有提示。日志：`status=422` | 用 300 或更小的值 |
+| `role` 里的角色不存在。日志：`status=404` | 改正名字 |
+| N.E.K.O 还在启动，或者没有加载角色。日志：`register_remote_tool HTTP error`，或者带 `failed_roles=[]` 的 `rejected` | 重载插件：**更多 > 重载** |
+| `@llm_tool` 写在 `PluginRouter` 的方法上 | 移到插件类上 |
+| `permissions` 里有 `plugin.toml` 没声明的权限。插件日志里有 `Entry not registered` | 声明它，或者把它去掉 |
+| 语音会话已经开始了。用 Gemini Live 时，工具在会话开始时就定下来了 | 重新开始一次语音会话 |
+| 聊天模型不支持工具 | 换一个模型 |
+
+普通的 `def`、超过 300 的 `timeout`、写在 router 上的工具，`neko-plugin check` 都不会报告。
+
+**工具注册上了，但她不用。** 改进 `description`：用用户会说的话，写清楚什么时候该用它。
+
+**她用了，但每次调用都失败。** 日志里，工具的名字是 `__llm_tool__` 加上它自己的名字。插件自己的日志（**插件诊断 > 日志**）只显示错误的类型，比如 `error_type=TypeError`。具体的消息在**开发者中心 > 服务器日志**里，跟在 `llm_tool_callback exception` 后面。
+
+## 限制 {#limits}
+
+| 限制 | 数值 |
+|---|---|
+| `timeout` | 大于 0，最多 300 秒，默认 30 |
+| 文字聊天 | 一条回复里最多 3 轮工具调用。同时发出的几个调用算一轮。用完以后，她只能不用工具直接回答 |
+| 语音会话 | 所有工具加起来，15 秒内 4 次。多出来的调用不会运行，她会收到停止调用的提示 |
+
+- 一次调用就返回足够的内容。一长串小调用会被中途截断。
+- 工具运行时，她一直在等。到了超时，你的方法会被取消，请在 `finally` 里收尾。
+- 耗时更长的工作，先启动一个[后台任务](./runtime-model#background-work)，返回 `{"status": "started"}` 这样的内容，再用 [push_message](./push-message) 报告结果。你的方法不知道是哪个角色，所以要看看[推送会发给谁](./push-message#who-receives-it)。
+- 如果她的回复是由这样的推送引起的，默认只能使用你这个插件的工具，外加两个内置的查询工具。见[推送能用哪些工具](./push-message#which-tools-a-push-may-use)。
+- 绝对不要在方法里阻塞。见[事件循环和阻塞调用](./runtime-model#event-loops-and-blocking-calls)。
+
+N.E.K.O 各个服务器之间的 HTTP 接口约定见[运行时工具 API](/zh-CN/api/rest/tools)。插件用不了它，这样的请求会被拒绝。

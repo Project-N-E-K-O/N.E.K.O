@@ -1,283 +1,77 @@
-# PluginRouter — Splitting Large Plugins
+# PluginRouter: split a large plugin into files
 
-As your plugin grows, putting all entry points in one `__init__.py` becomes hard to maintain. `PluginRouter` lets you group entry points into separate files by feature, while they still belong to the same plugin.
+A `PluginRouter` holds some of your plugin's entries in a file of its own. Use routers when the main file gets long, for example from five entries on. With one to three entries, keep everything in the main class.
 
----
+A router is only a way to organize code. Its entries belong to the same plugin, with the same process, settings and permissions. The user sees one plugin with all the entries.
 
-## When you need Router
-
-- Your plugin has about five or more entry points
-- Different entries belong to different feature areas (e.g. "weather", "routes", "food")
-- Multiple people are working on the same plugin, each owning a module
-- The main module grows past a few hundred lines and you want to split files
-
-If your plugin only has 1-3 entry points, just write them in the main file. No Router needed.
-
----
-
-## What it looks like in practice
-
-The "Life Kit" plugin has 12 feature modules:
+## Write a router
 
 ```text
-plugin/plugins/lifekit/
-├── __init__.py              ← main plugin: registers all routers
-├── routers/
-│   ├── __init__.py          ← exports all routers
-│   ├── current.py           ← current weather
-│   ├── hourly.py            ← hourly forecast
-│   ├── travel.py            ← travel advice
-│   ├── locations.py         ← location management
-│   ├── trip.py              ← route planning
-│   ├── nearby.py            ← nearby search
-│   ├── food.py              ← food recommendations
-│   ├── recipe.py            ← recipes
-│   ├── air_quality.py       ← air quality
-│   ├── currency.py          ← currency conversion
-│   ├── countdown.py         ← countdown
-│   └── unit_convert.py      ← unit conversion
-└── plugin.toml
+plugin/plugins/toolbox/
+├── __init__.py          ← main plugin, includes the routers
+├── plugin.toml
+└── routers/
+    ├── __init__.py      ← empty file
+    ├── convert.py
+    └── countdown.py
 ```
-
-In Plugin Manager, users see one "Life Kit" plugin with 12+ entry points. They don't need to know how the code is organized.
-
----
-
-## How to write a Router
-
-### Step 1: Create the Router file
 
 ```python
 # routers/countdown.py
+from datetime import date
+from typing import Annotated
 
-from plugin.sdk.plugin import PluginRouter, plugin_entry, Ok, Err, SdkError
+from plugin.sdk.plugin import Err, Ok, PluginRouter, SdkError, plugin_entry
 
 
 class CountdownRouter(PluginRouter):
-    """Countdown feature."""
-
     def __init__(self):
         super().__init__(name="countdown")
 
     @plugin_entry(
-        id="countdown",
-        name="Countdown",
-        description="Calculate days until a target date",
+        id="days_until",
+        name="Days until",
+        description="Count the days until a date",
+        llm_result_fields=["summary"],
     )
-    async def countdown(self, target_date: str, label: str = ""):
-        # your business logic
-        ...
-        return Ok({"summary": f"{label} is in 30 days"})
+    async def days_until(self, target_date: Annotated[str, "A date like 2027-01-31"], **_):
+        try:
+            days = (date.fromisoformat(target_date) - date.today()).days
+        except ValueError:
+            return Err(SdkError("Use a date like 2027-01-31"))
+        return Ok({"summary": f"{days} days until {target_date}", "days": days})
+```
+
+```python
+# routers/convert.py
+from plugin.sdk.plugin import Ok, PluginRouter, plugin_entry
+
+
+class ConvertRouter(PluginRouter):
+    def __init__(self):
+        super().__init__(name="convert")
 
     @plugin_entry(
-        id="days_between",
-        name="Days Between",
-        description="Calculate days between two dates",
+        id="km_to_miles",
+        name="Kilometres to miles",
+        description="Convert a distance from kilometres to miles",
+        llm_result_fields=["summary"],
     )
-    async def days_between(self, start_date: str = "", end_date: str = ""):
-        ...
-        return Ok({"summary": "100 days"})
+    async def km_to_miles(self, km: float, **_):
+        return Ok({"summary": f"{km} km is {km * 0.621371:.2f} miles"})
 ```
-
-Key points:
-- Inherit from `PluginRouter`
-- `super().__init__(name="countdown")` gives the router a name (used in debug logs)
-- Use `@plugin_entry` to define entries — same syntax as in the main plugin
-
-### Step 2: Register in the main plugin
 
 ```python
-# __init__.py
-
-from plugin.sdk.plugin import NekoPluginBase, neko_plugin, lifecycle, Ok
-from .routers import CountdownRouter, WeatherRouter
-
-@neko_plugin
-class LifeKitPlugin(NekoPluginBase):
-    # List every router class here: the host scans router entries from it
-    __routers__ = [CountdownRouter, WeatherRouter]
-
-    def __init__(self, ctx):
-        super().__init__(ctx)
-
-        # Register routers — must be in __init__
-        for router_cls in self.__routers__:
-            self.include_router(router_cls())
-
-    @lifecycle(id="startup")
-    async def on_startup(self):
-        self.logger.info("Life Kit started")
-        return Ok({"status": "ready"})
-```
-
-`self.include_router()` binds the router and registers its entry points under the current plugin, so they run. The `__routers__` class attribute is also required: the host reads entry metadata from the plugin class without instantiating it, and only scans the routers (classes, or instances via their `collect_entries()`) listed in `__routers__`. A router that is only passed to `include_router()` still runs, but its entries are missing from that static scan (`include_router()` does not report them to the host): they do not appear in the Plugin Manager's or the Agent's entry lists unless a `[[plugin.entries]]` row in `plugin.toml` declares them (such a row carries only the fields it declares), Hosted UI actions may not find them, they cannot be reply-tail subscription targets (`ctx.reply_tail.subscribe`; the callback returns `ENTRY_NOT_REGISTERED`), and calls through the host are limited by the host's default timeout (the plugin process still applies the decorator `timeout` when it is shorter). For router entries in `__routers__`, `[[plugin.entries]]` overrides in `plugin.toml` apply the same way as for entries on the main class.
-
-A plugin package built by an older `neko-plugin build` (packaged metadata schema 4 or older) may lack host handlers for its router entries. The host cannot tell, so on the first start it rescans every such package once and rewrites its packaged metadata; after that the plugin starts normally and users do not need to do anything. If the metadata cannot be rewritten (for example, the package directory is read-only), the rescan happens on every start. Rebuilding the package with the current `neko-plugin build` skips the rescan.
-
----
-
-## What Routers can access
-
-Once registered, a router is bound to the main plugin. You can access the main plugin's capabilities through these properties:
-
-```python
-from plugin.sdk.plugin import unwrap
-
-class MyRouter(PluginRouter):
-
-    @plugin_entry(id="example", name="Example", description="Demo router capabilities")
-    async def example(self):
-        # Logging
-        self.logger.info("Logging from a router")
-
-        # Read config
-        cfg = await self.config.dump()
-
-        # Use storage
-        unwrap(await self.store.set("key", "value"))
-
-        # Call other plugins
-        result = await self.plugins.call_entry("other:entry")
-
-        # Access database
-        async with unwrap(await self.db.session()) as session:
-            cursor = await session.execute("SELECT * FROM notes")
-            rows = cursor.fetchall()
-
-        # Access main plugin's custom attributes/methods
-        plugin = self.main_plugin
-        data = await plugin.some_shared_method()
-
-        return Ok({"done": True})
-```
-
-| Property | Source |
-|----------|--------|
-| `self.logger` | Main plugin's logger |
-| `self.config` | Main plugin's config |
-| `self.store` | Main plugin's store |
-| `self.db` | Main plugin's db |
-| `self.plugins` | Main plugin's plugins |
-| `self.plugin_id` | Main plugin's ID |
-| `self.main_plugin` | The main plugin instance itself |
-
-A router is not a separate process. It runs in the same process as the main plugin and shares all resources.
-
-It is also not a manifest entry point: `[plugin].entry` must resolve to the owning `NekoPluginBase` class. Pointing it at a `PluginRouter` subclass is rejected by the host. `include_router()` performs binding and entry collection. The `on_mount` / `on_unmount` methods on the router class are never called by the host; do not override them or put setup or cleanup there.
-
----
-
-## Sharing logic
-
-When multiple routers need the same utility functions, put them in the main plugin or a shared module:
-
-```text
-plugin/plugins/lifekit/
-├── __init__.py          ← main plugin, defines shared methods
-├── _geo.py              ← shared: geolocation
-├── _api.py              ← shared: API call utilities
-├── _chat.py             ← shared: push messages to chat
-└── routers/
-    ├── current.py       ← uses self.main_plugin._resolve_location()
-    └── travel.py        ← uses self.main_plugin._resolve_location()
-```
-
-Routers access main plugin methods via `self.main_plugin`:
-
-```python
-class WeatherRouter(PluginRouter):
-
-    @plugin_entry(id="get_weather", name="Get Weather", description="Look up weather")
-    async def get_weather(self, city: str = ""):
-        plugin = self.main_plugin
-        # Call shared method on main plugin
-        location, error = await plugin._resolve_location(city)
-        if not location:
-            return Err(SdkError(error))
-        ...
-```
-
----
-
-## Prefixed Routers {#prefixed-routers}
-
-If you want to prefix all entry IDs in a router (to avoid ID conflicts):
-
-```python
-self.include_router(CountdownRouter(), prefix="time_")
-```
-
-Now the `countdown` entry's actual ID becomes `time_countdown`.
-
-::: warning Do not combine `prefix` with `__routers__`
-When a router class is listed in `__routers__` (as in the examples above), the host's static scan reads entry IDs from the class and does not see the prefix. The ID the host registers (`countdown`) then differs from the runtime ID (`time_countdown`): the ID shown in the host's entry lists cannot be called, and the ID that can be called is not in the lists, so the host does not find its timeout or its `[[plugin.entries]]` overrides. For router classes listed in `__routers__`, do not use `prefix`: write the namespace into the entry IDs instead (for example `id="time_countdown"`).
-
-This applies to router classes. If `__routers__` lists router instances, the scan uses their `collect_entries()`, which includes a prefix already set on the instance (for example with `set_prefix("time_")`). In that case pass the same instances to `self.include_router(router)`; the `router_cls()` loop above only works for classes.
-:::
-
-Most of the time you don't need prefixes — just make sure entry IDs don't collide across routers.
-
----
-
-## Runtime removal
-
-`exclude_router()` removes a router from the plugin's router list, but normal plugin code should not use it as a live feature toggle. Entries are collected when the host builds its dispatch table, so removing a router later does not automatically make its already-collected entries uncallable.
-
-If you need runtime enable/disable behavior, gate the entry logic with explicit plugin configuration and rebuild/restart the plugin when its dispatch structure changes. Do not depend on the removed Extension control path.
-
-```python
-# Removes from the router list only
-self.exclude_router(my_router_instance)
-
-# Same, by name
-self.exclude_router("countdown")
-```
-
----
-
-## Complete minimal example
-
-A plugin with two routers:
-
-```python
-# routers/greet.py
-from plugin.sdk.plugin import PluginRouter, plugin_entry, Ok
-
-class GreetRouter(PluginRouter):
-    def __init__(self):
-        super().__init__(name="greet")
-
-    @plugin_entry(id="hello", name="Hello", description="Say hello")
-    async def hello(self, name: str = "World"):
-        return Ok({"message": f"Hello, {name}!"})
-
-
-# routers/math.py
-from plugin.sdk.plugin import PluginRouter, plugin_entry, Ok, Err, SdkError
-
-class MathRouter(PluginRouter):
-    def __init__(self):
-        super().__init__(name="math")
-
-    @plugin_entry(id="add", name="Add", description="Add two numbers")
-    async def add(self, a: float, b: float):
-        return Ok({"result": a + b})
-
-    @plugin_entry(id="divide", name="Divide", description="Divide two numbers")
-    async def divide(self, a: float, b: float):
-        if b == 0:
-            return Err(SdkError("Cannot divide by zero"))
-        return Ok({"result": a / b})
-
-
 # __init__.py
 from plugin.sdk.plugin import NekoPluginBase, neko_plugin
-from .routers.greet import GreetRouter
-from .routers.math import MathRouter
+
+from .routers.convert import ConvertRouter
+from .routers.countdown import CountdownRouter
+
 
 @neko_plugin
-class MyPlugin(NekoPluginBase):
-    __routers__ = [GreetRouter, MathRouter]
+class ToolboxPlugin(NekoPluginBase):
+    __routers__ = [CountdownRouter, ConvertRouter]
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -285,4 +79,87 @@ class MyPlugin(NekoPluginBase):
             self.include_router(router_cls())
 ```
 
-This plugin shows three entry points in the panel: `hello`, `add`, `divide`.
+**Both steps are needed.** `include_router()` in `__init__` makes the entries run. `__routers__` makes N.E.K.O list them.
+
+| You forgot | What happens |
+|---|---|
+| `include_router()` | The entries are listed, but every call fails with "not found" |
+| `__routers__` | The entries run, but the user and the Agent do not see them. Panel actions may not find them. They cannot be a [reply-tail](./reply-tail) target. A `timeout` above 30 s has no effect |
+
+`[plugin].entry` in `plugin.toml` must name the main class, never a router. The router methods `on_mount` and `on_unmount` are never called.
+
+## What works in a router
+
+| Decorator | In a router |
+|---|---|
+| `@plugin_entry`, `@quick_action`, `@ui.action` | Works |
+| `@timer_interval`, `@custom_event`, `@on_event` | Works when the router is included in `__init__` |
+| `@lifecycle` | Runs only if the main class has no handler with the same id. If two routers have one, only the last included runs. Keep lifecycle handlers on the main class |
+| `@llm_tool`, `@ui.context` | Ignored without a warning. Put them on the main class. See [Tools the character can call](./tool-calling) and [`@ui.context`](./hosted-ui#ui-context) |
+
+The main class can call a router's method: `await self.get_router("countdown").days_until("2027-01-31")`. The name is the one given to `super().__init__(name=...)`, or the class name without it. `get_router()` returns `None` if there is no such router. `self.list_routers()` returns all names.
+
+A router can narrow the permissions of all its entries with a class attribute `permissions = [...]`. See [Narrow one entry or tool](./permissions#narrow-one-entry-or-tool).
+
+## What a router can use
+
+| In a router | What it is |
+|---|---|
+| `self.config`, `self.store`, `self.db` | The plugin's [settings and data](./storage) |
+| `self.logger` | The plugin's log |
+| `self.plugins` | [Calls to other plugins](./sdk-reference#call-another-plugin) |
+| `self.ctx` | `finish()`, `push_message()`, `run_update()`, `models`, `permissions` and the rest of the context |
+| `self.plugin_id` | The plugin's id |
+| `self.report_status(...)` | Sets the plugin's status |
+| `self.main_plugin` | The main plugin instance, with everything else: your own methods, `i18n`, `data_path()`, `register_dynamic_entry()` |
+
+A router has no `self.finish()` or `self.push_message()` of its own. They raise `AttributeError`. Write `return await self.ctx.finish(...)` and `self.ctx.push_message(...)`.
+
+All of this works only after `include_router()`. In the router's own `__init__`, `self.config`, `self.ctx` and the others are still `None`, and `self.main_plugin` raises an error.
+
+Put code that several routers need on the main class, and call it through `self.main_plugin`. Functions without state can live in a module of their own. From a router, import it with `from .._api import fetch`.
+
+## Entry ids must be unique
+
+- The same id twice in one router, also for an entry and a timer: no router of the plugin works, and `register_dynamic_entry()` fails. The log says "Failed to collect entries".
+- The same id on the main class and in a router: the main class wins, without a warning.
+- The same id in two routers: the router included last wins, without a warning.
+
+`neko-plugin check` warns when two `@plugin_entry` methods have the same id.
+
+## Prefixed routers {#prefixed-routers}
+
+`self.include_router(CountdownRouter(), prefix="time_")` puts the prefix in front of every id in the router. `days_until` becomes `time_days_until`.
+
+::: warning Do not use `prefix` for a class listed in `__routers__`
+N.E.K.O reads the ids from the class and does not see the prefix. It lists `days_until`, which cannot be called, and does not know `time_days_until`. Write the prefix into the entry id instead: `id="time_days_until"`.
+:::
+
+You need a prefix only to use one router class twice. Then create the instances first, and list and include these same instances:
+
+```python
+work = CountdownRouter()
+work.set_prefix("work_")
+home = CountdownRouter()
+home.set_prefix("home_")
+
+
+@neko_plugin
+class ToolboxPlugin(NekoPluginBase):
+    __routers__ = [work, home]
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        for router in self.__routers__:
+            self.include_router(router)
+```
+
+## Add or remove entries while running
+
+- **Add**: call `self.main_plugin.register_dynamic_entry(...)`. See [Dynamic entries](./entries#dynamic-entries-register-at-runtime). `await self.add_entry(...)` also makes an entry callable, but nobody sees it in a list.
+- **Switch off**: return an `Err` from the entry when the feature is off in the settings, or use a dynamic entry with `disable_entry()`.
+- Do not use `self.exclude_router(router)` on the main class as a switch. Calls to the router's entries fail at once, but the entries stay listed, and timers that already run keep running.
+
+## A real example
+
+The built-in [LifeKit](https://github.com/Project-N-E-K-O/N.E.K.O/tree/main/plugin/plugins/lifekit) plugin has 12 routers, one for each feature, and shares its helpers through `_api.py`, `_geo.py` and `_chat.py`.

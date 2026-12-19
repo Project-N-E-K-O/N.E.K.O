@@ -46,7 +46,45 @@ launcher は foreground プロセスです。daemon 化して親から離脱す�
 | `OPENBLAS_NUM_THREADS` | `1`（スレッド数が設定されていない場合に適用） | numpy に同梱される OpenBLAS ライブラリのスレッド数。OpenBLAS は numpy の読み込み時にスレッドごとに 32 MiB のバッファを確保するため、CPU 数に基づく既定値では numpy を読み込む各プロセスが数百 MiB を使わないままコミットします。シェル、`.env`、コンテナでこの変数、`OPENBLAS_DEFAULT_NUM_THREADS`、`GOTO_NUM_THREADS`、`OMP_NUM_THREADS` のいずれかに設定した正の整数はそのまま使われます。空、`0`、負の数、数値でない値は OpenBLAS が無視するため、未設定として扱います。プラグインのプロセスと、プラグインが起動するプログラム（アプリランチャー、stdio MCP サーバー）に引き継がれます。タスクエージェントが代わりに実行するコマンド（組み込みランタイムと dsh のどちらでも）には引き継がれません。注入された既定値はその環境から取り除かれ、ユーザー自身が設定したスレッド数はそのまま渡されます。 |
 | `NEKO_INJECTED_OPENBLAS_THREADS` | N.E.K.O が設定 | 内部用。注入した `OPENBLAS_NUM_THREADS` と一緒に書き込まれ、注入された既定値とユーザーが設定した値を区別します。手動で設定しないでください。 |
 
-## プラグインの自動起動の並列数
+## プラグインの実行環境 {#plugin-runtime}
+
+プラグインサーバーが起動するときに読みます。N.E.K.O を起動する前に設定してください。
+真偽値は `true`、`1`、`yes`、`on` ならオン、それ以外はオフです。
+読み取れない数値は既定値になります。制限がプラグインにとって何を意味するかは、
+[プラグインの動き方](/ja/plugins/runtime-model)で説明しています。
+
+プラグイン開発用：
+
+| 変数 | デフォルト | 説明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_HOT_RELOAD` | オフ | 動いているプラグインの `*.py` ファイルか `plugin.toml` が変わると、そのプラグインをリロードします。 |
+| `NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE` | `1.5` | 最後の変更からリロードまで待つ秒数。 |
+| `NEKO_PLUGIN_HOT_RELOAD_INTERVAL` | `1.0` | ファイルを確認する間隔の秒数。 |
+| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | 空 | CSRF トークンを読み取り、書き込みリクエストを送ってよいオリジン。フロントエンドの開発サーバーなどを、カンマ区切りで指定します。信頼できるページだけにしてください。 |
+| `PLUGIN_CONFIG_ROOT` | データルートの `.neko-plugin-installations/plugins` | インストールしたプラグインのコードを置くフォルダー。プラグインの設定とデータはデータルートに残ります。 |
+
+時間の制限（秒）：
+
+| 変数 | デフォルト | 説明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_STARTUP_TIMEOUT` | `10` | プラグインひとつの起動。プラグインに `[plugin_runtime].timeout` があれば、そちらが使われます。 |
+| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `30` | `timeout` のないエントリーを、プラグイン管理画面やパネルから呼んだとき。 |
+| `NEKO_RUN_EXECUTION_TIMEOUT` | `300` | `timeout` のないエントリーを、Agent が呼んだとき。 |
+| `NEKO_PLUGIN_SHUTDOWN_TIMEOUT` | `1.5` | プラグインひとつの停止。過ぎると強制終了します。 |
+
+エントリー自身に `timeout` があれば、エントリーの二つの制限の代わりにそれが使われます。
+
+プロセス、チェック、起動：
+
+| 変数 | デフォルト | 説明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_SHARED_HOST_ENABLED` | 未設定 | 条件に合うプラグインを、ひとつのプロセスに同居させます。設定すると（`1/true/yes/on` または `0/false/no/off`）、保存されているスイッチ（既定はオン）の代わりに使われます。オフにすると、どのプラグインも専用プロセスになります。 |
+| `NEKO_PLUGIN_STANDBY_POOL_ENABLED` | オン | オンデマンドで起動するプラグインが専用プロセスを必要とする間、準備済みのプロセスをひとつ用意しておきます。オフになるのは `0`、`false`、`no`、`off` だけです。 |
+| `NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED` | オフ | プラグインの権限を理由に使用を拒否しなくなります。使用の記録は続きます。 |
+| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | オフ | `1` にすると、プラグインのページからの書き込みリクエストに CSRF トークンが必須になります。トークンを送らないプラグインのページは動かなくなります。外部に公開するサーバー向けです。 |
+| `NEKO_PLUGIN_SYNC_AUTO_START_ON_TOGGLE` | オフ | 手動で起動・停止すると、次回プラグインが起動するかどうかも変わります。 |
+
+### プラグインの自動起動の並列数 {#plugin-autostart-concurrency}
 
 | 変数 | デフォルト | 説明 |
 | --- | --- | --- |

@@ -1,153 +1,199 @@
 # Runtime Model
 
-How the host runs a plugin. Read this before writing `startup`/`shutdown`,
-timers, background work, or anything that keeps a connection or client open.
+How N.E.K.O runs a plugin. Read this before writing `startup` or `shutdown`,
+timers, background work, or anything that keeps a connection open.
 
-Source of truth: [`plugin/core/host.py`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/core/host.py)
-(child process main) and [`plugin/core/entry_executor.py`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/core/entry_executor.py)
-(entry calls). When this page and the code disagree, the code wins.
+Full page: [How plugins run](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/runtime-model.md).
+When this page and the code disagree, the code wins.
 
-## One Process, Four Phases, Separate Event Loops
+## Two Placements
 
-Every running plugin is its own child process. Inside it the host runs, in order:
+A plugin runs in its own process or in a worker shared with other plugins.
 
-| Phase | How it runs | Loop |
+| | Own process | Shared worker |
 |---|---|---|
-| import + `__init__` | plain Python | none |
-| `@lifecycle(id="startup")` | `asyncio.run(...)` | loop 1, closed when startup returns |
-| `@timer_interval` handlers | one daemon thread per timer, `asyncio.run(...)` **per tick** | a new loop every tick |
-| entries, UI context, messages | one `asyncio.run(...)` around the command loop | loop 2, lives until stop |
-| `@lifecycle(id="shutdown")` | `asyncio.run(...)` after the command loop ends | loop 3 |
+| Who, by default | Plugin forge projects; packages imported from a file; every plugin a rule below excludes | built-in plugins, Market plugins, and plugins in a source checkout's built-in plugin folder |
+| Event loops | separate ones: `startup`, the entries, each timer tick, `shutdown` | one loop for all of it, shared with the other plugins |
+| Timer | its own thread | a task on the shared loop |
+| Task created in `startup` | cancelled when `startup` returns | keeps running until the plugin stops |
+| A blocking call | stalls the entries and the panel of this plugin | stalls every plugin in the worker |
 
-Consequences:
+The author often tests one placement and the users run the other. Write code
+that works in both:
 
-- `asyncio.create_task(...)` in `startup` does **not** keep running: `asyncio.run`
-  cancels every task still pending when `startup` returns.
-- Do not create loop-bound objects in `startup` (or a timer tick) and use them
-  later: async HTTP clients/sessions, `asyncio.Queue`/`Event`/`Lock`, streams.
-  They belong to a loop that is already closed. Prefer one per call
-  (`async with httpx.AsyncClient() as client:` inside the handler); a client
-  cached across calls cannot be closed cleanly later, because no later phase
-  runs on its loop.
-- Timers run in other threads, concurrently with entries. Share state between
-  a timer and entries with `threading.Lock` or plain atomic values, never with
-  `asyncio` primitives or a shared async client.
+- Never block. In the shared worker, one block of about 1 s, or three of
+  200 ms within a minute, moves the plugin to its own process.
+- Create async clients, `asyncio.Lock`, `Queue`, and `Event` inside the call
+  that uses them (`async with httpx.AsyncClient() as client:`). One created in
+  `startup` or in a timer tick may belong to a loop that is already closed.
+- Do not assume that a timer runs in another thread, or that it does not.
+  Protect state shared with entries with a `threading.Lock` held only for a
+  moment, never across an `await`.
+
+A plugin always gets its own process when one of these is true:
+
+- `isolation = "dedicated"` is set in `[plugin]` or `[plugin_runtime]`. Set it for
+  long CPU work, for process-wide state, and for subprocesses with `asyncio`.
+- It has a `vendor/` folder, a `uv.lock`, or a `[plugin.service]`.
+- It contains compiled modules, or imports `ctypes` or `cffi`.
+- It changes `os.environ`, `sys.path`, `sys.modules`, `sys.stdout`, the working
+  directory, or signal handlers.
+- It uses `exec`, `eval`, `compile`, or `__import__`, or calls
+  `importlib.import_module` with a name that is not a literal string.
+- Its source cannot be scanned: a syntax error, over 200 Python files, or a file
+  over 1 MiB.
+
+`check` prints `DEV_BLOCKED_FROM_SHARED_*` hints for these. They are information,
+not something to fix.
 
 ## startup
 
-- The host waits for the whole start, up to `[plugin_runtime].timeout`
-  seconds (default 10): process spawn, importing the entry module and its
-  `vendor/` dependencies, `__init__`, state restore, and `startup`. Past that,
-  the process is killed and the start fails with a startup timeout. Keep
-  module top level and `__init__` light (no heavy imports or I/O there), and
-  keep `startup` short: read config, validate, return.
-- `startup` must be `async def`. A sync one still runs, but the host then
-  reports it as a startup error.
-- An exception in `startup` is logged. With the default
-  `[plugin_runtime].startup_failure = "warn"` (or `"ignore"`) the plugin keeps
-  running without whatever startup failed to set up; with `"fail"` the
-  process stops and no timer starts.
-- Timers are started only after `startup` has returned.
+- `startup`, `freeze`, and `unfreeze` must be `async def`. A sync one is not
+  run: the start reports `Lifecycle handler 'startup' must be 'async def'`.
+- The whole start has `[plugin_runtime].timeout` seconds (default 10): imports,
+  `__init__`, state restore, `startup`, and `unfreeze`. Past that, the plugin is
+  stopped. Keep the module top level and `__init__` light, and keep `startup`
+  short: read config, validate, return.
+- Only a raised exception counts as a startup failure; a returned `Err(...)`
+  is ignored. With `[plugin_runtime].startup_failure = "warn"` (default) or
+  `"ignore"` the plugin keeps running; with `"fail"` it stops.
+- Timers start after `startup` has returned.
 
 ## Entries
 
-- All entry calls, Hosted UI context requests, and cross-plugin replies run as
-  tasks on the **single** command-loop thread. Handlers must be `async def`;
-  the host rejects a sync handler at call time ("Entry must be 'async def'").
-- A synchronous blocking call inside an `async def` (`requests.get`,
-  `time.sleep`, `subprocess.run`, heavy CPU work, sync file/DB I/O on large
-  data) freezes the whole loop: every other entry, UI panel, and the stop
-  request wait for it. A long stall is often, but not always, logged
-  afterward as `Plugin event-loop stall`; a missing log line does not prove
-  the loop never blocked. The entry timeout cannot interrupt it either, because
-  timeouts fire only when the loop gets control back. Use an async library, or
+- Handlers must be `async def`. A sync one fails at call time with
+  `Entry must be 'async def'`.
+- A blocking call inside an `async def` (`requests.get`, `time.sleep`,
+  `subprocess.run`, heavy CPU work, large file I/O) freezes every other entry,
+  the panel, and the stop request. The timeout cannot interrupt it. The log
+  often, not always, shows `Plugin event-loop stall`. Use an async library or
   `await asyncio.to_thread(blocking_fn, ...)`.
-- Each call has a timeout: the smaller of `@plugin_entry(timeout=...)` and
-  the caller's, otherwise the host default (10 s). A caller value <= 0 falls
-  back to the decorator's value (no timeout if it sets none).
-  `@plugin_entry(timeout=0)` (or any value <= 0) disables the entry
-  timeout; outer limits still apply, such as the caller's
-  RPC deadline or, for calls made as runs, the run timeout (300 s by
-  default). Long jobs should return quickly and report progress
-  instead of holding the call open.
+- For a subprocess, use `await asyncio.to_thread(subprocess.run, [...], timeout=30)`.
+  `asyncio.create_subprocess_exec` raises `NotImplementedError` in a shared
+  worker on Windows.
+- On timeout the handler is cancelled. Let `CancelledError` propagate. Work in
+  `asyncio.to_thread` keeps running, so give it its own deadline.
 - `Err(...)` and uncaught exceptions both reach the caller as a failed call.
-- On timeout the handler's task is cancelled. Let `CancelledError` propagate:
-  a handler that swallows it and returns makes its late result count as a
-  success. Work inside `asyncio.to_thread` cannot be cancelled and keeps
-  running after the timeout; give it its own deadline.
-- Calls to other plugins (`self.plugins.call_entry`) are capped at 60 s and
-  nest at most 16 deep: each call adds two RPC levels and the host refuses a
-  depth above 32 (`CALL_DEPTH_EXCEEDED`). The depth only follows calls
-  awaited inside the same invocation: a call made from a timer,
-  `run_in_executor` or a bare thread, or a background task that outlives the
-  entry starts again at depth 0, so recursion that hops through those is not
-  bounded. Nothing detects a cycle: A → B → A
-  is delivered like any other call, and a call that can only finish once the
-  caller moves on (calling while holding a lock the callee needs, or two
-  plugins waiting on each other) is not noticed and waits until it times out.
-- By default the host records each cross-plugin call, and the callee can
-  read who called it from `self.ctx.call_chain` (`plugin-system-surface-map.md`,
-  Cross-Plugin Calls). `self.ctx.plugin_id in self.ctx.call_chain.callers`
-  means the plugin was re-entered, but `callers` is empty in timers, in work
-  handed to `run_in_executor` or a bare thread, and in a background task that
-  outlives the entry, so treat it as a hint, not a guard. The host's
-  permission-check switch does not change this.
 
-## Other Threads
+| Limit | Value |
+|---|---|
+| Entry without `timeout=`, called from the plugin manager or a panel | 30 s |
+| Entry without `timeout=`, called by the Agent | 300 s |
+| `self.plugins.call_entry(...)` without `timeout=` | 10 s; any value is capped at 60 s |
+| `@plugin_entry(timeout=...)` together with a caller's timeout | the smaller one |
+| `@plugin_entry(timeout=0)` | no limit, except that of a calling plugin |
+| `@llm_tool` | 30 s, at most 300 s |
+| Whole start | 10 s |
+| Stop | about 1.5 s |
 
-- Only entry calls carry `_ctx` and the current character. Timers and threads
-  you start have neither: save `_ctx["lanlan_name"]` in the entry and pass it
-  as `target_lanlan=` to `push_message` (which never fills it in itself, not
-  even inside an entry).
-- SDK async calls work from any thread that runs its own loop, for example
-  `asyncio.run(self.config.get("x"))` in your own thread; replies are routed
-  back to the calling loop. `push_message` is a plain call and works from any
-  thread.
+Set `timeout=` for anything slower than a few seconds. For work that takes
+minutes, start the job in the entry and return at once:
+
+```python
+@plugin_entry(id="render", description="Render the weekly report.", llm_result_fields=["summary"])
+async def render(self, _ctx: dict | None = None, **_):
+    character = (_ctx or {}).get("lanlan_name")  # the push below needs it
+    task = asyncio.create_task(self._render(character))
+    self._jobs.add(task)  # a set() made in __init__; without it the task can vanish
+    task.add_done_callback(self._jobs.discard)
+    return Ok({"summary": "Started. It takes a few minutes."})
+```
+
+`_render` catches and logs its own errors, because nobody waits for it, and
+reports the result with `push_message(..., target_lanlan=character)`. It is
+cancelled when the plugin stops.
+
+Cross-plugin calls nest at most 16 deep (`CALL_DEPTH_EXCEEDED`). Cycles are not
+detected: two plugins that wait for each other wait until the timeout. Calls
+made from a timer, a bare thread, or a task that outlives the entry start a new
+count.
 
 ## Timers
 
 ```python
 from plugin.sdk.plugin import timer_interval
 
+
 @timer_interval(id="poll", seconds=60)
-async def poll(self, **_):
+async def poll(self):
     ...
 ```
 
-- One daemon thread per `auto_start=True` timer (the default). Each tick runs
-  the handler in a fresh `asyncio.run`, then waits `seconds`. The first tick
-  runs right after startup; ticks never overlap, so the real period is
-  handler time + `seconds`.
-- The handler must be `async def` (a sync one runs, then every tick logs an
-  error). A failing tick is logged and the next tick still runs.
-- No entry timeout applies to a tick. Bound your own network calls.
-- On stop, the timer is told not to start another tick; a tick already
-  running is not awaited and ends with the process.
-- A timer is the default place for periodic polling. For a long-lived
-  connection (websocket, stream), start your own thread in `startup` that runs
-  its own `asyncio.run(...)`, and stop it from `shutdown` (for example with a
-  `threading.Event`).
+- `seconds` must be a literal integer above 0. The handler must be `async def`
+  and is called without arguments.
+- The first tick runs right after `startup`. Ticks never overlap: the period is
+  the run time plus `seconds`. A failed tick is logged and the next one runs.
+- No timeout applies to a tick. Limit your own network calls.
+- `auto_start=False` means the timer never runs; nothing starts it later.
+- Timers do not run while an `on_demand` plugin is on standby.
+- For a long-lived connection (websocket, stream), start your own thread in
+  `startup` that runs its own `asyncio.run(...)`, and end it in `shutdown`, for
+  example with a `threading.Event`.
+
+## Other Threads
+
+- Only entry calls carry `_ctx` and the current character. For work that
+  continues later, keep `_ctx["lanlan_name"]` and pass it as `target_lanlan=`.
+- SDK async calls work from any thread that runs its own loop. `push_message`
+  is a plain call and works from any thread.
 
 ## shutdown
 
-- Runs after the command loop ends, in its own `asyncio.run`. The entry loop
-  is already closed, so do not `await client.aclose()` on async clients or
-  sessions created in entries there (it can fail with `Event loop is
-  closed`); close loop-bound resources in the call that opened them. Use
-  `shutdown` for plain resources: stop your own threads, close files, and
-  flush state.
-- The host waits about 1.5 s for the process to exit, then terminates and
-  finally kills it; a crash or kill skips `shutdown` entirely. Never rely on it for data you
-  cannot lose: write durable state when it changes.
+Running entries and background tasks are cancelled first. All of it has about
+1.5 s; then the plugin is ended by force. A crash skips `shutdown`. Save data
+when it changes, not here. Use `shutdown` to stop your own threads and close
+plain files. A thread that is still alive afterwards makes N.E.K.O restart the
+shared worker and move the plugin to its own process.
 
-## Reload, Crash, Restart
+## Reload, Crash
 
-- Reload (the Reload button, or source hot reload when it is enabled) stops
-  the process and starts a **new** one. Everything in memory is gone; module
-  globals, caches, and open clients are rebuilt by `__init__`/`startup`.
-  Persist what must survive under `self.data_path(...)`.
-- If the process crashes, the plugin shows as crashed/stopped. The host does
-  **not** restart it automatically; the user starts it again.
-- `[plugin_runtime].auto_start = false` means "start manually", not
-  "disabled": the entry module can still be imported for metadata scanning.
-  Keep module top level free of network calls and side effects.
+- Reload loses everything in memory, in both placements. Persist under
+  `self.data_path(...)`.
+- A crash is the end of the process, not an exception in an entry: that only
+  fails the call.
+- After a crash, a plugin with its own process stays stopped until the user
+  starts it. When a shared worker crashes, N.E.K.O loads its plugins again and
+  moves the one it suspects to its own process.
+- `auto_start = false` means "started by hand", not "disabled". The entry
+  module can still be imported to read metadata: no network calls and no side
+  effects at module top level. Never call `sys.exit()`.
+
+## Start on Demand
+
+For a plugin that only answers calls. In `config.example.toml`:
+
+```toml
+[plugin_runtime]
+auto_start = true
+activation = "on_demand"     # default: "always"
+idle_freeze_seconds = 300    # 10 to 86400; leave out to never freeze
+```
+
+The plugin then waits on standby without running. A call to one of its entries,
+by the Agent, the plugin manager, or another plugin, starts it. After
+`idle_freeze_seconds` without a call, it is stopped again: `freeze`, then
+`shutdown`. The next call is a full new start: `__init__`, `startup`, then
+`unfreeze` if saved state was restored.
+
+**Everything in memory is lost** at that stop. Keep values in `self.store`. Small
+working state can survive by itself: list the attributes in the class attribute
+`__freezable__ = ["count"]` and write `backend = "file"` under `[plugin_state]`
+in `plugin.toml`, because the default saves nothing
+([State kept across a freeze](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/storage.md#state-kept-across-a-freeze)).
+
+Both keys are ignored without a message for:
+
+- an adapter or a Plugin forge project
+- a plugin with a Hosted UI panel or `[plugin.service]`
+- a plugin that uses `@llm_tool`, `register_llm_tool`, `@custom_event`, or
+  `ctx.reply_tail.register`
+- a plugin with an `input_schema` that has no `properties`
+
+It is wrong for a plugin whose timers or background work must keep running: only
+calls count as activity.
+
+`@lifecycle(id="can_freeze")` may refuse a freeze: return `True` or `None` to
+allow, `False` to refuse, or a dict with `allow`, `reason`, and `wake_at` (an
+ISO 8601 time to start again; without an offset it means UTC). It has 5 s; an
+exception, a timeout, or another return type refuses. It is asked twice, so it
+must not change anything.

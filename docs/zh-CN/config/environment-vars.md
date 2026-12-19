@@ -56,7 +56,42 @@ launcher 是前台进程：绝不守护化脱管，属主进程一消失就把�
 | `OPENBLAS_NUM_THREADS` | `1`（没有设置线程数时生效） | numpy 自带的 OpenBLAS 库使用的线程数。OpenBLAS 在 numpy 加载时为每个线程预留 32 MiB 缓冲区，按 CPU 核数的默认值会让每个导入 numpy 的进程白白预订数百 MiB。在 shell、`.env` 或容器里通过本变量、`OPENBLAS_DEFAULT_NUM_THREADS`、`GOTO_NUM_THREADS` 或 `OMP_NUM_THREADS` 设置的正整数会保留；空值、`0`、负数和非数字按未设置处理，因为 OpenBLAS 会忽略它们。插件进程继承该设置，插件启动的程序（应用启动器、stdio MCP server）也会继承。任务 agent 替你执行的命令（内置运行时和 dsh 都是）不继承：注入的默认值会从它们的环境里去掉，你自己设置的线程数则原样传入。 |
 | `NEKO_INJECTED_OPENBLAS_THREADS` | 由 N.E.K.O 写入 | 内部使用。和注入的 `OPENBLAS_NUM_THREADS` 一起写入，用来区分注入的默认值和你自己设置的值。不要手动设置。 |
 
-## 插件自启动并发
+## 插件运行时 {#plugin-runtime}
+
+这些变量由插件服务在启动时读取，请在启动 N.E.K.O 之前设好。布尔值写 `true`、`1`、`yes` 或 `on` 表示开启，其他写法都算关闭。读不懂的数字按默认值处理。这些限制对插件意味着什么，见[插件怎么运行](/zh-CN/plugins/runtime-model)。
+
+用于插件开发：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_HOT_RELOAD` | 关闭 | 运行中的插件有 `*.py` 文件或 `plugin.toml` 改动时，自动重载它。 |
+| `NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE` | `1.5` | 多少秒内没有新的改动才重载。 |
+| `NEKO_PLUGIN_HOT_RELOAD_INTERVAL` | `1.0` | 每隔多少秒检查一次文件。 |
+| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | 空 | 允许读取 CSRF token 并发送写请求的来源，用逗号分隔，例如前端开发服务器。只填你信任的页面。 |
+| `PLUGIN_CONFIG_ROOT` | 数据根目录下的 `.neko-plugin-installations/plugins` | 存放已安装插件代码的文件夹。插件的设置和数据仍在数据根目录里。 |
+
+时间限制，单位是秒：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_STARTUP_TIMEOUT` | `10` | 启动一个插件。插件写了 `[plugin_runtime].timeout` 时，以插件的为准。 |
+| `NEKO_PLUGIN_EXECUTION_TIMEOUT` | `30` | 没写 `timeout` 的入口，从插件管理器或面板调用时。 |
+| `NEKO_RUN_EXECUTION_TIMEOUT` | `300` | 没写 `timeout` 的入口，由 Agent 调用时。 |
+| `NEKO_PLUGIN_SHUTDOWN_TIMEOUT` | `1.5` | 停止一个插件。超过后强制结束。 |
+
+入口自己写了 `timeout` 时，上面两项入口限制都以它为准。
+
+进程、检查与启动：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `NEKO_PLUGIN_SHARED_HOST_ENABLED` | 未设置 | 让合适的插件共用一个进程。设置后（`1/true/yes/on` 或 `0/false/no/off`）会代替已保存的开关，那个开关默认是开的。关闭后，每个插件都有自己的进程。 |
+| `NEKO_PLUGIN_STANDBY_POOL_ENABLED` | 开启 | 有按需启动的插件需要独立进程时，预先备好一个进程。只有 `0`、`false`、`no` 或 `off` 能关掉它。 |
+| `NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED` | 关闭 | 不因插件权限拒绝任何使用。使用情况照常记录。 |
+| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | 关闭 | 设为 `1` 后，插件页面发出的写请求必须带 CSRF token，不带的插件页面会停止工作。适合可以从公网访问的服务器。 |
+| `NEKO_PLUGIN_SYNC_AUTO_START_ON_TOGGLE` | 关闭 | 手动启动或停止插件时，也改变它下次是否自动启动。 |
+
+### 插件自启动并发 {#plugin-autostart-concurrency}
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |

@@ -1,82 +1,79 @@
 # Plugin Checks and Tests
 
-What each check covers, what it misses, and how to test a plugin. Command
-syntax and order are in `plugin-cli-and-debugging.md`.
+What each check covers, what it misses, and how to test a plugin. Commands and
+their order are in `plugin-cli-and-debugging.md`.
 
-## What `check` Validates
+Full page: [CLI reference](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/cli-reference.md).
 
-Source: [validate_cmd.py](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/neko_plugin_cli/commands/validate_cmd.py).
+## What `check` Looks At
 
-- `plugin.toml` parses; `[plugin]` and its required fields are valid; unknown
-  fields warn; `id`, `name`, `version`, `entry`, `type`, `sdk`, `store`,
-  `i18n`, `safety`, `config_profiles`, dependencies, `plugin_runtime`,
-  `plugin_state`, and adapter mode are checked.
-- Folder/id mismatch (for plugins in the checkout's built-in plugin folder).
-- The entry module and class exist, the class has `@neko_plugin`, and its base
-  matches the type (`NekoPluginBase`, `NekoAdapterPlugin`; a warning).
-- Other decorators, from the source text: `@lifecycle` ids must be one of
-  `startup`, `shutdown`, `reload`, `freeze`, `unfreeze`, `config_change`;
-  `@timer_interval` needs an `id` and a literal integer `seconds > 0`;
-  `@message` needs an `id`.
-- Python syntax of the plugin's `.py` files outside `vendor/`, virtualenvs,
-  and caches.
-- Best-effort `@plugin_entry` checks from the source text: entry ids
-  (invalid characters warn, empty ids error), duplicate ids, shallow shape of
-  literal `input_schema`/`output_schema` (an explicit `output_schema` also
-  warns that it is published only), and the mutually exclusive keyword groups
-  (`input_schema`/`params`; `llm_result_fields`/`llm_result_model`/`fields`).
-- Deprecated `push_message` v1 keywords.
-- Declared UI surface entries exist; UI permission strings are known.
-- `requirements.txt` is rejected; external dependencies in `pyproject.toml`
-  require a `vendor/` that satisfies them.
-- Optional support files (`README.md`, `tests/test_smoke.py`, `.vscode/*`,
-  `.github/workflows/verify.yml`, `.gitignore`); errors with `--strict`.
+`check` reads the source and never runs it.
 
-- Advisory only (plain `check`, not `check -r`, `precheck`, or Market CI;
-  `vendor/` and `tests/` skipped): `print`, `eval`/`exec`, `pickle` loads,
-  `shell=True`, `verify=False`, host-internal imports, and `time.sleep`,
-  `requests`, or `subprocess` calls directly in an `async def`. They match
-  names only and never change the exit code, but should still be fixed.
+- `plugin.toml`: required fields, types, known keys (an unknown key is a
+  warning), UI surfaces and their entry files, permissions, model usages,
+  service, store, i18n, dependencies.
+- `config.example.toml`: no `[plugin]`, valid `[plugin_runtime]`.
+- The entry module and class exist and the class has `@neko_plugin`.
+- `@plugin_entry`: ids, duplicate ids, shape of a literal schema, options that
+  cannot be combined. `@lifecycle`: a known id. `@timer_interval`: an `id` and a
+  literal integer `seconds` above 0.
+- Permissions: what the code uses against `[permissions]`
+  (`core-plugin-contract.md`).
+- Python syntax, symbolic links, old `push_message` arguments.
+- `requirements.txt` is an error. Declared packages need a `vendor/` that holds
+  them.
+- `README.md`, `tests/test_smoke.py`, `.vscode/settings.json`,
+  `.vscode/tasks.json`, `.github/workflows/verify.yml`, `.gitignore`: a warning
+  when missing, an error with `--strict` and in `check -r`.
 
-`check -r` adds the strict mode, the plugin's tests, the package build, and
-hash verification; Market-specific rules are in `dependencies-and-market.md`.
+`check -r` is strict and adds the tests, the package build, and the hash check.
+
+## Hints That Never Fail the Check
+
+Plain `check` also prints two groups. They do not change the exit code.
+
+- `[ADVISORY]`: code that breaks a hard constraint, with its number: `print`,
+  host imports, `eval`/`exec`, `pickle`, `shell=True`, `verify=False`, and
+  blocking calls in an `async def`. Fix them.
+- `[RUNTIME-HINT]`: how the plugin will be run. Nothing is wrong.
+
+| Hint | Meaning |
+|---|---|
+| `DEV_CANDIDATE_ON_DEMAND` | it only answers calls, so it could use `activation = "on_demand"` |
+| `DEV_IDLE_WAKEUP_HINT` | it has timers or background work and no `can_freeze`; this matters only with `on_demand` |
+| `DEV_BLOCKED_FROM_SHARED_*` | why it gets its own process |
+
+Both are explained in `runtime-model.md`.
 
 ## Blind Spots
 
-- Entries must be `async def` at call time; `check` finds decorated entries
-  but does not run them. Run a test that calls the entry.
-- Beyond the ids and literals above, decorators are not analysed: hooks, UI
-  decorators, adapter decorators, and handler bodies get no checks.
-- `input_schema` is checked only as a literal dict, shallowly; runtime input
-  validation needs `params=Model`.
-- Mutual exclusion is checked by keyword presence, not by values.
-- Top-level side effects run on import even with `auto_start = false`; code
-  review or an import test catches them.
-- Hosted TSX is not type-checked or rendered, Markdown is not rendered, and
-  static pages, action permissions, and action exposure need the running UI
-  (`hosted-ui-authoring.md`).
-- `passive = true` is dispatch metadata, not an off switch.
+- A sync entry, a sync `@llm_tool`, or a sync `startup` passes `check` and fails
+  when it is called.
+- Uses of `push_message`, models, and files that are missing in `[permissions]`
+  give only a warning.
+- `@llm_tool`, UI decorators, adapter decorators, and the bodies of handlers are
+  not checked.
+- Hosted TSX is not compiled or type-checked. See `hosted-ui-authoring.md`,
+  Validation.
+- Work at module top level runs on import even with `auto_start = false`.
 
-## Plugin Tests
+## Tests
 
-Tests live in `<plugin_dir>/tests/` (the scaffold creates
-`tests/test_smoke.py`). `check -r` and `precheck` run them with pytest in
-N.E.K.O's own environment, with `plugin.plugins.<plugin_id>` importable even
-when the plugin lives outside the checkout. Running `pytest` directly in a
-standalone plugin folder leaves N.E.K.O off the import path, and `uv run
-pytest` there creates a fresh environment without pytest; use `check -r`
-instead.
+Tests live in `<plugin_dir>/tests/`; the scaffold has `tests/test_smoke.py`.
+Run them with `check -r`. It uses pytest from N.E.K.O's own environment and
+makes `plugin.plugins.<plugin_id>` importable. `pytest` or `uv run pytest` in a
+standalone plugin folder does not work: N.E.K.O is not on the import path.
 
-Write tests that need no running host: keep entry logic in plain helper
-functions and test those (`from plugin.plugins.<plugin_id>.client import
-parse_reply`); the plugin class needs a host context that tests do not have.
-Never use real user data, real API keys, or live services; use temporary
-directories and synthetic payloads.
+Write tests that need no running N.E.K.O:
 
-## UI Checks
-
-Mode first: kind (`panel`, `guide`, `docs`) is placement, mode
-(`hosted-tsx`, `markdown`, `static`) is rendering. `check` only verifies that
-the entry file exists. Hosted TSX has a dedicated checker that needs a source
-checkout (`hosted-ui-authoring.md`, Validation); otherwise open the surface
-after Start/Reload and read its warnings.
+- Keep the logic in plain functions and test those
+  (`from plugin.plugins.<plugin_id>.client import parse_reply`).
+- For code that reads permissions, use `FakePermissions` from
+  `plugin.sdk.plugin`.
+- No real user data, API keys, or live services. Write only to the `tmp_path` of
+  pytest and use made-up data.
+- A plugin object needs a `ctx` from a running N.E.K.O, so a test cannot create
+  one.
+- In a checkout's built-in plugin folder and on GitHub, tests do not see
+  `vendor/`. If a tested module imports such a package, add
+  `<plugin_dir>/vendor` to `sys.path` in `tests/conftest.py`.

@@ -1,10 +1,10 @@
 # Hosted UI API
 
-The public Hosted TSX API of the virtual module `@neko/plugin-ui`. Source of
-truth: [index.d.ts](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/sdk/hosted-ui/index.d.ts)
-(behaviour: [runtime.js](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/frontend/plugin-manager/src/components/plugin/hosted/ui-kit/runtime.js)).
-If a name is not listed in `index.d.ts`, it does not exist: do not guess
-props from React or other UI kits.
+The public API of `@neko/plugin-ui` for Hosted TSX. Source of truth:
+[index.d.ts](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/sdk/hosted-ui/index.d.ts).
+A name that is not listed there does not exist: do not guess props from React or
+other UI kits. Guide:
+[Hosted UI](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/hosted-ui.md).
 
 ```tsx
 import { Page, Card, Button, useState } from "@neko/plugin-ui"
@@ -49,47 +49,36 @@ type HostedApi = {
 }
 ```
 
-- `call`: runs a `@ui.action` entry. Needs `action:call`, a running plugin.
-  It rejects on failure: 409 when the plugin is not running, 403 when the
-  entry is not a UI action or `action:call` is missing, 404 when the surface
-  or entry is unknown, 500 when the entry failed. The wait is the shorter of
-  `timeoutMs` (default 30 s) and the entry's own timeout. After an `await`
-  the click no longer counts as a user action; pass `userInitiated: true` for
-  a call the user started.
-- `parseDocument`: text and metadata from a user-selected PDF/DOCX
-  (`ParsedHostedDocument`: `name`, `sourceType`, `mime`, `originalSize`,
-  `chars`, `encoding`, `truncated`, `content`, `meta?`). Needs the
-  `document:parse` permission and must be called directly from a user event
-  handler (change, click, drop) or as the one call right after a
-  `useConfirm()` the user accepted (only that single call; a second call
-  after the same confirm is rejected); `userInitiated` does not apply here,
-  later calls are rejected.
-  The host asks the user before uploading. For several files call it once
-  per file synchronously in the event handler itself (not after an
-  `await confirm(...)`, which covers only one call): calls within about 100 ms of the first share
-  one dialog that lists every file; a call made after the dialog is shown is
-  rejected with `document_parse_busy` and never rides on that answer. Accept
-  starts all listed files, cancel rejects all with
-  `document_parse_permission_denied`; aborting one call's `signal` drops only
-  that file. Accepted files are uploaded at most 2 at a time across the
-  plugin manager page, the rest queue in arrival order (an aborted upload may
-  still be finishing on the parser). A panel can have at most 20 files waiting, queued, or parsing; more
-  reject with `document_parse_busy`. While an action `confirm` dialog is open
-  the call is rejected with `document_parse_permission_denied` instead. Retry a busy rejection only from a new
-  user event (or as the one call right after an accepted `useConfirm()`); a retry from a
-  timer or other async code is rejected with
-  `document_parse_permission_denied`. Confirmation and queue time count
-  toward `timeoutMs` (default 30 s from the call); pass a larger one if
-  needed. Other codes: `document_parse_timeout`, `document_too_large`
-  (16 MiB), `unsupported_document`. A call aborted through its own `signal`
-  rejects with `name === "AbortError"` (same name as an aborted `fetch()`)
-  and no `code`.
-- `refresh`: reloads `@ui.context` state and re-renders.
+- `call`: runs an entry that has `@ui.action`. Needs `action:call` and a running
+  plugin. Resolves to `{ plugin_id, action_id, result }`: the value from
+  `Ok(...)` is in `result`. It does not refresh `props.state`.
+  - Waits `timeoutMs` (default 30 s) or the entry's own timeout, whichever ends
+    first. At the limit the running entry is cancelled.
+  - Rejects with an error that has `message`, `code`, and `status`:
+    `PLUGIN_NOT_RUNNING` (409), `PLUGIN_UI_ACTION_FORBIDDEN` (403: no
+    `action:call`, or no `@ui.action` entry of that name), and
+    `PLUGIN_UI_ACTION_FAILED` (500: the entry raised or returned `Err`;
+    `message` is its text).
+  - After an `await`, pass `userInitiated: true` for a call the user started.
+- `parseDocument`: text of a PDF or DOCX the user chose (`name`, `sourceType`,
+  `mime`, `originalSize`, `chars`, `encoding`, `truncated`, `content`, `meta?`).
+  Needs `document:parse`. N.E.K.O asks the user before the upload.
+  - Call it directly in the change, click, or drop handler, for every file at
+    once. Or call it once right after an accepted `useConfirm()`; that covers
+    one file. Later calls are rejected.
+  - Limits: 16 MiB per file, 32,000 characters and 40 PDF pages of text
+    (`truncated` is then true), 20 files per panel at a time. Time in the dialog
+    counts toward `timeoutMs` (default 30 s).
+  - `code` of an error: `document_parse_permission_denied`,
+    `document_parse_busy`, `document_parse_timeout`, `document_too_large`,
+    `unsupported_document`, or one of the parser's own. A call you abort through
+    `signal` rejects with `name === "AbortError"` and no `code`.
+- `refresh`: reloads `@ui.context` and renders again.
 - `display`: `getState()`, `requestMode("focus" | "fullscreen")`, `exit()`,
-  `onStateChange(listener)` (returns an unsubscribe function). Requests
-  resolve to `{ status, state, reason? }` with `status` one of `applied`,
-  `declined`, `unsupported`, `cancelled`, `busy`, `failed`; the host asks the
-  user to confirm.
+  `onStateChange(listener)` (returns an unsubscribe function). A request
+  resolves to `{ status, state, reason? }` with `status` `applied`, `declined`,
+  `unsupported`, `cancelled`, `busy`, or `failed`. In focus mode Escape leaves
+  focus, unless your own handler calls `event.preventDefault()`; `Modal` does.
 
 ## Shared Types
 

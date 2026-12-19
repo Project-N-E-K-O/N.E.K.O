@@ -1,457 +1,614 @@
-# 插件能力与 SDK 参考
+# SDK 参考
 
-所有插件开发 API 均从 `plugin.sdk.plugin` 导入。
-
-```python
-from plugin.sdk.plugin import (
-    # 基类
-    NekoPluginBase, PluginMeta,
-    # 装饰器
-    EntryKind, neko_plugin, plugin_entry, lifecycle, timer_interval, message,
-    on_event, custom_event, hook, before_entry, after_entry, around_entry,
-    replace_entry, quick_action, plugin, ui,
-    # LLM 工具与系统活动
-    llm_tool, LlmToolMeta, OsActivitySnapshot, get_os_activity_snapshot,
-    # 插件本地 i18n 与设置
-    PluginI18n, tr, PluginSettings, SettingsField,
-    # Result 类型
-    Ok, Err, Result, unwrap, unwrap_or,
-    # 运行时辅助工具
-    Plugins, PluginRouter, PluginConfig, PluginStore,
-    SystemInfo,
-    # 错误
-    SdkError, TransportError,
-    # 日志
-    get_plugin_logger,
-)
-```
-
-`plugin.sdk.plugin` 是受支持的开发者导入面。根包 `plugin.sdk` 有意只暴露保守的共享子集；不要假定插件专用 helper 都会从根包再次导出。
-
-## NekoPluginBase
-
-所有插件必须继承 `NekoPluginBase`。
+插件能导入、能调用的东西都列在这里，并注明详细说明在哪一页。后半页讲没有单独成页的内容：错误、运行进度、调用其他插件、记忆、对话和消息总线。
 
 ```python
-@neko_plugin
-class MyPlugin(NekoPluginBase):
-    def __init__(self, ctx):
-        super().__init__(ctx)
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
 ```
 
-### 属性
+只从 `plugin.sdk.plugin` 导入。[适配器](./advanced)还会用到 `plugin.sdk.adapter`。N.E.K.O 的其他模块随时会变，不另行通知。
 
-| 属性 | 类型 | 说明 |
-|------|------|------|
-| `self.ctx` | `PluginContext` | 运行时上下文（由宿主注入） |
-| `self.plugin_id` | `str` | 本插件的唯一标识符 |
-| `self.plugin_dir` | `Path` | 包含代码、Manifest 和静态资源的插件安装目录 |
-| `self.config_dir` | `Path` | `self.plugin_dir` 的兼容别名 |
-| `self.storage_dir` | `Path` | 分配给插件的用户存储根目录 |
-| `self.runtime_config_path` | `Path` | 外部运行配置文件路径 |
-| `self.metadata` | `dict` | 目前在插件进程里恒为 `{}`（`plugin.toml` 的内容不会传进来）。读取配置用 `await self.config.dump()` |
-| `self.bus` | `SdkBusContext` | 宿主状态的 read/watch 门面；没有 publish/emit API |
-| `self.plugins` | `Plugins` | 跨插件调用辅助工具 |
-| `self.system_info` | `SystemInfo` | 宿主系统元数据 |
+## 可以导入的名字 {#imports}
 
-### 常用能力
+| 名字 | 用来做什么 | 在哪一页 |
+| --- | --- | --- |
+| `NekoPluginBase`、`neko_plugin` | 插件类 | [快速开始](./quick-start) |
+| `plugin_entry` | 入口 | [入口与参数](./entries) |
+| `lifecycle`、`timer_interval`、`custom_event`、`on_event`、`quick_action`、`plugin` | 生命周期钩子、定时器、事件、快捷动作、简写形式 | [装饰器](./decorators) |
+| `message`、`hook`、`before_entry`、`after_entry`、`around_entry`、`replace_entry` | 写上不报错，但方法永远不会被调用 | [装饰器](./decorators#accepted-but-never-run) |
+| `PluginRouter` | 把入口分到几个文件里 | [拆成多个文件](./router) |
+| `llm_tool`、`LlmToolMeta`、`LlmToolRegisterResult`、`LlmToolUnregisterResult` | 角色聊天时能调用的工具 | [角色能调用的工具](./tool-calling) |
+| `Ok`、`Err`、`Result`、`unwrap`、`unwrap_or` | 结果 | [结果和错误](#results-and-errors) |
+| `SdkError`、`TransportError` | 错误 | [结果和错误](#results-and-errors) |
+| `PermissionDeniedError`、`SystemPermissionDeniedError`、`PermissionState`、`FakePermissions` | 权限 | [权限](./permissions) |
+| `PushMessageResult` | `push_message()` 返回值的类型 | [消息推送](./push-message) |
+| `ChatCard`、`PluginView`、`CardSubmissionError` | 聊天里的卡片、任务窗口里的视图 | [聊天卡片和视图](./chat-cards) |
+| `ui` | 面板用的 `@ui.context` 和 `@ui.action` | [面板](./hosted-ui) |
+| `service`、`PluginServiceFacade` | 你自己的 Web 服务 | [本地 HTTP 服务](./static-ui#local-http-service) |
+| `MemoryClient`、`MemoryTarget`、`MemorySubject`、`MemoryHit`、`MemorySearchResult`、`MemoryPersona`、`MemoryPersonaSection`、`MemoryPersonaEntry`、`MemoryError` | 记忆 | [记忆](#memory) |
+| `ConversationMessage`、`ReplyOrigin`、`ConversationChange`、`InputSubmission`、`InputSubmittedEvent`、`ReplyDetail`、`ReplyEvent`、`PlaybackDetail`、`InteractionInput`、`InteractionDetail` | 对话记录的类型 | [对话](#conversations) |
+| `OsActivitySnapshot`、`get_os_activity_snapshot` | 用户正在用哪一类程序 | [用户在做什么](#user-activity) |
+| `tr`、`PluginI18n` | 多语言文本 | [多语言文本](#text-in-several-languages) |
+| `PluginConfig`、`PluginStore`、`Plugins`、`SystemInfo`、`PluginMeta`、`EntryKind` | 类型，只在写类型标注时有用。不要自己创建这些对象 | |
+| `PluginSettings`、`SettingsField` | Pydantic 基类，给你自己用 | [设置](./storage#settings) |
+| `get_plugin_logger` | 在插件类以外的代码里写日志：`get_plugin_logger("my_plugin")` | |
 
-`NekoPluginBase` 无需额外设置即可提供日志和配置：
+## `self` 上有什么 {#on-self}
+
+| 成员 | 是什么 | 在哪一页 |
+| --- | --- | --- |
+| `self.plugin_id` | 插件的 id | |
+| `self.logger` | 写插件日志：`self.logger.info("保存了 %s 个文件", count)`。对话原文绝不能写进日志 | |
+| `self.config` | 设置 | [设置](./storage#settings) |
+| `self.store`、`self.db` | 键值存储和 SQLite 数据库 | [设置、数据与文件](./storage#key-value-store) |
+| `self.state` | N.E.K.O 用它保存属性。你只要把属性名列进 `__freezable__` | [冻结后仍保留的状态](./storage#state-kept-across-a-freeze) |
+| `self.data_path()`、`self.cache_path()`、`self.shared_path()`、`self.shared_path_of()` | 存放文件用的路径 | [文件](./storage#files) |
+| `self.plugin_dir`、`self.storage_dir`、`self.runtime_config_path` | 各个文件夹。`self.config_dir` 是 `self.plugin_dir` 的另一个名字 | [文件](./storage#files) |
+| `self.push_message()` | 说一句话，或者显示点什么 | [消息推送](./push-message) |
+| `self.finish()` | 生成入口的返回值：`return await self.finish(...)`。漏了 `return` 就什么都不会发生 | [`finish()` 的投递模式](./push-message#finish-delivery-modes) |
+| `self.report_status()`、`self.run_update()`、`self.export_push()` | 状态、进度和文件 | [状态、进度和文件](#status-progress-and-files) |
+| `self.plugins` | 调用其他插件 | [调用其他插件](#call-another-plugin) |
+| `self.bus` | 对话、推送、调用和画面 | [对话](#conversations)、[消息总线](#message-bus) |
+| `self.register_dynamic_entry()`、`unregister_dynamic_entry()`、`enable_entry()`、`disable_entry()`、`is_entry_enabled()`、`list_entries()` | 运行中添加的入口 | [动态入口](./entries#dynamic-entries-register-at-runtime) |
+| `self.include_router()`、`exclude_router()`、`get_router()`、`list_routers()` | router | [拆成多个文件](./router) |
+| `self.register_llm_tool()`、`unregister_llm_tool()`，两者都有带 `_async` 的版本，以及 `list_llm_tools()` | 运行中添加的工具 | [运行时注册](./tool-calling#register-at-run-time) |
+| `self.register_static_ui()`、`self.get_static_ui_config()` | 你自己的 HTML 页面 | [注册静态页面](./static-ui#register-a-static-page) |
+| `self.service` | 你自己的 Web 服务 | [本地 HTTP 服务](./static-ui#local-http-service) |
+| `self.set_list_actions()`、`register_list_action()`、`clear_list_actions()`、`get_list_actions()` | 插件菜单里的菜单项 | [插件菜单里的操作](#actions-in-the-plugin-menu) |
+| `self.i18n` | 你的翻译 | [多语言文本](#text-in-several-languages) |
+| `self.system_info` | N.E.K.O 和 Python 的信息 | [系统信息](#system-information) |
+| `self.metadata` | 永远是 `{}`。请改用 `await self.config.dump()` | |
+
+自己写 `__init__` 时，先调用 `super().__init__(ctx)`。上面这些成员在那之后才有。
+
+## `self.ctx` 上有什么 {#on-self-ctx}
+
+| 成员 | 是什么 | 在哪一页 |
+| --- | --- | --- |
+| `self.ctx.models.get_client()` | 调用 AI 模型 | [调用 AI 模型](./models) |
+| `self.ctx.images.upload()` | 上传推送要用的图片 | [上传图片](./push-message#image-upload-ctx-images-upload) |
+| `self.ctx.create_card()`、`get_card()`、`create_view()`、`get_view()` | 聊天里的卡片、任务窗口里的视图 | [聊天卡片和视图](./chat-cards) |
+| `self.ctx.reply_tail` | 跟在她某条回复后面的图片 | [回复之后配图](./reply-tail) |
+| `self.ctx.permissions` | 用户允许了什么 | [权限](./permissions#read-the-state-at-run-time) |
+| `self.ctx.call_chain` | 这次调用是经过哪些插件来的 | [谁调用了你](#who-called-you-ctx-call-chain) |
+| `self.ctx.query_memory()` | 文本形式的记忆 | [记忆](#memory) |
+| `self.ctx.config_path` | `plugin.toml` 的路径 | |
+| `push_message`、`finish`、`run_update`、`export_push`、`bus`、`logger`、`plugin_id`、`metadata` | 和 `self` 上的一样。在 [router](./router) 里要用这边的 | |
+
+`self.ctx` 上那些读写配置、查询插件和系统设置的方法，是 `self.config`、`self.plugins` 和 `self.system_info` 的底层形式。请用后面这三个。
+
+要用 `self.ctx`，别用 `__init__` 的参数 `ctx`。那是另一个对象，成员也不一样。`self.ctx` 上没有角色名，也没有 run id，它们随每次调用传进来，在 [`_ctx`](./entries#what-your-entry-receives) 里。
+
+## 结果和错误 {#results-and-errors}
+
+有的调用返回结果对象，有的直接抛出异常。第一次用某个调用之前，先查下面的表。
 
 ```python
-self.logger.info("Processing request: %s", request_id)
-timeout = await self.config.get_int("my_settings.timeout", default=30)
+result = await self.store.get("city")
+if isinstance(result, Err):
+    self.logger.warning("读取失败：%s", result.error)
+    return result
+city = result.value
+
+city = unwrap(result)            # 取出值，出错时抛出那个错误
+city = unwrap_or(result, "京都")  # 取出值，出错时用默认值
 ```
 
-### 回复完成后由插件决定配图
+- `Ok` 的值在 `.value`。`Err` 的错误在 `.error`，一般是 `SdkError`。
+- `if result:` 永远成立，是 `Err` 也一样。请用 `isinstance(result, Err)` 或 `result.is_ok()` 判断。
+- `SdkError` 有 `.code` 和 `.details`，两个都可能是 `None`。`TransportError` 和 `PermissionDeniedError` 都属于 `SdkError`，所以 `except SdkError` 也能接住它们。`CardSubmissionError` 不属于。
+- 返回自己的错误这样写：`return Err(SdkError("要查哪个城市？"))`。入口里抛出异常，效果也是失败，错误文字就是异常的文字。见[返回成功和失败](./entries#returning-success-and-failure)。
 
-`await self.ctx.reply_tail.subscribe("after_reply")` 可以订阅普通文字回复的完成通知。
-`after_reply` 是插件自行声明的 `@plugin_entry(id="after_reply", kind="hook")` 入口，
-收到 `text`、`user_text`、`has_attachments` 和 `_ctx.host_reply`。
-订阅的入口必须是宿主为该插件登记过的入口，且入口 id 不以 `_` 开头。符合条件的有：插件类上的 `@plugin_entry` 方法、列在 `__routers__` 里的 router 的入口（router 类不要配 `prefix`；router 实例的入口 id 已含实例上设好的前缀）、`plugin.toml` 里指向插件类方法的 `[[plugin.entries]]` 条目、用 `register_dynamic_entry()` 添加的入口。只传给 `include_router()` 的 router，以及列在 `__routers__` 里、又带 `prefix` 引入的 router 类，它们的入口不符合条件（见 [PluginRouter](./router)）。宿主只把完成通知分派给符合条件的入口；`subscribe` 不检查这一点，订阅其他入口也会被接受（仍要通过常规的 id 和容量检查），但每次回调都返回 HTTP 404（`detail.code="ENTRY_NOT_REGISTERED"`），不调用插件。
-插件可以按规则、检索或辅助模型自行决定是否配图，无需主聊天模型调用发图工具。
-选好图片后，在入口返回前调用 `self.ctx.reply_tail.register(...)`，由宿主排在原回复末尾。
+### 哪些调用会抛出异常 {#which-calls-raise}
 
-这是显式订阅的后台通知，插件异常或超时不会阻塞正常聊天；被丢弃或打断的回复不触发。
-仅覆盖支持 v1 尾图协议的普通文字聊天。取消订阅使用
-`await self.ctx.reply_tail.unsubscribe("after_reply")`；插件停止时也会清理。
-完整示例、生命周期、容量、超时和投递边界见[原回复尾图接口](/plugin-reply-tail)。
+| 调用 | 要 `await` 吗 | 失败时 |
+| --- | --- | --- |
+| `self.plugins.*` | 要 | 返回 `Err` |
+| `self.store.*`、`self.db.session()`、`self.db.kv.*` | 要 | 返回 `Err` |
+| 数据库会话的 `execute()`、`commit()`、`rollback()` | 要 | 抛出 `sqlite3.Error` |
+| `self.system_info.*` | 要 | 返回 `Err` |
+| `MemoryClient(self.ctx).search()`、`.get_persona()` | 要 | 返回 `Err` |
+| `MemoryTarget.*`、`MemorySubject.*` | 不要 | 抛出 `ValueError` |
+| `self.config.*` | 要 | 抛出 `SdkError` |
+| `self.ctx.models.get_client()` | 要 | 抛出 `SdkError`。之后调用模型时抛出 `openai.APIError` |
+| `self.bus.conversations_v2.*`，以及它的监听器的 `start()` | 要 | 抛出 `RuntimeError` 或 `TimeoutError` |
+| `self.bus.messages`、`events`、`lifecycle`、`frames`、`conversations` 和 `memory` 的 `get()` | 要 | 抛出 `RuntimeError` 或 `TimeoutError` |
+| 消息总线监听器的 `start()` | **不要** | 抛出 `RuntimeError` 或 `TimeoutError`。见[监听变化](#watch-for-changes) |
+| `self.ctx.query_memory()` | 要 | 抛出 `RuntimeError` 或 `TimeoutError` |
+| `self.run_update()`、`self.export_push()` | 要 | 抛出 `RuntimeError`、`TimeoutError`；数据太大或不合要求时抛出 `ValueError` |
+| `self.ctx.images.upload()` | 要 | 抛出 `RuntimeError`、`TimeoutError`；图片太大时抛出 `ValueError`，数据不是图片时抛出 `OSError` |
+| `self.ctx.create_card()`、`create_view()`，以及返回对象的 `update()` 和 `close()` | 要 | 抛出 `CardSubmissionError` |
+| `self.push_message()` | **不要** | 返回 `{"submitted": False, "reason": ...}`。千万别 `await` 它：那样会抛出异常，而消息其实已经发出去了 |
+| `self.finish()` | 要 | 数据和[声明的字段](./entries#controlling-what-the-ai-sees)对不上时抛出 `ValueError` |
+| `self.register_llm_tool_async()`、`unregister_llm_tool_async()` | 要 | 返回带 `ok` 和 `error` 的 dict。只有参数写错或名字已被占用时才抛出异常 |
+| `self.shared_path()`、`self.shared_path_of()` | 不要 | 抛出 `SdkError` |
+| `self.register_static_ui()` | 不要 | 返回 `False` |
+| `self.report_status()` | 不要 | 只写一条日志 |
+| `get_os_activity_snapshot()` | 要 | 返回一份没有数据的快照 |
 
-日志会显示在插件管理器中，并写入宿主管理的日志目录；日志文件位置和轮换策略由宿主负责。运行时配置通过 `await self.ctx.update_own_config(...)` 或 `await self.config.update(...)` 更新。调用后，应在同一进程中主动刷新依赖配置的派生状态。
+参数写错时还可能抛出 `ValueError` 或 `TypeError`。`SdkError` 和 `CardSubmissionError` 同时也是 `RuntimeError`。这些错误大多带有 `code`，用 `getattr(error, "code", None)` 读取。
 
-根据数据形式选择存储方式：
+## 状态、进度和文件 {#status-progress-and-files}
 
-| 需求 | API |
+### `report_status(status)` {#report-status-status}
+
+设置整个插件的状态。其他插件能在 `self.plugins.list()` 里看到。
+
+```python
+self.report_status({"status": "syncing", "files": 12})
+```
+
+每次调用都会换掉整个 dict，所以每次都要带上文字 `status`。不带的话，其他插件看到的是 `unknown`。
+
+### `run_update(...)` {#run-update}
+
+报告当前这次运行的进度。一次运行（run），就是一次由 N.E.K.O 留下记录的入口调用。用户在**开发者中心 > 运行记录**里看得到。
+
+```python
+for index, page in enumerate(pages, start=1):
+    await self.run_update(progress=index / len(pages), step=index, step_total=len(pages))
+    await self._import_page(page)
+```
+
+| 参数（都可以不写） | 限制 |
 | --- | --- |
-| 少量键值状态 | 启用 `[plugin.store]` 后使用 `self.store` |
-| 结构化 SQLite 数据 | 启用 `[plugin.database]` 后使用 `self.db` |
-| 任意持久文件 | `self.data_path(...)` |
-| 可重新生成的文件 | `self.cache_path(...)` |
-| 给别的插件读的文件 | `self.shared_path(...)` |
-| 别的插件发布的文件 | 在 `[plugin.shared]` 里声明后使用 `self.shared_path_of("<plugin_id>", ...)` |
+| `progress` | `0.0` 到 `1.0` 的小数。写 `50` 会被拒绝 |
+| `step`、`step_total` | 整数。`step` 不能大于 `step_total` |
+| `stage` | 128 个字符 |
+| `message` | 512 个字符 |
+| `eta_seconds` | 不能是负数 |
+| `metrics` | 一个 dict |
+| `run_id` | 默认是当前这次运行 |
+| `timeout` | 默认 `5.0` 秒 |
+
+返回一个 dict，有 `ok`、`applied`、`run_id`、`status` 和 `updated_at`。
+
+不是每次调用都算一次运行。`run_update()` 和 `export_push()` 能不能用，要看入口是怎么启动的：
+
+| 谁启动了你的代码 | 这两个方法 |
+| --- | --- |
+| Agent、插件管理器、[聊天工具栏](./decorators#quick-action)，或[你自己的 HTML 页面](./static-ui#call-your-plugin-from-the-page) | 能用 |
+| [面板](./hosted-ui)，或[卡片](./chat-cards)上的按钮 | 抛出 `RuntimeError`（「run not found」） |
+| 定时器、生命周期钩子、聊天工具，或其他插件 | 抛出 `RuntimeError`（「run_id is required」） |
+
+如果一个入口有好几种启动方式，就接住这个错误，不报进度，接着往下做。
+
+### `export_push(...)` {#export-push}
+
+给当前这次运行附上一段文本、一份 JSON 数据或一个文件。用户在这次运行的输出里能找到。Agent 不会读它：要让她知道的事，写进入口的返回值。
 
 ```python
-from plugin.sdk.plugin import unwrap
-
-unwrap(await self.store.set("last_query", "weather"))
-
-async with unwrap(await self.db.session()) as session:
-    await session.execute(
-        "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT)"
-    )
-    await session.commit()
-```
-
-需要翻译插件文本时，在 `plugin.toml` 中配置 `[plugin.i18n]`、添加各语言 JSON 文件，然后使用 `self.i18n.t(...)`：
-
-```python
-message = self.i18n.t("greeting", name="Alice")
-```
-
-`self.i18n.t(...)` 不跟随用户语言：不传 `locale=` 时，依次查插件的 `default_locale`、它的基础语言（例如 `fr-CA` 的 `fr`）、`en`，最后退回 `default` 参数或键名。宿主登记的面向用户的字符串（插件和入口名称、描述、schema 标签、UI 动作标签）请用 `tr("key", default="...")`，由宿主按每个用户的语言解析。
-
-### 方法
-
-#### `report_status(status: dict) -> None`
-
-向宿主进程报告插件状态。
-
-```python
-self.report_status({
-    "status": "processing",
-    "progress": 50,
-    "message": "Halfway done..."
-})
-```
-
-#### `push_message(**kwargs) -> PushMessageResult`
-
-使用 v2 schema 向宿主系统推送消息：`visibility` 决定是否在用户的聊天窗口或 HUD 中显示，`ai_behavior` 独立决定模型是否读取消息或作出回应，`parts` 承载文字、图片和 `ui_action`。
-
-```python
-result = self.push_message(
-    source="my_feature",
-    visibility=["chat"],       # []、["chat"]、["hud"] 或二者
-    ai_behavior="blind",       # "respond"、"read"、"blind"
-    parts=[{"type": "text", "text": "任务已完成"}],
-    priority=5,
+await self.export_push(
+    export_type="text", text=report, label="报告", delivery="silent"
 )
-if not result["submitted"]:
-    self.logger.warning("push failed: %s", result.get("reason"))
-```
-
-返回值只表示本地提交结果（`submitted` / `reason`）。两条轴的完整语义、`parts` 类型、payload 与图片大小限制、`ctx.images.upload()` 以及 v1 字段迁移见[消息推送与结果投递](./push-message)。
-
-#### `data_path(*parts) -> Path`
-
-获取插件 `data/` 目录下的路径。
-
-```python
-db_path = self.data_path("records.db")
-# → <storage-root>/plugins/<plugin_id>/data/records.db
-```
-
-#### `cache_path(*parts) -> Path`
-
-获取插件可清理缓存目录下的路径。
-
-```python
-preview_path = self.cache_path("preview.png")
-# → <storage-root>/plugins/<plugin_id>/cache/preview.png
-```
-
-#### `shared_path(*parts) -> Path`
-
-获取本插件共享目录下的路径，这个目录里的文件是发布给别的插件读的。目录不会自动创建；插件被删除后目录会保留。目录以插件 id 命名；id 里小写字母、数字、`_`、`-` 以外的字符在目录名里会被转义，所以路径请始终从这个方法取。
-
-```python
-cities = self.shared_path("cities.json")
-# → <storage-root>/plugin_shared/<plugin_id>/cities.json
-cities.parent.mkdir(parents=True, exist_ok=True)
-```
-
-#### `shared_path_of(plugin_id, *parts) -> Path`
-
-获取另一个插件共享目录下的路径，用来读取。那个插件的 id 必须写在 `plugin.toml` 的 `[plugin.shared] reads` 里，否则抛 `ValidationError`（`code="shared_not_declared"`）。会跑出共享目录的路径同样会被拒绝（`code="shared_bad_path"`）。
-
-```python
-cities = self.shared_path_of("weather", "cities.json")
-# → <storage-root>/plugin_shared/weather/cities.json
-```
-
-这是插件之间的约定，不是安全边界：插件之间没有沙箱。拿到的文件请只读不写。
-
-#### `register_dynamic_entry(entry_id, handler, ...) -> bool`
-
-在运行时注册入口点（非通过装饰器）。
-
-```python
-async def greet(name: str = "World", **_):
-    return Ok({"msg": f"Hi {name}"})
-
-self.register_dynamic_entry(
-    entry_id="dynamic_greet",
-    handler=greet,
-    name="Dynamic Greet",
-    description="A dynamically registered greeting",
+await self.export_push(
+    export_type="binary", binary_data=png, mime="image/png", label="图表", delivery="silent"
 )
 ```
 
-handler 必须是 `async def` 函数：注册时只检查是否可调用，但调用 handler 不是协程函数的入口会失败，报 `Entry must be 'async def'`。
+每次都要写 `delivery="silent"`。不写的话，只要入口声明了 `llm_result_fields`，这个调用就会抛出 `ValueError`，除非你导出的是包含所有这些字段的 JSON。
 
-#### `unregister_dynamic_entry(entry_id) -> bool`
+| `export_type` | 必须给的参数 |
+| --- | --- |
+| `"text"` | `text` |
+| `"json"` | `json_data` |
+| `"url"` | `url` |
+| `"binary"` | `binary_data`，最多 256 KiB。另外写上 `mime` |
+| `"binary_url"` | `binary_url`。另外写上 `mime` |
 
-移除一个动态注册的入口点。
+可选参数：`label`、`description`、`metadata`、`run_id`、`timeout=5.0`。返回 `{"export_item_id": ...}`。哪些情况下能用，和 [`run_update()`](#run-update) 一样。
 
-#### `list_entries(include_disabled=False) -> list[dict]`
-
-列出所有入口点（静态 + 动态）。
-
-#### `enable_entry(entry_id) / disable_entry(entry_id) -> bool`
-
-在运行时启用或禁用动态入口点。
-
-#### `register_static_ui(directory, *, index_file, cache_control) -> bool`
-
-为本插件注册一个静态 Web UI 目录。
+## 调用其他插件 {#call-another-plugin}
 
 ```python
-self.register_static_ui("static")  # 提供 <plugin_dir>/static/index.html 服务
+result = await self.plugins.call_entry("weather:forecast", {"city": "京都"}, timeout=20)
+if isinstance(result, Err):
+    self.logger.warning("天气插件调用失败：%s", result.error.code)
+    return Err(SdkError("天气插件没有回应"))
+forecast = result.value
 ```
 
-入口 URL（`/plugin/{plugin_id}/ui` 和 `/plugin/{plugin_id}/ui/`）一律返回 `no-store`。其他文件（包括直接请求 `/plugin/{plugin_id}/ui/index.html`）默认 `cache_control="no-cache"`：浏览器每次使用前都会向宿主确认，文件没变时宿主回 `304 Not Modified`（ETag / Last-Modified 由文件修改时间和大小生成），插件更新后下次打开即生效。（如果替换后的文件大小和修改时间都与旧文件相同，例如解压工具保留了原时间戳，ETag 不会变，客户端仍可能收到 `304`；这时请更新文件的修改时间或改用新文件名。）显式传入的 `cache_control` 原样下发。
+这些方法都是 `async`，都返回 [`Result`](#results-and-errors)。
 
-#### `include_router(router, *, prefix) -> None`
+| 方法 | `Ok` 里的值 |
+| --- | --- |
+| `call_entry("plugin:entry", params=None, timeout=10.0)` | 那个入口返回的内容 |
+| `call_entry_json("plugin:entry", args=None, timeout=10.0)` | 同上，但内容既不是 dict 也不是 `None` 时给 `Err` |
+| `call_event("plugin:event_type:event_id", params=None, timeout=10.0)`、`call_event_json(...)` | 同上，调用的是[自定义事件](./decorators#custom-event) |
+| `call(plugin_id=, event_type=, event_id=, params=None, timeout=10.0)` | 同上，三个部分分开写 |
+| `list(timeout=5.0)` | 一组 dict：`plugin_id`、`name`、`description`、`version`、`sdk_version`、`status` |
+| `list_ids(timeout=5.0)` | 一组 id |
+| `get(plugin_id, timeout=5.0)` | 某个插件的 dict，没有就是 `None` |
+| `exists(plugin_id, timeout=5.0)` | 插件装了就是 `True`，但它可能是关着的 |
+| `require(plugin_id, timeout=5.0)` | 插件的 dict，没装时是 `Err` |
 
-挂载一个 `PluginRouter`，用于组织大型或按功能拆分的普通 Plugin。
+`timeout` 要写成关键字参数。
 
-还要把每个 router 类列进插件类属性 `__routers__`：宿主的静态入口扫描只读这个列表（见 [PluginRouter](./router)）。列进去的 router 类不要再配 `prefix`，否则列表里的 ID 调不通（见[带前缀的 Router](./router#prefixed-routers)）。相关方法还有 `exclude_router(router_or_name) -> bool`、`get_router(name)` 和 `list_routers()`。Router 不能作为 manifest 的 `[plugin].entry`。`on_mount` / `on_unmount` 不会被宿主调用，不要覆盖它们。
+- **拿到的值。** 对方入口返回 `Ok(data)`，你拿到的就是 `data`。对方返回 `self.finish(data=...)`，你拿到的是外面那一整层，数据在 `result.value["data"]`。
+- **时间。** 不管你写多少，一次调用最多 60 秒。在入口里调用时，你自己的入口超时了，它也跟着结束。更久的活，让对方入口先返回，做完再报告。
+- **待命。** [按需启动](./runtime-model#start-on-demand)的插件，会因为这次调用而启动。
+- **插件是开是关。** `require_enabled()` 不管用，`list()` 和 `list_ids()` 的 `enabled=` 参数也不管用：N.E.K.O 不会告诉你某个插件是开着还是关着。直接调用，再处理错误。
 
-#### Hosted/静态 UI 与列表操作
+| `result.error.code` | 含义 |
+| --- | --- |
+| `PLUGIN_NOT_FOUND` | 插件没装，或者关着 |
+| `PLUGIN_NOT_READY`、`PLUGIN_UNAVAILABLE` | 插件崩溃了、正要冻结，或者在调用途中停了。过一会儿再试 |
+| `PLUGIN_EXECUTION_FAILED` | 入口返回了 `Err`、抛了异常，或者根本不存在。原因写在错误文字里。对方自己设的 `code` 不会传过来 |
+| `PLUGIN_OUTPUT_SCHEMA_VIOLATION` | 结果不符合[输出契约](./entries#output-contract) |
+| `DEADLINE_EXCEEDED` | 超时 |
+| `BUSY` | 同一时间的调用太多 |
+| `CALL_DEPTH_EXCEEDED` | 插件调插件，一层套一层超过了 16 层。多半是几个插件在互相绕圈调用 |
+| `PLUGIN_PERMISSION_DENIED` | 用户拒绝了某项[权限](./permissions#handle-a-refusal) |
+| `None` | 是你的调用写错了：引用不是 `plugin:entry` 这种形式，`timeout` 不大于 0，或者 `_json` 调用拿到的不是 dict |
+| 其他错误码 | 调用没有送到 |
 
-Hosted TSX 使用导出的 `ui` namespace 和 manifest surface，详见 [Hosted UI](./hosted-ui)。旧式静态 UI 使用 `register_static_ui(...)`。列表行操作使用 `set_list_actions(...)`、`register_list_action(...)`、`clear_list_actions()` 和 `get_list_actions()` 管理。
-
-#### LLM 工具方法
-
-`register_llm_tool(...)`、`unregister_llm_tool(name)` 和 `list_llm_tools()` 是 `@llm_tool` 的命令式对应接口。它们注册对话期工具，不是用户插件 Agent 入口。同步调用发出去就不管；`await register_llm_tool_async(...)` 和 `await unregister_llm_tool_async(name)` 返回 `main_server` 的真实答复（`ok`、各 role 的结果、`error`），并让插件本地登记与之保持一致。详见 [LLM Tool Calling](./tool-calling)。
-
-#### `run_update(**kwargs) -> object`（异步）
-
-在长时间运行的操作期间向宿主发送更新。
-
-#### `export_push(**kwargs) -> object`（异步）
-
-向宿主推送导出数据。
-
-#### `finish(**kwargs) -> Any`（异步）
-
-向宿主发送任务完成信号。
-
-### 回复控制
-
-`finish()` 通过 `delivery` 参数（`"proactive"` 默认 / `"passive"` / `"silent"`）控制插件结果是否进入主 AI 上下文、是否立即触发角色说话。`reply=True/False` 是已弃用的布尔别名。`delivery` 在 Agent 直达调用入口时生效。入口由 task agent 调用时，结果回给 task agent，怎么告诉用户按那件事自己的设置。
-
-```python
-# 正常：角色会播报结果
-return await self.finish(data={"summary": "完成"})
-
-# 静默：结果会记录但角色不说话
-return await self.finish(data={"summary": "完成"}, delivery="silent")
-```
-
-三种模式的区别、`result_kind` 结果语义，以及 `{MASTER_NAME}` / `{LANLAN_NAME}` 角色占位符见[消息推送与结果投递](./push-message)。
-
-### LLM 结果字段过滤
-
-通过 `@plugin_entry` 装饰器（静态入口）或 `register_dynamic_entry()`（动态入口）的 `llm_result_fields` 参数，控制模型能看到结果中的哪些字段：直达调用时是主 LLM，由 task agent 调用时是那个 task agent。未列出的字段不会出现在提示中，但仍保留在 Run 的结果里。入口没有声明字段时模型看到什么，见[入口与参数](./entries)的「Agent 怎么调用入口」一节。
-
-```python
-# 静态入口
-@plugin_entry(llm_result_fields=["summary"])
-async def search(self, query: str):
-    return await self.finish(data={"summary": "找到3条结果", "raw_results": [...]})
-
-# 动态入口
-self.register_dynamic_entry(
-    entry_id="my-tool",
-    handler=handler,
-    llm_result_fields=["summary"],
-)
-```
-
-### 输出契约
-
-`@plugin_entry` 或 `register_dynamic_entry()` 的 `output_schema` 声明返回值的 JSON Schema。和入参对称：静态入口的返回注解是 Pydantic 模型时会自动推导，运行时由模型校验返回的数据（和 `params` 一样）；显式写的 `output_schema` 字典（动态入口都是这种）只发布、不校验（和 `input_schema` 一样）。默认不符合时只在插件日志里告警（有限流）；`strict_output=True` 时调用失败，错误码 `PLUGIN_OUTPUT_SCHEMA_VIOLATION`。日志和错误里只有字段路径和错误类型。详见[入口与参数](./entries)的「输出契约」一节。
-
-```python
-self.register_dynamic_entry(
-    entry_id="my-tool-described",
-    handler=handler,
-    output_schema={"type": "object", "required": ["summary"]},  # 只发布，不校验
-)
-```
-
----
-
-## Result 类型：Ok / Err
-
-SDK 使用受 Rust 启发的 Result 类型进行错误处理，而非异常。
-
-```python
-from plugin.sdk.plugin import Ok, Err, unwrap, unwrap_or
-
-# 返回成功
-return Ok({"data": result})
-
-# 返回错误
-return Err(SdkError("something went wrong"))
-
-# 使用结果
-result = await self.plugins.call_entry("other:do_stuff")
-if isinstance(result, Ok):
-    data = result.value
-else:
-    error = result.error
-    self.logger.error(f"Call failed: {error}")
-
-# 辅助函数
-value = unwrap(result)           # 如果是 Err 则抛出异常
-value = unwrap_or(result, None)  # 如果是 Err 则返回默认值
-```
-
----
-
-## Plugins（跨插件调用）
-
-通过 `self.plugins` 访问。
-
-```python
-# 列出所有插件
-result = await self.plugins.list()
-
-# 仅列出已启用的插件
-result = await self.plugins.list(enabled=True)
-
-# 获取插件 ID 列表
-result = await self.plugins.list_ids()
-
-# 检查插件是否存在
-result = await self.plugins.exists("other_plugin")
-
-# 调用另一个插件的入口点
-result = await self.plugins.call_entry("other_plugin:do_work", {"key": "value"})
-
-# 调用并确保返回 JSON 对象
-result = await self.plugins.call_entry_json("other_plugin:get_data")
-
-# 要求某个插件存在且已启用
-result = await self.plugins.require_enabled("dependency_plugin")
-```
-
-所有方法返回 `Result` 类型 — 在使用 `.value` 之前，请先用 `isinstance(result, Ok)` 检查。
-
-### 谁调了你：`ctx.call_chain`
-
-`self.ctx.call_chain` 是当前这次调用「从哪来」的只读视图。它由宿主按自己的记录生成；插件只能读，改了也不影响宿主。
+### 谁调用了你：`ctx.call_chain` {#who-called-you-ctx-call-chain}
 
 ```python
 chain = self.ctx.call_chain
-chain.callers        # 一路调到这里的插件 id，根在前；宿主直接调你时是 ()
+chain.callers        # 一路调用到这里的插件 id，最先发起的排在最前。没有就是 ()
 chain.origin.kind    # "run"、"chat_tool"、"chat_hook"、"ui_action"、"plugin_self" 或 "system"
-chain.origin.ref     # run id 这类编号，不含消息原文
-chain.hops           # 每一步 (plugin_id, event_type, event_id)
-chain.rights         # 链上每个插件都被用户确认过的权限
-chain.rights_known   # 宿主没给出时为 False（见下）
-chain.allows("plugin_sdk.main_agent.memory:read")
+chain.origin.ref     # 一个 id，比如 run id，也可能是 None
+chain.depth          # 你前面有几步
+for hop in chain.hops:  # 每一步。最后一步是你的插件
+    self.logger.info("%s %s", hop.plugin_id, hop.event_id)
 ```
 
-- 永远不是 `None`。不在调用里（定时器、入口返回后还在跑的后台任务）时，它是只含你自己的链，`rights_known=False`。
-- `rights` 里是权限 id，例如 `plugin_sdk.main_agent.memory:read`。在一个版本内它同时带着旧名字（`memory.read`、`conversations.read`、`messages.push`），`allows()` 两种写法都接受。
-- `allows()` 只是参考。权限未知时它一律回答 `False`，所以「没有」和「不知道」读出来都是 `False`，要区分就看 `rights_known`。每次使用由宿主自己判定：这里是 `False` 不代表宿主一定拒绝，是 `True` 也只是投递那一刻的快照。
-- 交给裸 `threading.Thread`、自建线程池，或交给带自建 executor 的 `loop.run_in_executor` 的工作会丢掉调用上下文，宿主会把这些请求当成插件自发的。`asyncio.to_thread` 会保留；自己开线程时，用 `contextvars.copy_context().run(...)` 包住要做的事。
-- `loop.run_in_executor(None, ...)` 也会保留，但只限插件运行时执行你代码的那个事件循环：运行时把它的默认 executor 换成了会复制上下文的版本。在自己新建的事件循环上，或者换掉默认 executor 之后，就会丢掉上下文。`neko-plugin check` 分辨不出 `run_in_executor(None, ...)` 跑在哪个事件循环上，所以不把这个调用列为盲区，改为列出 `asyncio.new_event_loop`、`asyncio.Runner` 和 `set_default_executor`。其他自己弄出事件循环的写法（比如在你的代码里调用 `asyncio.run`）不会列出。
-- 它和旧的 `plugin.sdk.shared.runtime.call_chain`（只在一个插件进程内部记调用）是两回事。
+- 它不会是 `None`。不在调用里的时候（比如在定时器里），链上只有你自己的插件。
+- `chain.allows("plugin_sdk.main_agent.memory:read")` 告诉你链上是不是每个插件都有这项[权限](./permissions)。它只供参考，不是最终判定。什么都查不到时它也是 `False`，这时 `chain.rights_known` 是 `False`。
+- `asyncio.to_thread` 会带上调用链。自己开的线程或执行器会丢掉它，之后的请求就只算你这个插件发的。想保留的话，在入口里先 `context = contextvars.copy_context()`，再用 `threading.Thread(target=context.run, args=(work,))` 开线程。
+- 调用结束，链也就结束了。入口返回以后还在跑的后台任务，只看得到你自己的插件。
 
-宿主会记录插件互调和能力使用，用于审计（只记编号和能力名，不记参数、返回值和消息原文）。设计见 [`docs/design/plugin-call-chain.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/plugin-call-chain.md)。
+## 记忆 {#memory}
 
----
+记忆是用户的隐私。先在 [`[permissions]`](./permissions) 里声明 `plugin_sdk.main_agent.memory:read`，读到的内容绝不能写进日志。
 
-## PluginStore（持久化存储）
+| 你想要 | 用什么 |
+| --- | --- |
+| 关于某个话题她记得什么，拿到一个列表 | `MemoryClient(self.ctx).search()` |
+| 同样的内容，拿到能直接放进提示词的文本 | `self.ctx.query_memory()` |
+| 用户最近一小时说过的话 | `self.bus.memory.get()` |
 
-通过 `self.store` 访问（由宿主在插件构造时预先创建并注入，无需自己实例化）。`plugin.toml` 里没有 `[plugin.store]` 且 `enabled = true` 时它是关闭的：关闭时 `set()` 不保存任何内容，`get()` 返回默认值。
-
-`PluginStore` 的所有方法都返回 `Result`，需用 `unwrap_or(...)` 解包。
+```toml
+# plugin.toml
+[permissions.ask]
+"plugin_sdk.main_agent.memory:read" = { reason = "查一查你以前跟她说过什么" }
+```
 
 ```python
-unwrap_or(await self.store.set("key", {"count": 42}), None)
-value = unwrap_or(await self.store.get("key"), None)  # → {"count": 42}
+from plugin.sdk.plugin import (
+    Err,
+    MemoryClient,
+    MemoryTarget,
+    NekoPluginBase,
+    Ok,
+    SdkError,
+    neko_plugin,
+    plugin_entry,
+)
+
+
+@neko_plugin
+class RecallPlugin(NekoPluginBase):
+    @plugin_entry(
+        id="recall",
+        description="查一查角色记得哪些和某个话题有关的事。",
+        llm_result_fields=["memories"],
+    )
+    async def recall(self, topic: str, _ctx: dict | None = None, **_):
+        character = (_ctx or {}).get("lanlan_name")
+        if not character:
+            return Err(SdkError("只有角色来问的时候才能用"))
+        found = await MemoryClient(self.ctx).search(
+            target=MemoryTarget.private(character),
+            query=topic,
+        )
+        if isinstance(found, Err):
+            return found
+        memories = "\n".join(hit.text for hit in found.value.items)
+        return Ok({"memories": memories or "什么都没找到。"})
 ```
 
----
+### `MemoryClient` {#memoryclient}
 
-## SystemInfo
+`await search(*, target, query=None, time=None, language=None, budget_ms=None, timeout=5.0)`
 
-通过 `self.system_info` 访问。这些方法都返回 `Result`，需用 `unwrap_or(...)` 解包。
+- `query` 和 `time` 给一个或两个都给。`time` 可以是年、月、日、小时，也可以是一段时间：`"2026"`、`"2026-05"`、`"2026-05-01"`、`"2026-05-01T14"`、`"2026-05-01/2026-05-07"`。`time` 认不出来时只按 `query` 查；这时要是没给 `query`，得到的就是空列表。
+- `budget_ms` 限制搜索能花多少时间。时间用完，就只有关键词搜索的结果。
+- `language` 是 `"en"` 这样的语言代码。不写就用角色的语言。
+- `Ok` 里是 `MemorySearchResult`，有 `items`、`candidates_total` 和 `elapsed_ms`。每一项是一个 `MemoryHit`，有 `id`、`text`、`kind`、`entity`、`subject`、`retrieval_score`、`created_at`、`event_start_at` 和 `event_end_at`。
+
+`await get_persona(*, target, timeout=5.0)`
+
+- `Ok` 里是 `MemoryPersona`：`sections` 里的每一节有 `entity` 和 `entries`，`entries` 里的每一条有 `id`、`text`、`source`、`protected` 和 `suppressed`。
+- 只支持 `private` 目标。
+
+| 目标 | 记忆范围 |
+| --- | --- |
+| `MemoryTarget.private(character)` | 角色和用户之间 |
+| `MemoryTarget.scoped(character, [subject, ...])` | 群聊里的一到八个对象：`MemorySubject.group_chat(platform, conversation_id)`、`MemorySubject.participant(platform, actor_id)`、`MemorySubject.group_participant(platform, conversation_id, actor_id)` |
+
+| `error.code` | 含义 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 参数写错，或者 `query` 和 `time` 都没给 |
+| `CAPABILITY_UNAVAILABLE` | 做不到，比如对群聊调用 `get_persona()` |
+| `MEMORY_NOT_READY`、`MEMORY_UNAVAILABLE` | 记忆还在启动，或者没在运行 |
+| `MEMORY_TIMEOUT` | 超时 |
+| `BUSY` | 同时查记忆的请求太多 |
+| `PLUGIN_PERMISSION_DENIED` | 用户拒绝了。见[处理拒绝](./permissions#handle-a-refusal) |
+| `MEMORY_REQUEST_TOO_LARGE`、`MEMORY_RESPONSE_TOO_LARGE` | 超过 1 MiB |
+| 其他 `MEMORY_` 开头的错误码 | 读取失败 |
+
+### `query_memory` {#query-memory}
 
 ```python
-config = unwrap_or(await self.system_info.get_system_config(), {})
-settings = unwrap_or(await self.system_info.get_server_settings(), {})
-python_env = unwrap_or(await self.system_info.get_python_env(), {})
+answer = await self.ctx.query_memory(character, "喜欢吃什么", timeout=5.0)
+text = answer["result"]
 ```
 
----
+第一个参数是角色的名字，虽然 SDK 里叫它 `bucket_id`。`text` 是一份编号列表，语言和角色提示词一致；没有相关内容时是 `""`。错误带有 `code`，比如 `MEMORY_QUERY_NOT_READY` 或 `MEMORY_QUERY_UNAVAILABLE`。
 
-## PluginContext (ctx)
-
-`ctx` 对象在构造时由宿主注入。
-
-| 属性 | 类型 | 说明 |
-|------|------|------|
-| `ctx.plugin_id` | `str` | 插件标识符 |
-| `ctx.config_path` | `Path` | `plugin.toml` 的路径 |
-| `ctx.logger` | `Logger` | 日志记录器实例 |
-| `ctx.bus` | `SdkBusContext` | 宿主状态的 read/watch 门面 |
-| `ctx.metadata` | `dict` | 传给 `__init__` 的原始 `ctx` 没有 `metadata` 属性（读取会抛 `AttributeError`）；包装后的 `self.ctx.metadata` 返回 `{}`。读取配置用 `await self.config.dump()` |
-
-### Bus 与 Memory
-
-在异步入口中，先 `await get()`，再使用本地列表操作：
+### 用户最近说的话 {#recent-words-of-the-user}
 
 ```python
-events = await self.bus.events.get(plugin_id=self.plugin_id, max_count=50)
-recent = events.filter(priority_min=1).sort(by="timestamp", reverse=True).limit(20)
-
-records = await self.bus.memory.get(bucket_id="default", limit=20)
+records = await self.bus.memory.get(bucket_id=character, limit=20)
+words = [record.payload["content"] for record in records]
 ```
 
-列表接口为 `filter` / `where`、`sort`、`limit`、`watch`。可调用形式 `filter(predicate)`、`where(predicate)` 和 `sort(key=...)` 仅处理本地快照；可重放的 watcher 链必须使用结构化 `filter(field=value, ...)` 与 `sort(by=...)`。只有 `messages`、`events`、`lifecycle` 支持 `watch()`；`conversations`、`memory` 与 `frames` 是只读快照。watcher 仅接受 `add`、`del`、`change`。
+- `bucket_id` 是某个角色的名字，写 `"default"` 就是所有角色。
+- 每个 `bucket_id` 都保留过去一小时里最近的 200 次输入，打字和说话都算。你拿到的是其中最新的 `limit` 条，最新的排在最后。N.E.K.O 一关，就全部清空。
+- 一条记录只有 `payload`，它是一个 dict，有 `content`、`lanlan`（角色）、`is_voice`、`_ts`（Unix 时间）、`event_id`、`type` 和 `source`。
 
-【访问范围】这几个 store 是共享的，读取不按插件做权限隔离：任何已启用的插件都能读 `conversations` 和 `frames`，包括来自用户、以及来自别的插件的轮次与画面。这不会扩大宿主**已经发给模型**的内容——会话没发过的帧不会出现在这里——但确实扩大了**谁能看到**：从模型服务方扩大到用户启用的每一个插件。安装一个插件就等于授予它这份可见性；你的插件如果读这两条总线，请在自己的说明里写明。
+这不是她的长期记忆。想在来新消息时做点什么，用[对话](#conversations)。
 
-`bus.memory` 保存的是有容量上限、只驻留内存的近期用户话语事件（TTL 为一小时），与角色持久化的事实、反思和人格相互独立。`ctx.query_memory(...)` 对角色的私聊记忆执行与内置 `recall_memory` 工具相同的混合召回，返回 `{"result": text}`；`text` 是按角色提示词语言渲染、带编号并受 token 预算限制的命中列表，没有相关记忆时为空字符串。
+## 对话 {#conversations}
 
-### Frames
+`self.bus.conversations_v2` 能读到双方说了什么，有新内容时也会通知你。先声明 `plugin_sdk.main_agent.conversations:read`。用户没在用你的插件时，监听器也在运行，所以要写 `background = true`：
 
-`bus.frames` 保存宿主已经推送给模型提供方的最近几帧画面——就是提供方实际收到的那份字节。
+```toml
+[permissions.ask."plugin_sdk.main_agent.conversations:read"]
+reason = "数一数你发了多少条消息"
+background = true
+background_reason = "消息是你聊天时来的，那时你并没有在用这个插件"
+```
+
+```python
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, neko_plugin, plugin_entry
+
+
+@neko_plugin
+class MessageCounterPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.count = 0
+        self._watcher = None
+
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        watcher = self.bus.conversations_v2.watch(role="user")
+
+        @watcher.subscribe(on="record")
+        async def on_message(message):
+            self.count += 1
+
+        await watcher.start()
+        self._watcher = watcher
+
+    @lifecycle(id="shutdown")
+    async def shutdown(self, **_):
+        if self._watcher is not None:
+            await self._watcher.stop()
+
+    @plugin_entry(
+        id="message_count",
+        description="说出插件启动以来用户发了多少条消息。",
+        llm_result_fields=["count"],
+    )
+    async def message_count(self, **_):
+        return Ok({"count": self.count})
+```
+
+### 读消息 {#read-messages}
+
+只能读到 N.E.K.O 这次启动以来的消息。
+
+| 方法 | 返回 |
+| --- | --- |
+| `await get(*, character=None, role=None, kind=None, input_source=None, origin_kind=None, max_count=50, order="asc", since_ts=None, timeout=5.0)` | 一组 `ConversationMessage`，最多 1000 条。`order="desc"` 把最新的排在最前 |
+| `await get_message(message_id, *, timeout=5.0)` | 一条消息，或 `None` |
+| `await get_reply(reply_id, *, timeout=5.0)` | 一个 `ReplyDetail`，或 `None`。大约保留 10 分钟 |
+| `await get_interaction(input_id, *, timeout=5.0)` | 一个 `InteractionDetail`，有 `input` 和 `replies`：用户的一次输入，和对它的回复。也可能是 `None`。大约保留 10 分钟 |
+
+`ConversationMessage` 有这些字段：
+
+| 字段 | 值 |
+| --- | --- |
+| `id` | 消息的 id |
+| `character` | 角色的名字 |
+| `role` | `"user"`、`"assistant"`、`"instruction"`（让她开口的隐藏文本）或 `"unknown"` |
+| `kind` | 比如 `"user_message"`、`"assistant_message"`、`"proactive_reply"`、`"proactive_instruction"` |
+| `text` | 文字，或 `None` |
+| `input_source` | 用户的消息是 `"text"` 或 `"voice"`，其他都是 `"unknown"` |
+| `input_id`、`reply_id` | 把一次输入和它的回复对上。可能是 `None` |
+| `origin` | 一条回复是怎么来的：`kind`、`is_proactive`、`plugin_id`、`task_id`。也可能是 `None` |
+| `observed_at`、`occurred_at` | Unix 时间，单位是秒。`occurred_at` 可能是 `None` |
+
+### 跟踪新消息 {#follow-new-messages}
+
+`watch(*, character=None, role=None, kind=None, input_source=None, origin_kind=None, view_limit=None)` 返回一个监听器（watcher）。先挂好回调，再 `await watcher.start()`。用完后 `await watcher.stop()`。
+
+| `subscribe(on=...)` | 什么时候 | 回调收到 |
+| --- | --- | --- |
+| `"record"` | 来了一条新消息 | `ConversationMessage` |
+| `"message.updated"` | 一条消息被更正 | `ConversationMessage` |
+| `"change"` | 开始时来一次，之后最近的消息一有变化就来（看最近多少条由 `view_limit` 定，默认 50） | `ConversationChange`，有 `current`、`added`、`updated`、`removed`，以及 `reason`：`"initial"` 或 `"update"` |
+| `"input.submitted"` | 用户发了东西，她还没回答 | `InputSubmittedEvent`。它的 `submission` 有 `id`、`character`、`text`、`input_source`、`observed_at` |
+| `"reply.started"`、`"reply.updated"`、`"reply.closed"` | 她的回复开始、变化、结束 | `ReplyEvent`。它的 `reply` 是 `ReplyDetail`，有 `id`、`input_id`、`text`、`text_state`、`close_reason`、`playbacks` 等 |
+| `"playback.started"`、`"playback.stopped"` | 她开始出声、停止出声 | `PlaybackDetail`，有 `reply_id`、`state`、`stop_reason` 等 |
+
+- 回调可以是 `def`，也可以是 `async def`。里面抛出的异常会写进日志，监听器不会因此结束。
+- 同一个回调会逐个处理事件。处理得太慢，等得最久的事件会被丢掉，丢了多少看 `watcher.dropped`。
+- `start()` 之后再 `subscribe()` 会抛出 `RuntimeError`。过滤条件和事件对不上会抛出 `ValueError`，比如 `role="user"` 配 `"reply.started"`。
+- 插件停了或冻结了，就什么都收不到。
+
+## 消息总线 {#message-bus}
+
+`self.bus` 还能让你看到 N.E.K.O 其他部分在做什么。它只能读和监听。要发东西，用 [`push_message`](./push-message) 或[调用其他插件](#call-another-plugin)。
+
+| `self.bus.` | 里面是什么 | 记录的字段（`type`、`timestamp` 和 `plugin_id` 之外） |
+| --- | --- | --- |
+| `messages` | 各个插件用 `push_message` 发出的内容 | `content`（文字部分，或 `None`）、`source`、`priority`、`metadata`、`message_id` |
+| `events` | Agent、插件管理器、聊天工具栏或 HTML 页面对入口的调用。面板和其他插件的调用不在里面。`type` 是 `"plugin_triggered"` | `entry_id`、`args`、`event_id` |
+| `lifecycle` | 插件的启动和停止。`type` 比如 `"plugin_started"`、`"plugin_stopped"`、`"plugin_idle_frozen"` 或 `"plugin_deleted"` | `lifecycle_id` |
+| `frames` | 最近发给 AI 模型的几张画面 | 见[画面](#frames) |
+| `conversations` | [对话](#conversations)的旧形式 | 请用 `conversations_v2` |
+
+```python
+records = await self.bus.lifecycle.get(max_count=50)
+started = records.filter(type="plugin_started").sort(by="timestamp", reverse=True).limit(10)
+names = [record.plugin_id for record in started]
+```
+
+`await get(plugin_id=None, max_count=50, since_ts=None, timeout=5.0)` 返回一个列表，里面是最新的记录，最多 1000 条。记录的顺序和参数有关，在意顺序就用 `sort()`。N.E.K.O 一关，就全部清空。列表上可以用这些：
+
+- `filter(type=..., plugin_id=..., source=..., kind=..., priority_min=..., since_ts=..., until_ts=...)`。时间是 Unix 时间，单位是秒。前四个加上 `_re` 就是正则表达式，比如 `type_re="^plugin_st"`。`content_re` 在内容里找。
+- 别的条件用 `filter(function)` 或 `where(function)`
+- `sort(by="timestamp", reverse=True)`、`limit(10)`、`count()`、`dump()`、`for record in records`、`records[0]`
+
+`messages`、`events`、`lifecycle` 和 `frames` 不需要权限，任何插件都能读。里面可能有隐私内容。你的插件如果要读它们，请在插件描述里说明。
+
+### 监听变化 {#watch-for-changes}
+
+只有 `messages`、`events` 和 `lifecycle` 能监听。
+
+```python
+import asyncio
+
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, neko_plugin, plugin_entry
+
+
+@neko_plugin
+class StartLogPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.started = []
+        self._watcher = None
+
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        records = await self.bus.lifecycle.get(max_count=50)
+        watcher = records.filter(type="plugin_started").watch()
+
+        @watcher.subscribe(on="add")
+        def on_started(delta):
+            self.started.extend(record.plugin_id for record in delta.added)
+
+        await asyncio.to_thread(watcher.start)
+        self._watcher = watcher
+
+    @lifecycle(id="shutdown")
+    async def shutdown(self, **_):
+        if self._watcher is not None:
+            await asyncio.to_thread(self._watcher.stop)
+
+    @plugin_entry(
+        id="started_plugins",
+        description="列出在这个插件之后启动的插件。",
+        llm_result_fields=["plugins"],
+    )
+    async def started_plugins(self, **_):
+        return Ok({"plugins": ", ".join(self.started) or "没有"})
+```
+
+- **`start()` 和 `stop()` 是阻塞调用。** 一律用 `asyncio.to_thread` 运行。在 `async def` 里直接调用 `start()` 会抛出 `RuntimeError`。
+- 列表只能用 `get()`、带上面那些参数的 `filter()`、`sort(by=...)` 和 `limit()` 拼出来。用过 `filter(function)`、`where(...)` 或 `sort(key=...)` 之后，`watch()` 会抛出 `TypeError`。
+- `on` 是 `"add"`、`"del"` 或 `"change"`。`"change"` 表示前两种都算。
+- 回调必须是普通函数。写成 `async def` 的话，没有代码会去 `await` 它，等于没写。回调跑在事件循环上，要写得短。里面的异常会直接消失，日志里也没有。
+- `delta.added` 是新增的记录，`delta.current` 是整个列表。
+
+### 画面 {#frames}
+
+`self.bus.frames` 保留 AI 模型最近收到的几张画面，默认 4 张。你没法要求它再截一张新的。
 
 ```python
 frames = await self.bus.frames.get(max_count=4)
 latest = frames.sort(by="timestamp", reverse=True).limit(1)
 ```
 
-插件无法要求截图。被会话自身的节流或投递模式栅栏丢掉的那一帧压根没有发给提供方，因此也不会出现在这里。
+| 字段 | 值 |
+| --- | --- |
+| `frame_id` | 画面的 id。用它跳过看过的画面 |
+| `image_base64`、`mime` | 图片，一般是 JPEG |
+| `source` | `screen`、`camera`、`user`、`plugin`、`callback`、`proactive` 或 `unknown` |
+| `captured_at` | Unix 时间，单位是秒 |
+| `lanlan_name`、`turn_id`、`generation` | 哪个角色，以及在对话的哪个位置发出的 |
+| `metadata` | 画面由工具返回时，是 `{"tool_name": ...}` |
 
-**它不是日志，也不是队列。** 帧在四个位置被有意丢弃：message plane 的 PUB 套接字对慢订阅方和到达高水位时都会丢包；宿主侧的发布是非阻塞的；发送队列有上限，一旦落后就直接拒收新帧；store 本身只保留个位数（`NEKO_MESSAGE_PLANE_FRAMES_STORE_MAXLEN`，取值被夹在 2-8，默认 4）。轮询"每一帧"，或者认为读到过一次的帧还在，都会出错。
+- 哪一张都可能缺。别指望每张都能看到，也别指望看过的下次还在。
+- 文字聊天里，用户分享的东西来源都是 `user`：屏幕、摄像头和发来的图片。语音聊天会分清 `screen` 和 `camera`。
+- `plugin` 表示图片是某个插件交给模型的，不代表用户正在看它。
 
-每条记录带有 `image_base64`（只有一份，不存在可读的裸字节副本）、`mime`、`source`、`captured_at`、`turn_id`、`generation`、`frame_id` 和 `metadata`。`source` 是宿主给这一帧归的通道：`screen`、`camera`、`plugin`、`callback`、`proactive`、`user`，以及这一轮被重排后宿主已经说不准时的 `unknown`。`screen` 和 `camera` 只在语音路径上区分这两条实时通道；文字模式下用户分享的每一帧——共享的屏幕、相机截图、拖进来的照片——都走同一条不区分来源的队列，因此一律报作 `user`。想在两种模式下都拿到「用户给角色看的东西」，请按 `user` 过滤。请按 `frame_id` 去重：`generation` 只为常驻画面排序，一次性提示图不会让它前进，所以两条记录可能共用同一个值。
+## 多语言文本 {#text-in-several-languages}
 
-工具返回的图片也在这条总线上——前提是携带它们的那次后继请求已经得到应答。这类帧的 `source` 为 `"plugin"`，`metadata` 为 `{"tool_name": "..."}`。工具最多可以返回 2 MiB base64；超过投递预算（500 KiB）的部分由宿主按模型画面的同一套 profile 重新编码（JPEG，最大 1280×720），使其落在 message plane 的记录上限之内，从而同时到达模型和这条总线。此时记录里的 `mime` 会是 `image/jpeg`（即便工具交回的是 PNG），工具结果里也会带一条模型可见的说明，告诉它这张图被重新编码过。压缩之后仍然放不下的图会被丢弃，并附带自己的告警。读像素之前先读 `source`：标为 `plugin` 的帧是某个插件交给模型的媒体（未必是你自己的），不是用户共享给角色的画面。
+先配好 [`[plugin.i18n]`](./plugin-toml#plugin-i18n)，在那个文件夹里给每种语言放一个 JSON 文件。之后有两种用法：
 
-### 优先级等级
+| | `tr("greeting", default="你好")` | `self.i18n.t("greeting", name="小雨")` |
+| --- | --- | --- |
+| 用在哪里 | 装饰器和 `ui` 的标签里：名称、描述、按钮 | 你的代码里 |
+| 用哪种语言 | 用户的语言 | 你用 `locale=` 指定的语言。不写就是插件的 `default_locale` |
+| 返回 | 一个引用，由 N.E.K.O 稍后换成文字 | 最终的文字 |
 
-| 范围 | 等级 | 使用场景 |
-|------|------|----------|
-| 0-2 | 低 | 信息性消息 |
-| 3-5 | 中 | 一般通知 |
-| 6-8 | 高 | 重要通知 |
-| 9-10 | 紧急 | 需要立即处理 |
+`self.i18n.t()` 不知道用户用什么语言。它先找 `locale`，再找 `default_locale`，两者都会再试一次基础语言（`fr-CA` 会试 `fr`），最后找 `en`。只要是中文，不管哪一种，还会试 `zh-CN`。都没有的话，返回 `default=` 的值，或者键名本身。文字里的 `{name}` 会换成参数 `name`。
+
+## 插件菜单里的操作 {#actions-in-the-plugin-menu}
+
+在插件卡片的菜单里，以及插件详情页的**更多**里，加上自己的菜单项。在 `startup` 里调用：
+
+```python
+self.register_list_action({
+    "id": "manual",
+    "kind": "url",
+    "label": {"en": "Open the manual", "zh-CN": "打开说明书"},
+    "target": "https://example.com/manual",
+})
+```
+
+| 键 | 值 |
+| --- | --- |
+| `id` | 必填。同一个 id 会换掉先前的操作 |
+| `kind` | `"url"`：一个网址。`"ui"`：你的[静态页面](./static-ui)，`/plugin/{plugin_id}/ui/`。`"route"`：插件管理器里的某一页。一定要写。`kind` 缺失或认不出来，这个操作就会被丢掉，也没有提示 |
+| `target` | 地址。`{plugin_id}` 会自动填上。`"route"` 的地址以 `/` 开头 |
+| `label` | 一段文字、一个 `tr(...)`，或者按语言分别写文字的 dict |
+| `open_in` | `"new_tab"`（默认）或 `"same_tab"`。`"same_tab"` 只对 N.E.K.O 自己的页面有效，比如你的静态页面 |
+| `confirm_message` | 先向用户确认。一段文字，或者每种语言一段 |
+| `danger`、`disabled`、`requires_running` | `True` 或 `False` |
+
+`set_list_actions([...])` 换掉全部操作。`clear_list_actions()` 清空它们。
+
+## 系统信息 {#system-information}
+
+排查问题时用。三个方法都是 `async`，都返回 [`Result`](#results-and-errors)。
+
+| `self.system_info` 的方法 | `Ok` 里的值 |
+| --- | --- |
+| `get_python_env()` | 一个 dict，有 `python`（版本、路径）和 `os`（系统、版本、架构） |
+| `get_server_settings(timeout=5.0)` | 插件系统的设置，比如队列大小和各种时限 |
+| `get_system_config(timeout=5.0)` | 同上，外面多一层 `{"config": ...}` |
+
+## 用户在做什么 {#user-activity}
+
+```python
+from plugin.sdk.plugin import get_os_activity_snapshot
+
+snapshot = await get_os_activity_snapshot(self.plugin_id)
+busy = snapshot.privacy_state == "visible" and snapshot.foreground_category == "gaming"
+```
+
+| 字段 | 值 |
+| --- | --- |
+| `privacy_state` | `"visible"`、`"private"`（开着隐私模式，或者前台是私密程序）或 `"unavailable"`（这个系统上做不到） |
+| `foreground_category` | `gaming`、`work`、`entertainment`、`communication`、`own_app`、`private`、`unknown`，或 `None` |
+| `system_idle_seconds` | 键盘和鼠标多少秒没动过，或 `None` |
+| `os_signals_available` | 其他值都为空时是 `False` |
+
+窗口标题和程序名你永远拿不到。**多半会是 `"private"`。** 用户不关掉**隐私模式**，它就一直是这个值。写插件时，要让它没有这些信息也能正常工作。
