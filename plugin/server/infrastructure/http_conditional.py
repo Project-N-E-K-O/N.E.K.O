@@ -34,6 +34,10 @@ _NOT_MODIFIED_HEADERS = (
 # An entity tag is an optionally weak quoted string; commas inside the quotes
 # belong to the tag, so the list must be tokenised rather than split on ",".
 _ENTITY_TAG_RE = re.compile(r'(?:[Ww]/)?"[^"]*"')
+# HTTP dates end in GMT (IMF-fixdate, RFC 850) or a bare year (asctime).
+# Other zone names make parsedate_tz() silently assume UTC, so only these
+# endings (plus UTC/UT and numeric offsets) are accepted as valid dates.
+_HTTP_DATE_ENDING_RE = re.compile(r"\s(?:GMT|UTC|UT|[+-]\d{4}|\d{4})\s*$", re.IGNORECASE)
 
 
 def _opaque_tag(entity_tag: str) -> str:
@@ -57,6 +61,8 @@ def _etag_matches(if_none_match: str, etag: str | None) -> bool:
 
 
 def _parse_http_date(value: str) -> datetime | None:
+    if not _HTTP_DATE_ENDING_RE.search(value):
+        return None
     try:
         parsed = parsedate_tz(value)
     except (TypeError, ValueError, IndexError, OverflowError):
@@ -107,7 +113,9 @@ def conditional_response(request: Request, response: Response) -> Response:
 
     ``response`` must already carry its validator headers (for ``FileResponse``
     pass ``stat_result`` so Starlette fills in ``ETag`` / ``Last-Modified``).
-    Only GET and HEAD are evaluated; anything else gets ``response`` back as-is.
+    Only GET and HEAD requests are evaluated; anything else gets ``response``
+    back as-is. (The plugin UI routes register GET only, so HEAD never reaches
+    them today.)
     """
     if request.method not in ("GET", "HEAD"):
         return response

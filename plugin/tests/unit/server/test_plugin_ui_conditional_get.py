@@ -318,6 +318,11 @@ def test_repeated_if_none_match_fields_are_combined(plugin_env) -> None:
         # Numeric offsets convert to UTC: 01:00 +0100 == 00:00 GMT; 00:30 +0100 is earlier.
         ({"if-modified-since": "Mon, 01 Jan 2024 01:00:00 +0100"}, True),
         ({"if-modified-since": "Mon, 01 Jan 2024 00:30:00 +0100"}, False),
+        # Unknown zone names are not HTTP dates (parsedate_tz would assume UTC).
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 BOGUS"}, False),
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 EST"}, False),
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00 UTC"}, True),
+        ({"if-modified-since": "Mon, 01 Jan 2024 00:00:00"}, False),
         # Dates beyond datetime's range must not raise.
         ({"if-modified-since": "Fri, 31 Dec 9999 23:59:59 -0100"}, False),
         ({"if-modified-since": "Mon, 01 Jan 0001 00:00:00 +0100"}, False),
@@ -352,3 +357,20 @@ def test_conditional_response_only_applies_to_get_and_head() -> None:
     assert conditional_response(_request("POST"), original) is original
     assert conditional_response(_request("GET"), original).status_code == 304
     assert conditional_response(_request("HEAD"), original).status_code == 304
+
+
+def test_plugin_ui_sdk_scripts_answer_conditional_get() -> None:
+    app = FastAPI()
+    app.include_router(plugin_ui.router)
+    with TestClient(app) as client:
+        for name in ("display.js", "service.js"):
+            first = client.get(f"/plugin-ui-sdk/{name}")
+            assert first.status_code == 200
+            assert first.content
+            assert first.headers["cache-control"] == "no-cache"
+            etag = first.headers["etag"]
+
+            resp = client.get(f"/plugin-ui-sdk/{name}", headers={"If-None-Match": etag})
+            assert resp.status_code == 304, name
+            assert resp.content == b""
+            assert resp.headers["etag"] == etag
