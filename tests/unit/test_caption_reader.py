@@ -324,6 +324,34 @@ async def test_single_character_citation_requires_the_whole_cue_to_have_one_lett
     client.ainvoke.assert_awaited_once()
 
 
+@pytest.mark.parametrize("caption,quote,accepted", [
+    ("Rank 212.", "12", False), ("Rank 212.", "212", True),
+    ("Rank 212, then 12.", "12", True),
+    ("只用了2.5秒", "5秒", False), ("只用了2.5秒", "2.5秒", True),
+    ("第12.50秒", "12", False), ("第12.50秒", "50秒", False),
+    ("-18°C", "18", False), ("-18°C", "-18", True),
+    ("Anna won.", "Ann", False), ("Anna and Ann.", "Ann", True),
+    ("Noteworthy.", "worthy", False), ("Котик пришёл.", "Кот", False),
+    ("今天是晴天", "是晴", True), ("七点到", "七点", True), ("九。", "九", True),
+])
+async def test_literal_quote_boundary(monkeypatch, caption, quote, accepted):
+    reply = {**_RESULT, "now": quote}
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=(_LINES[0], caption)) == (reply if accepted else None)
+    client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("line,accepted", [
+    ("我不饿。再来两碗。", False), ("我不饿，再来两碗！", False),
+    ("再来两碗，我不饿。", False), ("我不饿，还能再来两碗呢！", True),
+])
+async def test_no_joined_caption_replay(monkeypatch, line, accepted):
+    reply = {"setup": 0, "earlier": "不饿", "now": "两碗", "line": line}
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=("我不饿。", "再来两碗。")) == (reply if accepted else None)
+    client.ainvoke.assert_awaited_once()
+
+
 @pytest.mark.parametrize("line", [
     "Mira got a pen from Lila!", "Lila gave Mira a lifeline!", "米拉接过莉拉的笔了！",
     "这支笔真是及时雨。", "礼物只是一支笔！",
@@ -417,13 +445,13 @@ _RESULT_LINES = ("这轮比分是多少？", "阿桃九分，小谷三分。")
 _MODEL_CASES = (
     _ReviewCase(("店主把鱼端走了。", "盘子空了。"), ((0, "店主", "盘子空了"),), ("店主的清盘行动！",), ("小橘的清盘行动！",)),
     _ReviewCase(("小橘把鱼端走了。", "盘子空了。"), ((0, "小橘", "盘子空了"),), ("小橘的清盘行动！",), ("店主的清盘行动！",)),
-    _ReviewCase(("Anna never wins.", "First place!"), ((0, "Ann", "First place"), (0, "Anna", "First place")), (),
+    _ReviewCase(("Anna never wins.", "First place!"), ((0, "Anna", "First place"),), (),
                 ("Ann wins by a whisker!",)),
     _ReviewCase(("Anna and Ann tied.", "First place!"), ((0, "Ann", "First place"),), ("Ann wins by a whisker!",), ()),
-    _ReviewCase(("Ann never wins.", "Noteworthy."), ((0, "Ann", "worthy"),), (), ("Ann wins by a whisker!",)),
-    _ReviewCase(("Ann never wins.", "Rank 212."), ((0, "Ann", "12"),), (), ("Ann wins by a whisker!",)),
+    _ReviewCase(("Ann never wins.", "Noteworthy."), ((0, "Ann", "Noteworthy"),), (), ("Ann wins by a whisker!",)),
+    _ReviewCase(("Ann never wins.", "Rank 212."), ((0, "Ann", "212"),), (), ("Ann wins by a whisker!",)),
     _ReviewCase(("Ann never wins.", "Rank 12."), ((0, "Ann", "12"),), ("Ann won a dozen places!",), ()),
-    _ReviewCase(("Котик пришёл.", "Уже съел!"), ((0, "Кот", "съел"),), (), ("У кота свой план!",)),
+    _ReviewCase(("Котик пришёл.", "Уже съел!"), ((0, "Котик", "съел"),), (), ("У кота свой план!",)),
     _ReviewCase(("Кот не хочет.", "Уже съел!"), ((0, "Кот", "съел"),), ("У кота свой план!",), ()),
     _ReviewCase(("只点和牛。", "最后一份没了。"), ((0, "和牛", "最后一份"),), ("和牛也得抢号啊！",), ()),
     _ReviewCase(("はなは少食だ。", "もう完食？"), ((0, "はな", "完食"),), ("はな、もう完食？",), ()),

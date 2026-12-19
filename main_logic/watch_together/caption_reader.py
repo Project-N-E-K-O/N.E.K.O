@@ -37,6 +37,38 @@ def _words(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
+def _word_char(char: str) -> bool:
+    # Cased letters and digits have visible word boundaries. A short quote
+    # inside an unsegmented script (e.g. a Japanese subtitle) is still valid.
+    return (char.isdecimal() or char.lower() != char.upper() or char == "_"
+            or unicodedata.category(char).startswith("M"))
+
+
+def _cuts_token(text: str, at: int) -> bool:
+    if at == 0 or at == len(text):
+        return False
+    left, right = text[at - 1], text[at]
+    if _word_char(left) and _word_char(right):
+        return True
+    # A cut on either side of a decimal separator still splits the number.
+    if right.isdecimal() and unicodedata.normalize("NFKC", left) in "+-−":
+        return True
+    for pos in (at - 1, at):
+        if (0 < pos < len(text) - 1 and text[pos - 1].isdecimal() and text[pos + 1].isdecimal()
+                and unicodedata.normalize("NFKC", text[pos]) in ".,:/"):
+            return True
+    return False
+
+
+def _quoted(quote: str, caption: str) -> bool:
+    start = caption.find(quote)
+    while start >= 0:
+        if not _cuts_token(caption, start) and not _cuts_token(caption, start + len(quote)):
+            return True
+        start = caption.find(quote, start + 1)
+    return False
+
+
 def _unique_fields(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -71,7 +103,7 @@ def _valid(value, lines, limit):
     for key, caption in (("earlier", lines[index]), ("now", lines[-1])):
         quote = value[key]
         if (not isinstance(quote, str) or not 1 <= len(quote) <= 64
-                or quote.strip() != quote or quote not in caption):
+                or quote.strip() != quote or not _quoted(quote, caption)):
             return False
         width = citation_width(quote)
         if not width or width < citation_width(caption):
@@ -82,7 +114,9 @@ def _valid(value, lines, limit):
     if unsupported(line) or any(not c.isprintable() or c in "<>{}[]*" for c in line):
         return False
     spoken = _words(line)
-    return len(spoken) >= 2 and all(spoken != _words(caption) for caption in lines)
+    played = tuple(_words(caption) for caption in lines)
+    earlier, now = played[index], played[-1]
+    return len(spoken) >= 2 and spoken not in played and spoken not in (earlier + now, now + earlier)
 
 
 async def review(
