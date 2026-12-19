@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AvatarToolEditorResultMessage } from '../AvatarToolItemManager';
+import type { AvatarToolEditorResultMessage } from './manager/AvatarToolItemManager';
 import {
   DEFAULT_ACTIVE_AVATAR_TOOL_IDS,
   forgetPersistedAvatarToolId,
@@ -9,7 +9,7 @@ import {
   sanitizeAvatarToolSlots,
   type AvatarToolSurface,
   type AvatarToolId,
-} from '../avatarTools';
+} from './selection';
 import { probeLocalAvatarTool, useAvatarToolSlotReconciliation } from './useAvatarToolSlotReconciliation';
 import type { LocalAvatarToolCatalog } from './useLocalAvatarToolCatalog';
 

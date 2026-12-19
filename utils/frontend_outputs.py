@@ -117,6 +117,21 @@ FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
 )
 
 
+# npm resolves one dependency tree for all build targets and their local
+# packages. Keep this list usable during startup without Node or package I/O.
+FRONTEND_WORKSPACES: tuple[str, ...] = (
+    *(spec.source_dir for spec in FRONTEND_BUNDLE_SPECS),
+    "frontend/shared-contracts",
+    "frontend/shared-yui-guide",
+)
+FRONTEND_WORKSPACE_MANIFESTS: tuple[str, ...] = (
+    "package.json",
+    *(f"{workspace}/package.json" for workspace in FRONTEND_WORKSPACES),
+)
+FRONTEND_WORKSPACE_LOCKFILE = "package-lock.json"
+FRONTEND_WORKSPACE_INPUTS = (*FRONTEND_WORKSPACE_MANIFESTS, FRONTEND_WORKSPACE_LOCKFILE)
+
+
 @dataclasses.dataclass(frozen=True)
 class BundleIssue:
     """One concrete frontend dist validation problem."""
@@ -132,6 +147,13 @@ def rebuild_command_hint(platform_name: str | None = None) -> str:
     """Return the platform-appropriate frontend build script command."""
     plat = sys.platform if platform_name is None else platform_name
     return "build_frontend.bat" if plat == "win32" else "./build_frontend.sh"
+
+
+def has_frontend_workspace(root: Path) -> bool:
+    """Recognize the root install layout, including an incomplete checkout."""
+    return (root / "frontend").is_dir() and (
+        (root / "package.json").is_file() or (root / FRONTEND_WORKSPACE_LOCKFILE).is_file()
+    )
 
 
 def has_source_frontend_layout(root: Path) -> bool:

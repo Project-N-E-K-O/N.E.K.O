@@ -27,11 +27,10 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.unit.avatar_ui_buttons_source import avatar_function_source, read_avatar_ui_button_part
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCENE_PATH = PROJECT_ROOT / "static" / "visit" / "cat-scene.js"
-PLAYGROUND_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons" / "idle-playground.js"
-METHODS_RETURN_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons" / "methods-return.js"
 
 HARNESS = r"""
 'use strict';
@@ -1105,17 +1104,13 @@ def test_wide_pose_uses_the_wide_actor_box_state(report):
 
 
 def test_return_confirmation_precedes_local_cat_state_cleanup():
-    from tests.static_app_parts import read_path_or_parts
-
-    playground = read_path_or_parts(PLAYGROUND_PATH)
-    playground_click = playground.split(
-        "function _handleNekoIdleCat1PlaygroundCatClick(", 1
-    )[1].split("function _startNekoIdleCat1PlaygroundDropAfterYarnTargetReady", 1)[0]
+    playground = read_avatar_ui_button_part("idle-playground.js")
+    playground_click = avatar_function_source(playground, "_handleNekoIdleCat1PlaygroundCatClick")
     assert playground_click.index("const commitReturn = () => {") < playground_click.index(
         "_stopNekoIdleCat1PlaygroundPhysics(button);"
     ) < playground_click.index("_guardNekoVisitCatReturn(commitReturn)")
 
-    methods = read_path_or_parts(METHODS_RETURN_PATH)
+    methods = read_avatar_ui_button_part("methods-return.js")
     return_click = methods.split("returnBtn.addEventListener('click', (e?: any) => {", 1)[1].split(
         "const thoughtBubble = document.createElement('span');", 1
     )[0]

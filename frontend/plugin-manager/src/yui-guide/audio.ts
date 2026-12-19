@@ -1,4 +1,4 @@
-import { DEFAULT_GUIDE_LOCALE, estimateSpeechDurationMs as estimateDuration, normalizeGuideLocale } from '../../../shared-yui-guide/narration'
+import { DEFAULT_GUIDE_LOCALE, estimateSpeechDurationMs as estimateDuration, normalizeGuideLocale } from '@neko/shared-yui-guide/narration'
 import type { StartPayload } from './host'
 
 const GUIDE_AUDIO_BASE_URL = '/static/assets/tutorial/guide-audio/'

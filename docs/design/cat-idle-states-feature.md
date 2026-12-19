@@ -582,21 +582,23 @@ URL 参数优先于全局变量和 localStorage，方便单次排查后用 `0` �
 
 ## 十三、实施位置
 
+桌面仓路径以当前分组为准。核对 [PC #693 的源码](https://github.com/Project-N-E-K-O/N.E.K.O.-PC/tree/6cd61734a019d6525e7e5cadab20697908af1156/src/) 时，窗口感知和可见区域模块仍位于 `src/main/`，Pet 桥接文件仍位于 `src/preload/bridges/`。两种布局共用 `src/desktop-window-scene-contract.js` 的场景字段约束。
+
 | 能力 | 当前实现位置 |
 |---|---|
 | Cat Mind、评分、episode | `static/app/app-cat-mind.js` |
 | 猫形态本地文字接收、request 去重、哈气彩蛋选择与 observation 提交 | `static/app/app-react-chat-window/cat-local-chat.js` |
 | 普通猫叫与哈气彩蛋词元 | `static/app/app-react-chat-window/cat-local-chat-lexicon.js` |
 | debug 面板 | `static/app/app-cat-mind-debug.js` |
-| N.E.K.O-PC 原生窗口读取、候选过滤、串行刷新与 session IPC | N.E.K.O-PC `src/main/desktop-window-sensing.js`、`src/main.js` |
-| N.E.K.O-PC Primary Pet preload bridge | N.E.K.O-PC `src/preload/bridges/pet-desktop-window-sensing-bridge.js` |
+| N.E.K.O-PC 原生窗口读取、候选过滤、串行刷新与 session IPC | N.E.K.O-PC `src/main/capture/desktop-window-sensing.js`、`src/main/capture/desktop-capture-controller.js`、`src/main.js` |
+| N.E.K.O-PC Primary Pet preload bridge | N.E.K.O-PC `src/preload/bridges/pet/pet-desktop-window-sensing-bridge.js` |
 | Electron 猫形态桌面窗口 session owner 与 CAT1 observation consumer | `static/app/app-desktop-window-sensing.js` |
 | 桌面窗口互动 selector、共同表现冷却与门式行走 | `static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js` |
 | 桌面窗口上沿蹲守 runner | `static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js` |
 | 桌面窗口边缘探头 runner | `static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js` |
 | 桌面窗口内共享重力、晃窗与弹性碰撞 | `static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js` |
-| 原生窗口场景、会话稳定标识与主进程 IPC | `N.E.K.O.-PC/src/main/desktop-window-sensing.js` |
-| 自身窗口排除与可见 UI 区域 | `N.E.K.O.-PC/src/main/desktop-window-surfaces.js` |
+| 原生窗口场景、会话稳定标识与主进程 IPC | `N.E.K.O.-PC/src/main/capture/desktop-window-sensing.js` |
+| 自身窗口排除与可见 UI 区域 | `N.E.K.O.-PC/src/main/capture/desktop-window-surfaces.js` |
 | 主进程与 preload 的场景字段约束 | `N.E.K.O.-PC/src/desktop-window-scene-contract.js` |
 | 窗口内重力与既有窗口动作回归 | `tests/frontend/desktop_window_gravity.test.cjs` |
 | 毛线球 journey 对门式行走的目标/续走适配 | `static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js` |

@@ -96,7 +96,7 @@ function transpileTsFile(tsRelPath, options = {}) {
   });
 }
 
-function readAvatarPartSource(partOrRelPath, options = {}) {
+function readSingleAvatarSource(partOrRelPath, options = {}) {
   const repoRoot = options.repoRoot ? path.resolve(options.repoRoot) : PROJECT_ROOT;
   const rel = toLegacyRelPath(partOrRelPath);
   if (rel.startsWith('frontend/')) {
@@ -115,6 +115,41 @@ function readAvatarPartSource(partOrRelPath, options = {}) {
     format: 'esm',
   });
   return options.stripModule === false ? code : stripModuleSyntax(code);
+}
+
+function readAvatarPartSource(partOrRelPath, options = {}) {
+  const legacy = toLegacyRelPath(partOrRelPath);
+  const manifest = loadDomainSourcesManifest(options);
+  const entry = manifest.directories?.[AVATAR_LEGACY_PREFIX.slice(0, -1)];
+  const extras = entry?.companions?.[path.posix.basename(legacy)] || [];
+  // The VM models the old single-script scope. ESM consumers should load the
+  // actual module and let the bundler resolve its imports.
+  if (!legacy.startsWith(AVATAR_LEGACY_PREFIX) || !extras.length || options.stripModule === false) {
+    return readSingleAvatarSource(legacy, options);
+  }
+  return [...extras, legacy].map(part => readSingleAvatarSource(part, options)).join('\n');
+}
+
+function bindAvatarCallbacks(context) {
+  // VM tests replace individual functions after evaluating the source.
+  const call = name => (...args) => context[name](...args);
+  const handlers = {
+    stepPhysics: call('_stepNekoIdleCat1PlaygroundPhysics'),
+    onQuestionBlockClick: call('_handleNekoIdleCat1PlaygroundQuestionBlockCloneClick'),
+  };
+  const actions = {
+    playYarn: call('_playNekoIdleCat1PlayAction'),
+    stretch: call('_playNekoIdleCat1StretchAction'),
+    syncPlayground: call('_syncNekoIdleCat1PlaygroundBasicPresentation'),
+  };
+  if (context.bindPlaygroundHandlers) context.bindPlaygroundHandlers(handlers);
+  else context.playgroundHandlers = handlers;
+  if (context.bindJourneyActions) context.bindJourneyActions(actions);
+  else context.journeyActions = actions;
+}
+
+function extractAvatarFunctions(source, names) {
+  return names.map(name => extractFunctionSource(source, name)).join('\n');
 }
 
 function readAvatarBaseCombinedSource(options = {}) {
@@ -308,6 +343,7 @@ function loadAvatarBasePartsIntoContext(context, partNames = BASE_LEGACY_PART_NA
     loadedParts.push(path.posix.basename(rel));
   }
   if (options.init !== false) {
+    bindAvatarCallbacks(context);
     const skipSet = new Set(Array.isArray(options.skipInit) ? options.skipInit : []);
     for (const baseName of loadedParts) {
       if (skipSet.has(baseName)) continue;
@@ -324,8 +360,10 @@ module.exports = {
   SHARED_SUPPORT_TS_PATHS,
   stripModuleSyntax,
   readAvatarPartSource,
+  bindAvatarCallbacks,
   readAvatarBaseCombinedSource,
   extractFunctionSource,
+  extractAvatarFunctions,
   installLegacyStateAliases,
   loadAvatarBasePartsIntoContext,
 };

@@ -133,7 +133,7 @@ original upstream release or its pre-import patch history.
 
 - File: `purify.js`
 - Source: <https://github.com/cure53/DOMPurify>
-- Version: `3.5.0`, pinned in parity with `frontend/plugin-manager/package-lock.json`.
+- Version: `3.5.0`. The plugin manager's npm dependency is recorded in the repository's root `package-lock.json`.
   The file is byte-for-byte `package/dist/purify.js` of the npm release.
 - Release: <https://registry.npmjs.org/dompurify/-/dompurify-3.5.0.tgz>
 - SHA-256: `3f0bc73b49c3f827ed57182b52a4ffd928c3cd2ca5fac6c476574ed4b9da2b3d`

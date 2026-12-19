@@ -68,6 +68,10 @@ if hasattr(os, 'register_at_fork'):
     os.register_at_fork(after_in_child=_reset_file_locks_after_fork)
 
 
+class WriterBusy(RuntimeError):
+    """A background operation must retry after releasing its foreground locks."""
+
+
 class WriterQuarantined(ValueError):
     """Pause optional sync without leaking paths or chat content to callers."""
 
@@ -132,14 +136,28 @@ class ChatSyncWriter:
         self._file_lock = self._new_file_lock()
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, blocking=True):
         """Never hold this local lock during HTTP, model work or asynchronous waits."""
         if self.path is None:
             raise WriterQuarantined()
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self._mutex, self._file_lock:
-                yield
+            if blocking:
+                with self._mutex, self._file_lock:
+                    yield
+                return
+            if not self._mutex.acquire(blocking=False):
+                raise WriterBusy()
+            try:
+                try:
+                    file_lock = self._file_lock.acquire(timeout=0)
+                except Timeout as busy:
+                    # Another process holds a valid writer. Do not quarantine it.
+                    raise WriterBusy() from busy
+                with file_lock:
+                    yield
+            finally:
+                self._mutex.release()
         except (OSError, Timeout):
             self._fault = True
             raise WriterQuarantined() from None

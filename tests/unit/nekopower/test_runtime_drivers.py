@@ -162,6 +162,66 @@ async def test_registered_transcript_receipt_controls_resume_and_fork(tmp_path):
     assert registry.get(RUNTIME_BUILTIN) is None
 
 
+@pytest.mark.parametrize("owner", [RUNTIME_BUILTIN, RUNTIME_DSH, "standin"])
+async def test_relocated_session_uses_its_owners_receipt_even_with_a_stale_other_record(tmp_path, owner):
+    from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+    from nekopower.host.task_agents import _begun_in
+    from nekopower.host.task_agents.delegation import DelegationMixin
+
+    driver, runtime = _driver()
+    driver.capabilities = RuntimeCapabilities(
+        owns_transcript=True, has_transcript=lambda folder: (folder / "standin.session").is_file(),
+    )
+    driver.wanted.return_value = False
+    registry = _registry(driver)
+    manager = DelegationMixin()
+    manager._runtimes = registry
+    recorded, current = tmp_path / "old", tmp_path / "current"
+    recorded.mkdir()
+    current.mkdir()
+    manager._paths = SimpleNamespace(session_dir=lambda *_: current)
+    saved = SimpleNamespace(id="s", project="p", session_dir=str(recorded), runtime=owner)
+    receipt = {RUNTIME_BUILTIN: TRANSCRIPT_NAME, RUNTIME_DSH: DSH_SESSION_NAME, driver.name: "standin.session"}[owner]
+    other = TRANSCRIPT_NAME if owner != RUNTIME_BUILTIN else DSH_SESSION_NAME
+
+    assert manager._session_dir_of(saved) == recorded
+    (current / receipt).write_text("ready", encoding="utf-8")
+    assert manager._session_dir_of(saved) == current
+    (recorded / other).write_text("stale", encoding="utf-8")
+    directory = manager._session_dir_of(saved)
+    assert directory == current
+    assert registry.session_owner(saved, directory, _begun_in) == owner
+    if owner == driver.name:
+        assert (await registry.choose("model", begun_in=owner))[1] is runtime
+        driver.wanted.assert_not_called()
+
+    (recorded / receipt).write_text("also ready", encoding="utf-8")
+    assert manager._session_dir_of(saved) == recorded
+
+
+@pytest.mark.parametrize("owner", [RUNTIME_DSH, "standin"])
+@pytest.mark.parametrize("allow_tools", [False, True])
+async def test_side_ask_refuses_private_transcripts_before_selecting_a_model(tmp_path, owner, allow_tools):
+    from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+    from nekopower.host.task_agents.steering import SteeringMixin
+
+    driver, _ = _driver()
+    receipt = DSH_SESSION_NAME if owner == RUNTIME_DSH else "standin.session"
+    (tmp_path / receipt).write_text("ready", encoding="utf-8")
+    (tmp_path / TRANSCRIPT_NAME).write_text("stale", encoding="utf-8")
+    saved = SimpleNamespace(id="s", runtime=owner)
+    manager = SimpleNamespace(
+        _runtimes=_registry(driver), _closed=False, _held_by={},
+        _ledger=SimpleNamespace(get_session=AsyncMock(return_value=saved)),
+        _session_dir_of=lambda _: tmp_path,
+        session_model=AsyncMock(side_effect=AssertionError("a private transcript cannot be forked")),
+    )
+    with pytest.raises(RuntimeError, match="only supported in the built-in runtime"):
+        await SteeringMixin.side_ask(manager, "s", "test", allow_tools=allow_tools)
+    manager.session_model.assert_not_awaited()
+    driver.create.assert_not_called()
+
+
 async def test_a_replacement_driver_never_inherits_a_previous_providers_sessions():
     driver, _ = _driver()
     registry = _registry(driver)

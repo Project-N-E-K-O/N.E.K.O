@@ -96,7 +96,7 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(runtime, attr, val, raising=False)
 
     monkeypatch.setattr(organizer, "_gate", None)
-    monkeypatch.setattr("app.memory_server.long_term_sync.queue_capture_after_extraction", lambda name: None)
+    monkeypatch.setattr("app.memory_server.long_term_sync.aqueue_capture_after_extraction", AsyncMock(return_value=None))
     monkeypatch.setattr("app.memory_server.long_term_sync.confirmed_maintenance", lambda name: None)
 
     directory = tmp_path / NAME
@@ -1046,8 +1046,8 @@ async def test_incremental_cleanup_queues_sync_capture_even_when_maintenance_alr
     env.facts._facts[NAME] = [_fact("f_base", "旅人在《星海工坊》开采铁矿", created=old_ts)]
     await env.facts.asave_facts(NAME)
 
-    queued: list[str] = []
-    monkeypatch.setattr("app.memory_server.long_term_sync.queue_capture_after_extraction", queued.append)
+    queued = AsyncMock()
+    monkeypatch.setattr("app.memory_server.long_term_sync.aqueue_capture_after_extraction", queued)
     monkeypatch.setattr(
         "app.memory_server.long_term_sync.confirmed_maintenance",
         lambda _name: {legacy_ingame_cleanup.MAINTENANCE_KEY: legacy_ingame_cleanup.VERSION},
@@ -1061,7 +1061,7 @@ async def test_incremental_cleanup_queues_sync_capture_even_when_maintenance_alr
     )
 
     await env.runner.run(NAME)
-    queued.clear()
+    queued.reset_mock()
 
     # Maintenance is already 1 locally AND confirmed remotely; now sync brings a pre-cutoff fact.
     env.facts._facts[NAME].append(_fact("f_inc", "旅人在《星海工坊》扩展仓库", created=old_ts))
@@ -1069,7 +1069,7 @@ async def test_incremental_cleanup_queues_sync_capture_even_when_maintenance_alr
 
     updated = await env.runner.run(NAME)
     assert updated is not None and "f_inc" in updated["archived"]
-    assert queued == [NAME]
+    queued.assert_awaited_once_with(NAME, expected_domain=None)
 
 
 @pytest.mark.asyncio
@@ -2325,11 +2325,11 @@ async def test_restore_retry_reconciliation_queues_sync_capture(env, monkeypatch
     env.facts._facts[NAME] = [_fact("f1_copy", "旅人在《星海工坊》铸铁镐", created=old_ts, restored_from="f1")]
     await env.facts.asave_facts(NAME)
 
-    queued: list[str] = []
-    monkeypatch.setattr("app.memory_server.long_term_sync.queue_capture_after_extraction", queued.append)
+    queued = AsyncMock()
+    monkeypatch.setattr("app.memory_server.long_term_sync.aqueue_capture_after_extraction", queued)
     res = await env.runner.restore(NAME)
     assert res == {"restored": 0, "removed_cards": 0, "revived_reflections": 0}
-    assert queued == [NAME]
+    queued.assert_awaited_once_with(NAME, expected_domain=None)
 
 
 @pytest.mark.asyncio
@@ -2690,8 +2690,8 @@ async def test_restore_persists_owed_capture_before_final_ledger_save(env, monke
 
     monkeypatch.setattr(env.runner, "_save_marker", _spy_save)
     monkeypatch.setattr(
-        "app.memory_server.long_term_sync.queue_capture_after_extraction",
-        lambda n: events.append(f"queue:{n}"),
+        "app.memory_server.long_term_sync.aqueue_capture_after_extraction",
+        AsyncMock(side_effect=lambda n, *, expected_domain: events.append(f"queue:{n}")),
     )
 
     with pytest.raises(RuntimeError, match="simulated_crash_on_final_ledger"):

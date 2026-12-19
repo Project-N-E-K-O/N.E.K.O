@@ -1,8 +1,8 @@
 import { afterEach } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY } from '../avatarTools';
+import { ACTIVE_AVATAR_TOOLS_STORAGE_KEY } from './selection';
 import { useLocalAvatarToolCatalog } from './useLocalAvatarToolCatalog';
-import type { LocalAvatarToolImageInteractions } from './localTools';
+import type { LocalAvatarToolImageInteractions } from './local/localTools';
 
 const V3_INTERACTIONS = {
   initialImagePosition: { x: 20, y: 40 },

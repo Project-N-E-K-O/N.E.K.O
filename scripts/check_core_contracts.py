@@ -79,6 +79,11 @@ CORE_FACADE_LAYOUT
     must be fully populated before the class modules bind it as
     ``_core_facade``.
 
+CORE_COLLABORATOR_DIRECTION
+    During assembly, registered session and ASR collaborators must not
+    import the manager or its mixins. Type-only references and function-local
+    imports remain valid so runtime hooks can still be patched on the host.
+
 ASR_LAYERING
     The Core ASR bridge owns microphone ingress and Core callbacks, while the
     independent runtime owns provider state. TTS cannot import ASR, ASR cannot
@@ -1048,8 +1053,8 @@ def check_fail_closed_chokepoint(core_dir: Path) -> list[Violation]:
     return violations
 
 
-def _statements_in_critical_section(body: list[ast.stmt]):
-    """Yield every node a critical section actually executes.
+def _eager_nodes(body: list[ast.stmt], *, skip: set[ast.AST] | None = None):
+    """Yield immediately evaluated nodes for the lock and import-time checks.
 
     A generator expression is deferred the same way, with one eager part:
     measured, ``(await work(x) async for x in src())`` evaluates NOTHING at
@@ -1077,6 +1082,8 @@ def _statements_in_critical_section(body: list[ast.stmt]):
     stack: list[ast.AST] = list(body)
     while stack:
         node = stack.pop()
+        if skip and node in skip:
+            continue
         yield node
         if isinstance(node, ast.GeneratorExp):
             # Everything but the outermost iterable runs at consumption time,
@@ -1491,7 +1498,7 @@ def check_session_lock_atomicity(core_dir: Path, manager_path: Path) -> list[Vio
                     "session lock is held, which is a suspension the lock must never "
                     "span (#2619). Put it in its own block before the lock, or make "
                     "self.lock the last item"))
-            for node in _statements_in_critical_section(block.body):
+            for node in _eager_nodes(block.body):
                 kind = suspension_kind(node)
                 if kind is None:
                     continue
@@ -2870,6 +2877,67 @@ def check_realtime_layering(core_dir: Path) -> list[Violation]:
     return violations
 
 
+def _collaborator_direction(
+    path: Path,
+    tree: ast.Module,
+    aliases: dict[str, str],
+    hosts: set[str],
+) -> list[Violation]:
+    """Keep import-time dependencies pointing from the host to its collaborators."""
+    pkg = "main_logic.core"
+    # A rebound checking flag is no longer guaranteed to be false at runtime.
+    type_aliases = dict(aliases)
+    for name, _ in _module_scope_binding_sites(tree):
+        type_aliases.pop(name, None)
+    skip: set[ast.AST] = set()
+    postponed = any(
+        isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__"
+        and any(name.name == "annotations" for name in stmt.names)
+        for stmt in tree.body
+    )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If):
+            negated = isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
+            test = node.test.operand if negated else node.test
+            guard = resolve_chain(dotted_node_path(test) or "", type_aliases)
+            if guard in {"typing.TYPE_CHECKING", "typing_extensions.TYPE_CHECKING"}:
+                skip.update(node.orelse if negated else node.body)
+        if postponed and isinstance(node, (ast.AnnAssign, ast.arg)) and node.annotation:
+            skip.add(node.annotation)
+        if postponed and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns:
+            skip.add(node.returns)
+
+    violations: list[Violation] = []
+    for node in _eager_nodes(tree.body, skip=skip):
+        targets = _imported_paths(node, pkg)
+        if isinstance(node, ast.ImportFrom) and targets == (pkg,) and any(a.name == "*" for a in node.names):
+            targets = (f"{pkg}.LLMSessionManager",)
+        elif isinstance(node, ast.Call):
+            targets = _dynamic_import_target(node, aliases)[0] or ()
+            if (isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                    and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in hosts
+                    and resolve_chain(dotted_node_path(node.args[0]) or "", aliases) == pkg):
+                targets = (f"{pkg}.{node.args[1].value}",)
+        elif isinstance(node, ast.Attribute) and node.attr in hosts:
+            # The package itself may be imported for late facade lookup.
+            # Check the particular member read, including pkg.core.manager.
+            if resolve_chain(attr_value_chain(node) or "", aliases) == pkg:
+                targets = (f"{pkg}.{node.attr}",)
+        for target in targets:
+            if not target.startswith(pkg + "."):
+                continue
+            owner = target[len(pkg) + 1:].split(".", 1)[0]
+            if owner in hosts:
+                violations.append(Violation(
+                    path, node.lineno, node.col_offset, "CORE_COLLABORATOR_DIRECTION",
+                    f"collaborator loads {pkg}.{owner} during assembly — use TYPE_CHECKING "
+                    "for annotations or resolve the host inside the method",
+                ))
+                break
+    return violations
+
+
 def run(root: Path) -> list[Violation]:
     core_dir = root / "main_logic" / "core"
     tests_dir = root / "tests"
@@ -4229,24 +4297,21 @@ def run(root: Path) -> list[Violation]:
     # Facade patch routing applies only to core-owned modules. The explicitly
     # registered ASR mixin must read its real owner modules and must not depend
     # on the core facade.
-    routing_files = sorted(
-        set(mixin_files)
-        | {manager_path}
-        | {
-            path
-            for name in (
-                *ASR_BRIDGE_OWNER_SUBMODULES,
-                *SESSION_COLLABORATOR_OWNER_SUBMODULES,
-            )
-            if (path := core_dir / f"{name}.py").exists()
-        }
-    )
+    collaborators = {
+        path
+        for name in (*ASR_BRIDGE_OWNER_SUBMODULES, *SESSION_COLLABORATOR_OWNER_SUBMODULES)
+        if (path := core_dir / f"{name}.py").exists()
+    }
+    hosts = {"manager", "LLMSessionManager", *(path.stem for path in mixin_files)}
+    routing_files = sorted(set(mixin_files) | {manager_path} | collaborators)
     module_info = {}
     for path in routing_files:
         tree = parse(path)
         pkg = ".".join(path.resolve().relative_to(root.resolve()).parts[:-1])
-        module_info[path] = (tree, facade_snapshot_imports(tree, pkg, facade_owners),
-                             module_alias_paths(tree, pkg))
+        aliases = module_alias_paths(tree, pkg)
+        if path in collaborators:
+            violations.extend(_collaborator_direction(path, tree, aliases, hosts))
+        module_info[path] = (tree, facade_snapshot_imports(tree, pkg, facade_owners), aliases)
 
     for attr, sites in sorted(targets.items()):
         if attr not in facade_names:

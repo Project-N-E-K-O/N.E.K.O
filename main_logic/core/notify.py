@@ -78,6 +78,7 @@ from utils.llm_client import StaticPrefixText
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.screen_comment_guard import screen_guard_enabled, screen_history_rewrites
 from ._shared import OpeningPromptParts, logger
+from .session_records import SessionIdentity
 
 
 class NotifyMixin:
@@ -1249,7 +1250,7 @@ class NotifyMixin:
             # new lease or session must never inherit this microphone stop.
             recorder = self._voice_owner_socket()
             connection_id = getattr(self, "_voice_lease_connection_id", None)
-            generation = getattr(self, "_session_generation", None)
+            owner = SessionIdentity.capture(self)
             if (
                 self.websocket
                 and hasattr(self.websocket, "client_state")
@@ -1275,7 +1276,7 @@ class NotifyMixin:
             if (
                 recorder is not None
                 and connection_id == getattr(self, "_voice_lease_connection_id", None)
-                and generation == getattr(self, "_session_generation", None)
+                and owner.is_current(self)
                 and getattr(self, "_voice_lease_owner", "none") != "game"
             ):
                 await self._send_to_voice_owner(payload, pinned_socket=recorder)

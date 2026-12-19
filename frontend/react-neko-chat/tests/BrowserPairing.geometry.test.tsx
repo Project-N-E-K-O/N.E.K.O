@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import BrowserPairing from '../src/BrowserPairing';
+import BrowserPairing from '../src/browser/BrowserPairing';
 import { getChatHostContext } from '../../app-shell/src/chat-host/context';
 import { initGeometryAndMessages } from '../../app-shell/src/chat-host/geometry-and-messages';
 

@@ -202,6 +202,8 @@ async def asweep_scoped_subject_archive(
     now: datetime | None = None,
     stale_days: int | None = None,
     dry_run: bool | None = None,
+    commit=None,
+    commit_candidate=None,
 ) -> dict:
     """One time-driven archival pass over one character's scoped subjects.
 
@@ -224,10 +226,25 @@ async def asweep_scoped_subject_archive(
     if dry_run is None:
         dry_run = SCOPED_SUBJECT_ARCHIVE_DRY_RUN
 
-    # Cold rows as stubs: their timestamps and subject markers still count.
-    facts_full = await fact_store.aload_facts_full(name, include_cold_stubs=True)
+    # The periodic caller binds each write-capable store operation to the
+    # publication it scanned. Direct callers keep their own lifecycle policy.
+    async def run(operation, *args, **kwargs):
+        if commit is None:
+            return await operation(*args, **kwargs)
+        return await commit(operation, *args, **kwargs)
+
+    # A scoped candidate ID can be reused when a long-term snapshot is restored.
+    # Its writer checks the scan's generation under the corresponding store lock.
+    apply_candidate = commit_candidate or run
+
+    # Loading facts may initialize storage. Cold stubs still count for age.
+    facts_full = await run(fact_store.aload_facts_full, name, include_cold_stubs=True)
+    if facts_full is None:
+        return {}
     reflections_full = await reflection_engine._aload_reflections_full(name)
-    persona = await persona_manager.aensure_persona(name)
+    persona = await run(persona_manager.aensure_persona, name)
+    if persona is None:
+        return {}
     persona_entries = list(_iter_persona_entries(persona))
 
     last_writes, no_ts = collect_subject_last_writes([
@@ -315,8 +332,8 @@ async def asweep_scoped_subject_archive(
         archived_counts = {'facts': 0, 'reflections': 0, 'persona_entries': 0,
                            'last_write': last_dt.isoformat()}
         try:
-            moved = await fact_store.aarchive_subject_facts(
-                name, subject, now_iso, stale_cutoff,
+            moved = await apply_candidate(
+                fact_store.aarchive_subject_facts, name, subject, now_iso, stale_cutoff,
             )
         except Exception as e:
             # Treat real disk/permission failures like reactivation aborts: skip remaining stores to prevent
@@ -341,7 +358,7 @@ async def asweep_scoped_subject_archive(
         archived_counts['facts'] = moved
         for r in refl_targets:
             try:
-                if await reflection_engine.aarchive_reflection(name, r['id']):
+                if await apply_candidate(reflection_engine.aarchive_reflection, name, r['id']):
                     archived_counts['reflections'] += 1
             except Exception as e:
                 logger.warning(
@@ -349,8 +366,8 @@ async def asweep_scoped_subject_archive(
                 )
         for section_key, entry_id in persona_targets:
             try:
-                if await persona_manager.aarchive_persona_entry(
-                    name, section_key, entry_id,
+                if await apply_candidate(
+                    persona_manager.aarchive_persona_entry, name, section_key, entry_id,
                 ):
                     archived_counts['persona_entries'] += 1
             except Exception as e:

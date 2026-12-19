@@ -120,6 +120,7 @@ function createHarness() {
     const journey = [
         '_normalizeNekoIdleScreenRect',
         '_getNekoIdleDesktopCompactSurfaceRect',
+        'observeIdleChatSurfaces',
         '_ensureNekoIdleReturnPresentationBridge',
     ].map((name) => readFunction(JOURNEY_SOURCE, name)).join('\n');
 

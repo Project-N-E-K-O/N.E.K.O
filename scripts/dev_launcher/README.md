@@ -112,13 +112,17 @@ slow_seconds = 180
 - **dev 模式**：产物缺失、上次构建失败、或**改动落在 dev server 项目之外**（例如主聊天界面
   `frontend/react-neko-chat`，后端直接提供它的打包产物）时，先构建一次再启动 `npm run dev`；
   落在 dev server 项目里的改动交给 vite，暂不触发完整构建。启动器按项目记录待更新的打包产物；
-  移出 `dev_servers` 或切到 build 模式后，即使没有新的 Git 差异，也会补构建。项目的 `package.json` /
-  `package-lock.json` 有变化、上次安装失败、或 `node_modules` 缺失时才会重装，安装成功后清除
-  重试标记（`node_modules` 缺失或需要重装时，**先**写下重试标记再跑 npm，中途被打断下次也会补装）。
+  移出 `dev_servers` 或切到 build 模式后，即使没有新的 Git 差异，也会补构建。
   dev server 在后端**就绪之后**才启动，并把后端协商出的插件服务端口通过 `VITE_BACKEND_URL`
   传给 vite（默认端口 48916 被占用、后端换了端口时代理也跟着走；用户自己设置了
   `VITE_BACKEND_URL` 则不覆盖）。等端口真正监听才算启动成功；配置的端口已被别的进程占用时**跳过**该项目并提示，
   不会把别人的监听当成自己的就绪状态。
+- **前端依赖**由仓库根目录的 `package-lock.json` 统一管理。三个应用和两个共享包共用一次
+  `npm ci`。启动器检查各包实际使用的依赖、版本和构建工具，既支持提升到根目录的依赖，也检查
+  `plugin-manager` 等包保留的独立版本。变更根锁文件、根目录或任一工作区的 `package.json`
+  时，先重装再构建静态产物，即使改动来自正在热更新的包。安装前先保存重试标记，失败或中断后
+  下次启动重试。静态构建和多个 Vite 服务复用本次安装结果。直接运行 `build_frontend.sh`
+  或 `build_frontend.bat` 时默认执行一次根安装，启动器仅在依赖就绪时传入 `--deps-ready`。
 - **dev 模式下的插件管理页**：插件服务默认只信任主服务和插件服务端口上的本地来源，vite 页面
   （`http://localhost:<dev_port>`，默认 5173）拿不到 CSRF token，启动 / 停止 / 安装插件都会被拦下。
   使用 `frontend.mode = "dev"` 前，请在启动器所在环境或检出目录的 `.env` 里设置

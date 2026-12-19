@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -41,6 +42,7 @@ from scripts.dev_launcher.errors import classify
 from scripts.dev_launcher.logbus import LogBus
 from scripts.dev_launcher.pipeline import KIND_FRONTEND, Pipeline
 from scripts.dev_launcher.state import LaunchState
+from utils.frontend_outputs import FRONTEND_WORKSPACE_INPUTS, FRONTEND_WORKSPACES
 
 _OLD_NS = 1_700_000_000_000_000_000
 _DIST_NS = 1_700_000_100_000_000_000
@@ -266,6 +268,16 @@ def _dev_launcher_config(work: Path, **overrides) -> LauncherConfig:
 # --------------------------------------------------------------------------- #
 
 
+def test_launcher_tracks_root_workspace_inputs() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    workspaces = json.loads((repo / "package.json").read_text(encoding="utf-8"))["workspaces"]
+    assert tuple(workspaces) == FRONTEND_WORKSPACES
+    assert set(FRONTEND_WORKSPACE_INPUTS) == {
+        "package.json", "package-lock.json", *(f"{folder}/package.json" for folder in workspaces),
+    }
+    assert all((repo / source).is_file() for source in FRONTEND_WORKSPACE_INPUTS)
+
+
 def test_bundle_specs_cover_all_three_pipelines_and_match_repo_contracts() -> None:
     assert fb.BUNDLE_NAMES == ("app-shell", "react-neko-chat", "plugin-manager")
     assert fb.APP_SHELL_REQUIRED_FILES == (
@@ -442,6 +454,86 @@ def test_stale_bundle_detected_when_source_is_newer_than_dist(
         issue.bundle == bundle and issue.code == "stale_bundle" and source_rel in issue.summary
         for issue in report.issues
     )
+
+
+def _make_workspace_repo(root: Path) -> None:
+    _make_healthy_repo(root)
+    _write_timed(root / "package.json", json.dumps({"workspaces": FRONTEND_WORKSPACES}), _OLD_NS)
+    _write_timed(root / "package-lock.json", '{"lockfileVersion": 3}', _OLD_NS)
+    for name in ("shared-yui-guide", "shared-contracts"):
+        _write_timed(root / f"frontend/{name}/package.json", json.dumps({"name": f"@neko/{name}"}), _OLD_NS)
+
+
+def test_desktop_output_check_rejects_empty_workspace_artifacts(tmp_path: Path) -> None:
+    if os.name == "nt":
+        # System32\bash.exe belongs to WSL and does not share these paths.
+        shell = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe"
+        bash = str(shell) if shell.is_file() else None
+    else:
+        bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("bash is unavailable")
+
+    _make_workspace_repo(tmp_path)
+    for name in ("yui-lolita", "yui-origin", "yui-sister"):
+        _write_timed(tmp_path / f"static/{name}/{name}.model3.json", "{}", _OLD_NS)
+        _write_timed(tmp_path / f"static/pngtuber/{name}/model.json", "{}", _OLD_NS)
+    _write_timed(tmp_path / "static/pngtuber-catalog.json", "{}", _OLD_NS)
+    _write_timed(tmp_path / "static/js/model_manager/pngtuber-downloads.js", "export {}", _OLD_NS)
+    verifier = Path(__file__).resolve().parents[2] / "scripts/verify_frontend_build.sh"
+
+    def verify():
+        return subprocess.run(
+            [bash, verifier.as_posix()], cwd=tmp_path, capture_output=True, text=True, timeout=15,
+        )
+
+    assert verify().returncode == 0
+    for rel in (
+        "static/react/neko-chat/neko-chat-window.iife.js",
+        "static/react/neko-chat/neko-chat-window.css",
+        "frontend/plugin-manager/dist/index.html",
+    ):
+        file = tmp_path / rel
+        original = file.read_bytes()
+        file.write_bytes(b"")
+        failure = verify()
+        assert failure.returncode != 0 and rel in failure.stderr
+        file.write_bytes(original)
+
+
+@pytest.mark.parametrize("source_rel", FRONTEND_WORKSPACE_INPUTS)
+def test_workspace_installation_inputs_invalidate_every_dist_and_detect_noop_builds(
+    tmp_path: Path, source_rel: str,
+) -> None:
+    _make_workspace_repo(tmp_path)
+    before = fb.bundle_output_mtimes(tmp_path)
+    assert fb.validate_frontend_bundles(tmp_path).ok
+    os.utime(tmp_path / source_rel, ns=(_NEW_NS, _NEW_NS))
+
+    report = fb.validate_frontend_bundles(tmp_path)
+    assert {issue.bundle for issue in report.issues} == set(fb.BUNDLE_NAMES)
+    assert all(issue.code == "stale_bundle" and source_rel in issue.summary for issue in report.issues)
+
+    issues, warnings = fb.find_unrefreshed_stale_bundles(tmp_path, before_output_mtimes=before)
+    assert not warnings
+    assert {issue.path for issue in issues} == {path for files in before.values() for path in files}
+
+
+@pytest.mark.parametrize(
+    ("source_rel", "consumers"),
+    [
+        ("frontend/shared-contracts/index.ts", {"app-shell"}),
+        ("frontend/shared-yui-guide/gesture.ts", {"app-shell", "plugin-manager"}),
+        ("frontend/shared/plugin-motifs/index.ts", {"react-neko-chat", "plugin-manager"}),
+    ],
+)
+def test_shared_sources_only_invalidate_bundles_that_use_them(
+    tmp_path: Path, source_rel: str, consumers: set[str],
+) -> None:
+    _make_workspace_repo(tmp_path)
+    os.utime(tmp_path / source_rel, ns=(_NEW_NS, _NEW_NS))
+    report = fb.validate_frontend_bundles(tmp_path)
+    assert {issue.bundle for issue in report.issues} == consumers
 
 
 def test_ignored_non_build_files_do_not_trigger_staleness(tmp_path: Path) -> None:
@@ -916,6 +1008,37 @@ def test_pipeline_triggers_rebuild_when_build_would_otherwise_be_skipped_for_sta
     assert result.ok is True
     assert builds == [True]
     assert result.report.frontend_action == "build"
+
+
+def test_local_workspace_lock_edit_triggers_one_build_then_reuses_fresh_outputs(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    _make_workspace_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    os.utime(tmp_path / "package-lock.json", ns=(_NEW_NS, _NEW_NS))
+    builds = []
+
+    def rebuild(*_args, **_kwargs):
+        builds.append(True)
+        for outputs in fb.bundle_output_mtimes(tmp_path).values():
+            for path in outputs:
+                os.utime(tmp_path / path, ns=(_NEW_NS, _NEW_NS))
+        return True
+
+    monkeypatch.setattr(dev_frontend, "build_frontend", rebuild)
+    monkeypatch.setattr(dev_frontend, "ensure_node_dependencies", lambda *a, **k: True)
+    state = LaunchState()
+    config = _dev_launcher_config(tmp_path)
+    first = Pipeline(config, LogBus(), state=state).run(dry_run=False)
+    assert first.ok and first.report.frontend_action == "build"
+    assert fb.validate_frontend_bundles(tmp_path).ok
+
+    # npm's hidden lock and individual installed files are generated cache entries.
+    for path in ("node_modules/.package-lock.json", "node_modules/vite/dist/node/index.js"):
+        _write_timed(tmp_path / path, "generated", _NEW_NS + 10_000_000)
+    second = Pipeline(config, LogBus(), state=state).run(dry_run=False)
+    assert second.ok and second.report.frontend_action == "skipped"
+    assert builds == [True]
 
 
 def test_pipeline_failed_build_with_missing_outputs_fails_fast_and_does_not_launch_backend(

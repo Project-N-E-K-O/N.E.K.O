@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import HtmlCardBlock from './HtmlCardBlock';
+import HtmlCardBlock from './messages/blocks/HtmlCardBlock';
 import { htmlCardBlockSchema, type HtmlCardInput } from './message-schema';
 
 const roots = new WeakMap<HTMLElement, ReactDOM.Root>();

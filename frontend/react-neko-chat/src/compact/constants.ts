@@ -1,4 +1,4 @@
-import type { AvatarToolId } from '../avatarTools';
+import type { AvatarToolId } from '../avatar-tools/selection';
 
 export const COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS = 560;
 export const COMPACT_MANAGER_NO_SLOTS: AvatarToolId[] = [];

@@ -35,7 +35,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { chromium } = require(path.join(__dirname, '..', '..', '..', '..', 'frontend', 'plugin-manager', 'node_modules', 'playwright'));
+const { chromium } = require('./playwright.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 // 量另一份登记表（试改的副本）时用这个环境变量指过去；平时不用
