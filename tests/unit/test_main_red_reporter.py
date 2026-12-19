@@ -456,6 +456,30 @@ def test_late_green_run_does_not_close_the_issue_of_a_newer_timeout():
     assert "`cccccccc`" in comment and "超时" in comment
 
 
+@pytest.mark.parametrize("error", [RuntimeError("HTTP 502"), urllib.error.URLError("connection reset")])
+def test_known_failure_is_reported_when_annotations_cannot_be_read(error):
+    # Run 9 is newer and cancelled, and run 5 itself has a cancelled job:
+    # neither lookup may keep run 5's known failure from being reported.
+    current = _failure()
+    newer = _run(9, "cancelled", "2026-01-09T00:00:00Z")
+    jobs = [_job(99, "full", "failure"), _job(98, "electron", "cancelled")]
+    gh = FakeGitHub(current, [newer, *_history(current)], failed_jobs=jobs)
+    original = gh.get
+
+    def broken_annotations(path):
+        if "/check-runs/" in path:
+            raise error
+        return original(path)
+
+    gh.get = broken_annotations
+    mr.run_reporter(gh, "5", dry_run=False, discord_url=None)
+    created = next(w[2] for w in gh.writes if w[1] == f"/repos/{REPO}/issues")
+    assert mr.run_marker(current) in created["body"]
+    assert "[full](https://example.invalid/job/99)（failure）" in created["body"]
+    assert "[electron](https://example.invalid/job/98)（被取消，没能查到原因，可能是超时）" in created["body"]
+    assert created["labels"] == ["main-red"]
+
+
 @pytest.mark.parametrize("annotations, expected", [(TIMED_OUT, "true"), (SUPERSEDED, "false")])
 def test_check_timeout_answers_through_the_step_output(tmp_path, monkeypatch, annotations, expected):
     current = _run(5, "cancelled", "2026-01-05T00:00:00Z")

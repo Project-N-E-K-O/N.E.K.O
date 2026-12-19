@@ -202,6 +202,8 @@ def render_failure(report: FailureReport, *, for_comment: bool) -> str:
     for job in report.failed_jobs:
         if job.get("timeout"):
             outcome = f"超时：跑满 {job['timeout']} 上限后被 GitHub 取消"
+        elif job.get("unknown"):
+            outcome = "被取消，没能查到原因，可能是超时"
         elif job.get("conclusion") == "timed_out":
             outcome = "超时"
         else:
@@ -213,7 +215,7 @@ def render_failure(report: FailureReport, *, for_comment: bool) -> str:
         lines.append("- 偶发判断：失败的测试用 `--lf` 原样重跑了一次，重跑仍然失败，不像偶发。")
     elif report.rerun_verdict == "partial":
         lines.append(
-            "- 偶发判断：pytest 失败的测试用 `--lf` 重跑通过了，但还有其它失败的 job 没有重跑，或者有 job 超时，不能整体判为偶发。"
+            "- 偶发判断：pytest 失败的测试用 `--lf` 重跑通过了，但还有其它失败的 job 没有重跑，或者有 job 超时、被取消，不能整体判为偶发。"
         )
     else:
         lines.append("- 偶发判断：这次运行没有失败重跑的结果，无法判断是否偶发。")
@@ -396,12 +398,21 @@ def mark_timeouts(gh: GitHub, run: dict, runs: list[dict]) -> None:
     """Turn the conclusion of the newest run after ``run`` into "timed_out" if a timeout is what cancelled it.
 
     Stops at the newest run that is decisive already: what main looked like
-    before that does not change the report, so older runs cost no requests.
+    before that does not change the report, so older runs cost no requests. A
+    run whose reason cannot be read is passed over: ``run`` has a conclusion of
+    its own, and that report must not depend on another run's annotations.
     """
     for other in sorted(runs, key=_order, reverse=True):
         if _order(other) <= _order(run) or other.get("conclusion") in DECISIVE:
             return
-        if other.get("conclusion") == "cancelled" and hit_time_limit(gh, other):
+        if other.get("conclusion") != "cancelled":
+            continue
+        try:
+            timed_out = hit_time_limit(gh, other)
+        except (RuntimeError, OSError) as exc:
+            print(f"warning: could not tell why run {other['id']} was cancelled: {exc}", file=sys.stderr)
+            continue
+        if timed_out:
             other["conclusion"] = "timed_out"
             return
 
@@ -410,9 +421,15 @@ def collect_failure(gh: GitHub, run: dict, runs: list[dict]) -> FailureReport:
     repo = gh.repo
     failed_jobs: list[dict] = []
     for job in run_jobs(gh, run):
-        timeout = job_timeout(gh, job)
-        if timeout or job.get("conclusion") in ("failure", "timed_out"):
-            failed_jobs.append({**job, "timeout": timeout})
+        timeout, unknown = None, False
+        try:
+            timeout = job_timeout(gh, job)
+        except (RuntimeError, OSError) as exc:
+            # List it as undetermined rather than lose the jobs known to have failed.
+            print(f"warning: could not tell why job {job['id']} was cancelled: {exc}", file=sys.stderr)
+            unknown = True
+        if timeout or unknown or job.get("conclusion") in ("failure", "timed_out"):
+            failed_jobs.append({**job, "timeout": timeout, "unknown": unknown})
     tests: list[str] = []
     verdicts: list[str] = []
     for job in failed_jobs:
@@ -422,8 +439,8 @@ def collect_failure(gh: GitHub, run: dict, runs: list[dict]) -> FailureReport:
         if verdict:
             verdicts.append(verdict)
     rerun = rerun_state(verdicts, len(failed_jobs))
-    if rerun == "passed" and any(job["timeout"] for job in failed_jobs):
-        rerun = "partial"  # the re-run says nothing about why the job ran out of time
+    if rerun == "passed" and any(job["timeout"] or job["unknown"] for job in failed_jobs):
+        rerun = "partial"  # the re-run says nothing about why the job was cancelled
 
     good = last_success_before(run, runs)
     suspects: list[Suspect] = []
