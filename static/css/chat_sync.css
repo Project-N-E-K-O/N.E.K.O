@@ -68,7 +68,7 @@
     clip-path: inset(50%);
     overflow: hidden;
 }
-#chat-sync-dialog .chat-sync-channels { padding-block: 2px; }
+#chat-sync-dialog .chat-sync-channels { min-height: 88px; padding-block: 2px; }
 #chat-sync-dialog .chat-sync-channel + .chat-sync-channel { border-top: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent); }
 #chat-sync-dialog .chat-sync-channel > .nk-popup__row { border-bottom: 0; }
 #chat-sync-dialog .chat-sync-channel-name { min-width: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
@@ -77,7 +77,8 @@
 #chat-sync-dialog .chat-sync-channel-state.is-ok::before { background: var(--nk-dot-ok); }
 #chat-sync-dialog .chat-sync-channel-state.is-warn::before { background: var(--nk-dot-warn); }
 #chat-sync-dialog .chat-sync-channel-detail { margin: -4px 0 12px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-track); overflow-wrap: anywhere; }
-#chat-sync-dialog .chat-sync-notes { flex: none; white-space: pre-line; }
+/* 窗口矮、说明又长时，分项和说明各自缩短、各自滚，底下的按钮一直露着 */
+#chat-sync-dialog .chat-sync-notes { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; white-space: pre-line; }
 /* 模型的两份选一份 */
 #chat-sync-dialog .chat-sync-model:not(:empty) { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: none; padding: 14px 6px 0; }
 #chat-sync-dialog .chat-sync-model p { flex-basis: 100%; margin: 0 2px 4px; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-track); overflow-wrap: anywhere; }

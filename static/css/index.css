@@ -35,7 +35,7 @@ html.neko-niri-pet-physical-crop {
     right: calc(var(--neko-pet-visible-right-inset, 0px) + var(--feedback-notice-inset));
     width: fit-content;
     max-width: min(620px, calc(var(--neko-pet-visible-width, 100vw) - 2 * var(--feedback-notice-inset)));
-    margin-inline: auto;
+    margin-inline: 0 auto;
     bottom: calc(var(--neko-pet-visible-bottom-inset, 0px) + var(--feedback-notice-inset));
     max-height: calc(var(--neko-pet-visible-height, 100vh) - 2 * var(--feedback-notice-inset));
     box-sizing: border-box;
@@ -43,6 +43,13 @@ html.neko-niri-pet-physical-crop {
     overflow-wrap: anywhere;
     z-index: 10020;
     pointer-events: auto;
+}
+
+/* 聊天胶囊压在底边正中（宽 430），这一条靠左放、写到胶囊前面就折行 */
+@media (min-width: 1000px) {
+    #neko-feedback-upgrade-notice {
+        max-width: min(620px, calc(50vw - 215px - 32px));
+    }
 }
 
 /* 小剧场皮肤的弹窗（结束演绎、生成画面和配乐）：样子跟通用弹窗走（static/css/neko-ui.css 的「共用弹窗」一节），
