@@ -816,19 +816,14 @@ class TurnMixin:
                 table[sid] = self._user_turn_serial
             while len(table) > 32:
                 table.pop(next(iter(table)))
-        # Only an accepted input can dispatch work. Reading the same expression
-        # again (tool continuations, previews) must not spend another request.
-        if role_turn is not None:
-            from main_logic.role_runtime.intent_routing import dispatch
-
-            dispatch(role_turn)
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
+        emotion_task = None
         _me = getattr(self, '_master_emotion', None)
         if _me is not None:
             # Snapshot readings before this round's analysis for _focus_inline_decision,
-            # enforcing one-turn emotion lag; current turns never consume this analysis result.
+            # preserving Focus's existing one-turn lag.
             # .latest already includes TTL/switch gates.
             self._focus_emotion_reading = _me.latest
         if text and text.strip() and _me is not None:
@@ -836,11 +831,21 @@ class TurnMixin:
                 # Pass the session language: it is the frontend's i18n truth, while
                 # the process-wide value is the Steam/system locale -- they disagree
                 # whenever the user picks a different language inside the app.
-                self._fire_task(_me.analyze(
+                emotion_task = self._fire_task(_me.analyze(
                     text, now=now, ui_language=getattr(self, 'user_language', None),
                 ))
             except Exception as _me_err:
                 logger.debug("[%s] master emotion fire failed: %s", self.lanlan_name, _me_err)
+
+        # A role may observe this exact task in the background. Neither a
+        # cached reading nor a different transcript belongs to this input.
+        if role_turn is not None:
+            from main_logic.role_runtime.intent_routing import dispatch
+
+            if isinstance(emotion_task, asyncio.Future) and text.strip() == role_turn.text.strip():
+                dispatch(role_turn, emotion_task=emotion_task)
+            else:
+                dispatch(role_turn)
 
         dispatcher = getattr(self, '_turn_dispatcher', None)
         if dispatcher is not None:
