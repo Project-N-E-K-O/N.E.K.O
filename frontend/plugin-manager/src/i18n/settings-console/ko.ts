@@ -9,6 +9,7 @@ const messages: SettingsMessages = {
     power: '전체 스위치',
     builtin: '내장 기능',
     permissions: '권한',
+    pushes: '플러그인 푸시',
     usage: '사용량',
     storage: '저장 공간',
     changes: '설정 변경',
@@ -49,6 +50,15 @@ const messages: SettingsMessages = {
     allSame: '{count}개 모두 {mode}',
     some: '{mode} {count}개',
     mixed: '{count}개: {parts}',
+  },
+  pushes: {
+    own: '플러그인 푸시는 자기 도구만 쓰기',
+    ownHint: '플러그인이 먼저 말을 걸 때는 사역마를 보내거나 설정을 바꾸거나 다른 플러그인을 쓸 수 없어요',
+    ownMore: '중계, 실시간 채팅, 알림은 모두 플러그인 푸시예요. 끄면 채팅에 있는 모르는 사람의 한마디로도 일이 시작될 수 있어요. 직접 말을 걸 때는 영향이 없어요.',
+    exempt: '제한하지 않는 플러그인',
+    exemptHint: '여기서 온 일은 바로 처리해요',
+    exemptNone: '없음',
+    failed: '저장하지 못했어요. 다시 시도해 주세요',
   },
   usage: {
     limit: '일 하나의 사용량 한도',

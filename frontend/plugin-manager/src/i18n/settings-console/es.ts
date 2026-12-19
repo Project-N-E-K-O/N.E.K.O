@@ -9,6 +9,7 @@ const messages: SettingsMessages = {
     power: 'Interruptor general',
     builtin: 'Capacidades integradas',
     permissions: 'Permisos',
+    pushes: 'Avisos de complementos',
     usage: 'Uso',
     storage: 'Almacenamiento',
     changes: 'Cambios de ajustes',
@@ -49,6 +50,15 @@ const messages: SettingsMessages = {
     allSame: '{count}, todos en «{mode}»',
     some: '{count} en «{mode}»',
     mixed: '{count}: {parts}',
+  },
+  pushes: {
+    own: 'Los avisos solo usan sus propias herramientas',
+    ownHint: 'Cuando un complemento le habla por su cuenta, no puede enviar a un familiar, cambiar ajustes ni usar otro complemento',
+    ownMore: 'Los comentarios de partidas, el chat en directo y los recordatorios son avisos de complementos. Si lo desactivas, una frase de un desconocido en el chat también podría poner algo en marcha. No afecta a cuando le hablas tú.',
+    exempt: 'Complementos sin este límite',
+    exemptHint: 'Hace directamente lo que piden',
+    exemptNone: 'Ninguno',
+    failed: 'No se guardó. Inténtalo de nuevo',
   },
   usage: {
     limit: 'Límite de uso por tarea',
