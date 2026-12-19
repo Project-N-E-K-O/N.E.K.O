@@ -699,7 +699,7 @@
         continueButton.disabled = loadingSession || state.busy || storiesRetryInFlight || !bindingReady() || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
         var endButton = $('theater-end-btn');
         endButton.hidden = loadingSession || kind !== 'active';
-        endButton.disabled = loadingSession || state.busy || kind !== 'active';
+        endButton.disabled = loadingSession || state.busy || storiesRetryInFlight || kind !== 'active';
         var deleteButton = $('theater-delete-btn');
         deleteButton.disabled = memoryOnly || state.busy || !state.storyId;
         var forgetButton = $('theater-forget-memory-btn');
@@ -1000,7 +1000,7 @@
     // selectStory 的首次详情档案读取失败会留下可清除的档案列表错误；之后的补读或收藏刷新成功时，
     // 只在错误仍对应当前详情、进度状态已确认且反馈未被其他消息替换时清除，不误清进度读取错误。
     var archiveListError = null;
-    async function loadMemoryArchives(storyId, expectedCharacterEpoch, requestSource) {
+    function loadMemoryArchives(storyId, expectedCharacterEpoch, requestSource) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
             : expectedCharacterEpoch;
@@ -1015,47 +1015,51 @@
             source: requestSource || 'selection'
         };
         lastMemoryArchivesRequest = requestRecord;
-        var result;
-        try {
-            result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId) + castQuery('&'));
-        } catch (error) {
+        var loadPromise = (async function () {
+            var result;
+            try {
+                result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId) + castQuery('&'));
+            } catch (error) {
+                if (
+                    archiveRequestEpoch !== memoryArchivesRequestEpoch
+                    || archiveScopeEpoch !== storyArchiveScopeEpoch
+                    || state.storyId !== storyId
+                    || loadCharacterEpoch !== characterEpoch
+                ) return false;
+                requestRecord.failed = true;
+                throw error;
+            }
             if (
                 archiveRequestEpoch !== memoryArchivesRequestEpoch
                 || archiveScopeEpoch !== storyArchiveScopeEpoch
                 || state.storyId !== storyId
                 || loadCharacterEpoch !== characterEpoch
             ) return false;
-            requestRecord.failed = true;
-            throw error;
-        }
-        if (
-            archiveRequestEpoch !== memoryArchivesRequestEpoch
-            || archiveScopeEpoch !== storyArchiveScopeEpoch
-            || state.storyId !== storyId
-            || loadCharacterEpoch !== characterEpoch
-        ) return false;
-        // 后端读取失败不能伪装成空归档；交给调用方显示可重试反馈。
-        if (!result.ok || !Array.isArray(result.archives)) {
-            requestRecord.failed = true;
-            throw new Error('archive_list_load_failed');
-        }
-        state.archives = result.archives;
-        var detailEl = $('theater-detail-content');
-        if (!detailEl || !detailEl.classList || !detailEl.classList.contains('is-leaving')) {
-            renderMemoryArchives();
-        }
-        if (archiveListError && archiveListError.storyId === storyId
-            && !state.sessionStatusUnknown
-            && archiveListError.characterEpoch === loadCharacterEpoch
-            && archiveListError.archiveScopeEpoch === archiveScopeEpoch
-            && archiveListError.feedbackEpoch === feedbackEpoch
-            && state.storyId === storyId
-            && loadCharacterEpoch === characterEpoch) {
-            archiveListError = null;
-            setFeedback('');
-            setStatus('theater.ready', '就绪');
-        }
-        return true;
+            // 后端读取失败不能伪装成空归档；交给调用方显示可重试反馈。
+            if (!result.ok || !Array.isArray(result.archives)) {
+                requestRecord.failed = true;
+                throw new Error('archive_list_load_failed');
+            }
+            state.archives = result.archives;
+            var detailEl = $('theater-detail-content');
+            if (!detailEl || !detailEl.classList || !detailEl.classList.contains('is-leaving')) {
+                renderMemoryArchives();
+            }
+            if (archiveListError && archiveListError.storyId === storyId
+                && !state.sessionStatusUnknown
+                && archiveListError.characterEpoch === loadCharacterEpoch
+                && archiveListError.archiveScopeEpoch === archiveScopeEpoch
+                && archiveListError.feedbackEpoch === feedbackEpoch
+                && state.storyId === storyId
+                && loadCharacterEpoch === characterEpoch) {
+                archiveListError = null;
+                setFeedback('');
+                setStatus('theater.ready', '就绪');
+            }
+            return true;
+        })();
+        requestRecord.promise = loadPromise;
+        return loadPromise;
     }
     function showArchiveListLoadError() {
         // 进度状态仍未知时，进度错误是阻塞主因；档案列表错误不得覆盖它或解除未知状态锁。
@@ -1818,7 +1822,7 @@
     }
     // 选剧页是胶囊结束按钮之外的独立兜底入口；成功后同步本体运行时解除锁定。
     async function endSession() {
-        if (state.busy || sessionKind() !== 'active' || !state.session) return;
+        if (state.busy || storiesRetryInFlight || sessionKind() !== 'active' || !state.session) return;
         var targetStoryId = state.storyId;
         var targetSessionId = String(state.session.session_id || '');
         var targetRevision = Number(state.session.revision || 0);
@@ -1831,7 +1835,7 @@
             confirmLabel: t('theater.endPerformance', '结束演绎'),
             danger: true
         });
-        if (!confirmed || targetCharacterEpoch !== characterEpoch || !selectedSessionMatches(targetStoryId, targetSessionId) || sessionKind() !== 'active') return;
+        if (!confirmed || storiesRetryInFlight || targetCharacterEpoch !== characterEpoch || !selectedSessionMatches(targetStoryId, targetSessionId) || sessionKind() !== 'active') return;
         setBusy(true); setFeedback('');
         var endResponseReceived = false;
         try {
@@ -2234,7 +2238,8 @@
                             await finishDecidedReceipt(false);
                             if (promptScopeMatches()) {
                                 // 当前详情已按同一故事/角色/档案作用域发出且仍有效（在途或已成功）的选剧档案请求时，
-                                // 交给它完成并采用结果；收藏刷新不算当前详情的选剧读取，已失败或尚未发出时这里补读，
+                                // 交给它完成并采用结果；在途的收藏刷新也先等待并采用其结果，只有它失败、缺失或
+                                // 被更新的档案请求取代时才由对应请求补读，避免额外补读使成功收藏刷新过期，
                                 // 且不得覆盖进度未知等较新的错误提示。
                                 var currentSelectionArchiveRequested = Boolean(
                                     lastMemoryArchivesRequest
@@ -2246,10 +2251,37 @@
                                     && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
                                 );
                                 if (!currentSelectionArchiveRequested) {
-                                    try {
-                                        await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
-                                    } catch (_) {
-                                        if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
+                                    var pinRefreshRequest = lastMemoryArchivesRequest;
+                                    var pinRefreshTracked = Boolean(
+                                        pinRefreshRequest
+                                        && pinRefreshRequest.source === 'pin'
+                                        && pinRefreshRequest.failed !== true
+                                        && pinRefreshRequest.promise
+                                        && pinRefreshRequest.storyId === receipt.story_id
+                                        && pinRefreshRequest.characterEpoch === promptCharacterEpoch
+                                        && pinRefreshRequest.archiveScopeEpoch === storyArchiveScopeEpoch
+                                        && pinRefreshRequest.requestEpoch === memoryArchivesRequestEpoch
+                                    );
+                                    var pinRefreshAdopted = false;
+                                    if (pinRefreshTracked) {
+                                        try {
+                                            pinRefreshAdopted = await pinRefreshRequest.promise === true;
+                                        } catch (_) {
+                                            pinRefreshAdopted = false;
+                                        }
+                                        if (!promptScopeMatches()) return;
+                                    }
+                                    // 等待期间已有更新的档案请求接管时由它负责结果，不再额外补读。
+                                    var pinRefreshSuperseded = Boolean(
+                                        pinRefreshTracked
+                                        && pinRefreshRequest.requestEpoch !== memoryArchivesRequestEpoch
+                                    );
+                                    if (!pinRefreshAdopted && !pinRefreshSuperseded) {
+                                        try {
+                                            await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
+                                        } catch (_) {
+                                            if (promptScopeMatches() && !state.sessionStatusUnknown) showArchiveListLoadError();
+                                        }
                                     }
                                 }
                             }
