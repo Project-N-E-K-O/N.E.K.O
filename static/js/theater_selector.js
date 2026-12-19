@@ -28,7 +28,7 @@
     var createId = transport.createId;
     var requestJson = transport.requestJson;
     // pendingEnd 跨窗口保存结束回执，确保返回选剧页后才询问是否写入记忆。
-    var state = { stories: [], storyId: '', characterId: '', session: null, sessionLoading: false, archives: [], busy: false, channel: null, pendingEnd: null, memoryPromptActive: false, castEnabled: false, castCharacters: [], castCharacterId: '' };
+    var state = { stories: [], storyId: '', characterId: '', session: null, sessionLoading: false, sessionStatusUnknown: false, archives: [], busy: false, channel: null, pendingEnd: null, memoryPromptActive: false, castEnabled: false, castCharacters: [], castCharacterId: '' };
     // 同一剧本在切换猫娘后仍保持相同 story_id，单独世代号用于拦截旧角色的迟到响应。
     var characterEpoch = 0;
     var modalResolve = null;
@@ -217,10 +217,12 @@
         var locked = Boolean(state.busy)
             || !bindingReady()
             || Boolean(state.sessionLoading)
+            || Boolean(state.sessionStatusUnknown)
             || currentPendingEnd
             || Boolean(state.session && state.session.status !== 'ended');
         var interactionLocked = Boolean(state.busy)
             || Boolean(state.sessionLoading)
+            || Boolean(state.sessionStatusUnknown)
             || currentPendingEnd
             || Boolean(state.session && state.session.status !== 'ended');
         // 正常加载/重载期间开关仍跟随绑定锁定；但剧本列表读取失败时，关闭选角开关不能依赖
@@ -518,7 +520,7 @@
     }
     // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；按服务端确认的绑定与已加载列表重载。
     async function saveCastOptions(enabled, characterId) {
-        if (state.busy || state.sessionLoading || !castOptionsLoaded) return;
+        if (state.busy || state.sessionLoading || state.sessionStatusUnknown || !castOptionsLoaded) return;
         var closingCast = enabled !== true;
         if (!closingCast && !bindingReady()) return;
         var previousEnabled = state.castEnabled;
@@ -1129,6 +1131,11 @@
             renderStories(storyChanged ? storyId : '');
             var leaveDone = Promise.resolve();
             var isMemoryOnly = Boolean((selectedStory() || {}).memory_only);
+            // 选剧一开始就进入读取态并锁定选角；不要等详情淡出动画结束，
+            // 否则淡出期间仍可关闭选角，服务端接受后会清空选择并使在途读取过期。
+            state.sessionLoading = !isMemoryOnly;
+            state.sessionStatusUnknown = false;
+            renderCast();
             if (shouldTransition) {
                 // 切剧时先让旧详情优雅淡出并 inert 锁住键盘交互，与新剧状态请求并行；淡出结束后立即展示新剧标题、前情与角色，不让慢接口把右侧整栏锁白。
                 detailTransitionEpoch = selectionEpoch;
@@ -1139,7 +1146,6 @@
                 pendingLocaleDetailRender = false;
                 setDetailLeaving(detailEl, false);
                 state.session = null;
-                state.sessionLoading = !isMemoryOnly;
                 memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 renderDetail(false);
@@ -1194,6 +1200,7 @@
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     state.session = null;
                     state.sessionLoading = false;
+                    state.sessionStatusUnknown = true;
                     memoryArchivesRequestEpoch += 1;
                     state.archives = [];
                     setDetailLeaving(detailEl, false);
@@ -1212,6 +1219,7 @@
                 activeSettled = true;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;
                 var nextSession = null;
+                var sessionStatusUnknown = !result.ok && result._status !== 404;
                 var prevPendingEnd = state.pendingEnd;
                 var prevWasCandidate = Boolean(prevPendingEnd && prevPendingEnd.candidate === true);
                 var nextPendingEnd = prevPendingEnd;
@@ -1244,6 +1252,7 @@
                 await leaveDone;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                 state.session = nextSession;
+                state.sessionStatusUnknown = sessionStatusUnknown;
                 var loadedSessionId = state.session ? String(state.session.session_id || '') : '';
                 state.sessionLoading = false;
                 if (state.pendingEnd === prevPendingEnd) state.pendingEnd = nextPendingEnd;
@@ -2354,6 +2363,7 @@
         state.storyId = requestedStoryId || String((state.stories[0] || {}).story_id || '');
         if (!state.stories.some(function (story) { return String(story.story_id) === state.storyId; })) state.storyId = String((state.stories[0] || {}).story_id || '');
         state.sessionLoading = Boolean(state.storyId && !(selectedStory() || {}).memory_only);
+        state.sessionStatusUnknown = false;
         detailTransitionEpoch = 0;
         pendingLocaleDetailRender = false;
         setDetailLeaving($('theater-detail-content'), false);
@@ -2420,6 +2430,7 @@
         state.pendingEnd = null;
         state.session = null;
         state.sessionLoading = false;
+        state.sessionStatusUnknown = false;
         memoryArchivesRequestEpoch += 1;
         state.archives = [];
         modalQueue.splice(0).forEach(function (request) { request.resolve(false); });

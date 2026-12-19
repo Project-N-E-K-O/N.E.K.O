@@ -6791,6 +6791,37 @@ def test_restart_publishes_pending_written_staged_archive_without_overwriting_it
         assert not store.has_staged_public_archive(first_payload["end_receipt_id"])
         assert store.load(first_payload["end_receipt_id"])["status"] == "written"
 
+        public_path = store._public_archive_path(scope["session_id"])
+        original_read = NumericV2ArchiveStore._read
+        read_failures = {"remaining": 1}
+
+        def transient_read_failure(path):
+            if path == public_path and read_failures["remaining"] > 0:
+                read_failures["remaining"] -= 1
+                raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from PermissionError("temporarily locked")
+            return original_read(path)
+
+        monkeypatch.setattr(NumericV2ArchiveStore, "_read", staticmethod(transient_read_failure))
+        failed_read_restart = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "staged_restart_target", "replace_existing": True,
+        })
+        assert failed_read_restart.status_code == 400, failed_read_restart.text
+        assert failed_read_restart.json()["reason"] == "numeric_end_receipt_read_failed"
+        # A transient read failure must abort replacement instead of treating the valid cold archive as
+        # missing and overwriting it with the newer Session after the next read succeeds.
+        assert store.load(first_payload["end_receipt_id"])["status"] == "written"
+        published_after_read_failure = store._read(public_path)
+        assert published_after_read_failure["revision"] == 0
+        assert "这段续演内容只存在于更新修订的会话里。" not in json.dumps(
+            published_after_read_failure,
+            ensure_ascii=False,
+        )
+        still_ended = client.get(
+            "/api/theater-numeric/session/active", params={"story_id": scope["story_id"]},
+        )
+        assert still_ended.status_code == 200, still_ended.text
+        assert still_ended.json()["session"]["session_id"] == scope["session_id"]
+
         restarted = client.post("/api/theater-numeric/session/start", json={
             "story_id": scope["story_id"], "session_id": "staged_restart_target", "replace_existing": True,
         })
@@ -6828,6 +6859,35 @@ def test_restart_backfills_legacy_written_receipt_without_cold_archive(tmp_path,
         assert public_archive["schema"] == "neko.theater.numeric.v2.public-archive"
         assert public_archive["session_id"] == scope["session_id"]
         assert public_archive["revision"] == 0
+
+
+def test_restart_backfills_legacy_written_receipt_over_corrupt_cold_archive(tmp_path, monkeypatch):
+    """An unparseable existing cold archive still counts as invalid and is quarantined before backfill."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "legacy_corrupt_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        receipt = store.load(ended.json()["end_receipt_id"])
+        store.update(receipt, status="written")
+        public_path = store._public_archive_path(scope["session_id"])
+        public_path.parent.mkdir(parents=True, exist_ok=True)
+        public_path.write_text("{broken", encoding="utf-8")
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "legacy_corrupt_target", "replace_existing": True,
+        })
+        assert restarted.status_code == 200, restarted.text
+        public_archive = store._read(public_path)
+        assert public_archive["schema"] == "neko.theater.numeric.v2.public-archive"
+        assert public_archive["session_id"] == scope["session_id"]
+        assert public_archive["revision"] == 0
+        quarantined = list(store.public_archive_quarantine_root.iterdir())
+        assert any(path.read_text(encoding="utf-8") == "{broken" for path in quarantined)
 
 
 def test_archive_retry_confirmed_missing_receipt_returns_conflict_instead_of_stale_written(tmp_path, monkeypatch):

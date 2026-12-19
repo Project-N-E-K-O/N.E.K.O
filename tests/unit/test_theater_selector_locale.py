@@ -1409,13 +1409,18 @@ _CAST_SESSION_LOADING_LOCKS_CONTROLS_SCENARIO = r"""async function run() {
   await tick(); await tick();
   assert.equal(toggle.disabled, false, '进度确认后选角开关应可用（场景前提）');
   assert.equal(select.disabled, false, '进度确认后选角下拉应可用（场景前提）');
+  let releaseTransition;
+  window.NekoUI = {
+    waitTransition: () => new Promise(resolve => { releaseTransition = resolve; }),
+  };
   const cards = element('#theater-story-list').children;
   assert.equal(cards.length, 2);
   cards[1].listeners.click();
   const activeB = await waitFor(/\/session\/active\?story_id=story_b&character_id=cast_b$/);
   await tick(); await tick();
-  assert.equal(toggle.disabled, true, '进度读取期间选角开关应锁定');
-  assert.equal(select.disabled, true, '进度读取期间登台角色下拉应锁定');
+  assert.equal(typeof releaseTransition, 'function', '切剧应等待详情淡出动画（场景前提）');
+  assert.equal(toggle.disabled, true, '切剧一开始（详情淡出尚未结束）选角开关就应锁定');
+  assert.equal(select.disabled, true, '切剧一开始（详情淡出尚未结束）登台角色下拉就应锁定');
   toggle.checked = false;
   toggle.listeners.change.call(toggle);
   select.value = 'cast_c';
@@ -1425,13 +1430,97 @@ _CAST_SESSION_LOADING_LOCKS_CONTROLS_SCENARIO = r"""async function run() {
     requests.some(request => /\/cast\/options$/.test(request.url)
       && request.options && request.options.method === 'POST'),
     false,
-    '进度读取期间不得提交选角设置',
+    '详情淡出期间不得提交选角设置',
   );
+  releaseTransition();
+  for (let i = 0; i < 6; i += 1) await tick();
+  assert.equal(toggle.disabled, true, '详情淡出结束但进度仍在读取时选角开关应保持锁定');
+  assert.equal(select.disabled, true, '详情淡出结束但进度仍在读取时登台角色下拉应保持锁定');
   await resolveRequest(activeB, 200, { ok: true, session: null });
   await respond(/\/memory\/archives\?story_id=story_b&character_id=cast_b$/, { ok: true, archives: [] });
   await tick(); await tick();
   assert.equal(toggle.disabled, false, '进度确认后选角开关应解锁');
   assert.equal(select.disabled, false, '进度确认后选角下拉应解锁');
+  assert.equal(toggle.checked, true, '被拦截的开关操作不得改变已确认状态');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_SESSION_STATUS_UNKNOWN_LOCKS_CONTROLS_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 12; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 8; i += 1) await tick();
+  }
+  const postedCastOptions = () => requests.some(request => /\/cast\/options$/.test(request.url)
+    && request.options && request.options.method === 'POST');
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+    { character_id: 'cast_c', name: '二号猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  assert.equal(toggle.disabled, false, '进度确认后选角开关应可用（场景前提）');
+  assert.equal(select.disabled, false, '进度确认后选角下拉应可用（场景前提）');
+  const cards = element('#theater-story-list').children;
+  assert.equal(cards.length, 1);
+
+  // 网络异常：读取失败不能被当成“确认没有活动会话”，选角控件必须保持锁定。
+  cards[0].listeners.click();
+  const networkFailure = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  networkFailure.resolve(Promise.reject(new Error('network down')));
+  await settle();
+  assert.equal(toggle.disabled, true, '活动会话读取网络失败后选角开关应保持锁定');
+  assert.equal(select.disabled, true, '活动会话读取网络失败后登台角色下拉应保持锁定');
+  toggle.checked = false;
+  toggle.listeners.change.call(toggle);
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  await settle();
+  assert.equal(postedCastOptions(), false, '会话状态未知时不得提交选角设置');
+
+  // 503 同样代表读取失败，直到成功读到会话状态前不能解锁或保存。
+  cards[0].listeners.click();
+  const serviceFailure = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(serviceFailure, 503, { ok: false, reason: 'numeric_session_unavailable' });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  assert.equal(toggle.disabled, true, '活动会话读取 503 后选角开关应保持锁定');
+  assert.equal(select.disabled, true, '活动会话读取 503 后登台角色下拉应保持锁定');
+  toggle.checked = false;
+  toggle.listeners.change.call(toggle);
+  await settle();
+  assert.equal(postedCastOptions(), false, '503 后会话状态仍未知，不得提交选角设置');
+
+  // 成功读取（明确没有活动会话）后才解除未知状态并恢复控件。
+  cards[0].listeners.click();
+  const recovered = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(recovered, 200, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await tick(); await tick();
+  assert.equal(toggle.disabled, false, '成功读取活动会话后选角开关应解锁');
+  assert.equal(select.disabled, false, '成功读取活动会话后登台角色下拉应解锁');
   assert.equal(toggle.checked, true, '被拦截的开关操作不得改变已确认状态');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
@@ -1614,6 +1703,10 @@ def test_selector_recovers_the_list_after_a_binding_confirmed_follows_an_initial
 
 def test_selector_locks_cast_controls_while_a_session_progress_read_is_in_flight():
     _run_node(_OPTIONS_HARNESS + _CAST_SESSION_LOADING_LOCKS_CONTROLS_SCENARIO)
+
+
+def test_selector_keeps_cast_controls_locked_after_session_progress_read_failure():
+    _run_node(_OPTIONS_HARNESS + _CAST_SESSION_STATUS_UNKNOWN_LOCKS_CONTROLS_SCENARIO)
 
 
 def test_selector_leaves_an_in_flight_imported_list_to_rebind_instead_of_init_recovery():

@@ -878,7 +878,20 @@ class NumericV2ArchiveStore:
         """Atomically save complete public performance; hidden Runtime state never enters cold archives."""  # noqa: DOCSTRING_CJK
 
         archive_path = self._public_archive_path(str(session.session_id))
-        previous = self._read(archive_path) or {}
+        try:
+            previous = self._read(archive_path)
+        except NumericV2ArchiveError as exc:
+            if isinstance(exc.__cause__, OSError):
+                raise
+            # A corrupt archive is not a valid snapshot to preserve; move it aside so the
+            # backfill path can publish a readable copy. Transient OS errors propagate so the
+            # caller aborts replacement and keeps the retry state intact.
+            self._quarantine_public_archive(archive_path)
+            previous = None
+        if previous is not None and not self._valid_public_archive_payload(previous):
+            self._quarantine_public_archive(archive_path)
+            previous = None
+        previous = previous or {}
         now = datetime.now(timezone.utc).isoformat()
         archive = build_numeric_v2_public_archive(
             title=title,
@@ -1033,14 +1046,21 @@ class NumericV2ArchiveStore:
         story_id: str = "",
         revision: int | None = None,
     ) -> bool:
-        """Whether a readable cold archive already covers the Session at the requested revision."""
+        """Whether a readable cold archive already covers the Session at the requested revision.
+
+        Missing or corrupt archives return False so the caller can backfill them; transient
+        I/O failures propagate so the caller aborts replacement instead of overwriting a
+        cold archive that may still be valid and only temporarily unreadable.
+        """
 
         normalized_session_id = str(session_id or "").strip()
         if not normalized_session_id:
             return False
         try:
             payload = self._read(self._public_archive_path(normalized_session_id))
-        except NumericV2ArchiveError:
+        except NumericV2ArchiveError as exc:
+            if isinstance(exc.__cause__, OSError):
+                raise
             return False
         if payload is None or not self._valid_public_archive_payload(payload):
             return False
