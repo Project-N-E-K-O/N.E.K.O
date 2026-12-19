@@ -334,16 +334,19 @@
     // 仍在途的列表请求各自按哪一版绑定发出，用于保存完成后作废乐观绑定请求。
     // 每个在途请求保存独立条目，角色切换时整批失效，旧请求晚归也不能清除新请求的记录。
     var storiesInFlightRequests = [];
+    function isCurrentStoriesRequest(entry) {
+        return entry.characterEpoch === characterEpoch && entry.listEpoch === memoryListEpoch;
+    }
     function hasStoriesRequestInFlightForCurrentEpoch() {
-        return storiesInFlightRequests.some(function (entry) {
-            return entry.characterEpoch === characterEpoch && entry.listEpoch === memoryListEpoch;
-        });
+        return storiesInFlightRequests.some(isCurrentStoriesRequest);
     }
     function storiesNeedReloadForConfirmedCharacter() {
         var confirmedId = String(state.castCharacterId || '');
         if (storiesPublishedCastId !== null && String(storiesPublishedCastId) !== confirmedId) return true;
+        // 只让仍有资格提交结果的请求阻止绑定就绪；已被更新列表取代的旧请求返回后会被世代检查丢弃，
+        // 不能继续把开始/选角控件锁住。
         return storiesInFlightRequests.some(function (entry) {
-            return String(entry.castId || '') !== confirmedId;
+            return isCurrentStoriesRequest(entry) && String(entry.castId || '') !== confirmedId;
         });
     }
     // 依赖页面绑定的操作（开演、继续、改选角、收藏/遗忘记忆）必须等开关状态确认落地，
@@ -990,12 +993,18 @@
     }
     var memoryArchivesRequestEpoch = 0;
     var storyArchiveScopeEpoch = 0;
+    var lastMemoryArchivesRequest = null;
     async function loadMemoryArchives(storyId, expectedCharacterEpoch, _legacySelectionEpoch) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
             : expectedCharacterEpoch;
         var archiveScopeEpoch = storyArchiveScopeEpoch;
         var archiveRequestEpoch = ++memoryArchivesRequestEpoch;
+        lastMemoryArchivesRequest = {
+            storyId: storyId,
+            characterEpoch: loadCharacterEpoch,
+            selectionEpoch: _legacySelectionEpoch
+        };
         var result;
         try {
             result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId) + castQuery('&'));
@@ -1279,11 +1288,24 @@
                         // 当前世代已有在途列表请求（如导入）时由它自行按新绑定重读并保留选择目标，避免覆盖其目标。
                         if (!hasStoriesRequestInFlightForCurrentEpoch()) {
                             await reloadStoriesForCharacter(selectionCurrent ? conflictManualSelectionEpoch : manualSelectionEpoch);
-                        } else if (selectionCurrent && state.sessionLoading) {
-                            // 原选剧请求仍有效，但列表重读已交给在途请求：清掉旧进度读取的加载态，
-                            // 否则新绑定列表读取失败时该标志会一直锁住控件；绑定就绪检查仍保留。
+                        } else if (selectionCurrent) {
+                            // 原选剧请求仍有效，但列表重读已交给在途请求：同时清掉旧进度读取的加载态
+                            // 并结束详情淡出、渲染不含旧会话的新剧详情；否则新绑定列表读取失败时
+                            // 进度加载态或透明 inert 详情会一直锁住页面。绑定就绪检查仍由 bindingReady() 保留。
+                            state.session = null;
                             state.sessionLoading = false;
-                            renderActions();
+                            state.sessionStatusUnknown = false;
+                            memoryArchivesRequestEpoch += 1;
+                            state.archives = [];
+                            setDetailLeaving(detailEl, false);
+                            finishDetailTransition(selectionEpoch, true);
+                            if (detailRendered) {
+                                renderActions();
+                                renderMemoryArchives();
+                            } else {
+                                renderDetail(shouldTransition);
+                                detailRendered = true;
+                            }
                         }
                         return false;
                     }
@@ -1933,13 +1955,29 @@
         if (!file || state.busy) return;
         setBusy(true);
         try {
-            var payload = JSON.parse(await file.text());
-            var result = await requestJson(api.importStory, { method: 'POST', body: payload });
-            if (!result.ok) throw new Error(result.reason || 'import_failed');
-            await loadStories(String(result.package.story_id || ''));
+            var result;
+            try {
+                var payload = JSON.parse(await file.text());
+                result = await requestJson(api.importStory, { method: 'POST', body: payload });
+                if (!result.ok) throw new Error(result.reason || 'import_failed');
+            } catch (_) {
+                setFeedback(t('theater.importStoryInvalid', '剧本格式未通过 Numeric v2 校验。'), true);
+                return;
+            }
+            try {
+                await loadStories(String(result.package.story_id || ''));
+            } catch (_) {
+                // POST 已成功时剧本已经导入，列表刷新失败不能误报格式无效；保留现有列表重试入口并明确告知玩家。
+                setFeedback(
+                    t('theater.importStorySuccess', '剧本导入成功。')
+                    + ' '
+                    + t('theater.storyListFailedRetry', '剧本列表加载失败，请重试。'),
+                    true
+                );
+                return;
+            }
             setFeedback(t('theater.importStorySuccess', '剧本导入成功。'));
-        } catch (_) { setFeedback(t('theater.importStoryInvalid', '剧本格式未通过 Numeric v2 校验。'), true); }
-        finally { $('theater-import-input').value = ''; setBusy(false); }
+        } finally { $('theater-import-input').value = ''; setBusy(false); }
     }
     // 记忆询问只消费服务端结束回执，不接收浏览器自行拼接的演绎正文。
     async function maybePromptMemory() {
@@ -2142,12 +2180,22 @@
                         if (state.pendingEnd !== receipt) return;
                         if (promptModalOwned()) hideModal();
                         if (publishedSelectionStale) {
-                            // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表静默刷新。
+                            // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表按需静默刷新。
                             await finishDecidedReceipt(false);
                             if (promptScopeMatches()) {
-                                try {
-                                    await loadMemoryArchives(receipt.story_id, promptCharacterEpoch);
-                                } catch (_) {}
+                                // 当前选剧已按同一故事/角色/选剧世代发出档案请求（在途或已完成）时，交给它完成并采用结果；
+                                // 只有较新进度读取失败、没有发出档案请求时才在这里补读，且不得覆盖较新的错误提示。
+                                var currentSelectionArchiveRequested = Boolean(
+                                    lastMemoryArchivesRequest
+                                    && lastMemoryArchivesRequest.storyId === receipt.story_id
+                                    && lastMemoryArchivesRequest.characterEpoch === promptCharacterEpoch
+                                    && lastMemoryArchivesRequest.selectionEpoch === storySelectionEpoch
+                                );
+                                if (!currentSelectionArchiveRequested) {
+                                    try {
+                                        await loadMemoryArchives(receipt.story_id, promptCharacterEpoch);
+                                    } catch (_) {}
+                                }
                             }
                             return;
                         }
