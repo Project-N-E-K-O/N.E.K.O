@@ -2364,6 +2364,11 @@ def collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
         "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC": (
             "Dynamic execution (exec/eval/compile/__import__) restricts this plugin to a dedicated process."
         ),
+        "DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS": (
+            "asyncio.create_subprocess_exec/create_subprocess_shell restricts this plugin to a dedicated process: "
+            "on Windows they raise NotImplementedError in a shared one. "
+            "subprocess.run inside asyncio.to_thread works in both."
+        ),
         "DEV_BLOCKED_FROM_SHARED_SERVICE": (
             "Managed local [plugin.service] restricts this plugin to a dedicated process."
         ),
