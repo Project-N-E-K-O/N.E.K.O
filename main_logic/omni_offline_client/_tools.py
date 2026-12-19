@@ -1834,6 +1834,16 @@ class _ToolingMixin(_TurnContextMixin):
         if chunk is not None:
             yield chunk
 
+    def _drop_tool_calls(self, names: list, dropped: list) -> None:
+        """Record the calls a speech-only turn discards (``prompt_ephemeral``'s
+        ``drop_tool_calls``). Both tool loops end the turn right after this,
+        before anything is executed, saved or reported to the round hooks."""
+        dropped.extend(names or ["unnamed"])
+        logger.info(
+            "OmniOfflineClient: speech-only turn, dropped tool call(s) %s",
+            dropped,
+        )
+
     def _filter_tool_leak_content(
         self,
         content: str,
@@ -1858,6 +1868,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_image_slots = overrides.pop("_tool_image_slots", None)
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
+        dropped_tool_calls = overrides.pop("_dropped_tool_calls", None)
         tool_rounds, instruction, request_view = self._turn_request_view(overrides)
         proposal = instruction.proposal if isinstance(instruction, TurnContext) else None
         response_generation = overrides.pop("_response_generation", None)
@@ -2043,6 +2054,13 @@ class _ToolingMixin(_TurnContextMixin):
                     getattr(self, "model", None),
                     getattr(self, "_last_prompt_tokens", None),
                 )
+            if dropped_tool_calls is not None and deltas_per_chunk:
+                from utils.llm_client import ChatOpenAI as _ChatOpenAI
+                self._drop_tool_calls(
+                    [call.name for call in _ChatOpenAI.collect_tool_calls(deltas_per_chunk)],
+                    dropped_tool_calls,
+                )
+                return
             if (
                 finish_reason == "tool_calls"
                 and deltas_per_chunk

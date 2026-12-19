@@ -2317,6 +2317,12 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                 cb_coalesce_key = event.get("coalesce_key")
                 if not isinstance(cb_coalesce_key, str):
                     cb_coalesce_key = ""
+                # A message a plugin pushed on its own, as opposed to the
+                # result of a task: only its wording tells the character when
+                # tools apply, and only it may declare itself speech-only.
+                plugin_push = (
+                    event_type == "proactive_message" and source_kind == "plugin"
+                )
                 callback = {
                     "event": "agent_task_callback",
                     "origin": origin,
@@ -2339,6 +2345,10 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
                     "metadata": event_metadata,
                     "context_type": event_metadata.get("context_type") or "",
                     CALLBACK_EXPIRES_AT_KEY: expires_at_monotonic,
+                    "plugin_push": plugin_push,
+                    "drop_tool_calls": (
+                        plugin_push and event.get("speech_only") is True
+                    ),
                 }
                 if spoken_brief:
                     callback["spoken_brief"] = spoken_brief

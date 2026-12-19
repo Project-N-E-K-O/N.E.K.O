@@ -65,6 +65,26 @@ Results never expose internal transport names and never echo the message body or
 | `"read"`  | ✅ | ❌ no interruption | The AI mentions it naturally on the next user turn |
 | `"blind"` | ❌ | ❌ | The AI never sees it |
 
+### Speech only: `speech_only`
+
+By default a `respond` push lets the character use tools, because some pushes ask for action (a due reminder, an invitation to write a diary entry). If a push only needs a spoken line (match commentary, live chat, a payment notice), declare it in `metadata`:
+
+```python
+self.push_message(
+    visibility=[],
+    ai_behavior="respond",
+    parts=[{"type": "text", "text": "{MASTER_NAME} destroyed a T-34"}],
+    metadata={"speech_only": True},
+)
+```
+
+- The host tells the character that this turn is only for speaking. A tool call the model makes anyway is not run and is not written to the conversation history.
+- Only the boolean `True` counts. The host never guesses your intent from the text; without the declaration, tools stay available.
+- Declare it when you forward other people's words (live chat, group messages, donation notes). Without it, the host only tells the character not to carry out their requests, which does not guarantee that the model will not act. Calls are never run only when every push answered in that turn declares it.
+- Do not declare it on a push that needs a tool call, including tools you registered with `@llm_tool`.
+- When several pushes are answered in one turn, tools stay available if any of them has no declaration.
+- It applies when the push triggers the reply by itself and a text model writes that reply, including after a voice conversation has switched to the vision model. Replies produced directly by a realtime voice model, `ai_behavior="read"`, and pushes delivered together with the user's next message ignore it. Older hosts ignore it too.
+
 ### `parts` types
 
 Each part is a dict with a `type` discriminator:
