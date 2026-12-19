@@ -136,7 +136,8 @@ set "MODEL=%~1"
 set "YUI_ARCHIVE=%ROOT_DIR%\assets\%MODEL%.tar.gz"
 set "YUI_DIR=%ROOT_DIR%\static\%MODEL%"
 set "YUI_COMPLETE_MARKER=%YUI_DIR%\.unpacked"
-set "YUI_TEMP_ROOT=%ROOT_DIR%\static\.%MODEL%.extract-%RANDOM%-%RANDOM%"
+set "YUI_TEMP_NAME=.%MODEL%.extract-%RANDOM%-%RANDOM%"
+set "YUI_TEMP_ROOT=%ROOT_DIR%\static\%YUI_TEMP_NAME%"
 set "YUI_TEMP_DIR=%YUI_TEMP_ROOT%\%MODEL%"
 set "YUI_TEMP_COMPLETE_MARKER=%YUI_TEMP_DIR%\.unpacked"
 set "YUI_BACKUP_DIR=%ROOT_DIR%\static\.%MODEL%.backup-%RANDOM%-%RANDOM%"
@@ -184,7 +185,7 @@ if "%YUI_NEED_EXTRACT%"=="1" (
     echo [build_frontend] cannot create temporary %MODEL% directory: %YUI_TEMP_ROOT%
     endlocal & exit /b 1
   )
-  tar -xzmf "%YUI_ARCHIVE%" -C "%YUI_TEMP_ROOT%"
+  call :extract_live2d_archive
   if errorlevel 1 (
     echo [build_frontend] %MODEL% unpack failed
     rmdir /s /q "%YUI_TEMP_ROOT%"
@@ -244,6 +245,20 @@ if "%YUI_NEED_EXTRACT%"=="1" (
   echo [build_frontend] %MODEL% up to date, skip
 )
 endlocal & exit /b 0
+
+:extract_live2d_archive
+rem GNU tar treats drive letters as remote hosts and backslashes as escapes.
+pushd "%ROOT_DIR%" >nul || exit /b 1
+rem Windows bsdtar can misread UTF-8 names in archives without PAX headers.
+tar --version 2>nul | findstr /b /i /c:"bsdtar " >nul
+if errorlevel 1 (
+  tar -xzmf "assets/%MODEL%.tar.gz" -C "static/%YUI_TEMP_NAME%"
+) else (
+  tar --options hdrcharset=UTF-8 -xzmf "assets/%MODEL%.tar.gz" -C "static/%YUI_TEMP_NAME%"
+)
+set "YUI_TAR_STATUS=%ERRORLEVEL%"
+popd >nul
+exit /b %YUI_TAR_STATUS%
 
 :compare_live2d_timestamps
 uv run --no-sync python -c "import os, sys; print('newer' if os.path.getmtime(sys.argv[1]) > os.path.getmtime(sys.argv[2]) else 'older')" "%~1" "%~2" > "%~3"

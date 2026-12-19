@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -242,8 +244,20 @@ def test_distribution_script_installs_once_and_returns_failure(tmp_path):
     for project in FRONTEND_WORKSPACES:
         (repo / project).mkdir(parents=True, exist_ok=True)
     for model in ("yui-origin", "yui-lolita", "yui-sister"):
-        _write(repo / "assets" / f"{model}.tar.gz", {})
-        for suffix in (".moc3", ".model3.json", ".physics3.json", ".vtube.json", ".4096/texture_00.png"):
+        archive = repo / "assets" / f"{model}.tar.gz"
+        files = (".moc3", ".model3.json", ".physics3.json", ".vtube.json", ".4096/texture_00.png")
+        if os.name == "nt" and model == "yui-origin":
+            # The shipped tar uses raw UTF-8 names, without PAX path records.
+            # Let the real Windows wrapper unpack one fresh model.
+            archive.parent.mkdir(exist_ok=True)
+            with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT, encoding="utf-8") as bundle:
+                for name in [*(model + suffix for suffix in files), "expressions/表情.exp3.json"]:
+                    entry = tarfile.TarInfo(f"{model}/{name}")
+                    entry.size = 2
+                    bundle.addfile(entry, io.BytesIO(b"{}"))
+            continue
+        _write(archive, {})
+        for suffix in files:
             _write(repo / "static" / model / f"{model}{suffix}", {})
         _write(repo / "static" / model / ".unpacked", {})
 
@@ -285,6 +299,8 @@ def test_distribution_script_installs_once_and_returns_failure(tmp_path):
         )
         assert bool(completed.returncode) == bool(exit_code), completed
         assert log.read_text(encoding="ascii").splitlines() == expected
+        if os.name == "nt":
+            assert (repo / "static/yui-origin/expressions/表情.exp3.json").read_bytes() == b"{}"
 
 
 def test_local_build_installs_once_and_validates_outputs(tmp_path, monkeypatch):
