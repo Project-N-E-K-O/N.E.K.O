@@ -1662,31 +1662,21 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     expect(open_target_button.locator("xpath=..")).to_have_class(
         re.compile(r"\bstorage-location-completion-path-item\b")
     )
-    link_style = open_target_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            backgroundColor: getComputedStyle(element).backgroundColor,
-            underlineHeight: getComputedStyle(element, '::after').height,
-            underlineOpacity: getComputedStyle(element, '::after').opacity,
-        })
-        """
-    )
-    assert link_style == {
-        "borderTopWidth": "0px",
-        "backgroundColor": "rgba(0, 0, 0, 0)",
-        "underlineHeight": "1px",
-        "underlineOpacity": "0.28",
-    }
 
     def completion_boxes():
-        # localechange can rebuild the card between locator resolution and a
-        # separate geometry read. Measure one live DOM snapshot per viewport.
+        # A locale change replaces the card. Resolve nodes and read their
+        # styles and geometry in one browser turn so none can detach mid-read.
         return page.evaluate("""
             () => {
                 const card = document.querySelector('.storage-location-completion-card');
                 const path = card?.querySelector('.storage-location-completion-path-item');
                 const link = path?.querySelector('.storage-location-completion-link');
+                const cleanup = card.querySelector('button.storage-location-btn--primary');
+                const defer = card.querySelector('button.storage-location-completion-later');
+                const linkStyle = getComputedStyle(link);
+                const underline = getComputedStyle(link, '::after');
+                const cleanupStyle = getComputedStyle(cleanup);
+                const deferStyle = getComputedStyle(defer);
                 const box = element => {
                     if (!element || getComputedStyle(element).visibility !== 'visible') return null;
                     const rect = element.getBoundingClientRect();
@@ -1696,8 +1686,26 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
                     card: box(card),
                     path: box(link?.parentElement),
                     link: box(link),
-                    cleanup: box(card?.querySelector('button.storage-location-btn--primary')),
-                    defer: box(card?.querySelector('button.storage-location-completion-later')),
+                    cleanup: box(cleanup),
+                    defer: box(defer),
+                    linkStyle: {
+                        borderTopWidth: linkStyle.borderTopWidth,
+                        backgroundColor: linkStyle.backgroundColor,
+                        underlineHeight: underline.height,
+                        underlineOpacity: underline.opacity,
+                    },
+                    deferStyle: {
+                        borderTopWidth: deferStyle.borderTopWidth,
+                        backgroundColor: deferStyle.backgroundColor,
+                        backgroundImage: deferStyle.backgroundImage,
+                        isGhost: defer.classList.contains('nk-btn--ghost'),
+                        hasGhostExit: defer.hasAttribute('data-nk-ghost-exit'),
+                    },
+                    cleanupStyle: {
+                        borderTopWidth: cleanupStyle.borderTopWidth,
+                        backgroundImage: cleanupStyle.backgroundImage,
+                        isPrimary: cleanup.classList.contains('nk-btn--primary'),
+                    },
                 };
             }
         """)
@@ -1709,26 +1717,16 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     assert defer_box is not None
     assert cleanup_box["x"] < defer_box["x"]
     assert abs(cleanup_box["y"] - defer_box["y"]) <= 1
-    defer_style = defer_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            backgroundColor: getComputedStyle(element).backgroundColor,
-            backgroundImage: getComputedStyle(element).backgroundImage,
-            isGhost: element.classList.contains('nk-btn--ghost'),
-            hasGhostExit: element.hasAttribute('data-nk-ghost-exit'),
-        })
-        """
-    )
-    cleanup_style = cleanup_button.evaluate(
-        """
-        (element) => ({
-            borderTopWidth: getComputedStyle(element).borderTopWidth,
-            backgroundImage: getComputedStyle(element).backgroundImage,
-            isPrimary: element.classList.contains('nk-btn--primary'),
-        })
-        """
-    )
+    link_style = boxes["linkStyle"]
+    defer_style = boxes["deferStyle"]
+    cleanup_style = boxes["cleanupStyle"]
+    assert link_style == {
+        "borderTopWidth": "0px",
+        "backgroundColor": "rgba(0, 0, 0, 0)",
+        "underlineHeight": "1px",
+        "underlineOpacity": "0.28",
+    }
+
     assert cleanup_style["borderTopWidth"] == "0px"
     assert cleanup_style["isPrimary"] is True
     assert "linear-gradient" in cleanup_style["backgroundImage"]
