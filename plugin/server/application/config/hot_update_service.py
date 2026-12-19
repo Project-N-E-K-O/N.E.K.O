@@ -398,7 +398,7 @@ async def hot_update_plugin_config(
             "requires_reload": True,
             "handler_called": False,
             "config_applied": True,
-            "message": "Config update saved, but plugin has no @on_config_update handler; reload required to apply",
+            "message": "Config update saved, but the plugin has no @lifecycle(id=\"config_change\") handler; reload required to apply",
         }
         if profile_name is not None:
             response_payload["profile"] = profile_name

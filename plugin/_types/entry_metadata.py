@@ -53,7 +53,7 @@ ENTRY_PROJECTION_SHAPED_FIELDS = frozenset({
 })
 
 # Wire shapes of the contract fields, for code that coerces declared values
-# (registry config overlay, ``neko-plugin validate``). Fields in neither tuple
+# (registry config overlay, ``neko-plugin check``). Fields in neither tuple
 # have their own rules at each consumer: ``kind`` (text), ``persist``
 # (tri-state), ``timeout`` (number), ``llm_result_fields`` (string list) and
 # ``return_message`` (text or i18n mapping).

@@ -7,10 +7,11 @@ call it directly. Concretely:
 * The decorator stores metadata on the method (a JSON-Schema-shaped
   ``parameters`` block, a name and description for the model, and a
   per-call timeout).
-* During the plugin's startup lifecycle, ``NekoPluginBase`` walks every
-  decorated method, registers it as a *dynamic plugin entry* under the
-  reserved id ``__llm_tool__{name}``, and emits an
-  ``LLM_TOOL_REGISTER`` IPC notification.
+* When the plugin object is built (``NekoPluginBase.__init__``, before any
+  lifecycle hook), the SDK registers every method the plugin class
+  decorates as a *dynamic plugin entry* under the reserved id
+  ``__llm_tool__{name}``, and emits an ``LLM_TOOL_REGISTER`` IPC
+  notification.
 * The host (``user_plugin_server``) handles that notification by
   POSTing to ``main_server`` ``/api/tools/register`` with a callback
   URL pointing at the plugin server's
@@ -150,8 +151,8 @@ def llm_tool(
         class WeatherPlugin(NekoPluginBase):
             @lifecycle(id="startup")
             async def startup(self, **_):
-                # auto-registration happens inside the base startup hook;
-                # nothing to do here besides any plugin-specific bring-up.
+                # The tools are registered by now; only the plugin's own
+                # bring-up goes here.
                 return Ok({"status": "ready"})
 
             @llm_tool(
@@ -185,8 +186,8 @@ def llm_tool(
         object with ``type: "object"`` at the top level. Defaults to
         ``{"type": "object", "properties": {}}`` (no arguments).
     timeout:
-        Per-call timeout in seconds. Capped server-side at 300s by
-        ``main_server``'s ``ToolRegisterRequest``. Defaults to 30s.
+        Per-call timeout in seconds, at most 300: ``main_server`` refuses
+        a larger one and the tool is not registered. Defaults to 30s.
     role:
         Optional role / character name to scope the tool to. ``None``
         registers globally (visible to every character/role's
@@ -204,9 +205,12 @@ def llm_tool(
 
     Notes
     -----
-    The decorated method receives the parsed JSON arguments as keyword
-    arguments. For example, if ``parameters`` declares a ``city`` field
-    and the LLM emits ``{"city": "Tokyo"}``, the method is called as
+    The decorated method must be ``async def``: the host refuses to run any
+    other, at every call. Only methods of the plugin class itself are found,
+    not those of a ``PluginRouter``.
+
+    It receives the parsed JSON arguments as keyword arguments. For example,
+    if ``parameters`` declares a ``city`` field and the LLM emits ``{"city": "Tokyo"}``, the method is called as
     ``self.get_weather(city="Tokyo")``. Use ``**kwargs`` to ignore
     extra keys safely.
 
@@ -232,11 +236,11 @@ def llm_tool(
 
     Whether a picture actually reaches the model depends on the session
     the tool was called from, and the handler cannot see that. A text
-    session with a vision model configured switches to it and is shown
-    the frame. A realtime voice session cannot be shown one at all --
-    a tool result goes back over that wire as a string -- and neither
-    can a text session with no vision model configured; there the frame
-    is skipped and the model is told so under ``_image_warnings``. Write
+    session switches to the configured vision model and is shown the
+    frame; with none configured the chat model gets it, unless that is
+    known to refuse pictures. A realtime voice session cannot be shown one
+    at all: a tool result goes back over that wire as a string. There the
+    frame is skipped and the model is told so under ``_image_warnings``. Write
     the tool so its ``output`` still reads sensibly in that case.
     ``vision_prompt`` becomes the caption beside the image, and is the
     only thing telling the model why it was handed a frame.
@@ -255,8 +259,9 @@ def llm_tool(
         if not callable(func):
             raise TypeError("@llm_tool may only decorate callables")
 
-        # Resolve final name: explicit > __name__. Async or sync — both
-        # are accepted; the SDK awaits if the call returns a coroutine.
+        # Resolve final name: explicit > __name__. A handler that is not
+        # async is not refused here, but at every call (see entry_executor);
+        # ``neko-plugin check`` reports it.
         resolved_name = name if isinstance(name, str) and name else func.__name__
         validate_tool_name(resolved_name)
 
