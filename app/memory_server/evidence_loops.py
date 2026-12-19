@@ -1215,8 +1215,9 @@ async def _amaybe_refresh_star_map_labels(name: str, now: datetime) -> None:
     Runs only while ``powerful_memory_enabled`` is on: with it off this makes no
     model call at all. Otherwise skips at zero LLM cost when fewer than
     ``STAR_MAP_MIN_EMBEDDED_ENTRIES`` entries have vectors, when the corpus hash
-    has not changed, when cached labels are newer than 7 days, or when the last
-    automatic attempt failed less than 7 days ago.
+    has not changed and no cached name was dropped, when cached labels are newer than 7 days, when the last
+    automatic attempt failed less than 7 days ago, or when every cluster still
+    has its cached name. Only clusters without one are sent to the model.
     """
     if not await gates._ais_powerful_memory_enabled():
         return
