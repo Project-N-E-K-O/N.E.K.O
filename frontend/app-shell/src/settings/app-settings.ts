@@ -1934,10 +1934,11 @@ export function init(): void {
         });
     }
 
-    // Preserve existing scheduling behavior except for the dialog-only preference.
+    // Preserve existing scheduling behavior except for preferences that have nothing to do with it.
     function hasSharedSchedulingChanges(settings: Snapshot) {
         return !!settings && _SHARED_SETTINGS_KEYS.some((key) =>
             key !== 'activityContextPromptEnabled'
+            && key !== 'avatarBubbleTextEnabled'
             && Object.prototype.hasOwnProperty.call(settings, key)
             && S[key] !== settings[key]);
     }

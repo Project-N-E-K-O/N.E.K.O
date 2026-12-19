@@ -69,6 +69,8 @@ export const THREAD_FEEL = {
         secondLine: [265, 350],
         glass: [330, 600],
         second: [430, 700],
+        /** The gold rim of the glass fades back to its own color. */
+        rim: [450, 900],
     },
 } as const;
 
@@ -462,7 +464,11 @@ export function createYarnThread(host: HTMLElement, pack: HTMLElement) {
             ) + 130;
             const radius = (k: number) => ({ '--thread-reach': `${n2(reach * k)}px` });
             if (name === 'open') {
-                track(card, t => ({ ...radius(easeInOut(within(t, when))), opacity: part(t, when[0], when[0] + 30) }));
+                track(card, t => ({
+                    ...radius(easeInOut(within(t, when))),
+                    '--thread-rim': (1 - easeInOut(within(t, feel.rim))).toFixed(3),
+                    opacity: part(t, when[0], when[0] + 30),
+                }));
                 track(content, t => ({ opacity: easeInOut(part(t, when[0] + 100, when[0] + 270)) }));
             } else {
                 track(card, t => ({ ...radius(1 - easeInOut(part(t, 0, 175))), opacity: 1 - part(t, 130, 175) }));
@@ -544,7 +550,10 @@ export function createYarnThread(host: HTMLElement, pack: HTMLElement) {
             current.settle(false);
             current.settle = resolve;
             const lead = current.animations[0];
-            lead.onfinish = () => { if (running === current) clearRunning(true); };
+            lead.onfinish = () => {
+                // Turned around right after it arrived: the event of the old direction may still be on its way.
+                if (running === current && lead.playState !== 'running') clearRunning(true);
+            };
         });
     }
 

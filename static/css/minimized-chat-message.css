@@ -16,6 +16,13 @@
     initial-value: 0px;
 }
 
+/* 同时亮着的那圈金边，也由脚本的关键帧改：半路倒着放时跟着一起倒回去 */
+@property --thread-rim {
+    syntax: '<number>';
+    inherits: false;
+    initial-value: 0;
+}
+
 .neko-minimized-message-frame {
     --message-bubble-max-inline-size: 352px;
     --message-max-block-size: 440px;
@@ -129,9 +136,10 @@
 }
 
 /* ---------- 她的话 ---------- */
+/* 高度不够时先让她的话缩（在自己卡片里滚），缩到头了才轮到使魔那一块 */
 .neko-minimized-card-copy {
     display: flex;
-    flex: 0 1 auto;
+    flex: 0 99999 auto;
     min-height: 0;
     padding: var(--nk-s-3) var(--nk-s-5) 13px;
 }
@@ -206,8 +214,23 @@
 
 /* ---------- 使魔在忙的事：一件一行，记号、两行字、按钮 ---------- */
 .neko-minimized-card-tasks {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
     width: var(--message-bubble-max-inline-size);
+    min-height: 0;
     padding: 5px var(--nk-s-3) 5px 14px;
+}
+
+.neko-minimized-tasks {
+    min-height: 0;
+}
+
+/* 窗口矮得连这几行都放不下：在卡片里滚 */
+.neko-minimized-message-frame[data-tasks-overflow] .neko-minimized-tasks {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
 }
 
 .neko-minimized-message-copy[hidden],
@@ -340,10 +363,11 @@
     background: transparent;
     color: var(--nk-icon);
     cursor: pointer;
-    transition: background-color var(--nk-t-fast) var(--nk-ease), scale var(--nk-t-fast) var(--nk-ease);
+    transition: background-color var(--nk-t-fast) var(--nk-ease), scale var(--nk-t-fast) var(--nk-ease),
+        filter var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
 }
 
-/* 「回复」是这一块里唯一点亮的 */
+/* 「回复」是这一块里唯一点亮的；悬停和按下照样式库的主按钮（.nk-btn--primary） */
 .neko-minimized-task-actions > .neko-minimized-task-btn-primary {
     padding: 0 14px;
     border-radius: var(--nk-r-pill);
@@ -353,6 +377,15 @@
     font: 500 var(--nk-fs-sm)/28px var(--nk-font);
     letter-spacing: calc(var(--nk-ls, 1) * .1em);
     white-space: nowrap;
+}
+
+.neko-minimized-task-actions > .neko-minimized-task-btn-primary:hover {
+    filter: var(--nk-hover);
+    box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+.neko-minimized-task-actions > .neko-minimized-task-btn-primary:active {
+    box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
 /* 「去外面看」只留记号，名字在悬停提示和读屏里 */
@@ -472,13 +505,10 @@
         inset 0 0 0 1.5px var(--nk-chart-lit, transparent),
         inset 0 0 14px color-mix(in srgb, var(--nk-chart-lit, transparent) 35%, transparent),
         0 0 14px color-mix(in srgb, var(--nk-chart-lit, transparent) 40%, transparent);
+    --thread-rim: inherit;
+    opacity: var(--thread-rim);
     pointer-events: none;
-    animation: neko-minimized-card-ignite 520ms var(--nk-ease-fx, ease) 450ms both;
     content: '';
-}
-
-@keyframes neko-minimized-card-ignite {
-    to { opacity: 0; }
 }
 
 /* ---------- Linux：壳把这个气泡开在一个透明窗口里 ---------- */

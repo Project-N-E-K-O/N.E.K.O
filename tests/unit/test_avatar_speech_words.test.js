@@ -75,6 +75,7 @@ function load(t, { folded = true, face, text, desktop = false } = {}) {
         current: () => [...w.document.querySelectorAll('.avatar-speech-words-page')].filter((el) => !el.classList.contains('is-leaving')).at(-1),
         lines: () => [...(page.current()?.children || [])].map((line) => line.textContent),
         said: () => [...(page.current()?.children || [])].map((line) => line.children[0].textContent + line.children[1].textContent).join(''),
+        hideChat: (on) => { w.document.getElementById('react-chat-window-overlay').hidden = on; },
         fold: (on) => w.document.getElementById('react-chat-window-shell').classList.toggle('is-minimized', on),
         // 一轮话：字一段一段到，声音从现在起放 seconds 秒，每 200 毫秒报一次进度
         speak(turnId, seconds) {
@@ -311,6 +312,138 @@ test('a reply that trickles in is not skipped ahead of the words that have just 
     await page.clock.run(200);
     assert.equal(page.writing(), true, 'not taken for a reply that is long over');
     assert.ok(page.lines().join('').startsWith('周六'), page.lines().join('/'));
+});
+
+test('folding the chat inside a sentence that is still being written goes on from there, not from the last full stop', async (t) => {
+    const page = await ready(t, { folded: false, face: false });
+    const text = '你好！后半句还在继续往下写没有写完';
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    await page.clock.run(1000);   // 8 字一秒
+    page.fold(true);
+    await page.clock.run(10);
+    assert.equal(page.writing(), true);
+    const shown = page.said();
+    assert.ok(shown.length >= 7 && shown.length < text.length && text.startsWith(shown), shown);
+});
+
+test('closing the chat window altogether counts as folding it', async (t) => {
+    const page = await ready(t, { folded: false, face: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(1000);
+    page.hideChat(true);
+    await page.clock.run(100);
+    assert.equal(page.writing(), true);
+    page.hideChat(false);
+    await page.clock.run(100);
+    assert.equal(page.writing(), false);
+});
+
+test('switching the words on picks up the reply that is still going', async (t) => {
+    const page = await ready(t, { face: false, text: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(1000);
+    assert.equal(page.visible(), false);
+    page.w.avatarBubbleTextEnabled = true;
+    page.fire('neko-avatar-bubble-text-setting-changed', { enabled: true });
+    assert.equal(page.writing(), true);
+});
+
+test('words that arrive after a pause are written one by one, not all at once', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢' });
+    await page.clock.run(4000);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢我听着你慢慢说' });
+    await page.clock.run(300);
+    assert.ok(page.said().length <= 5, page.said());
+});
+
+test('a character made of several code units shows up whole', async (t) => {
+    const page = await ready(t);
+    const family = '👨‍👩‍👧';
+    const text = `猫🐱${family}👍🏽好`;
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    const seen = new Set();
+    for (let i = 0; i < 80; i += 1) {
+        await page.clock.run(50);
+        if (page.visible()) seen.add(page.said());
+    }
+    const whole = ['', '猫', '猫🐱', `猫🐱${family}`, `猫🐱${family}👍🏽`, text];
+    assert.deepEqual([...seen].filter((said) => !whole.includes(said)), []);
+    assert.ok(seen.has(text));
+    // A string too long for a row is cut between characters as well.
+    const rows = Array.from(page.w.NekoSpeechWords.wrapLines(family.repeat(5), (s) => s.length <= 19));
+    assert.ok(rows.every((row) => row.length % family.length === 0), JSON.stringify(rows));
+});
+
+test('a reply taken back while its bubble is closing sends no star to the ball', async (t) => {
+    const stars = async (interrupt) => {
+        const page = await ready(t);
+        page.w.matchMedia = () => ({ matches: false });
+        const flights = [];
+        page.w.Element.prototype.animate = function animate() {
+            if (this.classList.contains('avatar-speech-star-body')) flights.push(1);
+            return { finished: Promise.resolve() };
+        };
+        page.w.document.getElementById('react-chat-window-shell').getBoundingClientRect = () => ({ left: 400, top: 500, width: 50, height: 50 });
+        page.fire('neko-assistant-turn-start', { turnId: 't1' });
+        page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+        page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: '在呢。' });
+        page.fire('neko-assistant-turn-end', { turnId: 't1' });
+        for (let i = 0; i < 100 && !page.bubble().classList.contains('is-fading'); i += 1) await page.clock.run(50);
+        assert.equal(page.bubble().classList.contains('is-fading'), true);
+        if (interrupt) page.fire('neko-assistant-speech-cancel', { turnId: 't1' });
+        await page.clock.run(1000);
+        assert.deepEqual(page.announced.filter(([phase]) => phase === 'end'), [['end', 't1']]);
+        return flights.length;
+    };
+    assert.equal(await stars(false), 1);
+    assert.equal(await stars(true), 0);
+});
+
+test('the mood bubble does not take over the place the words had beside a PNGTuber', async (t) => {
+    const page = await ready(t);
+    page.w.live2dManager.getModelScreenBounds = () => null;
+    page.w.live2dManager.getCurrentModel = () => null;
+    page.w.document.getElementById('live2d-container').getClientRects = () => [];
+    const holder = page.w.document.createElement('div');
+    holder.id = 'pngtuber-container';
+    holder.innerHTML = '<img class="pngtuber-image">';
+    page.w.document.body.append(holder);
+    const rect = { left: 700, top: 100, right: 1000, bottom: 700, width: 300, height: 600 };
+    Object.assign(holder.firstChild, { getClientRects: () => [rect] });
+    page.w.Element.prototype.getBoundingClientRect = function box() {
+        return this === holder.firstChild ? rect : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    };
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.speak('t1', 20);
+    await page.clock.run(500);
+    assert.ok(parseFloat(page.bubble().style.left) > 0, page.bubble().style.left);
+    page.w.avatarBubbleTextEnabled = false;
+    page.fire('neko-avatar-bubble-text-setting-changed', { enabled: false });
+    await page.clock.run(500);
+    assert.equal(page.bubble().style.left, '-9999px');
+});
+
+test('her words are painted over in screenshots for the model, like the chat history', async (t) => {
+    const page = await ready(t);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    await page.clock.run(1500);
+    assert.ok(page.current().closest('[data-neko-capture-mask]'));
 });
 
 test('an old reply put back by switching characters does not reappear beside her head', async (t) => {

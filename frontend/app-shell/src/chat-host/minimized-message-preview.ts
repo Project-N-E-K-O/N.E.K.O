@@ -467,8 +467,9 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const wasOpen = Boolean(view?.isOpen() || desktopRequested);
         if (view?.isOpen()) {
             const closingGeneration = previewOpenGeneration;
-            void view.setOpen(false).then((finished: any) => {
-                if (!finished || view.isOpen() || closingGeneration !== previewOpenGeneration) return;
+            // 收到一半被重摆打断也算收完了（动作停在收好的样子）；只有又打开了才不收尾。
+            void view.setOpen(false).then(() => {
+                if (view.isOpen() || closingGeneration !== previewOpenGeneration) return;
                 panel.hidden = true;
                 // 同窗：气泡收完，视图缩回只包着球。
                 requestPreviewClosedShrink();
@@ -706,6 +707,8 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         const wasHidden = panel.hidden;
         if (wasHidden) {
             panel.style.setProperty('--message-available-inline-size', SAME_WINDOW_PREVIEW_MAX_WIDTH + 'px');
+            // 上一条收成的宽度不算数：按它折行会多折几行，量高了。摆的时候会重新收（fitWidth）。
+            panel.style.removeProperty('--message-fit-inline-size');
             panel.hidden = false;
         }
         const height = view.preferredHeight();
@@ -1511,7 +1514,9 @@ export function initMinimizedMessagePreview(targetWindow?: any, targetDocument?:
         }
         const tasksPreview = getTasksPreview();
         const hasContent = Boolean(message) || tasksPreview.length > 0;
-        const unread = minimized && !!message && !readKeys.has(message.key) && headWordsTurnId === null;
+        // 只压住正在头边说的这一轮：上一条没看过的、没有轮次的，照平常亮（键的写法见 MinimizedChatMessageReport.tsx）
+        const beingSaid = headWordsTurnId !== null && message?.key === 'turn:' + headWordsTurnId;
+        const unread = minimized && !!message && !readKeys.has(message.key) && !beingSaid;
         shell.toggleAttribute('data-minimized-message-unread', unread);
         shell.toggleAttribute('data-minimized-message-available', minimized && hasContent);
         if (handle) {

@@ -255,6 +255,8 @@ export function initMinimizedMessageView(): void {
         // A long message scrolls inside its card. Whichever end still has words fades out, and a thin mark
         // on the right tells how far along it is.
         function syncCopyOverflow() {
+            // The rows scroll only when the window is too low for them: a scrolling box would cut off the glow around the button.
+            frame.toggleAttribute('data-tasks-overflow', !tasksWrap.hidden && tasksWrap.scrollHeight - tasksWrap.clientHeight > 1);
             const hidden = copy.hidden ? 0 : copy.scrollHeight - copy.clientHeight;
             const overflows = hidden > 1;
             frame.toggleAttribute('data-copy-overflow', overflows);
@@ -434,7 +436,9 @@ export function initMinimizedMessageView(): void {
             preferredHeight() {
                 const style = getComputedStyle(frame);
                 const own = (name: string) => px(style.getPropertyValue?.(name));
-                const tasksHeight = tasksWrap.hidden ? 0 : tasksWrap.offsetHeight + cardEdges(tasksCard);
+                // Their full height, also while a low window makes them scroll.
+                const tasksHeight = tasksWrap.hidden ? 0
+                    : Math.max(tasksWrap.offsetHeight, tasksWrap.scrollHeight) + cardEdges(tasksCard);
                 const copyHeight = copy.hidden ? 0
                     : Math.min(textBlock.offsetHeight, px(getComputedStyle(copy).maxHeight) || Infinity) + cardEdges(copyCard);
                 const joint = tasksHeight && copyHeight ? THREAD_FEEL.joint : 0;
@@ -535,8 +539,9 @@ export function initMinimizedMessageView(): void {
             hasMessage = true;
             reportLayout();
             if (open !== view.isOpen()) {
-                void view.setOpen(open).then(finished => {
-                    if (finished && message.closeId) desktop.gesture('closed', { closeId: message.closeId });
+                // A resize can cut the closing motion short; it is closed all the same. Only being opened again calls it off.
+                void view.setOpen(open).then(() => {
+                    if (!view.isOpen() && message.closeId) desktop.gesture('closed', { closeId: message.closeId });
                 });
             }
             const openId = open ? message.openId : 0;

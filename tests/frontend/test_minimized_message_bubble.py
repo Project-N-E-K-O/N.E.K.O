@@ -383,6 +383,49 @@ def test_the_pointer_can_travel_along_the_yarn(page: Page):
     assert page.evaluate("() => document.querySelector('.neko-minimized-message-frame').hasAttribute('data-preview-open')")
 
 
+@pytest.mark.parametrize("text", ["", TWO_LINES])
+def test_a_low_window_lets_the_helpers_rows_scroll(page: Page, text):
+    rows_overflow = """() => {
+        const rows = document.querySelector('.neko-minimized-tasks');
+        rows.scrollTop = 9999;
+        const last = rows.lastElementChild.getBoundingClientRect(), seen = rows.getBoundingClientRect();
+        return { scrolls: rows.scrollTop > 0, lastInside: last.bottom <= seen.bottom + 1, overflow: getComputedStyle(rows).overflowY };
+    }"""
+    _open_web(page, text, size=(480, 300), ball_at=(200, 146), tasks=TASKS)
+    tasks = page.evaluate("() => { const r = document.querySelector('.neko-minimized-card-tasks').getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }")
+    assert tasks["top"] >= 0 and tasks["bottom"] <= 300, tasks
+    assert page.evaluate(rows_overflow) == {"scrolls": True, "lastInside": True, "overflow": "auto"}
+
+
+def test_the_helpers_rows_are_not_a_scrolling_box_when_they_fit(page: Page, host):
+    _show(page, host, TWO_LINES, tasks=TASKS)
+    # A scrolling box would cut off the glow around the lit button.
+    assert page.evaluate("() => getComputedStyle(document.querySelector('.neko-minimized-tasks')).overflowY") == "visible"
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_reply_button_answers_the_pointer(page: Page, theme):
+    _open_web(page, TWO_LINES, theme=theme, tasks=TASKS)
+    look = "() => { const s = getComputedStyle(document.querySelector('.neko-minimized-task-btn-primary')); return [s.filter, s.boxShadow]; }"
+    still = page.evaluate(look)
+    page.hover(".neko-minimized-task-btn-primary")
+    page.wait_for_timeout(400)
+    assert page.evaluate(look) != still
+
+
+def test_desktop_closing_cut_short_by_a_resize_is_still_reported(page: Page):
+    _open_desktop(page, TWO_LINES)
+    size = page.viewport_size
+    page.evaluate(
+        """([text, shadowInset]) => window.__sendPreview({ key: 'reply-1', text, previewSide: 'above', tailOffset: 120, shadowInset,
+            dark: false, previewOpen: false, closeId: 7, chatLabel: 'Chat', closeLabel: 'Close', tasks_preview: [] })""",
+        [TWO_LINES, SHADOW_INSET],
+    )
+    page.set_viewport_size({"width": size["width"] - 90, "height": size["height"]})
+    page.wait_for_function("() => window.__gestures.some((g) => g[0] === 'closed')")
+    assert page.evaluate("() => window.__gestures.filter((g) => g[0] === 'closed').map((g) => g[1].closeId)") == [7]
+
+
 def test_desktop_bubble_keeps_its_height_in_a_taller_window(page: Page):
     _open_desktop(page, SHORT)
     page.set_viewport_size({"width": WINDOW_WIDTH, "height": 200})

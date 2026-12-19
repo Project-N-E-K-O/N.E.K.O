@@ -135,6 +135,30 @@ describe('the thread between the ball and the bubble', () => {
     await expect(reopened).resolves.toBe(true);
   });
 
+  it('does not mistake the end of the way out for the end of the way back', async () => {
+    const { thread } = scene();
+    const opened = thread.play('open');
+    const lead = animations[0] as FakeAnimation & { playState?: string };
+    const closed = thread.play('close');
+    await expect(opened).resolves.toBe(false);
+    // The event for having arrived was already queued when it turned around.
+    lead.playState = 'running';
+    lead.onfinish?.();
+    expect(thread.moving()).toBe(true);
+    lead.playState = 'finished';
+    lead.onfinish?.();
+    await expect(closed).resolves.toBe(true);
+  });
+
+  it('plays the gold rim on the same track as the glass, so it runs backwards with it', () => {
+    const { thread, cards } = scene({ night: true });
+    void thread.play('open');
+    const rim = animations.find(a => a.target === cards[0].card)!.frames.map(f => Number((f as Record<string, unknown>)['--thread-rim']));
+    expect(rim[0]).toBe(1);
+    expect(rim.at(-1)).toBe(0);
+    expect(rim.every((v, i) => i === 0 || v <= rim[i - 1])).toBe(true);
+  });
+
   it('gives way when the bubble is laid out again while it moves', async () => {
     const { thread, layout } = scene();
     const opened = thread.play('open');

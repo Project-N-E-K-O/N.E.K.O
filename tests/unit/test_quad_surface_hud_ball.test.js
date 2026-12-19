@@ -2042,9 +2042,12 @@ test('the ball keeps its unread star dark while the same words are being written
     const h = loadBallAndPreview({ electron: false });
     const unread = () => h.shell.hasAttribute('data-minimized-message-unread');
     const say = (phase, turnId) => h.win.dispatchEvent({ type: 'neko-head-words', detail: { phase, turnId } });
-    h.parts.syncMinimizedChatMessage();
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t0', text: '上一条还没看' });
+    assert.equal(unread(), true);
+    // She has started the next turn, but the ball still holds the one before it.
     say('speaking', 't1');
-    h.parts.handleMinimizedChatMessageChange({ key: 'reply-1', text: '新的回复' });
+    assert.equal(unread(), true);
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t1', text: '新的回复' });
     assert.equal(unread(), false);
     // The end of an earlier turn says nothing about this one.
     say('end', 't0');
@@ -2053,6 +2056,7 @@ test('the ball keeps its unread star dark while the same words are being written
     assert.equal(unread(), true, 'she is done: the star lights up');
 
     // Her page went away without saying so.
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t2', text: '再下一条' });
     say('speaking', 't2');
     assert.equal(unread(), false);
     h.timers.filter((t) => !t.cleared && t.ms === 8000).at(-1).fn();

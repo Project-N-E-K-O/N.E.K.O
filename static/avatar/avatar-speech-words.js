@@ -103,7 +103,7 @@
         if (!wordSplitter && typeof Intl !== 'undefined' && Intl.Segmenter) {
             wordSplitter = new Intl.Segmenter(undefined, { granularity: 'word' });
         }
-        if (!wordSplitter) return text.match(/[A-Za-z0-9'’-]+\s*|[\s\S]/g) || [];
+        if (!wordSplitter) return text.match(/[A-Za-z0-9'’-]+\s*|[\s\S]/gu) || [];
         const words = [];
         for (const part of wordSplitter.segment(text)) {
             // 标点、空格跟着前一个词走，不落到行首
@@ -111,6 +111,15 @@
             else words.push(part.segment);
         }
         return words;
+    }
+
+    // 眼睛看到的一个字可能占好几个字符位（表情、带肤色的手势、加了音标的字母）：断开的地方只能落在字和字之间
+    let graphemeSplitter = null;
+    function splitGraphemes(text) {
+        if (!graphemeSplitter && typeof Intl !== 'undefined' && Intl.Segmenter) {
+            graphemeSplitter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+        }
+        return graphemeSplitter ? Array.from(graphemeSplitter.segment(text), (part) => part.segment) : Array.from(text);
     }
 
     /**
@@ -127,7 +136,7 @@
             }
             // 一整串比一行还长（网址之类）：只能从中间断
             let piece = '';
-            for (const ch of Array.from(word)) {
+            for (const ch of splitGraphemes(word)) {
                 if (piece && !fits(piece + ch)) {
                     words.push(piece);
                     piece = '';
@@ -262,6 +271,8 @@
         // 能用 CSS 的 d 属性时形状自己过渡过去；不能用的（旧 Safari）直接换
         const cssPath = !!(window.CSS && CSS.supports && CSS.supports('d', 'path("M0 0")'));
         const body = el('div', 'avatar-speech-words-body nk-voice', root);
+        // 她的话和聊天记录一样，截图给模型看之前要涂掉（app-capture-mask.ts）
+        body.setAttribute('data-neko-capture-mask', 'speech');
         const dots = el('span', 'avatar-speech-words-dots', body);
         for (let i = 0; i < 3; i++) el('i', '', dots);
         const pagesEl = el('div', 'avatar-speech-words-pages', body);
@@ -368,8 +379,9 @@
             const pageEl = el('div', 'avatar-speech-words-page', pagesEl);
             pageEl._lines = page.lines.map((text) => {
                 const line = el('div', 'avatar-speech-words-line', pageEl);
+                let end = 0;
                 return {
-                    text, count: -1,
+                    text, count: -1, ends: splitGraphemes(text).map((ch) => (end += ch.length)),
                     said: el('span', '', line), fresh: el('span', 'avatar-speech-words-new', line), rest: el('span', 'avatar-speech-words-rest', line)
                 };
             });
@@ -390,8 +402,10 @@
         function renderPage(count) {
             let left = count;
             for (const line of st.pageEl._lines) {
-                const now = Math.max(0, Math.min(line.text.length, left));
-                left -= now;
+                const reached = Math.max(0, Math.min(line.text.length, left));
+                left -= reached;
+                // 走到一个字的中间时先不露，走完它再整个露出来
+                const now = line.ends.reduce((at, end) => (end <= reached ? end : at), 0);
                 if (line.count === now) continue;
                 const before = line.count < 0 ? now : Math.min(line.count, now);
                 line.said.textContent = line.text.slice(0, before);
@@ -463,9 +477,10 @@
                     showPage(st.pageAt + 1);
                     st.carry = 0;
                 } else if (rate > 0) {
-                    st.carry += rate * seconds;
+                    // 到了的字都露出来了就不再攒：攒着的话，后到的几个字会一下子全冒出来
+                    st.carry = st.shown < pageEnd ? st.carry + rate * seconds : 0;
                     const step = Math.floor(st.carry);
-                    if (step > 0 && st.shown < pageEnd) {
+                    if (step > 0) {
                         st.carry -= step;
                         st.shown = Math.min(pageEnd, st.shown + step);
                         st.movedAt = now;
@@ -562,13 +577,15 @@
             /** 中途才轮到头边来写（聊天条刚收成球）：从声音说到的地方接着；没有声音的，从第 walked 个字接着。 */
             catchUp(walked) {
                 const playback = playbackNow();
+                // 按这一轮已经到了的全文算，不按排好的那几页：没写完的那句还没排，走到它跟前才排（readyParagraphs）
+                const length = st.segments.reduce((n, segment) => n + segment.text.length, 0);
+                st.shown = Math.floor(Math.max(0, Math.min(length, playback && playback.duration > 0.05
+                    ? length * (playback.time - playback.start) / playback.duration
+                    : Number(walked) || 0)));
+                if (!playback && st.shown > 0) st.silent = true;
                 layout();
                 if (!st.total) return;
-                const share = playback && playback.duration > 0.05
-                    ? Math.max(0, Math.min(1, (playback.time - playback.start) / playback.duration))
-                    : Math.max(0, Math.min(1, (Number(walked) || 0) / st.total));
-                if (!playback && share > 0) st.silent = true;
-                st.shown = Math.min(st.total, Math.floor(st.total * share));
+                st.shown = Math.min(st.total, st.shown);
                 st.pageAt = st.pages.reduce((at, page, i) => (page.start <= st.shown ? i : at), 0) - 1;
                 if (st.pages.length) showPage(st.pageAt + 1);
                 render();

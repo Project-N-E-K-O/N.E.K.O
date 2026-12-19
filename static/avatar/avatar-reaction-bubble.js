@@ -486,6 +486,8 @@
        聊天条展开着时话在条里，头边不写；收成球（或者聊天整个收起来了）才写。同一句话只出一处。 */
     let words = null;
     let wordsDoneTurnId = null;
+    // 说完了、等气泡收完就起飞的那颗星；中途被打断就不飞了
+    let pendingStar = null;
     let wordsAnnouncedAt = 0;
     let wordsDodgedAt = 0;
     let wordsChannel = null;
@@ -594,6 +596,10 @@
         if (bubbleEl) {
             bubbleEl.classList.remove('has-words');
         }
+        if (pendingStar) {
+            announceWords('end', pendingStar.turnId);
+            pendingStar = null;
+        }
         if (!isWriting()) {
             return;
         }
@@ -608,14 +614,21 @@
         if (!isWriting() || state.turnId !== turnId) {
             return;
         }
-        var from = words.tip();
+        pendingStar = { turnId: turnId, from: words.tip() };
         wordsDoneTurnId = turnId;
         beginHide(turnId, 0);
-        window.setTimeout(function () {
-            window.NekoSpeechWords.flyStar(from, getYarnStarPoint()).then(function () {
-                announceWords('end', turnId);
-            });
-        }, TIMING.fadeDurationMs);
+    }
+
+    // 气泡收完了，星从它收的地方飞回毛线球
+    function flyPendingStar() {
+        var star = pendingStar;
+        pendingStar = null;
+        if (!star) {
+            return;
+        }
+        window.NekoSpeechWords.flyStar(star.from, getYarnStarPoint()).then(function () {
+            announceWords('end', star.turnId);
+        });
     }
 
     // 她说到一半聊天条收成了球、或者展开了：话跟着换地方
@@ -636,6 +649,10 @@
         if (!isFaceEnabled()) {
             forceHide(true);
             return;
+        }
+        // 按 PNGTuber 的图估的位置只给写字用，平常的表情气泡不接着用
+        if (state.lastAnchorType === 'pngtuber') {
+            resetPositionTracking();
         }
         // 剩下的是平常的表情气泡，从现在起重新算它能待多久
         state.shownAt = now();
@@ -2803,6 +2820,7 @@
                 logBubbleLifecycle('beginHide:force_hide', {
                     requestedTurnId: normalizedTurnId
                 });
+                flyPendingStar();
                 forceHide(true);
             }, TIMING.fadeDurationMs);
         }, preFadeDelay);
@@ -3103,26 +3121,31 @@
         handleChatFolded();
     }
 
-    // 聊天条收成了球或者展开了：露着面的换地方写；没露面的，没有声音的那一轮接着写（有声音的由播放进度来接）
+    // 聊天条收成了球或者展开了，或者「气泡文字」拨了：露着面的换地方写；没露面的，没有声音的那一轮接着写（有声音的由播放进度来接）
     function handleChatFolded() {
         syncWordsRoute();
         resumeSilentWords();
     }
 
-    // 网页里聊天窗就在本页，收没收起看它的类名
+    // 网页里聊天窗就在本页：收成球改的是它的类名，整个关掉改的是外面那一层的 hidden
     function watchChatShell() {
         var shell = document.getElementById('react-chat-window-shell');
         if (window.__NEKO_MULTI_WINDOW__ === true || !shell || typeof MutationObserver !== 'function') {
             return;
         }
         var folded = isChatFolded();
-        new MutationObserver(function () {
+        var observer = new MutationObserver(function () {
             var next = isChatFolded();
             if (next !== folded) {
                 folded = next;
                 handleChatFolded();
             }
-        }).observe(shell, { attributes: true, attributeFilter: ['class'] });
+        });
+        observer.observe(shell, { attributes: true, attributeFilter: ['class'] });
+        var overlay = document.getElementById('react-chat-window-overlay');
+        if (overlay) {
+            observer.observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
+        }
     }
 
     function handleResize() {
@@ -3173,7 +3196,7 @@
         });
         window.addEventListener('neko-avatar-bubble-text-setting-changed', function () {
             if (syncEnabledFromSettings()) {
-                syncWordsRoute();
+                handleChatFolded();
             }
         });
         window.addEventListener('neko-compact-caption-update', function (event) {

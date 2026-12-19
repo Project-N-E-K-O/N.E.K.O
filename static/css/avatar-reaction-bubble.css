@@ -508,7 +508,8 @@
 @media (prefers-reduced-motion: reduce) {
   .avatar-speech-words,
   .avatar-speech-words *,
-  #avatar-reaction-bubble.has-words .avatar-speech-words-face {
+  .avatar-speech-words[data-kind="thinking"] .avatar-speech-words-dots > i,
+  #avatar-reaction-bubble.has-words[data-theme] .avatar-speech-words-face {
     animation: none;
     transition-duration: .01ms;
   }

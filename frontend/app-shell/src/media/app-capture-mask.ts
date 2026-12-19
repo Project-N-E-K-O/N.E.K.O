@@ -12,8 +12,9 @@
  * before it is masked.
  *
  * Regions are elements marked with [data-neko-capture-mask] in the React chat
- * window (chat history list and the reply-option slot). The composer input is
- * intentionally not marked and stays visible.
+ * window (chat history list and the reply-option slot), and the words beside
+ * her head while the chat is folded (static/avatar/avatar-speech-words.js).
+ * The composer input is intentionally not marked and stays visible.
  *
  * Where the regions are in the captured image:
  *   - Browser (single window): the chat lives in this document; viewport rects
