@@ -125,7 +125,7 @@ def test_standalone_selector_start_does_not_claim_activity():
     script = harness + r"""
 async function run() {
   docListeners.DOMContentLoaded();
-  await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '', characters: [] });
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
   await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
     { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
   ] });
@@ -156,9 +156,98 @@ _OPTIONS_HARNESS = SCRIPT.split("async function run() {")[0].replace(
     "fetch: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })),",
 )
 
+# 名册读取总是失败：用于验证开关关闭时页面根本不会读取名册，入口仍走当前角色基线。
+_OFF_ROSTER_FAILURE_HARNESS = _OPTIONS_HARNESS.replace(
+    "fetch: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })),",
+    "fetch: (url, options) => { if (/\\/cast\\/options$/.test(url) && (!options || options.method !== 'POST')) { "
+    "(window.__rosterAttempts = window.__rosterAttempts || []).push(url); "
+    "return Promise.resolve({ status: 500, ok: false, json: async () => ({ ok: false, reason: 'numeric_cast_options_unavailable' }) }); } "
+    "return new Promise(resolve => requests.push({ url, options, resolve })); },",
+)
+
+_CAST_OFF_ROSTER_FAILURE_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  // 开关状态读取成功且关闭：名册读取若发生会返回 500，但页面不应依赖或读取它。
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a$/, {
+    ok: true,
+    session: { session_id: 'session_a', status: 'ended', ended_reason: 'user_exit', revision: 2 },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  assert.equal((window.__rosterAttempts || []).length, 0, '开关关闭时不得读取候选名册');
+  assert.equal(element('#theater-start-btn').disabled, false, '开关关闭时开始入口不依赖候选名册');
+  assert.equal(element('#theater-continue-btn').disabled, false, '开关关闭时继续入口不依赖候选名册');
+  const forget = element('#theater-forget-memory-btn');
+  assert.equal(forget.disabled, false, '开关关闭时遗忘入口保持可用');
+  forget.listeners.click();
+  await tick(); await tick();
+  assert.equal(element('#theater-modal').hidden, false, '开关关闭时遗忘确认框应正常弹出');
+  assert.match(element('#theater-modal-body').textContent, /该剧本/, '遗忘确认应说明删除的是该剧本的记忆');
+  element('#theater-modal-cancel').listeners.click();
+  await tick(); await tick();
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+_CAST_ROSTER_FAILURE_KEEPS_ACTIONS_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  // 开关打开但候选名册读取失败：开关状态仍能确认绑定，只停用选角下拉，原有入口保持可用。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: false, reason: 'numeric_cast_options_unavailable' });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  const error = element('#theater-cast-error');
+  const retry = element('#theater-cast-retry-btn');
+  assert.equal(error.hidden, false, '名册失败应显示选角读取错误');
+  assert.equal(retry.hidden, false, '名册失败应保留重试入口');
+  assert.equal(select.disabled, true, '名册失败只停用登台角色下拉');
+  assert.equal(select.value, 'cast_b', '名册失败时下拉仍显示已确认的特定登台角色，而不是跟随当前角色');
+  assert.equal(toggle.disabled, false, '名册失败不阻断选角开关');
+  assert.equal(element('#theater-start-btn').disabled, false, '名册失败不得阻断开演入口');
+  assert.equal(toggle.checked, true, '开关仍显示服务端确认的打开状态');
+  const forget = element('#theater-forget-memory-btn');
+  assert.equal(forget.disabled, false, '名册失败不得阻断遗忘入口');
+  forget.listeners.click();
+  await tick(); await tick();
+  assert.equal(element('#theater-modal').hidden, false, '名册失败时遗忘确认框仍应弹出');
+  assert.match(element('#theater-modal-body').textContent, /登台角色/, '不知道角色名时也须标明删除的是登台角色而非当前猫娘');
+  assert.doesNotMatch(element('#theater-modal-body').textContent, /当前猫娘/);
+  element('#theater-modal-cancel').listeners.click();
+  await tick(); await tick();
+  retry.listeners.click();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(error.hidden, true, '重试成功后隐藏错误');
+  assert.equal(select.disabled, false, '重试成功后下拉恢复可用');
+  assert.match(select.textContent, /新猫娘/);
+  assert.equal(element('#theater-start-btn').disabled, false, '名册恢复后开演入口仍可用');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
 _CAST_LOADING = r"""
   docListeners.DOMContentLoaded();
-  // 开关读取先返回：记忆中的登台角色随列表、进度、档案和开始请求一起发送（#4548）。
+  // 先只读开关状态，再按需读取候选名册；记忆中的登台角色随列表、进度、档案和开始请求一起发送（#4548）。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
     { character_id: 'cast_c', name: '三号猫娘' },
@@ -244,7 +333,7 @@ _CAST_READ_FAILURE_RETRY_SCENARIO = "async function run() {\n" + r"""
   await tick(); await tick();
   assert.equal(requests.some(r => r.options && r.options.method === 'POST'), false,
     '绑定确认前点击或改选不得发出保存请求');
-  await respond(/\/cast\/options$/, { ok: false, reason: 'cast_options_unavailable' });
+  await respond(/\/cast\/state$/, { ok: false, reason: 'cast_options_unavailable' });
   assert.equal(toggle.checked, false, '读取失败不得保留被拦下的临时开关状态');
   assert.equal(toggle.disabled, true, '读取失败后选角开关保持停用');
   assert.equal(select.disabled, true, '读取失败后下拉保持停用');
@@ -260,8 +349,9 @@ _CAST_READ_FAILURE_RETRY_SCENARIO = "async function run() {\n" + r"""
   await respond(/\/memory\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
   assert.equal(start.disabled, true, '列表加载完成也不能在绑定未确认时开演');
   retry.listeners.click();
-  for (let i = 0; i < 8 && !requests.some(r => /\/cast\/options$/.test(r.url)); i += 1) await tick();
-  assert.ok(requests.some(r => /\/cast\/options$/.test(r.url)), '点击重试应重新读取选角设置');
+  for (let i = 0; i < 8 && !requests.some(r => /\/cast\/state$/.test(r.url)); i += 1) await tick();
+  assert.ok(requests.some(r => /\/cast\/state$/.test(r.url)), '点击重试应重新读取选角开关状态');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
   ] });
@@ -347,7 +437,7 @@ _CAST_BINDING_PENDING_GATES_ACTIONS_SCENARIO = r"""async function run() {
   assert.ok(!requests.some(request => request.options && request.options.method === 'POST'),
     '选角读取未确认前不得发出保存请求');
   // 服务端确认关闭选角：按当前角色绑定开演重新可用。
-  await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '', characters: [] });
+  await respond(/\/cast\/state$/, { ok: true, enabled: false, character_id: '' });
   assert.equal(toggle.disabled, false, '服务端确认关闭选角后开关应可用');
   assert.equal(toggle.checked, false, '被阻止的临时开关状态不得保留');
   assert.equal(select.disabled, false, '服务端确认关闭选角后下拉应可用');
@@ -388,6 +478,7 @@ _CAST_PENDING_RECEIPT_WAITS_FOR_BINDING_SCENARIO = r"""async function run() {
   assert.equal(element('#theater-modal').hidden, true, '绑定确认前不得弹出当前角色 A 的归档询问');
   assert.equal(element('#theater-cast-toggle').disabled, true, '绑定确认前选角控件保持停用');
   // 选角设置确认记住的是 cast_b：丢弃 A 的回执，按 cast_b 重读后才询问 B 自己的回执。
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
   ] });
@@ -424,7 +515,8 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 _CAST_SWITCH_DURING_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + r"""
   // 保存期间切了猫娘：切换发出的读取被保存作废，保存收尾必须再读一次，否则下拉仍列着切换前的角色，
   // 新的当前角色要刷新页面才能选。
-  const isRead = request => /\/cast\/options$/.test(request.url) && request.options.method !== 'POST';
+  const isState = request => /\/cast\/state$/.test(request.url);
+  const isRoster = request => /\/cast\/options$/.test(request.url) && request.options.method !== 'POST';
   const isSave = request => /\/cast\/options$/.test(request.url) && request.options.method === 'POST';
   async function settle(predicate, status, data) {
     for (let i = 0; i < 8 && !requests.some(predicate); i += 1) await tick();
@@ -438,22 +530,22 @@ _CAST_SWITCH_DURING_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING +
   select.listeners.change.call(select);
   window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
   await tick(); await tick();
-  // 切换发出的读取在保存期间返回：作废，不得按它改写列表。
-  await settle(isRead, 200, { ok: true, enabled: true, character_id: 'cast_b', characters: [
-    { character_id: 'cast_b', name: '新猫娘' },
-  ] });
+  // 切换发出的开关读取在保存期间返回：作废，不得按它改写列表，也不得继续读候选名册。
+  await settle(isState, 200, { ok: true, enabled: true, character_id: 'cast_b' });
+  assert.ok(!requests.some(isRoster), '保存期间作废的读取不得继续读取候选名册');
   await settle(isSave, 200, { ok: true, enabled: true, character_id: 'cast_c' });
-  // 保存收尾先按新绑定重载剧本：把沿途的非选项请求都应掉，直到补读出现。
-  for (let i = 0; i < 20; i += 1) {
-    if (requests.some(isRead)) break;
-    const index = requests.findIndex(request => !/\/cast\/options$/.test(request.url));
+  // 保存收尾先按新绑定重载剧本：把沿途的非选角请求都应掉，直到补读开关出现。
+  for (let i = 0; i < 40; i += 1) {
+    if (requests.some(isState)) break;
+    const index = requests.findIndex(request => !isState(request) && !isRoster(request) && !isSave(request));
     if (index < 0) { await tick(); continue; }
     const [request] = requests.splice(index, 1);
-    request.resolve({ status: 200, ok: true, json: async () => ({ ok: true, session: null, stories: [], archives: [] }) });
+    request.resolve({ status: 200, ok: true, json: async () => ({ ok: true, session: null, stories: [], archives: [], character_id: 'cast_c' }) });
     await tick();
   }
-  assert.ok(requests.some(isRead), '保存期间切了角色后必须再读一次选项');
-  await settle(isRead, 200, { ok: true, enabled: true, character_id: 'cast_c', characters: [
+  assert.ok(requests.some(isState), '保存期间切了角色后必须再读一次开关状态');
+  await settle(isState, 200, { ok: true, enabled: true, character_id: 'cast_c' });
+  await settle(isRoster, 200, { ok: true, enabled: true, character_id: 'cast_c', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
     { character_id: 'cast_a', name: '测试猫娘' },
     { character_id: 'cast_c', name: '三号猫娘' },
@@ -491,6 +583,7 @@ _CAST_PENDING_RECEIPT_SCENARIO = r"""async function run() {
   // 弹窗渲染会取容器内的 .theater-modal 节点并判断焦点节点类型；夹具补上最小替身。
   window.HTMLElement = FakeElement;
   element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
   ] });
@@ -529,6 +622,7 @@ _CAST_FORGET_CONFIRM_SCENARIO = r"""async function run() {
   docListeners.DOMContentLoaded();
   window.HTMLElement = FakeElement;
   element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
   ] });
@@ -567,6 +661,7 @@ _CAST_ARCHIVE_OUTCOME_VERIFY_SCENARIO = r"""async function run() {
   docListeners.DOMContentLoaded();
   window.HTMLElement = FakeElement;
   element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
   ] });
@@ -637,6 +732,7 @@ _CAST_ARCHIVE_WRITING_RECOVERY_SCENARIO = r"""async function run() {
   docListeners.DOMContentLoaded();
   window.HTMLElement = FakeElement;
   element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
   await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
     { character_id: 'cast_b', name: '新猫娘' },
   ] });
@@ -752,3 +848,11 @@ def test_selector_recovers_an_interrupted_writing_archive_with_the_same_request_
 
 def test_selector_names_the_cast_character_in_the_forget_confirmation():
     _run_node(_OPTIONS_HARNESS + _CAST_FORGET_CONFIRM_SCENARIO)
+
+
+def test_selector_keeps_baseline_entries_usable_when_casting_is_off_and_the_roster_fails():
+    _run_node(_OFF_ROSTER_FAILURE_HARNESS + _CAST_OFF_ROSTER_FAILURE_SCENARIO)
+
+
+def test_selector_keeps_baseline_entries_usable_when_the_roster_fails_while_casting_is_on():
+    _run_node(_OPTIONS_HARNESS + _CAST_ROSTER_FAILURE_KEEPS_ACTIONS_SCENARIO)

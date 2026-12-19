@@ -148,6 +148,21 @@ def _numeric_v2_cast_options(config_manager: Any) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def numeric_v2_cast_switch(config_manager: Any) -> dict[str, Any]:
+    """Read the casting switch from its config file without touching the character roster.
+
+    This is the first question the selector page asks: when casting is off it must be able to
+    fall back to the baseline current-character flow even if the roster is temporarily unreadable.
+    A malformed or unreadable switch file still means off, matching ``numeric_v2_cast_enabled``.
+    """
+
+    payload = _numeric_v2_cast_options(config_manager)
+    if payload.get("cast_enabled") is not True:
+        return {"enabled": False, "character_id": ""}
+    character_id = payload.get("cast_character_id")
+    return {"enabled": True, "character_id": character_id if isinstance(character_id, str) else ""}
+
+
 def numeric_v2_cast_state(config_manager: Any) -> dict[str, Any]:
     """Read the casting switch once and report both fields from that one snapshot.
 
@@ -156,33 +171,34 @@ def numeric_v2_cast_state(config_manager: Any) -> dict[str, Any]:
     Off, unreadable and malformed states all mean off, and switched off never names a character.
     """
 
-    payload = _numeric_v2_cast_options(config_manager)
-    if payload.get("cast_enabled") is not True:
-        return {"enabled": False, "character_id": ""}
-    character_id = payload.get("cast_character_id")
-    if not isinstance(character_id, str) or not character_id:
-        return {"enabled": True, "character_id": ""}
+    switch = numeric_v2_cast_switch(config_manager)
+    if not switch["enabled"] or not switch["character_id"]:
+        return switch
     installed = {choice["character_id"] for choice in numeric_v2_cast_choices(config_manager)}
-    return {"enabled": True, "character_id": character_id if character_id in installed else ""}
+    return {
+        "enabled": True,
+        "character_id": switch["character_id"] if switch["character_id"] in installed else "",
+    }
 
 
 def numeric_v2_cast_view(config_manager: Any) -> dict[str, Any]:
     """Report the switch, the remembered character and the candidates from one roster snapshot.
 
-    The remembered id is validated against the very list returned to the page: validating it
-    against an earlier read could confirm a character the list no longer contains, which the
-    dropdown cannot display while later requests still address it.
+    Switched off reads only the switch config and returns no candidates, so a broken roster can
+    never fail a read whose answer is already "casting is off". When enabled, the remembered id is
+    validated against the very list returned to the page: validating it against an earlier read
+    could confirm a character the list no longer contains, which the dropdown cannot display while
+    later requests still address it.
     """
 
-    payload = _numeric_v2_cast_options(config_manager)
-    enabled = payload.get("cast_enabled") is True
+    switch = numeric_v2_cast_switch(config_manager)
+    if not switch["enabled"]:
+        return {"enabled": False, "character_id": "", "characters": []}
     choices = numeric_v2_cast_choices(config_manager)
-    remembered = payload.get("cast_character_id") if enabled else ""
-    if not isinstance(remembered, str) or remembered not in {
-        choice["character_id"] for choice in choices
-    }:
+    remembered = switch["character_id"]
+    if remembered not in {choice["character_id"] for choice in choices}:
         remembered = ""
-    return {"enabled": enabled, "character_id": remembered, "characters": choices}
+    return {"enabled": True, "character_id": remembered, "characters": choices}
 
 
 def numeric_v2_cast_selection(config_manager: Any) -> str:
@@ -224,5 +240,6 @@ __all__ = [
     "numeric_v2_cast_options_path",
     "numeric_v2_cast_selection",
     "numeric_v2_cast_state",
+    "numeric_v2_cast_switch",
     "numeric_v2_cast_view",
 ]

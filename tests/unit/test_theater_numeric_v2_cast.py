@@ -129,7 +129,7 @@ def _submit_turn(client, client_turn_id: str):
     )
 
 
-def test_cast_options_report_the_switch_off_and_the_castable_characters(tmp_path, monkeypatch):
+def test_cast_options_report_the_switch_off_without_reading_candidates(tmp_path, monkeypatch):
     _, client = _cast_client(tmp_path, monkeypatch)
     with client:
         listed = client.get(f"{_BASE}/cast/options")
@@ -138,8 +138,40 @@ def test_cast_options_report_the_switch_off_and_the_castable_characters(tmp_path
         "ok": True,
         "enabled": False,
         "character_id": "",
-        "characters": [{"character_id": _CAST_ID, "name": "新猫娘"}],
+        "characters": [],
     }
+
+
+def test_cast_switch_state_never_reads_the_roster_and_off_options_skip_a_broken_roster(tmp_path, monkeypatch):
+    manager = _FileBackedCastConfigManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    with client:
+        # Switched off: the page only needs the switch config, even when the roster cannot be read.
+        state = client.get(f"{_BASE}/cast/state")
+        assert state.status_code == 200, state.text
+        assert state.json() == {"ok": True, "enabled": False, "character_id": ""}
+        listed = client.get(f"{_BASE}/cast/options")
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == {
+            "ok": True,
+            "enabled": False,
+            "character_id": "",
+            "characters": [],
+        }
+        assert manager.authoritative_calls == 0
+
+        # Switched on: the switch state still names the remembered id without validating the roster.
+        _enable_file_casting(manager)
+        state = client.get(f"{_BASE}/cast/state")
+        assert state.status_code == 200, state.text
+        assert state.json() == {"ok": True, "enabled": True, "character_id": _CAST_ID}
+        assert manager.authoritative_calls == 0
+
+        # Only the candidate roster read touches the roster and surfaces its failure.
+        listed = client.get(f"{_BASE}/cast/options")
+        assert listed.status_code == 500, listed.text
+        assert listed.json() == {"ok": False, "reason": "numeric_cast_options_unavailable"}
+        assert manager.authoritative_calls == 1
 
 
 def test_cast_options_remember_only_a_character_that_can_be_cast(tmp_path, monkeypatch):

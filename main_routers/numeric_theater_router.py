@@ -39,6 +39,7 @@ from services.theater.numeric_v2_identity import (
     numeric_v2_cast_choices,
     numeric_v2_cast_enabled,
     numeric_v2_cast_options_path,
+    numeric_v2_cast_switch,
     numeric_v2_cast_view,
     numeric_v2_catgirl_binding,
     numeric_v2_character_ids,
@@ -1030,16 +1031,35 @@ def _list_story_summaries(
     return stories
 
 
+@router.get("/cast/state")
+async def get_numeric_cast_state():
+    """Expose only the casting switch so an off switch never reads the character roster."""
+
+    try:
+        config_manager = get_config_manager()
+        switch = await asyncio.to_thread(numeric_v2_cast_switch, config_manager)
+        return {
+            "ok": True,
+            "enabled": switch["enabled"],
+            "character_id": switch["character_id"],
+        }
+    except MaintenanceModeError:
+        raise
+    except Exception:
+        return _error("numeric_cast_state_unavailable", 500)
+
+
 @router.get("/cast/options")
 async def get_numeric_cast_options():
     """Expose the casting switch and the installed characters a user may cast."""
 
     try:
         config_manager = get_config_manager()
-        # The switch is read once, and the remembered id is validated against the same candidate
-        # list the response returns: a character deleted between two reads would otherwise be
-        # confirmed beside a dropdown that cannot display it. This is a read-only projection, so
-        # it needs one roster snapshot rather than the global character lock.
+        # The switch is read once without touching the roster; only an enabled switch reads one
+        # candidate snapshot. The remembered id is validated against the same candidate list the
+        # response returns: a character deleted between two reads would otherwise be confirmed
+        # beside a dropdown that cannot display it. This is a read-only projection, so it needs
+        # one roster snapshot rather than the global character lock.
         view = await asyncio.to_thread(numeric_v2_cast_view, config_manager)
         return {
             "ok": True,
