@@ -22,7 +22,9 @@ Design invariants:
 - Caches decoded/projected star maps in a bounded thread-safe FIFO keyed by
   source file mtimes/sizes so UI tab switches stay instant.
 - LLM theme labeling is strictly manual in UI or weekly-throttled in ArchiveSweep,
-  persisted to ``star_map_clusters_cache.json``.
+  persisted to ``star_map_clusters_cache.json``. A name and its picture (motif)
+  belong to the cluster they were made for: they are stored with that cluster's
+  member uids and follow it while at least half of the members stay the same.
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ from config import (
     STAR_MAP_LABEL_REFRESH_DAYS,
     STAR_MAP_LABEL_TIMEOUT_SECONDS,
     STAR_MAP_MIN_EMBEDDED_ENTRIES,
+    STAR_MAP_MOTIF_IDS,
 )
 from config.prompts.prompts_memory import get_star_map_cluster_label_prompt
 from memory.evidence import evidence_score
@@ -71,9 +74,13 @@ except ImportError:
 logger = get_module_logger(__name__, "Memory")
 
 _STAR_MAP_CACHE_FILENAME = "star_map_clusters_cache.json"
+_STAR_MAP_CACHE_VERSION = 2
 _MAX_STAR_POINTS = 500
 _CLUSTER_COSINE_THRESHOLD = 0.56
 _CLUSTER_TOPK_EDGES = 6
+# Least member overlap (intersection over union) at which a live cluster still
+# counts as the one a cached name was made for.
+_CLUSTER_MATCH_MIN_OVERLAP = 0.5
 _NEIGHBOR_TOP_K = 4
 _MEM_CACHE_SLOTS = 16
 
@@ -96,6 +103,62 @@ def _source_fingerprint(char_dir: Path) -> str:
 def _load_cluster_label_cache(char_dir: Path) -> dict[str, Any]:
     data = _read_json_safe(char_dir / _STAR_MAP_CACHE_FILENAME, {})
     return data if isinstance(data, dict) else {}
+
+
+def _clean_motif(value: Any) -> str | None:
+    motif = value.strip().lower() if isinstance(value, str) else ""
+    return motif if motif in STAR_MAP_MOTIF_IDS else None
+
+
+def _match_cached_clusters(
+    cache: dict[str, Any],
+    members: dict[int, list[str]],
+    corpus_hash: str,
+) -> dict[int, dict[str, Any]]:
+    """Cached ``label`` / ``motif`` / ``member_uids`` entries by live cluster id.
+
+    ``members`` maps each live cluster id to its member uids. Pairs are taken
+    best overlap first and one to one, so after a split or a merge a cached name
+    goes to a single live cluster. A cache without the ``clusters`` list is the
+    legacy layout: its names are keyed by cluster rank only, so they hold just
+    while the corpus hash is unchanged.
+    """
+    entries = cache.get("clusters")
+    if not isinstance(entries, list):
+        labels = cache.get("labels")
+        if not isinstance(labels, dict) or cache.get("corpus_hash") != corpus_hash:
+            return {}
+        legacy = {cid: str(labels.get(str(cid)) or "").strip() for cid in members}
+        return {
+            cid: {"label": label, "motif": None, "member_uids": members[cid]}
+            for cid, label in legacy.items()
+            if label
+        }
+
+    live_sets = {cid: set(uids) for cid, uids in members.items()}
+    named: list[dict[str, Any]] = []
+    pairs: list[tuple[float, int, int]] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("member_uids"), list):
+            continue
+        label = str(entry.get("label") or "").strip()
+        uids = [str(uid) for uid in entry["member_uids"]]
+        if not label or not uids:
+            continue
+        cached_set = set(uids)
+        for cid, live_set in live_sets.items():
+            overlap = len(live_set & cached_set) / len(live_set | cached_set)
+            if overlap >= _CLUSTER_MATCH_MIN_OVERLAP:
+                pairs.append((overlap, cid, len(named)))
+        named.append({"label": label, "motif": _clean_motif(entry.get("motif")), "member_uids": uids})
+
+    matched: dict[int, dict[str, Any]] = {}
+    taken: set[int] = set()
+    for _, cid, idx in sorted(pairs, key=lambda p: (-p[0], p[1], p[2])):
+        if cid not in matched and idx not in taken:
+            matched[cid] = named[idx]
+            taken.add(idx)
+    return matched
 
 
 def _short_medoid_label(text: str, max_len: int = 12) -> str:
@@ -374,8 +437,8 @@ def build_star_map(
     coords = _pca_2d(unit)
     cluster_ids = _cluster_cosine_cc(sim_mat)
 
-    # Include entry uid, text fingerprint, and cluster membership so editing
-    # text or rebuilding vectors invalidates cached cluster labels cleanly.
+    # Covers entry uid, text fingerprint and cluster membership: the background
+    # naming run skips while it is unchanged, and legacy caches are read by it.
     corpus_rows = sorted(
         f"{item['uid']}:{hashlib.sha256(item['text'].encode('utf-8')).hexdigest()[:12]}:c{cluster_ids[idx]}"
         for idx, (item, _) in enumerate(usable)
@@ -383,26 +446,16 @@ def build_star_map(
     corpus_material = "|".join(corpus_rows)
     corpus_hash = hashlib.sha256(corpus_material.encode("utf-8")).hexdigest()[:16]
 
-    cached_labels_map: dict[str, str] = {}
-    labels_source = "medoid"
-    if (
-        isinstance(label_cache.get("labels"), dict)
-        and label_cache.get("labels")
-        and label_cache.get("corpus_hash") == corpus_hash
-    ):
-        cached_labels_map = {
-            str(k): str(v).strip()
-            for k, v in label_cache["labels"].items()
-            if str(v or "").strip()
-        }
-        if cached_labels_map:
-            labels_source = "llm_cached"
-
     # Assemble clusters & medoids
     cluster_members: dict[int, list[int]] = {}
     for idx, cid in enumerate(cluster_ids):
         if cid >= 0:
             cluster_members.setdefault(cid, []).append(idx)
+    cached_names = _match_cached_clusters(
+        label_cache,
+        {cid: [usable[i][0]["uid"] for i in idxs] for cid, idxs in cluster_members.items()},
+        corpus_hash,
+    )
 
     clusters_out: list[dict[str, Any]] = []
     for cid in sorted(cluster_members.keys()):
@@ -419,11 +472,13 @@ def build_star_map(
                 best_idx = i
         medoid_text = usable[best_idx][0]["text"]
         fallback_label = _short_medoid_label(medoid_text, max_len=10)
-        theme_label = cached_labels_map.get(str(cid)) or fallback_label
+        cached_name = cached_names.get(cid)
         sample_texts = [usable[i][0]["text"] for i in members[:5]]
         clusters_out.append({
             "id": cid,
-            "label": theme_label,
+            "label": cached_name["label"] if cached_name else fallback_label,
+            "label_source": "llm" if cached_name else "medoid",
+            "motif": cached_name["motif"] if cached_name else None,
             "fallback_label": fallback_label,
             "count": len(members),
             "cx": round(cx, 4),
@@ -466,7 +521,7 @@ def build_star_map(
         "points": points_out,
         "clusters": clusters_out,
         "labels_updated_at": label_cache.get("generated_at"),
-        "labels_source": labels_source,
+        "labels_source": "llm_cached" if cached_names else "medoid",
     }
 
     with _STAR_CACHE_LOCK:
@@ -550,8 +605,10 @@ def _write_label_cache_sync(char_dir: Path, cache_payload: dict[str, Any]) -> No
         )
 
 
-async def _arequest_cluster_labels(cm, prompt: str, clusters: list[dict[str, Any]]) -> dict[str, str]:
-    """One summary-tier call; returns cleaned labels or raises."""
+async def _arequest_cluster_labels(
+    cm, prompt: str, clusters: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """One summary-tier call; returns ``{cluster id: {label, motif}}`` or raises."""
     api_config = await cm.aget_model_api_config("memory")
     if not isinstance(api_config, dict) or not all(
         api_config.get(key) for key in ("model", "base_url")
@@ -577,17 +634,19 @@ async def _arequest_cluster_labels(cm, prompt: str, clusters: list[dict[str, Any
     if not parsed:
         raise ValueError("Cluster label model returned invalid JSON")
 
-    clean_labels: dict[str, str] = {}
+    names: dict[str, dict[str, Any]] = {}
     valid_ids = {str(c["id"]) for c in clusters}
     for k, v in parsed.items():
         ks = str(k).strip()
-        vs = str(v or "").strip()
-        if ks in valid_ids and vs:
-            clean_labels[ks] = vs[:24]
+        # A bare title instead of {"title", "motif"} still names the cluster.
+        title, motif = (v.get("title"), v.get("motif")) if isinstance(v, dict) else (v, None)
+        label = title.strip()[:24] if isinstance(title, str) else ""
+        if ks in valid_ids and label:
+            names[ks] = {"label": label, "motif": _clean_motif(motif)}
 
-    if not clean_labels:
+    if not names:
         raise ValueError("Cluster label response contained no valid cluster titles")
-    return clean_labels
+    return names
 
 
 async def alabel_star_map_clusters(
@@ -598,13 +657,17 @@ async def alabel_star_map_clusters(
     force: bool = True,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Generate and persist warm theme labels for Star Map clusters via summary tier.
+    """Generate and persist theme labels and motifs for Star Map clusters via summary tier.
 
+    ``force=True`` (the manual button) names every cluster again.
+    ``force=False`` names only the clusters no cached name matches, and keeps
+    the matched ones; names cached in another language count as no match.
     When ``force=False`` (used by the weekly ArchiveSweep background hook), skips
     unless:
       1. Star map is ready (embedded_count >= STAR_MAP_MIN_EMBEDDED_ENTRIES) and has clusters.
       2. Either no cached labels exist, OR (age >= STAR_MAP_LABEL_REFRESH_DAYS AND corpus_hash changed).
       3. The last failed attempt (any caller) is at least STAR_MAP_LABEL_REFRESH_DAYS old.
+      4. At least one cluster has no cached name.
 
     A failed call stamps the cache file with the failure time before the
     error propagates; ``force=True`` ignores that stamp.
@@ -626,7 +689,16 @@ async def alabel_star_map_clusters(
 
     existing_cache = await asyncio.to_thread(_load_cluster_label_cache, char_dir)
     corpus_hash = str(star_map.get("corpus_hash") or "")
+    members: dict[int, list[str]] = {c["id"]: [] for c in clusters}
+    for point in star_map.get("points") or []:
+        if point["cluster_id"] in members:
+            members[point["cluster_id"]].append(point["uid"])
 
+    raw_lang = language or get_global_language_full()
+    full_lang = normalize_language_code(raw_lang, format="full")
+    prompt_lang = "zh-TW" if full_lang == "zh-TW" else normalize_language_code(full_lang, format="short")
+
+    kept: dict[int, dict[str, Any]] = {}
     if not force:
         prev_hash = str(existing_cache.get("corpus_hash") or "")
         prev_ts_raw = existing_cache.get("generated_at")
@@ -653,6 +725,16 @@ async def alabel_star_map_clusters(
                     }
             except (ValueError, TypeError):
                 pass
+        if existing_cache.get("language") == prompt_lang:
+            kept = _match_cached_clusters(existing_cache, members, corpus_hash)
+
+    pending = [c for c in clusters if c["id"] not in kept]
+    if not pending:
+        return {
+            "skipped": True,
+            "reason": "all_labeled",
+            "labels": {str(cid): name["label"] for cid, name in sorted(kept.items())},
+        }
 
     assert_cloudsave_writable(
         cm,
@@ -660,18 +742,17 @@ async def alabel_star_map_clusters(
         target=f"memory/{character_name}/{_STAR_MAP_CACHE_FILENAME}",
     )
 
-    raw_lang = language or get_global_language_full()
-    full_lang = normalize_language_code(raw_lang, format="full")
-    prompt_lang = "zh-TW" if full_lang == "zh-TW" else normalize_language_code(full_lang, format="short")
-
-    template = get_star_map_cluster_label_prompt(prompt_lang)
+    # Pictures already on a kept cluster are left out, so a new one does not repeat them.
+    kept_motifs = {name["motif"] for name in kept.values()}
+    motif_list = ", ".join(m for m in STAR_MAP_MOTIF_IDS if m not in kept_motifs)
+    template = get_star_map_cluster_label_prompt(prompt_lang).replace("{MOTIFS}", motif_list)
     # Reserve budget for the entire template (including trailing JSON constraints) first
     # and truncate ONLY clusters_block so output format instructions are never clipped.
     template_tokens = count_tokens(template.replace("{CLUSTERS}", ""))
     clusters_budget = max(64, STAR_MAP_LABEL_INPUT_MAX_TOKENS - template_tokens - 32)
 
     lines: list[str] = []
-    for c in clusters:
+    for c in pending:
         cid = c["id"]
         samples = " ; ".join(str(s) for s in (c.get("samples") or [])[:4])
         lines.append(f'"{cid}": {samples}')
@@ -680,7 +761,7 @@ async def alabel_star_map_clusters(
     prompt = template.replace("{CLUSTERS}", clusters_block)
 
     try:
-        clean_labels = await _arequest_cluster_labels(cm, prompt, clusters)
+        fresh = await _arequest_cluster_labels(cm, prompt, pending)
     except StarMapLabelModelNotConfigured:
         # Nothing was sent; once the user sets the model up, the next daily
         # background probe may try instead of waiting a week.
@@ -695,18 +776,27 @@ async def alabel_star_map_clusters(
             logger.debug("[StarMap] failed to record label failure for %s: %s", character_name, mark_exc)
         raise
 
+    # A kept name stays tied to the members it was made for, so a cluster that
+    # has grown past recognition is named again instead of drifting along.
+    names = dict(kept)
+    for c in pending:
+        if str(c["id"]) in fresh:
+            names[c["id"]] = {**fresh[str(c["id"])], "member_uids": members[c["id"]]}
+    labels = {str(cid): name["label"] for cid, name in sorted(names.items())}
     cache_payload = {
+        "version": _STAR_MAP_CACHE_VERSION,
         "corpus_hash": corpus_hash,
         "generated_at": now_dt.isoformat(),
         "language": prompt_lang,
-        "labels": clean_labels,
+        "labels": labels,
+        "clusters": [name for _, name in sorted(names.items())],
     }
     await asyncio.to_thread(_write_label_cache_sync, char_dir, cache_payload)
 
     refreshed = await abuild_star_map(character_name, memory_dir=memory_dir, now=now_dt)
     return {
         "skipped": False,
-        "labels": clean_labels,
+        "labels": labels,
         "generated_at": cache_payload["generated_at"],
         "star_map": refreshed,
     }
