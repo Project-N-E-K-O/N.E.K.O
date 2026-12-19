@@ -82,8 +82,9 @@ Start an entry with `POST /runs`, wait until it ends, then read the result. Any 
         if (!started.ok) throw new Error(`HTTP ${started.status}`)
         const { run_id } = await started.json()
 
+        let run
         for (;;) {
-          const run = await getJson(`/runs/${run_id}`)
+          run = await getJson(`/runs/${run_id}`)
           if (run.status === "succeeded") break
           if (["failed", "canceled", "timeout"].includes(run.status)) {
             throw new Error(run.error?.message || run.status)
@@ -91,13 +92,10 @@ Start an entry with `POST /runs`, wait until it ends, then read the result. Any 
           await new Promise((resolve) => setTimeout(resolve, 300))
         }
 
-        let value
         for (let after = ""; ; ) {
           const page = await getJson(`/runs/${run_id}/export?after=${encodeURIComponent(after)}`)
-          for (const item of page.items) {
-            if (item.label === "trigger_response") value = item.json?.data
-          }
-          if (!page.next_after) return value
+          const result = page.items.find((item) => run.result_refs.includes(item.export_item_id))
+          if (result || !page.next_after) return result?.json?.data
           after = page.next_after
         }
       }
@@ -124,8 +122,8 @@ An entry without its own `timeout` is stopped after 300 seconds, and the run end
 | Request | Purpose |
 |---------|---------|
 | `POST /runs` with `{ plugin_id, entry_id, args, idempotency_key? }` | Starts an entry. Answers `{ run_id, status }` |
-| `GET /runs/{run_id}` | `status` is `queued`, `running`, `cancel_requested`, `succeeded`, `failed`, `canceled` or `timeout`. Also `error`, and `progress`, `stage`, `message` if the entry reports them |
-| `GET /runs/{run_id}/export` | The results, as in the example: 200 at a time, or as many as `?limit=` says, at most 2000. If there are more, `next_after` is set. Send it as `?after=` to get the next ones. The value of your entry always comes last |
+| `GET /runs/{run_id}` | `status` is `queued`, `running`, `cancel_requested`, `succeeded`, `failed`, `canceled` or `timeout`. Also `error`, and `progress`, `stage`, `message` if the entry reports them. After `succeeded`, `result_refs` holds the `export_item_id` of the value your entry returned |
+| `GET /runs/{run_id}/export` | The results, as in the example: 200 at a time, or as many as `?limit=` says, at most 2000. If there are more, `next_after` is set. Send it as `?after=` to get the next ones. |
 | `POST /runs/{run_id}/cancel` | Stops the run |
 | `GET /plugin/{plugin_id}/ui-api/events` | An event stream. It sends `{ "type": "run", "run_id": ..., "status": ... }` when a run of your plugin ends, so you do not have to ask again and again. Ignore messages with another `type` |
 | `GET /plugin/{plugin_id}/ui-api/locale` | `{ "locale": "zh-TW" }`: the language of N.E.K.O, one of `zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `ru`, `es`, `pt` |

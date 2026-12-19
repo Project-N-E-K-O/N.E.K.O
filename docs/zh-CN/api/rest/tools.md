@@ -68,7 +68,7 @@ X-Neko-Tool-Registration-Token: <token>
 | `source` | 工具的所有者。插件服务器总是发送 `plugin:<plugin_id>` | `"external"` |
 | `timeout_seconds` | 大于 0，不超过 300 | `30` |
 | `reply_tail` | 每次调用都发送 `host_reply`，见[回调](#回调) | `false` |
-| `registration_id` | 1–64 个字符。标识这一次注册，让 `/unregister` 可以只针对它 | 自动生成 |
+| `registration_id` | 1–64 个字符。标识这一次注册，让 `/unregister` 可以只针对它。每次注册都要换一个新的，重试也一样；也可以不填 | 自动生成 |
 | `permissions` | 最多 64 个权限 id，每个都符合 `[A-Za-z0-9_.:-]{1,128}`。由插件宿主从 `plugin.toml` 解析得出 | `null` |
 | `risk_tier` | 这些权限中最高的风险等级：`"high"`、`"medium"`、`"low"` 或 `"safe"` | `null` |
 | `host_instance_id`、`host_pid`、`host_process_started_at` | 见[插件宿主清理](#插件宿主清理) | `null` |

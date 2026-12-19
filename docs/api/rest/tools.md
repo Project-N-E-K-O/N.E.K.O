@@ -68,7 +68,7 @@ X-Neko-Tool-Registration-Token: <token>
 | `source` | Owner of the tool. The plugin server always sends `plugin:<plugin_id>` | `"external"` |
 | `timeout_seconds` | Greater than 0 and at most 300 | `30` |
 | `reply_tail` | Send `host_reply` with each call, see [Callback](#callback) | `false` |
-| `registration_id` | 1–64 characters. Identifies this one registration, so that `/unregister` can target it | generated |
+| `registration_id` | 1–64 characters. Identifies this one registration, so that `/unregister` can target it. Use a new one for every registration, also for a retry, or leave it out | generated |
 | `permissions` | At most 64 permission ids, each `[A-Za-z0-9_.:-]{1,128}`. Resolved by the plugin host from `plugin.toml` | `null` |
 | `risk_tier` | Highest tier of those permissions: `"high"`, `"medium"`, `"low"` or `"safe"` | `null` |
 | `host_instance_id`, `host_pid`, `host_process_started_at` | See [Plugin host cleanup](#plugin-host-cleanup) | `null` |

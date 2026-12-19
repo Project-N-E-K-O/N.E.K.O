@@ -82,8 +82,9 @@ async def startup(self, **_):
         if (!started.ok) throw new Error(`HTTP ${started.status}`)
         const { run_id } = await started.json()
 
+        let run
         for (;;) {
-          const run = await getJson(`/runs/${run_id}`)
+          run = await getJson(`/runs/${run_id}`)
           if (run.status === "succeeded") break
           if (["failed", "canceled", "timeout"].includes(run.status)) {
             throw new Error(run.error?.message || run.status)
@@ -91,13 +92,10 @@ async def startup(self, **_):
           await new Promise((resolve) => setTimeout(resolve, 300))
         }
 
-        let value
         for (let after = ""; ; ) {
           const page = await getJson(`/runs/${run_id}/export?after=${encodeURIComponent(after)}`)
-          for (const item of page.items) {
-            if (item.label === "trigger_response") value = item.json?.data
-          }
-          if (!page.next_after) return value
+          const result = page.items.find((item) => run.result_refs.includes(item.export_item_id))
+          if (result || !page.next_after) return result?.json?.data
           after = page.next_after
         }
       }
@@ -124,8 +122,8 @@ async def startup(self, **_):
 | 请求 | 用途 |
 |---------|---------|
 | `POST /runs`，内容是 `{ plugin_id, entry_id, args, idempotency_key? }` | 启动一个入口，返回 `{ run_id, status }` |
-| `GET /runs/{run_id}` | `status` 是 `queued`、`running`、`cancel_requested`、`succeeded`、`failed`、`canceled` 或 `timeout`。另外还有 `error`，入口上报过的话还有 `progress`、`stage`、`message` |
-| `GET /runs/{run_id}/export` | 结果，用法见上面的例子。一次给 200 条，可以用 `?limit=` 调整，最多 2000 条。还有更多时会带上 `next_after`，把它作为 `?after=` 传回去就能取下一批。入口返回的值总在最后 |
+| `GET /runs/{run_id}` | `status` 是 `queued`、`running`、`cancel_requested`、`succeeded`、`failed`、`canceled` 或 `timeout`。另外还有 `error`，入口上报过的话还有 `progress`、`stage`、`message`。`succeeded` 之后，`result_refs` 里是入口返回值的 `export_item_id` |
+| `GET /runs/{run_id}/export` | 结果，用法见上面的例子。一次给 200 条，可以用 `?limit=` 调整，最多 2000 条。还有更多时会带上 `next_after`，把它作为 `?after=` 传回去就能取下一批 |
 | `POST /runs/{run_id}/cancel` | 停止这次运行 |
 | `GET /plugin/{plugin_id}/ui-api/events` | 事件流。你的插件有一次运行结束时，它会发来 `{ "type": "run", "run_id": ..., "status": ... }`，这样就不用反复查询了。`type` 是别的值的消息请忽略 |
 | `GET /plugin/{plugin_id}/ui-api/locale` | `{ "locale": "zh-TW" }`：N.E.K.O 当前的语言，是 `zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`ru`、`es`、`pt` 之一 |

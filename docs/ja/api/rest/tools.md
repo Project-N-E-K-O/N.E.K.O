@@ -68,7 +68,7 @@ X-Neko-Tool-Registration-Token: <token>
 | `source` | ツールの所有者。プラグインサーバーは常に `plugin:<plugin_id>` を送ります | `"external"` |
 | `timeout_seconds` | 0 より大きく 300 以下 | `30` |
 | `reply_tail` | 呼び出しのたびに `host_reply` を送ります。[コールバック](#コールバック)を参照してください | `false` |
-| `registration_id` | 1–64 文字。この登録を見分ける ID で、`/unregister` で対象を指定するのに使えます | 自動生成 |
+| `registration_id` | 1–64 文字。この登録を見分ける ID で、`/unregister` で対象を指定するのに使えます。登録のたびに、やり直すときも、新しい値にしてください。省略してもかまいません | 自動生成 |
 | `permissions` | 権限 ID を 64 個まで。それぞれ `[A-Za-z0-9_.:-]{1,128}`。プラグインホストが `plugin.toml` から読み取ります | `null` |
 | `risk_tier` | それらの権限のうち最も高いリスク：`"high"`、`"medium"`、`"low"`、`"safe"` | `null` |
 | `host_instance_id`、`host_pid`、`host_process_started_at` | [プラグインホストの後片付け](#プラグインホストの後片付け)を参照してください | `null` |

@@ -82,8 +82,9 @@ async def startup(self, **_):
         if (!started.ok) throw new Error(`HTTP ${started.status}`)
         const { run_id } = await started.json()
 
+        let run
         for (;;) {
-          const run = await getJson(`/runs/${run_id}`)
+          run = await getJson(`/runs/${run_id}`)
           if (run.status === "succeeded") break
           if (["failed", "canceled", "timeout"].includes(run.status)) {
             throw new Error(run.error?.message || run.status)
@@ -91,13 +92,10 @@ async def startup(self, **_):
           await new Promise((resolve) => setTimeout(resolve, 300))
         }
 
-        let value
         for (let after = ""; ; ) {
           const page = await getJson(`/runs/${run_id}/export?after=${encodeURIComponent(after)}`)
-          for (const item of page.items) {
-            if (item.label === "trigger_response") value = item.json?.data
-          }
-          if (!page.next_after) return value
+          const result = page.items.find((item) => run.result_refs.includes(item.export_item_id))
+          if (result || !page.next_after) return result?.json?.data
           after = page.next_after
         }
       }
@@ -124,8 +122,8 @@ async def startup(self, **_):
 | リクエスト | 用途 |
 |---------|---------|
 | `POST /runs`（`{ plugin_id, entry_id, args, idempotency_key? }`） | エントリーの実行を始めます。応答は `{ run_id, status }` です |
-| `GET /runs/{run_id}` | `status` は `queued`、`running`、`cancel_requested`、`succeeded`、`failed`、`canceled`、`timeout` のどれかです。ほかに `error` も入ります。エントリーが報告していれば、`progress`、`stage`、`message` も入ります |
-| `GET /runs/{run_id}/export` | 結果。使い方は上の例のとおりです。一度に返るのは 200 件です。`?limit=` で 2000 件まで変えられます。続きがあるときは `next_after` が入ります。それを `?after=` に付けて送ると、次の分が返ります。エントリーの戻り値はいつも最後です |
+| `GET /runs/{run_id}` | `status` は `queued`、`running`、`cancel_requested`、`succeeded`、`failed`、`canceled`、`timeout` のどれかです。ほかに `error` も入ります。エントリーが報告していれば、`progress`、`stage`、`message` も入ります。`succeeded` になると、`result_refs` にエントリーの戻り値の `export_item_id` が入ります |
+| `GET /runs/{run_id}/export` | 結果。使い方は上の例のとおりです。一度に返るのは 200 件です。`?limit=` で 2000 件まで変えられます。続きがあるときは `next_after` が入ります。それを `?after=` に付けて送ると、次の分が返ります |
 | `POST /runs/{run_id}/cancel` | 実行を止めます |
 | `GET /plugin/{plugin_id}/ui-api/events` | イベントストリーム。自分のプラグインの実行が終わると `{ "type": "run", "run_id": ..., "status": ... }` が届くので、何度も問い合わせずに済みます。`type` が違うメッセージは無視してください |
 | `GET /plugin/{plugin_id}/ui-api/locale` | `{ "locale": "zh-TW" }`：N.E.K.O の言語。`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`ru`、`es`、`pt` のどれかです |
