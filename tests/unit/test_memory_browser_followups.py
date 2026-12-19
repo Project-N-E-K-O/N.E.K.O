@@ -132,7 +132,10 @@ async def test_star_map_label_failure_cools_down_like_success(tmp_path):
         cache = _read_json(char_dir / "star_map_clusters_cache.json")
         assert "last_failed_at" not in cache and cache["labels"] == {"0": "Coffee"}
         assert cache["clusters"] == [
-            {"label": "Coffee", "motif": "cat-teacup", "member_uids": ["fact:master:f1"]},
+            {
+                "label": "Coffee", "motif": "cat-teacup",
+                "member_uids": ["fact:master:f1"], "scoped_uids": [],
+            },
         ]
 
 

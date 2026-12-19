@@ -152,14 +152,15 @@ def test_without_a_cache_every_label_is_the_medoid_text(host):
 
 
 def _entry(label: str, motif: str | None, uids: list[str]) -> dict:
-    return {"label": label, "motif": motif, "member_uids": uids}
+    return {"label": label, "motif": motif, "member_uids": uids, "scoped_uids": []}
 
 
 def test_split_and_merged_clusters_never_share_a_name():
     from memory.analytics.star_map import _match_cached_clusters
 
     def names(entries, members):
-        matched = _match_cached_clusters({"version": 2, "clusters": entries}, members, "other")
+        live = {uid for uids in members.values() for uid in uids}
+        matched = _match_cached_clusters({"version": 2, "clusters": entries}, members, live, "other")
         return {cid: entry["label"] for cid, entry in matched.items()}
 
     coffee = _entry("咖啡", "cat-teacup", _uids(0, 0, 1, 2, 3))
@@ -182,7 +183,7 @@ def test_malformed_cache_entries_are_ignored():
         None, {"label": "", "member_uids": uids}, {"label": "x"}, {"label": "y", "member_uids": []},
         _entry("咖啡", "no-such-sticker", uids),
     ]}
-    assert _match_cached_clusters(cache, {0: uids}, "") == {0: _entry("咖啡", None, uids)}
+    assert _match_cached_clusters(cache, {0: uids}, set(uids), "") == {0: _entry("咖啡", None, uids)}
 
 
 @pytest.mark.asyncio
@@ -283,6 +284,31 @@ async def test_manual_run_names_every_cluster_again(host):
     res = await host.label(reply, force=True, now=T0 + timedelta(hours=1))
     assert res["labels"] == {"0": "早晨拿铁", "1": "周五影院"}
     assert [c["motif"] for c in res["star_map"]["clusters"]] == ["cat-teacup", "ribbon"]
+
+
+@pytest.mark.asyncio
+async def test_erasing_another_subject_drops_the_names_it_took_part_in(host):
+    facts = _topics(t0=9, t1=8)
+    guest = {"subject_kind": "person", "subject_id": "guest", "scope": "group"}
+    facts[0].update(guest)
+    host.save_facts(facts)
+    await host.label(NAMED, force=True)
+
+    # Losing one of the owner's own memories keeps the name.
+    host.save_facts(facts[:-1])
+    assert _by_topic(host.build())[1]["label"] == "电影之夜"
+
+    # The guest's memory may be what the name is about, so its cluster has none now,
+    # even after the guest is remembered again.
+    again = {**_fact(0, 20), **guest}
+    for remaining in (facts[1:], [*facts[1:], again]):
+        host.save_facts(remaining)
+        clusters = _by_topic(host.build())
+        assert (clusters[0]["label_source"], clusters[0]["motif"]) == ("medoid", None)
+        assert (clusters[1]["label"], clusters[1]["motif"]) == ("电影之夜", "cloud-moon")
+
+    res = await host.label({"0": {"title": "新的咖啡"}}, force=False, now=T0 + timedelta(days=8))
+    assert res["labels"] == {"0": "新的咖啡", "1": "电影之夜"}
 
 
 @pytest.mark.asyncio

@@ -113,15 +113,20 @@ def _clean_motif(value: Any) -> str | None:
 def _match_cached_clusters(
     cache: dict[str, Any],
     members: dict[int, list[str]],
+    live_uids: set[str],
     corpus_hash: str,
 ) -> dict[int, dict[str, Any]]:
-    """Cached ``label`` / ``motif`` / ``member_uids`` entries by live cluster id.
+    """Cached name entries (``label``, ``motif``, member uids) by live cluster id.
 
     ``members`` maps each live cluster id to its member uids. Pairs are taken
     best overlap first and one to one, so after a split or a merge a cached name
-    goes to a single live cluster. A cache without the ``clusters`` list is the
-    legacy layout: its names are keyed by cluster rank only, so they hold just
-    while the corpus hash is unchanged.
+    goes to a single live cluster. An entry is dropped once any of its
+    ``scoped_uids`` is gone from ``live_uids``: those memories are about another
+    subject, and erasing that subject must not leave a name drawn from them.
+
+    A cache without the ``clusters`` list is the legacy layout: its names are
+    keyed by cluster rank only, so they hold just while the corpus hash is
+    unchanged.
     """
     entries = cache.get("clusters")
     if not isinstance(entries, list):
@@ -130,7 +135,7 @@ def _match_cached_clusters(
             return {}
         legacy = {cid: str(labels.get(str(cid)) or "").strip() for cid in members}
         return {
-            cid: {"label": label, "motif": None, "member_uids": members[cid]}
+            cid: {"label": label, "motif": None, "member_uids": members[cid], "scoped_uids": []}
             for cid, label in legacy.items()
             if label
         }
@@ -143,14 +148,20 @@ def _match_cached_clusters(
             continue
         label = str(entry.get("label") or "").strip()
         uids = [str(uid) for uid in entry["member_uids"]]
-        if not label or not uids:
+        scoped = [str(uid) for uid in entry.get("scoped_uids") or []]
+        if not label or not uids or not live_uids.issuperset(scoped):
             continue
         cached_set = set(uids)
         for cid, live_set in live_sets.items():
             overlap = len(live_set & cached_set) / len(live_set | cached_set)
             if overlap >= _CLUSTER_MATCH_MIN_OVERLAP:
                 pairs.append((overlap, cid, len(named)))
-        named.append({"label": label, "motif": _clean_motif(entry.get("motif")), "member_uids": uids})
+        named.append({
+            "label": label,
+            "motif": _clean_motif(entry.get("motif")),
+            "member_uids": uids,
+            "scoped_uids": scoped,
+        })
 
     matched: dict[int, dict[str, Any]] = {}
     taken: set[int] = set()
@@ -454,6 +465,7 @@ def build_star_map(
     cached_names = _match_cached_clusters(
         label_cache,
         {cid: [usable[i][0]["uid"] for i in idxs] for cid, idxs in cluster_members.items()},
+        {item["uid"] for item, _ in usable},
         corpus_hash,
     )
 
@@ -505,6 +517,7 @@ def build_star_map(
             "created_at": item["created_at"],
             "strength": item["strength"],
             "user_pinned": item["user_pinned"],
+            "scoped": any(item["scope_key"]),
             "x": coords[idx][0],
             "y": coords[idx][1],
             "cluster_id": cluster_ids[idx],
@@ -700,8 +713,10 @@ async def alabel_star_map_clusters(
 
     existing_cache = await asyncio.to_thread(_load_cluster_label_cache, char_dir)
     corpus_hash = str(star_map.get("corpus_hash") or "")
+    points = star_map.get("points") or []
+    scoped_uids = {point["uid"] for point in points if point.get("scoped")}
     members: dict[int, list[str]] = {c["id"]: [] for c in clusters}
-    for point in star_map.get("points") or []:
+    for point in points:
         if point["cluster_id"] in members:
             members[point["cluster_id"]].append(point["uid"])
 
@@ -737,7 +752,9 @@ async def alabel_star_map_clusters(
             except (ValueError, TypeError):
                 pass
         if existing_cache.get("language") == prompt_lang:
-            kept = _match_cached_clusters(existing_cache, members, corpus_hash)
+            kept = _match_cached_clusters(
+                existing_cache, members, {point["uid"] for point in points}, corpus_hash,
+            )
 
     pending = [c for c in clusters if c["id"] not in kept]
     if not pending:
@@ -792,7 +809,12 @@ async def alabel_star_map_clusters(
     names = dict(kept)
     for c in pending:
         if str(c["id"]) in fresh:
-            names[c["id"]] = {**fresh[str(c["id"])], "member_uids": members[c["id"]]}
+            uids = members[c["id"]]
+            names[c["id"]] = {
+                **fresh[str(c["id"])],
+                "member_uids": uids,
+                "scoped_uids": [uid for uid in uids if uid in scoped_uids],
+            }
     labels = {str(cid): name["label"] for cid, name in sorted(names.items())}
     cache_payload = {
         "version": _STAR_MAP_CACHE_VERSION,
