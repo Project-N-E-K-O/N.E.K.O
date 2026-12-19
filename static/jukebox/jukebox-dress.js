@@ -1,5 +1,5 @@
 /**
- * 点歌台外壳的整理：提示收成一条能展开的、歌单上面带数目和排序锁、底部多一块「正在播放」；管理面板的按钮和上传条。
+ * 点歌台外壳的整理：提示收成一条能展开的、歌单上面带数目和排序锁、底部多一块「正在播放」（封套和唱片）；管理面板的按钮和上传条。
  * 桌面端的独立窗口（templates/jukebox.html、jukebox_manager.html）和首页里直接打开的点歌台（shell.js、manager.js）共用，
  * 样子在 static/css/jukebox_window.css、jukebox_manager.css。只动外壳的 DOM，不碰播放逻辑。
  */
@@ -7,6 +7,51 @@
   'use strict';
 
   var view = null;
+
+  // 「正在播放」的封面。歌没有封面图，按歌定一款贴纸，同一首歌每次都是同一款；没选歌时是戴耳机的猫。
+  // 款式按下标取，别给这张表排序，也别在中间插：会让已有的歌换封面
+  var IDLE_COVER = 'cat-headphones';
+  var COVERS = [
+      'music-note', 'cloud-moon', 'sakura-blossom', 'tail-star', 'heart-wings', 'crescent-lantern', 'paper-plane', 'cat-bell',
+      'sleepy-cat', 'sunny-umbrella', 'yarn-ball', 'strawberry-cake', 'four-leaf-clover', 'cat-teacup', 'envelope-heart', 'fish-cookie'
+  ];
+
+  function coverFor(song) {
+      if (!song) return IDLE_COVER;
+      var key = String(song.id || song.name || '');
+      var hash = 0;
+      for (var i = 0; i < key.length; i += 1) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+      return COVERS[hash % COVERS.length];
+  }
+
+  // 唱片：晴窗是实心剪纸（纹路真的挖空），星辉是细线。颜色的类名和贴纸同一套（neko-ui.css 的「贴纸」一节），
+  // 所以外面借 .nk-sticker 这个壳
+  var RECORD_HTML =
+      '<span class="jukebox-record"><span class="nk-sticker jukebox-record-art">' +
+      '<svg class="nk-sticker__svg nk-sticker__day" viewBox="0 0 92 92" focusable="false">' +
+          '<defs><mask id="jukebox-record-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="92" height="92">' +
+              '<rect width="92" height="92" fill="white"/>' +
+              '<g fill="none" stroke="black" stroke-width="2.2" stroke-linecap="round">' +
+                  '<circle cx="46" cy="46" r="36" stroke-dasharray="78 20 46 22 40 20.2"/>' +
+                  '<circle cx="46" cy="46" r="27.5" stroke-dasharray="52 18 60 42.8"/></g>' +
+              '<circle cx="46" cy="46" r="2.6" fill="black"/></mask></defs>' +
+          '<circle class="pc-s pc-soft" cx="48.6" cy="48.6" r="43"/>' +
+          '<g mask="url(#jukebox-record-cut)"><circle class="pc-p" cx="46" cy="46" r="43"/><circle class="pc-s" cx="46" cy="46" r="15"/>' +
+          '<path class="pc-b" d="M46 32.6Q46.85 36.75 51 37.6Q46.85 38.45 46 42.6Q45.15 38.45 41 37.6Q45.15 36.75 46 32.6Z"/></g></svg>' +
+      '<svg class="nk-sticker__svg nk-sticker__night" viewBox="0 0 92 92" fill="none" focusable="false">' +
+          '<circle class="m-l" cx="46" cy="46" r="43"/>' +
+          '<circle class="m-f" cx="46" cy="46" r="36" stroke-dasharray="78 20 46 22 40 20.2"/>' +
+          '<circle class="m-f" cx="46" cy="46" r="27.5" stroke-dasharray="52 18 60 42.8"/>' +
+          '<circle class="m-a" cx="46" cy="46" r="15"/>' +
+          '<path class="m-sb" d="M46 33Q46.78 36.82 50.6 37.6Q46.78 38.38 46 42.2Q45.22 38.38 41.4 37.6Q45.22 36.82 46 33Z"/>' +
+          '<circle class="m-e" cx="46" cy="46" r="2"/><path class="m-bs" d="M26.3 38.8A21 21 0 0 1 38.8 26.3"/></svg>' +
+      '</span></span>';
+
+  // 封套要多占 27px 高、右栏要放得下一排按钮：按这块面板自己的大小决定，放不下就照原来的排法。
+  // 用脚本量、不用尺寸容器：播放时这一列每 250ms 重排一次，尺寸容器里的动画会跟着从头重播
+  var SLEEVE_MIN_WIDTH = 424;
+  var SLEEVE_MIN_HEIGHT = 521;
+  var SLEEVE_MIN_HEIGHT_CALIBRATING = 660;
 
   function hookJukebox(jukebox) {
       if (!jukebox || jukebox._stellarHooked) return;
@@ -164,7 +209,7 @@
           var strip = document.createElement('div');
           strip.className = 'jukebox-now-strip';
           strip.innerHTML =
-              '<div class="jukebox-now-cover" aria-hidden="true">' +
+              '<div class="jukebox-now-cover" aria-hidden="true">' + RECORD_HTML + '<span class="jukebox-sleeve"></span>' +
                   '<span class="jukebox-now-eq">' +
                       '<span class="jukebox-now-eq-bar"></span>' +
                       '<span class="jukebox-now-eq-bar"></span>' +
@@ -178,6 +223,31 @@
           controlsRow.insertBefore(strip, controlsRow.firstChild);
           nowTitleEl = strip.querySelector('#jukebox-now-title');
           nowArtistEl = strip.querySelector('#jukebox-now-artist');
+      }
+
+      var sleeveEl = container.querySelector('.jukebox-sleeve');
+      function syncCover(song) {
+          var id = coverFor(song);
+          // 贴纸脚本没到时先留一张空封套，到了再补（见文件末尾）
+          if (!sleeveEl || sleeveEl.dataset.cover === id || !window.NekoStickers) return;
+          sleeveEl.dataset.cover = id;
+          sleeveEl.replaceChildren(window.NekoStickers.create(id, { className: 'nk-sticker--stage' }));
+      }
+
+      function syncSleeveRoom() {
+          // 点歌台关掉时这块面板会从页面上摘走，尺寸变成 0 也会走到这里：不再看着它，好让它被回收
+          if (room && !container.isConnected) { room.disconnect(); room = null; return; }
+          if (!controlsRow) return;
+          var calibration = container.querySelector('.jukebox-calibration-panel');
+          var minHeight = calibration && calibration.offsetHeight ? SLEEVE_MIN_HEIGHT_CALIBRATING : SLEEVE_MIN_HEIGHT;
+          controlsRow.classList.toggle('has-sleeve', controlsRow.offsetWidth >= SLEEVE_MIN_WIDTH && container.clientHeight >= minHeight);
+      }
+      var room = null;
+      if (typeof ResizeObserver === 'function') {
+          room = new ResizeObserver(syncSleeveRoom);
+          room.observe(container);
+          var calibrationSection = container.querySelector('.jukebox-calibration-section');
+          if (calibrationSection) room.observe(calibrationSection);
       }
 
       function syncProgressFill() {
@@ -205,6 +275,7 @@
           if (controlsRow) {
               controlsRow.classList.toggle('is-playing', playing);
           }
+          syncCover(song);
           if (nowTitleEl) {
               nowTitleEl.textContent = song && song.name
                   ? song.name
@@ -354,4 +425,8 @@
 
   if (window.i18n && typeof window.i18n.on === 'function') window.i18n.on('languageChanged', sync);
   window.addEventListener('localechange', sync);
+
+  // 贴纸脚本不和播放脚本排队，可能比这里晚到
+  var stickersScript = document.getElementById('neko-stickers-script');
+  if (stickersScript && !window.NekoStickers) stickersScript.addEventListener('load', sync, { once: true });
 })();
