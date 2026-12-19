@@ -55,6 +55,7 @@ ROUTE_CHAT = "chat"
 
 # Call sites, as named in the owner's decisions.
 SITE_MASTER_EMOTION = "master_emotion"
+SITE_ROLE_INTENT = "role_intent"
 SITE_SOCCER_GUARD = "soccer_guard"
 SITE_NEGATIVE_KEYWORDS = "negative_keywords"
 SITE_COARSE_SCREEN = "coarse_screen"

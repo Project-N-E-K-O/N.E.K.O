@@ -376,6 +376,10 @@ class MasterEmotionTracker:
         # first, by vendor; any miss falls back to the original chat prompt.
         reading = await self._decide(cleaned, now=now)
         if reading is None:
+            # A missed decision must not start another request for a closed
+            # session or a user turn that has already been superseded.
+            if not self._analysis_current(my_seq):
+                return None
             raw = await self._invoke(cleaned, ui_language=ui_language)
             if not raw:
                 return None
@@ -395,7 +399,7 @@ class MasterEmotionTracker:
         # Stale-result guard: if a newer analysis (or a reset) was kicked off
         # while this one awaited — possible under a slow tier — the newer turn
         # wins; never let this older turn's reading overwrite it.
-        if my_seq != self._seq:
+        if not self._analysis_current(my_seq):
             return None
         self._latest = reading
         logger.info(
@@ -423,6 +427,9 @@ class MasterEmotionTracker:
         }
 
     # ── internals ────────────────────────────────────────────────────
+    def _analysis_current(self, seq: int) -> bool:
+        return seq == self._seq and bool(getattr(config, "MASTER_EMOTION_ENABLED", True))
+
     def _should_skip(self, now: float) -> bool:
         if not bool(getattr(config, "MASTER_EMOTION_ENABLED", True)):
             return True

@@ -60,11 +60,13 @@ def _build_game_input_intent_prompts(
     lanlan_prompt: str,
     user_text: str,
     phase: str,
+    timing: bool = False,
 ) -> tuple[str, str]:
     system_prompt = build_drawing_guess_input_intent_system_prompt(
         lanlan_name=lanlan_name,
         master_name=master_name,
         lanlan_prompt=lanlan_prompt,
+        timing=timing and phase == "user_guessing",
     )
     user_payload = {
         "task": "classify_drawing_guess_input",
@@ -87,12 +89,12 @@ def _build_game_input_intent_prompts(
     return system_prompt, json.dumps(user_payload, ensure_ascii=False)
 
 
-def _parse_game_input_intent_payload(raw: Any) -> dict[str, Any] | None:
+def _parse_game_input_intent_payload(raw: Any, *, timing: bool = False) -> dict[str, Any] | None:
     parsed = _parse_json_object_payload(raw)
     if not parsed:
         return None
     intent = str(parsed.get("intent") or "").strip().lower()
-    if intent not in {"guess", "hint", "chat"}:
+    if intent not in {"guess", "hint", "chat"} and not (timing and intent in {"game_time", "review_follow"}):
         return None
     try:
         confidence = max(0.0, min(1.0, float(parsed.get("confidence"))))
@@ -112,6 +114,7 @@ async def _classify_game_input_intent(
     lanlan_name: str,
     user_text: str,
     phase: str,
+    timing: bool = False,
     timeout_seconds: float,
     get_character_info_fn: Callable[[str], dict],
     log: logging.Logger,
@@ -132,6 +135,7 @@ async def _classify_game_input_intent(
             lanlan_prompt=str(char_info.get("lanlan_prompt") or ""),
             user_text=user_text,
             phase=phase,
+            timing=timing,
         )
         set_call_type("drawing_guess_input_intent")
         llm = await create_chat_llm_async(
@@ -153,7 +157,9 @@ async def _classify_game_input_intent(
                 ),
                 timeout=timeout_seconds + 2.0,
             )
-        intent = _parse_game_input_intent_payload(getattr(result, "content", ""))
+        intent = _parse_game_input_intent_payload(
+            getattr(result, "content", ""), timing=timing and phase == "user_guessing"
+        )
         if intent:
             log.info(
                 "drawing_guess input intent ready: lanlan=%s session=%s phase=%s intent=%s confidence=%.2f",

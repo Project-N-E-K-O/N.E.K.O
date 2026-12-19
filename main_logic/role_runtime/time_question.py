@@ -5,45 +5,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
-# A relative departure or a personal clock constraint must precede the
-# same complete question. No partial match on a quote, action or calendar.
-_PATTERNS = (
-    (r"我?(?:还有|再过)@分钟(?:后)?(?:就)?(?:得|要)(?:走|出门|赴约|开会)了?",
-     r"我(?:今天)? *# *(?:得|要)(?:等队友|走|出门|赴约|开会)",
-     r"[,，。 ]+(?:再)?(?:打|开)?一局(?:大概|大约|约)?(?:要|得)?@分钟[,，。 ]+(?:还)?(?:来得及吗|够时间吗)"),
-    (r"我?(?:還有|再過)@分鐘(?:後)?(?:就)?(?:得|要)(?:走|出門|赴約|開會)了?",
-     r"我(?:今天)? *# *(?:得|要)(?:等隊友|走|出門|赴約|開會)",
-     r"[,，。 ]+(?:再)?(?:打|開)?一局(?:大概|大約|約)?(?:要|得)?@分鐘[,，。 ]+(?:還)?(?:來得及嗎|夠時間嗎)"),
-    (r"i (?:have to )?leave in @ minutes?",
-     r"i (?:have to )?(?:meet my team(?:mates)?|leave) at #",
-     r"[., ]+(?:do i have time for|can i fit in) a @[- ]minute (?:game|match|round)"),
-    (r"あと@分で(?:出かける|出る)(?:けど|んだけど)?",
-     r"#に(?:仲間と待ち合わせだけど|出かけるけど)",
-     r"[、。 ]+@分の(?:試合|ゲーム)(?:は|に)?間に合う"),
-    (r"@분 뒤에 나가야 하는데",
-     r"#에 (?:팀원을 만나야|나가야) 하는데",
-     r"[, ]+@분짜리 (?:경기|게임) 할 시간 있어"),
-    (r"мне (?:надо )?уходить через @ минут[уы]?",
-     r"мне (?:к команде|надо уходить) в #",
-     r"[., ]+успею сыграть (?:партию|матч) на @ минут[уы]?"),
-    (r"(?:tengo que salir|salgo) en @ minutos?",
-     r"(?:he quedado con mi equipo|salgo) a las #",
-     r"[., ]+¿?me da tiempo (?:a|para) (?:jugar )?una partida de @ minutos?"),
-    (r"(?:tenho que sair|saio) em @ minutos?",
-     r"(?:tenho (?:de|que) encontrar (?:a equipe|a equipa)|saio) às #",
-     r"[., ]+dá tempo (?:de|para) (?:jogar )?uma partida de @ minutos?"),
-)
+
 _DATED = re.compile(r"/neko compare (\S+) ([0-9]{1,4})")
 _ZONED_MINUTE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-5][0-9]"
     r"(?:Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)"
-)
-_MINUTES = r" *([1-9][0-9]{0,3}) *"
-_CLOCK = r"((?:[01][0-9]|2[0-3])[:：][0-5][0-9])"
-_RULES = tuple(
-    (re.compile(prefix.replace("@", _MINUTES).replace("#", _CLOCK)), re.compile(question.replace("@", _MINUTES)))
-    for relative, clock, question in _PATTERNS
-    for prefix in (relative, clock)
 )
 
 
@@ -97,29 +63,30 @@ class Estimate:
 
 
 def estimate(text: str) -> Estimate | None:
-    """Only a complete question mentioning both times. Never create a reminder."""
-    if type(text) is not str or len(text) > 512 or not re.search("[0-9钟鐘]", text):
-        return None
-    if match := _DATED.fullmatch(text):
+    """Fast path for the explicit, zoned command only."""
+    if type(text) is str and len(text) <= 512 and (match := _DATED.fullmatch(text)):
         try:
-            return Estimate(_zoned_minute(match[1]), int(match[2]))
+            minutes = int(match[2])
+            if 1 <= minutes <= 1440:
+                return Estimate(_zoned_minute(match[1]), minutes)
         except ValueError:
-            return None
-    raw = text.strip(" ").casefold()
-    body = raw.rstrip("?？")
-    for prefix, question in _RULES:
-        match = prefix.match(body)
-        if not match:
-            continue
-        tail = body[match.end():]
-        if len(text) <= 144 and (duration := question.fullmatch(tail)):
-            minutes = int(duration[1])
-            if minutes > 1440:
-                return None
-        else:
-            continue
-        if match[1].isdigit():
-            return Estimate(timedelta(minutes=int(match[1])), minutes)
-        if raw.endswith(("?", "？")):
-            return Estimate(time.fromisoformat(match[1].replace("：", ":")), minutes)
+            pass
+    return None
+
+
+def from_decision(args: dict) -> Estimate | None:
+    """Use exactly one stated bound. Never assume a date, duration or appointment."""
+    if type(args) is not dict:
+        return None
+    minutes = args.get("minutes")
+    if type(minutes) is not int or not 1 <= minutes <= 1440:
+        return None
+    if args.keys() == {"minutes", "leave_in"}:
+        left = args["leave_in"]
+        if type(left) is int and 1 <= left <= 1440:
+            return Estimate(timedelta(minutes=left), minutes)
+    if args.keys() == {"minutes", "clock"}:
+        clock = args["clock"]
+        if type(clock) is str and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+            return Estimate(time.fromisoformat(clock), minutes)
     return None

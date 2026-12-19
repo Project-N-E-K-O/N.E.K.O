@@ -1,8 +1,8 @@
-"""Desk intents match explicit chat turns, not mentions of an activity."""
+"""A natural sentence cannot activate a local command without a role decision."""
 
 import pytest
 
-from main_logic.desk_intent import COVER_FEEDBACK, PREFERENCE_INTENTS, STUDIO_INTENTS, declined_work, decode, parse
+from main_logic.desk_intent import _COMMANDS, parse
 
 
 @pytest.mark.parametrize("phrase, color", [
@@ -24,7 +24,7 @@ from main_logic.desk_intent import COVER_FEEDBACK, PREFERENCE_INTENTS, STUDIO_IN
     ("Usa verde menta para la próxima portada y no tapes la cara del gato con el texto", "mint"),
 ])
 def test_next_cover_with_layout(phrase, color):
-    assert parse(phrase) == f"feedback_{color}"
+    assert parse(phrase) is None
 
 
 @pytest.mark.parametrize("phrase", [
@@ -52,8 +52,8 @@ def test_no_partial_feedback(phrase):
 def test_watch_invitation_does_not_launch_a_game(text):
     from main_logic.proactive_chat.mini_game_invite import _match_mini_game_invite_keyword
 
-    assert parse(text) == "watch"
     assert _match_mini_game_invite_keyword(text) is None
+    assert parse(text) == ("watch" if text.startswith("/") else None)
     for decorated in (f'"{text}"', text + "?", text + "？", text + "\n", "不要" + text):
         assert parse(decorated) is None
 
@@ -71,10 +71,10 @@ def test_watch_invitation_does_not_launch_a_game(text):
 ])
 def test_specific_completed_works_are_not_a_recent_share(story, cover):
     for line, intent in ((story, "latest_journal"), (cover, "latest_cover")):
-        assert parse(line) == intent
+        assert parse(line) == (intent if line.startswith("/") else None)
         for ordinary in (f"「{line}」", f"不要{line}", f"{line} 吗", f"{line}\n", f"{line}?"):
             assert parse(ordinary) is None
-    assert parse("给我看看") == "show_recent"
+    assert parse("给我看看") is None
     assert parse("/neko show") == "show_work"
 
 
@@ -90,7 +90,7 @@ def test_specific_completed_works_are_not_a_recent_share(story, cover):
     "Você acreditou mesmo nisso?", "¿De verdad te lo creíste?", "/neko replay",
 ])
 def test_ask_about_a_recent_reaction(question):
-    assert parse(question) == "reaction"
+    assert parse(question) == ("reaction" if question.startswith("/") else None)
     for quoted in (f"「{question}」", question + "\n", f"他说{question}", f"{question} 还有"):
         assert parse(quoted) is None
 
@@ -110,10 +110,10 @@ def test_game_mode_is_distinct_from_inviting_and_launching(mode, invitation):
     from main_logic.proactive_chat.mini_game_invite import _match_mini_game_invite_keyword
 
     for text, intent in ((mode, "game"), (invitation, "game_together")):
-        assert parse(text) == intent
         assert _match_mini_game_invite_keyword(text) is None
+        assert parse(text) == (intent if text.startswith("/") else None)
         if not text.startswith("/"):
-            assert parse(text + "！") == intent
+            assert parse(text + "！") is None
         for decorated in (f'"{text}"', text + "?", text + "？", text + "\n", "不要" + text, text + " 等一等"):
             assert parse(decorated) is None
 
@@ -150,9 +150,8 @@ def test_game_mode_is_distinct_from_inviting_and_launching(mode, invitation):
     ],
 )
 def test_explicit_turns(work, leisure, read):
-    assert parse(work) == "work"
-    assert parse(leisure) == "leisure"
-    assert parse(read) == "read"
+    expected = ("work", "leisure", "read") if work.startswith("/") else (None, None, None)
+    assert (parse(work), parse(leisure), parse(read)) == expected
     for turn in (work, leisure, read):
         assert parse(f'"{turn}"') is None
         assert parse(turn + "\n") is None
@@ -167,7 +166,7 @@ def test_explicit_turns(work, leisure, read):
     "Você já terminou a sua obra?", "¿Ya terminaste tu obra?", "Ya terminaste tu obra?",
 ])
 def test_only_whole_questions_about_finishing_the_current_piece(question):
-    assert parse(question) == "read"
+    assert parse(question) is None
     assert parse(f'"{question}"') is None
     assert parse(question + " " + question) is None
 
@@ -321,15 +320,10 @@ def test_studio_turns_use_only_whole_requests(turns):
         "choose_cover", "choose_journal", "next_blue", "next_orange",
         "next_mint", "next_clear", "hobby_book",
     )
-    assert STUDIO_INTENTS == {
-        *expected, *PREFERENCE_INTENTS, "hobby_preferences", "reuse_cover", "clear_next_cover",
-        "feedback_blue", "feedback_mint", "feedback_orange",
-        "feedback_blue_gentle", "feedback_mint_gentle", "feedback_orange_gentle",
-        "feedback_blue_playful", "feedback_mint_playful", "feedback_orange_playful",
-    }
     for text, intent in zip(turns, expected, strict=True):
-        assert parse(text) == intent
-        assert parse(f" {text} ") == intent
+        direct = intent if text.startswith("/") else None
+        assert parse(text) == direct
+        assert parse(f" {text} ") == direct
         for decorated in (f"「{text}」", f'"{text}"', text + "\n", text + " 还有", "别" + text):
             assert parse(decorated) is None
         if text.startswith("/") or intent != "hobby_book":
@@ -338,9 +332,9 @@ def test_studio_turns_use_only_whole_requests(turns):
         if text.startswith("/"):
             assert parse(text + "!") is None
         elif intent == "hobby_book":
-            assert parse(text[:-1]) == intent
+            assert parse(text[:-1]) is None
         else:
-            assert parse(text + "！") == intent
+            assert parse(text + "！") is None
 
 
 @pytest.mark.parametrize(("shade", "color"), [("蓝色", "blue"), ("橙色", "orange"), ("薄荷绿", "mint")])
@@ -349,13 +343,10 @@ def test_qualified_feedback_keeps_both_scopes_and_requires_a_whole_request(shade
     correction = f"下次{shade}，字别挡猫脸"
     instruction = f"以后的歌单封面标题{tone}一点"
     text = f"{correction}，{instruction}"
-    intent = f"feedback_{color}_{style}"
-    assert parse(text) == intent
-    assert COVER_FEEDBACK[intent] == (color, style)
+    assert parse(text) is None
     assert parse(f"「{text}」") is None
     assert parse(text + "？") is None
-    assert parse(f"{correction}，这个标题笑死我了") == f"feedback_{color}"
-    assert COVER_FEEDBACK[f"feedback_{color}"] == (color, None)
+    assert parse(f"{correction}，这个标题笑死我了") is None
 
 
 @pytest.mark.parametrize(
@@ -396,8 +387,7 @@ def test_studio_does_not_guess_what_to_change(text):
     "¿Tus dos últimas portadas de playlist terminadas tienen los mismos colores?",
 ])
 def test_pair_is_a_scoped_progress_read_only(text):
-    assert parse(text) == "read"
-    assert decode(text) == ("read", ("cover", "palette"))
+    assert parse(text) is None
     assert parse(f'"{text}"') is None
     assert parse(text + " /neko desk") is None
 
@@ -413,7 +403,14 @@ def test_pair_is_a_scoped_progress_read_only(text):
     ("No quiero ver esta portada", "No quiero leer este cuento"),
 ])
 def test_work_decline_stays_a_chat_turn(cover, story):
-    for text, kind in ((cover, "cover"), (story, "journal")):
-        assert declined_work(text) == kind
+    for text in (cover, story):
         assert parse(text) is None
-        assert declined_work(text + "?") is None
+        assert parse(text + "?") is None
+
+
+@pytest.mark.parametrize("command, intent", _COMMANDS.items())
+def test_all_local_commands_remain_whole_line_only(command, intent):
+    assert parse(command) == intent
+    assert parse(f" {command} ") == intent
+    for other in (f"「{command}」", command + "?", command + " 还有", command + "\n"):
+        assert parse(other) is None

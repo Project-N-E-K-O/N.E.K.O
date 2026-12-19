@@ -63,10 +63,12 @@ def _route_transitions() -> _termination.RouteTransitions:
     )
 
 
-def _interrupt_role(manager) -> None:
+def _accept_role_voice(manager, state, text) -> None:
+    from main_logic.role_runtime.install_game import dispatch_routed
     from main_logic.role_runtime.runtime import interrupt
 
     interrupt(manager)
+    dispatch_routed(getattr(manager, "_role_runtime", None), state, text, "voice")
 
 
 async def _submit_drawing_text(lanlan_name, session_id, text, **kwargs):
@@ -223,7 +225,7 @@ async def _route_external_transcript_to_game(
             debug_event=_rt._append_game_session_debug_log,
             update_language=_rt._update_game_route_language_from_payload,
             run_chat=_rt._run_game_chat,
-            interrupt_role=_interrupt_role,
+            accept_role_voice=_accept_role_voice,
             submit_drawing_text=_submit_drawing_text,
         ),
         log=_rt.logger,

@@ -52,7 +52,7 @@ class InputDelivery:
     debug_event: Callable[..., Any]
     update_language: Callable[[dict, dict], None]
     run_chat: Callable[..., Awaitable[dict]]
-    interrupt_role: Callable[[Any], None]
+    accept_role_voice: Callable[[Any, dict, str], None]
     submit_drawing_text: Callable[..., Awaitable[dict]]
 
 
@@ -444,7 +444,7 @@ async def _route_external_transcript_to_game(
     game_type = str(state.get("game_type") or "soccer")
     if kind == "user-voice" and game_type in {"badminton", "soccer"} and mgr is not None:
         # An accepted transcript intervenes between showing and saving a guide.
-        delivery.interrupt_role(mgr)
+        delivery.accept_role_voice(mgr, state, text)
     session_id = str(state.get("session_id") or "default")
     memory_enabled = _game_memory_player_interaction_enabled(state, game_type)
     delivery.debug_event(
@@ -539,7 +539,7 @@ async def _route_external_transcript_to_game(
         # feature's own input policy instead of exposing its private round state
         # (notably ``user_draw_answer``) to the generic game LLM.
         try:
-            await delivery.submit_drawing_text(
+            result = await delivery.submit_drawing_text(
                 lanlan_name,
                 session_id,
                 text,
@@ -548,6 +548,15 @@ async def _route_external_transcript_to_game(
                 source=source,
                 kind=kind,
             )
+            if (
+                isinstance(result, dict) and result.get("source") == "game_time" and result.get("message")
+                and mgr is not None and session_manager_fn().get(lanlan_name) is mgr
+                and active_state_fn(lanlan_name, game_type) is state
+            ):
+                await mgr.render_chat_blocks(
+                    [{"type": "text", "plain_text": True, "text": result["message"]}],
+                    request_id=request_id, source="system", source_name="N.E.K.O.",
+                )
         except Exception as exc:
             log.warning(
                 "drawing_guess external text handling failed: error_type=%s",

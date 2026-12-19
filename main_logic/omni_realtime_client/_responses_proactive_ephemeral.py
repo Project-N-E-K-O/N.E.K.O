@@ -38,6 +38,7 @@ class _ResponseProactiveEphemeralMixin:
         user_turn_active: Optional[Callable[[], bool]] = None,
         session_owned: Optional[Callable[[], bool]] = None,
         vision_allowed: Optional[Callable[[], bool]] = None,
+        still_allowed: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Inject a text turn and explicitly request proactive speech.
 
@@ -222,6 +223,14 @@ class _ResponseProactiveEphemeralMixin:
             getattr(self, "_latest_image_generation", 0) if has_vision else None
         )
 
+        def _admitted() -> bool:
+            # Only optional openings carry a live decision. Recheck without
+            # claiming a second opening, including on turns with no image.
+            return (
+                (still_allowed is None or still_allowed())
+                and (not has_vision or _vision_permitted())
+            )
+
         def _mark_snapshot_consumed_if_current() -> None:
             if (
                 has_vision
@@ -281,11 +290,10 @@ class _ResponseProactiveEphemeralMixin:
                 return False
             external_visual_delivery = current_external_visual_delivery
 
-        # Consent may be revoked while SID rotation yields. The prompt was
-        # chosen with vision, so skip the turn instead of sending the frame.
-        if has_vision and not _vision_permitted():
+        # The role can become quiet while SID rotation yields.
+        if not _admitted():
             _responses_facade.logger.info(
-                "prompt_ephemeral: skipped — visual context no longer allowed"
+                "prompt_ephemeral: skipped — opening or visual context no longer allowed"
             )
             return False
 
@@ -361,6 +369,7 @@ class _ResponseProactiveEphemeralMixin:
                     "prompt_ephemeral: native image rejected before proactive text inject"
                 )
                 return False
+            _raw_frame_sent = True
         elif has_vision and external_visual_delivery and snapshot_image_b64:
             try:
                 stage_result = await self.stream_image(
@@ -494,21 +503,19 @@ class _ResponseProactiveEphemeralMixin:
                 },
             },)
 
-        # Consent may also be revoked while the image is staged or analyzed
-        # (external analysis can take seconds). Do not send the screen-aware
-        # turn; account for a raw frame already in provider context exactly
-        # like the activity race below.
-        if has_vision and not _vision_permitted():
-            if (
-                snapshot_image_b64
-                and self._supports_native_image
-                and (not external_visual_delivery or _raw_frame_sent)
-            ):
+        def _settle_preempted_visual() -> None:
+            # Only raw media persists independently of the withdrawn text.
+            # Keep its rejection handler so a late error can re-arm this
+            # generation. A queued description is withdrawn with the text.
+            if _raw_frame_sent and not visual_delivery_rejected:
                 _mark_snapshot_consumed_if_current()
             else:
                 _remove_visual_rejection_handler()
+
+        if not _admitted():
+            _settle_preempted_visual()
             _responses_facade.logger.info(
-                "prompt_ephemeral: skipped — visual context revoked during visual inject"
+                "prompt_ephemeral: skipped — opening or visual context expired during visual inject"
             )
             return False
 
@@ -528,27 +535,7 @@ class _ResponseProactiveEphemeralMixin:
             or self._user_recent_activity_time > _now
             or self._ai_recent_activity_time > _now
         ):
-            if (
-                has_vision
-                and snapshot_image_b64
-                and self._supports_native_image
-                and (not external_visual_delivery or _raw_frame_sent)
-            ):
-                # The raw frame is already persistent provider context and may
-                # be consumed by the turn that won this race. Account for it
-                # now to avoid resending duplicate/stale visual context. Keep
-                # the exact rejection handler alive so a late provider error
-                # can re-arm the snapshot.
-                #
-                # Criterion is whether raw frames actually sent this turn, not current delivery mode: description-mode
-                # one-shot cues now also use raw channel, so mode checks miss them. That
-                # image is already in provider context but snapshot stays armed, resending it
-                # on the next proactive turn.
-                _mark_snapshot_consumed_if_current()
-            else:
-                # Step's description is only queued below, so no visual event
-                # was sent when activity won this pre-inject gate.
-                _remove_visual_rejection_handler()
+            _settle_preempted_visual()
             _responses_facade.logger.info("prompt_ephemeral: skipped — activity started during visual inject")
             return False
 
@@ -565,6 +552,16 @@ class _ResponseProactiveEphemeralMixin:
         def _ephemeral_scope_still_ours() -> bool:
             return ephemeral_scope == getattr(self, "_tool_scope_generation", 0)
 
+        dispatch_rejected = False
+
+        def _admit_dispatch() -> bool:
+            nonlocal dispatch_rejected
+            # Remember the actual decision. By the time a queued item has
+            # been withdrawn, the opening may already be allowed again.
+            if not _admitted():
+                dispatch_rejected = True
+            return not dispatch_rejected
+
         try:
             inject_kwargs = {
                 "on_rejected": _on_rejected,
@@ -572,10 +569,10 @@ class _ResponseProactiveEphemeralMixin:
             }
             if events_before_text:
                 inject_kwargs["events_before_text"] = events_before_text
-            if has_vision and vision_allowed is not None:
-                # The visual context and screen-aware text can wait in the
-                # response queue; re-check consent when they are dispatched.
-                inject_kwargs["admission_check"] = _vision_permitted
+            if still_allowed is not None or (has_vision and vision_allowed is not None):
+                # WebSocket checks again before response.create, Gemini
+                # after waiting for tools and before the SDK send.
+                inject_kwargs["admission_check"] = _admit_dispatch
             proactive_ticket = await self.inject_text_and_request_response(
                 text,
                 **inject_kwargs,
@@ -587,10 +584,16 @@ class _ResponseProactiveEphemeralMixin:
             # authoritative signal that the snapshot was delivered.
             if outcome_observed.is_set() and not delivery_rejected:
                 _mark_snapshot_consumed_if_current()
+            elif dispatch_rejected:
+                _settle_preempted_visual()
             else:
                 _remove_visual_rejection_handler()
             raise
         except Exception as exc:
+            if dispatch_rejected:
+                _settle_preempted_visual()
+                _responses_facade.logger.info("prompt_ephemeral: skipped — opening expired during dispatch")
+                return False
             _remove_visual_rejection_handler()
             _responses_facade.logger.warning(
                 "prompt_ephemeral: proactive text inject failed; keeping visual context for retry: %s",

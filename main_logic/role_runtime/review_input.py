@@ -12,21 +12,13 @@ from urllib.parse import urlsplit
 from . import settings
 from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, PreparedReasoner, message_token_bound
 
-_FOLLOW_UP = frozenset({
-    "刚才的建议呢", "剛才的建議呢", "what was your suggestion", "さっきの提案は", "아까 제안은",
-    "что ты предлагала", "cuál era tu sugerencia", "¿cuál era tu sugerencia", "qual era a sua sugestão",
-    "/neko advice", "刚才那件事你想好了吗", "剛才那件事你想好了嗎", "你权衡得怎么样了",
-    "what did you decide about that", "さっきの件は考えた", "아까 그거 생각해 봤어",
-    "что ты решила насчёт этого", "¿qué decidiste sobre eso", "o que decidiu sobre isso",
-})
-
 
 def _phrase(text) -> str:
     return text.strip().casefold().rstrip("？?。.!！") if type(text) is str and len(text) <= 512 else ""
 
 
 def follow_up(text: str) -> bool:
-    return _phrase(text) in _FOLLOW_UP
+    return _phrase(text) == "/neko advice"
 
 
 def _same_fact(original: str, projected: object) -> bool:
@@ -38,10 +30,26 @@ def _same_fact(original: str, projected: object) -> bool:
         return False
 
 
-def render(issue, advice, project=None, *, allow_drift=None, available=1536):
+_ADVICE_FIELDS = ("suggestion", "conditions", "uncertainty", "ask_user")
+_MAX_CHARS = 480
+_MAX_BYTES = 1536
+
+
+def advice_text(advice: dict | None) -> str | None:
+    """Display the complete qualified suggestion, or nothing. Never trim off its conditions."""
+    if not advice:
+        return None
+    parts = [advice.get(key, "") for key in _ADVICE_FIELDS]
+    if not all(isinstance(part, str) for part in parts) or not all(part.strip() for part in parts[:2]):
+        return None
+    text = "\n".join(part for part in parts if part.strip())
+    return text if len(text) <= _MAX_CHARS and len(text.encode()) <= _MAX_BYTES else None
+
+
+def render(issue, advice, project=None, *, allow_drift=None, available=_MAX_BYTES):
     facts = {key: value for key, _, value in issue.facts}
     if advice:
-        advice = {k: advice[k] for k in ("suggestion", "conditions", "uncertainty", "ask_user")}
+        advice = {k: advice[k] for k in _ADVICE_FIELDS}
     if project:
         facts = project(issue, facts)
         if not facts:
@@ -55,16 +63,16 @@ def render(issue, advice, project=None, *, allow_drift=None, available=1536):
         ):
             advice = None
     payload = {"role_observation": facts, "authority": "advice only; no actions, no promises"}
-    limit = min(1536, available)
+    limit = min(_MAX_BYTES, available)
     if advice:
         payload["advice"] = advice
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        if len(text) <= 480 and len(text.encode()) <= limit:
+        if len(text) <= _MAX_CHARS and len(text.encode()) <= limit:
             return text
         # Keep the exact facts from this read. A countdown can change on re-read.
         del payload["advice"]
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    return text if len(text) <= 480 and len(text.encode()) <= limit else None
+    return text if len(text) <= _MAX_CHARS and len(text.encode()) <= limit else None
 
 
 def configured_reasoner(owner):

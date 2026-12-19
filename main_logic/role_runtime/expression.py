@@ -5,11 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from inspect import iscoroutine, iscoroutinefunction
 from typing import Literal
+from weakref import ref
 
 from .runtime import RoleRuntime, SessionScope
+
+# A shared Turn also serves foreground readers. Only its action task and
+# continuations must recheck the narrower intent lifetime before committing.
+_action_guard = ContextVar("role_action_guard", default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +34,29 @@ class Turn:
         object.__setattr__(self, "_reload_generation", self.owner.reload_generation)
         object.__setattr__(self, "_scope", SessionScope(self.owner))
 
+    @contextmanager
+    def guard_action(self, live: Callable[[], bool]):
+        # A child task may outlive the action. Do not retain the task, owner or
+        # transcript in its context, and fail closed after the guard is gone.
+        token = _action_guard.set((self._scope, ref(live)))
+        try:
+            yield
+        finally:
+            _action_guard.reset(token)
+
     def current(self) -> bool:
+        return self._current(_action_guard.get())
+
+    def bind_current(self) -> Callable[[], bool]:
+        """Keep this action's weak guard when work is queued on an older task."""
+        guard = _action_guard.get()
+        return lambda: self._current(guard)
+
+    def _current(self, guard) -> bool:
+        if guard is not None and guard[0] is self._scope:
+            live = guard[1]()
+            if live is None or not live():
+                return False
         return self._scope.current(self.owner, self.revision, self._reload_generation)
 
     def immediately_precedes(self, turn: Turn) -> bool:
@@ -122,8 +151,30 @@ class Expression:
     def __init__(self):
         self.sources: dict[str, _Source] = {}
         self.pending_voice: Turn | None = None
+        self.intent_revision = -1
+        self.intent_events: dict[str, tuple] = {}
+        self.intent_recent: tuple[str, ...] = ()
+        self.last_receipt = None
+        self.intent_task: asyncio.Task | None = None
+        self.intent_session = None
+
+    def interrupt(self) -> None:
+        if self.intent_task is not None:
+            self.intent_task.cancel()
+            self.intent_task = self.intent_session = None
+
+    def session_ended(self, session) -> None:
+        self.intent_events.clear()
+        self.intent_recent = ()
+        self.last_receipt = None
+        if self.intent_session is session:
+            self.interrupt()
 
     def revoke(self) -> None:
+        self.interrupt()
+        self.intent_events.clear()
+        self.intent_recent = ()
+        self.last_receipt = None
         self.pending_voice = None
         self.sources.clear()
 
@@ -178,20 +229,29 @@ def register(
     return unregister
 
 
-def begin(owner: RoleRuntime | None, text: str, source: Literal["text", "voice"]) -> Reader | None:
-    """Capture prepared facts once per accepted input. Re-read on every request."""
+def prepare_input(
+    owner: RoleRuntime | None, text: str, source: Literal["text", "voice"],
+    *, speech_rotation: tuple[str | None, str] | None = None,
+) -> tuple[Turn | None, Reader | None]:
+    """Keep the accepted input even when no local source recognized the words."""
     if owner is None or not text.strip() or not owner.current():
-        return None
+        return None, None
     expression = owner.component("expression")
     if expression is None:
-        return None
-    return expression.prepare(Turn(owner, text, source, owner.input_revision))
+        return None, None
+    turn = Turn(owner, text, source, owner.input_revision, speech_rotation=speech_rotation)
+    return turn, expression.prepare(turn)
+
+
+def begin(owner: RoleRuntime | None, text: str, source: Literal["text", "voice"]) -> Reader | None:
+    """Capture prepared facts once per accepted input. Re-read on every request."""
+    return prepare_input(owner, text, source)[1]
 
 
 def capture_voice_input(
     manager, *, on_role_advice: Callable[[Reader], None] | None = None,
     speech_rotation: tuple[str | None, str] | None = None,
-) -> Callable[[str], None] | None:
+) -> Callable[[str], Turn | None] | None:
     """Bind the input before transcript processing can yield to a newer session."""
     owner = getattr(manager, "_role_runtime", None)
     if owner is None or not owner.current():
@@ -200,9 +260,10 @@ def capture_voice_input(
     revision = owner.input_revision
     generation = owner.reload_generation
 
-    def accept(text: str) -> None:
+    def accept(text: str) -> Turn | None:
         if scope.current(owner, revision, generation):
-            observe_voice(manager, text, on_role_advice=on_role_advice, speech_rotation=speech_rotation)
+            return observe_voice(manager, text, on_role_advice=on_role_advice, speech_rotation=speech_rotation)
+        return None
 
     return accept
 
@@ -210,13 +271,13 @@ def capture_voice_input(
 def observe_voice(
     manager, text: str, *, on_role_advice: Callable[[Reader], None] | None = None,
     speech_rotation: tuple[str | None, str] | None = None,
-) -> None:
+) -> Turn | None:
     """Notify local observers without delaying the transcript or starting a turn."""
     from .runtime import interrupt
 
     owner = manager._role_runtime
     if not owner.current():
-        return
+        return None
     session = getattr(manager, "session", None)
     interrupt(manager, scoped_transcript=getattr(session, "delivering_scoped_transcript", False) is True)
     expression = owner.component("expression")
@@ -225,9 +286,11 @@ def observe_voice(
                     speech_rotation=speech_rotation)
         # Bind this turn now. The reader remains empty until the next tick.
         pending = _Prepared(turn, expression.sources, []) if on_role_advice is not None else None
-        # A reader can claim an existing subject while preparation is deferred.
-        # A native observation has no such claim.
-        expression.pending_voice = turn if pending is not None else None
+        # Keep the current subject alive through deferred preparation for the
+        # semantic observer too. This does not give native audio a prompt reader.
+        from . import settings
+
+        expression.pending_voice = turn if pending is not None or settings.intent_enabled() else None
 
         def prepare():
             try:
@@ -239,6 +302,8 @@ def observe_voice(
         asyncio.get_running_loop().call_soon(prepare)
         if pending is not None and on_role_advice is not None:
             on_role_advice(pending)
+        return turn
+    return None
 
 
 def with_advice(turn_context, reader: Reader | None):

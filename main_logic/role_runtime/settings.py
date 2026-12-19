@@ -15,6 +15,10 @@ def browser_extension() -> str | None:
     return None
 
 
+def intent_enabled() -> bool:
+    return enabled() and os.getenv("NEKO_INTENT_DECISIONS") == "1"
+
+
 def deliberation_enabled() -> bool:
     return enabled() and os.getenv("NEKO_DELIBERATION") == "1"
 

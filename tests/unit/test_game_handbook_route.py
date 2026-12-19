@@ -61,12 +61,12 @@ async def test_typed_handbook_commands_are_local_during_game_takeover(playing, m
         chat.manager.session = None
         chat.manager.websocket = Mock()
     page = get_locale_text("zh-CN", "badminton.startTutorial.charge", "")
-    opened = await send("打开游戏手册", source="react-chat-window")
+    opened = await send("/neko handbook open", source="react-chat-window")
     model.assert_not_awaited()
     assert page and opened.splitlines()[0] == page
-    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
+    assert await send("/neko handbook save") == label("zh-CN", "saved")
     match("badminton", "later")
-    assert await send("看看你的游戏笔记", source="legacy-text-button") == page
+    assert await send("/neko handbook read", source="legacy-text-button") == page
     model.assert_not_awaited()
     ends = chat.manager._send_turn_end_to_frontend.await_args_list
     assert [call.args[0]["request_id"] for call in ends] == ["req-0", "req-1", "req-2"]
@@ -76,10 +76,10 @@ async def test_reconnecting_before_chat_starts_cannot_save_the_previous_windows_
     send, model = playing
     chat.manager.session = None
     chat.manager.websocket = Mock()
-    assert await send("打开游戏手册")
+    assert await send("/neko handbook open")
     chat.manager.websocket = Mock()
-    assert await send("收藏这条游戏教程") == label("zh-CN", "needPage")
-    assert await send("看看你的游戏笔记") == label("zh-CN", "missing")
+    assert await send("/neko handbook save") == label("zh-CN", "needPage")
+    assert await send("/neko handbook read") == label("zh-CN", "missing")
     model.assert_not_awaited()
 
 
@@ -97,40 +97,40 @@ async def test_ordinary_game_chat_and_disabled_runtime_stay_on_game_route(playin
 @pytest.mark.parametrize("extra", [
     {"attachments": [{"type": "image"}]},
     {"source": "synthetic-drop"},
-    {"input_type": "audio", "transcript": "收藏这条游戏教程"},
+    {"input_type": "audio", "transcript": "/neko handbook save"},
 ])
 async def test_only_plain_typed_input_can_save_a_handbook(playing, extra):
     send, model = playing
-    assert await send("打开游戏手册")
-    assert await send("收藏这条游戏教程", **extra) is None
+    assert await send("/neko handbook open")
+    assert await send("/neko handbook save", **extra) is None
     model.assert_awaited_once()
-    assert await send("看看你的游戏笔记") == label("zh-CN", "missing")
+    assert await send("/neko handbook read") == label("zh-CN", "missing")
 
 
 @pytest.mark.parametrize("spoken", [False, True])
 async def test_intervening_game_chat_invalidates_the_save_target(playing, chat, spoken):
     send, model = playing
-    assert await send("打开游戏手册")
+    assert await send("/neko handbook open")
     if spoken:
         assert await routes.route_external_voice_transcript(chat.manager.lanlan_name, "再来一局！", request_id="voice")
     else:
         assert await send("再来一局！") is None
     model.assert_awaited_once()
-    assert await send("收藏这条游戏教程") == label("zh-CN", "needPage")
-    assert await send("看看你的游戏笔记") == label("zh-CN", "missing")
+    assert await send("/neko handbook save") == label("zh-CN", "needPage")
+    assert await send("/neko handbook read") == label("zh-CN", "missing")
     model.assert_awaited_once()
 
 
 async def test_typed_hint_preference_reaches_the_current_game(playing, chat):
     send, model = playing
-    await send("这局别剧透", source="react-chat-window")
+    await send("/neko hints pause", source="react-chat-window")
     assert chat.component("games").paused == "first"
     model.assert_not_awaited()
     chat.manager._send_turn_end_to_frontend.assert_awaited_once()
     assert chat.manager._send_turn_end_to_frontend.await_args.args[0]["request_id"] == "req-0"
 
 
-@pytest.mark.parametrize("command", [None, "这局别剧透", "这款游戏以后只陪我玩，不主动讲攻略"])
+@pytest.mark.parametrize("command", [None, "/neko hints pause", "/neko hints disable"])
 @pytest.mark.parametrize("kind,elapsed", [("long_aim", 6.1), ("very_long_aim", 10.1), ("long_aim", 10.2)])
 async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, command, kind, elapsed, monkeypatch):
     from main_logic.role_runtime import game_hint
@@ -232,7 +232,7 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
         monkeypatch.setattr("utils.locale_text.get_locale_text", switch_language)
     try:
         # The user command must finish while storage is still blocked.
-        await asyncio.wait_for(send("这款游戏以后只陪我玩，不主动讲攻略"), timeout=2)
+        await asyncio.wait_for(send("/neko hints disable"), timeout=2)
         manager.session.stream_text.assert_not_awaited()
         assert await asyncio.to_thread(started.wait, 2)
         manager.send_status.assert_awaited_once_with(accepted)
@@ -257,7 +257,7 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
         elif outcome == "exit":
             state["_exit_flow_started"] = True
         elif outcome == "replaced":
-            await asyncio.wait_for(send("恢复这款游戏的默认提示"), timeout=2)
+            await asyncio.wait_for(send("/neko hints default"), timeout=2)
     finally:
         release.set()
 
@@ -302,7 +302,7 @@ async def test_hint_preference_without_storage_reports_failure_instead_of_accept
     store = Mock()
     monkeypatch.setattr(game_hint_preferences, "set", store)
 
-    command = "这款游戏以后只陪我玩，不主动讲攻略"
+    command = "/neko hints disable"
     if entry == "game":
         await send(command)
     else:
@@ -355,7 +355,7 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
         return get_locale_text(language, key, *args, **kwargs)
 
     monkeypatch.setattr("utils.locale_text.get_locale_text", change_language)
-    command = "这款游戏以后只陪我玩，不主动讲攻略"
+    command = "/neko hints disable"
     if entry == "game":
         await send(command)
     else:
@@ -431,9 +431,9 @@ async def test_handbook_survives_five_seconds_between_game_heartbeats(playing, m
     state = match()
     state["last_heartbeat_at"] -= 5
     page = get_locale_text("zh-CN", "badminton.startTutorial.charge", "")
-    assert page and (await send("打开游戏手册") or "").split("\n")[0] == page
-    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
-    assert await send("看看你的游戏笔记") == page
+    assert page and (await send("/neko handbook open") or "").split("\n")[0] == page
+    assert await send("/neko handbook save") == label("zh-CN", "saved")
+    assert await send("/neko handbook read") == page
     model.assert_not_awaited()
     chat.manager.send_status.assert_not_awaited()
     ends = chat.manager._send_turn_end_to_frontend.await_args_list
@@ -447,7 +447,7 @@ async def test_interrupted_save_finishes_only_its_own_live_chat_turn(playing, ma
     send, model = playing
     manager = chat.manager
     state = match()
-    assert await send("打开游戏手册")
+    assert await send("/neko handbook open")
     manager.render_chat_blocks.reset_mock()
     manager._send_turn_end_to_frontend.reset_mock()
     write = Mock(wraps=game_library._bookmark)
@@ -475,7 +475,7 @@ async def test_interrupted_save_finishes_only_its_own_live_chat_turn(playing, ma
 
         monkeypatch.setattr(game_library, "_page", exit_while_loading)
 
-    assert await send("收藏这条游戏教程") is None
+    assert await send("/neko handbook save") is None
     write.assert_not_called()
     model.assert_not_awaited()
     manager.render_chat_blocks.assert_not_awaited()
@@ -499,7 +499,7 @@ async def test_dropped_save_card_after_language_change_reports_once_without_repl
     send, model = playing
     manager = chat.manager
     manager.websocket = Mock(client_state=WebSocketState.CONNECTED)
-    page = await send("打开游戏手册")
+    page = await send("/neko handbook open")
     write = Mock(wraps=game_library._bookmark)
     monkeypatch.setattr(game_library, "_bookmark", write)
 
@@ -510,13 +510,13 @@ async def test_dropped_save_card_after_language_change_reports_once_without_repl
 
     manager.websocket.send_json = AsyncMock(side_effect=drop_card)
     manager.render_chat_blocks.side_effect = TurnMixin.render_chat_blocks.__get__(manager)
-    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
+    assert await send("/neko handbook save") == label("zh-CN", "saved")
     manager.send_status.assert_awaited_once_with(label("en", "interrupted"))
     write.assert_called_once()
     assert write.call_args.args[2] == "save"
     manager.user_language = "zh-CN"
     manager.render_chat_blocks.side_effect = None
-    assert await send("看看你的游戏笔记") == page.splitlines()[0]
+    assert await send("/neko handbook read") == page.splitlines()[0]
     assert [c.args[0]["request_id"] for c in manager._send_turn_end_to_frontend.await_args_list] == [
         "req-0", "req-1", "req-2",
     ]
@@ -548,7 +548,7 @@ async def test_streaming_handbook_changes_round_before_or_during_card_delivery(c
         manager.render_chat_blocks.side_effect = render
 
     try:
-        await manager._process_stream_input(_input(data="打开游戏手册", request_id="local-book"))
+        await manager._process_stream_input(_input(data="/neko handbook open", request_id="local-book"))
         manager.session.stream_text.assert_not_awaited()
         manager._send_turn_end_to_frontend.assert_awaited_once()
         assert manager._send_turn_end_to_frontend.await_args.args[0]["request_id"] == "local-book"

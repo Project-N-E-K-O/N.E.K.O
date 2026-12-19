@@ -35,6 +35,7 @@ from config.prompts.prompts_drawing_guess import (
 )
 
 from ..drawing_guess_svg import (
+    GAME_CHAT_MAX_HISTORY_ITEMS,
     GAME_CHAT_MAX_TEXT_CHARS,
     _drawing_guess_chat_public_details,
     _parse_json_object_payload,
@@ -96,6 +97,7 @@ def _drawing_guess_character_system_prompt(
     locale: str,
     character_profile_prompt: str = "",
     extra_rules: str = "",
+    timed_help: bool = False,
 ) -> str:
     character_setting = _truncate_text(lanlan_prompt, 3600).strip()
     profile_section = _drawing_guess_character_profile_section(character_profile_prompt)
@@ -106,6 +108,7 @@ def _drawing_guess_character_system_prompt(
         locale=locale,
         profile_section=profile_section,
         extra_rules=extra_rules,
+        timed_help=timed_help,
     )
 
 
@@ -263,6 +266,7 @@ def _build_drawing_guess_game_line_prompts(
         character_profile_prompt=character_profile_prompt,
         locale=locale,
         extra_rules=DRAWING_GUESS_GAME_LINE_EXTRA_RULES,
+        timed_help=event == "user_guess_question",
     )
     user_payload = {
         "task": "free_in_character_game_reply",
@@ -285,6 +289,12 @@ def _build_drawing_guess_game_line_prompts(
         },
     }
     public_details = dict(details or {})
+    if event == "user_guess_question":
+        user_payload["output"] = {"chat_bubble_length": True}
+        # The current input occupies the same one slot as an ordinary clue.
+        user_payload["recent_game_chat"] = user_payload["recent_game_chat"][1 - GAME_CHAT_MAX_HISTORY_ITEMS:]
+        user_payload["user_text"] = _truncate_text(public_details.pop("user_text"), GAME_CHAT_MAX_TEXT_CHARS)
+        user_payload["public_details"] = public_details
     if event == "live_interject":
         live_audience_messages = str(public_details.pop("live_audience_messages", "") or "")
         user_payload["public_details"] = public_details
@@ -373,7 +383,21 @@ async def _generate_persona_game_line(
             [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
             timeout=timeout_seconds + 1.0,
         )
-        line = _sanitize_persona_line(getattr(result, "content", ""))
+        raw = getattr(result, "content", "")
+        source = "persona_model"
+        if event == "user_guess_question":
+            # The ordinary game reply can select an existing clock read. Never
+            # pass its prose to a time receipt, or let it reveal an answer.
+            choice = _parse_json_object_payload(raw) or {}
+            intent, confidence = choice.get("intent"), choice.get("confidence")
+            if type(confidence) not in (float, int) or not 0.45 <= confidence <= 1:
+                return fallback, "fallback"
+            if intent in ("game_time", "review_follow") and confidence >= 0.8:
+                return "", intent
+            if intent not in ("hint", "chat") or not isinstance(choice.get("line"), str):
+                return fallback, "fallback"
+            source = intent
+        line = _sanitize_persona_line(raw)
         if _has_unscored_user_guess_success(line, session):
             return fallback, "fallback"
         public_details = details if isinstance(details, dict) else {}
@@ -412,7 +436,7 @@ async def _generate_persona_game_line(
                 session.get("session_id") or "",
                 event,
             )
-            return line, "persona_model"
+            return line, source
     except asyncio.TimeoutError:
         log.info("drawing_guess persona game line timed out: lanlan=%s event=%s", lanlan_name, event)
     except Exception as exc:

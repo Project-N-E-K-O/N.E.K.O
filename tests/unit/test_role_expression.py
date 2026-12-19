@@ -241,7 +241,7 @@ async def test_ready_review_keeps_current_facts_in_remaining_request_room(monkey
 
     from main_logic.omni_offline_client import _genai_support
     from main_logic.role_runtime import game_issue, resources, settings
-    from tests.unit.test_role_supervisor import collect, reply, say
+    from tests.unit.test_role_supervisor import collect, decide, reply
     from tests.unit.test_turn_context_request_view import _client, _context, _handler, _text_step, _view
 
     def answer(question, facts):
@@ -269,7 +269,7 @@ async def test_ready_review_keeps_current_facts_in_remaining_request_room(monkey
         overhead = len((_reference("", "zh") + "\n" + recall).encode())
         base = _context(resident="k" * (6144 - overhead - 437), ephemeral=recall)
         kwargs = {"turn_context": base}
-        expression.attach(kwargs, say(owner, question))
+        expression.attach(kwargs, await decide(owner, question, "review_time", {"leave_in": 5, "minutes": 12}))
         context = kwargs["turn_context"]
         assert context.advice_room() == 437
         before = context.request_ephemeral().content

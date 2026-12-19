@@ -34,6 +34,18 @@ def say(owner, text):
     return expression.begin(owner, text, "text")
 
 
+async def invite(owner, text):
+    # The decision is mocked at the typed intent boundary. The invitation
+    # and real host must still do the selection and controller checks.
+    from main_logic.role_runtime.intent_viewing import capture
+
+    runtime.interrupt(owner.manager)
+    turn = expression.Turn(owner, text, "text", owner.input_revision)
+    offer = capture(turn)
+    assert "viewing_invite" in offer.options
+    assert await offer.apply("viewing_invite", {}, "request") is None
+
+
 def _local_browser_environment(monkeypatch):
     # Called explicitly so that imported desk fixtures also get a local profile.
     for flag in ("NEKO_BEHIND_PROXY", "NEKO_ACTIVITY_TRACKER_REMOTE", "ACTIVITY_TRACKER_REMOTE"):
@@ -154,7 +166,7 @@ async def test_selection_requires_a_single_live_invitation(desk, reason, monkeyp
     if reason != "no_invite":
         say(alice, "/neko game together" if reason == "game" else "/neko watch")
     if reason == "two":
-        say(bob, "陪我看视频吧")
+        await invite(bob, "陪我看视频吧")
     if reason == "expired":
         alice.component("viewing").invitation.expires = 0
     if reason == "quiet":
@@ -190,7 +202,7 @@ async def test_only_an_observed_browser_player_replaces_the_builtin_video(desk, 
     view = alice.component("viewing")
     view.selected("movie")
     view.record("movie", "play", 10, time.monotonic())
-    say(alice, "陪我看视频吧")
+    await invite(alice, "陪我看视频吧")
     sock = Socket()
     if outcome in {"ready", "idle", "invalid", "playing"}:
         task = await sock.start(host)
@@ -820,7 +832,7 @@ async def test_natural_watch_invitation_releases_its_window_without_another_fram
     sock = Socket()
     sharing = None
     try:
-        say(owner, "陪我看视频吧")
+        await invite(owner, "陪我看视频吧")
         assert view.invitation.controller is first
         if stage == "preview":
             sharing, _ = await sock.preview(host)
@@ -839,7 +851,7 @@ async def test_natural_watch_invitation_releases_its_window_without_another_fram
         if stage == "preview":
             await sock.next("reselect")
         if leave == "handover":
-            say(owner, "陪我看视频吧")
+            await invite(owner, "陪我看视频吧")
             assert view.invitation.controller is second
             if stage == "paused":
                 sock = Socket()
@@ -1016,3 +1028,39 @@ async def test_old_unpair_confirmation_cannot_stop_a_new_pairing(desk, tmp_path,
         sock.inbox.put_nowait({"kind": "revoke"})
         await task
     assert host.active is None
+
+
+@pytest.mark.parametrize("change", ["before", "during", "paused", "controller", "session", "other_video"])
+async def test_co_watch_invitation_does_not_take_over_pending_work_or_new_selection(desk, change):
+    from main_logic.role_runtime.intent_viewing import capture
+
+    alice, _, _ = desk
+    work, view = alice.component("work"), alice.component("viewing")
+    runtime.interrupt(alice.manager)
+    turn = expression.Turn(alice, "跟我看看这个吧", "text", alice.input_revision)
+    offer = capture(turn)
+    assert "viewing_invite" in offer.options
+    if change in {"before", "during", "paused"}:
+        work.select("work")
+        work.timer.start("focus", 240, remind=True)
+        if change == "paused":
+            work.timer.pause()
+        note = Mock()
+        work.timer.replace_bookmark(note)
+        before = work.timer.read()
+        if change == "before":
+            assert capture(turn) is None
+    elif change == "controller":
+        alice.manager.websocket = object()
+    elif change == "session":
+        alice.manager.session = object()
+    else:
+        view.selected("fresh")
+    assert await offer.apply("viewing_invite", {}, "request") is None
+    assert view.invitation is None
+    if change in {"before", "during", "paused"}:
+        after = work.timer.read()
+        assert work.mode == "work" and work.timer.bookmark is note
+        assert after.phase == "focus" and after.deadline == before.deadline
+        assert after.paused == before.paused and work.timer.remind
+        note.close.assert_not_called()

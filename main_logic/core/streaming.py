@@ -1191,6 +1191,8 @@ class StreamingMixin:
                     record_data = memory_text or data
                     local_read = False
                     role_session = self.session
+                    role_turn = None
+                    plain_input = False
                     owner = getattr(self, "_role_runtime", None)
                     if (owner is not None and record_data.strip() and is_chat_input_source(message_source)):
                         from main_logic.role_runtime.runtime import interrupt
@@ -1198,18 +1200,23 @@ class StreamingMixin:
                         interrupt(self)
                         # A local original is a system card, not a prompt. Keep mixed
                         # submissions on the normal path so their attachments are consumed.
-                        if (
+                        plain_input = (
                             not is_sticker_msg and not had_queued_stickers
                             and message.get("input_kind") in (None, "", "text")
                             and record_data == data and data == message.get("data")
                             and not message.get("attachments")
-                            and isinstance(self.session, OmniOfflineClient)
                             and not getattr(self.session, "_pending_images", None)
                             and not getattr(self.session, "_pending_plugin_images", None)
+                        )
+                        if (
+                            plain_input and isinstance(self.session, OmniOfflineClient)
                             and (owner.component("work") is not None or owner.component("games") is not None)
                         ):
+                            from main_logic.role_runtime import settings
                             from main_logic.role_runtime.install_work import try_local_read
 
+                            if settings.intent_enabled() and (reviews := owner.component("reviews")) is not None:
+                                reviews.begin_input()
                             revision = owner.input_revision
 
                             def _same_read_turn():
@@ -1234,6 +1241,7 @@ class StreamingMixin:
                         record_data, ingress_time=self._user_input_ingress_time(message),
                     )
                     role_reader = None
+                    role_rotation = None
                     if (
                         not local_read and not is_sticker_msg and is_chat_input_source(message_source)
                         and isinstance(role_session, OmniOfflineClient)
@@ -1241,7 +1249,12 @@ class StreamingMixin:
                     ):
                         from main_logic.role_runtime import expression
 
-                        role_reader = expression.begin(self._role_runtime, record_data, "text")
+                        # Readers can cross exactly this input's speech change.
+                        # Reserve the id now, but only claim it under the lock below.
+                        role_rotation = (getattr(self, "current_speech_id", None), str(uuid4()))
+                        role_turn, role_reader = expression.prepare_input(
+                            self._role_runtime, record_data, "text", speech_rotation=role_rotation,
+                        )
                     # Update user activity timestamp (symmetric with handle_input_transcript / _record_external_user_input).
                     # The idle-reset loop uses this field for silence duration; omitting it for text
                     # would make text-only sessions always appear silent ≥ 30 min and reset incorrectly.
@@ -1341,7 +1354,13 @@ class StreamingMixin:
                                 )
                             sticker_requeued = True
                         else:
-                            new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
+                            # If another speaker intervened, discard the reservation
+                            # and answer the user with a fresh id.
+                            if role_rotation is not None and role_rotation[0] == self.current_speech_id:
+                                reply_sid = role_rotation[1]
+                            else:
+                                reply_sid = str(uuid4())
+                            new_user_sid = rotate_manager_speech_id(self, reply_sid)
                             # Like handle_new_message: synchronously flip _preempted in the same critical section
                             # as writing sid, preventing prepare_proactive_delivery from intervening between lock
                             # release and fire() to overwrite the new user sid.
@@ -1373,7 +1392,7 @@ class StreamingMixin:
                     # which proactive-abort cleanup also calls (see
                     # main_routers/system_router.py), not representing user activity.
                     # Buffer text for emotion-tier.
-                    self._note_user_turn(text=record_data)
+                    self._note_user_turn(text=record_data, role_turn=role_turn if plain_input else None)
                     # Telemetry: D1 funnel, first user message in this process (lazy import avoids cycles).
                     try:
                         from utils.token_tracker import TokenTracker as _TT

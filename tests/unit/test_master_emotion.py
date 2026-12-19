@@ -435,6 +435,49 @@ def test_analyze_drops_stale_out_of_order(monkeypatch):
     assert t.latest is None
 
 
+@pytest.mark.parametrize("reason", ["reset", "superseded", "disabled"])
+def test_stale_decision_miss_never_falls_back_to_chat(monkeypatch, reason):
+    tracker = MasterEmotionTracker("stale")
+    fake, calls = _fake_tier('{"valence":0.5,"arousal":0.1}')
+    _patch_tier(monkeypatch, fake)
+
+    async def miss(text, *, now):
+        if reason == "reset":
+            tracker.reset()
+        elif reason == "superseded":
+            tracker._seq += 1
+        else:
+            monkeypatch.setattr(config, "MASTER_EMOTION_ENABLED", False)
+        return None
+
+    monkeypatch.setattr(tracker, "_decide", miss)
+    result = asyncio.run(tracker.analyze("hello", now=100.0))
+    assert calls["n"] == 0
+    assert result is None
+    assert tracker.latest is None
+
+
+@pytest.mark.parametrize("route", ["decision", "chat"])
+def test_switch_off_during_analysis_does_not_publish_or_cache(monkeypatch, route):
+    tracker = MasterEmotionTracker("stopped")
+
+    async def decide(text, *, now):
+        if route == "decision":
+            monkeypatch.setattr(config, "MASTER_EMOTION_ENABLED", False)
+            return _reading(0.5, 0.1)
+        return None
+
+    async def chat(prompt, *, timeout, label):
+        monkeypatch.setattr(config, "MASTER_EMOTION_ENABLED", False)
+        return '{"valence":0.5,"arousal":0.1}'
+
+    monkeypatch.setattr(tracker, "_decide", decide)
+    _patch_tier(monkeypatch, chat)
+    assert asyncio.run(tracker.analyze("hello", now=100.0)) is None
+    monkeypatch.setattr(config, "MASTER_EMOTION_ENABLED", True)
+    assert tracker.latest is None
+
+
 def test_latest_hidden_when_switch_off(monkeypatch):
     fake, _ = _fake_tier('{"valence": -0.5, "arousal": 0.5}')
     _patch_tier(monkeypatch, fake)

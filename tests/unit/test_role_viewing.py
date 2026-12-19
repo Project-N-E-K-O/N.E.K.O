@@ -359,3 +359,104 @@ def test_new_caption_prevents_a_late_presentation_and_a_false_callback(roles):
     assert media.cue(video, "3", "刚才说错了。", start_s=0.2)
     assert not late()
     assert ask(a, "你刚才说了什么？") is None
+
+
+def _decision(owner, text):
+    from main_logic.role_runtime.intent_viewing import capture
+
+    runtime.interrupt(owner.manager)
+    turn = expression.Turn(owner, text, "text", owner.input_revision)
+    return capture(turn), turn
+
+
+@pytest.mark.asyncio
+async def test_semantic_request_uses_live_report_even_without_local_projection(roles):
+    owner, other = roles
+    view = owner.component("viewing")
+    view.selected("show")
+    view.record("show", "progress", 65.25, view._clock())
+    offer, turn = _decision(owner, "倒个水回来，给我报一下现在是第几分钟")
+    assert view.prepare(turn) is None
+    assert offer.options.keys() == {"viewing_position"}
+    assert offer.focus and offer.event is None
+    assert _decision(other, turn.text)[0] is None
+    assert await offer.apply("viewing_position", {}, "context") is None
+    assert await offer.apply("viewing_position", {"position": 12}, "request") is None
+    assert await offer.apply("viewing_position", {}, "request") == "⏱ 01:05"
+    assert await offer.apply("viewing_position", {}, "request") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["expired", "replace", "update", "input", "session"])
+async def test_late_position_decision_cannot_rebind_to_a_new_report(roles, invalid):
+    owner, _ = roles
+    view = owner.component("viewing")
+    view.selected("movie")
+    now = view._clock()
+    view.record("movie", "play", 65, now)
+    offer, _ = _decision(owner, "进度报一下")
+    if invalid == "expired":
+        view._clock = lambda: now + 7.5
+    elif invalid == "replace":
+        view.selected("movie")
+        view.record("movie", "play", 65, now)
+    elif invalid == "update":
+        view.record("movie", "seek", 9, now)
+    elif invalid == "session":
+        owner.manager.session = object()
+    else:
+        runtime.interrupt(owner.manager)
+    assert await offer.apply("viewing_position", {}, "request") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fast", [True, False])
+async def test_displayed_comment_has_one_consumer_and_is_absent_from_offer(roles, fast):
+    owner, _ = roles
+    _, shown = offered(owner)
+    assert shown()
+    offer, turn = _decision(owner, "你刚才说什么" if fast else "没听清那个梗，再讲一遍呀")
+    assert "原来还有备用仓" not in str(offer)
+    assert "单独的胃" not in str(offer)
+    assert list(offer.options) == ["viewing_replay"]
+    assert offer.focus and offer.event == (owner.component("viewing").selection, turn.revision - 1)
+    read = owner.component("viewing").prepare(turn)
+    if fast:
+        assert activity(read)["last_displayed_video_quip"] == "原来还有备用仓！"
+    else:
+        assert read is None
+    card = await offer.apply("viewing_replay", {}, "request")
+    assert card == (None if fast else "“原来还有备用仓！”")
+    assert await offer.apply("viewing_replay", {}, "request") is None
+    assert _decision(owner, turn.text)[0] is None
+
+
+def test_expired_receipt_does_not_offer_a_fresh_interaction(roles):
+    owner, _ = roles
+    view = owner.component("viewing")
+    view._clock = lambda: 1.0
+    _, shown = offered(owner)
+    assert shown()
+    view._clock = lambda: 17.0
+    assert _decision(owner, "…")[0] is None
+
+
+def test_explicit_replay_only_reads_a_receipted_comment(roles):
+    owner, _ = roles
+    _, shown = offered(owner)
+    assert shown()
+    assert activity(ask(owner, "/neko replay"))["last_displayed_video_quip"] == "原来还有备用仓！"
+    assert ask(owner, "/neko replay") is None
+
+
+@pytest.mark.asyncio
+async def test_preview_that_did_not_fit_does_not_consume_the_semantic_receipt(roles):
+    owner, _ = roles
+    view = owner.component("viewing")
+    view.selected("show")
+    view.record("show", "progress", 43, view._clock())
+    offer, turn = _decision(owner, "我们看到哪了？")
+    prepared = owner.component("expression").prepare(turn)
+    assert prepared.project(1) is None
+    assert await offer.apply("viewing_position", {}, "request") == "⏱ 00:43"
+    assert prepared.project(1536) is None

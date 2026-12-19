@@ -181,14 +181,25 @@ def page(game: str, mode: str | None, language: str, line: str) -> dict | None:
         return None
     phrase = game_hint.normalize(line)
     if game_hint.light(phrase):
-        if game != "air-basketball":
-            return game_hint.charge_topic(_source(game, "charge"))
-        topic = "ruleAim"
+        topic = "light"
     elif phrase in _GUIDE:
         topic = "gestureHint" if game == "air-basketball" else "charge"
     else:
         topic = _PAGES[game].get(phrase)
-    if not topic or (topic == "duel11" and mode != "duel"):
+    return resolve(game, mode, language, topic)
+
+
+def topics(game, mode):
+    return {t for t in _PAGES.get(game, {}).values() if t != "duel11" or mode == "duel"}
+
+
+def resolve(game, mode, language, topic):
+    """Resolve a topic solely against this game’s locally shipped pages."""
+    if topic == "light" and game in _PAGES:
+        if game != "air-basketball":
+            return game_hint.charge_topic(_source(game, "charge"))
+        topic = "ruleAim"
+    if topic not in topics(game, mode):
         return None
     pages = _READY.get(language)
     if pages is None:

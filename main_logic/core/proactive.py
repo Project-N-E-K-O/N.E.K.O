@@ -765,6 +765,7 @@ class ProactiveMixin:
                     and getattr(self, "_proactive_vision_enabled", None) is not False
                     and getattr(self, "_proactive_vision_revocation_epoch", 0) == vision_epoch
                 ),
+                **({"still_allowed": still_allowed} if still_allowed is not None else {}),
             )
         if delivered:
             logger.info("[%s] voice proactive nudge delivered (%s)", self.lanlan_name, _lang)

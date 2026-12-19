@@ -9,7 +9,7 @@ import pytest
 
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import install_life, install_work, resources
-from tests.unit.test_role_supervisor import collect, create as create, say
+from tests.unit.test_role_supervisor import collect, create as create, decide, say
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ async def working_stage(create, tmp_path, monkeypatch):
     install_life.install(owner)
     life, desk = owner.component("life"), owner.component("work")
     life.today = lambda: day
-    say(owner, "一起工作吧")
+    say(owner, "/neko work")
     await life.settle()
     await collect(host)
     assert life.work.budget == before
@@ -45,11 +45,11 @@ async def test_stage_judgment_from_an_existing_work_allocation(working_stage):
     owner, host, reason, ledger, life, desk, now = working_stage
     before = life.work.budget
     now[0] += 1
-    say(owner, "休息5分钟，到点提醒我")
+    say(owner, "/neko rest")
     await desk._pending
     await life.settle()
     assert desk.timer.interval().phase == "rest"
-    first = say(owner, "这件作品的阶段目标来得及吗？")
+    first = (await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))
     item = host.last
     assert item is not None and item.issue.purpose == "stage_time"
     assert item.sources == {"brainstem", "specialist"}
@@ -58,11 +58,11 @@ async def test_stage_judgment_from_an_existing_work_allocation(working_stage):
     reading = first_answer["role_observation"]
     assert all(n in reading["answer"] for n in ["899", "599", "5"])
     await collect(host)
-    numbers = say(owner, "这段时间还够吗？")
+    numbers = (await decide(owner, "这段时间还够吗？", "review_stage", {"kind": "facts"}))
     next_answer = json.loads(numbers())
     assert next_answer["role_observation"] == reading and "advice" not in next_answer
     assert host.last is item and item.sources == {"brainstem", "specialist"}
-    strategy = say(owner, "那具体怎么安排？")
+    strategy = (await decide(owner, "那具体怎么安排？", "review_stage", {"kind": "strategy"}))
     assert host.last is item and item.sources == {"brainstem", "specialist", "expression"}
     assert json.loads(strategy())["advice"]["conditions"] == "Same deadline"
     after = ledger.snapshot()[0].budget
@@ -95,14 +95,14 @@ async def test_draft_saves_refresh_facts_without_rebuying_the_same_conflict(work
     assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
     assert host.read(first) is None
     budget = life.work.budget
-    facts = say(owner, "这件作品的阶段目标来得及吗？")
+    facts = (await decide(owner, "这件作品的阶段目标来得及吗？", "review_stage", {"kind": "facts"}))
     answer = json.loads(facts())["role_observation"]["answer"]
     assert f"还需{budget.needed_s}秒" in answer
     assert (f"剩{budget.remaining_s}秒" if budget.remaining_s else "剩0分钟") in answer
     assert "advice" not in json.loads(facts())
-    assert json.loads(say(owner, "还差多少时间？")())["role_observation"]["answer"] == answer
+    assert json.loads((await decide(owner, "还差多少时间？", "review_stage", {"kind": "facts"}))())["role_observation"]["answer"] == answer
     reason.assert_awaited_once()
-    strategy = say(owner, "那具体怎么安排？")
+    strategy = (await decide(owner, "那具体怎么安排？", "review_stage", {"kind": "strategy"}))
     await collect(host)
     assert json.loads(strategy())["advice"]["conditions"] == "Same deadline"
     assert reason.await_count == 2

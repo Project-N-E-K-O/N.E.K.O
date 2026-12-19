@@ -455,6 +455,16 @@ async def _handle_drawing_guess_input_payload(data: dict[str, Any]) -> dict[str,
     )
 
 
+def _drawing_clock(session, text, *, voice, command):
+    from main_logic.role_runtime import intent_game, settings
+    from main_routers.shared_state import get_session_manager
+
+    if not command and not settings.intent_enabled():
+        return None
+    manager = get_session_manager().get(session.get("lanlan_name"))
+    return intent_game.drawing_clock(manager, session, text, voice=voice)
+
+
 async def _handle_drawing_guess_input_payload_locked(
     data: dict[str, Any],
     session: dict[str, Any],
@@ -469,6 +479,7 @@ async def _handle_drawing_guess_input_payload_locked(
         public_state_fn=_public_round_state,
         hint_confidence=AI_GUESS_FEEDBACK_HINT_CONFIDENCE,
         classify_intent_fn=_classify_game_input_intent,
+        clock_fn=_drawing_clock,
         extract_classifier_guess_fn=_extract_explicit_classifier_guess,
         extract_guess_fn=_extract_user_guess_word,
         chat_line_fn=_generate_persona_chat_line,

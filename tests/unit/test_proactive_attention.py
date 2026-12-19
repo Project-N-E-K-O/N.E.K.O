@@ -101,7 +101,7 @@ async def test_work_commands_and_interruption_between_entry_and_voice_nudge(pool
         say("/neko leisure")
         old = Opportunity.capture(mgr)
         assert old.allowed()
-        say("一起工作吧")
+        say("/neko work")
         assert desk.read()["mode"] == "work"
         for voice in (False, True):
             result = await _open(mgr, monkeypatch, voice=voice)

@@ -1,4 +1,4 @@
-"""Distinguish a live score question from a reference to a completed round."""
+"""Optional early fact predictions. No match is required for a game intent."""
 
 import re
 

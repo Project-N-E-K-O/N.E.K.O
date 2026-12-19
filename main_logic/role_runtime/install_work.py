@@ -7,11 +7,14 @@ import json
 import math
 import os
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from main_logic import desk_intent
 from main_logic.work_session import WorkSession
 
 from . import work_note
+from .runtime import SessionScope
 from .work_feedback import Feedback
 from .work_music import listening
 
@@ -56,6 +59,45 @@ def observe_stage(owner, source: str) -> None:
         observe("stage_time", source=source)
 
 
+@dataclass(frozen=True, slots=True)
+class _WorkInput:
+    """A single accepted input. Retain neither the transcript nor any reply."""
+
+    scope: SessionScope
+    input_revision: int
+    generation: int
+    desk_revision: int
+    started: float
+
+    def current(self, desk: WorkDesk) -> bool:
+        return (not desk._closed and self.desk_revision == desk.revision
+                and self.scope.current(desk.owner, self.input_revision, self.generation))
+
+
+def capture_feedback(owner) -> Callable[[dict], bool] | None:
+    """Bind a one-shot result to the input prepared before background work started."""
+    desk = owner.component("work") if owner is not None else None
+    target = desk._work_input if desk is not None else None
+    if target is None or desk.mode != "leisure" or not target.current(desk):
+        return None
+
+    def accept(decision: dict) -> bool:
+        if desk._work_input is not target:
+            return False
+        desk._work_input = None
+        if not target.current(desk):
+            return False
+        if not desk._feedback.apply(
+            decision, target.started, desk.clock(),
+            manual_level=desk.quiet or desk._pace is not None, manual_length=desk.length != "default",
+        ):
+            return False
+        desk.revision += 1
+        return True
+
+    return accept
+
+
 class WorkDesk:
     """Mode changes, timer transitions and role retirement share one clock."""
 
@@ -72,8 +114,10 @@ class WorkDesk:
         self._last_opening = None
         self._expires = 0.0
         self._wake = self._notify = self._pending = None
+        self._pending_session = None
         self._closed = False
         self._last_command = None
+        self._work_input: _WorkInput | None = None
         self._withdraw = None
         self._deadline = self._alert_interval = None
 
@@ -117,7 +161,7 @@ class WorkDesk:
             elif mood == "playful":
                 level = "active"
             # Declining more frequent openings caps the automatic level.
-            if pace == "steady" and level == "quiet":
+            if level == "quiet" and (pace == "steady" or self._feedback.contextual_pace):
                 pace = None
             level = "quiet" if pace == "quiet" else self._pace or pace or level
             if length == "default":
@@ -189,7 +233,31 @@ class WorkDesk:
     def _cancel_pending(self):
         if self._pending is not None:
             self._pending.cancel()
-            self._pending = None
+            self._pending = self._pending_session = None
+
+    def _start_command(self, phase):
+        """Only an explicit replacement or lost ownership cancels a command."""
+        self._cancel_pending()
+        generation = self.owner.reload_generation
+        self._pending_session = getattr(self.owner.manager, "session", None)
+
+        def current():
+            return (self._pending is request and self.owner.reload_generation == generation
+                    and getattr(self.owner.manager, "session", None) is self._pending_session)
+
+        def release(task):
+            if self._pending is task:
+                self._pending_session = None
+
+        request = self._pending = asyncio.create_task(self.start_timer(phase, None, current))
+        request.add_done_callback(release)
+        return request
+
+    def can_leave_work(self) -> bool:
+        """A semantic mode switch must not discard a timer or a thought bookmark."""
+        return (not self._closed and self.owner.current()
+                and (self._pending is None or self._pending.done())
+                and work_note._active(self) is None and not self.timer.timer_in_use())
 
     def select(self, mode: str, *, invited=False):
         if self._closed or not self.owner.current():
@@ -219,41 +287,72 @@ class WorkDesk:
             self.length = value
         elif op in ("pause", "resume", "sit") and self.mode == "work":
             self._cancel_pending()
-            getattr(self.timer, op)()
+            before = self.timer.read()
+            if op == "pause" and before.deadline is None:
+                return False
+            if op == "resume" and not before.paused:
+                return False
+            state = getattr(self.timer, op)()
+            if op == "pause" and not state.paused:
+                return False  # It finished between reads. Preserve its scheduled alert.
             self._change()
-            return
+            return True
         else:
             raise ValueError("invalid desk control")
         self.revision += 1
 
-    async def _start(self, phase):
-        if not await selected("focus") or self._closed or not self.owner.current():
-            return
-        self._pending = None
+    async def start_timer(self, phase, duration_s, current):
+        """Commit only after the existing preference check, on the role's loop."""
+        if not await selected("focus") or self._closed or not self.owner.current() or not current():
+            return None
+        try:
+            state = self.timer.start(phase, duration_s, remind=True)
+        except (ValueError, OverflowError):
+            return None
+        if self._pending is not asyncio.current_task():
+            self._cancel_pending()  # A newer accepted timer supersedes an outstanding command.
+        self._feedback = Feedback()
         self.mode, self.invited = "work", False
-        self.timer.start(phase, remind=True)
         self._change()
+        return state
+
+    def input_for(self, turn):
+        target = self._work_input
+        if (target is not None and turn.owner is self.owner and turn.revision == target.input_revision
+                and turn.current() and target.current(self)):
+            return target
+        return None
 
     def prepare(self, turn):
         if not turn.current() or self._closed:
             return None
-        intent = desk_intent.parse(turn.text)
-        if turn.source == "text" and turn.revision != self._last_command:
+        # Only explicit text commands execute synchronously.
+        command = turn.text.lstrip().startswith("/neko ")
+        intent = desk_intent.parse(turn.text) if command and turn.source == "text" else None
+        request = None
+        if turn.revision != self._last_command:
             self._last_command = turn.revision
-            if intent in desk_intent.MODE_INTENTS:
+            self._work_input = None
+            if not command:
+                self._work_input = _WorkInput(
+                    SessionScope(self.owner), turn.revision, self.owner.reload_generation,
+                    self.revision, self.clock(),
+                )
+            elif intent in ("quiet", "resume") and self.mode == "leisure":
+                now = self.clock()
+                if self._feedback.apply({"source": "request", "initiative": intent}, now, now):
+                    self.revision += 1
+            elif intent in desk_intent.MODE_INTENTS:
                 game = intent in desk_intent.GAME_INTENTS
                 self.select("game" if game else intent, invited=game and intent != "game")
             elif intent in desk_intent.LENGTH_INTENTS:
                 self.control("length", desk_intent.LENGTH_INTENTS[intent])
             elif intent in ("focus", "rest"):
-                self._cancel_pending()
-                self._pending = asyncio.create_task(self._start(intent))
+                request = self._start_command(intent)
             elif intent == "stop_timer":
                 self._cancel_pending()
                 if self.mode == "work":
                     self.control("sit")
-            elif self.mode == "leisure" and self._feedback.accept(turn.text, self.clock()):
-                self.revision += 1
         if self.mode is None and self.length == "default" and intent not in desk_intent.TIMER_INTENTS:
             return None
 
@@ -277,21 +376,34 @@ class WorkDesk:
                 if all(type(axis) in (int, float) and math.isfinite(axis) for axis in axes):
                     view["user_affect"] = dict(zip(("valence", "arousal", "confidence"),
                                                    (round(axis, 2) for axis in axes)))
-            if intent in ("focus", "rest") and turn.source == "text":
-                view["timer_request"] = ("pending" if self._pending and not self._pending.done()
-                                         else "running" if work and work["remind"] and work["phase"] == intent
-                                         else "not_started")
+            if request is not None:
+                status = "not_started"
+                if self._pending is request:
+                    if not request.done():
+                        status = "pending"
+                    elif not request.cancelled() and request.exception() is None:
+                        started = request.result()
+                        if started and self._deadline == started.deadline and work and work["remind"]:
+                            status = "running"
+                view["timer_request"] = status
             return json.dumps(view, separators=(",", ":"))
 
         return read
 
     def session_ended(self, session):
+        if session is self._pending_session:
+            self._cancel_pending()
+        if self._work_input and (
+            session is getattr(self.owner.manager, "session", None) or not self._work_input.current(self)
+        ):
+            self._work_input = None
         item = self.timer.bookmark
         if item is not None and item.session is session:
             self.timer.clear_bookmark()
 
     def revoke(self):
         self._closed = True
+        self._work_input = None
         if self._withdraw:
             self._withdraw()
         for handle in (self._pending, self._wake, self._notify):

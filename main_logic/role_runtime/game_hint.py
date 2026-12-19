@@ -1,4 +1,4 @@
-"""Role-local hint choices and exact one-off questions."""
+"""Role-local hint execution and optional read-only page prediction."""
 
 import asyncio
 import re
@@ -29,31 +29,6 @@ _STUCK = frozenset({
     "i'm stuck", "i’m stuck", "i am stuck", "詰まった", "막혔어", "я застрял", "я застряла",
     "travei", "me atasqué",
 })
-
-
-# Deliberately different from this-match mute and a single request for a hint.
-_AUTOMATIC_HINTS = {
-    normalize(line): disabled
-    for disabled, lines in (
-        (True, (
-            "这款游戏以后只陪我玩，不主动讲攻略", "這款遊戲以後只陪我玩，不主動講攻略",
-            "from now on don't give unsolicited hints in this game",
-            "このゲームでは今後自分からヒントを出さないで",
-            "이 게임에서는 앞으로 먼저 힌트를 주지 마",
-            "в этой игре больше не давай подсказки без просьбы",
-            "neste jogo não dê mais dicas sem eu pedir",
-            "en este juego no me des más pistas sin que te las pida",
-        )),
-        (False, (
-            "恢复这款游戏的默认提示", "恢復這款遊戲的預設提示",
-            "restore the default hints for this game", "このゲームのヒントを初期設定に戻して",
-            "이 게임의 힌트 설정을 기본값으로 되돌려 줘",
-            "восстанови подсказки по умолчанию для этой игры",
-            "restaure as dicas padrão deste jogo", "restablece las pistas predeterminadas de este juego",
-        )),
-    )
-    for line in lines
-}
 
 
 @dataclass(slots=True)
@@ -131,32 +106,16 @@ def light(phrase: str) -> bool:
     return len(parts) == 2 and parts[0].rstrip() in _STUCK and parts[1].lstrip(" ¿") in _LIGHT
 
 
-# Only whole player requests can change unsolicited help for this match.
-# A direct question can still ask for details without opting back in.
-_PAUSE_HINTS = {
-    "别剧透", "不要剧透", "这局别剧透", "先别提示了", "别给提示了", "不要提示了", "别告诉我答案",
-    "別劇透", "不要劇透", "這局別劇透", "先別提示了", "別給提示了", "不要提示了", "別告訴我答案",
-    "no spoilers", "no spoilers please", "stop giving hints", "no more hints", "don't spoil it",
-    "ネタバレしないで", "ヒントはもういい", "스포하지 마", "힌트 그만 줘", "без спойлеров",
-    "больше не подсказывай", "sem spoilers", "pare de dar dicas", "sin spoilers", "no me des más pistas",
-}
-_RESUME_HINTS = {
-    "可以提示了", "恢复提示", "可以給提示了", "恢復提示", "resume hints", "hints are okay now",
-    "ヒントを再開して", "다시 힌트 줘", "снова подсказывай", "volte a dar dicas", "vuelve a darme pistas",
-}
+COMMANDS = frozenset({"pause", "resume", "disable", "default"})
 
 
-def apply(owner, state, line: str) -> Literal["match", "persistent"] | None:
-    """Return the scope of an accepted command, not the outcome of a pending write."""
-    if (state["game_type"] != "badminton" or line.splitlines() != [line]
-            or re.search("[?¿]", unicodedata.normalize("NFKC", line))):
+def apply(owner, state, command: str) -> Literal["match", "persistent"] | None:
+    """Accept only a resolved operation. A pending preference is not a saved preference."""
+    if state["game_type"] != "badminton" or command not in COMMANDS:
         return None
     games = owner.component("games")
     activation = state["_route_activation_id"]
-    phrase = normalize(line)
-    change = _AUTOMATIC_HINTS.get(phrase)
-    if change is None and phrase not in _PAUSE_HINTS and phrase not in _RESUME_HINTS:
-        return None
+    change = {"disable": True, "default": False}.get(command)
     marker = activation, owner.input_revision
     if games.command != marker:
         games.command = marker
@@ -166,5 +125,5 @@ def apply(owner, state, line: str) -> Literal["match", "persistent"] | None:
                 if change:
                     games.paused = activation
         else:
-            games.paused = activation if phrase in _PAUSE_HINTS else None
+            games.paused = activation if command == "pause" else None
     return "persistent" if change is not None else "match"

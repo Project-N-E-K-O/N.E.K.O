@@ -10,44 +10,10 @@ from weakref import ref
 from utils.file_utils import atomic_write_text
 from utils.locale_text import get_locale_text
 
-from .game_hint import normalize
 from .install_life import profile
 from .runtime import SessionScope
 
-# The first page is the same public charging instruction used by the game's
-# existing guide. An explicit "study" or research request is a different task.
-_COMMANDS = {
-    "open": (
-        "打开游戏手册", "打開遊戲手冊", "open the game handbook", "ゲーム手帳を開いて",
-        "게임 수첩 열어 줘", "открой игровой справочник", "abra o manual do jogo", "abre el manual del juego",
-    ),
-    "save": (
-        "收藏这条游戏教程", "收藏這條遊戲教學", "save this game tip", "このゲームのヒントを保存して",
-        "이 게임 팁 저장해 줘", "сохрани эту подсказку", "salve esta dica do jogo", "guarda este consejo del juego",
-    ),
-    "read": (
-        "看看你的游戏笔记", "看看你的遊戲筆記", "show me your game notes", "ゲームメモを見せて",
-        "게임 노트 보여줘", "покажи свои игровые заметки", "mostre suas notas do jogo", "muéstrame tus notas del juego",
-    ),
-    "hint": (
-        "只提示笔记的主题", "只提示筆記的主題", "hint from your game notes", "ゲームメモのヒント",
-        "게임 노트 힌트", "подсказка из игровых заметок", "uma dica das notas do jogo", "una pista de tus notas del juego",
-    ),
-    "forget": (
-        "取消收藏这条游戏教程", "取消收藏這條遊戲教學", "forget this game tip", "このゲームのヒントを削除して",
-        "이 게임 팁 삭제해 줘", "удали сохранённую подсказку", "esqueça esta dica do jogo", "olvida este consejo del juego",
-    ),
-}
-_ACTIONS = {normalize(line): action for action, lines in _COMMANDS.items() for line in lines}
-
-
-def action(text: str) -> str | None:
-    if not 0 < len(text) <= 96 or text.splitlines() != [text]:
-        return None
-    op = _ACTIONS.get(normalize(text))
-    if op in ("save", "forget") and any(c in text for c in "?？¿"):
-        return None
-    return op
+COMMANDS = frozenset({"open", "save", "read", "hint", "forget"})
 
 
 def _page(game, language):
@@ -123,13 +89,24 @@ class Handbook:
         self.last = None
         self.lock = asyncio.Lock()
 
-    async def show(self, owner, state, op, language, current, *, on_dispatch_attempted=None) -> bool:
+    def target(self, owner, state, language):
+        """Only a card actually delivered on this connection can ground a deictic request."""
+        shown = self.shown
+        scope = state["game_type"], state["_route_activation_id"], language, owner.reload_generation
+        if (shown and shown[:2] == (owner.input_revision - 1, scope)
+                and shown[3].current(owner, owner.input_revision, owner.reload_generation)
+                and (shown[4]() if shown[4] else None) is getattr(owner.manager, "websocket", None)):
+            return shown
+        return None
+
+    async def show(self, owner, state, op, language, current, *, on_dispatch_attempted=None,
+                   target=None) -> bool:
         """Return False if a scene change prevents the card and its fallback notice."""
         revision = owner.input_revision
         async with self.lock:
             if self.last == revision:
                 return True
-            if not current():
+            if not current() or (target is not None and self.target(owner, state, language) is not target):
                 return False
             # Consume the queued command once, before changing the displayed
             # page or saving it. Rendering the result can be cancelled.
@@ -150,6 +127,8 @@ class Handbook:
                 where = profile(owner)
                 if op == "open" and page:
                     status = "open"
+                elif target is not None and target[2] != mark:
+                    status = "needPage"
                 elif op == "save" and (not page or previous is None
                                        or previous[:3] != (revision - 1, scope, mark)
                                        or not previous[3].current(owner, revision, owner.reload_generation)
@@ -182,7 +161,8 @@ class Handbook:
                     if notice:
                         await owner.manager.send_status(notice)
                     return True
-                if sent and status == "open" and current():
-                    self.shown = revision, scope, mark, SessionScope(owner), ref(socket) if socket is not None else None
+                if sent and status in ("open", "read", "saved") and current():
+                    self.shown = (revision, scope, mark, SessionScope(owner),
+                                  ref(socket) if socket is not None else None, status)
                 return True
             return False

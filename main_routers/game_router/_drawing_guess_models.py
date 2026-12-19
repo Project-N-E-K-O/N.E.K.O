@@ -508,6 +508,7 @@ async def _classify_game_input_intent(
     lanlan_name: str,
     user_text: str,
     phase: str,
+    timing: bool = False,
 ) -> dict[str, Any] | None:
     from . import _get_character_info
     from . import drawing_guess as _dg
@@ -518,6 +519,7 @@ async def _classify_game_input_intent(
         lanlan_name=lanlan_name,
         user_text=user_text,
         phase=phase,
+        timing=timing,
         timeout_seconds=_dg.INPUT_INTENT_TIMEOUT_SECONDS,
         get_character_info_fn=_get_character_info,
         log=_dg.logger,

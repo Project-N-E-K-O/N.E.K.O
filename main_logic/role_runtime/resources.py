@@ -20,6 +20,8 @@ def _limit(key: str, default: int, *, maximum=3600) -> int:
 
 
 WINDOW_SECONDS = 3600
+_INTENT_EXPLORATION_LIMIT = 4
+_INTENT_EXPLORATION_GAP = WINDOW_SECONDS / _INTENT_EXPLORATION_LIMIT
 RECENT_ROLE_LIMIT = 256  # Idle counters per external kind, separate from latency sampling.
 # These producers keep their own cadence. Their calls only occupy a slot.
 _EXTERNAL_QUOTAS = {
@@ -73,7 +75,10 @@ class InferenceBudget:
     """Share slots across event loops and roles. Never queue stale background work."""
 
     def __init__(self, *, clock=time.monotonic, max_concurrent=2, deliberations=None, role_limits=None):
-        limits = {"deliberation": deliberation_limit() if deliberations is None else deliberations}
+        limits = {
+            "deliberation": deliberation_limit() if deliberations is None else deliberations,
+            "intent": _limit("NEKO_INTENT_LIMIT", 12),
+        }
         local = {**limits, **(role_limits or {})}
         if (type(max_concurrent) is not int or max_concurrent < 1 or local.keys() != limits.keys()
                 or any(type(n) is not int or not 0 <= n <= 3600 for n in (*local.values(), *limits.values()))):
@@ -94,6 +99,7 @@ class InferenceBudget:
             kind: OrderedDict() for kind in _EXTERNAL_QUOTAS
         }
         self._starts = deque()
+        self._intent_explorations: deque[float] = deque()
         self._peak = 0
         self._priority_until = self._next_priority = float("-inf")
         self._last_explicit = None
@@ -115,6 +121,8 @@ class InferenceBudget:
         for recent in self._recent.values():
             while recent and next(iter(recent.values()))[0] <= now - WINDOW_SECONDS:
                 recent.popitem(last=False)
+        while self._intent_explorations and self._intent_explorations[0] <= now - WINDOW_SECONDS:
+            self._intent_explorations.popleft()
         while self._starts and self._starts[0][0] <= now - WINDOW_SECONDS:
             _, role, kind = self._starts.popleft()
             self._total[kind].rolling -= 1
@@ -216,6 +224,31 @@ class InferenceBudget:
             if accepted:
                 with self._lock:
                     self._preparing -= 1
+
+    def _exploration(self, continuation, *, spend):
+        # Called under the same lock as admission. Parameter extraction costs a
+        # second request but belongs to the same opportunity, not another turn.
+        now = self._clock()
+        starts = self._intent_explorations
+        if (len(starts) >= _INTENT_EXPLORATION_LIMIT
+                or (not continuation and starts and now - starts[-1] < _INTENT_EXPLORATION_GAP)):
+            return False
+        if spend:
+            starts.append(now)
+        return True
+
+    def intent_available(self, role_id, *, explore=False, continuation=False):
+        def check():
+            return not explore or self._exploration(continuation, spend=False)
+
+        with self._admission(role_id, "intent", check_only=check) as decision:
+            return decision == "available"
+
+    def intent_attempt(self, role_id, *, explore, continuation):
+        def spend():
+            return not explore or self._exploration(continuation, spend=True)
+
+        return self.attempt(role_id, "intent", spend=spend)
 
     def preflight_external(self, role_id, kind):
         """Availability only for a task whose cadence is controlled by its producer."""

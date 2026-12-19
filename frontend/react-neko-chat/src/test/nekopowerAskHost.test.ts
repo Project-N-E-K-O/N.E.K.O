@@ -624,6 +624,71 @@ describe('the cards of the chat window', () => {
     expect(block().state).toBe('closed');
   });
 
+  it.each(['full', 'local', 'queued'])('keeps a role confirmation retryable during its opening write (%s)', async path => {
+    const taskId = 'role-intent:opening';
+    const card = frame(confirmation, { task_id: taskId, question_id: 'q2', lanlan_name: 'Lan' });
+    const yes = { taskId, questionId: 'q2', choice: 'yes' };
+    let delivered = false;
+    reply = url => {
+      if (url.endsWith('/answer')) return delivered
+        ? { status: 200, body: { success: true } }
+        : { status: 409, body: { detail: { code: 'approval_conflict' } } };
+      if (path === 'local' && url === '/api/agent/questions') return { status: 502, body: {} };
+      return { status: 200, body: { questions: [card] } };
+    };
+
+    // The page sees the WebSocket frame before the server's send finishes.
+    vi.useFakeTimers();
+    const w = window as unknown as Record<string, unknown>;
+    const host = w.reactChatWindowHost;
+    if (path === 'queued') w.reactChatWindowHost = null;
+    asks.receive(card);
+    await asks.sync();
+    w.reactChatWindowHost = host;
+    vi.advanceTimersByTime(600);
+    expect(messages).toHaveLength(1);
+    answerFromChat(yes);
+    await flush();
+    expect(block()).toMatchObject({ state: 'pending', notice: '没送到，再试一次吧。' });
+
+    delivered = true;
+    await asks.sync();
+    asks.receive(card);
+    expect(messages).toHaveLength(1);
+    expect(calls.filter(call => call.url.endsWith('/answer'))).toHaveLength(1);
+    answerFromChat(yes);
+    await flush();
+    expect(block().state).toBe('answered');
+    expect(calls.filter(call => call.url.endsWith('/answer'))).toHaveLength(2);
+  });
+
+  it('closes an opening role confirmation if delivery fails after the snapshot', async () => {
+    const taskId = 'role-intent:opening';
+    const card = frame(confirmation, { task_id: taskId, question_id: 'q2', lanlan_name: 'Lan' });
+    reply = () => ({ status: 200, body: { questions: [card] } });
+    await asks.sync();
+    expect(block().state).toBe('pending');
+
+    asks.receive(frame(null, { task_id: taskId, question_id: 'q2' }));
+    await asks.sync(); // Late snapshot from before the failed write.
+    asks.receive(card);
+    expect(messages).toHaveLength(1);
+    expect(block().state).toBe('closed');
+  });
+
+  it('closes an expired local role confirmation on reconnect even when the agent is unavailable', async () => {
+    asks.receive(frame(confirmation, { task_id: 'role-intent:q2', lanlan_name: 'Lan' }));
+    asks.receive(frame(permission));
+    reply = url => url === '/api/agent/questions?local_only=1'
+      ? { status: 200, body: { questions: [] } }
+      : { status: 502, body: {} };
+
+    await asks.sync();
+
+    expect(block(0).state).toBe('closed');
+    expect(block(1).state).toBe('pending');
+  });
+
   it('closes the card of the question that is over, and no other', () => {
     asks.receive(frame(permission));
     // Late word that an earlier question of the task is over: this one stays.

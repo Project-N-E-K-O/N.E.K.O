@@ -9,41 +9,6 @@ from config.prompts.prompts_stage_time import STAGE_TIME_QUESTION, stage_time_re
 from .issues import Issue
 from .reasoning_schema import INSTRUCTION_TEMPLATE
 
-_QUESTIONS = {
-    "这件作品的阶段目标来得及吗",
-    "这段时间够把这件作品推进到下一阶段吗",
-    "这段时间还够完成现在这个阶段吗",
-    "這件作品的階段目標來得及嗎",
-    "can this project reach its next milestone in this interval",
-    "この時間で作品の次の段階まで進める",
-    "이 시간 안에 작품의 다음 단계까지 갈 수 있어",
-    "успеем ли мы перейти к следующему этапу работы за это время",
-    "nos da tiempo a llegar a la siguiente etapa de esta obra",
-    "dá tempo de chegar à próxima etapa desta obra",
-}
-
-_STAGE_REMAINING = frozenset({
-    "这段时间还够吗", "這段時間還夠嗎", "is there still enough time", "この時間でまだ足りる",
-    "이 시간으로 아직 충분해", "этого времени ещё хватит", "aún da tiempo", "ainda dá tempo",
-    "还差多少时间", "還差多少時間", "how much more time do we need", "あとどれくらい時間が足りないの",
-    "시간이 얼마나 더 필요해", "сколько времени не хватает", "cuánto tiempo nos falta", "de quanto tempo a mais precisamos",
-    "为什么还不够", "為什麼還不夠", "why is it still not enough", "どうしてまだ足りないの",
-    "왜 아직도 부족해", "почему всё ещё не хватает", "por qué aún no alcanza", "por que ainda não é suficiente",
-})
-_STAGE_STRATEGY = frozenset({
-    "那具体怎么安排", "那具體怎麼安排", "so how should we plan it", "じゃあ具体的にどう進める",
-    "그럼 구체적으로 어떻게 할까", "тогда как именно это спланировать", "entonces cómo lo organizamos",
-    "então como vamos organizar isso",
-})
-
-
-def stage_followup(phrase: str) -> str | None:
-    phrase = phrase.removeprefix("¿")
-    if phrase in _STAGE_REMAINING:
-        return "time"
-    if phrase in _STAGE_STRATEGY:
-        return "strategy"
-    return None
 
 def shortfall_s(needed: int, limit: int) -> int:
     """Settled effective seconds not covered by a specific limit."""
@@ -197,9 +162,7 @@ def _project(subject, facts):
 
 def install(host):
     """The work domain owns both timer handoff and facts-only follow-ups."""
-    from .review_input import _phrase
-    from .stage_proposal import prepare
-    from .supervisor import Policy, Question, register
+    from .supervisor import Policy, register
 
     pending_timer = None
 
@@ -232,18 +195,7 @@ def install(host):
             host.offer(candidate, source="brainstem")
         return host.offer(candidate, source=source)
 
-    def resolve(turn):
-        phrase = _phrase(turn.text)
-        if turn.source == "text" and (short := stage_followup(phrase)):
-            fresh = issue(turn.owner, require_shortfall=False)
-            if fresh and host.follows(fresh):
-                return Question(fresh, advice=short == "strategy")
-        if phrase.removeprefix("¿") in _QUESTIONS:
-            candidate = issue(turn.owner, require_shortfall=False)
-            if candidate:
-                return Question(candidate, advice=False)
-        return None
-
-    register(host.owner, "stage_time", resolve, policy=Policy(
-        instruction=_instruction, require_all=True, project=_project, prepare=prepare, observe=observe,
+    # Structured turns select this policy without matching the transcript.
+    register(host.owner, "stage_time", lambda turn: None, policy=Policy(
+        instruction=_instruction, require_all=True, project=_project, observe=observe,
     ))

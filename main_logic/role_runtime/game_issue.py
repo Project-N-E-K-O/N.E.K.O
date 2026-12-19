@@ -12,9 +12,13 @@ from .conflicts import GameConflict
 from .issues import Issue
 
 
+def live_remaining(conflict: GameConflict):
+    return conflict.remaining(time.monotonic()) if conflict.current() else None
+
+
 def from_game(conflict: GameConflict) -> Issue | None:
-    remaining = conflict.remaining(time.monotonic())
-    if remaining is None or not conflict.current():
+    remaining = live_remaining(conflict)
+    if remaining is None:
         return None
     # Stable evidence across independent observations. Never forward the SDK
     # identifiers, secret word, or an unreconciled client clock to either model.
@@ -148,23 +152,16 @@ def compare(
     )
 
 
-_TIME = frozenset({
-    "/neko time", "这一局来得及吗", "时间够吗", "这局来得及吗", "這一局來得及嗎", "時間夠嗎",
-    "do we have time for this round", "is there enough time", "この一局は間に合う",
-    "이번 판 시간 충분해", "успеем сыграть", "¿nos da tiempo", "dá tempo de jogar",
-})
-
-
-def _question(turn):
+def _question(turn, *, estimate=None, arrived=None, started=None):
     from . import time_question
 
-    value = time_question.estimate(turn.text)
+    value = time_question.estimate(turn.text) if estimate is None else estimate
     if not value:
         return None
     start = datetime.now(timezone.utc)
     if isinstance(value.limit, timedelta):
-        deadline = RelativeWindow(value.limit.total_seconds(), start=time.monotonic())
-    elif (window := value.window(start, start)) is not None:
+        deadline = RelativeWindow(value.limit.total_seconds(), start=time.monotonic() if started is None else started)
+    elif (window := value.window(arrived or start, start)) is not None:
         deadline = window[0]
     else:
         return None
@@ -193,11 +190,10 @@ def _allow_countdown_drift(key, original, live, advice):
 
 
 def install(host):
-    from .review_input import _phrase
     from .supervisor import Policy, register
 
     def current_round(turn):
-        if _phrase(turn.text) not in _TIME:
+        if turn.text.strip().casefold() != "/neko time":
             return None
         active = host._reviews.get("game_time")
         if active is not None and host.valid(active):

@@ -74,7 +74,7 @@ _ROUNDED_BUDGET_GAP = {
 }
 
 
-def stage_time_result(language: str, settled: dict, *, totals=True) -> str:
+def stage_time_result(language: str, settled: dict, *, totals=True, display=False) -> str:
     """Report the same local arithmetic to both expression routes."""
     start, short, enough, pause, limited, possible, boundary = _STAGE_RESULT[language]
     # The initial proposal already supplies both amounts through time_signal.
@@ -98,7 +98,23 @@ def stage_time_result(language: str, settled: dict, *, totals=True) -> str:
         interval += limited.format(_duration(language, interval_gap)) if interval_gap else possible
     elif "timer" in settled:
         interval = pause if totals else _WORRY_REST[language]
-    return start + total + budget + interval + boundary
+    return start + total + budget + interval + ("" if display else boundary)
+
+
+_COMPARE = {
+    "zh": "剩余约 {left} 秒，一局预计 {minutes} 分钟。",
+    "zh-TW": "剩餘約 {left} 秒，一局預計 {minutes} 分鐘。",
+    "en": "About {left} seconds left. One round takes an estimated {minutes} min.",
+    "ja": "残りは約 {left} 秒、1 試合の目安は {minutes} 分です。",
+    "ko": "약 {left}초 남았어요. 한 판은 약 {minutes}분 걸려요.",
+    "ru": "Осталось около {left} с. На партию нужно примерно {minutes} мин.",
+    "es": "Quedan unos {left} s. Una partida dura unos {minutes} min.",
+    "pt": "Restam cerca de {left} s. Uma rodada leva cerca de {minutes} min.",
+}
+
+
+def comparison_result(language, facts):
+    return _COMPARE[language].format(left=facts["appointment_in_s"], minutes=facts["estimated_match_minutes"])
 
 
 STAGE_TIME_QUESTION = {

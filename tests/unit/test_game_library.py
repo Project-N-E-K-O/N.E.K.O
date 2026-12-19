@@ -52,17 +52,23 @@ def label(language, key):
     return get_locale_text(language, "companionSession.gameHandbook." + key, "")
 
 
-@pytest.mark.parametrize("i,language", enumerate(("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "pt", "es")))
-async def test_reopen_the_same_guide_without_match_history(chat, match, i, language):
+@pytest.mark.parametrize("language", ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "pt", "es"))
+async def test_reopen_the_same_guide_without_match_history(chat, match, language, monkeypatch):
+    monkeypatch.delenv("NEKO_INTENT_DECISIONS", raising=False)
     manager = chat.manager
     manager.user_language = language
-    commands = {op: phrases[i] for op, phrases in game_library._COMMANDS.items()}
+    commands = {op: f"/neko handbook {op}" for op in game_library.COMMANDS}
     match()
     page = get_locale_text(language, "badminton.startTutorial.charge", "")
     assert page
     assert await card(chat, commands["read"]) == label(language, "missing")
-    assert (await card(chat, commands["open"])).splitlines()[0] == page
-    assert await card(chat, commands["save"]) == label(language, "saved")
+    recovery = await card(chat, commands["save"])
+    assert recovery == label(language, "needPage") and commands["open"] in recovery
+    opened = await card(chat, commands["open"])
+    assert opened.splitlines()[0] == page and commands["save"] in opened
+    saved = await card(chat, commands["save"])
+    assert saved == label(language, "saved")
+    assert commands["read"] in saved and commands["hint"] in saved
     match("soccer", "next")
     assert await card(chat, commands["read"]) == label(language, "missing")
     match("badminton", "later")["last_state"] = {}
@@ -73,23 +79,23 @@ async def test_reopen_the_same_guide_without_match_history(chat, match, i, langu
     manager.session.stream_text.assert_not_awaited()
     manager._start_turn_context.assert_not_called()
     manager._focus_inline_decision.assert_not_awaited()
-    assert manager._send_turn_end_to_frontend.await_count == 8
+    assert manager._send_turn_end_to_frontend.await_count == 9
     await chat.aclose()
 
 
 async def test_cancelled_result_card_does_not_requeue_a_saved_guide(chat, match):
     match()
-    await card(chat, "打开游戏手册")
+    await card(chat, "/neko handbook open")
     marker = Mock()
     manager = chat.manager
     manager.render_chat_blocks.side_effect = asyncio.CancelledError
     with pytest.raises(asyncio.CancelledError):
         await manager._process_stream_input(
-            _input(data="收藏这条游戏教程"), on_dispatch_attempted=marker,
+            _input(data="/neko handbook save"), on_dispatch_attempted=marker,
         )
     marker.assert_called_once_with()
     manager.render_chat_blocks.side_effect = None
-    assert await card(chat, "看看你的游戏笔记") == get_locale_text(
+    assert await card(chat, "/neko handbook read") == get_locale_text(
         "zh-CN", "badminton.startTutorial.charge", "",
     )
     manager.session.stream_text.assert_not_awaited()
@@ -98,7 +104,7 @@ async def test_cancelled_result_card_does_not_requeue_a_saved_guide(chat, match)
 
 async def test_cancelled_write_cannot_restore_a_later_forgotten_guide(chat, match, monkeypatch):
     match()
-    await card(chat, "打开游戏手册")
+    await card(chat, "/neko handbook open")
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     write = game_library.atomic_write_text
 
@@ -111,20 +117,20 @@ async def test_cancelled_write_cannot_restore_a_later_forgotten_guide(chat, matc
             finished.set()
 
     monkeypatch.setattr(game_library, "atomic_write_text", slow_write)
-    saving = asyncio.create_task(chat.manager._process_stream_input(_input(data="收藏这条游戏教程")))
+    saving = asyncio.create_task(chat.manager._process_stream_input(_input(data="/neko handbook save")))
     try:
         assert await asyncio.to_thread(started.wait, 3)
         saving.cancel()
         with pytest.raises(asyncio.CancelledError):
             await saving
-        forgetting = asyncio.create_task(card(chat, "取消收藏这条游戏教程"))
+        forgetting = asyncio.create_task(card(chat, "/neko handbook forget"))
         # Give an unordered delete a chance to finish while the save is blocked.
         await asyncio.wait({forgetting}, timeout=0.25)
     finally:
         release.set()
     assert await forgetting == label("zh-CN", "forgotten")
     assert await asyncio.to_thread(finished.wait, 3)
-    assert await card(chat, "看看你的游戏笔记") == label("zh-CN", "missing")
+    assert await card(chat, "/neko handbook read") == label("zh-CN", "missing")
     chat.manager.session.stream_text.assert_not_awaited()
     await chat.aclose()
 
@@ -132,23 +138,23 @@ async def test_cancelled_write_cannot_restore_a_later_forgotten_guide(chat, matc
 async def test_save_requires_the_shown_page_of_this_round(chat, match, monkeypatch):
     manager = chat.manager
     state = match()
-    command = "收藏这条游戏教程"
+    command = "/neko handbook save"
     need_page = label("zh-CN", "needPage")
     assert await card(chat, command) == need_page
     manager.render_chat_blocks.return_value = False
-    await card(chat, "打开游戏手册")
+    await card(chat, "/neko handbook open")
     manager.render_chat_blocks.return_value = True
     assert await card(chat, command) == need_page
-    await card(chat, "打开游戏手册")
+    await card(chat, "/neko handbook open")
     state["_route_activation_id"] = "different"
     assert await card(chat, command) == need_page
-    await card(chat, "打开游戏手册")
+    await card(chat, "/neko handbook open")
     assert await card(chat, command) == label("zh-CN", "saved")
-    assert await card(chat, "看看你的游戏笔记") != label("zh-CN", "missing")
+    assert await card(chat, "/neko handbook read") != label("zh-CN", "missing")
     old = game_library.get_locale_text
     monkeypatch.setattr(game_library, "get_locale_text", lambda lang, key, fallback:
                         "new rules" if key == "badminton.startTutorial.charge" else old(lang, key, fallback))
-    assert await card(chat, "看看你的游戏笔记") == label("zh-CN", "missing")
+    assert await card(chat, "/neko handbook read") == label("zh-CN", "missing")
     manager.session.stream_text.assert_not_awaited()
     await chat.aclose()
 
@@ -170,7 +176,7 @@ async def test_handbook_reports_only_current_explicit_send_failures(chat, match,
 
     manager.render_chat_blocks.side_effect = render
     marker = Mock()
-    await manager._process_stream_input(_input(data="打开游戏手册"), on_dispatch_attempted=marker)
+    await manager._process_stream_input(_input(data="/neko handbook open"), on_dispatch_attempted=marker)
     marker.assert_called_once_with()
     manager.render_chat_blocks.assert_awaited_once()
     manager.session.stream_text.assert_not_awaited()
@@ -195,7 +201,7 @@ async def test_mixed_chat_does_not_set_a_hint_preference_while_preparing_context
     monkeypatch.setattr(game_hint_preferences, "set", write)
     try:
         await manager._process_stream_input(
-            _input(data="这款游戏以后只陪我玩，不主动讲攻略", attachments=[{"type": "image"}]),
+            _input(data="/neko hints disable", attachments=[{"type": "image"}]),
         )
         manager.session.stream_text.assert_awaited_once()
         assert chat.component("games").choice is None
@@ -207,8 +213,8 @@ async def test_mixed_chat_does_not_set_a_hint_preference_while_preparing_context
 async def test_book_persists_only_a_role_scoped_source_reference(chat, match, tmp_path):
     match("soccer")
     page = get_locale_text("zh-CN", "soccer.startTutorial.charge", "")
-    assert (await card(chat, "打开游戏手册")).splitlines()[0] == page
-    await card(chat, "收藏这条游戏教程")
+    assert (await card(chat, "/neko handbook open")).splitlines()[0] == page
+    await card(chat, "/neko handbook save")
     root, role = install_life.profile(chat)
     marker, = (root / "game_handbook").glob("*/*.txt")
     key, digest = marker.read_text(encoding="ascii").splitlines()
@@ -225,7 +231,7 @@ async def test_book_persists_only_a_role_scoped_source_reference(chat, match, tm
                                  render_chat_blocks=manager.render_chat_blocks, session=manager.session)
         owner = runtime.get_runtime(second)
         assert (owner.kernel.role_id == role) == actual
-        assert await install_game.try_local_read(owner, "看看你的游戏笔记")
+        assert await install_game.try_local_read(owner, "/neko handbook read")
         part, = manager.render_chat_blocks.await_args.args[0]
         assert part["text"] == (page if actual else label("zh-CN", "missing"))
         await owner.aclose()
@@ -234,9 +240,9 @@ async def test_book_persists_only_a_role_scoped_source_reference(chat, match, tm
 async def test_mixed_input_is_never_a_bookmark(chat, match):
     match()
     manager = chat.manager
-    for text in ("「收藏这条游戏教程」", "收藏这条游戏教程？", "收藏这条游戏教程，再复盘比分", "看看你工作时整理的游戏笔记"):
+    for text in ("收藏这条游戏教程", "「收藏这条游戏教程」", "收藏这条游戏教程？", "收藏这条游戏教程，再复盘比分", "看看你工作时整理的游戏笔记"):
         assert not await install_game.try_local_read(chat, text)
-    await manager._process_stream_input(_input(data="收藏这条游戏教程", attachments=[{"type": "image"}]))
+    await manager._process_stream_input(_input(data="/neko handbook save", attachments=[{"type": "image"}]))
     manager.render_chat_blocks.assert_not_awaited()
     manager.session.stream_text.assert_awaited_once()
     await chat.aclose()
@@ -250,9 +256,9 @@ async def test_failed_result_card_reports_the_actual_bookmark_outcome(
     match()
     manager = chat.manager
     manager.send_status = AsyncMock()
-    page = (await card(chat, "打开游戏手册")).splitlines()[0]
+    page = (await card(chat, "/neko handbook open")).splitlines()[0]
     if change == "forget":
-        assert await card(chat, "收藏这条游戏教程") == label("zh-CN", "saved")
+        assert await card(chat, "/neko handbook save") == label("zh-CN", "saved")
 
     # Reject only the result card. The write may already have succeeded.
     write = Mock(wraps=game_library._bookmark)
@@ -262,13 +268,13 @@ async def test_failed_result_card_reports_the_actual_bookmark_outcome(
     with monkeypatch.context() as patch:
         patch.setattr(game_library, "_bookmark", write)
         patch.setattr(manager.render_chat_blocks, "return_value", False)
-        assert await card(chat, game_library._COMMANDS[change][0]) == expected
+        assert await card(chat, f"/neko handbook {change}") == expected
     write.assert_called_once()
     assert write.call_args.args[2] == change
     manager.send_status.assert_awaited_once_with(expected)
 
     match(activation="next")
     still_saved = committed if change == "save" else not committed
-    assert await card(chat, "看看你的游戏笔记") == (page if still_saved else label("zh-CN", "missing"))
+    assert await card(chat, "/neko handbook read") == (page if still_saved else label("zh-CN", "missing"))
     manager.session.stream_text.assert_not_awaited()
     await chat.aclose()

@@ -39,7 +39,7 @@ def test_independent_modes_and_read_only_transcription(monkeypatch):
     av, bv = a.component("work"), b.component("work")
     a.manager._master_emotion = SimpleNamespace(latest=SimpleNamespace(
         valence=-0.65, arousal=0.42, confidence=0.77, source_excerpt="private"))
-    stale = _say(a, "一起工作吧")
+    stale = _say(a, "/neko work")
     assert json.loads(stale())["initiative"] == "quiet"
     assert json.loads(stale())["user_affect"]["valence"] == -0.65
     assert "private" not in stale() and av.disposition() is None

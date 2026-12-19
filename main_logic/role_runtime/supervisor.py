@@ -110,6 +110,8 @@ class Reviews:
         self.last: Review | None = None
         self._subject: _Subject | None = None
         self._closed = False
+        self.input_epoch = object()
+        self._projection = None
         self._interrupt_marker = None
 
     def _follow_up(self, turn):
@@ -136,8 +138,12 @@ class Reviews:
         # submitting work. An earlier validity check may already have matched it.
         match, binding = self._resolve(pending)
         issue = match.issue if isinstance(match, Question) else match
-        if (issue is not None and (binding is None or binding is subject.binding)
-                and subject.issue.matches(issue) and _current(issue)):
+        if issue is None and settings.intent_enabled():
+            # The earlier transcription has not been classified. Its turn must
+            # not break a still-current selection or authorize new work.
+            subject.revision = pending.revision
+        elif (issue is not None and (binding is None or binding is subject.binding)
+              and subject.issue.matches(issue) and _current(issue)):
             subject.revision = pending.revision
 
     def _resolve(self, turn):
@@ -191,6 +197,8 @@ class Reviews:
         match, _ = self._resolve(turn)
         # Facts-only questions can keep this job, but never promote it.
         issue = match.issue if isinstance(match, Question) else match
+        if issue is None and settings.intent_enabled():
+            return turn.current()
         return isinstance(issue, Issue) and item.issue.matches(issue) and _current(issue) and turn.current()
 
     def valid(self, item: Review) -> bool:
@@ -360,20 +368,16 @@ class Reviews:
 
     def consider(self, issue: Issue | None, *, declined: bool) -> Issue | None:
         """Reuse a review or bind a new expression candidate to its registration."""
-        existing = self._reviews.get(issue.purpose) if issue else None
-        if (not declined and existing and self.valid(existing) and existing.issue.matches(issue)):
-            self._clear(keep=existing)
-            self._select(existing, issue)
-            return None
-        self._clear()
         if not issue:
             return None
-        key = (issue.purpose, issue.key)
-        if key in self._withdrawn:
-            return None
+        existing = self._reviews.get(issue.purpose)
         if declined:
-            # A refusal also applies if the clock or work desk reports this version later.
-            self._withdrawn.append(key)
+            self.decline(issue)
+            return None
+        if existing and self.valid(existing) and existing.issue.matches(issue):
+            self._select(existing, issue)
+            return None
+        if (issue.purpose, issue.key) in self._withdrawn:
             return None
         binding = self.resolvers.get(issue.purpose)
         if binding is None or not settings.proposals_enabled():
@@ -421,7 +425,7 @@ class Reviews:
         existing = self._reviews.get(issue.purpose)
         if existing is not None and not (self.valid(existing) and existing.issue.matches(issue)):
             existing = None
-        self._clear(keep=existing)
+        self._interrupt_marker = None
         if existing is not None:
             existing.bindings.add(binding)
         self._select(existing, issue, binding)
@@ -438,11 +442,14 @@ class Reviews:
 
     def prepare(self, turn: expression.Turn):
         """Resolve the new input synchronously. Never await a ticket here."""
-        from .review_input import render
 
-        # A native observation has no reader. The ordinary input interrupt
-        # still retires unclaimed work, without opening a fresh judgment here.
-        if not turn.can_read_advice or not turn.current() or not settings.deliberation_enabled():
+        # Native observations have no synchronous reader. A background
+        # classifier can still identify a refusal or a correction.
+        if not turn.current() or not settings.deliberation_enabled():
+            return None
+        if not turn.can_read_advice:
+            if settings.intent_enabled():
+                self.begin_input()
             return None
         if self._subject and not self._subject.scope.current(self.owner, turn.revision, self._subject.generation):
             from .review_input import follow_up
@@ -459,19 +466,82 @@ class Reviews:
                 if binding.policy.prepare:
                     reader = binding.policy.prepare(self, turn)
                     if reader is not None:
+                        self._interrupt_marker = None
                         return reader
         match, resolved_by = self._resolve(turn)
         if not turn.current():
             return None
-        issue = match.issue if isinstance(match, Question) else match
-        if not isinstance(issue, Issue):
-            self._clear()
+        if match is not None:
+            return self._choose(turn, match, resolved_by)
+        # Absence of a synchronous reader says nothing about the topic.
+        self.begin_input()
+        if not settings.intent_enabled():
             return None
+
+        from main_logic.omni_offline_client._turn_context import AdviceProjection
+
+        def ready(available):
+            pair = self._projection
+            if pair is None or not pair[0].current() or not turn.current():
+                return None
+            reader = pair[1]
+            return reader.project(available) if isinstance(reader, AdviceProjection) else reader()
+
+        return AdviceProjection(ready)
+
+    def begin_input(self):
+        """Revoke old expression results without cancelling an unresolved subject."""
+        self._projection = None
+        self._interrupt_marker = None
+        revision = self.owner.input_revision
+        if self._selected(revision) is not None:
+            self._subject.revision = revision
+        else:
+            self._subject = self.last = None
+
+    def session_ended(self, session):
+        # Role-owned judgments may finish. The closed conversation's choice
+        # cannot be inherited even if the host later reuses the transport.
+        active = getattr(self.owner.manager, "session", None)
+        if active is session or active is None:
+            self.input_epoch = object()
+            self._subject = self.last = self._projection = None
+
+    def selected(self, turn):
+        return self._selected(turn.revision) if turn.current() else None
+
+    def withdraw(self, turn, subject):
+        """Reject only the confirmed subject, never unrelated background work."""
+        if subject is None or self.selected(turn) is not subject:
+            return
+        self.decline(subject)
+
+    def decline(self, subject):
+        if self._subject and self._subject.issue.matches(subject):
+            self._projection = self._subject = self.last = None
+        item = self._reviews.get(subject.purpose)
+        if item and item.issue.matches(subject):
+            self._drop(item)
+        else:
+            self._withdrawn.append((subject.purpose, subject.key))
+
+    def resolve_intent(self, turn, match, binding):
+        """Publish a ready answer to this turn's reader without waking the foreground."""
+        if (not turn.current() or turn.owner is not self.owner or not settings.deliberation_enabled()
+                or binding is not None and binding not in self.resolvers.values()):
+            return None
+        reader = self._choose(turn, match, binding)
+        if reader is not None:
+            self._projection = turn, reader
+        return reader
+
+    def _choose(self, turn, match, resolved_by):
+        from .review_input import render
+        issue = match.issue if isinstance(match, Question) else match
         if isinstance(match, Question) and not match.advice:
             return self._facts_reader(turn, issue, resolved_by)
         self._interrupt_marker = None
         item = self.offer(issue, source="expression")
-        self._clear(keep=item)
         if item is None:
             return None
         if resolved_by is not None:
@@ -498,6 +568,7 @@ class Reviews:
                 self._drop(item)
 
     def interrupt(self):
+        self._projection = None
         # A readable transcript claims its subject in the deferred prepare.
         # A bare interrupt or a native observation has no such opportunity.
         if not self._reviews and self._subject is None:
@@ -514,6 +585,7 @@ class Reviews:
 
     def revoke(self):
         self._closed = True
+        self._projection = None
         self.resolvers.clear()
         self._clear()
 
