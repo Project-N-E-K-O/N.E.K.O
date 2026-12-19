@@ -148,7 +148,7 @@ N.E.K.O 默认只保留最近结束的 500 次运行，所有插件加在一起�
 
 不用辅助脚本的话，从 `GET /security/csrf-token` 读出 `csrf_token`，作为 `X-CSRF-Token` 发送。如果返回 `403`，并且响应头里有 `X-CSRF-Failure: token`，就取一个新 token，再试一次。
 
-在普通安装的 N.E.K.O 上，由 N.E.K.O 自己提供的页面不发 token 也能用，因为这时 N.E.K.O 只检查请求从哪里来。公开服务器的管理员可以要求必须带 token。这样的服务器会拒绝不带 token 的页面，返回 `403` 和错误码 `csrf_validation_failed`。错误的 token 在哪里都会被拒绝。
+每次都要发送 token。普通安装的 N.E.K.O 为了让旧页面还能用，`POST /runs` 等几种插件页面常用的请求不带 token 也会接受，但不要依赖这一点。启动、停止或修改插件的请求一定要带 token，公开服务器的管理员也可以要求所有请求都带。这时不带 token 就会返回 `403` 和错误码 `csrf_validation_failed`。错误的 token 在哪里都会被拒绝。
 
 TSX 面板和聊天卡片不用管这个，N.E.K.O 会替它们发送 token。
 
