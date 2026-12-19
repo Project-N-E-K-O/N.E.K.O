@@ -308,3 +308,32 @@ test('switching the words off while she talks leaves the mood bubble', async (t)
     assert.equal(page.writing(), false);
     assert.equal(page.visible(), true);
 });
+
+/* ---------- 摆在哪 ---------- */
+
+test('the bubble steps aside for the buttons beside her, outwards first', async (t) => {
+    const page = await ready(t);
+    const buttons = page.w.document.createElement('div');
+    buttons.id = 'live2d-floating-buttons';
+    let box = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    buttons.getBoundingClientRect = () => box;
+    page.w.document.body.append(buttons);
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: TWO });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    await page.clock.run(600);
+    const words = page.w.document.querySelector('.avatar-speech-words');
+    const shift = () => words.style.translate.split(' ').map(parseFloat);
+    assert.deepEqual(shift().map((v) => v || 0), [0, 0]);
+    const bubble = page.bubble();
+    const side = bubble.dataset.side;
+    const frame = { left: parseFloat(bubble.style.left), top: parseFloat(bubble.style.top), width: parseFloat(bubble.style.getPropertyValue('--bubble-width')), height: parseFloat(bubble.style.getPropertyValue('--bubble-height')) };
+    const near = side === 'left' ? frame.left + frame.width - 70 : frame.left;
+    box = { left: near, top: frame.top, right: near + 70, bottom: frame.top + frame.height, width: 70, height: frame.height };
+    await page.clock.run(400);
+    const [x] = shift();
+    assert.ok(side === 'left' ? x <= -70 : x >= 70, `${side} ${words.style.translate}`);
+    buttons.style.display = 'none';
+    await page.clock.run(400);
+    assert.deepEqual(shift().map((v) => v || 0), [0, 0]);
+});

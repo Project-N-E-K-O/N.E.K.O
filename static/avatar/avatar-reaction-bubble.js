@@ -61,6 +61,7 @@
         threeDModelOffsetRatio: -0.16,
         horizontalAnchorOffsetBubbleRatio: 0.13,
         wordsOutsetRatio: 0.12,
+        wordsDodgeEveryMs: 200,
         threeDHorizontalAnchorOffsetBubbleRatio: 0.02,
         accessoryDropBasePx: 0,
         accessoryDropRatio: 1.2,
@@ -486,6 +487,7 @@
     let words = null;
     let wordsDoneTurnId = null;
     let wordsAnnouncedAt = 0;
+    let wordsDodgedAt = 0;
     let wordsChannel = null;
     // 桌面端聊天在别的页面里，它有没有收成球、球在屏幕哪里，由那一页报过来；网页直接看本页的聊天窗
     const chatWindow = { known: false, available: true, minimized: false, screenRect: null };
@@ -564,6 +566,7 @@
     function startWords(turnId, fromMiddle) {
         ensureWords();
         wordsDoneTurnId = null;
+        wordsDodgedAt = 0;
         bubbleEl.classList.add('has-words');
         words.begin(turnId);
         words.setSide(state.side);
@@ -2485,12 +2488,16 @@
         bubbleEl.dataset.side = side;
         if (wordsSize) {
             words.setSide(side);
-            var dodge = dodgeControls(
-                side === 'left' ? roundedX + width - wordsSize.width : roundedX,
-                roundedY + height - wordsSize.height,
-                wordsSize.width, wordsSize.height, side, viewportWidth
-            );
-            words.el.style.translate = Math.round(dodge.x) + 'px ' + Math.round(dodge.y) + 'px';
+            // 跟随循环每一拍都走到这里，圆钮那一列不用跟着每拍都量
+            if (now() - wordsDodgedAt >= TIMING.wordsDodgeEveryMs) {
+                wordsDodgedAt = now();
+                var dodge = dodgeControls(
+                    side === 'left' ? roundedX + width - wordsSize.width : roundedX,
+                    roundedY + height - wordsSize.height,
+                    wordsSize.width, wordsSize.height, side, viewportWidth
+                );
+                words.el.style.translate = Math.round(dodge.x) + 'px ' + Math.round(dodge.y) + 'px';
+            }
         }
         if (state.lastRenderX === null || Math.abs(state.lastRenderX - roundedX) >= TIMING.positionSnapPx) {
             bubbleEl.style.left = roundedX + 'px';
