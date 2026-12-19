@@ -450,6 +450,54 @@ async def test_deferred_caption_split_across_native_ids(player, ending, count, o
     assert p.budget.attempts == int(outcome in {"read", "paced"})
 
 
+@pytest.mark.parametrize("case", ["untouched", "extended", "third_copy", "changed", "interrupted", "paced", "abstained"])
+async def test_duration_adjustment_keeps_the_same_native_answer(player, monkeypatch, case):
+    p = player
+
+    async def abstain(**kw):
+        assert kw["before_request"]()
+        p.calls.append(kw["lines"])
+        kw["job"]["caption_outcome"] = "abstained"
+
+    monkeypatch.setattr(caption_reader, "review", abstain)
+    if case == "paced":
+        assert p.budget.spend(context=True)
+    text = "左边。" if case == "abstained" else "左边"
+    answer = dict(p.b, text=text)
+    p.send(0, dict(p.a, text="选哪个"), "resume")
+    p.send(.5, answer)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    previously_sent = int(case == "abstained")
+    assert len(p.calls) == previously_sent
+    end = 1 if case == "untouched" else 1.25
+    p.send(.75, dict(answer, end=end))
+    copy = dict(answer, key="3", start=end, end=end + .5)
+    p.send(end, copy)
+    await asyncio.sleep(0)
+    assert len(p.calls) == previously_sent
+    if case == "third_copy":
+        p.send(end + .125, dict(copy, end=end + .75))
+        copy = dict(copy, key="4", start=end + .75, end=end + 1.25)
+        p.send(copy["start"], copy)
+    elif case == "interrupted":
+        p.host.interrupt()
+    elif case == "changed":
+        copy = dict(copy, text="右边")
+        p.send(end + .25, copy)
+    await asyncio.sleep(0)
+    assert len(p.calls) == previously_sent
+    p.send(copy["end"])
+    await asyncio.sleep(0)
+    p.send(copy["end"] + .125)
+    await asyncio.sleep(0)
+    assert len(p.calls) == int(case not in {"interrupted", "paced"})
+    if p.calls:
+        assert p.calls[0][-1] == copy["text"]
+        assert not p.budget.available(context=True)
+    assert p.budget.attempts == len(p.calls) + int(case == "paced")
+
+
 async def test_edited_fragment_can_qualify_as_one_character_at_its_end(player):
     p = player
     p.release.set()

@@ -231,12 +231,13 @@ def _indices(rows: PlayedRows) -> tuple[int, ...]:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class _Draft:
-    """One unspent native cue, including any version awaiting a fresh observation."""
+class _NativeCue:
+    """One native version owns both its edit eligibility and repeat suppression."""
 
     cue: Cue
     stamp: tuple
     continuation: bool = False
+    status: Literal["pending", "local", "abstained"] = "pending"
     confirm_after: float | None = None
     # A replacement normally needs another visible sample. Only a cancelled,
     # unspent context can yield its opportunity to a highlight at the actual end.
@@ -300,8 +301,7 @@ class CaptionActivity:
         self._observed_through = -1.0
         self._retired_through = -1.0
         self._stamp: tuple | None = None
-        self._draft: _Draft | None = None
-        self._silent: tuple[Cue, tuple] | None = None
+        self._native: _NativeCue | None = None
         self._reaction: Reaction | None = None
         self._task: asyncio.Task | None = None
         self._reading: _Reading | None = None
@@ -321,8 +321,7 @@ class CaptionActivity:
 
     def close(self) -> None:
         self._closed = True
-        self._draft = None
-        self._silent = None
+        self._native = None
         self._retire_fragment()
         self.discard(self._reaction)
         self._media.revoke(self._owner)
@@ -397,8 +396,7 @@ class CaptionActivity:
         ended: bool = False,
     ) -> asyncio.Task | None:
         """Offer a stable cue once. A trusted turn boundary can flag an implicit callback."""
-        draft, self._draft = self._draft, None
-        silent, self._silent = self._silent, None
+        draft, self._native = self._native, None
         self.observe_committed(result)
         if self._closed:
             return None
@@ -412,7 +410,7 @@ class CaptionActivity:
                     previous is not None and self._reading is not None and self._reading.context
                     and self._last != (previous.key, previous.start_s)
                 )
-                self._draft = _Draft(
+                self._native = _NativeCue(
                     result, activity_stamp(self._manager), confirm_after=replacement_at,
                     on_end="highlight" if unspent_context else "none",
                 )
@@ -428,7 +426,8 @@ class CaptionActivity:
         # window. The pending decision belongs to the last physical cue.
         prior = previous or lines[-2]
         continuation = (
-            draft is not None and len(lines) >= 3 and draft.stamp == activity_stamp(self._manager)
+            draft is not None and draft.status != "abstained"
+            and len(lines) >= 3 and draft.stamp == activity_stamp(self._manager)
             # An edit replaces only the answer. Carry forward its original
             # adjacency, never a verdict or an opportunity from an older cue.
             and (draft.cue is prior or (previous is None and draft.continuation and draft.cue is result))
@@ -440,11 +439,11 @@ class CaptionActivity:
             previous is not None and previous.end_s == result.start_s
             and previous.text == result.text and result.end_s is not None
         )
-        repeat = identical and silent == (previous, activity_stamp(self._manager))
-        if repeat:
+        if (identical and draft is not None and draft.cue is previous
+                and draft.status in ("local", "abstained") and draft.stamp == activity_stamp(self._manager)):
             # The previous ID ended without a gap. Its unspent turn belongs
             # to the final fragment, never to the first copy.
-            kind = "deferred" if draft and draft.cue is previous and draft.on_end == "deferred" else None
+            kind = "deferred" if draft.on_end == "deferred" else None
         else:
             kind = _candidate(lines, continuation=continuation)
         if ended and draft is not None and draft.on_end == "highlight" and kind != "highlight":
@@ -460,8 +459,9 @@ class CaptionActivity:
             if result.end_s is not None and self._budget.available() and self._welcome():
                 stamp = activity_stamp(self._manager)
                 defer = kind == "deferred" and self._budget.available(context=True)
-                self._draft = _Draft(result, stamp, continuation, on_end="deferred" if defer else "all")
-                self._silent = (result, stamp)
+                self._native = _NativeCue(
+                    result, stamp, continuation, status="local", on_end="deferred" if defer else "all",
+                )
                 if identical:
                     self._media.mark_continuation(self._owner, result)
             return None
@@ -474,7 +474,7 @@ class CaptionActivity:
         if result.end_s is not None:
             # A native reading stays editable until before_request spends its
             # slot. This also applies when an edit promoted it to a highlight.
-            self._draft = _Draft(result, activity_stamp(self._manager), continuation)
+            self._native = _NativeCue(result, activity_stamp(self._manager), continuation)
         else:
             self._last = (result.key, result.start_s)
         return self._start(_Reading(
@@ -495,34 +495,33 @@ class CaptionActivity:
     def observe_input(self) -> None:
         """Retire even a transient interruption that leaves no transcript."""
         pending = self._task is not None or self._reaction is not None
-        if self._draft is None and self._silent is None and not pending:
+        if self._native is None and not pending:
             return
         stamp = activity_stamp(self._manager) if self._welcome() else None
-        if self._silent is not None and self._silent[-1] != stamp:
-            self._silent = None
-        if self._draft is not None and self._draft.stamp != stamp:
-            self._draft = None
+        if self._native is not None and self._native.stamp != stamp:
+            self._native = None
         if pending and self._stamp is not None and self._stamp != stamp:
             self.withdraw()
 
     def revise_native(self, previous: Cue, cue: Cue, position: float, until_s: float) -> None:
-        """A correction changes only the unspent draft for this playback."""
-        draft = self._draft
+        """Keep timing corrections local to the same version and disposition."""
+        draft = self._native
         if (draft is None or draft.cue is not previous
-                or previous.key != cue.key or previous.start_s != cue.start_s):
-            # Already dispatched, interrupted or a different physical cue.
+                or previous.key != cue.key or previous.start_s != cue.start_s
+                or (draft.status == "abstained" and previous.text != cue.text)):
+            # A spent review can suppress copies but cannot reopen for edits.
             self.withdraw()
             return
         if previous.text != cue.text or draft.confirm_after is not None:
             # New words and pending replacements still need an advancing observation.
-            self._draft = replace(draft, cue=cue, confirm_after=position)
+            self._native = replace(draft, cue=cue, confirm_after=position)
             return
 
         # Same words, revised end. Keep the in-flight preparation and its
         # original wall timeout. Never start a reading just to adjust timing.
-        self._draft = replace(draft, cue=cue)
+        self._native = replace(draft, cue=cue)
         reading, task = self._reading, self._task
-        if (reading is None or reading.cues[-1] is not previous
+        if (draft.status != "pending" or reading is None or reading.cues[-1] is not previous
                 or task is None or task.done() or task.cancelling()):
             return
         revised = (*reading.cues[:-1], cue)
@@ -539,8 +538,8 @@ class CaptionActivity:
 
     def supersede_native(self) -> bool:
         # An unconfirmed version cannot give its turn to a different cue.
-        if self._draft is not None and self._draft.confirm_after is not None:
-            self._draft = None
+        if self._native is not None and self._native.confirm_after is not None:
+            self._native = None
         if self._task is None or self._task.done():
             return False
         owned = not self._task.cancelling() and self._current()
@@ -559,28 +558,28 @@ class CaptionActivity:
                 evidence = self._media.retime_native(self._owner, item.evidence, until_s)
                 if evidence is not item.evidence:
                     self._reaction = replace(item, evidence=evidence)
-        draft = self._draft
+        draft = self._native
         if draft is None or (draft.confirm_after is None and not (ended and draft.on_end == "deferred")):
             return
         if cue is not draft.cue or draft.stamp != activity_stamp(self._manager) or not self._welcome():
             self.withdraw()
             return
         if ended and draft.on_end == "none":
-            self._draft = None
+            self._native = None
             return
         # Only _finished frees the old slot. Reclassify the latest text once
         # the player confirms it, never from a cancellation callback.
         if draft.confirm_after is not None and position <= draft.confirm_after:
             return
         if self._task is not None:
-            self._draft = replace(draft, confirm_after=position)
+            self._native = replace(draft, confirm_after=position)
             return
         self.offer(cue, until_s=until_s, ended=ended)
 
     def withdraw(self) -> None:
         """Cancel obsolete work. Only _finished may release the shared slot."""
         self._retire_fragment()
-        self._stamp = self._draft = self._silent = None
+        self._stamp = self._native = None
         self.discard(self._reaction)
         self._media.dialogue(self._owner)
         if self._task is not None and not self._task.cancelling():
@@ -637,7 +636,7 @@ class CaptionActivity:
             if sent:
                 cue = reading.cues[-1]
                 self._last = (cue.key, cue.start_s)
-                self._draft = None
+                self._native = None
                 stack.callback(self._budget.account, job)
             else:
                 self._budget.suppressed += 1
@@ -679,7 +678,7 @@ class CaptionActivity:
                 if (job.get("caption_outcome") == "abstained" and reading.cues
                         and reading.cues[-1].end_s is not None and current()):
                     last = reading.cues[-1]
-                    self._silent = (last, self._stamp)
+                    self._native = _NativeCue(last, self._stamp, status="abstained")
                 return
             if not current():
                 self._budget.stale_verdicts += 1
