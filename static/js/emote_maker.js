@@ -6902,8 +6902,7 @@
     const TEMPLATE_LIBRARY_API = '/api/emote-maker/library';
     const builtinTemplates = new Map();
     const BUILTIN_LICENSE_KEY = 'neko-emote-maker-builtin-license';
-    // 与 templates/emote_template_license.html 中的许可修订日期同步。
-    const BUILTIN_LICENSE_VERSION = '2026-11-23';
+    const builtinLicenseVersion = $('#builtin-license-revision')?.dateTime;
     let builtinLicenseAcknowledged = hasAcknowledgedBuiltinLicense();
     let builtinLicensePrompt = null;
     let builtinLicenseStartupPending = false;
@@ -6919,8 +6918,9 @@
     }
 
     function hasAcknowledgedBuiltinLicense() {
+        if (!builtinLicenseVersion) return false;
         try {
-            return localStorage.getItem(BUILTIN_LICENSE_KEY) === BUILTIN_LICENSE_VERSION;
+            return localStorage.getItem(BUILTIN_LICENSE_KEY) === builtinLicenseVersion;
         } catch (_) {
             return false;
         }
@@ -6952,7 +6952,7 @@
             const accept = () => {
                 builtinLicenseAcknowledged = true;
                 try {
-                    localStorage.setItem(BUILTIN_LICENSE_KEY, BUILTIN_LICENSE_VERSION);
+                    if (builtinLicenseVersion) localStorage.setItem(BUILTIN_LICENSE_KEY, builtinLicenseVersion);
                 } catch (_) { /* 存储不可用时，本页内的确认仍然有效。 */ }
                 dialog.close();
             };

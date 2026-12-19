@@ -2,6 +2,7 @@
 import io
 import re
 import zipfile
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -204,7 +205,10 @@ def test_previous_license_version_requires_new_acknowledgement(page, running_ser
     page.locator("#builtin-license-acknowledge").click()
     expect(dialog).to_be_hidden()
     version = page.evaluate("localStorage.getItem('neko-emote-maker-builtin-license')")
-    assert version and version != "2025-01-01"
+    revision = dialog.locator("#builtin-license-revision")
+    assert version == revision.get_attribute("datetime") and version != "2025-01-01"
+    saved = date.fromisoformat(version)
+    expect(revision).to_have_text(f"{saved.year}年{saved.month}月{saved.day}日")
 
 
 @pytest.mark.parametrize("method", ["getItem", "setItem"])
