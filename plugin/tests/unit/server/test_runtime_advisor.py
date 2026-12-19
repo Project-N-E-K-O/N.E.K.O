@@ -557,7 +557,7 @@ def test_static_dir_advisories_and_cli_check_integration(tmp_path: Path) -> None
         if sev == "runtime-hint" and "runtime[DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS]" in msg
     ]
     assert len(spawn_hints) == 1
-    assert "(__init__.py:7): asyncio.create_subprocess_exec" in spawn_hints[0]
+    assert "(__init__.py:7): Starting child processes through asyncio" in spawn_hints[0]
 
     # Built-in web_search opted into on_demand must emit 0 spurious static runtime advisories.
     repo_web_search = Path(__file__).resolve().parents[3] / "plugins" / "web_search"

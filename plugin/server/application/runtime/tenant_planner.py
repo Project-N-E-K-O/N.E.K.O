@@ -11,9 +11,9 @@ admission policy:
   (``sys.path`` / ``sys.modules`` / ``os.environ`` writes, ``os.chdir``,
   ``signal.signal``, etc.), dynamic execution blind spots (``exec`` /
   ``eval`` / ``compile`` / ``__import__``), and asyncio child processes
-  (``asyncio.create_subprocess_exec`` / ``create_subprocess_shell``: a shared
-  worker runs the selector event loop on Windows, where both raise
-  ``NotImplementedError``).  Plugins failing any hard gate always run in a
+  (``asyncio.create_subprocess_exec`` / ``create_subprocess_shell`` and the event
+  loop's own ``subprocess_exec`` / ``subprocess_shell``: a shared worker runs the
+  selector event loop on Windows, where all of them raise ``NotImplementedError``).  Plugins failing any hard gate always run in a
   dedicated subprocess.
 - **Trust & reputation gate**: only ``builtin`` plugins and ``market`` plugins
   (whose optional marketplace reputation metadata passes threshold / is not
@@ -80,6 +80,9 @@ _ASYNCIO_SUBPROCESS_TARGETS = frozenset(
     for module in ("asyncio", "asyncio.subprocess")
     for func in _ASYNCIO_SUBPROCESS_FUNCS
 )
+# The same two on an event loop object. The receiver is a run-time value, so the
+# method name alone decides; a false match only costs a process of its own.
+_LOOP_SUBPROCESS_METHODS = frozenset({"subprocess_exec", "subprocess_shell"})
 _MAX_AST_FILES = 200
 _MAX_AST_FILE_BYTES = 1024 * 1024
 _MAX_FINDINGS = 40
@@ -429,6 +432,8 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                 for chain in _bounded_chains(node):
                     if chain in _ASYNCIO_SUBPROCESS_TARGETS:
                         _add("asyncio_subprocess", rel_posix, node.lineno, chain)
+            elif isinstance(node, ast.Attribute) and node.attr in _LOOP_SUBPROCESS_METHODS:
+                _add("asyncio_subprocess", rel_posix, node.lineno, f"loop.{node.attr}")
             elif isinstance(node, ast.Call):
                 chains = _bounded_chains(node.func)
                 if chains:

@@ -334,6 +334,8 @@ def test_repo_builtin_plugins_1b_eligibility_matches_isolation_policy(tmp_path: 
         "from asyncio.subprocess import create_subprocess_exec as spawn\nasync def f():\n    await spawn('ls')\n",
         "from asyncio import *\nasync def f():\n    await create_subprocess_exec('ls')\n",
         "import asyncio\nclass Runner:\n    spawn = staticmethod(asyncio.create_subprocess_exec)\n",
+        "import asyncio\nasync def f(p):\n    await asyncio.get_running_loop().subprocess_exec(p, 'ls')\n",
+        "async def f(loop, p):\n    await loop.subprocess_shell(p, 'ls')\n",
     ],
 )
 def test_asyncio_subprocess_forces_dedicated_process(tmp_path: Path, code: str) -> None:
