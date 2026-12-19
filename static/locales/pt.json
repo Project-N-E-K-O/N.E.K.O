@@ -353,7 +353,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Falha ao limpar a configuração local de personagens. A solicitação de cancelamento ao Steam foi cancelada; resolva o problema e tente novamente.",
         "unsubscribeSteamRequestFailed": "Falha ao enviar solicitação de cancelamento ao Steam: {{error}}",
         "unsubscribeCleanupDetail": "Cartões limpos: {{characterCount}} ({{characters}}); caminhos de memória excluídos: {{memoryPathCount}}",
-        "unsubscribeKeptCharacters": "Ao cancelar a inscrição, os personagens ({{characters}}) e suas memórias foram mantidos. Se necessário, exclua-os manualmente mais tarde.",
+        "unsubscribeKeptCharacters": "Os personagens ({{characters}}) e suas memórias foram mantidos. Para excluí-los, abra a aba “Cartas”, clique em “Excluir cartão” (ícone da lixeira) no cartão correspondente e confirme.",
         "unsubscribeNoAssociation": "Não foi encontrada nenhuma personagem associada a esta inscrição. Apenas a pasta foi excluída; limpe manualmente qualquer memória remanescente.",
         "unsubscribeCleanupErrors": "{{count}} erro(s) durante a limpeza. Primeiro: {{stage}} -> {{error}}",
         "validatingFolderPath": "Validando pasta: {{path}}",

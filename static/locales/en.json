@@ -353,7 +353,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Failed to clean up local character configuration. The Steam unsubscribe request was cancelled; please resolve the issue and retry.",
         "unsubscribeSteamRequestFailed": "Failed to send Steam unsubscribe request: {{error}}",
         "unsubscribeCleanupDetail": "Cleaned {{characterCount}} character card(s) ({{characters}}); deleted {{memoryPathCount}} memory path(s)",
-        "unsubscribeKeptCharacters": "This unsubscribe action kept {{characters}} and their memories. Remove them manually later if needed.",
+        "unsubscribeKeptCharacters": "{{characters}} and their memories were kept. To delete both, open “Cards”, click the character’s “Delete Card” button (trash icon), then confirm.",
         "unsubscribeNoAssociation": "No character associated with this subscription. Only the subscription folder was removed; clean up any leftover memory manually.",
         "unsubscribeCleanupErrors": "{{count}} error(s) during cleanup. First: {{stage}} -> {{error}}",
         "validatingFolderPath": "Validating folder: {{path}}",

@@ -353,7 +353,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Error al limpiar la configuración local del personaje. La solicitud de cancelación de Steam fue cancelada; resuelve el problema e intenta de nuevo.",
         "unsubscribeSteamRequestFailed": "Error al enviar la solicitud de cancelación de Steam: {{error}}",
         "unsubscribeCleanupDetail": "Tarjetas limpiadas: {{characterCount}} ({{characters}}); rutas de memoria eliminadas: {{memoryPathCount}}",
-        "unsubscribeKeptCharacters": "Al cancelar la suscripción se conservaron los personajes ({{characters}}) y sus recuerdos. Si lo deseas, elimínalos manualmente más tarde.",
+        "unsubscribeKeptCharacters": "Se conservaron los personajes ({{characters}}) y sus recuerdos. Para borrarlos, abre «Tarjetas», pulsa «Eliminar tarjeta» (icono de la papelera) en la tarjeta correspondiente y confirma.",
         "unsubscribeNoAssociation": "No se encontró ningún personaje asociado a esta suscripción. Solo se eliminó la carpeta; limpia manualmente cualquier memoria residual.",
         "unsubscribeCleanupErrors": "{{count}} error(es) durante la limpieza. Primero: {{stage}} -> {{error}}",
         "validatingFolderPath": "Carpeta de validación: {{path}}",

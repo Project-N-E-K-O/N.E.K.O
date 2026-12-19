@@ -353,7 +353,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Не удалось очистить локальную конфигурацию персонажей. Запрос на отписку Steam отменён; устраните проблему и повторите попытку.",
         "unsubscribeSteamRequestFailed": "Не удалось отправить запрос на отписку Steam: {{error}}",
         "unsubscribeCleanupDetail": "Очищено карточек персонажей: {{characterCount}} ({{characters}}); удалено путей памяти: {{memoryPathCount}}",
-        "unsubscribeKeptCharacters": "При отмене подписки персонажи ({{characters}}) и их воспоминания сохранены. При необходимости удалите их вручную позже.",
+        "unsubscribeKeptCharacters": "Персонажи ({{characters}}) и их воспоминания сохранены. Чтобы удалить их, на вкладке «Карточки» нажмите «Удалить карточку» (значок корзины) у нужного персонажа и подтвердите удаление.",
         "unsubscribeNoAssociation": "Не найден персонаж, связанный с этой подпиской. Удалена только папка подписки; оставшуюся память очистите вручную.",
         "unsubscribeCleanupErrors": "{{count}} ошибок при очистке. Первая: {{stage}} -> {{error}}",
         "validatingFolderPath": "Проверка папки: {{path}}",

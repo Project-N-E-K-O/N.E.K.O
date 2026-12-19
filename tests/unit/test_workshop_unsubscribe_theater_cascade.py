@@ -8,7 +8,7 @@ import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -704,6 +704,43 @@ async def test_retry_after_steam_unsubscribe_keeps_role_on_disk_across_restart(m
     assert fresh["status"] == "accepted" and replay_calls == [ITEM_ID]
     assert fresh["cleanup_summary"]["cleaned_characters"] == ["Lan"]
     assert "Lan" not in restarted.load_characters()["猫娘"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "initial_state, expected_releases", [(4, 0), (5, 1)],
+    ids=["unsubscribed-before-request", "unsubscribed-during-release"],
+)
+async def test_external_unsubscribe_keeps_characters_without_release_warnings(
+    monkeypatch, tmp_path, initial_state, expected_releases,
+):
+    from main_routers import characters_router
+    import utils.character_memory as character_memory
+
+    config = _Config(tmp_path, {
+        "当前猫娘": "Other",
+        "猫娘": {"Lan": _workshop_character("character_" + "1" * 32), "Other": {}},
+    })
+    unsubscribe, steam_calls = _install_unsubscribe(monkeypatch, config, candidate="Lan")
+    sdk = unsubscribe.get_steamworks()
+    release = characters_router.release_memory_server_character
+    # Steam keeps the installed bit (4) when the subscription bit (1) clears.
+    sdk.Workshop.GetItemState = lambda _item_id: 4 if release.await_count else initial_state
+    monkeypatch.setattr(unsubscribe, "get_steamworks", lambda: sdk)
+    delete_memory = Mock()
+    monkeypatch.setattr(character_memory, "delete_character_memory_storage", delete_memory)
+
+    result = await unsubscribe.unsubscribe_workshop_item(_DummyRequest({"item_id": ITEM_ID}))
+
+    assert result["success"] and result["status"] == "already_unsubscribed"
+    assert release.await_count == expected_releases
+    assert not steam_calls and not config.saved
+    delete_memory.assert_not_called()
+    summary = result["cleanup_summary"]
+    assert summary["release_warnings"] == []
+    assert summary["retained_characters"] == ["Lan"]
+    assert summary["cleaned_characters"] == [] and summary["removed_memory_paths"] == []
 
 
 @pytest.mark.unit

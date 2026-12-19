@@ -842,7 +842,7 @@ function unsubscribeItem(itemId, itemName) {
                 const retained = Array.isArray(summary.retained_characters) ? summary.retained_characters : [];
                 if (retained.length > 0) {
                     const characters = retained.join('、');
-                    const fallback = `本次退订已保留角色「${characters}」及其记忆。如需删除，请稍后手动清理。`;
+                    const fallback = `本次退订已保留角色「${characters}」及其记忆。如需一并删除，请在「角色卡」页点击对应角色的「删除角色卡」（垃圾桶图标）并确认。`;
                     const message = window.t ? window.t('steam.unsubscribeKeptCharacters', {
                         characters, defaultValue: fallback,
                     }) : fallback;

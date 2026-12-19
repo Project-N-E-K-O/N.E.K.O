@@ -353,7 +353,7 @@
         "unsubscribeLocalConfigCleanupFailed": "本地角色配置清理失败，已取消本次 Steam 退订请求，请修复后重试。",
         "unsubscribeSteamRequestFailed": "Steam 退订请求发送失败：{{error}}",
         "unsubscribeCleanupDetail": "已清理角色卡：{{characterCount}} 个（{{characters}}）；已删除记忆路径：{{memoryPathCount}} 条",
-        "unsubscribeKeptCharacters": "本次退订已保留角色「{{characters}}」及其记忆。如需删除，请稍后手动清理。",
+        "unsubscribeKeptCharacters": "本次退订已保留角色「{{characters}}」及其记忆。如需一并删除，请在「角色卡」页点击对应角色的「删除角色卡」（垃圾桶图标）并确认。",
         "unsubscribeNoAssociation": "未找到与此订阅关联的角色，仅删除了订阅文件夹；若有残留记忆请手动处理",
         "unsubscribeCleanupErrors": "清理过程出现 {{count}} 个错误，首个：{{stage}} -> {{error}}",
         "validatingFolderPath": "正在验证文件夹: {{path}}",

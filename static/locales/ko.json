@@ -353,7 +353,7 @@
         "unsubscribeLocalConfigCleanupFailed": "로컬 캐릭터 설정 정리에 실패했습니다. Steam 구독 취소 요청이 취소되었습니다. 문제를 해결한 후 다시 시도해 주세요.",
         "unsubscribeSteamRequestFailed": "Steam 구독 취소 요청 전송 실패: {{error}}",
         "unsubscribeCleanupDetail": "캐릭터 카드 {{characterCount}}개 정리됨 ({{characters}}); 기억 경로 {{memoryPathCount}}개 삭제됨",
-        "unsubscribeKeptCharacters": "구독 취소 시 캐릭터 «{{characters}}» 및 해당 기억을 유지했습니다. 필요한 경우 나중에 직접 삭제하세요.",
+        "unsubscribeKeptCharacters": "구독 취소 시 캐릭터 «{{characters}}» 및 해당 기억을 유지했습니다. 둘 다 삭제하려면 ‘캐릭터 카드’ 탭에서 해당 캐릭터의 ‘카드 삭제’(휴지통 아이콘)를 누르고 확인하세요.",
         "unsubscribeNoAssociation": "이 구독과 연결된 캐릭터를 찾을 수 없습니다. 구독 폴더만 삭제되었습니다. 남은 기억은 수동으로 처리해 주세요.",
         "unsubscribeCleanupErrors": "정리 중 {{count}}개의 오류 발생. 첫 번째: {{stage}} -> {{error}}",
         "validatingFolderPath": "폴더 확인 중: {{path}}",
