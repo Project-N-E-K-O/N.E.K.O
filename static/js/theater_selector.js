@@ -41,6 +41,7 @@
     var modalCloseToken = 0;
     var modalQueue = [];
     var feedbackClearTimer = 0;
+    // 只在新反馈文本真正发布时推进；清空提示不算发布了新反馈。
     var feedbackEpoch = 0;
 
     function prefersReducedMotion() {
@@ -123,9 +124,9 @@
     function setFeedback(text, isError) {
         var node = $('theater-inline-feedback');
         if (!node) return;
-        feedbackEpoch += 1;
         if (feedbackClearTimer) { window.clearTimeout(feedbackClearTimer); feedbackClearTimer = 0; }
         if (text) {
+            feedbackEpoch += 1;
             node.dataset.tone = isError ? 'error' : 'info';
             node.textContent = text;
             node.hidden = false;
@@ -1064,10 +1065,6 @@
     // selectStory 的首次详情档案读取失败会留下可清除的档案列表错误；之后的补读或收藏刷新成功时，
     // 只在错误仍对应当前详情、进度状态已确认且反馈未被其他消息替换时清除，不误清进度读取错误。
     var archiveListError = null;
-    // 记录“补读成功清掉哪一条档案列表错误”及清除后的反馈世代；仅看 archiveListError === null
-    // 无法区分补读清除与选剧等流程直接清空，也可能在后续新错误提示出现后误放行旧提示。
-    var clearedArchiveListError = null;
-    var clearedArchiveListErrorFeedbackEpoch = -1;
     function loadMemoryArchives(storyId, expectedCharacterEpoch, requestSource) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
@@ -1120,11 +1117,8 @@
                 && archiveListError.feedbackEpoch === feedbackEpoch
                 && state.storyId === storyId
                 && loadCharacterEpoch === characterEpoch) {
-                var clearedError = archiveListError;
                 archiveListError = null;
                 setFeedback('');
-                clearedArchiveListError = clearedError;
-                clearedArchiveListErrorFeedbackEpoch = feedbackEpoch;
                 setStatus('theater.ready', '就绪');
             }
             return true;
@@ -2245,7 +2239,7 @@
             try {
                 return await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt') === true;
             } catch (_) {
-                // 补读失败同样只归属发起时的反馈：若期间已有更新的提示（例如开演失败），不得改写它。
+                // 补读失败同样只归属发起时的反馈：清空提示不推进世代，若期间已有新的可见提示（例如开演失败），不得改写它。
                 if (promptScopeMatches() && !state.sessionStatusUnknown && feedbackEpoch === feedbackOwnerEpoch) {
                     showArchiveListLoadError();
                 }
@@ -2255,17 +2249,10 @@
         function recoverPublishedArchivesAfterDecision() {
             if (!promptScopeMatches()) return;
             var decisionFeedbackEpoch = feedbackEpoch;
-            var decisionArchiveListError = archiveListError;
             settlePublishedArchiveList(publishedArchiveRequestEpoch, decisionFeedbackEpoch).then(function (loaded) {
                 if (!loaded || !promptScopeMatches() || state.sessionLoading || state.sessionStatusUnknown) return;
-                // 后台补读期间玩家可能已经看到新的反馈；仅允许补读自行清除同一条档案列表错误、
-                // 且清除后未再出现任何新反馈时，接续显示“较新演绎尚未核对”。
-                var clearedDecisionError = Boolean(
-                    decisionArchiveListError
-                    && clearedArchiveListError === decisionArchiveListError
-                    && feedbackEpoch === clearedArchiveListErrorFeedbackEpoch
-                );
-                if (feedbackEpoch !== decisionFeedbackEpoch && !clearedDecisionError) return;
+                // 后台补读期间玩家可能已经看到新的反馈；清空提示不推进世代，只有真正的新反馈才阻止接续提示。
+                if (feedbackEpoch !== decisionFeedbackEpoch) return;
                 setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
             }).catch(function () {
                 // settlePublishedArchiveList handles its request failures and reports them through archiveListError.
@@ -2301,7 +2288,7 @@
             if (active.archive_status === 'skipped') return 'skipped';
             return 'unknown';
         }
-        async function announceDecidedSaved() {
+        async function announceDecidedSaved(feedbackOwnerEpoch) {
             if (!promptScopeMatches()) return;
             try {
                 var refreshed = await loadMemoryArchives(receipt.story_id, promptCharacterEpoch, 'receipt');
@@ -2309,18 +2296,23 @@
             } catch (_) {
                 // The archive itself is already confirmed saved; a list refresh outage
                 // must not turn into a failed end/save prompt or discard that result.
-                if (promptScopeMatches()) {
+                if (promptScopeMatches() && feedbackEpoch === feedbackOwnerEpoch) {
                     setFeedback(t('theater.memorySavedArchivesRefreshFailed', '本次演绎已记下，但档案列表刷新失败，请重试读取。'), true);
                 }
                 return;
             }
-            if (promptScopeMatches()) setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+            if (promptScopeMatches() && feedbackEpoch === feedbackOwnerEpoch) {
+                setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+            }
         }
         async function finishDecidedReceipt(showSaved) {
             if (state.pendingEnd === receipt) state.pendingEnd = null;
             renderActions();
             if (promptModalOwned()) hideModal();
-            if (showSaved) await announceDecidedSaved();
+            if (showSaved) {
+                var savedFeedbackEpoch = feedbackEpoch;
+                await announceDecidedSaved(savedFeedbackEpoch);
+            }
         }
         try {
             while (state.pendingEnd === receipt) {
