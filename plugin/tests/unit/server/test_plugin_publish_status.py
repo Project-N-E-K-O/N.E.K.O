@@ -55,7 +55,8 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
         detached=False,
         dirty_paths=("notes.txt",),
     )
-    local = publish_status.LocalStatus(tmp_path, "demo", "0.1.0", state, {}, "demo-0.1.0.neko-plugin")
+    local = publish_status.LocalStatus(tmp_path, "demo", "0.1.0", state, {}, "demo-0.2.0.neko-plugin")
+    monkeypatch.setattr(publish_status, "published_package_name", lambda _local: "demo-0.1.0.neko-plugin")
     monkeypatch.setattr(publish_status, "read_local_status", lambda _id: local)
     calls = []
 
@@ -102,10 +103,10 @@ def test_a_release_keeps_the_package_name_its_own_tag_set(monkeypatch, tmp_path)
     record = store.ProjectRecord("p1", tmp_path, "2026-11-05T00:00:00+00:00")
     monkeypatch.setattr(store, "list_records", lambda: [record])
 
-    # Not tagged yet: the file being prepared names the next Release.
+    # No such tag here: a Release made from another clone may use another name.
     local = publish_status.read_local_status("p1")
     assert local.package_name == "demo-0.1.0.neko-plugin"
-    assert publish_status.published_package_name(local) == "demo-0.1.0.neko-plugin"
+    assert publish_status.published_package_name(local) is None
 
     git("tag", "v0.1.0")
     write_workflow("demo-0.2.0.neko-plugin")

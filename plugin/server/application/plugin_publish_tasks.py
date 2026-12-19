@@ -128,7 +128,7 @@ class _Gate(NamedTuple):
     repository: str
     head: str | None
     tag: str
-    # The package's file name in the Release of ``tag``; None when it cannot be read.
+    # See published_package_name.
     package_name: str | None
 
 

@@ -53,7 +53,7 @@ def missing_release_assets(payload: object, plugin_id: str, package_name: str | 
     """Names of the standard Release files that cannot be downloaded yet.
 
     ``package_name`` is the package's file name as release.yml sets it. None
-    means release.yml does not tell: any package then counts, as the Release
+    means that name is not known: any package then counts, as the Release
     workflow uploads exactly one.
     """
     assets = payload.get("assets") if isinstance(payload, dict) else None

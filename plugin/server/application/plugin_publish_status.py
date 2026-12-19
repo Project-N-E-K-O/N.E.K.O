@@ -171,24 +171,24 @@ def read_local_status(project_id: str) -> LocalStatus:
 
 
 def published_package_name(local: LocalStatus) -> str | None:
-    """The package's file name in Release ``v<version>``; None when it cannot be read.
+    """The package's file name in Release ``v<version>``; None when it is not known here.
 
-    GitHub built an existing tag from the release.yml at that tag, whatever
-    the working tree says now.
+    GitHub built the Release from the release.yml at its tag, so the working
+    tree never answers this: the Release may come from another clone, and the
+    file may have changed since.
     """
     from plugin.neko_plugin_cli.repo_action_migration import (
         RELEASE_WORKFLOW_PATH,
         release_package_name,
     )
 
-    tag = local.repository.tag
-    if local.repository.tag_exists:
-        workflow = git_output(
-            local.source_dir, "show", f"refs/tags/{tag}:{RELEASE_WORKFLOW_PATH.as_posix()}"
-        )
-        if workflow is not None:
-            return release_package_name(workflow, local.plugin_id)
-    return local.package_name
+    state = local.repository
+    if not state.tag_exists:
+        return None
+    workflow = git_output(
+        local.source_dir, "show", f"refs/tags/{state.tag}:{RELEASE_WORKFLOW_PATH.as_posix()}"
+    )
+    return None if workflow is None else release_package_name(workflow, local.plugin_id)
 
 
 def _json_object(response) -> dict[str, object]:
