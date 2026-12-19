@@ -107,6 +107,10 @@ describe('desktop contract v1', () => {
     expectTypeOf<PetCommand>().toEqualTypeOf<{
       requestId: string;
     } & { kind: keyof typeof surface.petHotkeys; frameToken: string }>();
+    type ComposerScreenshot = Extract<ChatRendererCommand, { kind: 'capture-composer-screenshot' }>;
+    expectTypeOf<ComposerScreenshot>().toEqualTypeOf<{
+      requestId: string;
+    } & { kind: 'capture-composer-screenshot'; frameToken: string; documentId: string }>();
     expect(surface.version).toBe(CHAT_SURFACE_PROTOCOL_VERSION);
     expect(surface.channels.STATE_SNAPSHOT).toBe(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT);
     expect(surface.commands).toEqual([...CHAT_SURFACE_COMMAND_KINDS]);

@@ -877,6 +877,35 @@ def test_toast_window_stellar_contract_across_three_themes(
     assert toast_meta["ringStroke"] and toast_meta["ringStroke"] != "none"
 
 
+@pytest.mark.parametrize("width", [540, 1024])
+def test_niri_status_toast_owns_layout_only_in_the_native_host(page: Page, width: int):
+    _mount_toast_window(page, theme="light")
+    page.set_viewport_size({"width": width, "height": 400})
+    before, native, restored = page.evaluate(
+        """() => {
+            const root = document.documentElement;
+            const toast = document.querySelector('#status-toast');
+            root.style.setProperty('--neko-niri-pet-crop-offset-y', '37');
+            function read() {
+                const s = getComputedStyle(toast);
+                return [s.top, s.right, s.minWidth, s.maxWidth, s.boxSizing,
+                        s.getPropertyValue('--neko-niri-status-layout').trim(),
+                        toast.style.cssText];
+            }
+            const before = read();
+            root.classList.add('neko-niri-status-toast-window-host');
+            const native = read();
+            root.classList.remove('neko-niri-status-toast-window-host');
+            return [before, native, read()];
+        }"""
+    )
+    assert native[:6] == ["20px", "20px", "280px", "500px", "border-box", "1"]
+    assert native[6] == before[6]
+    assert before[:2] == (["47px", "10px"] if width <= 600 else ["57px", "20px"])
+    assert before[5] == ""
+    assert restored == before
+
+
 def test_toast_window_css_uses_design_motion_tokens_without_entry_scaling():
     css = (ROOT / "static" / "css" / "toast_window.css").read_text(encoding="utf-8")
     assert "scale(0.98)" not in css
