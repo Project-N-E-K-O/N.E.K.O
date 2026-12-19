@@ -193,7 +193,7 @@ def test_selector_does_not_publish_stale_story_after_archive_load():
     active_catch = script.index("} catch (_) {", active_await)
     active_failure = script.index("setStatus('theater.failed', '出错了');", active_catch)
     archive_await = script.index(
-        "await loadMemoryArchives(storyId, selectionCharacterEpoch, selectionEpoch);",
+        "await loadMemoryArchives(storyId, selectionCharacterEpoch);",
         selection,
     )
     archive_catch = script.index("} catch (_) {", archive_await)
@@ -766,6 +766,30 @@ def test_cast_controls_stay_outside_the_story_dependent_detail_panel():
         ]
         # A hidden checkbox or wrapping label would leave both controls reachable in the tree yet invisible.
         assert all("hidden" not in item for item in ancestors), control_id
+
+
+def test_inline_feedback_stays_outside_the_story_dependent_detail_panel():
+    """With no story selected, import feedback must stay visible instead of hiding inside the detail panel."""
+
+    rendered = Environment(autoescape=True).from_string(_source("templates/theater.html")).render(
+        request=SimpleNamespace(query_params={}), static_asset_version="test",
+    )
+    parser = _ElementAncestors()
+    parser.feed(rendered)
+    feedback_ancestors = parser.ancestors["theater-inline-feedback"]
+    ancestor_ids = [item.get("id") for item in feedback_ancestors]
+    ancestor_classes = {
+        name
+        for item in feedback_ancestors
+        for name in str(item.get("class") or "").split()
+    }
+    assert "theater-detail-content" not in ancestor_ids
+    assert "theater-detail-placeholder" not in ancestor_ids
+    assert "theater-empty-state" not in ancestor_ids
+    assert "theater-story-detail" in ancestor_classes
+    assert all("hidden" not in item for item in feedback_ancestors)
+    assert "hidden" in parser.attributes["theater-inline-feedback"]
+    assert "hidden" in parser.attributes["theater-detail-content"]
 
 
 def test_selector_title_bar_has_shared_window_controls():

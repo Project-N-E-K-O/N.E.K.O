@@ -773,6 +773,14 @@ min-height:0}
   background: var(--nk-danger-soft);
 }
 
+/* 反馈栏位于详情正文之外，空剧本库隐藏详情内容时也保持可见；宽屏下与详情正文对齐。 */
+.theater-story-detail > .theater-inline-feedback {
+  max-width: 740px;
+  width: calc(100% - var(--nk-s-8) - var(--nk-s-8));
+  margin-top: var(--nk-s-5);
+  margin-inline: auto;
+}
+
 /* 统一剧目设定书页卡：前情提要与双角色对照合在一张完整 .nk-card 内，告别割裂碎盒 */
 .theater-dossier-card {
   margin-bottom: var(--nk-s-5);

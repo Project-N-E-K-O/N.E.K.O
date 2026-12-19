@@ -255,7 +255,8 @@
         var rosterUnavailable = Boolean(state.castEnabled) && (!castRosterLoaded || castRosterReadFailed);
         toggle.disabled = toggleLocked;
         select.disabled = locked || rosterUnavailable;
-        var storyRetryAvailable = storiesReadFailed && !bindingReady();
+        // 重试只重读列表，不依赖绑定是否就绪：导入后列表刷新失败时，已发布的绑定可能仍然有效。
+        var storyRetryAvailable = storiesReadFailed;
         var showCastRetry = castOptionsReadFailed || storyRetryAvailable;
         if (error) error.hidden = !showCastRetry;
         var errorText = $('theater-cast-error-text');
@@ -994,17 +995,20 @@
     var memoryArchivesRequestEpoch = 0;
     var storyArchiveScopeEpoch = 0;
     var lastMemoryArchivesRequest = null;
-    async function loadMemoryArchives(storyId, expectedCharacterEpoch, _legacySelectionEpoch) {
+    async function loadMemoryArchives(storyId, expectedCharacterEpoch) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
             : expectedCharacterEpoch;
         var archiveScopeEpoch = storyArchiveScopeEpoch;
         var archiveRequestEpoch = ++memoryArchivesRequestEpoch;
-        lastMemoryArchivesRequest = {
+        var requestRecord = {
             storyId: storyId,
             characterEpoch: loadCharacterEpoch,
-            selectionEpoch: _legacySelectionEpoch
+            archiveScopeEpoch: archiveScopeEpoch,
+            requestEpoch: archiveRequestEpoch,
+            failed: false
         };
+        lastMemoryArchivesRequest = requestRecord;
         var result;
         try {
             result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId) + castQuery('&'));
@@ -1015,6 +1019,7 @@
                 || state.storyId !== storyId
                 || loadCharacterEpoch !== characterEpoch
             ) return;
+            requestRecord.failed = true;
             throw error;
         }
         if (
@@ -1024,7 +1029,10 @@
             || loadCharacterEpoch !== characterEpoch
         ) return;
         // 后端读取失败不能伪装成空归档；交给 selectStory 的错误链路显示可重试反馈。
-        if (!result.ok || !Array.isArray(result.archives)) throw new Error('archive_list_load_failed');
+        if (!result.ok || !Array.isArray(result.archives)) {
+            requestRecord.failed = true;
+            throw new Error('archive_list_load_failed');
+        }
         state.archives = result.archives;
         var detailEl = $('theater-detail-content');
         if (!detailEl || !detailEl.classList || !detailEl.classList.contains('is-leaving')) {
@@ -1379,7 +1387,7 @@
                 }
                 syncStoryUrl(storyId);
                 try {
-                    await loadMemoryArchives(storyId, selectionCharacterEpoch, selectionEpoch);
+                    await loadMemoryArchives(storyId, selectionCharacterEpoch);
                 } catch (_) {
                     // 记忆列表同属详情快照；请求失败时结束 loading 状态并保留当前可重试选择。
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
@@ -2183,13 +2191,15 @@
                             // 仅清理已发布的旧回执；较新演绎的读取错误/未知锁保持原样，档案列表按需静默刷新。
                             await finishDecidedReceipt(false);
                             if (promptScopeMatches()) {
-                                // 当前选剧已按同一故事/角色/选剧世代发出档案请求（在途或已完成）时，交给它完成并采用结果；
-                                // 只有较新进度读取失败、没有发出档案请求时才在这里补读，且不得覆盖较新的错误提示。
+                                // 当前详情已按同一故事/角色/档案作用域发出且仍有效（在途或已成功）的档案请求时，
+                                // 交给它完成并采用结果；只有当前详情的档案读取失败或尚未发出时才这里补读，且不得覆盖较新的错误提示。
                                 var currentSelectionArchiveRequested = Boolean(
                                     lastMemoryArchivesRequest
+                                    && lastMemoryArchivesRequest.failed !== true
                                     && lastMemoryArchivesRequest.storyId === receipt.story_id
                                     && lastMemoryArchivesRequest.characterEpoch === promptCharacterEpoch
-                                    && lastMemoryArchivesRequest.selectionEpoch === storySelectionEpoch
+                                    && lastMemoryArchivesRequest.archiveScopeEpoch === storyArchiveScopeEpoch
+                                    && lastMemoryArchivesRequest.requestEpoch === memoryArchivesRequestEpoch
                                 );
                                 if (!currentSelectionArchiveRequested) {
                                     try {
@@ -2767,7 +2777,7 @@
                 });
                 return;
             }
-            if (storiesReadFailed && !bindingReady()) {
+            if (storiesReadFailed) {
                 retryStoryListLoad().catch(function () {
                     setStatus('theater.failed', '出错了');
                     setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
