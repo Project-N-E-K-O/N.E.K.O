@@ -1626,10 +1626,11 @@ _ENDINGS = {
 def test_a_rerun_safe_script_the_runner_held_past_its_deadline_is_rerun(monkeypatch, tmp_path, ending, check):
     """#5050: frozen for over 10s, a 0.2s script then finished, and was red for being late."""
     results = _recording(monkeypatch)
-    result = run_node_script(
-        _node_or_skip(), _held_once(tmp_path, _ENDINGS[ending]),
-        timeout=2, rerun_safe=True, capture_output=True, check=check,
-    )
+    with pytest.warns(RuntimeWarning, match=r"after \d+\.\ds \(exit 87\) and is being re-run once"):
+        result = run_node_script(
+            _node_or_skip(), _held_once(tmp_path, _ENDINGS[ending]),
+            timeout=2, rerun_safe=True, capture_output=True, check=check,
+        )
     assert [r.returncode for r in results] == [node_harness._WATCHDOG_EXIT_CODE, 0], results[0].stderr
     assert result.stdout == "done"
 
@@ -1646,7 +1647,8 @@ def test_a_script_that_is_late_every_time_stays_red(monkeypatch):
     """A script that is too slow itself gets the one re-run and fails as before."""
     results = _recording(monkeypatch)
     script = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);"
-    result = run_node_script(_node_or_skip(), script, timeout=0.5, rerun_safe=True, capture_output=True)
+    with pytest.warns(RuntimeWarning, match="re-run once"):
+        result = run_node_script(_node_or_skip(), script, timeout=0.5, rerun_safe=True, capture_output=True)
     assert len(results) == 1 + node_harness._STARTED_RERUNS
     assert result.returncode == node_harness._WATCHDOG_EXIT_CODE
     assert "still running" in result.stderr
@@ -1660,6 +1662,30 @@ def test_a_rerun_safe_script_that_never_settles_is_not_rerun(monkeypatch):
     )
     assert len(results) == 1
     assert result.returncode == node_harness._WATCHDOG_EXIT_CODE
+    assert "pending work" in result.stderr
+
+
+def test_a_slow_marker_write_does_not_make_a_leaked_timer_look_late(monkeypatch, tmp_path):
+    """The marker is written before the watchdog is armed, so its stall delays both."""
+    slow_write = tmp_path / "slow-write.cjs"
+    # NODE_OPTIONS preloads come first, so the guard takes this writeFileSync.
+    slow_write.write_text(
+        "const fs = require('node:fs');\n"
+        "const write = fs.writeFileSync;\n"
+        "fs.writeFileSync = (...args) => {\n"
+        "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1800);\n"
+        "  process.stdout.write('held');\n"
+        "  return write(...args);\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    results = _recording(monkeypatch)
+    result = run_node_script(
+        _node_or_skip(), "setInterval(() => {}, 50);", timeout=1, rerun_safe=True, capture_output=True,
+        env={**os.environ, "NODE_OPTIONS": f'--require "{slow_write.as_posix()}"'},
+    )
+    assert [r.returncode for r in results] == [node_harness._WATCHDOG_EXIT_CODE]
+    assert result.stdout == "held"
     assert "pending work" in result.stderr
 
 

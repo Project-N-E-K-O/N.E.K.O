@@ -161,6 +161,7 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 
 
 # Script deadline for callers that pass no ``timeout`` of their own.  Their
@@ -530,9 +531,13 @@ if (deadlineMs > 0) {
       // watchdog is never itself the reason node stays up: with nothing else
       // holding the loop, node exits first and the hook above does the
       // checking.
+      //
+      // Lateness counts from here, not from startedAt: a marker write that
+      // stalled delays the timer too, and must not make a leak look late.
+      const armedAt = millisNow();
       const deadline = armTimer(function () {
         watchdogFired = true;
-        if (millisNow() - startedAt - deadlineMs > LATE_WATCHDOG_MS) noteLate();
+        if (millisNow() - armedAt - deadlineMs > LATE_WATCHDOG_MS) noteLate();
         diagnose('the script still had pending work');
         exitNow(EXIT_CODE);
       }, deadlineMs);
@@ -770,7 +775,7 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
     the runner stalled the synchronous file reads or compilation at the top.
     A stall that ended before the ceiling, so that the script finished late or
     the watchdog ran late, counts as the same stall (see ``_finished_late``).
-    The re-run's outcome stands, whatever it is.
+    The re-run's outcome stands, whatever it is, and a warning records it.
 
     ``next_attempt`` is called per attempt so a caller that stages a temp file
     gets a fresh one, rather than a second attempt inheriting whatever state
@@ -780,6 +785,7 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
     attempts_started = []
     for attempt in range(1, _SPAWN_ATTEMPTS + 1):
         argv, run_kwargs, marker = next_attempt()
+        began = time.monotonic()
         try:
             try:
                 result = _run_subprocess(argv, **run_kwargs)
@@ -791,6 +797,7 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
                 late = result
                 if not _finished_late(marker, result.returncode):
                     return result
+            elapsed = time.monotonic() - began
             if (
                 not rerun_safe
                 or attempt == _SPAWN_ATTEMPTS
@@ -801,6 +808,14 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
                 return late
             attempts.append(late)
             attempts_started.append(True)
+            # pytest lists warnings for passing tests too, so a script that is
+            # slow in itself and only scrapes through on its re-run shows up.
+            warnings.warn(
+                f"node_harness: the script passed its deadline after {elapsed:.1f}s "
+                f"(exit {late.returncode}) and is being re-run once",
+                RuntimeWarning,
+                stacklevel=3,
+            )
         except subprocess.TimeoutExpired as exc:
             attempts.append(exc)
             started = _script_started(marker)
