@@ -55,7 +55,7 @@
                     new AbortController().signal, 3000);
             }
             onReady?.();
-            return await run(steps, t('sections.chat'), resume);
+            return await run(steps, t('sections.chat'), { ...resume, greets: true });
         } finally {
             await restore?.();
         }

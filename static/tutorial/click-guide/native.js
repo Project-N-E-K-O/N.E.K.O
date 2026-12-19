@@ -46,7 +46,8 @@
                 if (frame?.step !== value.step) nativeAvailability = null;
                 frame = { ...value, dark: document.documentElement.dataset.theme === 'dark'
                     || document.documentElement.classList.contains('dark'),
-                    cardBackgroundUrl: new URL('/static/assets/tutorial/click-guide/card-background.png', root.location.href).href,
+                    // 桌面壳自己画这张卡片，老版本会拿这个地址当底图；那张图太花，已经不用了，传空就只剩纯色底
+                    cardBackgroundUrl: '',
                     cursorUrl: new URL('/static/assets/tutorial/ghost-cursor/default-ghost-cursor.png', root.location.href).href,
                     clickCursorUrl: new URL('/static/assets/tutorial/ghost-cursor/click-ghost-cursor.png', root.location.href).href,
                     rect: value.rect && { ...value.rect,

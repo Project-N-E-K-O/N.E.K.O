@@ -4,7 +4,7 @@
     api.createRunId = prefix => prefix + (typeof root.crypto?.randomUUID === 'function'
         ? root.crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
     api.createRunner = function ({ steps, labels, onEnd, onStep, presentation,
-        startIndex = 0, initialHistory = [], initialSkipped = [], backAtStart = false }) {
+        startIndex = 0, initialHistory = [], initialSkipped = [], backAtStart = false, greets = false }) {
         let index = -1;
         const history = [...initialHistory];
         const skippedIndices = new Set(initialSkipped);
@@ -35,31 +35,47 @@
         const highlight = api.createHighlight(layer);
         const secondaryHighlight = api.createHighlight(layer);
         const card = document.createElement('section');
-        card.className = 'click-guide-card';
+        card.className = 'click-guide-card nk-popup nk-popup--sm nk-glass--sky';
         card.setAttribute('role', 'dialog');
         card.setAttribute('aria-label', labels.tour);
         card.tabIndex = -1;
-        const progress = document.createElement('div');
+        const head = document.createElement('header');
+        head.className = 'nk-popup__head';
+        const star = document.createElement('i');
+        star.className = 'nk-star nk-star--mark';
+        star.setAttribute('aria-hidden', 'true');
+        const progress = document.createElement('span');
         progress.className = 'click-guide-progress';
+        // 分组名只念给读屏听：标题已经说了在讲哪一块，画出来是重复的
+        const section = document.createElement('span');
+        section.className = 'click-guide-section';
+        const count = document.createElement('span');
+        progress.append(section, count);
         const title = document.createElement('h2');
+        title.className = 'nk-popup__title';
+        const content = document.createElement('div');
+        content.className = 'nk-card nk-popup__body';
         const body = document.createElement('p');
         const status = document.createElement('p');
         status.className = 'click-guide-status';
         status.setAttribute('aria-live', 'polite');
         const actions = document.createElement('div');
-        actions.className = 'click-guide-actions';
+        actions.className = 'click-guide-actions nk-popup__foot';
         const skip = document.createElement('button');
         skip.type = 'button';
+        skip.className = 'nk-btn nk-btn--ghost nk-btn--sm click-guide-skip';
         skip.textContent = labels.skip;
         const back = document.createElement('button');
         back.type = 'button';
-        back.className = 'click-guide-back';
+        back.className = 'nk-btn nk-btn--secondary nk-btn--sm click-guide-back';
         back.textContent = labels.back || 'Back';
         const next = document.createElement('button');
         next.type = 'button';
-        next.className = 'click-guide-next';
+        next.className = 'nk-btn nk-btn--primary nk-btn--sm click-guide-next';
         actions.append(skip, back, next);
-        card.append(progress, title, body, status, actions);
+        head.append(star, title, progress);
+        content.append(body, status);
+        card.append(head, content, actions);
         layer.append(card);
 
         async function cleanupStep() {
@@ -251,8 +267,8 @@
             nativeFallbackEligible = nativeFallbackShown = false;
             controller = new AbortController();
             const signal = controller.signal;
-            progress.textContent = (labels.section ? labels.section + ' · ' : '')
-                + `${index + 1 - [...skippedIndices].filter(skipped => skipped <= index).length} / ${steps.length - skippedIndices.size}`;
+            section.textContent = labels.section ? labels.section + ' · ' : '';
+            count.textContent = `${index + 1 - [...skippedIndices].filter(skipped => skipped <= index).length} / ${steps.length - skippedIndices.size}`;
             title.textContent = step.title;
             body.textContent = typeof step.body === 'function' ? step.body() : step.body;
             status.textContent = '';
@@ -356,6 +372,10 @@
                         top = (cardAvoid.top + cardAvoid.bottom - height) / 2;
                     }
                 }
+                // 开头那一步她趴在卡片上沿；头顶没地方、或者会盖住要点的东西时就不出来
+                const greeting = greets && index === 0;
+                card.classList.toggle('has-lean', greeting && top >= 100
+                    && (!rect || top + height <= rect.top || x >= rect.right || x + width <= rect.left));
                 card.style.left = Math.max(12, Math.min(root.innerWidth - width - 12, x)) + 'px';
                 card.style.top = Math.max(12, Math.min(root.innerHeight - height - 12, top)) + 'px';
                 next.disabled = !readinessFailed && (display.requireInput === true
