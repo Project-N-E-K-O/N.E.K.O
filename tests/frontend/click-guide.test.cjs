@@ -2004,6 +2004,22 @@ test('failed chat preparation falls back for this session and retries the same c
     ctx.dom.window.close();
 });
 
+test('the choice card shows her only when there is room above it', async () => {
+    const { dom, doc } = setup();
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/reactivation.js'), 'utf8'));
+    let top = 240;
+    dom.window.HTMLElement.prototype.getBoundingClientRect = () => ({ top });
+    const choice = dom.window.NekoTutorialReactivation.open(async () => {});
+    const card = doc.querySelector('.click-guide-choice > .click-guide-card');
+    assert.ok(card.classList.contains('has-lean'));
+    top = 60;
+    dom.window.dispatchEvent(new dom.window.Event('resize'));
+    assert.equal(card.classList.contains('has-lean'), false);
+    doc.querySelector('.click-guide-skip').click();
+    assert.equal(await choice, null);
+    dom.window.close();
+});
+
 test('memory reactivation save failure keeps retry and cancel available', async () => {
     const ctx = startup({ choice: null, pending: false });
     ctx.dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/reactivation.js'), 'utf8'));
