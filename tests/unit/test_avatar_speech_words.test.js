@@ -297,6 +297,22 @@ test('a reply without a voice carries on beside her head when the chat folds, al
     assert.equal(streaming.writing(), true);
 });
 
+test('a reply that trickles in is not skipped ahead of the words that have just arrived', async (t) => {
+    const page = await ready(t, { folded: false, face: false });
+    page.fire('neko-assistant-turn-start', { turnId: 't1' });
+    page.fire('neko-assistant-speech-unavailable', { turnId: 't1' });
+    const first = LONG.slice(0, LONG.indexOf('周六'));
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: first });
+    await page.clock.run(20000);
+    page.fire('neko-compact-caption-update', { turnId: 't1', segmentId: 's1', text: LONG });
+    page.fire('neko-assistant-turn-end', { turnId: 't1' });
+    await page.clock.run(500);
+    page.fold(true);
+    await page.clock.run(200);
+    assert.equal(page.writing(), true, 'not taken for a reply that is long over');
+    assert.ok(page.lines().join('').startsWith('周六'), page.lines().join('/'));
+});
+
 test('an old reply put back by switching characters does not reappear beside her head', async (t) => {
     const page = await ready(t, { folded: false, face: false });
     page.fire('neko-compact-caption-update', { turnId: 'old', segmentId: 's1', text: TWO, __replay: true, isEnded: true, isTurnEnded: true });

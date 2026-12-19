@@ -492,7 +492,8 @@
     // 桌面端聊天在别的页面里，它有没有收成球、球在屏幕哪里，由那一页报过来；网页直接看本页的聊天窗
     const chatWindow = { known: false, available: true, minimized: false, screenRect: null };
     // 这一轮到目前为止的字，聊天条展开着时也记着：说到一半收成球，头边能从一半接着写
-    const spoken = { turnId: null, segments: [], ended: false, at: 0, silent: false, voiced: false, cancelled: false };
+    // walked、walkedAt：没有声音时，按走字的速度走到了第几个字、算到什么时候为止（字是一段一段到的，没到的字走不过去）
+    const spoken = { turnId: null, segments: [], ended: false, silent: false, voiced: false, cancelled: false, walked: 0, walkedAt: 0 };
 
     function isFaceEnabled() {
         return window.avatarReactionBubbleEnabled === true || S.avatarReactionBubbleEnabled === true;
@@ -582,7 +583,8 @@
                 if (spoken.silent) {
                     words.markSilent(turnId);
                 }
-                words.catchUp(now() - spoken.at);
+                walkSpoken();
+                words.catchUp(spoken.walked);
             }
         }
         announceWords('speaking', turnId);
@@ -678,9 +680,11 @@
         }
         if (spoken.turnId !== turnId) {
             Object.assign(spoken, {
-                turnId: turnId, segments: [], ended: false, at: now(), silent: false, voiced: false, cancelled: false
+                turnId: turnId, segments: [], ended: false, silent: false, voiced: false, cancelled: false,
+                walked: 0, walkedAt: now() + (window.NekoSpeechWords ? window.NekoSpeechWords.TIMING.noSpeechDelayMs : 0)
             });
         }
+        walkSpoken();
         // 切回角色、恢复聊天时补发的旧话，已经说完了：不再冒出来
         if (detail.__replay === true && detail.isTurnEnded === true) {
             spoken.cancelled = true;
@@ -705,13 +709,24 @@
             && wordsDoneTurnId !== spoken.turnId && !isGoodbyeActive() && shouldWriteWords();
     }
 
-    // 没有声音的一轮：按走字的速度算她现在「说」到第几个字。还没走完就接着写，走完了就不再冒出来
+    // 把没有声音时走到第几个字算到现在；返回是不是已经到的字都走完了
+    function walkSpoken() {
+        var length = spoken.segments.reduce(function (sum, segment) { return sum + segment.text.length; }, 0);
+        var at = now();
+        if (window.NekoSpeechWords && at > spoken.walkedAt) {
+            var step = (at - spoken.walkedAt) / 1000 * window.NekoSpeechWords.TIMING.maxCharsPerSecond;
+            spoken.walked = Math.min(length, spoken.walked + step);
+            spoken.walkedAt = at;
+        }
+        return spoken.walked >= length;
+    }
+
+    // 没有声音的一轮还没走完就接着写，走完了就不再冒出来
     function resumeSilentWords() {
         if (!canResumeWords() || spoken.voiced) {
             return;
         }
-        var length = spoken.segments.reduce(function (sum, segment) { return sum + segment.text.length; }, 0);
-        if (spoken.ended && now() - spoken.at > window.NekoSpeechWords.silentDuration(length, spoken.silent)) {
+        if (walkSpoken() && spoken.ended) {
             return;
         }
         showThinking(spoken.turnId, true);
@@ -3171,6 +3186,7 @@
             var silentTurnId = normalizeTurnId(event.detail && event.detail.turnId);
             if (!silentTurnId || silentTurnId === spoken.turnId) {
                 spoken.silent = true;
+                spoken.walkedAt = Math.min(spoken.walkedAt, now());
             }
             if (isWriting()) {
                 words.markSilent(silentTurnId);
