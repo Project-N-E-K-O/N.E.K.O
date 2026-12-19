@@ -3541,11 +3541,17 @@ async def forget_numeric_story_memory(request: Request):
             )
 
         async def _forget_story_memory(*, character_lock_held: bool):
-            character_lock = character_config_mutation_lock if character_lock_held else None
+            # Admission and every local mutation (reading the Session, writing the forget
+            # intent, trimming local history) run under the character lock for both paths,
+            # in character-lock -> story-lock order. A character deletion therefore either
+            # completes first (and this request is refused before minting an intent) or waits
+            # and sees the intent in its collected manifest. Only the current-character path
+            # releases the character lock before the potentially slow memory-service calls;
+            # a cast target keeps it across the remote round trips.
+            character_lock = character_config_mutation_lock
             character_lock_active = False
-            if character_lock is not None:
-                await character_lock.__aenter__()
-                character_lock_active = True
+            await character_lock.__aenter__()
+            character_lock_active = True
             try:
                 async with numeric_v2_story_session_guard(
                     _numeric_root(config_manager),
@@ -3596,14 +3602,16 @@ async def forget_numeric_story_memory(request: Request):
                             stored = await runtime.store.forget_history_through_current_revision(
                                 target.session.session_id, through_revision=pending["through_revision"],
                             )
-                if character_lock_active and character_lock is not None and not cast_admitted:
-                    # The held-lock path was chosen while this was a cast target, but under the lock
-                    # the character is the current one. Release the global character lock before the
-                    # network round trips, matching the current-character path so other tabs can
-                    # switch or save while the memory service settles.
+                if character_lock_active and not cast_admitted:
+                    # The admitted binding is the current character: release the global
+                    # character lock before the network round trips so other tabs can switch
+                    # or save while the memory service settles.
                     await character_lock.__aexit__(None, None, None)
                     character_lock_active = False
                     character_lock_held = False
+                elif character_lock_active:
+                    # A non-current cast target keeps the character lock across the request.
+                    character_lock_held = True
                 # Retractions carry the name the queue settled on: the drain itself may have found the
                 # character renamed, and the old name may already belong to a successor.
                 retraction_binding = await _drain_queued_retractions(

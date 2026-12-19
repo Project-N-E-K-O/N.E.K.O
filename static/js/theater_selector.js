@@ -207,6 +207,7 @@
         // 因此控件只在空闲时可用。跨窗口通知带来的候选回执尚未经 /session/active 确认，不锁控件；
         // 选择剧本时只读取并核对，不会用候选内容改写服务端回执。
         var locked = Boolean(state.busy)
+            || !bindingReady()
             || (Boolean(state.pendingEnd) && state.pendingEnd.candidate !== true)
             || Boolean(state.session && state.session.status !== 'ended');
         toggle.disabled = locked;
@@ -250,11 +251,23 @@
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
     var storiesPublishedCastId = null;
     // 仍在途的列表请求各自按哪一版绑定发出，用于保存完成后作废乐观绑定请求。
-    var storiesInFlightCastIds = [];
+    // 每个在途请求保存独立条目，角色切换时整批失效，旧请求晚归也不能清除新请求的记录。
+    var storiesInFlightRequests = [];
     function storiesNeedReloadForConfirmedCharacter() {
         var confirmedId = String(state.castCharacterId || '');
         if (storiesPublishedCastId !== null && String(storiesPublishedCastId) !== confirmedId) return true;
-        return storiesInFlightCastIds.some(function (id) { return String(id || '') !== confirmedId; });
+        return storiesInFlightRequests.some(function (entry) {
+            return String(entry.castId || '') !== confirmedId;
+        });
+    }
+    // 依赖页面绑定的操作（开演、继续、改选角、收藏/遗忘记忆）必须等首次选角读取落地，
+    // 且列表/进度已经按同一个确认绑定提交后才可用。服务端确认关闭或未选择角色时同样算就绪。
+    function bindingReady() {
+        return castOptionsLoaded
+            && Boolean(state.characterId)
+            && storiesPublishedCastId !== null
+            && String(storiesPublishedCastId) === String(state.castCharacterId || '')
+            && !storiesNeedReloadForConfirmedCharacter();
     }
     // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
     async function loadCastOptions() {
@@ -288,7 +301,7 @@
         state.castCharacters = result.characters;
         state.castCharacterId = rememberedId;
         castOptionsLoaded = true;
-        renderCast();
+        renderActions();
         return bindingChanged;
     }
     function castSaveOutcomeMatches(enabled, characterId) {
@@ -325,13 +338,34 @@
                 var retry = await showModal({
                     title: t('theater.castSaveOutcomeUnknownTitle', '无法确认登台角色设置'),
                     body: t('theater.castSaveOutcomeUnknown', '暂时无法确认登台角色设置是否已保存，请重试核对。'),
+                    cancelLabel: t('theater.castSaveExitAndReload', '退出核对并重新读取'),
                     confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
-                    singleAction: true,
                     persistent: true,
                     escapeDisabled: true
                 });
                 if (characterEpoch !== waitEpoch) {
                     epochAtLastWait = waitEpoch;
+                    continue;
+                }
+                if (retry === false) {
+                    // The submitted value may never be reachable (lost POST, or the chosen
+                    // character became the current one so GET announces an empty choice).
+                    // Exit verification only after one successful server read, then reload the
+                    // page binding from that confirmed value instead of keeping busy forever.
+                    setModalBusy(true);
+                    $('theater-modal-body').textContent = t('theater.castSaveChecking', '正在核对登台角色设置...');
+                    var exitAppliedBefore = castOptionsAppliedSeq;
+                    var exitReadEpoch = characterEpoch;
+                    await loadCastOptions();
+                    if (characterEpoch !== exitReadEpoch) {
+                        epochAtLastWait = exitReadEpoch;
+                        continue;
+                    }
+                    if (castOptionsAppliedSeq !== exitAppliedBefore) {
+                        if (modalPersistent && !$('theater-modal').hidden) hideModal();
+                        return 'reloaded';
+                    }
+                    epochAtLastWait = exitReadEpoch;
                     continue;
                 }
                 if (!retry) continue;
@@ -389,6 +423,7 @@
         castOptionsEpoch += 1;
         castSaveInFlight = false;
         var failed = false;
+        var failureText = '';
         var bindingRestored = (submittedEnabled ? submittedCharacterId : '') !== (previousEnabled ? previousCharacterId : '');
         try {
             if (outcome === 'uncertain') {
@@ -399,15 +434,20 @@
                 var verified = castOptionsAppliedSeq !== appliedBefore
                     && castSaveOutcomeMatches(submittedEnabled, submittedCharacterId);
                 if (!verified) {
-                    // 补读失败或读到的仍是旧值：不恢复旧控件、不按乐观绑定读取，保留“结果未确认”直到核对成功。
+                    // 补读失败或读到的仍是旧值：不恢复旧控件、不按乐观绑定读取，保留“结果未确认”直到核对成功，
+                    // 或由玩家明确退出核对并按服务端刚读回的有效设置重载。
                     verified = await verifyCastSaveOutcomeAfterReadFailure(
                         submittedEnabled,
                         submittedCharacterId
                     );
                     if (!verified) return;
+                    if (verified === 'reloaded') bindingRestored = true;
                 }
                 failed = state.castEnabled !== submittedEnabled
                     || String(state.castCharacterId || '') !== submittedCharacterId;
+                if (failed && verified === 'reloaded') {
+                    failureText = t('theater.castSaveOutcomeReset', '登台角色设置未确认，已重新读取服务端设置。');
+                }
             } else {
                 if (outcome === 'rejected') {
                     failed = true;
@@ -442,7 +482,10 @@
         } finally {
             castCharacterReloadDeferred = false;
             // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
-            if (failed) setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
+            if (failed) setFeedback(
+                failureText || t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'),
+                true
+            );
             setBusy(false);
         }
     }
@@ -456,9 +499,9 @@
             ? t(startKey, '重新开始')
             : t(startKey, '开始');
         startButton.setAttribute('data-i18n', startKey);
-        startButton.disabled = loadingSession || memoryOnly || state.busy || !state.storyId || kind === 'active';
+        startButton.disabled = loadingSession || memoryOnly || state.busy || !bindingReady() || !state.storyId || kind === 'active';
         var continueButton = $('theater-continue-btn');
-        continueButton.disabled = loadingSession || state.busy || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
+        continueButton.disabled = loadingSession || state.busy || !bindingReady() || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
         var endButton = $('theater-end-btn');
         endButton.hidden = loadingSession || kind !== 'active';
         endButton.disabled = loadingSession || state.busy || kind !== 'active';
@@ -609,6 +652,9 @@
             detailTransitionEpoch = 0;
             pendingLocaleDetailRender = false;
             lastAnimatedStoryId = '';
+            // Even without a selected script the action buttons and cast controls must
+            // follow the latest binding readiness and character list.
+            renderActions();
             return;
         }
         var currentId = String(story.story_id || '');
@@ -1347,7 +1393,7 @@
         setStatus('theater.failed', '出错了');
     }
     async function startSession(replaceExisting) {
-        if (state.busy || !state.storyId || !state.characterId) return;
+        if (state.busy || !bindingReady() || !state.storyId || !state.characterId) return;
         var startCharacterEpoch = characterEpoch;
         var startCharacterId = state.characterId;
         var startStoryId = state.storyId;
@@ -1420,7 +1466,7 @@
     }
     async function continueSession() {
         var kind = sessionKind();
-        if (state.busy || !state.session || (kind !== 'active' && kind !== 'paused')) return;
+        if (state.busy || !bindingReady() || !state.session || (kind !== 'active' && kind !== 'paused')) return;
         var continueCharacterEpoch = characterEpoch;
         var continueStoryId = state.storyId;
         var continueSessionId = String(state.session.session_id || '');
@@ -1521,7 +1567,7 @@
     // “开始”同时承担首次创建和结束后再次开局；只有后者需要替换确认。
     var restartConfirmPending = false;
     async function beginSession() {
-        if (sessionKind() === 'active') return;
+        if (!bindingReady() || sessionKind() === 'active') return;
         if (sessionKind() === 'new') {
             await startSession(false);
             return;
@@ -1579,7 +1625,7 @@
         finally { setBusy(false); }
     }
     async function toggleArchivePin(archive) {
-        if (state.busy || !archive || !archive.session_id) return;
+        if (state.busy || !bindingReady() || !archive || !archive.session_id) return;
         var pinCharacterEpoch = characterEpoch;
         setBusy(true); setFeedback('');
         try {
@@ -1606,7 +1652,7 @@
         return match ? String(match.name || '') : '';
     }
     async function forgetStoryMemory() {
-        if (!state.storyId || !state.characterId || state.busy) return;
+        if (!state.storyId || !state.characterId || state.busy || !bindingReady()) return;
         var targetStoryId = state.storyId;
         var targetCharacterId = state.characterId;
         var targetCharacterEpoch = characterEpoch;
@@ -1712,10 +1758,10 @@
                 || String(activeReceiptRevision) !== String(receipt.revision)
                 || String(active.end_receipt_id || '') !== String(receipt.end_receipt_id || '')
             ) return 'stale';
+            if (!receipt.archive_request_id && active.archive_request_id) {
+                receipt.archive_request_id = active.archive_request_id;
+            }
             if (active.archive_status === 'written' && active.archive_public_pending === true) {
-                if (!receipt.archive_request_id && active.archive_request_id) {
-                    receipt.archive_request_id = active.archive_request_id;
-                }
                 return 'written-pending';
             }
             if (active.archive_status === 'written') return 'written';
@@ -1724,16 +1770,25 @@
             if (active.archive_status === 'skipped') return 'skipped';
             return 'unknown';
         }
+        async function announceDecidedSaved() {
+            if (!promptScopeMatches()) return;
+            try {
+                await loadMemoryArchives(receipt.story_id, promptCharacterEpoch);
+            } catch (_) {
+                // The archive itself is already confirmed saved; a list refresh outage
+                // must not turn into a failed end/save prompt or discard that result.
+                if (promptScopeMatches()) {
+                    setFeedback(t('theater.memorySavedArchivesRefreshFailed', '本次演绎已记下，但档案列表刷新失败，请重试读取。'), true);
+                }
+                return;
+            }
+            if (promptScopeMatches()) setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+        }
         async function finishDecidedReceipt(showSaved) {
             if (state.pendingEnd === receipt) state.pendingEnd = null;
             renderActions();
             if (promptModalOwned()) hideModal();
-            if (showSaved) {
-                await loadMemoryArchives(receipt.story_id);
-                if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                    setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
-                }
-            }
+            if (showSaved) await announceDecidedSaved();
         }
         try {
             while (state.pendingEnd === receipt) {
@@ -1835,12 +1890,7 @@
                         if (state.pendingEnd !== receipt) return;
                         if (promptModalOwned()) hideModal();
                     }
-                    state.pendingEnd = null;
-                    renderActions();
-                    await loadMemoryArchives(receipt.story_id);
-                    if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                        setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
-                    }
+                    await finishDecidedReceipt(true);
                     return;
                 }
                 if (verifyOnly) {
@@ -1848,7 +1898,9 @@
                     // 玩家可以先「稍后核对」退出，不清本地回执状态也不发送跳过，重新打开剧本后再核对。
                     var retryCheck = await showModal({
                         title: t('theater.memoryOutcomeUnknownTitle', '无法确认记录状态'),
-                        body: t('theater.memoryOutcomeUnknown', '暂时无法确认本次演绎是否已记录，请重试核对。'),
+                        body: receipt.archive_status === 'writing'
+                            ? t('theater.memoryWritingRecoverBody', '上次记录可能中断，重试核对会按原请求重新保存本次演绎。')
+                            : t('theater.memoryOutcomeUnknown', '暂时无法确认本次演绎是否已记录，请重试核对。'),
                         cancelLabel: t('theater.memoryCheckLater', '稍后核对'),
                         confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
                         persistent: true
@@ -1877,6 +1929,63 @@
                     if (verifiedOutcome === 'written') {
                         await finishDecidedReceipt(true);
                         return;
+                    }
+                    if (verifiedOutcome === 'writing') {
+                        // The previous process may have stopped after persisting "writing". The archive
+                        // route accepts the same archive_request_id and serializes same-receipt writes,
+                        // so retrying here either waits for a live write or recovers an interrupted one.
+                        $('theater-modal-body').textContent = t('theater.memoryRecovering', '正在重新保存上次中断的演绎记录...');
+                        setModalBusy(true);
+                        var recoveryResult;
+                        try {
+                            recoveryResult = await requestJson(api.archive, {
+                                method: 'POST',
+                                body: {
+                                    story_id: receipt.story_id,
+                                    session_id: receipt.session_id,
+                                    revision: receipt.revision,
+                                    end_receipt_id: receipt.end_receipt_id,
+                                    archive_request_id: receipt.archive_request_id || createId('theater_archive_')
+                                }
+                            });
+                        } catch (_) {
+                            recoveryResult = { ok: false };
+                        }
+                        if (state.pendingEnd !== receipt || !promptModalOwned()) {
+                            if (promptModalOwned()) hideModal();
+                            return;
+                        }
+                        setModalBusy(false);
+                        if (recoveryResult && recoveryResult.ok === true) {
+                            if (recoveryResult.archive_public_pending === true) {
+                                receipt.public_pending = true;
+                                hideModal();
+                                continue;
+                            }
+                            await finishDecidedReceipt(true);
+                            return;
+                        }
+                        if (recoveryResult && recoveryResult.archive_status === 'written') {
+                            if (recoveryResult.archive_public_pending === true) {
+                                receipt.public_pending = true;
+                                hideModal();
+                                continue;
+                            }
+                            await finishDecidedReceipt(true);
+                            return;
+                        }
+                        if (recoveryResult && recoveryResult.reason === 'numeric_archive_already_skipped') {
+                            await finishDecidedReceipt(false);
+                            return;
+                        }
+                        if (recoveryResult && recoveryResult.archive_status === 'pending') {
+                            verifyOnly = false;
+                            archiveFailed = true;
+                            $('theater-modal-error').hidden = false;
+                            $('theater-modal-error').textContent = t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。');
+                            continue;
+                        }
+                        continue;
                     }
                     if (verifiedOutcome === 'skipped' || verifiedOutcome === 'stale' || verifiedOutcome === 'gone') {
                         await finishDecidedReceipt(false);
@@ -2011,16 +2120,7 @@
                     }
                     return;
                 }
-                if (state.pendingEnd === receipt) state.pendingEnd = null;
-                // 回执已消费：解除选角控件的停用状态，不能等到下一次别的重绘。
-                renderActions();
-                hideModal();
-                if (remember) {
-                    await loadMemoryArchives(receipt.story_id);
-                    if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
-                        setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
-                    }
-                }
+                await finishDecidedReceipt(Boolean(remember));
                 break;
             }
         } finally {
@@ -2062,12 +2162,13 @@
             : expectedCharacterEpoch;
         setStatus('theater.loading', '正在准备舞台...');
         var listCastCharacterId = state.castCharacterId;
-        storiesInFlightCastIds.push(listCastCharacterId);
+        var inFlightEntry = { castId: listCastCharacterId };
+        storiesInFlightRequests.push(inFlightEntry);
         try {
             var result = await requestJson(api.stories + castQuery('?'));
         } finally {
-            var pendingStoryIndex = storiesInFlightCastIds.indexOf(listCastCharacterId);
-            if (pendingStoryIndex >= 0) storiesInFlightCastIds.splice(pendingStoryIndex, 1);
+            var pendingStoryIndex = storiesInFlightRequests.indexOf(inFlightEntry);
+            if (pendingStoryIndex >= 0) storiesInFlightRequests.splice(pendingStoryIndex, 1);
         }
         if (!result.ok || !Array.isArray(result.stories)) throw new Error('stories_failed');
         if (storiesCharacterEpoch !== characterEpoch) return false;
@@ -2118,6 +2219,9 @@
             if (state.busy) pendingEndSelection = state.pendingEnd;
             else selectPendingEnd(state.pendingEnd);
         } else if (message.action === 'catgirl_switched') {
+            // The remembered cast choice depends on the current character; require a fresh
+            // cast-options read before binding-dependent actions become available again.
+            castOptionsLoaded = false;
             if (castSaveVerification) {
                 // 结果待核实时先作废旧角色视图并保留核实状态；新世代核对出确认绑定后再重载，
                 // 不能用尚未确认的乐观绑定先请求列表。
@@ -2136,6 +2240,8 @@
     }
     function invalidateCharacterView() {
         characterEpoch += 1;
+        // 旧角色世代的列表请求已经作废，不能再让它们把新绑定挡在未就绪状态。
+        storiesInFlightRequests.splice(0);
         state.characterId = '';
         state.pendingEnd = null;
         state.session = null;
@@ -2255,6 +2361,9 @@
         // 切剧离场期间先只更新列表语言，详情重绘延后到当前选择提交或取消后执行，避免新剧本标题与旧会话混合渲染。
         window.addEventListener('localechange', function () {
             renderStories();
+            // renderDetail() returns early for an empty story library, so refresh the cast
+            // select independently to keep its "follow current character" option localized.
+            renderCast();
             if (detailTransitionEpoch) {
                 pendingLocaleDetailRender = true;
                 return;

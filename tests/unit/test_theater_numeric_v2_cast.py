@@ -63,6 +63,41 @@ class _RenamableCurrentManager(_ConfigManager):
         }
 
 
+class _FileBackedCastConfigManager(_CastConfigManager):
+    """Cast fixture whose strict reads open a real characters.json file."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.characters_path = root / "characters.json"
+        self.authoritative_calls = 0
+
+    def get_config_path(self, filename: str):
+        if filename == "characters.json":
+            return self.characters_path
+        return self.config_dir / filename
+
+    def write_cards(self, cards: dict, current: str = "测试猫娘") -> None:
+        self.characters_path.write_text(
+            json.dumps({"当前猫娘": current, "猫娘": cards}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def load_characters(self, *, require_authoritative=False) -> dict:
+        if require_authoritative:
+            self.authoritative_calls += 1
+            raise OSError("an unrelated legacy card cannot write its migration back")
+        return super().load_characters(require_authoritative=require_authoritative)
+
+
+def _enable_file_casting(manager: _CastConfigManager) -> None:
+    path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"cast_enabled": True, "cast_character_id": _CAST_ID}),
+        encoding="utf-8",
+    )
+
+
 def _cast_client(tmp_path, monkeypatch):
     manager = _CastConfigManager(tmp_path)
     return manager, _client(tmp_path, monkeypatch, config_manager=manager)
@@ -433,6 +468,66 @@ def test_a_bound_character_card_read_failure_stops_before_generation(tmp_path, m
         assert NumericV2Actor(manager, catgirl_name="新猫娘")._character_profile() == ""
 
 
+def test_a_strict_bound_read_uses_one_file_snapshot_and_ignores_a_reused_old_name(tmp_path):
+    manager = _FileBackedCastConfigManager(tmp_path)
+    manager.write_cards({
+        "测试猫娘": _cast_card("测试猫娘", _CURRENT_ID, "安静而认真。"),
+        "改名猫娘": _cast_card("改名猫娘", _CAST_ID, "文件人设。"),
+        # The turn started under the name "新猫娘"; another card now owns that name.
+        "新猫娘": _cast_card("新猫娘", "character_" + "9" * 32, "继任者人设。"),
+        # An unrelated legacy card without a persisted id would block an authoritative roster migration.
+        "旧卡": {"昵称": "旧卡", "性格": "旧人设。"},
+    })
+    _enable_file_casting(manager)
+    actor = NumericV2Actor(manager, catgirl_name="新猫娘", character_id=_CAST_ID)
+    assert "文件人设" in actor._character_profile()
+    assert "继任者人设" not in actor._character_profile()
+    assert manager.authoritative_calls == 0
+
+
+def test_a_strict_bound_read_opens_the_file_instead_of_using_a_clean_cache(tmp_path, monkeypatch):
+    from services.theater.llm_context import CharacterProfileReadError
+
+    manager = _FileBackedCastConfigManager(tmp_path)
+    manager.write_cards({
+        "测试猫娘": _cast_card("测试猫娘", _CURRENT_ID, "安静而认真。"),
+        "新猫娘": _cast_card("新猫娘", _CAST_ID, "文件人设。"),
+    })
+    _enable_file_casting(manager)
+    # The default loader can still serve its process-cache copy when the file cannot be opened.
+    # Make the name its current character so the ordinary path does not take the cast roster check.
+    manager.current_name = "新猫娘"
+    assert "活泼而坦率" in _load_character_profile(manager, "新猫娘")
+    real_open = open
+
+    def fail_characters_open(file, *args, **kwargs):
+        if Path(file) == manager.characters_path:
+            raise PermissionError("characters.json cannot be opened")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fail_characters_open)
+    with pytest.raises(CharacterProfileReadError, match="character_profile_read_failed"):
+        _load_character_profile(manager, "新猫娘", require_card=True, character_id=_CAST_ID)
+    # The ordinary best-effort path keeps its cached fallback.
+    assert "活泼而坦率" in _load_character_profile(manager, "新猫娘")
+
+
+def test_a_bound_actor_does_not_resolve_its_name_before_the_strict_card_read(tmp_path, monkeypatch):
+    manager = _FileBackedCastConfigManager(tmp_path)
+    manager.write_cards({
+        "测试猫娘": _cast_card("测试猫娘", _CURRENT_ID, "安静而认真。"),
+        "改名猫娘": _cast_card("改名猫娘", _CAST_ID, "文件人设。"),
+    })
+    _enable_file_casting(manager)
+    actor = NumericV2Actor(manager, catgirl_name="新猫娘", character_id=_CAST_ID)
+
+    def unexpected_name_lookup():
+        raise AssertionError("a bound actor must read its card by id, not via a separate name lookup")
+
+    monkeypatch.setattr(actor, "_name_for_character_id", unexpected_name_lookup)
+    assert "文件人设" in actor._character_profile()
+
+
 def test_an_actor_without_a_binding_id_keeps_the_legacy_name_lookup(tmp_path, monkeypatch):
     from services.theater.numeric_v2_actor import NumericV2Actor
 
@@ -529,6 +624,37 @@ def test_forget_holds_the_character_lock_only_for_a_cast_target(tmp_path, monkey
     # memory round trip stays inside character_config_mutation_lock. The current character
     # keeps the released-lock path.
     assert observed == [True, False]
+
+
+def test_forget_holds_the_character_lock_during_local_preparation_for_the_current_character(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    observed: list[bool] = []
+    original_prepare = numeric_theater_router.NumericV2ArchiveStore.prepare_forget
+
+    def observing_prepare(self, **kwargs):
+        observed.append(numeric_theater_router.character_config_mutation_lock.locked())
+        return original_prepare(self, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"ok": True, "forget_marker": "marker_1"},
+        )
+
+    monkeypatch.setattr(numeric_theater_router.NumericV2ArchiveStore, "prepare_forget", observing_prepare)
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        current = client.post(f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID})
+        cast = client.post(f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CAST_ID})
+
+    assert current.status_code == 200, current.text
+    assert cast.status_code == 200, cast.text
+    # Character deletion shares this lock: it either completes before admission (no intent is
+    # created) or waits until the intent has been written and can include it in its manifest.
+    assert observed == [True, True]
 
 
 def test_archiving_a_cast_session_after_the_switch_turns_off_reports_a_character_conflict(tmp_path, monkeypatch):
@@ -3322,6 +3448,7 @@ def test_written_archive_retry_requires_the_cast_character_to_remain_admitted(tm
 
 def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_path, monkeypatch):
     _manager, client = _cast_client(tmp_path, monkeypatch)
+    posted: list[dict] = []
     responses = iter([
         SimpleNamespace(
             status_code=409,
@@ -3338,19 +3465,26 @@ def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_pa
     ])
 
     async def post(url, **kwargs):
+        payload = kwargs.get("json")
+        posted.append(payload)
+        # A cast forget is addressed by the character's name and must carry its ID so a
+        # receiver can distinguish identity conflict from a service failure.
+        assert payload.get("theater_character_id") == _CAST_ID
+        assert unquote(url).endswith("/internal/memory/新猫娘/theater/forget")
         return next(responses)
 
     monkeypatch.setattr(
         "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
     )
     with client:
+        _enable_casting(client, True, _CAST_ID)
         conflict = client.post(
             f"{_BASE}/memory/forget",
-            json={"story_id": _STORY_ID, "character_id": _CURRENT_ID},
+            json={"story_id": _STORY_ID, "character_id": _CAST_ID},
         )
         failed = client.post(
             f"{_BASE}/memory/forget",
-            json={"story_id": _STORY_ID, "character_id": _CURRENT_ID},
+            json={"story_id": _STORY_ID, "character_id": _CAST_ID},
         )
 
     assert conflict.status_code == 409, conflict.text
@@ -3358,3 +3492,4 @@ def test_forget_maps_a_memory_identity_conflict_to_a_refreshable_conflict(tmp_pa
     # A genuine memory-service failure is still reported as a service failure.
     assert failed.status_code == 502, failed.text
     assert failed.json()["reason"] == "numeric_theater_memory_forget_failed"
+    assert len(posted) == 2

@@ -1328,9 +1328,11 @@ async def _theater_character_identity_failure(
     keep the previous by-name behavior.
     """
 
-    requested = str(character_id or "").strip()
-    if not requested:
+    if character_id is None:
         return None
+    requested = str(character_id).strip()
+    if not requested:
+        return _theater_identity_refusal(422, "theater_character_identity_invalid")
     wanted = normalize_character_id(requested)
     if not wanted:
         return _theater_identity_refusal(422, "theater_character_identity_invalid")
@@ -1417,8 +1419,12 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                 len(input_history) == 1
                 and is_theater_episode_summary(input_history[0])
             )
-            requested_character_id = str(request.theater_character_id or "").strip()
-            if requested_character_id and not theater_episode_batch:
+            requested_character_id = (
+                str(request.theater_character_id).strip()
+                if request.theater_character_id is not None
+                else None
+            )
+            if requested_character_id is not None and not theater_episode_batch:
                 return JSONResponse(
                     {
                         "status": "error",
@@ -1467,9 +1473,9 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
             theater_index_events = {}
             pending_steps = []
             async with runtime._get_settle_lock(lanlan_name):
-                if requested_character_id:
+                if requested_character_id is not None:
                     identity_failure = await _theater_character_identity_failure(
-                        lanlan_name, requested_character_id,
+                        lanlan_name, request.theater_character_id,
                     )
                     if identity_failure is not None:
                         return identity_failure

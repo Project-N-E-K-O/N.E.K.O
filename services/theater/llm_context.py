@@ -83,15 +83,74 @@ def truncate_prompt_value(value: Any, *, max_tokens: int, max_items: int = 8) ->
     return value
 
 
-def _cast_persona_readable(config_manager: Any | None, name: str) -> bool:
+def _cast_persona_readable(
+    config_manager: Any | None,
+    name: str,
+    *,
+    characters: Any | None = None,
+) -> bool:
     """Tell whether an installed character other than the current one may lend its persona."""
 
     try:
         from .numeric_v2_identity import numeric_v2_cast_enabled, numeric_v2_character_ids
 
-        return bool(numeric_v2_cast_enabled(config_manager)) and name in numeric_v2_character_ids(config_manager)
+        if not numeric_v2_cast_enabled(config_manager):
+            return False
+        if characters is not None:
+            # A strict card read already opened one live snapshot; do not force an
+            # authoritative roster migration (other old cards) just to list names.
+            catgirls = characters.get("猫娘") if isinstance(characters, dict) else None
+            return isinstance(catgirls, dict) and name in catgirls
+        return name in numeric_v2_character_ids(config_manager)
     except Exception:  # noqa: BLE001
         return False
+
+
+def _strict_character_snapshot(config_manager: Any | None) -> dict[str, Any]:
+    """Open the persisted characters file for a strict read.
+
+    ``load_characters`` may serve a process cache from a stat signature and then
+    migrate unrelated legacy cards; an authoritative bound card read must prove
+    the file can actually be opened without requiring the whole roster to be
+    writable. Test doubles without a config path keep the loader fallback.
+    """
+
+    get_config_path = getattr(config_manager, "get_config_path", None)
+    if callable(get_config_path):
+        path = get_config_path("characters.json")
+        if path is not None:
+            with open(path, "r", encoding="utf-8") as stream:
+                characters = json.load(stream)
+            if not isinstance(characters, dict):
+                raise ValueError("character_config_not_authoritative")
+            return characters
+    characters = config_manager.load_characters(require_authoritative=True)
+    if not isinstance(characters, dict):
+        raise ValueError("character_config_not_authoritative")
+    return characters
+
+
+def _bound_card_by_character_id(characters: dict[str, Any], character_id: str) -> tuple[str, Any] | None:
+    """Locate exactly one card by immutable id in the same snapshot used to read it."""
+
+    from utils.config_manager import get_reserved, normalize_character_id
+
+    wanted = normalize_character_id(character_id)
+    if not wanted:
+        return None
+    catgirls = characters.get("猫娘")
+    if not isinstance(catgirls, dict):
+        return None
+    matches: list[tuple[str, Any]] = []
+    for candidate_name, profile in catgirls.items():
+        if not isinstance(profile, dict):
+            continue
+        found = normalize_character_id(get_reserved(profile, "character_id", default=""))
+        if found == wanted:
+            matches.append((str(candidate_name), profile))
+    if len(matches) != 1:
+        return None
+    return matches[0]
 
 
 def _load_character_profile(
@@ -99,6 +158,7 @@ def _load_character_profile(
     lanlan_name: str,
     *,
     require_card: bool = False,
+    character_id: str = "",
 ) -> str:
     """Read the bound card first, then compatible persona-memory supplements.
 
@@ -116,29 +176,38 @@ def _load_character_profile(
             raise CharacterProfileReadError("character_profile_read_failed")
         return ""
 
-    if not lanlan_name:
+    if not lanlan_name and not (require_card and character_id):
         return unavailable()
     name = str(lanlan_name).strip()
-    if not name:
+    if not name and not (require_card and character_id):
         return unavailable()
     try:
         if require_card:
-            # Strict mode must fail when the live card file cannot be read; the default
-            # loader may return a stale process-cache copy instead of surfacing the error.
-            characters = config_manager.load_characters(require_authoritative=True)
+            # Strict mode opens the persisted file instead of accepting a stat-clean
+            # process cache or requiring unrelated cards to migrate/write back.
+            characters = _strict_character_snapshot(config_manager)
         else:
             characters = config_manager.load_characters()
     except Exception as exc:
         if require_card:
             raise CharacterProfileReadError("character_profile_read_failed") from exc
         return ""
+    if require_card and character_id:
+        # Resolve the id and pick the card from one snapshot. The supplied display
+        # name may be stale after a rename or already reused by a successor.
+        bound = _bound_card_by_character_id(characters, character_id)
+        if bound is None:
+            return unavailable()
+        name = bound[0]
     catgirls = characters.get("猫娘") if isinstance(characters, dict) else None
     current_name = str(characters.get("当前猫娘") or "").strip() if isinstance(characters, dict) else ""
     if not isinstance(catgirls, dict) or name not in catgirls:
         return unavailable()
     # Request parameters must not read other nekos' personas. A name other than the current
     # character is readable only for an installed character while the casting switch is on.
-    if name != current_name and not _cast_persona_readable(config_manager, name):
+    if name != current_name and not _cast_persona_readable(
+        config_manager, name, characters=characters if require_card else None
+    ):
         return unavailable()
     if not name or name in {".", ".."} or "/" in name or "\\" in name or "\x00" in name:
         return ""

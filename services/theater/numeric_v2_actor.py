@@ -279,10 +279,15 @@ class NumericV2Actor:
         if self.character_id:
             # A confirmed character may legitimately have no persona fields; a binding id that
             # cannot resolve, or a card that cannot be read after it resolved, must stop
-            # generation instead of posing as a confirmed empty persona.
-            name = self._name_for_character_id()
+            # generation instead of posing as a confirmed empty persona. The id is resolved and
+            # its card read from one strict snapshot, never from a separately resolved old name.
             try:
-                return _load_character_profile(self.config_manager, name, require_card=True)
+                return _load_character_profile(
+                    self.config_manager,
+                    "",
+                    require_card=True,
+                    character_id=self.character_id,
+                )
             except CharacterProfileReadError as exc:
                 raise NumericV2ActorUnavailableError("numeric_v2_actor_character_unavailable") from exc
         try:

@@ -459,6 +459,60 @@ async def test_theater_character_identity_is_refused_on_an_ordinary_cache_write(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_blank_theater_character_id_is_rejected_instead_of_skipping_identity_check():
+    from app import memory_server
+
+    fake_config = MagicMock()
+    fake_config.aload_characters = AsyncMock(return_value={})
+    fake_recent = MagicMock()
+    fake_recent.record_theater_story_forget = AsyncMock()
+    fake_recent.record_theater_retraction = AsyncMock()
+    fake_recent.aget_recent_history = AsyncMock()
+    cached_request = memory_server.HistoryRequest(
+        input_history=_theater_identity_payload(),
+        idempotency_key="theater_archive_blank_identity",
+        theater_archive_attempt=1,
+        theater_character_id="   ",
+    )
+    forget_request = memory_server.TheaterMemoryForgetRequest(
+        story_id="story_identity", theater_character_id="   ",
+    )
+    retract_request = memory_server.TheaterEpisodeRetractRequest(
+        story_id="story_identity",
+        session_id="session_identity",
+        archive_through_revision=1,
+        archive_request_id="theater_archive_blank_identity",
+        archive_attempt=1,
+        theater_character_id="   ",
+    )
+
+    ordinary_request = memory_server.HistoryRequest(
+        input_history=_build_history_request_payload([
+            {"role": "user", "content": "普通对话"},
+            {"role": "assistant", "content": "回应"},
+        ]),
+        theater_character_id="   ",
+    )
+    with patch.object(memory_server.runtime, "_config_manager", fake_config), \
+         patch.object(memory_server.runtime, "recent_history_manager", fake_recent):
+        cached = await memory_server.cache_conversation(cached_request, "测试角色")
+        ordinary = await memory_server.cache_conversation(ordinary_request, "测试角色")
+        forgotten = await memory_server.forget_theater_memory("测试角色", forget_request)
+        retracted = await memory_server.retract_theater_episode("测试角色", retract_request)
+
+    for response in (cached, forgotten, retracted):
+        assert response.status_code == 422
+        assert json.loads(response.body)["error_code"] == "theater_character_identity_invalid"
+    assert ordinary.status_code == 422
+    assert json.loads(ordinary.body)["message"] == "theater_character_id_requires_theater_episode"
+    fake_config.aload_characters.assert_not_awaited()
+    fake_recent.aget_recent_history.assert_not_awaited()
+    fake_recent.record_theater_story_forget.assert_not_awaited()
+    fake_recent.record_theater_retraction.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_theater_forget_and_retract_refuse_a_name_owned_by_a_successor():
     from app import memory_server
 
