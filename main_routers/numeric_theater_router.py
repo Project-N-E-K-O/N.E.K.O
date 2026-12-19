@@ -585,6 +585,10 @@ async def _create_receipt_for_existing_ended_session(
         current = await runtime.restore_session(str(session.session_id))
         if current is None or current.session.status != "ended":
             raise NumericV2SessionNotFoundError("numeric_session_not_found")
+        # A terminal turn releases the character lock before its receipt is repaired;
+        # the player may switch characters or close casting during that gap. Do not
+        # publish a staged cold archive for a character that is no longer admitted.
+        _ensure_current_catgirl(current.session, config_manager)
         return await _create_ended_receipt(config_manager, current.session)
 
 
@@ -895,10 +899,16 @@ async def _archive_public_pending(
     if not end_receipt or str(end_receipt.get("status") or "") != "written":
         return False
     store = _archive_store(config_manager)
-    return bool(await asyncio.to_thread(
-        store.has_pending_public_archive,
-        end_receipt,
-    ))
+    try:
+        return bool(await asyncio.to_thread(
+            store.has_pending_public_archive,
+            end_receipt,
+        ))
+    except (NumericV2ArchiveError, NumericV2StoreError, OSError):
+        # The summary is already durable; an unreadable pointer cannot prove the
+        # cold archive finished publishing, so keep the page conservative.
+        logger.warning("Numeric v2 cannot check the staged public archive", exc_info=True)
+        return True
 
 
 async def _written_archive_error_fields(
@@ -3205,7 +3215,9 @@ async def _drain_queued_retractions(
     rename that landed while waiting never reaches memory under the old name.
     ``guard`` re-authorizes a cast Session before every queued request,
     including the retry after a rename, so an intent whose authorization was
-    revoked mid-wait is left queued instead of being sent.
+    revoked mid-wait is left queued instead of being sent. ``on_dispatch`` is
+    called only after the memory service confirms a queued retraction, so a
+    best-effort failure cannot relax the caller's final admission check.
     """
 
     try:
@@ -3242,8 +3254,6 @@ async def _drain_queued_retractions(
                 )
                 return None
             settled = refreshed
-            if on_dispatch is not None:
-                on_dispatch()
             outcome = await _retract_archived_episode(
                 settled,
                 intent,
@@ -3255,6 +3265,10 @@ async def _drain_queued_retractions(
                     intent.get("archive_request_id"),
                 )
                 break
+            if outcome == "ok" and on_dispatch is not None:
+                # Best-effort queue retractions do not block skip/finish when they fail;
+                # only a remotely confirmed retraction may relax the final admission check.
+                on_dispatch()
             # The memory service is keyed by name, so a summary renamed away from this name can
             # answer a fresh retraction with a zero-delete success. Ask where the character is now
             # before the intent is marked done: retract again under the new name, and leave the

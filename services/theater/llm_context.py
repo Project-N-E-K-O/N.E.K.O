@@ -24,6 +24,10 @@ THEATER_BEHAVIOR_PERSONA_FIELDS = frozenset({
 THEATER_PERSONA_FIELDS = THEATER_STYLE_PERSONA_FIELDS | THEATER_BEHAVIOR_PERSONA_FIELDS
 
 
+class CharacterProfileReadError(RuntimeError):
+    """The installed card for an already resolved binding could not be read."""
+
+
 def theater_persona_field(line: str) -> tuple[str, str]:
     """Read explicit card labels only; never infer traits from the fact's wording."""
     value = str(line or "").strip()
@@ -93,29 +97,44 @@ def _cast_persona_readable(config_manager: Any | None, name: str) -> bool:
 def _load_character_profile(
     config_manager: Any | None,
     lanlan_name: str,
+    *,
+    require_card: bool = False,
 ) -> str:
     """Read the bound card first, then compatible persona-memory supplements.
 
     The live card must not wait for background memory synchronization. It wins
     for the same explicit field, while the existing memory file can supplement
     other traits. This is read-only and never creates or synchronizes persona data.
+    ``require_card`` is for a binding already resolved by character id: a failed
+    card read must stop generation instead of looking like a confirmed card with
+    no persona fields.
     """  # noqa: DOCSTRING_CJK
     root = getattr(config_manager, "app_docs_dir", None) if config_manager is not None else None
-    if not lanlan_name:
+
+    def unavailable() -> str:
+        if require_card:
+            raise CharacterProfileReadError("character_profile_read_failed")
         return ""
+
+    if not lanlan_name:
+        return unavailable()
     name = str(lanlan_name).strip()
+    if not name:
+        return unavailable()
     try:
         characters = config_manager.load_characters()
-    except Exception:
+    except Exception as exc:
+        if require_card:
+            raise CharacterProfileReadError("character_profile_read_failed") from exc
         return ""
     catgirls = characters.get("猫娘") if isinstance(characters, dict) else None
     current_name = str(characters.get("当前猫娘") or "").strip() if isinstance(characters, dict) else ""
     if not isinstance(catgirls, dict) or name not in catgirls:
-        return ""
+        return unavailable()
     # Request parameters must not read other nekos' personas. A name other than the current
     # character is readable only for an installed character while the casting switch is on.
     if name != current_name and not _cast_persona_readable(config_manager, name):
-        return ""
+        return unavailable()
     if not name or name in {".", ".."} or "/" in name or "\\" in name or "\x00" in name:
         return ""
     lines: list[str] = []

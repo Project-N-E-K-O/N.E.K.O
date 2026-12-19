@@ -33,6 +33,7 @@ from .numeric_v2_turn_control import optimized_turn_enabled
 from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
 from .llm_context import (
+    CharacterProfileReadError,
     THEATER_BEHAVIOR_PERSONA_FIELDS,
     THEATER_STYLE_PERSONA_FIELDS,
     _load_character_profile,
@@ -277,8 +278,13 @@ class NumericV2Actor:
 
         if self.character_id:
             # A confirmed character may legitimately have no persona fields; a binding id that
-            # cannot resolve must stop generation instead of posing as an empty persona.
-            return _load_character_profile(self.config_manager, self._name_for_character_id())
+            # cannot resolve, or a card that cannot be read after it resolved, must stop
+            # generation instead of posing as a confirmed empty persona.
+            name = self._name_for_character_id()
+            try:
+                return _load_character_profile(self.config_manager, name, require_card=True)
+            except CharacterProfileReadError as exc:
+                raise NumericV2ActorUnavailableError("numeric_v2_actor_character_unavailable") from exc
         try:
             name = self._persona_catgirl_name()
         except NumericV2ActorUnavailableError:

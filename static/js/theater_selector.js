@@ -245,6 +245,13 @@
     var castOptionsReadsInFlight = 0;
     // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
     var storiesPublishedCastId = null;
+    // 仍在途的列表请求各自按哪一版绑定发出，用于保存完成后作废乐观绑定请求。
+    var storiesInFlightCastIds = [];
+    function storiesNeedReloadForConfirmedCharacter() {
+        var confirmedId = String(state.castCharacterId || '');
+        if (storiesPublishedCastId !== null && String(storiesPublishedCastId) !== confirmedId) return true;
+        return storiesInFlightCastIds.some(function (id) { return String(id || '') !== confirmedId; });
+    }
     // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
     async function loadCastOptions() {
         castOptionsReadSeq += 1;
@@ -280,7 +287,29 @@
         renderCast();
         return bindingChanged;
     }
-    // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；绑定角色变化后在恢复控件前重新读取剧本、进度和档案。
+    // 保存结果不明且补读也失败时保持忙碌并反复提供重试核对；核对成功前不恢复依赖绑定的操作。
+    async function verifyCastSaveOutcomeAfterReadFailure() {
+        while (true) {
+            setModalBusy(false);
+            var retry = await showModal({
+                title: t('theater.castSaveOutcomeUnknownTitle', '无法确认登台角色设置'),
+                body: t('theater.castSaveOutcomeUnknown', '暂时无法确认登台角色设置是否已保存，请重试核对。'),
+                confirmLabel: t('theater.memoryCheckRetry', '重试核对'),
+                singleAction: true,
+                persistent: true
+            });
+            if (!retry) return false;
+            setModalBusy(true);
+            $('theater-modal-body').textContent = t('theater.castSaveChecking', '正在核对登台角色设置...');
+            var appliedBefore = castOptionsAppliedSeq;
+            await loadCastOptions();
+            if (castOptionsAppliedSeq !== appliedBefore) {
+                if (modalPersistent && !$('theater-modal').hidden) hideModal();
+                return true;
+            }
+        }
+    }
+    // 先按用户操作更新界面，保存失败或结果不明时再核对服务端；按服务端确认的绑定与已加载列表重载。
     async function saveCastOptions(enabled, characterId) {
         if (state.busy) return;
         var previousEnabled = state.castEnabled;
@@ -322,17 +351,13 @@
                 var appliedBefore = castOptionsAppliedSeq;
                 await loadCastOptions();
                 var verified = castOptionsAppliedSeq !== appliedBefore;
-                if (verified) {
-                    failed = state.castEnabled !== submittedEnabled
-                        || String(state.castCharacterId || '') !== submittedCharacterId;
-                    if (state.castCharacterId !== previousCharacterId) await reloadStoriesForCharacter();
-                } else {
-                    failed = true;
-                    state.castEnabled = previousEnabled;
-                    state.castCharacterId = previousCharacterId;
-                    renderCast();
-                    if (bindingRestored) await reloadStoriesForCharacter();
+                if (!verified) {
+                    // 补读也失败：不恢复旧控件、不按乐观绑定读取，保留“结果未确认”直到核对成功。
+                    verified = await verifyCastSaveOutcomeAfterReadFailure();
+                    if (!verified) return;
                 }
+                failed = state.castEnabled !== submittedEnabled
+                    || String(state.castCharacterId || '') !== submittedCharacterId;
             } else {
                 if (outcome === 'rejected') {
                     failed = true;
@@ -345,18 +370,21 @@
                     state.castCharacterId = submittedCharacterId;
                     renderCast();
                 }
-                // 回退后页面仍绑定原角色：乐观值曾改变绑定时，按乐观值发出的列表请求全部作废并按原角色重读。
-                // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
-                if ((outcome === 'confirmed' && state.castCharacterId !== previousCharacterId) || (failed && bindingRestored)) {
-                    await reloadStoriesForCharacter();
-                }
-                // 首次读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
-                // 这里再读一次，否则下拉框没有已安装角色可选，或仍列着切换前的角色。
-                // 补读带回的可能是服务端记住的另一个角色：绑定变了就按新绑定再重载一次，
-                // 否则下拉显示新角色、列表与进度仍停在旧角色上，开始演绎时发出去的还是旧绑定。
-                var reread = !castOptionsLoaded || castOptionsRereadPending;
-                castOptionsRereadPending = false;
-                if (reread && await loadCastOptions()) await reloadStoriesForCharacter();
+            }
+            // 保存/核对后的重载依据是服务端确认的绑定与页面已加载或仍在途的列表绑定；
+            // 即使下拉回退到原角色，只要列表或进度曾按乐观绑定发出，就必须作废并按确认角色重读。
+            // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
+            if (bindingRestored || storiesNeedReloadForConfirmedCharacter()) {
+                await reloadStoriesForCharacter();
+            }
+            // 首次读取若在保存期间作废，或保存期间有读取被丢弃（例如同时在别处切了角色），
+            // 这里再读一次，否则下拉框没有已安装角色可选，或仍列着切换前的角色。
+            // 补读带回的可能是服务端记住的另一个角色：绑定变了或仍有旧绑定请求就按确认角色再重载一次。
+            var reread = !castOptionsLoaded || castOptionsRereadPending;
+            castOptionsRereadPending = false;
+            if (reread) {
+                var bindingChanged = await loadCastOptions();
+                if (bindingChanged || storiesNeedReloadForConfirmedCharacter()) await reloadStoriesForCharacter();
             }
         } finally {
             // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
@@ -952,9 +980,10 @@
                             ? prevPendingEnd.archive_request_id : '';
                         var activePendingReceipt = pendingReceiptFromActive(result, storyId, fallbackArchiveRequestId);
                         if (prevWasCandidate) {
-                            // 跨窗口候选只在 /session/active 返回同一回执且仍待处理时转为正式回执；
-                            // 已完成、已跳过、不存在或回执不同都清除候选，既不锁控件也不改服务端状态。
-                            nextPendingEnd = prevPendingEnd.end_receipt_id === result.end_receipt_id ? activePendingReceipt : null;
+                            // 跨窗口候选只在 /session/active 返回同一回执且仍待处理时沿用候选请求 ID；
+                            // 若当前绑定另有自己的待处理回执，仍须独立采用 /active 确认的那一份。
+                            // 已完成、已跳过或不存在时清除候选，既不锁控件也不改服务端状态。
+                            nextPendingEnd = activePendingReceipt || null;
                         } else if (activePendingReceipt) {
                             nextPendingEnd = activePendingReceipt;
                         } else if (nextPendingEnd && nextPendingEnd.end_receipt_id === result.end_receipt_id) {
@@ -1671,33 +1700,63 @@
                     }
                     if (Number(receipt.revision || 0) < Number((state.session || {}).revision || 0)) {
                         // 补发期间会话可能又结束了一次：确认当前服务端回执，若确有更新的待处理回执则交回串行流程继续询问。
-                        var publishedActive = null;
-                        try {
-                            publishedActive = await requestJson(api.active + '?story_id=' + encodeURIComponent(receipt.story_id) + castQuery('&'));
-                        } catch (_) {
-                            publishedActive = null;
-                        }
-                        if (state.pendingEnd !== receipt) return;
-                        if (
-                            promptCharacterEpoch === characterEpoch
-                            && state.storyId === promptStoryId
-                            && publishedActive && publishedActive.ok === true && publishedActive.session
-                            && String(publishedActive.session.session_id || '') === String(receipt.session_id || '')
-                        ) {
-                            state.session = publishedActive.session;
-                            var newerReceipt = pendingReceiptFromActive(publishedActive, receipt.story_id, '');
-                            if (
-                                newerReceipt
-                                && (
-                                    String(newerReceipt.end_receipt_id || '') !== String(receipt.end_receipt_id || '')
-                                    || Number(newerReceipt.revision || 0) > Number(receipt.revision || 0)
-                                )
-                            ) {
-                                state.pendingEnd = newerReceipt;
+                        // 旧档已经发布成功；较新演绎的核对失败不能当成“全部记下”，也不能丢掉较重查入口。
+                        while (true) {
+                            var publishedActive = null;
+                            try {
+                                publishedActive = await requestJson(api.active + '?story_id=' + encodeURIComponent(receipt.story_id) + castQuery('&'));
+                            } catch (_) {
+                                publishedActive = null;
+                            }
+                            if (state.pendingEnd !== receipt) return;
+                            if (promptCharacterEpoch !== characterEpoch || state.storyId !== promptStoryId) return;
+                            if (publishedActive && publishedActive._status === 404) {
+                                // 同一绑定与剧本下已没有活动会话，旧档发布即可收尾。
+                                break;
+                            }
+                            if (publishedActive && publishedActive.ok === true && publishedActive.session) {
+                                if (String(publishedActive.session.session_id || '') === String(receipt.session_id || '')) {
+                                    state.session = publishedActive.session;
+                                    var newerReceipt = pendingReceiptFromActive(publishedActive, receipt.story_id, '');
+                                    if (
+                                        newerReceipt
+                                        && (
+                                            String(newerReceipt.end_receipt_id || '') !== String(receipt.end_receipt_id || '')
+                                            || Number(newerReceipt.revision || 0) > Number(receipt.revision || 0)
+                                        )
+                                    ) {
+                                        if (promptModalOwned()) hideModal();
+                                        state.pendingEnd = newerReceipt;
+                                        renderActions();
+                                        return;
+                                    }
+                                }
+                                break;
+                            }
+                            // 核对接口失败：保持弹窗归属，说明旧档已记下但较新演绎尚未核对，并提供重新核对入口。
+                            setModalBusy(false);
+                            var recheckNewer = await showModal({
+                                title: t('theater.memoryOlderPublishedTitle', '较早的演绎已记下'),
+                                body: t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'),
+                                cancelLabel: t('theater.memoryCheckLater', '稍后核对'),
+                                confirmLabel: t('theater.memoryNewerCheckRetry', '重新核对较新演绎'),
+                                persistent: true
+                            }, promptModalHooks());
+                            if (stalePromptModal()) return;
+                            if (!recheckNewer) {
+                                state.pendingEnd = null;
                                 renderActions();
+                                hideModal();
+                                if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
+                                    setFeedback(t('theater.memoryOlderPublishedUnverified', '较早的演绎已记下，但暂时无法核对较新演绎是否已记录，请重新核对。'), true);
+                                }
                                 return;
                             }
+                            setModalBusy(true);
+                            $('theater-modal-body').textContent = t('theater.memoryChecking', '正在核对本次演绎是否已记录...');
                         }
+                        if (state.pendingEnd !== receipt) return;
+                        if (promptModalOwned()) hideModal();
                     }
                     state.pendingEnd = null;
                     renderActions();
@@ -1926,7 +1985,13 @@
             : expectedCharacterEpoch;
         setStatus('theater.loading', '正在准备舞台...');
         var listCastCharacterId = state.castCharacterId;
-        var result = await requestJson(api.stories + castQuery('?'));
+        storiesInFlightCastIds.push(listCastCharacterId);
+        try {
+            var result = await requestJson(api.stories + castQuery('?'));
+        } finally {
+            var pendingStoryIndex = storiesInFlightCastIds.indexOf(listCastCharacterId);
+            if (pendingStoryIndex >= 0) storiesInFlightCastIds.splice(pendingStoryIndex, 1);
+        }
         if (!result.ok || !Array.isArray(result.stories)) throw new Error('stories_failed');
         if (storiesCharacterEpoch !== characterEpoch) return false;
         // 读取期间登台角色变化（例如开关读取晚于列表返回），这份列表属于旧绑定，按新绑定重读。

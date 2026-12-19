@@ -394,6 +394,34 @@ def test_a_resolved_bound_character_without_persona_fields_keeps_the_empty_perso
         assert actor._character_profile() == ""
 
 
+def test_a_bound_character_card_read_failure_stops_before_generation(tmp_path, monkeypatch):
+    from services.theater.llm_context import CharacterProfileReadError
+    from services.theater.numeric_v2_actor import NumericV2ActorUnavailableError
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    original = manager.load_characters
+
+    def load_characters(*, require_authoritative=False):
+        if not require_authoritative:
+            raise OSError("character card file temporarily unreadable")
+        return original(require_authoritative=require_authoritative)
+
+    manager.load_characters = load_characters
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        actor = NumericV2Actor(manager, catgirl_name="新猫娘", character_id=_CAST_ID)
+        # The binding still resolves by immutable id, but the card read for the persona fails.
+        assert actor._current_catgirl_name() == "新猫娘"
+        with pytest.raises(NumericV2ActorUnavailableError, match="numeric_v2_actor_character_unavailable"):
+            actor._character_profile()
+        with pytest.raises(CharacterProfileReadError, match="character_profile_read_failed"):
+            _load_character_profile(manager, "新猫娘", require_card=True)
+        # An explicitly requested best-effort lookup and a legacy actor without an id keep their
+        # existing empty-persona fallback instead of turning a transient read failure into a 503.
+        assert _load_character_profile(manager, "新猫娘") == ""
+        assert NumericV2Actor(manager, catgirl_name="新猫娘")._character_profile() == ""
+
+
 def test_an_actor_without_a_binding_id_keeps_the_legacy_name_lookup(tmp_path, monkeypatch):
     from services.theater.numeric_v2_actor import NumericV2Actor
 
@@ -3003,6 +3031,152 @@ def test_skipping_current_session_without_retractions_rechecks_current_character
     assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
     assert posted == []
     assert _receipt_of(tmp_path, ended)["status"] == "pending"
+
+
+def test_failed_queued_retraction_does_not_widen_the_skip_finish_admission(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(unquote(url))
+        if "/theater/retract" in url:
+            # The best-effort queued retraction fails remotely; switching the current character
+            # in the meantime must still be checked before the receipt can be marked skipped.
+            manager.current_name = "新猫娘"
+            return SimpleNamespace(
+                status_code=503,
+                is_success=False,
+                content=b"{}",
+                json=lambda: {"ok": False, "error": "memory unavailable"},
+            )
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        assert client.post(
+            f"{_BASE}/session/start", json={"story_id": _STORY_ID, "session_id": "cast_session"}
+        ).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        store = numeric_theater_router._archive_store(manager)
+        queued_receipt = {
+            "receipt_id": ended["end_receipt_id"],
+            "story_id": _STORY_ID,
+            "session_id": "cast_session",
+            "character_id": _CURRENT_ID,
+            "catgirl_name": "测试猫娘",
+            "pending_retractions": [
+                {
+                    "archive_request_id": "theater_archive_queued_failing",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 1,
+                },
+            ],
+        }
+        assert store.queue_retractions(queued_receipt) == 1
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 409, skipped.text
+    assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
+    assert any(url.endswith("/theater/retract") for url in posted), posted
+    assert _receipt_of(tmp_path, ended)["status"] == "pending"
+    assert len(store.pending_retract_intents(character_id=_CURRENT_ID)) == 1
+
+
+def test_receipt_repair_for_an_ended_session_rechecks_character_admission(tmp_path, monkeypatch):
+    import asyncio
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    created: list[object] = []
+
+    async def create_ended_receipt(config_manager, session):
+        created.append(session)
+        return {"ok": True, "end_receipt_id": "receipt_after_admission"}
+
+    monkeypatch.setattr(numeric_theater_router, "_create_ended_receipt", create_ended_receipt)
+    session = SimpleNamespace(
+        session_id="ended_session",
+        status="ended",
+        catgirl_binding={"character_id": _CAST_ID, "catgirl_name": "新猫娘"},
+    )
+
+    class _Guard:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    runtime = SimpleNamespace(
+        story_session_guard=lambda: _Guard(),
+        restore_session=lambda session_id: asyncio.sleep(0, result=SimpleNamespace(session=session)),
+    )
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        _enable_casting(client, False)
+        options_path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+
+        async def exercise():
+            # A terminal turn released the character lock, then the player closed casting.
+            # Repairing the ended receipt must refuse before create_or_get can publish a staged cold archive.
+            with pytest.raises(ValueError, match="catgirl_changed_requires_new_session"):
+                await numeric_theater_router._create_receipt_for_existing_ended_session(
+                    manager, runtime, session
+                )
+            assert created == []
+            options_path.write_text(
+                json.dumps({"cast_enabled": True, "cast_character_id": _CAST_ID}), encoding="utf-8"
+            )
+            repaired = await numeric_theater_router._create_receipt_for_existing_ended_session(
+                manager, runtime, session
+            )
+            assert repaired and repaired["end_receipt_id"] == "receipt_after_admission"
+            assert created == [session]
+
+        asyncio.run(exercise())
+
+
+def test_archive_public_pending_is_conservative_when_pointer_read_fails(tmp_path, monkeypatch):
+    import asyncio
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        store = numeric_theater_router._archive_store(manager)
+        receipt = {
+            "receipt_id": "theater_end_" + "a" * 40,
+            "session_id": "session_pointer",
+            "story_id": _STORY_ID,
+            "status": "written",
+        }
+        staged = store._staged_archive_path(receipt["receipt_id"])
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_text("{}", encoding="utf-8")
+        pointer = store._session_path(receipt["session_id"])
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_text("{broken", encoding="utf-8")
+        # An already durable summary must not turn the successful response into 400 just
+        # because the pointer can no longer prove the cold archive was published.
+        assert asyncio.run(
+            numeric_theater_router._archive_public_pending(manager, receipt)
+        ) is True
+        # A readable pointer that explicitly names a successor receipt is genuinely superseded.
+        pointer.write_text(json.dumps({"receipt_id": "receipt_successor"}), encoding="utf-8")
+        assert asyncio.run(
+            numeric_theater_router._archive_public_pending(manager, receipt)
+        ) is False
 
 
 def test_written_archive_retry_requires_the_cast_character_to_remain_admitted(tmp_path, monkeypatch):
