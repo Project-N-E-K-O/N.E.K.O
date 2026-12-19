@@ -1,7 +1,7 @@
 """A domain's available actions for one accepted role input."""
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 def source_allowed(action: str, source: str) -> bool:
@@ -17,3 +17,7 @@ class Offer:
     context: str
     apply: Callable[[str, dict, str], Awaitable[str | None]]
     slots: dict[str, dict[str, str]] | None = None
+    # Focus narrows the available actions. Only a new concrete interaction
+    # (a stable version or identifier, never user text) supplies an opportunity.
+    focus: bool = field(default=False, kw_only=True)
+    event: tuple | None = field(default=None, kw_only=True)
