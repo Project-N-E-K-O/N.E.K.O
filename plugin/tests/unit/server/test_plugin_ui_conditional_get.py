@@ -281,3 +281,23 @@ def test_is_not_modified_weak_current_etag() -> None:
     assert is_not_modified({"if-none-match": '"abc"'}, {"etag": 'W/"abc"'}) is True
     assert is_not_modified({"if-none-match": 'W/"abc"'}, {"etag": 'W/"abc"'}) is True
     assert is_not_modified({"if-none-match": 'W/"abd"'}, {"etag": 'W/"abc"'}) is False
+
+
+def test_conditional_response_only_applies_to_get_and_head() -> None:
+    from fastapi.responses import Response
+    from starlette.requests import Request
+
+    from plugin.server.infrastructure.http_conditional import conditional_response
+
+    def _request(method: str) -> Request:
+        return Request({
+            "type": "http",
+            "method": method,
+            "path": "/",
+            "headers": [(b"if-none-match", b'"abc"')],
+        })
+
+    original = Response(content=b"body", headers={"ETag": '"abc"'})
+    assert conditional_response(_request("POST"), original) is original
+    assert conditional_response(_request("GET"), original).status_code == 304
+    assert conditional_response(_request("HEAD"), original).status_code == 304
