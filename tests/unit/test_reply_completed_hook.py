@@ -385,13 +385,13 @@ async def test_multiple_plugin_images_follow_completion_not_subscription_order(c
 
 @pytest.mark.parametrize("context", [None, {}, {"host_reply": None}, {"host_reply": {"token": "example"}}])
 async def test_documented_callback_handles_missing_context_before_selecting(context):
-    source = (Path(__file__).resolve().parents[2] / "docs/plugin-reply-tail.md").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[2] / "docs/plugins/reply-tail.md").read_text(encoding="utf-8")
     example = next(
         block.split("```", 1)[0] for block in source.split("```python")[1:]
         if "async def after_reply(" in block
     )
     function = next(
-        node for node in ast.parse(example).body
+        node for node in ast.walk(ast.parse(example))
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "after_reply"
     )
     function.decorator_list = []

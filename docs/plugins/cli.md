@@ -1,340 +1,261 @@
-# Publish a plugin to the N.E.K.O Plugin Market
+# Publish and update a plugin
 
-::: info Package profiles and runtime configuration
-Plugin Center installs deploy plugin code, including the plugin's own `profiles.toml` and `profiles/` files. They do not deploy `payload/profiles/` into `.neko-package-profiles`, and existing package-profile directories do not block installation or reinstallation. Those legacy directories are retained unchanged during install, upgrade, and uninstall. Runtime configuration, data, and caches remain in the independent plugin state directory. The Python `unpack_package()` API still exports the complete package, including package profiles.
-:::
+Use this page to put a working plugin on the [N.E.K.O Plugin Market](https://market.project-neko.cn), and to release new versions later. To give the plugin to one person, you need none of this: in **Plugin forge**, click **Build package** on the project's **Overview** tab, or run `neko-plugin build`. Then send the `.neko-plugin` file.
 
-This guide continues from the [quick start](/plugins/quick-start). It takes the plugin that already runs in a N.E.K.O source checkout through uploading its source to GitHub, passing its first review, publishing its first installable version, and releasing later updates.
+There are two ways, and they do the same work:
 
-The examples use the `hello_world` plugin created in the quick start. Its source stays in:
+- **The Publish tab.** Open **Plugin forge**, choose your project, then **Publish**. It works in the installed app and in a source checkout. It shows each step, what is missing, and the button to press.
+- **The command line.** It needs a source checkout ([Quick start](./quick-start)). The examples use a plugin named `hello_world` and run from the N.E.K.O root.
 
-```text
-N.E.K.O/plugin/plugins/hello_world/
-```
+| Step | Publish tab | Command line |
+| --- | --- | --- |
+| 0. Tools | **Prepare tools** | `git`, `uv`, and `gh` if you want |
+| 1. Public repository | **Public repository** | `create-repo`, `git push` |
+| 2. Checks | **Verification workflow** | `precheck`, then Verify on GitHub |
+| 3. Review, first time only | **Market submission** | The Market website |
+| 4. Version on GitHub | **GitHub Release** | `publish` |
+| 5. Version on the Market | **Market version** | done by `publish` |
 
-This directory is both the plugin's own Git repository and the source N.E.K.O runs during development. You do not need to copy the plugin, create a symbolic link, or import an installation package into your development environment.
+## Before you start
 
-The complete journey is:
+You need a GitHub account, a Market account with a verified email, [Git](https://git-scm.com/downloads) with your name and email set, and [uv](https://docs.astral.sh/uv/). The installed app prepares its own `uv`: click **Prepare plugin tools** once.
 
-```text
-Develop the source
-  → Push it to GitHub
-  → Submit the plugin for its first Market review
-  → Pass review
-  → Publish a GitHub Release
-  → Make an installable version available in the Market
-  → Keep editing the source and publish later versions
-```
+[GitHub CLI](https://cli.github.com/) (`gh`) is optional but helps. Sign in with `gh auth login`, or set the environment variable `GH_TOKEN`. Without either, GitHub allows only 60 reads per hour, and a longer `publish` can stop at that limit.
 
-::: info Before you start
-Unless a step explicitly uses `cd`, run the `uv run neko-plugin ...` commands below from the root of the N.E.K.O source checkout.
-:::
+### Files that publishing needs
 
-## 1. Check that the plugin is ready to publish
-
-Make sure the plugin directory contains at least these files:
+`neko-plugin init` and **New plugin** create all of them:
 
 ```text
-plugin/plugins/hello_world/
+hello_world/
 ├── .git/
-├── .github/workflows/
-│   ├── verify.yml
-│   └── release.yml
-├── plugin.toml
-├── config.example.toml
+├── .github/workflows/verify.yml
+├── .github/workflows/release.yml
+├── .gitignore
+├── .vscode/settings.json
+├── .vscode/tasks.json
+├── README.md
 ├── __init__.py
-└── tests/
+├── plugin.toml
+└── tests/test_smoke.py
 ```
 
-The `.git/` directory means that the plugin directory is its own Git repository. The `neko-plugin init` command in the quick start already created it. Although the plugin lives inside the N.E.K.O source tree, the plugin's commits, remote repository, and version tags belong to this nested repository.
-
-Run the check:
+If your plugin is older or lost some of them, run this. It keeps the files you have:
 
 ```bash
-uv run neko-plugin check hello_world
+uv run neko-plugin setup-repo hello_world --git --github-actions
 ```
 
-If the plugin uses third-party Python libraries, refresh its own `vendor/` directory first:
+The plugin folder must be its own Git repository. A plugin that is only tracked by the N.E.K.O repository cannot be published.
+
+### ID and version
+
+- The ID is permanent. Users' data and the Market entry belong to it. It must match `^[a-z][a-z0-9_]*$` and have at most 100 characters.
+- The version starts with `X.Y.Z`, is a valid [PEP 440](https://peps.python.org/pep-0440/) version, and has at most 50 characters.
+- Each version number can be used once. This also holds after you withdraw it, and across stable and beta.
+
+### Limits
+
+| What | Limit |
+| --- | --- |
+| One file | 2 MiB. Common image, audio, video, font and model files are exempt. |
+| The package | 32 MiB |
+| The package, unpacked | 128 MiB |
+| Files and folders together | 5000 |
+| Programs, compiled libraries, archives, wheels | none |
+
+The Market does not enforce these limits at the moment, and `precheck` does not check them. Stay within them anyway, because they can come back. To check the package against them, set the environment variable `NEKO_PLUGIN_MARKET_SECURITY_CHECKS` to `1` and run `precheck`.
+
+## 1. Put the plugin in a public repository
+
+**Publish tab:** on **Public repository**, click **Create GitHub repository**. Without `gh`, the page shows the steps to do by hand. Then commit and push with the commands shown on that page.
+
+**Command line:**
 
 ```bash
-uv run neko-plugin sync hello_world --clean
-uv run neko-plugin check hello_world
+uv run neko-plugin create-repo hello_world
 ```
 
-Fix every error or `[FAIL]` result before continuing. You do not need to run `sync` when the plugin has no third-party libraries.
-
-Finally, open `plugin/plugins/hello_world/plugin.toml` and check the plugin ID and first version number:
-
-```toml
-[plugin]
-id = "hello_world"
-version = "0.1.0"
-```
-
-Keep the plugin ID unchanged after publication. Never reuse a version number that has already been published.
-
-## 2. Create the GitHub repository and push the source
-
-Create a public, empty GitHub repository named:
-
-```text
-n.e.k.o_plugin_hello_world
-```
-
-The recommended naming pattern is `n.e.k.o_plugin_<plugin ID>`; `neko-plugin check -r --market-release` only warns when the repository name differs. Do not ask GitHub to add a README, `.gitignore`, or license when creating the repository, because the plugin directory already contains the files you need to commit.
-
-Then enter the plugin directory, commit the source, and push it:
+This creates the public repository `n.e.k.o_plugin_hello_world` under your account and sets it as `origin`. It does not push. Commit and push yourself:
 
 ```bash
 cd plugin/plugins/hello_world
-git add .
-git commit -m "feat: first release"
-git remote add origin https://github.com/your-name/n.e.k.o_plugin_hello_world.git
+git add -A
+git commit -m "Initial commit"
 git push -u origin main
 cd ../../..
 ```
 
-If `origin` already exists, do not run `git remote add` again. Run this command inside the plugin directory to confirm that it points to the correct GitHub repository:
+Without `gh`, create an empty public repository on GitHub, without a README. Then run `git remote add origin <its URL>` in the plugin folder before you push. The repository name is a convention. The Market accepts any name.
 
-```bash
-git remote -v
-```
-
-After pushing, open the repository's **Actions** page and wait for **Verify N.E.K.O Plugin** to pass. It checks the code, dependencies, plugin configuration, tests, and build output.
-
-::: warning Commit the plugin repository
-Run Git commands inside `plugin/plugins/hello_world/`. Do not push the entire N.E.K.O repository as your plugin repository.
+::: warning Commit in the plugin folder
+Run Git inside `plugin/plugins/hello_world/`. Do not push the N.E.K.O repository as your plugin.
 :::
 
-## 3. Submit the plugin for its first review
+## 2. Pass the checks
 
-Open the [N.E.K.O Plugin Market submission page](https://market.project-neko.cn/#/upload), sign in, and follow these steps:
+After each push, GitHub runs the workflow **Verify N.E.K.O Plugin**. Run the same checks on your computer first.
 
-1. Enter the GitHub repository URL, such as `https://github.com/your-name/n.e.k.o_plugin_hello_world`.
-2. Ask the page to read the repository information.
-3. Check the plugin name, choose a category and one to five tags, and add a description if needed.
-4. Submit the review application.
-5. Open the application under your plugins to see the check results and reviewer comments.
+**Publish tab:** on **Verification workflow**, click **Run check**.
 
-This submits a specific revision from the GitHub repository. The Market resolves the selected branch to a full commit SHA and reviews that fixed snapshot. At this point, you have not submitted a `.neko-plugin` package or published a downloadable version.
+**Command line:**
 
-Submit only one first-review application for a plugin. While that application is still open, do not create another application for the same repository.
+```bash
+uv run neko-plugin precheck hello_world
+```
 
-### What to do when the reviewer asks for changes
+Plain `check` is not enough. It does not run lint, tests or the build. See [Check levels](./cli-reference#check-levels).
 
-If the reviewer requests changes:
+Then push, open the **Actions** page of your repository, and wait until the workflow is green.
 
-1. Continue editing the source in `plugin/plugins/hello_world/`.
-2. Run `neko-plugin check hello_world` again.
-3. Commit and push the changes in the plugin's own repository.
-4. Run `git rev-parse HEAD` and copy the new full commit SHA.
-5. Return to the original application, enter the fix summary and the new commit in its revision update area.
-6. Submit the new Revision.
+## 3. Submit the plugin for review
 
-The new Revision replaces the code snapshot waiting for review. It is not a new plugin version and does not create a Market Version.
+You do this once per plugin. A reviewer reads your repository. No package is sent at this point.
 
-Authors cannot submit another Revision after an application has been closed. If an application was rejected, a reviewer must reopen it before the author can submit further changes.
+**Publish tab:** on **Market submission**, sign in, and choose a zone and one to five tags. Then click **Create a draft**, then **Submit for review**.
 
-## 4. Wait for approval
+**Command line:** there is no command. Open the [submission page](https://market.project-neko.cn/#/upload), sign in, and enter your repository URL.
 
-Once the review passes, the plugin appears in the Market catalog, but it may still have no download button.
+The Market reviews one exact commit: the one you submitted. While you wait, change nothing in the plugin and do not raise the version. If the first version is built from another commit, it goes to review again.
 
-These two events are different:
-
-| Event | Result |
+| State | What to do |
 | --- | --- |
-| First review passes | A plugin entry exists in the Market |
-| First version is published | Users can install a version of the plugin |
+| Submitted, In review | Wait |
+| Needs your action | Read the comments, fix the code, commit, run `precheck` and push. Then click **Send a new revision**, write what changed, and click **Send revision**. On the website, enter the new commit (`git rev-parse HEAD`) in your submission. |
+| Approved | Publish the first version |
+| Rejected, Withdrawn, Superseded, Closed | Fix the code, push, and create a new submission for the same repository |
 
-After approval, continue to the next step to publish the first GitHub Release and Market Version.
+A revision replaces the commit under review. It is not a new version of the plugin.
 
-## 5. Publish the first installable version
+After the approval, the Market shows the plugin, but nobody can install it yet. That needs step 4.
 
-First, confirm that all release changes have been committed and pushed:
+## 4. Publish the version
 
-```bash
-cd plugin/plugins/hello_world
-git status --short
-git push
-cd ../../..
-```
+**Publish tab:** on **GitHub Release**, click **Publish to GitHub + Market**.
 
-`git status --short` should print nothing. Then run this command from the N.E.K.O source root:
+**Command line:**
 
 ```bash
 uv run neko-plugin publish hello_world
 ```
 
-The command completes these steps in order:
+The command does this and stops at the first problem:
 
-1. Confirms that the plugin directory has its own `.git/` directory and no uncommitted changes.
-2. Confirms that the standard `release.yml` is current.
-3. Runs release checks, tests, the package build, and package verification.
-4. Confirms that the current commit has been pushed to `origin`.
-5. Creates and pushes tag `v0.1.0` from the `0.1.0` version in `plugin.toml`.
-6. Waits for GitHub Actions to create the GitHub Release and confirms that `hello_world.neko-plugin`, `hello_world.market-release-check.txt`, and `market-evidence.json` have all finished uploading and can be downloaded.
-7. Tells the Market to read that Release and publish it to the `stable` channel.
+1. It checks that all changes are committed, that `release.yml` is current, and that `origin` is one GitHub repository.
+2. It syncs the packages and runs the release check with your tests and a package build.
+3. It checks that the commit is pushed, runs `lint`, and checks that the repository is public.
+4. It pushes the tag `v<version>`, with the version from `plugin.toml`.
+5. It waits until GitHub has built the Release with its three files: `hello_world.neko-plugin`, `hello_world.market-release-check.txt` and `market-evidence.json`.
+6. It asks the Market to publish the Release as a stable version.
 
-When the command succeeds, the terminal first reports that the GitHub Release is ready and then that the corresponding Market version has been published.
+It never pushes your code, only the tag. It waits up to 15 minutes for GitHub (`--timeout`) and 30 minutes for the Market (`--market-wait`). Both options take seconds.
 
-`publish` uses your GitHub credentials when it pushes the version tag. It does not push your plugin code. You do not enter a Market password or token for the Market notification. The Market accepts only plugins that have passed review, match the registered repository, and pass the standard release verification.
+At the end it prints the answer of the Market. Users can install the version when the answer is `published` or `already_published`:
 
-::: warning Pushing the tag alone does not finish publication
-`release.yml` creates the GitHub Release, but it does not create a Market version by itself. Normally, let `neko-plugin publish` continue until it reports that publication to the Market succeeded.
-:::
+| `[MARKET] status=` | Meaning | What to do |
+| --- | --- | --- |
+| `published`, `already_published` | The version is live | Nothing |
+| `accepted`, `waiting_build`, `verifying`, `retry_wait` | The Market is still working on it | Look at the version list on the Market later |
+| `pending_review` | A reviewer must look at it, usually because it was not built from the approved commit | Wait |
+| `approved` | A reviewer already approved this release | Check that it is in the version list on the Market |
+| `rejected` | The Market refused this exact release | Fix it and publish a new version |
+| `superseded` | A newer release of the same version replaced it | Look at the version list on the Market |
+| `platform_attention` | The Market team must act | Contact the N.E.K.O team |
 
-## 6. Confirm that users can install the plugin
+The last three make the command fail. The others end with exit code `0`.
 
-After publication succeeds, check both places:
+## 5. Publish an update
 
-1. Open the GitHub repository's **Releases** page and confirm that `v0.1.0` contains `hello_world.neko-plugin`, the check report, and the release evidence.
-2. Open the plugin details in the Market and confirm that `0.1.0` appears in the version list and that the latest stable version is no longer empty.
+An update needs no new submission.
 
-The Market stores the package URL and checksum from the GitHub Release. Developers do not upload the `.neko-plugin` file to the Market separately.
-
-Only now is the first version fully published.
-
-## 7. Publish later versions
-
-After the first review has passed, normal feature updates do not require another review application. For each later version:
-
-1. Edit the source in `plugin/plugins/hello_world/`.
-2. Change the version in `plugin.toml` to a number that has never been published.
-3. If dependencies changed, run `uv run neko-plugin sync hello_world --clean`.
-4. Run `neko-plugin check hello_world`.
-5. Commit and push in the plugin repository.
-6. Run `neko-plugin publish hello_world`.
-
-For example, after changing the version from `0.1.0` to `0.1.1`:
+1. Change the code.
+2. Raise `version` in `plugin.toml`, or on the **Overview** tab of the project. It must be higher than the current stable version.
+3. Commit, then run `precheck`. For a plugin outside `plugin/plugins/` it stops at files that are not committed. If it finds a problem, fix it and commit again.
+4. Push, then publish as in step 4.
 
 ```bash
-uv run neko-plugin check hello_world
+git -C plugin/plugins/hello_world add -A
+git -C plugin/plugins/hello_world commit -m "Improve the greeting"
 
-cd plugin/plugins/hello_world
-git add .
-git commit -m "fix: improve the greeting"
-git push
-cd ../../..
+uv run neko-plugin precheck hello_world
 
+git -C plugin/plugins/hello_world push
 uv run neko-plugin publish hello_world
 ```
 
-Anonymous publication requires a PEP 440 version higher than the current stable version. If the current version has a legacy label, open the Market link printed by the CLI and submit the Release once as its author. A superseded receipt exits with an error because this submission has been replaced. A platform_attention receipt also exits with an error and requires Market operator attention.
+## Beta versions and release notes
 
-## 8. Publish a beta or add release notes
-
-By default, `neko-plugin publish hello_world` publishes to `stable` without a Changelog.
-
-To choose the beta channel or add release notes, create only the GitHub Release first:
+`publish` always publishes to the stable channel and adds no release notes. For a beta, or to write notes, create only the GitHub Release:
 
 ```bash
 uv run neko-plugin publish github hello_world
 ```
 
-After the GitHub Release is ready:
+On the Publish tab, this is **GitHub Release only**. Then sign in to the Market, open the version page of your plugin, choose the Release, pick stable or beta, and add your notes.
 
-1. Sign in to the Market and open the plugin's version page.
-2. Choose the action to publish a new version.
-3. Select the GitHub Release you just created.
-4. Choose `stable` or `beta`.
-5. Add a Changelog if needed and confirm the publication.
+A beta cannot become stable under the same number. Raise the version and publish a new Release.
 
-Version numbers are unique across the whole plugin, not separately within the stable and beta channels. A version already published as beta cannot be published again as stable with the same version number. Use a new version number and a new Release for the stable publication.
+## When publishing stops
 
-## 9. Continue after an interrupted publication
+Read the last `[FAIL]` line. After the fix, run the same command again. It repeats the checks, and then goes on with the tag or the Release that already exists.
 
-First, identify the step where the command stopped.
+| Message | What to do |
+| --- | --- |
+| `does not have its own git repository` | Run `setup-repo` with `--git`, as shown in [Files that publishing needs](#files-that-publishing-needs) |
+| `uncommitted changes` | Commit the files, or add them to `.gitignore` |
+| `git remote 'origin' must ...` | Connect one GitHub repository, as in [step 1](#_1-put-the-plugin-in-a-public-repository) |
+| `dependency sync did not pass`, `release checks did not pass` | The reason is in the lines above. `precheck` shows it too. |
+| `standard release workflow is not current` | See [Update the workflows](#update-the-workflows) |
+| `has no upstream`, `HEAD is not pushed` | Run the `git push` command it prints |
+| `is private`, `is not visible` | Make the repository public on GitHub |
+| `Ruff check failed` | Run `uv run neko-plugin lint hello_world` and fix the lines it names |
+| `remote tag v0.1.0 points to ..., not HEAD` | This version already exists with other code. Raise the version. |
+| `local tag v0.1.0 points to ..., not HEAD` | Raise the version, or delete the tag with the command it prints |
+| `release workflow for v0.1.0 concluded failure` | Open the link. If it was a network problem, run the workflow again on GitHub, then `publish` again. If the code must change, raise the version. |
+| `GitHub API rate limit reached` | Run `gh auth login`, or set `GH_TOKEN` |
+| `timed out waiting for ...` | Look at the **Actions** page, then run `publish` again |
+| `still not accepted after ... s` | Notify the Market again later, as shown below |
+| `release_version_not_newer` | Raise the version. If a Market link is printed, open it while signed in and publish the Release there once. |
 
-### The GitHub Release succeeded
-
-Rerun the complete command:
-
-```bash
-uv run neko-plugin publish hello_world
-```
-
-If the remote tag still points to the current commit, the CLI continues waiting for the Release or notifying the Market instead of creating another version.
-
-You can also copy the GitHub Release page URL and retry only the Market notification:
-
-```bash
-uv run neko-plugin publish market \
-  https://github.com/your-name/n.e.k.o_plugin_hello_world/releases/tag/v0.1.0
-```
-
-This mode still publishes only stable versions that pass the standard verification.
-
-### GitHub Actions failed
-
-Open the plugin repository's **Actions** page and inspect the failed step.
-
-- If the failure was only a temporary network problem and you did not change the code, rerun the failed workflow on GitHub and then run `publish` again.
-- If you must change the code or release configuration, fix it, choose a new version number, commit, push, and publish a new tag. Do not point the same version number at different code.
-
-### The standard release configuration is outdated
-
-Preview the changes the CLI plans to make:
+To repeat only the last step, give the URL of the Release. On the Publish tab, this is **Notify Market**:
 
 ```bash
-uv run neko-plugin setup-repo hello_world \
-  --upgrade-github-actions \
-  --dry-run
+uv run neko-plugin publish market https://github.com/your-name/n.e.k.o_plugin_hello_world/releases/tag/v0.1.0
 ```
 
-Apply the update after checking that there are no conflicts:
+The Market refuses it if the plugin is not approved yet, or if you submitted the plugin with another repository.
+
+### Update the workflows
+
+**Publish tab:** on **Public repository**, click **Preview workflow updates**, then **Apply workflow updates**.
+
+**Command line:**
 
 ```bash
-uv run neko-plugin setup-repo hello_world \
-  --upgrade-github-actions
+uv run neko-plugin setup-repo hello_world --upgrade-github-actions --dry-run
+uv run neko-plugin setup-repo hello_world --upgrade-github-actions
 ```
 
-Then commit and push the changes to `.github/workflows/` and `ruff.toml` in the plugin repository before publishing again. The CLI stops instead of overwriting custom workflow content it does not recognize.
+Then commit and push. This changes only `verify.yml`, `release.yml` and `ruff.toml`. If you edited one of them, the command prints `[CONFLICT]` with its name and changes nothing. In that case, move your own steps to another workflow file, delete the named file, and run the command again.
 
-### The Market cannot find a publishable plugin
+## Withdraw a version
 
-Confirm all three points:
+Open the version page of your plugin on the Market, give a reason, and withdraw the version. You cannot undo this or use the number again. Fix the plugin and publish a higher version.
 
-- The first review has passed; merely submitting the application is not enough.
-- The repository registered in the Market is the repository currently referenced by `origin`.
-- The GitHub Release was generated successfully by the standard `release.yml` and passed verification.
+## Plugin in a subfolder of its repository
 
-`publish` does not replace the first submission and cannot publish an unapproved repository directly to the Market.
+`publish` needs `.git` directly in the plugin folder, so it does not work for a plugin in a subfolder. Do it like this:
 
-## 10. Withdraw an incorrect version
+Put `.github/workflows/verify.yml` and `release.yml` at the top of the repository. Name the plugin folder in both files, below `plugin-id`:
 
-If a published version has a serious problem, enter a reason and withdraw it from the Market's version management page.
-
-Withdrawal cannot be undone. You also cannot publish the same version number or GitHub Release again. Fix the source, create a new Release with a new version number, and publish that new version.
-
-## One-page checklist
-
-### First publication
-
-```text
-check
-  → Git commit
-  → push GitHub main
-  → wait for Verify to pass
-  → submit the plugin for its first Market review
-  → submit a Revision when the reviewer requests changes
-  → pass review
-  → neko-plugin publish
-  → GitHub Release
-  → Market stable Version
+```yaml
+    with:
+      plugin-id: hello_world
+      plugin-directory: plugins/hello_world
 ```
 
-### Later releases
+Then push the tag yourself, for example `git tag v0.1.0` and `git push origin v0.1.0`. When the Release is ready, run `publish market` with its URL.
 
-```text
-Edit the source
-  → update the version in plugin.toml
-  → check
-  → Git commit / push
-  → neko-plugin publish
-```
+`.github`, `.vscode` and `.gitignore` can be at the top of the repository. GitHub finds them there. A local `precheck` still reports them as missing in the plugin folder.
 
-## Requirements for an existing plugin
-
-This guide assumes that the plugin directory itself contains `.git/` and the standard `verify.yml` and `release.yml`. A plugin created with the current `neko-plugin init` command from the quick start already meets these requirements.
-
-If an existing plugin is tracked only by the outer N.E.K.O repository and has no `.git/` directory of its own, the current `publish` command stops. Convert the directory with `neko-plugin setup-repo <plugin> --git --github-actions` (add `--remote <url>` to set `origin`), which creates the plugin's own Git repository and the standard workflows. An existing `.github/workflows/release.yml` is kept as is; if `publish` then reports that the release workflow is not current, preview the upgrade with `neko-plugin setup-repo <plugin> --upgrade-github-actions --dry-run` and run it without `--dry-run`; `neko-plugin create-repo <plugin>` can create the GitHub repository with `gh`. Do not use directory copies, package imports, or symbolic links to imitate the publication workflow.
+A second optional input, `package-name`, gives the package another file name. Write it right below `plugin-id` and `plugin-directory` as a plain value, without quotes or a comment. It also works for a plugin in its own repository: `publish` reads the name from `release.yml`.
