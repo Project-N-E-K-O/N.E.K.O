@@ -2209,6 +2209,59 @@ async def test_failed_start_after_losing_standby_is_not_retried(
 
 
 @pytest.mark.asyncio
+async def test_unreadable_policy_is_no_reason_to_start_a_sleeping_plugin(
+    isolated_lazy_env, recorded_starts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manifest alone says "always" here; only the user's stored choice says on demand."""
+    store, service = isolated_lazy_env
+    store.set_assignment("chosen", target_mode="auto", activation_mode="on_demand")
+    _put_in_standby(service, "chosen", tmp_path, activation="always")
+
+    def _unreadable(**_kwargs: Any) -> Any:
+        raise OSError("policy store busy")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "policy_snapshot", _unreadable)
+        assert (await service.run_sweep_once(now_epoch=1000.0))["woken"] == []
+    assert (await service.run_sweep_once(now_epoch=1010.0))["woken"] == []
+    assert recorded_starts == []
+    assert service.is_standby_sync("chosen") is True
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_service_does_not_wait_for_a_start_under_way(
+    isolated_lazy_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Server shutdown stops this service first and has one budget for everything after it."""
+    _store, service = isolated_lazy_env
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def _slow_start(_self: Any, plugin_id: str, *_args: Any, **_kwargs: Any) -> dict[str, object]:
+        entered.set()
+        await release.wait()
+        finished.set()
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService._start_plugin_under_lock",
+        _slow_start,
+    )
+    plugin_dir = _put_in_standby(service, "outgrown", tmp_path)
+    _gain_llm_tool(service, "outgrown", plugin_dir)
+    service._sweep_task = asyncio.create_task(service.run_sweep_once(now_epoch=1000.0))
+    await asyncio.wait_for(entered.wait(), 10)
+    stopping = asyncio.create_task(service.stop())
+    # Not wait_for: cancelling a stop that is draining the start would hang here.
+    await asyncio.wait({stopping}, timeout=2)
+    stopped_first = stopping.done()
+    release.set()
+    await stopping
+    # The start itself is not cut off half-way.
+    await asyncio.wait_for(finished.wait(), 10)
+    assert stopped_first
+
+
+@pytest.mark.asyncio
 async def test_start_after_losing_standby_rechecks_under_the_operation_lock(
     isolated_lazy_env, recorded_starts, tmp_path: Path
 ) -> None:
