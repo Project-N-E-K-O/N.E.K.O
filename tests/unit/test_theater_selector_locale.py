@@ -3149,6 +3149,11 @@ _LIST_RETRY_FAILURE_WITH_READY_BINDING_KEEPS_CONFIRMED_SESSION_SCENARIO = r"""as
 
   retry.listeners.click.call(retry);
   const retriedList = await waitFor(/\/stories\?character_id=cast_b$/);
+  assert.equal(continueButton.disabled, true, '列表重试在途时应暂时禁用继续，避免刷新作废在途续演');
+  continueButton.listeners.click.call(continueButton);
+  await settle();
+  assert.equal(requests.some(request => /\/session\/session_active/.test(request.url)), false,
+    '列表重试在途时点击继续不得发出续演请求');
   await resolveRequest(retriedList, 503, { ok: false, reason: 'stories_unavailable' });
   await settle();
   assert.equal(requests.some(request => /\/session\/active\?/.test(request.url)), false,
@@ -3333,3 +3338,88 @@ def test_selector_old_archive_stale_verify_rereads_after_pin_refresh():
 
 def test_selector_pin_refresh_failure_reports_archive_list_error():
     _run_node(_OPTIONS_HARNESS + _PIN_REFRESH_FAILURE_REPORTS_ARCHIVE_LIST_ERROR_SCENARIO)
+
+_LIST_RETRY_DISABLES_LAUNCH_ENTRIES_SCENARIO = r"""async function run() {
+  async function waitFor(pattern) {
+    for (let i = 0; i < 30; i += 1) {
+      const index = requests.findIndex(request => pattern.test(request.url));
+      if (index >= 0) return requests.splice(index, 1)[0];
+      await tick();
+    }
+    assert.fail('缺少请求 ' + pattern);
+  }
+  async function resolveRequest(request, status, data) {
+    request.resolve({ status, ok: status < 400, json: async () => data });
+    for (let i = 0; i < 6; i += 1) await tick();
+  }
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await tick();
+  }
+  window.HTMLElement = FakeElement;
+  element('#theater-modal').querySelector = () => new FakeElement('theater-modal-panel');
+  docListeners.DOMContentLoaded();
+  await respond(/\/cast\/state$/, { ok: true, enabled: true, character_id: 'cast_b' });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, {
+    ok: true,
+    session: { session_id: 'session_paused', status: 'ended', ended_reason: 'user_exit', revision: 2, continuation_allowed: true },
+  });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await settle();
+
+  const startButton = element('#theater-start-btn');
+  const continueButton = element('#theater-continue-btn');
+  const retry = element('#theater-cast-retry-btn');
+  assert.equal(startButton.disabled, false, '暂停中的会话应可重新开始（场景前提）');
+  assert.equal(continueButton.disabled, false, '暂停中的会话应可继续（场景前提）');
+
+  const input = element('#theater-import-input');
+  input.files = [{ text: async () => JSON.stringify({ story_id: 'story_new' }) }];
+  input.listeners.change.call(input);
+  const importRequest = await waitFor(/\/packages\/import$/);
+  await resolveRequest(importRequest, 200, { ok: true, package: { story_id: 'story_new' } });
+  const importList = await waitFor(/\/stories\?character_id=cast_b$/);
+  await resolveRequest(importList, 503, { ok: false, reason: 'stories_unavailable' });
+  await settle();
+  assert.equal(startButton.disabled, false, '列表刷新失败后重新开始仍应可用');
+  assert.equal(continueButton.disabled, false, '列表刷新失败后继续仍应可用');
+
+  retry.listeners.click.call(retry);
+  const retriedList = await waitFor(/\/stories\?character_id=cast_b$/);
+  assert.equal(startButton.disabled, true, '列表重试在途时应暂时禁用重新开始');
+  assert.equal(continueButton.disabled, true, '列表重试在途时应暂时禁用继续');
+  startButton.listeners.click.call(startButton);
+  continueButton.listeners.click.call(continueButton);
+  await settle();
+  assert.equal(requests.some(request => /\/session\/start$|\/session\/resume$|\/session\/session_paused/.test(request.url)), false,
+    '列表重试在途时点击开始或继续不得发出启动/续演请求');
+
+  await resolveRequest(retriedList, 200, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+    { story_id: 'story_new', title: 'Imported', revision: 1, display_intro: {} },
+  ] });
+  const active = await waitFor(/\/session\/active\?story_id=story_a&character_id=cast_b$/);
+  await resolveRequest(active, 200, { ok: true, session: { session_id: 'session_paused', status: 'ended', ended_reason: 'user_exit', revision: 2, continuation_allowed: true } });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await settle();
+  assert.equal(startButton.disabled, false, '列表重试完成后重新开始应恢复可用');
+  assert.equal(continueButton.disabled, false, '列表重试完成后继续应恢复可用');
+  assert.ok(element('#theater-story-list').children.some(card => card.dataset.storyId === 'story_new'),
+    '列表重试成功后应显示导入的新剧本');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def test_selector_disables_launch_entries_while_list_retry_is_in_flight():
+    _run_node(_OPTIONS_HARNESS + _LIST_RETRY_DISABLES_LAUNCH_ENTRIES_SCENARIO)

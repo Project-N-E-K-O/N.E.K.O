@@ -694,9 +694,9 @@
             ? t(startKey, '重新开始')
             : t(startKey, '开始');
         startButton.setAttribute('data-i18n', startKey);
-        startButton.disabled = loadingSession || memoryOnly || state.busy || !bindingReady() || !state.storyId || kind === 'active';
+        startButton.disabled = loadingSession || memoryOnly || state.busy || storiesRetryInFlight || !bindingReady() || !state.storyId || kind === 'active';
         var continueButton = $('theater-continue-btn');
-        continueButton.disabled = loadingSession || state.busy || !bindingReady() || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
+        continueButton.disabled = loadingSession || state.busy || storiesRetryInFlight || !bindingReady() || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
         var endButton = $('theater-end-btn');
         endButton.hidden = loadingSession || kind !== 'active';
         endButton.disabled = loadingSession || state.busy || kind !== 'active';
@@ -1691,7 +1691,7 @@
         setStatus('theater.failed', '出错了');
     }
     async function startSession(replaceExisting) {
-        if (state.busy || !bindingReady() || !state.storyId || !state.characterId) return;
+        if (state.busy || storiesRetryInFlight || !bindingReady() || !state.storyId || !state.characterId) return;
         var startCharacterEpoch = characterEpoch;
         var startCharacterId = state.characterId;
         var startStoryId = state.storyId;
@@ -1764,7 +1764,7 @@
     }
     async function continueSession() {
         var kind = sessionKind();
-        if (state.busy || !bindingReady() || !state.session || (kind !== 'active' && kind !== 'paused')) return;
+        if (state.busy || storiesRetryInFlight || !bindingReady() || !state.session || (kind !== 'active' && kind !== 'paused')) return;
         var continueCharacterEpoch = characterEpoch;
         var continueStoryId = state.storyId;
         var continueSessionId = String(state.session.session_id || '');
@@ -1865,7 +1865,7 @@
     // “开始”同时承担首次创建和结束后再次开局；只有后者需要替换确认。
     var restartConfirmPending = false;
     async function beginSession() {
-        if (!bindingReady() || sessionKind() === 'active') return;
+        if (storiesRetryInFlight || !bindingReady() || sessionKind() === 'active') return;
         if (sessionKind() === 'new') {
             await startSession(false);
             return;
