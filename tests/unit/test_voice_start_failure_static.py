@@ -941,8 +941,8 @@ def test_voice_preparing_toast_ignores_module_object_messages():
     assert "text === '[object Module]'" in normalizer
     assert "text === '[object Object]'" in normalizer
     assert "window.translateStatusMessage(message)" in normalizer
-    assert "msgSpan.textContent = normalizeVoiceToastMessage(message);" in toast
-    assert "msgSpan.textContent = message;" not in toast
+    assert "createVoiceToastLabel(normalizeVoiceToastMessage(message))" in toast
+    assert "createVoiceToastLabel(message)" not in toast
 
 
 def test_outer_voice_start_failure_uses_sanitized_toast_message():
