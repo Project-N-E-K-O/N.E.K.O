@@ -498,7 +498,7 @@ class _GenaiMixin:
 
             if call_gate is not None and saw_tool_call_fragment:
                 allowed_names = self._gate_tool_calls(
-                    [name for _id, name, _args, _raw, _extra in collected_tool_calls], call_gate,
+                    [(name, extra) for _id, name, _args, _raw, extra in collected_tool_calls], call_gate,
                 )
                 if not allowed_names:
                     # An answer of calls alone yielded nothing so far: tell the

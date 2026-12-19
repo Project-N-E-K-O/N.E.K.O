@@ -21,7 +21,9 @@ that). The user can switch the limit off, or leave single plugins out of it.
 
 Kept in ``plugin_push_tool_scope.json`` under the config dir. The plugin server
 owns it and stamps each push it forwards, so the main server reads no setting.
-A file that cannot be read counts as the default: the limit holds.
+While the file is there and cannot be read the limit holds for every plugin,
+the bundled reminders included: the user may have taken them off the list. It
+is read again at the next push, and is not written over until it can be read.
 """
 from __future__ import annotations
 
@@ -57,7 +59,15 @@ _write_lock = threading.Lock()
 _held: PushToolScope | None = None
 
 
-def clean_exempt(ids: Iterable[str]) -> tuple[str, ...]:
+class PushToolScopeUnreadable(OSError):
+    """The file is there and cannot be read just now."""
+
+
+# What holds meanwhile.
+_CLOSED = PushToolScope(own_tools_only=True, exempt=())
+
+
+def _clean(ids: Iterable[str]) -> tuple[str, ...]:
     """Plugin ids stripped, without blanks or repeats, in the order given."""
     return tuple(dict.fromkeys(name.strip() for name in ids if name.strip()))
 
@@ -69,29 +79,34 @@ def _config_manager() -> Any:
 
 
 def _read() -> PushToolScope:
+    """The stored setting; the default without a file. Raises ``PushToolScopeUnreadable``."""
     try:
-        raw = _config_manager().load_json_config(FILENAME, default_value={})
+        # No default passed: the loader would hand it out for a failed read too.
+        raw = _config_manager().load_json_config(FILENAME)
     except FileNotFoundError:
         return PushToolScope()
-    except Exception as exc:
-        logger.warning("push tool scope could not be read, the limit stays on: error={}", type(exc).__name__)
-        return PushToolScope()
+    except OSError as exc:
+        raise PushToolScopeUnreadable(str(exc)) from exc
+    except ValueError:
+        raw = None
     if not isinstance(raw, dict):
-        return PushToolScope()
+        # Damaged: nothing to wait for, and saving in the settings repairs it.
+        logger.warning("push tool scope file is damaged, no plugin is exempt until it is set again")
+        return _CLOSED
     own = raw.get("own_tools_only")
     exempt = raw.get("exempt")
     return PushToolScope(
         own_tools_only=own if isinstance(own, bool) else True,
         exempt=(
-            clean_exempt(exempt)
+            _clean(exempt)
             if isinstance(exempt, list) and all(isinstance(item, str) for item in exempt)
-            else DEFAULT_EXEMPT
+            else ()
         ),
     )
 
 
-def get_push_tool_scope() -> PushToolScope:
-    """The setting. The first call reads the file: not for an event loop."""
+def load_push_tool_scope() -> PushToolScope:
+    """The setting. The first call reads the file: not for an event loop. Raises ``PushToolScopeUnreadable``."""
     global _held
     with _lock:
         if _held is not None:
@@ -103,11 +118,33 @@ def get_push_tool_scope() -> PushToolScope:
         return _held
 
 
-def set_push_tool_scope(*, own_tools_only: bool, exempt: Iterable[str]) -> PushToolScope:
-    """Write the setting, then hold it; a write that fails raises and changes nothing. Blocking."""
+def get_push_tool_scope() -> PushToolScope:
+    """What holds for a push right now. Never raises."""
+    try:
+        return load_push_tool_scope()
+    except PushToolScopeUnreadable as exc:
+        logger.warning("push tool scope could not be read, no plugin is exempt: error={}", type(exc.__cause__ or exc).__name__)
+        return _CLOSED
+
+
+def change_push_tool_scope(
+    *, own_tools_only: bool | None = None, add: Iterable[str] = (), remove: Iterable[str] = (),
+) -> PushToolScope:
+    """Change what is named and leave the rest, then hold it. Blocking.
+
+    Changes, not a whole setting: a page opened earlier would otherwise put back
+    an exemption taken away since. A write that fails raises and changes nothing.
+    """
     global _held
-    scope = PushToolScope(own_tools_only=own_tools_only, exempt=clean_exempt(exempt))
     with _write_lock:
+        now = load_push_tool_scope()
+        gone = set(_clean(remove))
+        exempt = tuple(name for name in _clean((*now.exempt, *add)) if name not in gone)
+        if len(exempt) > MAX_EXEMPT:
+            raise ValueError("too many exempt plugins")
+        scope = PushToolScope(
+            own_tools_only=now.own_tools_only if own_tools_only is None else own_tools_only, exempt=exempt,
+        )
         _config_manager().save_json_config(FILENAME, scope.as_dict())
         with _lock:
             _held = scope

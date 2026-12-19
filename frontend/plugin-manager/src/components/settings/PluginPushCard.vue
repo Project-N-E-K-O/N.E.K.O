@@ -23,7 +23,7 @@
           :placeholder="w('pushes.exemptNone')"
           :aria-label="w('pushes.exempt')"
           data-testid="pushes-exempt"
-          @update:model-value="(ids: string[]) => save({ exempt: ids })"
+          @update:model-value="pick"
         >
           <el-option v-for="plugin in choices" :key="plugin.id" :value="plugin.id" :label="plugin.name" />
         </el-select>
@@ -38,7 +38,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SettingCard from '@/components/console/SettingCard.vue'
 import SettingRow from '@/components/console/SettingRow.vue'
-import { getPushToolScope, setPushToolScope } from '@/api/pluginPush'
+import { changePushToolScope, getPushToolScope } from '@/api/pluginPush'
 import type { PushToolScope } from '@/api/pluginPush'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import { usePluginStore } from '@/stores/plugin'
@@ -60,11 +60,16 @@ const choices = computed(() => {
   return [...installed, ...gone].sort((a, b) => a.name.localeCompare(b.name))
 })
 
-async function save(change: Partial<PushToolScope>) {
+function pick(ids: string[]) {
+  const now = scope.value?.exempt ?? []
+  return save({ add: ids.filter((id) => !now.includes(id)), remove: now.filter((id) => !ids.includes(id)) })
+}
+
+async function save(change: Parameters<typeof changePushToolScope>[0]) {
   if (!scope.value || saving.value) return
   saving.value = true
   try {
-    scope.value = await setPushToolScope({ ...scope.value, ...change })
+    scope.value = await changePushToolScope(change)
     failure.value = ''
   } catch {
     // What is shown stays what the host has.

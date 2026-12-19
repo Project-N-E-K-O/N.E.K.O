@@ -1834,13 +1834,22 @@ class _ToolingMixin(_TurnContextMixin):
         if chunk is not None:
             yield chunk
 
-    def _gate_tool_calls(self, names: list, call_gate: tuple) -> set:
-        """The names among ``names`` that ``prompt_ephemeral``'s ``may_call``
+    def _gate_tool_calls(self, calls: list, call_gate: tuple) -> set:
+        """The names among ``calls`` that ``prompt_ephemeral``'s ``may_call``
         allows; the others are recorded as dropped. Both tool loops ask before
         anything is executed, saved or reported to the round hooks, and end
-        the turn when nothing is left to run."""
+        the turn when nothing is left to run.
+
+        ``calls`` are ``(name, extra_content)``. Gemini signs only the first of
+        parallel calls and refuses a saved round whose first call is unsigned;
+        a signature cannot move to another call. So when the signed one goes
+        and an unsigned one would lead the round, all of them go."""
         may_call, dropped = call_gate
-        allowed = {name for name in names if may_call(name)}
+        names = [name for name, _extra in calls]
+        kept = [(name, extra) for name, extra in calls if may_call(name)]
+        if kept and not kept[0][1] and any(extra for _name, extra in calls):
+            kept = []
+        allowed = {name for name, _extra in kept}
         turned_away = [name for name in names if name not in allowed]
         if turned_away or not names:
             dropped.extend(turned_away or ["unnamed"])
@@ -2063,7 +2072,8 @@ class _ToolingMixin(_TurnContextMixin):
             if call_gate is not None and deltas_per_chunk:
                 from utils.llm_client import ChatOpenAI as _ChatOpenAI
                 allowed_names = self._gate_tool_calls(
-                    [call.name for call in _ChatOpenAI.collect_tool_calls(deltas_per_chunk)], call_gate,
+                    [(call.name, call.extra_content) for call in _ChatOpenAI.collect_tool_calls(deltas_per_chunk)],
+                    call_gate,
                 )
                 if not allowed_names:
                     return

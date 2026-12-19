@@ -51,9 +51,13 @@ class _Config:
         self.stored, self.broken = stored, None
 
     def load_json_config(self, _name, default_value=None):
-        if self.broken:
-            raise self.broken
-        return default_value if self.stored is None else self.stored
+        # As the real one: a default also stands in for a file that cannot be read.
+        error = self.broken or (FileNotFoundError(_name) if self.stored is None else None)
+        if error is None:
+            return self.stored
+        if default_value is not None:
+            return default_value
+        raise error
 
     def save_json_config(self, _name, value):
         if self.broken:
@@ -78,31 +82,51 @@ def test_the_limit_is_on_by_default_and_spares_the_bundled_reminders():
     assert scope.unrestricted("memo_reminder") and not scope.unrestricted("live_chat")
 
 
-def test_what_the_user_set_is_kept(config):
-    setting.set_push_tool_scope(own_tools_only=True, exempt=[" diary ", "diary", "", "chat"])
-    setting.reset_cache_for_testing()
-    assert setting.get_push_tool_scope().exempt == ("diary", "chat")
-    setting.set_push_tool_scope(own_tools_only=False, exempt=[])
+def test_a_change_touches_only_what_it_names(config):
+    setting.change_push_tool_scope(add=[" diary ", "diary", "", "chat"])
+    setting.change_push_tool_scope(own_tools_only=False)
+    setting.change_push_tool_scope(remove=["memo_reminder"])
     setting.reset_cache_for_testing()
     scope = setting.get_push_tool_scope()
-    assert scope.exempt == () and scope.unrestricted("anyone")
+    assert scope.as_dict() == {"own_tools_only": False, "exempt": ["diary", "chat"]}
+    assert scope.unrestricted("anyone")
+
+
+def test_a_page_opened_earlier_does_not_put_a_withdrawn_exemption_back():
+    setting.change_push_tool_scope(add=["chat"])
+    # One page takes it off; another, which still shows it, adds something else.
+    setting.change_push_tool_scope(remove=["chat"])
+    assert setting.change_push_tool_scope(add=["diary"]).exempt == ("memo_reminder", "diary")
 
 
 @pytest.mark.parametrize("stored", ["nonsense", {"own_tools_only": "no", "exempt": "all"}, {"exempt": [1]}])
-def test_an_unusable_file_leaves_the_limit_on(config, stored):
+def test_a_damaged_file_exempts_nobody_and_can_be_set_again(config, stored):
     config.stored = stored
-    assert setting.get_push_tool_scope() == setting.PushToolScope()
+    assert setting.get_push_tool_scope() == setting.PushToolScope(True, ())
+    assert setting.change_push_tool_scope(add=["diary"]).exempt == ("diary",)
 
 
-def test_a_failed_read_leaves_the_limit_on_and_a_failed_write_changes_nothing(config):
+def test_a_file_that_cannot_be_read_exempts_nobody_until_it_can(config):
+    """The user took the reminders off; a failed read must not hand that back."""
+    setting.change_push_tool_scope(remove=["memo_reminder"], add=["diary"])
+    setting.reset_cache_for_testing()
     config.broken = PermissionError("locked")
-    assert setting.get_push_tool_scope() == setting.PushToolScope()
+    assert setting.get_push_tool_scope() == setting.PushToolScope(True, ())
+    with pytest.raises(OSError):
+        setting.change_push_tool_scope(own_tools_only=False)
+    config.broken = None
+    assert setting.get_push_tool_scope().exempt == ("diary",)
+
+
+def test_a_failed_write_changes_nothing(config):
+    setting.get_push_tool_scope()
+    config.broken = PermissionError("locked")
     with pytest.raises(PermissionError):
-        setting.set_push_tool_scope(own_tools_only=False, exempt=[])
+        setting.change_push_tool_scope(own_tools_only=False)
     assert setting.get_push_tool_scope().own_tools_only is True
 
 
-async def test_the_route_reads_and_writes_it_and_refuses_a_write_without_a_token():
+async def test_the_route_reads_and_changes_it_and_refuses_a_change_without_a_token(config):
     import httpx
     from fastapi import FastAPI
 
@@ -111,14 +135,19 @@ async def test_the_route_reads_and_writes_it_and_refuses_a_write_without_a_token
 
     app = FastAPI()
     app.include_router(router)
-    body = {"own_tools_only": True, "exempt": ["diary"]}
+    url = "/plugin-push/tool-scope"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1") as http:
-        assert (await http.get("/plugin-push/tool-scope")).json()["exempt"] == ["memo_reminder"]
-        assert (await http.put("/plugin-push/tool-scope", json=body)).status_code == 403
+        assert (await http.get(url)).json()["exempt"] == ["memo_reminder"]
+        assert (await http.post(url, json={"add": ["diary"]})).status_code == 403
         app.dependency_overrides[require_plugin_token_mutation_access] = lambda: None
-        assert (await http.put("/plugin-push/tool-scope", json=body)).json() == body
-        assert (await http.put("/plugin-push/tool-scope", json={**body, "own_tools_only": 1})).status_code == 422
-    assert setting.get_push_tool_scope().exempt == ("diary",)
+        changed = (await http.post(url, json={"add": ["diary"], "remove": ["memo_reminder"]})).json()
+        assert changed == {"own_tools_only": True, "exempt": ["diary"]}
+        for bad in ({"own_tools_only": 1}, {"exempt": []}, {"add": [f"p{n}" for n in range(201)]}):
+            assert (await http.post(url, json=bad)).status_code == 422
+        setting.reset_cache_for_testing()
+        config.broken = PermissionError("locked")
+        assert (await http.get(url)).status_code == 503
+        assert (await http.post(url, json={"add": ["x"]})).status_code == 500
 
 
 # ── From the push to the callback ───────────────────────────────────────────
@@ -149,7 +178,7 @@ async def test_only_the_users_setting_lifts_the_limit(monkeypatch):
     assert claimed["own_tools_only"] is True
     assert (await _pushed_callback(monkeypatch, "memo_reminder"))["own_tools_only"] is False
     # A change holds from the next push on.
-    setting.set_push_tool_scope(own_tools_only=False, exempt=[])
+    setting.change_push_tool_scope(own_tools_only=False)
     assert (await _pushed_callback(monkeypatch))["own_tools_only"] is False
 
 
@@ -268,6 +297,28 @@ async def test_a_dropped_call_after_the_plugins_own_is_not_asked_about_again(pro
     assert len(client.requests) == 2
 
 
+@pytest.mark.parametrize("names, ran_then", [
+    # The signed call goes: the one left would lead the round unsigned.
+    (("dispatch_task", "diary_write"), []),
+    (("diary_write", "dispatch_task"), ["diary_write"]),
+])
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_a_round_is_never_saved_without_geminis_signature(provider, names, ran_then):
+    """Gemini signs the first of parallel calls and refuses a saved round that lost it."""
+    client, manager, ran = _session(provider)
+    answer = _calls(provider, *names)
+    if provider == "gemini":
+        answer[0].candidates[0].content.parts[0].thought_signature = b"signed"
+    else:
+        answer[0].tool_call_deltas[0]["extra_content"] = {"google": {"thought_signature": "c2lnbmVk"}}
+    client.script = [answer, _text_step(provider, "好啦。")]
+    assert await manager._deliver_agent_callbacks_text([_cb()]) is True
+    assert ran == ran_then
+    assert _emitted(client) == ["好啦。"]
+    saved = [m["tool_calls"][0] for m in client._conversation_history if isinstance(m, dict) and m.get("tool_calls")]
+    assert all(call.get("extra_content") for call in saved) and len(saved) == len(ran_then)
+
+
 async def test_an_exempt_plugin_may_have_work_done():
     client, manager, ran = _session("openai")
     client.script = [_calls("openai", "dispatch_task"), _text_step("openai", "去办啦。")]
@@ -322,3 +373,23 @@ async def test_the_line_before_goes_in_as_context_and_is_bounded():
     # Without one the request is what it always was.
     await judge_turn_with_llm(llm, "好", "这就去。", "zh")
     assert llm.complete.await_args.args[1][1]["content"] == "USER: 好\nREPLY: 这就去。"
+
+
+def test_the_real_config_manager_tells_a_missing_file_from_a_damaged_one(tmp_path, monkeypatch):
+    """The stand-in above is only worth what it shares with the real loader."""
+    from utils.config_manager import ConfigManager
+
+    manager = ConfigManager.__new__(ConfigManager)
+    path = tmp_path / setting.FILENAME
+    monkeypatch.setattr(manager, "get_config_path", lambda _name: path, raising=False)
+    monkeypatch.setattr(setting, "_config_manager", lambda: manager)
+    assert setting.get_push_tool_scope().exempt == ("memo_reminder",)
+    path.write_text("{broken", encoding="utf-8")
+    setting.reset_cache_for_testing()
+    assert setting.get_push_tool_scope().exempt == ()
+    path.unlink()
+    path.mkdir()  # there, and not readable as a file
+    setting.reset_cache_for_testing()
+    assert setting.get_push_tool_scope().exempt == ()
+    with pytest.raises(OSError):
+        setting.change_push_tool_scope(add=["x"])

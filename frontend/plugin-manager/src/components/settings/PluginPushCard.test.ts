@@ -8,7 +8,7 @@ import PluginPushCard from './PluginPushCard.vue'
 
 /** What a plugin's push may make her use, a card of the settings. */
 
-const api = vi.hoisted(() => ({ getPushToolScope: vi.fn(), setPushToolScope: vi.fn() }))
+const api = vi.hoisted(() => ({ getPushToolScope: vi.fn(), changePushToolScope: vi.fn() }))
 vi.mock('@/api/pluginPush', () => api)
 const held = vi.hoisted(() => ({ store: {} as Record<string, unknown> }))
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => held.store }))
@@ -21,7 +21,7 @@ beforeEach(() => {
     ensurePluginSummaries: vi.fn(async () => {}),
   })
   api.getPushToolScope.mockReset().mockResolvedValue({ own_tools_only: true, exempt: ['memo_reminder', 'gone'] })
-  api.setPushToolScope.mockReset().mockImplementation(async (scope: unknown) => scope)
+  api.changePushToolScope.mockReset().mockResolvedValue({ own_tools_only: false, exempt: ['memo_reminder', 'gone'] })
 })
 afterEach(() => { cleanup(); cleanup = () => {} })
 
@@ -68,20 +68,22 @@ describe('plugin pushes', () => {
     const { root, view } = await mount()
     part(view, ElSwitch).onChange(false)
     await flush()
-    expect(api.setPushToolScope).toHaveBeenCalledWith({ own_tools_only: false, exempt: ['memo_reminder', 'gone'] })
+    expect(api.changePushToolScope).toHaveBeenCalledWith({ own_tools_only: false })
     expect(root.querySelector('[data-testid="pushes-exempt"]')).toBeNull()
   })
 
-  it('changes which plugins are exempt', async () => {
+  it('sends only what was picked or taken off, and shows what the host then has', async () => {
+    // Another page took "gone" off and added "chat" meanwhile.
+    api.changePushToolScope.mockResolvedValueOnce({ own_tools_only: true, exempt: ['chat', 'diary'] })
     const { view } = await mount()
-    part(view, ElSelect)['onUpdate:modelValue'](['diary'])
+    part(view, ElSelect)['onUpdate:modelValue'](['gone', 'diary'])
     await flush()
-    expect(api.setPushToolScope).toHaveBeenCalledWith({ own_tools_only: true, exempt: ['diary'] })
-    expect(part(view, ElSelect)['model-value']).toEqual(['diary'])
+    expect(api.changePushToolScope).toHaveBeenCalledWith({ add: ['diary'], remove: ['memo_reminder'] })
+    expect(part(view, ElSelect)['model-value']).toEqual(['chat', 'diary'])
   })
 
   it('says so when it is not saved, and goes on showing what the host has', async () => {
-    api.setPushToolScope.mockRejectedValueOnce(new Error('no'))
+    api.changePushToolScope.mockRejectedValueOnce(new Error('no'))
     const { root, view } = await mount()
     part(view, ElSwitch).onChange(false)
     await flush()
