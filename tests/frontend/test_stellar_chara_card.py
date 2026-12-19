@@ -1294,6 +1294,28 @@ def test_character_card_manager_lead_card_follows_the_current_character(page: Pa
         }"""
     )
     assert low["bottom"] <= 650 and low["wide"] is True and low["lead"] > low["other"], low
+    # Scrolled down, the lead card sticks to the top. Switching scrolls the list back up, so the new lead has to fly to
+    # the top of the grid, not to where a stuck card would be at that moment
+    scrolled = page.evaluate(
+        """() => {
+            const scroller = document.querySelector('.main-content');
+            scroller.scrollTop = scroller.scrollHeight;
+            const offset = () => document.querySelector('.chara-card-item.active').getBoundingClientRect().top
+                - document.querySelector('.chara-cards-grid').getBoundingClientRect().top;
+            const stuck = offset();
+            window._workshopCurrentCatgirl = '星野';
+            renderCharaCardsView();
+            const to = document.querySelector('.chara-card-item.active').style.getPropertyValue('--ccm-to').split(' ').map(parseFloat);
+            scroller.scrollTop = 0;
+            return { stuck, to };
+        }"""
+    )
+    settled = "() => !document.querySelector('.card-stage, .card-place, .is-resizing, .is-crowned')"
+    page.wait_for_function(settled, timeout=6000)
+    page.evaluate("() => { window._workshopCurrentCatgirl = '清夏'; renderCharaCardsView(); }")
+    page.wait_for_function(settled, timeout=6000)
+    assert scrolled["stuck"] > 20, scrolled
+    assert all(abs(value) <= 1 for value in scrolled["to"]), scrolled
     # Too little room for a big card at all: an ordinary grid
     page.set_viewport_size({"width": 1240, "height": 500})
     page.wait_for_timeout(80)

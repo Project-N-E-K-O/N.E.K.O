@@ -23,12 +23,17 @@ function moveCharaCards(grid, before) {
     // 页面刚打开：先画出了卡片，随后才知道当前是谁。不是谁换了谁，直接到位
     if (grid.querySelector('.chara-card-item.active') && ![...before.values()].some(({ item }) => item.classList.contains('active'))) return;
 
+    const wasOf = item => before.get(item.querySelector('.card-name').textContent);
+    // 窗口矮、列表又滚下去时，大卡是吸在顶上的。换了主角会滚回最上面（revealLeadCharaCard），终点要按没吸住的位置算
+    const newLead = [...grid.children].find(item => item.classList.contains('active') && !wasOf(item)?.item.classList.contains('active'));
+    if (newLead) newLead.style.position = 'static';
     const cards = [...grid.children].map(item => ({
         item,
-        was: before.get(item.querySelector('.card-name').textContent),
+        was: wasOf(item),
         to: item.getBoundingClientRect(),
         cell: getComputedStyle(item).gridArea,
     }));
+    if (newLead) newLead.style.position = '';
     const moved = cards.filter(({ was, to }) => was && was.rect.width
         && ['left', 'top', 'width'].some(side => Math.abs(was.rect[side] - to[side]) > 1));
     if (!moved.length) return;
@@ -71,7 +76,7 @@ function moveCharaCards(grid, before) {
         });
     });
 
-    const crowned = moved.find(({ item, was }) => item.classList.contains('active') && !was.item.classList.contains('active'));
+    const crowned = moved.find(({ item }) => item === newLead);
     // 等卡先动起来，下一帧再搭舞台：一起做的话，点下去到开始动之间要多等几十毫秒。
     // 连第一帧都要等很久的，说明机器慢或者正忙，光效就不放了，只让卡顺顺当当飞过去
     if (!crowned) return;
