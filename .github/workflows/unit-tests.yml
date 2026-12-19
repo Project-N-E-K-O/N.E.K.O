@@ -109,6 +109,8 @@ jobs:
           if-no-files-found: error
           # "Re-run failed jobs" reuses this plan, and GitHub offers it for 30 days.
           retention-days: 30
+          # "Re-run all jobs" plans again in the same run, under the same name.
+          overwrite: true
 
   unit-pytest:
     name: Unit pytest (Windows, shard ${{ matrix.shard }})
@@ -251,6 +253,7 @@ jobs:
         with:
           # The PR selector and the next full run read all shards (`unit-durations*`).
           name: unit-durations-${{ matrix.shard }}
+          overwrite: true  # a re-run of this shard uploads the same name again
           path: ${{ runner.temp }}/unit-junit/full.xml
           if-no-files-found: ignore
           retention-days: 30

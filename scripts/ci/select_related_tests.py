@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import configparser
 import heapq
 import json
 import math
@@ -224,6 +225,17 @@ def is_test_module(rel: str) -> bool:
     return base.endswith(".py") and (base.startswith("test_") or base.endswith("_test.py"))
 
 
+def _uncollected_dirs(root: Path) -> list[str]:
+    """The directory patterns pytest does not enter (``norecursedirs`` in pytest.ini).
+
+    The shards name their files one by one, and pytest runs a file it is given
+    wherever it is, so the plan has to leave out what collecting tests/unit would.
+    """
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(root / "pytest.ini", encoding="utf-8")
+    return ini.get("pytest", "norecursedirs", fallback="").split()
+
+
 def _walk(root: Path) -> tuple[list[str], list[str], list[str]]:
     """Python files, vendored packages, and JavaScript test scripts under tests/.
 
@@ -277,7 +289,14 @@ def _applies_shard_marker(value: ast.expr) -> bool:
 
 
 def _shard_marked(tree: ast.Module) -> bool:
+    """Whether a shard job runs the whole module, so that the full suite need not.
+
+    Read from plain top-level assignments of ``pytestmark``. A module that touches it
+    anywhere else (under a condition, through a method) may end up with other marks
+    when it is imported: it counts as unmarked, and ``-m`` sorts its tests out.
+    """
     marked = False
+    plain = 0
     for node in tree.body:
         targets: list[ast.expr] = []
         value = None
@@ -287,9 +306,12 @@ def _shard_marked(tree: ast.Module) -> bool:
             targets, value = [node.target], node.value
         if value is None or not any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
             continue
+        plain += sum(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets)
         # A later assignment replaces the earlier one; ``+=`` adds to it.
         marked = _applies_shard_marker(value) or (marked and isinstance(node, ast.AugAssign))
-    return marked
+    if not marked:
+        return False
+    return plain == sum(isinstance(node, ast.Name) and node.id == "pytestmark" for node in ast.walk(tree))
 
 
 def _count_tests(tree: ast.Module) -> int:
@@ -566,8 +588,12 @@ def build_index(
         script_tokens.setdefault(rel, frozenset())
     script_runners = _script_runners(test_tree_text, script_tokens)
     tests: dict[str, TestFile] = {}
+    uncollected = _uncollected_dirs(root)
     for rel, tree in trees.items():
         if not rel.startswith(TEST_ROOT + "/") or not is_test_module(rel):
+            continue
+        folders = rel[len(TEST_ROOT) + 1 :].split("/")[:-1]
+        if any(fnmatch(folder, pattern) for folder in folders for pattern in uncollected):
             continue
         weight = _count_tests(tree) if tree is not None else 1
         tests[rel] = TestFile(rel, max(weight, 1), _shard_marked(tree) if tree is not None else False)

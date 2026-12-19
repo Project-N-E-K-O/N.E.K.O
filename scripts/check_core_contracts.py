@@ -163,9 +163,9 @@ import sys
 from pathlib import Path
 
 try:
-    from scripts.source_words import spelled_out
+    from scripts.source_words import decode_source, spelled_out
 except ImportError:  # run as a file: only its own directory is on the path
-    from source_words import spelled_out
+    from source_words import decode_source, spelled_out
 
 FACADE_MODULE_ALIAS = "_core_facade"
 ASR_BRIDGE_OWNER_SUBMODULES = (
@@ -267,7 +267,10 @@ def collect_patch_targets(tests_dir: Path):
     # string, an import or an attribute) and one of these calls. The thousands
     # of test files without all three need no tree.
     for path in sorted(tests_dir.rglob("*.py")):
-        text = spelled_out(path.read_text(encoding="utf-8", errors="replace"))
+        try:
+            text = spelled_out(decode_source(path.read_bytes()))
+        except (SyntaxError, ValueError):
+            continue
         if "main_logic" not in text or not re.search(r"\bcore\b", text):
             continue
         if not any(word in text for word in PATCH_CALL_NAMES):

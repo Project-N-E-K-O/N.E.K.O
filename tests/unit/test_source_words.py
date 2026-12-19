@@ -6,6 +6,8 @@ decoded and names normalised. The samples spell the word in each of those ways.
 from __future__ import annotations
 
 import ast
+import re
+from pathlib import Path
 
 import pytest
 
@@ -35,7 +37,16 @@ def _broken_line(word: str) -> str:
     return f"'{word[:4]}\\\n{word[4:]}'"
 
 
-SPELLINGS = [_split, _split_over_lines, _escaped, _broken_line]
+def _in_single_characters(word: str) -> str:
+    return " ".join(f'"{c}"' for c in word)
+
+
+def _in_short_pieces(word: str) -> str:
+    # Two letters, r and u among them, so that no piece passes for a prefix of the next.
+    return "(" + "\n".join(f"'{word[i:i + 2]}'  # \"" for i in range(0, len(word), 2)) + "\n)"
+
+
+SPELLINGS = [_split, _split_over_lines, _escaped, _broken_line, _in_single_characters, _in_short_pieces]
 
 
 def _full_width(name: str) -> str:
@@ -48,6 +59,42 @@ def test_a_string_is_found_however_it_is_spelled(spell):
     assert ast.parse(source).body[0].value.value == "some_word.json"
     assert "some_word.json" not in source
     assert may_name(source, "some_word.json")
+
+
+def test_every_word_of_a_syntax_tree_is_in_the_text():
+    """What the scans rely on, against the parser itself and real files."""
+    root = Path(__file__).resolve().parents[2]
+    files = [*(root / "scripts").glob("check_*.py"), *(root / "tests" / "unit").glob("test_check_*.py"), Path(__file__)]
+    assert len(files) > 30
+    for path in files:
+        source = path.read_text(encoding="utf-8-sig")
+        text = spelled_out(source)
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for word in re.findall(r"[\w./-]+", node.value):
+                    assert word in text, f"{path.name}:{node.lineno}: {word!r}"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = 'some_' 'word\u0301'\n",  # composing the accent would change the d before it
+        "x = f\"{g('some_' 'word')}\"\n",
+        "x = \"\"\"some_\"\"\" 'word'\n",
+        "x = '' 'some_' '' \"word\" ''\n",
+        "x = '#' + 'some_' 'word'\n",
+        "# it's\nx = 'some_' 'word'\n",
+    ],
+)
+def test_a_string_is_found_beside_what_could_throw_the_text_off(source):
+    ast.parse(source)
+    assert may_name(source, "some_word")
+
+
+def test_a_normalised_name_is_found_between_quotes_and_comment_signs():
+    source = f"x = '#' + client.{_full_width('ainvoke')}(m) + '\\n'\n"
+    ast.parse(source)
+    assert may_name(source, "ainvoke")
 
 
 def test_a_normalised_name_is_found():
@@ -89,6 +136,17 @@ def test_check_scripts_see_the_spelled_word(spell, tmp_path, capsys):
     sample = tmp_path / "request.py"
     sample.write_text(f"payload = {{{spell(check_no_temperature.FIELD)}: 0.7}}\n", encoding="utf-8")
     assert check_no_temperature.main([str(sample)]) == 1
+
+
+def test_a_file_in_another_encoding_is_read_as_python_reads_it(tmp_path):
+    source = (
+        "# coding: gbk\n"
+        f"from main_logic import {_full_width('core')} as c\n"
+        "def test_x(monkeypatch):\n    monkeypatch.setattr(c, 'MISSING', None)\n"
+    )
+    (tmp_path / "test_patch.py").write_bytes(source.encode("gbk"))
+    (tmp_path / "test_broken.py").write_bytes(b"# coding: no-such-codec\n")
+    assert "MISSING" in check_core_contracts.collect_patch_targets(tmp_path)
 
 
 def test_check_scripts_see_normalised_names(tmp_path, capsys):

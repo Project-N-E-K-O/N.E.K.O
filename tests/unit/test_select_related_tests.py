@@ -821,6 +821,18 @@ def test_cli_splits_a_requested_full_run_over_the_given_number_of_shards(git_rep
     assert sorted(path for shard in files for path in shard) == ALL_CANDIDATES
 
 
+def test_full_selection_leaves_out_the_folders_pytest_does_not_enter(git_repo, tmp_path):
+    (git_repo / "pytest.ini").write_bytes(b"[pytest]\nnorecursedirs = .* local_server tmp-*\n")
+    for folder in ("local_server", "tmp-one", "kept"):
+        (git_repo / "tests" / "unit" / folder).mkdir()
+        (git_repo / "tests" / "unit" / folder / "test_inside.py").write_bytes(b"def test_x():\n    pass\n")
+    out = tmp_path / "out"
+    proc = _run_cli(git_repo, out, "--full")
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads((out / "selection.json").read_bytes().decode("utf-8"))
+    assert report["selected_files"] == sorted([*ALL_CANDIDATES, "tests/unit/kept/test_inside.py"])
+
+
 @pytest.mark.parametrize("count", ["0", "-1"])
 def test_cli_refuses_a_shard_count_below_one(git_repo, tmp_path, count):
     proc = _run_cli(git_repo, tmp_path / "out", "--full", "--max-shards", count)
@@ -838,6 +850,8 @@ def test_cli_refuses_a_shard_count_below_one(git_repo, tmp_path, count):
         # Where the condition is false no shard job runs the file, so the full suite must.
         ("pytestmark = pytest.mark.runtime if sys.platform == 'win32' else []", False),
         ("pytestmark = pytest.mark.skipif(pytest.mark.runtime is None, reason='x')", False),
+        ("pytestmark = pytest.mark.runtime\nif sys.platform == 'win32':\n    pytestmark = pytest.mark.unit", False),
+        ("pytestmark = [pytest.mark.runtime]\npytestmark.clear()", False),
     ],
 )
 def test_only_an_unconditional_marker_leaves_a_file_to_the_shard_jobs(marks, marked):
