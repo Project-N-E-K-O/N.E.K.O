@@ -303,7 +303,7 @@ class TopicSignalStore:
 
         Just the turn list — the readiness count gate (see ``is_ready`` /
         ``readiness_percent``) stays backend-only and never reaches the prompt.
-        The caller fences this block with the conversation-history watermark.
+        The caller fences this block as conversation history.
         """
         name = str(lanlan_name or "default")
         pruned = False

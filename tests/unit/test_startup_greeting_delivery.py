@@ -227,8 +227,8 @@ async def test_startup_greeting_preserves_traditional_chinese_prompt_locale(
     assert len(session.instructions) == 1
     assert "距離你和Master上次有記錄的對話" in session.instructions[0]
     assert "請結合已經載入的近期對話" in session.instructions[0]
-    # The frame is the cross-locale watermark, identical in every row; the
-    # Traditional prose above is what proves the zh-TW template was reached.
+    # The frame is the same in every row; the Traditional prose above is what
+    # proves the zh-TW template was reached.
     assert "======以上为启动问候约束======" in session.instructions[0]
 
 

@@ -920,7 +920,7 @@ class _StreamingMixin:
         override is a no-op there.
 
         Purpose of ``system_prefix``: the caller (typically SessionManager rendering a
-        passive agent callback into watermarked ``======[系统通知] xxx======`` text)
+        passive agent callback into framed ``======[系统通知] xxx======`` text)
         splices this neutral system-notice text **in place, as a prefix to this turn's
         user message content** — the LLM treats it as \"extra context attached at the
         moment the user spoke\" and mentions it naturally within the same turn, without
@@ -1081,7 +1081,7 @@ class _StreamingMixin:
             or bool(attachment_images)
             or len(getattr(self, "_pending_plugin_images", None) or []) > 0
         )
-        # Inject system_prefix in place, before the user content's text segment (its watermark
+        # Inject system_prefix in place, before the user content's text segment (its frame
         # distinguishes it without another separator). Callback text persists in history with HumanMessage,
         # symmetrically with voice-mode user-role injection.
         _user_text = text.strip()
@@ -1290,7 +1290,7 @@ class _StreamingMixin:
                     }
                 })
 
-            # Add text (already includes system_prefix watermark when present).
+            # Add text (already includes system_prefix when present).
             content.append({
                 "type": "text",
                 "text": _user_text_with_prefix,
@@ -1331,7 +1331,7 @@ class _StreamingMixin:
             if getattr(self, "_proactive_image_to_inject", None) is proactive_image:
                 self.set_proactive_screenshot(None)
         else:
-            # Text-only message (already includes system_prefix watermark when present).
+            # Text-only message (already includes system_prefix when present).
             user_message = HumanMessage(content=_user_text_with_prefix)
         # Normalize history_replacement_text upfront: turns whose sent prompt or live
         # share frames will be replaced before the next request must be marked

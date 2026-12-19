@@ -896,7 +896,7 @@ def test_review_prompt_blocks_are_paired(lang):
     assert len(markers) == 4, "固定两段数据，每段一对"
     for below, above in zip(markers[::2], markers[1::2]):
         assert not re.search(r"[:：—]|--", below + above)
-    # The conversation block carries the fixed markers in every language.
+    # The conversation block has its own markers.
     assert markers[-2].startswith("以下为") and markers[-1].startswith("以上为")
     assert markers[-2][3:] == markers[-1][3:]
 

@@ -30,7 +30,7 @@ class InProcessPackageGateway:
 
 
 def _with_workshop_watermark(messages):
-    """End the leading system message with the N.E.K.O prompt watermark.
+    """End the leading system message with the workshop closing line.
 
     The SDK cannot import config/, so the host adds it here, before the request
     is counted against the author's input budget.

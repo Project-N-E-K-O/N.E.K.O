@@ -1931,8 +1931,7 @@ def build_beside_request(*, task: str, user_said: str, busy: str, at_hand: list[
 # an answer to a request for approval chose is read apart
 # (``TASK_BRAIN_ANSWER_PROMPT``). What task agents and others wrote is
 # quoted in the items (``decision.quote_data``), and said to be no instructions;
-# a stop says how much it means (``scope``). (The opening words are fixed:
-# the built-in free tier takes a request by them, with the comma.)
+# a stop says how much it means (``scope``).
 TASK_BRAIN_UNDER_WAY_PROMPT = (
     "You are an agentic automation assessment agent, sorting a request against the work under way. Familiars "
     "(agents) work for the user, some in projects where a boss cat hands work on to them. The ITEMS are that work, "
@@ -2055,9 +2054,7 @@ def build_under_way_request(*, sections: list[tuple[str, list[str]]], task: str,
 # the answers on offer and what was said, and not what it asks to allow (a
 # task agent wrote that, and it could say what to choose). A request of its
 # own: asked within the longer request, the small model read a plain yes as
-# "always" more often. (The
-# opening words are fixed: the built-in free tier takes a request by them,
-# with the comma.)
+# "always" more often.
 TASK_BRAIN_ANSWER_PROMPT = (
     "You are an agentic automation assessment agent, reading answers. Agents that work for the user wait for the "
     "user to answer what they asked: the QUESTIONS, numbered. The character the user talks with has just handed "
@@ -2167,8 +2164,6 @@ ORCHESTRATOR_FILLER_WORDS = frozenset(
 # Asked of the small model when the words of a new request neither name a
 # project or a task agent nor clearly match or miss what is there: which of
 # the few best matches it belongs with, if any.
-# (The opening words are fixed: the built-in free tier takes a request by
-# them, "... automation assessment agent, ..." with the comma.)
 ORCHESTRATOR_PROMPT = (
     "You are an agentic automation assessment agent, sorting requests. A new request has come in. Agents did earlier work, some of it "
     "inside ongoing projects. Decide whether the request belongs with one of the CANDIDATES.\n"

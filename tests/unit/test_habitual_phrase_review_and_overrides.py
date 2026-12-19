@@ -129,7 +129,7 @@ def test_every_locale_wraps_card_and_candidates_in_paired_delimiters(lang):
     delimiters = _delimiter_lines(prompt)
     assert len(delimiters) == 4 and len(set(delimiters)) == 4
     card_open, card_close, open_, close = delimiters
-    # The quoted replies carry the safety watermark, spelled the same in every locale.
+    # The quoted replies have a block of their own.
     assert open_.startswith("======以下为") and close == open_.replace("以下为", "以上为", 1)
     starts = [prompt.index(line) for line in delimiters]
     assert starts == sorted(starts)
