@@ -187,6 +187,12 @@ test('app-shell entry guard accepts grouped slots, independent hosts, lazy ES an
     ['stale compiled plan', manifest, changePlan(plan => plan[1].domains.reverse()), /init.js dispatch/],
     ['unmarked dependency', chat, s => s.replace(' data-shell-dependency', ''), /unmarked dependency/],
     ['unexpected marker', chat, s => s.replace('src="/static/debug', 'data-shell-dependency src="/static/debug'), /unexpected dependency/],
+    ...['templates/index.html', chat].map(page => [
+      'inline copy of a marked dependency in ' + page, page,
+      s => s.replace(/<script src="\/static\/js\/microphone-input\.js[^>]* data-shell-dependency><\/script>/,
+        tag => `<script>document.write('${tag.replace('</script>', '<\\/script>')}')</script>${tag}`),
+      /inline dependency marker/,
+    ]),
     ['duplicate path with different query', chat, s => s + '<script src="/static/js/microphone-input.js?v=2"></script>', /duplicate script/],
     ['mismatched static version', chat,
       s => s.replace('?v={{ static_asset_version }}" data-shell-dependency', '?v=old" data-shell-dependency'), /init.js dispatch/],

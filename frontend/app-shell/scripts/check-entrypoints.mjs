@@ -283,6 +283,12 @@ function hostSlots(page, scripts, plans, base) {
     slots.set(tag, domains);
   }
   for (const tag of scripts) {
+    // document.write can create a second parser-blocking script with the same
+    // trusted resource event. The parsed template only exposes the original tag.
+    if (!tag.hasAttribute('src') && isSynchronous(tag)) {
+      assert.doesNotMatch(tag.textContent, /<script(?=\s)[^<>]*\sdata-shell-dependency(?=[\s=>])/i,
+        `${page}: inline dependency marker must stay on its static script`);
+    }
     if (tag.hasAttribute('data-shell-dependency')) {
       assert.ok(tag !== start && slots.has(tag), `${page}: unexpected dependency marker ${tag.src}`);
     }
