@@ -120,7 +120,7 @@ uv run python -m pytest plugin/plugins/hello_world/tests
 
 For a plugin folder outside N.E.K.O, use `check -r <path>`. Plain `pytest` does not find the SDK there. `check -r` stops at uncommitted files, so commit first.
 
-A plugin object gets its `ctx` from a running N.E.K.O, and tests have none. Put the logic into plain functions and test those:
+A plugin object gets its `ctx` from a running N.E.K.O, and the SDK has no ready-made stand-in for it. Put the logic into plain functions and test those:
 
 ```python
 # plugin/plugins/hello_world/greeting.py

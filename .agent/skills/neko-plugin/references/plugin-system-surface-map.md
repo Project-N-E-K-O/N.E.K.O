@@ -17,10 +17,11 @@ Getting `await` or error handling wrong fails silently. Check here first.
 
 | API | Call | On failure |
 |---|---|---|
-| `self.config.*`, `self.run_update`, `self.export_push`, `ctx.models.get_client()` and the model call, `ctx.images.upload()`, `create_card`, `create_view`, `bus.*.get`, `conversations_v2.*`, `execute()` and `commit()` of a database session | `await` | raises |
+| `self.config.*`, `self.run_update`, `self.export_push`, `ctx.models.get_client()` and the model call, `ctx.images.upload()`, `create_card`, `create_view`, `bus.*.get`, `conversations_v2.get*`, `execute()` and `commit()` of a database session | `await` | raises |
 | `self.plugins.*`, `self.store.*`, `self.db.session()`, `self.db.kv.*`, `self.system_info.*`, `MemoryClient` | `await` | returns `Err(...)` |
 | `self.push_message(...)` | plain call, **never** `await` | returns `submitted=False` with a `reason`; raises for a bad argument |
 | `self.finish(...)` | `await`, and `return` its result | |
+| `conversations_v2.watch(...)` | plain call; then `await watcher.start()` | raises |
 | `report_status`, `tr`, `self.i18n.t`, `data_path`, `cache_path`, `include_router`, `get_card`, `get_view`, `ctx.permissions.get` | plain call | |
 
 - Awaiting `push_message` raises `TypeError` **after** the message was sent. A
@@ -232,8 +233,8 @@ The plugin never sees a key. An installed plugin is bound to a model by itself;
 during development the user picks one on the plugin's page, under Models. Get the
 client inside the handler, set `timeout=` on the entry, and declare
 `plugin_sdk.models:invoke`. A failed call raises `openai.APIError` with `.code`;
-`openai` comes with N.E.K.O. `temperature` is ignored. Without an output limit,
-it is 1024 tokens. Example:
+`openai` comes with N.E.K.O. `temperature` is ignored. Without an output limit in
+the call, the limit of the model slot applies, else 1024 tokens. Example:
 [model_api_example](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/examples/model_api_example/__init__.py).
 
 ## Permissions at Run Time

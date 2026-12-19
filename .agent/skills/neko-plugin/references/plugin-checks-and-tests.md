@@ -72,8 +72,10 @@ Write tests that need no running N.E.K.O:
   `plugin.sdk.plugin`.
 - No real user data, API keys, or live services. Write only to the `tmp_path` of
   pytest and use made-up data.
-- A plugin object needs a `ctx` from a running N.E.K.O, so a test cannot create
-  one.
+- To test a method of the plugin object, pass a stand-in `ctx`: a class with
+  `plugin_id`, `logger = None`, `config_path`, and what else the code uses. First
+  set `NEKO_STORAGE_SELECTED_ROOT` to `tmp_path` with `monkeypatch.setenv`, or
+  the test writes to the plugin's real data folder.
 - In a checkout's built-in plugin folder and on GitHub, tests do not see
   `vendor/`. If a tested module imports such a package, add
   `<plugin_dir>/vendor` to `sys.path` in `tests/conftest.py`.

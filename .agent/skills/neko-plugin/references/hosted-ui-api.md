@@ -54,11 +54,13 @@ type HostedApi = {
   `Ok(...)` is in `result`. It does not refresh `props.state`.
   - Waits `timeoutMs` (default 315 s) or the entry's own timeout, whichever ends
     first. At the limit the running entry is cancelled.
-  - Rejects with an error that has `message`, `code`, and `status`:
-    `PLUGIN_NOT_RUNNING` (409), `PLUGIN_UI_ACTION_FORBIDDEN` (403: no
+  - Rejects with an `Error`. An answer of the server has `message`, `code`,
+    and `status`: `PLUGIN_NOT_RUNNING` (409), `PLUGIN_UI_ACTION_FORBIDDEN` (403: no
     `action:call`, or no `@ui.action` entry of that name), and
     `PLUGIN_UI_ACTION_FAILED` (500: the entry raised or returned `Err`;
-    `message` is its text).
+    `message` is its text). When `timeoutMs` is over, or after your own
+    `signal`, there is no `code` and no `status`: `message` is `Hosted surface
+    request timed out`, or `name` is `AbortError`.
   - After an `await`, pass `userInitiated: true` for a call the user started.
 - `parseDocument`: text of a PDF or DOCX the user chose (`name`, `sourceType`,
   `mime`, `originalSize`, `chars`, `encoding`, `truncated`, `content`, `meta?`).

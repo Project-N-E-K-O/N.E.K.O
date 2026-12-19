@@ -131,7 +131,9 @@ response = await client.chat.completions.create(
 | `temperature` | 可以传，但会被忽略 |
 | `n` | 只能是 1 |
 | `max_completion_tokens` 和 `max_tokens` | 只能传其中一个 |
-| 自动重试 | 没有 |
+| 自动重试 | 客户端不重试。N.E.K.O 有时会重发请求，见下文 |
+
+有三种情况，N.E.K.O 会自己把请求再发一次：复用的连接其实已经断开；流式请求里用来统计 token 的选项被模型服务拒绝；槽位调用失败，而用户给它设了**回退槽位**。每发一次，都多算对应模型的一次请求。
 
 N.E.K.O 在当前环境里不提供模型时，比如在单元测试里，`get_client()` 会抛出 `SdkError`，错误码是 `MODEL_GATEWAY_UNAVAILABLE`。
 

@@ -4,10 +4,10 @@ Five small, complete plugins. Each one does a common job. Copy the one that is c
 
 ## How to run an example
 
-1. Create a plugin with the id given at the example. From a source checkout, run `uv run neko-plugin init water_reminder`. In the installed app, use **Developer center** > **Plugin forge** > **New plugin**.
+1. Create a plugin with the id given at the example, here `water_reminder`. From a source checkout, run `uv run neko-plugin init water_reminder`. In the installed app, use **Developer center** > **Plugin forge** > **New plugin**.
 2. Replace the content of `__init__.py` with the Python code.
 3. Add the tables marked `# plugin.toml` to the end of `plugin.toml`. Keep the rest of the file.
-4. Start the plugin and try it. From a source checkout, run `uv run neko-plugin check water_reminder` first.
+4. Start the plugin and try it. From a source checkout, run `uv run neko-plugin check water_reminder` first, with the id of your plugin.
 
 If you choose another id, rename the class so that it still matches `entry` in `plugin.toml`. New to all this? Start with the [Quick start](./quick-start).
 

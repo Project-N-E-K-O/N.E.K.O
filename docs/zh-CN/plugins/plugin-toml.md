@@ -75,7 +75,7 @@ max_per_page = 20
 | [`[adapter]`](#adapter) | 只用于适配器 | [适配器](./advanced) |
 | [其他任何表](#your-own-tables) | 你自己的设置 | [设置、数据与文件](./storage#settings) |
 
-这些表里出现不认识的键，`neko-plugin check` 会报出来，`[adapter]` 除外。顶层的表名写错了，比如 `[plugin_runtme]`，它不会报：那会被当成你自己的表。
+`plugin.toml` 的这些表里出现不认识的键，`neko-plugin check` 会报出来，`[adapter]` 除外。顶层的表名写错了，比如 `[plugin_runtme]`，它不会报：那会被当成你自己的表。
 
 有两样东西在 `pyproject.toml` 里设置，不在这里：[Python 包](./project-python-packages)，以及[安装包里有什么](./cli-reference#what-goes-into-a-package)。
 
@@ -262,7 +262,7 @@ motif = "envelope-heart"
 | `[plugin_state].backend` | `"file"`、`"memory"`、`"off"` | `"off"` | [保存的属性](./storage#state-kept-across-a-freeze)放在哪里 |
 | `[plugin_state].persist_mode` | `"auto"`、`"manual"`、`"off"` | 类属性 `__persist_mode__`，没有则为 `"off"` | 每次入口调用后都保存，只在 `persist=True` 的入口调用后保存，或者调用后不保存 |
 
-`backend` 写成其他值，插件会启动失败。`persist_mode` 写成其他值，运行时会忽略，`neko-plugin check` 则报错误。
+`backend` 写成其他值，插件会启动失败。`persist_mode` 写成其他值，运行时会忽略。写在 `plugin.toml` 里时 `neko-plugin check` 会报错误，写在 `config.example.toml` 里时不会。
 
 ## `[plugin.models.<usage>]` {#plugin-models-usage}
 

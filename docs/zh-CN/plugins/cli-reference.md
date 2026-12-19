@@ -120,7 +120,7 @@ uv run python -m pytest plugin/plugins/hello_world/tests
 
 插件文件夹在 N.E.K.O 之外的话，用 `check -r <path>`。直接运行 `pytest` 找不到 SDK。有没提交的文件时 `check -r` 会停下，所以先提交。
 
-插件对象的 `ctx` 来自运行中的 N.E.K.O，测试里没有。把逻辑写成普通函数，测试这些函数：
+插件对象的 `ctx` 来自运行中的 N.E.K.O，SDK 没有提供测试用的替身。把逻辑写成普通函数，测试这些函数：
 
 ```python
 # plugin/plugins/hello_world/greeting.py

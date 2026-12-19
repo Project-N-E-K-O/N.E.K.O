@@ -75,7 +75,7 @@ max_per_page = 20
 | [`[adapter]`](#adapter) | アダプター専用 | [アダプター](./advanced) |
 | [それ以外のテーブル](#your-own-tables) | 自分の設定 | [設定・データ・ファイル](./storage#settings) |
 
-これらのテーブルに知らないキーがあると、`neko-plugin check` が報告します。`[adapter]` だけは例外です。`[plugin_runtme]` のようにいちばん上のテーブル名を書き間違えても、報告されません。自分で作ったテーブルとみなされるためです。
+`plugin.toml` のこれらのテーブルに知らないキーがあると、`neko-plugin check` が報告します。`[adapter]` だけは例外です。`[plugin_runtme]` のようにいちばん上のテーブル名を書き間違えても、報告されません。自分で作ったテーブルとみなされるためです。
 
 ここではなく `pyproject.toml` に書くものが二つあります。[Python パッケージ](./project-python-packages)と、[パッケージに入るもの](./cli-reference#what-goes-into-a-package)です。
 
@@ -262,7 +262,7 @@ motif = "envelope-heart"
 | `[plugin_state].backend` | `"file"`、`"memory"`、`"off"` | `"off"` | [残す属性](./storage#state-kept-across-a-freeze)の保存先 |
 | `[plugin_state].persist_mode` | `"auto"`、`"manual"`、`"off"` | クラス属性 `__persist_mode__`。なければ `"off"` | 順に、エントリーの呼び出しのたびに保存する、`persist=True` のエントリーのあとだけ保存する、呼び出しのあとには保存しない |
 
-`backend` にこれ以外の値を書くと、プラグインは起動に失敗します。`persist_mode` にこれ以外の値を書くと、実行時には無視され、`neko-plugin check` ではエラーになります。
+`backend` にこれ以外の値を書くと、プラグインは起動に失敗します。`persist_mode` にこれ以外の値を書くと、実行時には無視されます。`neko-plugin check` は、`plugin.toml` に書いてあればエラーにしますが、`config.example.toml` では報告しません。
 
 ## `[plugin.models.<usage>]` {#plugin-models-usage}
 

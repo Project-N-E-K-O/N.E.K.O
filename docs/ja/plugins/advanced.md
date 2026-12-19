@@ -174,19 +174,42 @@ class MyBridgePlugin(NekoAdapterPlugin):
 `transport` が自分で接続を持っていても、ゲートウェイはリクエストを待ち受けず、答えも送りません。そのループは自分で書きます。
 
 ```python
+async def _listen(self):
+    serving = asyncio.create_task(self._serve())
+    while not self._stop.is_set() and not serving.done():
+        await asyncio.sleep(0.1)
+    serving.cancel()  # 待っている recv() や呼び出しも一緒に終わる
+    with contextlib.suppress(asyncio.CancelledError):
+        await serving
+
 async def _serve(self):
-    await self.gateway.start()
-    while not self._stop.is_set():
-        answer = await self.gateway.run_once()  # recv() のあとに handle_request()
-        if isinstance(answer, Ok):
-            await self.gateway.transport.send(answer.value)
-        else:
-            await asyncio.sleep(0.1)
-    await self.gateway.stop()
+    started = await self.gateway.start()
+    if isinstance(started, Err):
+        self.logger.error("The gateway did not start: %s", started.error)
+        return
+    try:
+        while True:
+            incoming = await self.gateway.transport.recv()
+            if isinstance(incoming, Err):  # 今はリクエストがない
+                await asyncio.sleep(0.1)
+                continue
+            request = incoming.value
+            answer = await self.gateway.handle_request(request)
+            if isinstance(answer, Ok):
+                response = answer.value
+            else:  # normalizer がリクエストを拒否した
+                error = GatewayError(code="invalid_request", message=str(answer.error))
+                response = GatewayResponse(request_id=request.request_id, success=False, error=error)
+            sent = await self.gateway.transport.send(response)
+            if isinstance(sent, Err):
+                self.logger.warning("An answer was not sent: %s", sent.error)
+    finally:
+        await self.gateway.stop()
 ```
 
-- 自前のスレッドで動かしてください。起動と停止まで含めた例が、[バックグラウンド処理](./runtime-model#background-work)にあります。
-- `recv()` は、遅くとも 0.5 秒ごとに戻るようにします。リクエストがなければ `Err` を返してください。そうしないと、プラグインを止めるときにスレッドが時間内に終わりません。
+- `GatewayError` と `GatewayResponse` は `plugin.sdk.adapter` にあります。
+- `_listen()` は自前のスレッドで動かしてください。`_stop`、起動、停止まで含めた例が、[バックグラウンド処理](./runtime-model#background-work)にあります。
+- `recv()` は `await` で待つようにします。そうすればキャンセルできます。リクエストがあれば `ExternalRequest` を入れた `Ok(request)` を、なければ `Err` を返してください。
 - アダプターがポートを開くなら、`system.network:listen` を宣言します。サーバーに接続するなら、`system.network:connect` を宣言します。[権限](./permissions)を参照してください。
 
 ## `NekoAdapterPlugin` で増えるもの {#what-nekoadapterplugin-adds}

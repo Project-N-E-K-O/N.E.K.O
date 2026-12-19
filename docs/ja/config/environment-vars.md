@@ -49,7 +49,7 @@ launcher は foreground プロセスです。daemon 化して親から離脱す�
 ## プラグインの実行環境 {#plugin-runtime}
 
 プラグインサーバーが起動するときに読みます。N.E.K.O を起動する前に設定してください。
-真偽値は `true`、`1`、`yes`、`on` ならオン、それ以外はオフです。
+真偽値は、表に別の説明がないかぎり、`true`、`1`、`yes`、`on` ならオン、それ以外はオフです。
 読み取れない数値は既定値になります。制限がプラグインにとって何を意味するかは、
 [プラグインの動き方](/ja/plugins/runtime-model)で説明しています。
 
@@ -60,7 +60,7 @@ launcher は foreground プロセスです。daemon 化して親から離脱す�
 | `NEKO_PLUGIN_HOT_RELOAD` | オフ | 動いているプラグインの `*.py` ファイルか `plugin.toml` が変わると、そのプラグインをリロードします。 |
 | `NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE` | `1.5` | 最後の変更からリロードまで待つ秒数。 |
 | `NEKO_PLUGIN_HOT_RELOAD_INTERVAL` | `1.0` | ファイルを確認する間隔の秒数。 |
-| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | 空 | CSRF トークンを読み取り、書き込みリクエストを送ってよいオリジン。フロントエンドの開発サーバーなどを、カンマ区切りで指定します。信頼できるページだけにしてください。 |
+| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | 空 | CSRF トークンの読み取りと書き込みリクエストで、オリジンの確認を通すオリジン。フロントエンドの開発サーバーやリバースプロキシなどを、カンマ区切りで指定します。信頼できるページだけにしてください。CORS は変わりません。CORS が許可するのは、このパソコン上のページとマーケットだけです。ほかのパソコンのページからは、そのページと同じオリジンのプロキシを通してプラグインサーバーにアクセスします。 |
 | `PLUGIN_CONFIG_ROOT` | データルートの `.neko-plugin-installations/plugins` | インストールしたプラグインのコードを置くフォルダー。プラグインの設定とデータはデータルートに残ります。 |
 
 時間の制限（秒）：
@@ -81,7 +81,7 @@ launcher は foreground プロセスです。daemon 化して親から離脱す�
 | `NEKO_PLUGIN_SHARED_HOST_ENABLED` | 未設定 | 条件に合うプラグインを、ひとつのプロセスに同居させます。設定すると（`1/true/yes/on` または `0/false/no/off`）、保存されているスイッチ（既定はオン）の代わりに使われます。オフにすると、どのプラグインも専用プロセスになります。 |
 | `NEKO_PLUGIN_STANDBY_POOL_ENABLED` | オン | オンデマンドで起動するプラグインが専用プロセスを必要とする間、準備済みのプロセスをひとつ用意しておきます。オフになるのは `0`、`false`、`no`、`off` だけです。 |
 | `NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED` | オフ | プラグインの権限を理由に使用を拒否しなくなります。使用の記録は続きます。 |
-| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | オフ | `1` にすると、プラグインのページからの書き込みリクエストに CSRF トークンが必須になります。トークンを送らないプラグインのページは動かなくなります。外部に公開するサーバー向けです。 |
+| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | オフ | `1`、`true`、`yes` のどれかにすると（`on` は不可）、プラグインのページからの書き込みリクエストに CSRF トークンが必須になります。トークンを送らないプラグインのページは動かなくなります。外部に公開するサーバー向けです。 |
 | `NEKO_PLUGIN_SYNC_AUTO_START_ON_TOGGLE` | オフ | 手動で起動・停止すると、次回プラグインが起動するかどうかも変わります。 |
 
 ### プラグインの自動起動の並列数 {#plugin-autostart-concurrency}

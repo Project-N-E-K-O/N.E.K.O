@@ -4,10 +4,10 @@
 
 ## サンプルの動かし方 {#how-to-run-an-example}
 
-1. サンプルに書いてある ID でプラグインを作ります。ソース版なら `uv run neko-plugin init water_reminder` を実行します。インストール版のアプリなら、**開発者センター > プラグイン工房 > 新規プラグイン**を使います。
+1. サンプルに書いてある ID でプラグインを作ります（ここでは `water_reminder`）。ソース版なら `uv run neko-plugin init water_reminder` を実行します。インストール版のアプリなら、**開発者センター > プラグイン工房 > 新規プラグイン**を使います。
 2. `__init__.py` の中身を、サンプルの Python コードに置き換えます。
 3. `# plugin.toml` と書いてあるテーブルを、`plugin.toml` の末尾に足します。ファイルのほかの部分は、そのまま残してください。
-4. プラグインを起動して試します。ソース版なら、先に `uv run neko-plugin check water_reminder` を実行してください。
+4. プラグインを起動して試します。ソース版なら、先に `uv run neko-plugin check water_reminder` を、自分のプラグインの ID で実行してください。
 
 別の ID にするときは、`plugin.toml` の `entry` と一致するように、クラス名も変えてください。プラグイン作りが初めてなら、[クイックスタート](./quick-start)から読んでください。
 

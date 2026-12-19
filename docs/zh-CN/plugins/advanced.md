@@ -174,19 +174,42 @@ class MyBridgePlugin(NekoAdapterPlugin):
 如果你的 transport 有自己的连接，网关不会替你等请求，也不会替你发答复。这个循环要自己写：
 
 ```python
+async def _listen(self):
+    serving = asyncio.create_task(self._serve())
+    while not self._stop.is_set() and not serving.done():
+        await asyncio.sleep(0.1)
+    serving.cancel()  # 还在等待的 recv() 或调用也会一起结束
+    with contextlib.suppress(asyncio.CancelledError):
+        await serving
+
 async def _serve(self):
-    await self.gateway.start()
-    while not self._stop.is_set():
-        answer = await self.gateway.run_once()  # 先 recv()，再 handle_request()
-        if isinstance(answer, Ok):
-            await self.gateway.transport.send(answer.value)
-        else:
-            await asyncio.sleep(0.1)
-    await self.gateway.stop()
+    started = await self.gateway.start()
+    if isinstance(started, Err):
+        self.logger.error("The gateway did not start: %s", started.error)
+        return
+    try:
+        while True:
+            incoming = await self.gateway.transport.recv()
+            if isinstance(incoming, Err):  # 现在没有请求
+                await asyncio.sleep(0.1)
+                continue
+            request = incoming.value
+            answer = await self.gateway.handle_request(request)
+            if isinstance(answer, Ok):
+                response = answer.value
+            else:  # normalizer 拒绝了请求
+                error = GatewayError(code="invalid_request", message=str(answer.error))
+                response = GatewayResponse(request_id=request.request_id, success=False, error=error)
+            sent = await self.gateway.transport.send(response)
+            if isinstance(sent, Err):
+                self.logger.warning("An answer was not sent: %s", sent.error)
+    finally:
+        await self.gateway.stop()
 ```
 
-- 放在你自己的线程里运行。[后台任务](./runtime-model#background-work)里有一个完整的例子，包括怎么启动和停止。
-- `recv()` 至少每半秒要返回一次。没有请求就返回 `Err`。否则插件停止时，线程来不及结束。
+- `GatewayError` 和 `GatewayResponse` 来自 `plugin.sdk.adapter`。
+- 在你自己的线程里运行 `_listen()`。[后台任务](./runtime-model#background-work)里有一个完整的例子，包括 `_stop`、怎么启动和停止。
+- `recv()` 要用 `await` 等待，这样才能被取消。有请求时返回 `Ok(request)`，里面是 `ExternalRequest`；没有请求就返回 `Err`。
 - 适配器要打开端口，就声明 `system.network:listen`。要连接服务器，就声明 `system.network:connect`。见[权限](./permissions)。
 
 ## `NekoAdapterPlugin` 多了什么 {#what-nekoadapterplugin-adds}

@@ -174,19 +174,42 @@ class MyBridgePlugin(NekoAdapterPlugin):
 If your transport has its own connection, the gateway does not wait for requests and does not send answers. Write that loop yourself:
 
 ```python
+async def _listen(self):
+    serving = asyncio.create_task(self._serve())
+    while not self._stop.is_set() and not serving.done():
+        await asyncio.sleep(0.1)
+    serving.cancel()  # also ends a recv() or a call that still waits
+    with contextlib.suppress(asyncio.CancelledError):
+        await serving
+
 async def _serve(self):
-    await self.gateway.start()
-    while not self._stop.is_set():
-        answer = await self.gateway.run_once()  # recv(), then handle_request()
-        if isinstance(answer, Ok):
-            await self.gateway.transport.send(answer.value)
-        else:
-            await asyncio.sleep(0.1)
-    await self.gateway.stop()
+    started = await self.gateway.start()
+    if isinstance(started, Err):
+        self.logger.error("The gateway did not start: %s", started.error)
+        return
+    try:
+        while True:
+            incoming = await self.gateway.transport.recv()
+            if isinstance(incoming, Err):  # no request at the moment
+                await asyncio.sleep(0.1)
+                continue
+            request = incoming.value
+            answer = await self.gateway.handle_request(request)
+            if isinstance(answer, Ok):
+                response = answer.value
+            else:  # the normalizer refused the request
+                error = GatewayError(code="invalid_request", message=str(answer.error))
+                response = GatewayResponse(request_id=request.request_id, success=False, error=error)
+            sent = await self.gateway.transport.send(response)
+            if isinstance(sent, Err):
+                self.logger.warning("An answer was not sent: %s", sent.error)
+    finally:
+        await self.gateway.stop()
 ```
 
-- Run it in a thread of your own. [Background work](./runtime-model#background-work) has a complete example with start and stop.
-- `recv()` must come back at least every half second. Return an `Err` when there is no request. Otherwise the thread does not end in time when the plugin stops.
+- `GatewayError` and `GatewayResponse` come from `plugin.sdk.adapter`.
+- Run `_listen()` in a thread of your own. [Background work](./runtime-model#background-work) has a complete example with `_stop`, start and stop.
+- `recv()` waits with `await`, so that it can be cancelled. It returns `Ok(request)` with an `ExternalRequest`, or an `Err` when there is none.
 - If your adapter opens a port, declare `system.network:listen`. If it connects to a server, declare `system.network:connect`. See [Permissions](./permissions).
 
 ## What `NekoAdapterPlugin` adds

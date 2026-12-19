@@ -4,10 +4,10 @@
 
 ## 怎么运行示例 {#how-to-run-an-example}
 
-1. 用示例里给出的 id 新建一个插件。用源码的话，运行 `uv run neko-plugin init water_reminder`。用安装版的话，打开**开发者中心** > **插件工坊** > **新建插件**。
+1. 用示例里给出的 id 新建一个插件，这里以 `water_reminder` 为例。用源码的话，运行 `uv run neko-plugin init water_reminder`。用安装版的话，打开**开发者中心** > **插件工坊** > **新建插件**。
 2. 把 `__init__.py` 的内容换成示例的 Python 代码。
 3. 把标着 `# plugin.toml` 的表加到 `plugin.toml` 末尾，文件里其他内容保持不变。
-4. 启动插件试一试。用源码的话，先运行 `uv run neko-plugin check water_reminder`。
+4. 启动插件试一试。用源码的话，先运行 `uv run neko-plugin check water_reminder`，把 id 换成你的插件的。
 
 如果你用了别的 id，类名也要跟着改，和 `plugin.toml` 里的 `entry` 保持一致。第一次接触这些？先看[快速开始](./quick-start)。
 

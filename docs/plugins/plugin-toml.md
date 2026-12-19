@@ -75,7 +75,7 @@ max_per_page = 20
 | [`[adapter]`](#adapter) | Only for adapters | [Adapters](./advanced) |
 | [Any other table](#your-own-tables) | Your own settings | [Storage](./storage#settings) |
 
-`neko-plugin check` reports an unknown key in these tables, except in `[adapter]`. It does not report a misspelled top-level table such as `[plugin_runtme]`: that counts as a table of your own.
+`neko-plugin check` reports an unknown key in these tables of `plugin.toml`, except in `[adapter]`. It does not report a misspelled top-level table such as `[plugin_runtme]`: that counts as a table of your own.
 
 Two things are set in `pyproject.toml` and not here: [Python packages](./project-python-packages), and [what goes into a package](./cli-reference#what-goes-into-a-package).
 
@@ -262,7 +262,7 @@ If you write `permissions`, your list replaces the default. `file:download` and 
 | `[plugin_state].backend` | `"file"`, `"memory"`, `"off"` | `"off"` | Where the [saved attributes](./storage#state-kept-across-a-freeze) are kept |
 | `[plugin_state].persist_mode` | `"auto"`, `"manual"`, `"off"` | class attribute `__persist_mode__`, else `"off"` | Save after every entry call, only after entries with `persist=True`, or not after calls |
 
-Any other `backend` makes the plugin fail to start. Any other `persist_mode` is ignored at run time and is an error in `neko-plugin check`.
+Any other `backend` makes the plugin fail to start. Any other `persist_mode` is ignored at run time. `neko-plugin check` reports it as an error in `plugin.toml`, but not in `config.example.toml`.
 
 ## `[plugin.models.<usage>]`
 

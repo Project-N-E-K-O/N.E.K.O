@@ -121,7 +121,7 @@ The Market reviews one exact commit: the one you submitted. While you wait, chan
 | State | What to do |
 | --- | --- |
 | Submitted, In review | Wait |
-| Needs your action | Read the comments, fix the code, run `precheck`, commit and push. Then click **Send a new revision**, write what changed, and click **Send revision**. On the website, enter the new commit (`git rev-parse HEAD`) in your submission. |
+| Needs your action | Read the comments, fix the code, commit, run `precheck` and push. Then click **Send a new revision**, write what changed, and click **Send revision**. On the website, enter the new commit (`git rev-parse HEAD`) in your submission. |
 | Approved | Publish the first version |
 | Rejected, Withdrawn, Superseded, Closed | Fix the code, push, and create a new submission for the same repository |
 
@@ -170,18 +170,16 @@ An update needs no new submission.
 
 1. Change the code.
 2. Raise `version` in `plugin.toml`, or on the **Overview** tab of the project. It must be higher than the current stable version.
-3. Run `precheck`, commit and push.
-4. Publish as in step 4.
+3. Commit, then run `precheck`. For a plugin outside `plugin/plugins/` it stops at files that are not committed. If it finds a problem, fix it and commit again.
+4. Push, then publish as in step 4.
 
 ```bash
+git -C plugin/plugins/hello_world add -A
+git -C plugin/plugins/hello_world commit -m "Improve the greeting"
+
 uv run neko-plugin precheck hello_world
 
-cd plugin/plugins/hello_world
-git add -A
-git commit -m "Improve the greeting"
-git push
-cd ../../..
-
+git -C plugin/plugins/hello_world push
 uv run neko-plugin publish hello_world
 ```
 

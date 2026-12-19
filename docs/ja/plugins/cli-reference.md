@@ -120,7 +120,7 @@ uv run python -m pytest plugin/plugins/hello_world/tests
 
 N.E.K.O の外にあるプラグインフォルダーでは、`check -r <path>` を使います。そのまま `pytest` を実行しても、SDK が見つかりません。`check -r` はコミットしていないファイルがあると止まるので、先にコミットしてください。
 
-プラグインのオブジェクトは、動いている N.E.K.O から `ctx` を受け取ります。テストの中には `ctx` がないので、処理は普通の関数に書き、その関数をテストします。
+プラグインのオブジェクトは、動いている N.E.K.O から `ctx` を受け取ります。テスト用の代わりの `ctx` は SDK にないので、処理は普通の関数に書き、その関数をテストします。
 
 ```python
 # plugin/plugins/hello_world/greeting.py

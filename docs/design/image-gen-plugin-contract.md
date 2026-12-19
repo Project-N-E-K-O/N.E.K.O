@@ -36,7 +36,7 @@ A plugin that generates or edits images offers a [`@plugin_entry`](/plugins/entr
 | `prompt` | `string` | Yes | Non-empty natural-language generation or editing instruction. |
 | `referenced_image_paths` | `string[]` | Conditional | Explicit local image paths. Mutually exclusive with `num_last_images_to_include`. At most `IMAGE_GEN_MAX_REFERENCE_IMAGES` (5) paths. Every path must resolve strictly inside approved workspace/outputs roots. |
 | `num_last_images_to_include` | `integer` | Conditional | Include the last *N* images from recent session context (`1..5`). Mutually exclusive with `referenced_image_paths`. Booleans and non-positive values are rejected. |
-| `output_path` | `string` | No | Preferred output path inside the session `outputs/` directory or workspace. |
+| `output_path` | `string` | No | Preferred output path inside the session `outputs/` directory or workspace. A plugin does not know these folders, so it may make the parameter required, as the example below does. |
 | `size` | `string` | No | Optional provider-supported resolution hint (for example `"1024x1024"`). |
 | `aspect_ratio` | `string` | No | Optional aspect ratio hint (for example `"16:9"`, `"1:1"`). |
 | `background` | `"auto" \| "opaque" \| "transparent"` | No | Defaults to `"auto"`. |
@@ -46,7 +46,7 @@ A plugin that generates or edits images offers a [`@plugin_entry`](/plugins/entr
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
 | `output_path` | `string` | Yes | Local path to the saved raster image inside approved workspace/`outputs/` roots. |
-| `output_hint` | `string` | No | Companion-facing hint. Suggested text (`MEDIA_ARTIFACTS_OUTPUT_HINT`): *"The generated image(s) have already been displayed inline to the user; do not repeat raw local file paths or paste duplicate image links."* |
+| `output_hint` | `string` | No | Companion-facing hint. Suggested text (`MEDIA_ARTIFACTS_OUTPUT_HINT`): *"The generated image(s) have already been displayed inline to the user; do not repeat raw local file paths or paste duplicate image links."* A plugin leaves it out: when it returns, nothing has been shown yet. The host adds the suggested text once the image is in the chat. |
 | `mime` | `string` | No | One of `image/png`, `image/jpeg`, `image/webp`, `image/gif`. |
 | `width` / `height` | `integer` | No | Positive pixel dimensions (used by `MessageImageBlock` to preserve layout aspect ratio). |
 | `alt` | `string` | No | Short accessible description (capped at 200 characters). |
@@ -64,17 +64,16 @@ class SketchPlugin(NekoPluginBase):
     @plugin_entry(
         id="generate_image",
         description="Create an image from a description and save it at output_path.",
-        llm_result_fields=["output_path", "output_hint", "alt"],
+        llm_result_fields=["output_path", "alt"],
         timeout=120,
     )
-    async def generate_image(self, mode: str, prompt: str, output_path: str = "", **_):
-        if mode != "generate" or not output_path:
-            return Err(SdkError("only mode='generate' with an output_path is supported"))
+    async def generate_image(self, mode: str, prompt: str, output_path: str, **_):
+        if mode != "generate":
+            return Err(SdkError("only mode='generate' is supported"))
         target = Path(output_path)
         await self._render(prompt, target)  # your generator writes a PNG here
         return Ok({
             "output_path": str(target),
-            "output_hint": "The image is already shown to the user. Do not repeat the path.",
             "mime": "image/png",
             "alt": prompt[:200],
         })

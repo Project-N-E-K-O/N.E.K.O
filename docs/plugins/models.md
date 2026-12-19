@@ -131,7 +131,9 @@ Every call may cost the user money. With the free model, each call counts agains
 | `temperature` | Accepted and ignored |
 | `n` | Only 1 |
 | `max_completion_tokens` and `max_tokens` | Only one of the two |
-| Automatic retries | None |
+| Automatic retries | The client does not retry. N.E.K.O sometimes sends a request again, see below |
+
+N.E.K.O sends a request again by itself in three cases: a reused connection turned out to be dead, the model service refused the option that counts tokens in a stream, or the slot failed and the user gave it a **Fallback slot**. Each time counts as one more request to that model.
 
 `get_client()` raises `SdkError` with the code `MODEL_GATEWAY_UNAVAILABLE` when N.E.K.O offers no models here, for example in a unit test.
 

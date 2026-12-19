@@ -91,8 +91,12 @@ Start an entry with `POST /runs`, wait until it ends, then read the result. Any 
           await new Promise((resolve) => setTimeout(resolve, 300))
         }
 
-        const { items } = await getJson(`/runs/${run_id}/export`)
-        return items.find((item) => item.label === "trigger_response")?.json?.data
+        for (let after = ""; ; ) {
+          const page = await getJson(`/runs/${run_id}/export?after=${encodeURIComponent(after)}`)
+          const result = page.items.find((item) => item.label === "trigger_response")
+          if (result || !page.next_after) return result?.json?.data
+          after = page.next_after
+        }
       }
 
       document.getElementById("greet").onclick = async () => {
@@ -118,7 +122,7 @@ An entry without its own `timeout` is stopped after 300 seconds, and the run end
 |---------|---------|
 | `POST /runs` with `{ plugin_id, entry_id, args, idempotency_key? }` | Starts an entry. Answers `{ run_id, status }` |
 | `GET /runs/{run_id}` | `status` is `queued`, `running`, `cancel_requested`, `succeeded`, `failed`, `canceled` or `timeout`. Also `error`, and `progress`, `stage`, `message` if the entry reports them |
-| `GET /runs/{run_id}/export` | The results, as in the example |
+| `GET /runs/{run_id}/export` | The results, as in the example: at most 200 at a time. If there are more, `next_after` is set. Send it as `?after=` to get the next ones. The value of your entry always comes last |
 | `POST /runs/{run_id}/cancel` | Stops the run |
 | `GET /plugin/{plugin_id}/ui-api/events` | An event stream. It sends `{ "type": "run", "run_id": ..., "status": ... }` when a run of your plugin ends, so you do not have to ask again and again. Ignore messages with another `type` |
 | `GET /plugin/{plugin_id}/ui-api/locale` | `{ "locale": "zh-TW" }`: the language of N.E.K.O, one of `zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `ru`, `es`, `pt` |

@@ -287,16 +287,16 @@ Longer text is cut at the end. `read` pushes that no longer fit into a turn are 
 |---|---|---|
 | `respond` | 8 | 8 MiB |
 | `read` | 3 | 8 MiB |
-| `["chat"]` | 8 | no extra limit |
+| `["chat"]` | 8 | 8 MiB for images in `data`, no limit for uploaded ones |
 
 - `respond`: she gets the first 8 images of a push. The limit also holds for the whole turn. A push whose images do not fit waits for her next turn.
-- `read`: in text chat the **last** 3 images are kept, and all plugins share these 3 places. Images are dropped when no conversation is running.
+- `read`: N.E.K.O takes the first 8 images of a push, and in text chat keeps the **last** 3 of them. All plugins share these 3 places. Images are dropped when no conversation is running.
 - She sees at most 1280 × 720 pixels, whatever you send. The chat bubble keeps the size you sent.
 - If a voice model cannot see images, `respond` images are described to her in words, and `read` images are dropped.
 
 ### The whole push
 
-A push with all its parts and metadata may have at most `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288 bytes (512 **KiB**). An image in `data` takes 4/3 of its file size, so a single image may have about **383 KiB**.
+A push with all its parts and metadata may have at most `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288 bytes (512 **KiB**). An image in `data` takes 4/3 of its file size, so a single image may have about **383 KiB**. Both numbers are the default: whoever runs N.E.K.O can change the limit with the variable `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES`.
 
 A push that is too big is not sent at all, and its text is lost with it. The result says `payload_too_large`, and the plugin log names the part that is too big. For a larger image use `ctx.images.upload()`.
 

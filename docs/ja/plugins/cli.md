@@ -121,7 +121,7 @@ uv run neko-plugin precheck hello_world
 | 状態 | すること |
 | --- | --- |
 | 提出済み、審査中 | 待ちます |
-| 対応が必要 | コメントを読み、コードを直し、`precheck` を実行して、コミットと push をします。そのあと**新しい版を送る**を押し、変えた点を書いて**送信**を押します。Web サイトでは、提出した申請に新しいコミット（`git rev-parse HEAD`）を入力します |
+| 対応が必要 | コメントを読み、コードを直してコミットし、`precheck` を実行してから push します。そのあと**新しい版を送る**を押し、変えた点を書いて**送信**を押します。Web サイトでは、提出した申請に新しいコミット（`git rev-parse HEAD`）を入力します |
 | 承認済み | 最初のバージョンを公開します |
 | 却下、取り下げ、置き換え済み、クローズ | コードを直して push し、同じリポジトリで新しく申請します |
 
@@ -170,18 +170,16 @@ push するのはタグだけで、コードは push しません。待つ時間
 
 1. コードを変えます。
 2. `plugin.toml` か、プロジェクトの**概要**タブで `version` を上げます。今の安定版より大きくしてください。
-3. `precheck` を実行し、コミットと push をします。
-4. 手順 4 と同じように公開します。
+3. コミットしてから `precheck` を実行します。`plugin/plugins/` の外にあるプラグインでは、コミットしていないファイルがあると止まります。問題が見つかったら、直してもう一度コミットします。
+4. push して、手順 4 と同じように公開します。
 
 ```bash
+git -C plugin/plugins/hello_world add -A
+git -C plugin/plugins/hello_world commit -m "Improve the greeting"
+
 uv run neko-plugin precheck hello_world
 
-cd plugin/plugins/hello_world
-git add -A
-git commit -m "Improve the greeting"
-git push
-cd ../../..
-
+git -C plugin/plugins/hello_world push
 uv run neko-plugin publish hello_world
 ```
 

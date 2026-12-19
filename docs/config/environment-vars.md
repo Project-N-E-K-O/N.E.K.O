@@ -71,7 +71,8 @@ deployments.
 ## Plugin runtime
 
 Read by the plugin server when it starts. Set them before you launch N.E.K.O.
-Booleans are on for `true`, `1`, `yes`, and `on`, and off for anything else.
+Booleans are on for `true`, `1`, `yes`, and `on`, and off for anything else,
+unless the table says otherwise.
 A number that cannot be read means the default. What the limits mean for a
 plugin is explained in [How a plugin runs](/plugins/runtime-model).
 
@@ -82,7 +83,7 @@ For plugin development:
 | `NEKO_PLUGIN_HOT_RELOAD` | off | Reload a running plugin when one of its `*.py` files or its `plugin.toml` changes. |
 | `NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE` | `1.5` | Seconds without another change before the reload. |
 | `NEKO_PLUGIN_HOT_RELOAD_INTERVAL` | `1.0` | Seconds between two looks at the files. |
-| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | empty | Comma-separated origins, such as a frontend development server, that may read the CSRF token and send write requests. Only for pages you trust. |
+| `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS` | empty | Comma-separated origins, such as a frontend development server or your reverse proxy, that pass the origin check for the CSRF token and for write requests. Only for pages you trust. It does not change CORS, which allows only pages on this computer and the Market: a page on another computer must reach the plugin server through a proxy at its own origin. |
 | `PLUGIN_CONFIG_ROOT` | `.neko-plugin-installations/plugins` in the data root | Folder for installed plugin code. Settings and data of the plugins stay in the data root. |
 
 Time limits, in seconds:
@@ -103,7 +104,7 @@ Processes, checks, and startup:
 | `NEKO_PLUGIN_SHARED_HOST_ENABLED` | not set | Let suitable plugins share one process. When set (`1/true/yes/on` or `0/false/no/off`), it takes the place of the stored switch, which is on by default. Off gives every plugin its own process. |
 | `NEKO_PLUGIN_STANDBY_POOL_ENABLED` | on | Keep one prepared process ready while a plugin that starts on demand needs its own process. Only `0`, `false`, `no`, or `off` turns it off. |
 | `NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED` | off | Never refuse a use because of plugin permissions. Uses are still recorded. |
-| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | off | `1` makes the CSRF token mandatory for write requests from plugin pages. Plugin pages that do not send it stop working. For publicly reachable servers. |
+| `NEKO_PLUGIN_PAGE_MUTATION_REQUIRE_TOKEN` | off | `1`, `true`, or `yes` (not `on`) makes the CSRF token mandatory for write requests from plugin pages. Plugin pages that do not send it stop working. For publicly reachable servers. |
 | `NEKO_PLUGIN_SYNC_AUTO_START_ON_TOGGLE` | off | A manual start or stop also changes whether the plugin starts next time. |
 
 ### Plugin autostart concurrency

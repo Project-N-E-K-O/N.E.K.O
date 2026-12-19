@@ -121,7 +121,7 @@ uv run neko-plugin precheck hello_world
 | 状态 | 怎么办 |
 | --- | --- |
 | 已提交、审核中 | 等待 |
-| 需要你处理 | 看审核意见，修改代码，运行 `precheck`，提交并推送。然后点**提交新一稿**，写明改了什么，再点**提交**。在网站上操作的话，把新的提交（`git rev-parse HEAD`）填到你的投稿里。 |
+| 需要你处理 | 看审核意见，修改代码，提交，运行 `precheck`，再推送。然后点**提交新一稿**，写明改了什么，再点**提交**。在网站上操作的话，把新的提交（`git rev-parse HEAD`）填到你的投稿里。 |
 | 已通过 | 发布第一个版本 |
 | 已驳回、已撤回、已被取代、已关闭 | 修改代码，推送，再为同一个仓库创建新的投稿 |
 
@@ -170,18 +170,16 @@ uv run neko-plugin publish hello_world
 
 1. 修改代码。
 2. 提高 `plugin.toml` 里的 `version`，或者在项目的**概览**标签页改。它必须高于当前的正式版。
-3. 运行 `precheck`，提交并推送。
-4. 像第 4 步那样发布。
+3. 先提交，再运行 `precheck`。插件不在 `plugin/plugins/` 里时，有没提交的文件它就会停下。查出问题就改好，再提交一次。
+4. 推送，然后像第 4 步那样发布。
 
 ```bash
+git -C plugin/plugins/hello_world add -A
+git -C plugin/plugins/hello_world commit -m "Improve the greeting"
+
 uv run neko-plugin precheck hello_world
 
-cd plugin/plugins/hello_world
-git add -A
-git commit -m "Improve the greeting"
-git push
-cd ../../..
-
+git -C plugin/plugins/hello_world push
 uv run neko-plugin publish hello_world
 ```
 
