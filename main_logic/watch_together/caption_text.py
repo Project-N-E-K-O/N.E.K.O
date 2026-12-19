@@ -26,6 +26,14 @@ def unsupported(text: str) -> bool:
     )
 
 
+def citation_width(text: str) -> int:
+    """Count letters and digits only up to the two normally needed for an excerpt."""
+    chars = (c for c in text if c.isalnum())
+    if next(chars, None) is None:
+        return 0
+    return 1 if next(chars, None) is None else 2
+
+
 def caption_payload(lines: tuple[str, ...]) -> str:
     payload = json.dumps({"captions": lines}, ensure_ascii=False, separators=(",", ":"))
     return WATCH_TOGETHER_PLAYED_CAPTIONS.format(payload=payload.replace("=", r"\u003d"))

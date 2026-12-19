@@ -419,12 +419,13 @@ async def until(check):
             await asyncio.sleep(0.005)
 
 
-@pytest.mark.parametrize("lines,quotes", [
-    (_LINES, _QUOTES),
+@pytest.mark.parametrize("lines,quotes,at_end", [
+    (_LINES, _QUOTES, False),
     # A complete exchange with no shared terms can yield a reaction in the viewer's language.
-    (("I'll leave by six.", "The clock reads two past midnight."), ("leave by six", "past midnight")),
+    (("I'll leave by six.", "The clock reads two past midnight."), ("leave by six", "past midnight"), False),
+    (("今晚还加班吗？", "嗯。"), ("加班", "嗯"), True),
 ])
-async def test_only_the_readable_line_reaches_its_next_question(desk, monkeypatch, lines, quotes):
+async def test_only_the_readable_line_reaches_its_next_question(desk, monkeypatch, lines, quotes, at_end):
     alice, bob, host = desk
     llm = client(monkeypatch, quotes)
     say(alice, "/neko watch")
@@ -432,6 +433,10 @@ async def test_only_the_readable_line_reaches_its_next_question(desk, monkeypatc
     task = await sock.start(host)
     try:
         pair(sock, lines)
+        if at_end:
+            # This observation confirms the single-character answer and
+            # starts a review. Delivery still needs a fresh playback update.
+            sock.frame(0.25)
         await until(lambda: not host.budget._busy and host.budget.attempts)
         assert host.budget.prepared == 1 and sock.outbox.empty()
         sock.frame(0.26)

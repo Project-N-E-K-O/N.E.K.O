@@ -307,6 +307,23 @@ async def test_literal_span_bounds(monkeypatch, size, key):
     client.ainvoke.assert_awaited_once()
 
 
+@pytest.mark.parametrize("key", ["earlier", "now"])
+@pytest.mark.parametrize("caption,quote,accepted", [
+    ("猫", "猫", True), ("停！", "停", True), ("停！", "停！", True),
+    ("B?", "B", True), ("7。", "7", True),
+    ("……", "……", False), ("停！", "！", False), ("左。", "右", False),
+    ("Ａ!", "A", False), ("红灯停！", "停！", False), ("Plan B?", "B", False),
+])
+async def test_single_character_citation_requires_the_whole_cue_to_have_one_letter_or_digit(
+    monkeypatch, key, caption, quote, accepted,
+):
+    lines = (caption, _LINES[-1]) if key == "earlier" else (_LINES[0], caption)
+    reply = {**_RESULT, key: quote}
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=lines) == (reply if accepted else None)
+    client.ainvoke.assert_awaited_once()
+
+
 @pytest.mark.parametrize("line", [
     "Mira got a pen from Lila!", "Lila gave Mira a lifeline!", "米拉接过莉拉的笔了！",
     "这支笔真是及时雨。", "礼物只是一支笔！",

@@ -23,7 +23,7 @@ from main_logic.role_runtime import resources
 from main_logic.role_runtime.sessions import cancel_on_change
 
 from .caption_text import (
-    NEARBY_SECONDS, callback_index, paired_reveal, sentence_end, separate_rows, suspended_answer,
+    NEARBY_SECONDS, callback_index, citation_width, paired_reveal, sentence_end, separate_rows, suspended_answer,
 )
 
 _PIVOT = re.compile(
@@ -45,11 +45,6 @@ def _terms(text: str) -> set[str]:
     }
 
 
-def _citable(text: str) -> bool:
-    chars = (c for c in text if c.isalnum())
-    return next(chars, None) is not None and next(chars, None) is not None
-
-
 def _candidate(
     lines: tuple[Cue, ...], *, continuation: bool = False,
 ) -> Literal["highlight", "context", "deferred"] | None:
@@ -66,10 +61,13 @@ def _candidate(
             for before, after in zip(lines, lines[1:])
         ):
             return None
-    # A verdict needs two actual characters in each citation. Don't spend
-    # a question's only opportunity on punctuation or a one-letter filler.
-    if not _citable(now) or not any(_citable(c.text) for c in lines[:-1]):
+    # A one-character caption can be a complete answer or the first
+    # frame of a rolling line. Wait for its real end and use the paced budget.
+    width = min(citation_width(now), max(citation_width(c.text) for c in lines[:-1]))
+    if not width:
         return None
+    if width == 1:
+        return "deferred" if lines[-1].end_s is not None else None
     # Pace an ordinary review by playback, even for questions, trailing
     # punctuation or tracks whose two rows change order. Text signals below
     # can promote a window, never suppress this opportunity.

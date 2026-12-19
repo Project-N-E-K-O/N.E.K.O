@@ -338,6 +338,12 @@ async def test_never_retry_a_caption_first_seen_while_the_user_spoke(player):
     ("我不饿", "再来两碗。", "punctuated"),
     ("我不饿", "再来两碗", "edited"),
     ("我不饿", "再来两碗", "third"),
+    ("我不饿", "嗯", "end"),
+    ("选哪个", "左", "end"),
+    ("选哪个", "左边", "end"),
+    ("选哪个？", "左。", "end"),
+    ("左", "右边。", "end"),
+    ("A", "B", "end"),
 ])
 async def test_short_exchange_gets_one_paced_opportunity(player, monkeypatch, setup, ending, transition):
     p = player
@@ -373,15 +379,15 @@ async def test_short_exchange_gets_one_paced_opportunity(player, monkeypatch, se
 
 
 @pytest.mark.parametrize("boundary", [
-    "no_end", "early", "interrupted", "expired", "paced", "repeated", "uncitable",
+    "no_end", "early", "interrupted", "expired", "paced", "repeated", "punctuation", "same_letter",
 ])
 async def test_normal_end_cannot_restore_ineligible_short_exchanges(player, boundary):
     p = player
     p.release.set()
     if boundary == "paced":
         assert p.budget.spend(context=True)
-    ending = {"repeated": "我不饿", "uncitable": "嗯"}.get(boundary, "再来两碗")
-    p.send(0, dict(p.a, text="我不饿"), "resume")
+    ending = {"repeated": "我不饿", "punctuation": "……", "same_letter": "左"}.get(boundary, "再来两碗")
+    p.send(0, dict(p.a, text="左" if boundary == "same_letter" else "我不饿"), "resume")
     p.send(.5, dict(p.b, text=ending))
     await asyncio.sleep(0)
     if boundary == "interrupted":
@@ -401,6 +407,35 @@ async def test_normal_end_cannot_restore_ineligible_short_exchanges(player, boun
     assert not p.host.read()
 
 
+@pytest.mark.parametrize("revision", ["stable", "updated", "paced", "punctuation"])
+async def test_single_character_on_third_cue_waits_for_actual_end(player, revision):
+    p = player
+    p.release.set()
+    paced = revision == "paced"
+    if paced:
+        assert p.budget.spend(context=True)
+    p.send(0, dict(p.a, text="分岔到了"), "resume")
+    p.send(.5, dict(p.b, text="选哪个"))
+    answer = dict(key="3", start=1, end=1.5, text="？？" if revision == "punctuation" else "左")
+    p.send(1, answer)
+    await asyncio.sleep(0)
+    if revision == "updated":
+        answer = dict(answer, text="右")
+    p.send(1.125, answer)
+    p.send(1.25, answer)
+    await asyncio.sleep(0)
+    assert not p.calls and p.budget.attempts == int(paced)
+    p.send(1.5)
+    await asyncio.sleep(0)
+    p.send(1.625)
+    await asyncio.sleep(0)
+    eligible = revision in {"stable", "updated"}
+    expected = ("分岔到了", "选哪个", answer["text"])
+    assert p.calls == ([expected] if eligible else [])
+    assert p.budget.attempts == int(eligible) + int(paced)
+    assert p.budget.available(context=True) is (revision == "punctuation")
+
+
 @pytest.mark.parametrize("first", ["他说这回只吃一碗", "这回只吃一碗？"])
 @pytest.mark.parametrize("confirm", ["stable", "gap"])
 async def test_edited_native_payoff_reads_only_the_final_words(player, first, confirm):
@@ -410,8 +445,8 @@ async def test_edited_native_payoff_reads_only_the_final_words(player, first, co
     p.send(0, {**p.a, "text": first}, "resume")
     p.send(0.5, partial)
     await asyncio.sleep(0)
-    # No two-character evidence can be cited from the filler, even if it
-    # follows a question. Don't spend on a changing number either.
+    # A lone character can still be growing, even after a question.
+    # Don't spend on the first fragment or the changing number.
     p.send(0.625, {**p.b, "text": "结果又添了两碗"})
     await asyncio.sleep(0)
     p.send(0.75, p.b)

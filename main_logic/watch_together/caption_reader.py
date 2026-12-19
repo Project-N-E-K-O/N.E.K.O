@@ -10,7 +10,7 @@ from collections.abc import Callable
 from config.prompts.prompts_watch_together import WATCH_TOGETHER_CAPTION_DIRECTOR
 from utils.tokenize import atruncate_to_tokens
 
-from .caption_text import CAPTION_TOKENS, caption_payload, unsupported
+from .caption_text import CAPTION_TOKENS, caption_payload, citation_width, unsupported
 from .engine import structured_json_completion
 
 _LINE_LIMITS = {"brief": 18, "natural": 32, "expanded": 48}
@@ -23,8 +23,8 @@ Read the whole exchange, including corrections. Keep who did what and the outcom
 When uncertain, stay silent. No guesses about the viewer, actions outside the captions or spoilers.
 Otherwise return only this JSON object:
 {"setup":0,"earlier":"…","now":"…","line":"…"}
-setup is the zero-based index of the earlier caption. Copy short exact spans (2–64 characters)
-from that caption into earlier and from the final caption into now, in their original language.
+setup indexes an earlier caption from 0. Quote it in earlier and the last in now.
+Copy 2–64 characters verbatim, or one if alone except for punctuation.
 line is one spontaneous in-character reaction in the requested language, up to %d characters.
 Make it about this moment. Do not recite the subtitles or include explanations or stage directions."""
 
@@ -70,8 +70,11 @@ def _valid(value, lines, limit):
         return False
     for key, caption in (("earlier", lines[index]), ("now", lines[-1])):
         quote = value[key]
-        if (not isinstance(quote, str) or not 2 <= len(quote) <= 64
-                or quote.strip() != quote or len(_words(quote)) < 2 or quote not in caption):
+        if (not isinstance(quote, str) or not 1 <= len(quote) <= 64
+                or quote.strip() != quote or quote not in caption):
+            return False
+        width = citation_width(quote)
+        if not width or width < citation_width(caption):
             return False
     line = value["line"]
     if not isinstance(line, str) or not 2 <= len(line) <= limit or line.strip() != line:
