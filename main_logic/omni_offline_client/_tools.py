@@ -731,7 +731,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_bus_frames=None,
         generation_is_active=lambda: True,
         tool_rounds=None,
-        may_run=None,
+        call_gate=None,
     ) -> int:
         """Run each tool call through ``on_tool_call`` and mutate
         ``messages`` in place: append one assistant turn announcing all
@@ -804,7 +804,8 @@ class _ToolingMixin(_TurnContextMixin):
                 arguments=parse_arguments_json(c.arguments),
                 call_id=c.id or f"call_{i}",
                 raw_arguments=c.arguments or "",
-                may_run=may_run,
+                may_run=call_gate[0] if call_gate is not None else None,
+                never_ran=call_gate[2] if call_gate is not None else None,
             )
             for i, c in enumerate(calls)
         ]
@@ -1846,7 +1847,7 @@ class _ToolingMixin(_TurnContextMixin):
         parallel calls and refuses a saved round whose first call is unsigned;
         a signature cannot move to another call. So when the signed one goes
         and an unsigned one would lead the round, all of them go."""
-        may_call, dropped, _may_run = call_gate
+        may_call, dropped, _never_ran = call_gate
         names = [name for name, _extra in calls]
         kept = [(name, extra) for name, extra in calls if may_call(name)]
         if kept and not kept[0][1] and any(extra for _name, extra in calls):
@@ -2121,7 +2122,7 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_bus_frames=tool_bus_frames,
                     generation_is_active=generation_is_active,
                     tool_rounds=tool_rounds,
-                    may_run=call_gate[2] if call_gate is not None else None,
+                    call_gate=call_gate,
                 )
                 if not generation_is_active():
                     # Calls that ran before the cancellation stay in history

@@ -73,8 +73,9 @@ async function save(change: Parameters<typeof changePushToolScope>[0]) {
     scope.value = await changePushToolScope(change)
     failure.value = ''
   } catch {
-    // What is shown stays what the host has.
     failure.value = w('pushes.failed')
+    // Part of a change of several may be in force: show what the host has.
+    try { scope.value = await getPushToolScope() } catch { /* stays as it was */ }
   } finally {
     saving.value = false
   }

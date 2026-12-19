@@ -11,6 +11,8 @@ the prompt and both tool loops are production code.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from dataclasses import fields
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,6 +27,7 @@ from config.prompts.prompts_sys import (
 )
 from main_logic.core import push_scope as scopes
 from main_logic.tool_calling import ToolDefinition, ToolRegistry, ToolResult
+from plugin.server.application.install_source.models import SourceDetailImported, SourceDetailMarket
 from plugin.server.application.plugins import permission_service
 from plugin.server.application.plugins import push_tool_scope as setting
 from plugin.server.domain.errors import ServerDomainError
@@ -88,10 +91,6 @@ def config(monkeypatch):
 
 
 _BUILTIN, _MARKET, _OTHER_MARKET = PluginSource("builtin"), PluginSource("market", "m-1"), PluginSource("market", "m-2")
-
-
-def _busy(_plugin_id):
-    raise TimeoutError
 
 
 class _Sources(dict):
@@ -170,27 +169,78 @@ def test_another_source_under_the_same_id_is_not_exempt(installed, plugin_id, su
     assert setting.every_tool(plugin_id) is (plugin_id == "memo_reminder")
 
 
-@pytest.mark.parametrize("manager", [None, SimpleNamespace(is_degraded=True), SimpleNamespace(is_degraded=False)])
-def test_a_yes_is_not_taken_while_the_install_source_cannot_be_read(installed, monkeypatch, manager):
-    """Kept for "no source", it would show as given and lapse once the source is back."""
-    from plugin.server.application import install_source
+def _entry(channel="market", detail=None, plugin_id="chat"):
+    return SimpleNamespace(plugin_id=plugin_id, channel=channel, source_detail=detail, root_id="user", directory_name="")
 
+
+def _market(market_id):
+    return SourceDetailMarket(*[market_id if field.name == "plugin_market_id" else "" for field in fields(SourceDetailMarket)])
+
+
+class _Records:
+    """The install records as the look-up reads them."""
+
+    def __init__(self, *entries, degraded=False, fails_when_read=False):
+        self.entries, self.is_degraded, self.fails_when_read = entries, degraded, fails_when_read
+
+    def snapshot(self):
+        self.is_degraded = self.is_degraded or self.fails_when_read
+        return object()
+
+    def list_entries(self, **_kwargs):
+        return list(self.entries)
+
+
+@pytest.mark.parametrize("records, busy", [
+    (None, False),
+    (_Records(degraded=True), False),
+    (_Records(fails_when_read=True), False),
+    (_Records(_entry(detail=_market("m-1"))), True),
+    # A record that does not say which package it is, and two that both claim the id.
+    (_Records(_entry(detail=_market(""))), False),
+    (_Records(_entry("imported", SourceDetailImported("chat.zip", ""))), False),
+    (_Records(_entry(detail=_market("m-1")), _entry(detail=_market("m-2"))), False),
+])
+def test_a_yes_is_not_taken_while_the_install_source_cannot_be_told(installed, monkeypatch, records, busy):
+    """Kept for "no source", it would show as given and lapse once the source is back."""
     setting.set_exempt("diary", True)
-    with monkeypatch.context() as unreadable:
-        unreadable.setattr(install_source, "get_install_source_manager", lambda: manager)
-        unreadable.setattr(
-            "plugin.server.infrastructure.config_paths._registered_plugin_config_candidates", _busy,
-        )
-        unreadable.setattr(setting, "read_source", permission_service.read_source)
+    with _real_look_up(monkeypatch, records, busy):
         with pytest.raises(ServerDomainError) as refused:
             setting.set_exempt("chat", True)
         assert (refused.value.code, refused.value.status_code) == ("PLUGIN_PERMISSION_SOURCE_UNKNOWN", 409)
         setting.set_exempt("diary", False)  # a no needs no source
     assert setting.push_tool_scope()["exempt"] == ["memo_reminder"]
-    # A project recorded without a source is not that: it can be given one's yes.
-    installed["project"] = None
-    setting.set_exempt("project", True)
-    assert setting.every_tool("project")
+
+
+@pytest.mark.parametrize("records, source", [
+    (_Records(), None),
+    (_Records(_entry(detail=_market("m-9"), plugin_id="other")), None),
+    (_Records(_entry("manual")), PluginSource("manual")),
+    (_Records(_entry(detail=_market("m-1"))), _MARKET),
+])
+def test_a_yes_is_kept_for_the_source_or_for_none_when_there_is_none(installed, monkeypatch, records, source):
+    with _real_look_up(monkeypatch, records):
+        setting.set_exempt("chat", True)
+    installed["chat"] = source
+    assert setting.every_tool("chat")
+
+
+@contextmanager
+def _real_look_up(monkeypatch, records, busy=False):
+    from plugin.server.application import install_source
+    from plugin.server.infrastructure import config_paths
+
+    def _registered(_plugin_id):
+        if busy:
+            raise TimeoutError
+        return ()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(install_source, "get_install_source_manager", lambda: records)
+        patched.setattr(config_paths, "_registered_plugin_config_candidates", _registered)
+        patched.setattr(config_paths, "_resolve_registered_plugin_config_path", lambda _plugin_id: None)
+        patched.setattr(setting, "read_source", permission_service.read_source)
+        yield
 
 
 def test_the_bundled_default_needs_the_bundled_copy_and_nothing_else(installed, monkeypatch):

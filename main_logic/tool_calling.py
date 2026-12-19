@@ -170,6 +170,13 @@ class ToolCall:
     # Host-only: whether the turn may use the tool that holds a name now. Asked
     # by ``ToolRegistry.execute``, as the name can change hands before that.
     may_run: Optional[Callable[[str], bool]] = field(default=None, repr=False)
+    # Host-only: where the turn keeps the names of its calls that never ran.
+    never_ran: Optional[List[str]] = field(default=None, repr=False)
+
+    def mark_never_ran(self) -> None:
+        """For whoever answers this call without running its tool."""
+        if self.never_ran is not None:
+            self.never_ran.append(self.name)
 
 
 @dataclass
@@ -741,10 +748,11 @@ class ToolRegistry:
         tool_token = _safe_log_token(call.name)
         call_id_token = _safe_log_token(call.call_id)
         tool = self._tools.get(call.name)
-        if call.may_run is not None and not call.may_run(call.name):
-            # The one this turn may use is gone; another may have taken its name.
+        if tool is not None and call.may_run is not None and not call.may_run(call.name):
+            # The one this turn may use is gone, and another took its name.
             tool = None
         if tool is None:
+            call.mark_never_ran()
             msg = f"tool '{call.name}' is not registered"
             logger.warning("ToolRegistry.execute: %s", msg)
             _log_tool_exec(

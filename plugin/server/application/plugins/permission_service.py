@@ -65,8 +65,8 @@ UNUSABLE_STORE_CODES = (
 SOURCE_UNKNOWN = "PLUGIN_PERMISSION_SOURCE_UNKNOWN"
 
 
-class SourceUnreadable(Exception):
-    """The install source cannot be told right now; that is not "it has none"."""
+class _SourceUnknown(Exception):
+    pass
 
 
 def _registered_candidates(plugin_id: str) -> tuple[object, ...]:
@@ -78,7 +78,7 @@ def _registered_candidates(plugin_id: str) -> tuple[object, ...]:
         return _registered_plugin_config_candidates(plugin_id)
     except TimeoutError as exc:
         # The registry is busy; an unknown source keeps the last known one.
-        raise SourceUnreadable from exc
+        raise _SourceUnknown from exc
 
 
 def _plugin_directory(plugin_id: str, candidates: tuple[str, ...] | None = None) -> Path | None:
@@ -102,7 +102,7 @@ def _plugin_directory(plugin_id: str, candidates: tuple[str, ...] | None = None)
     try:
         path = _resolve_registered_plugin_config_path(plugin_id)
     except TimeoutError as exc:
-        raise SourceUnreadable from exc
+        raise _SourceUnknown from exc
     return path.parent if path is not None else None
 
 
@@ -147,7 +147,7 @@ def _catalog_for_manager(manager) -> PluginCodeCatalog:
     )
 
 
-def _source_of(entry) -> PluginSource | None:
+def _source_of(entry, *, strict: bool = False) -> PluginSource | None:
     from plugin.server.application.install_source.models import (
         SourceDetailImported,
         SourceDetailMarket,
@@ -162,28 +162,22 @@ def _source_of(entry) -> PluginSource | None:
         return PluginSource(entry.channel)
     # A market/imported entry without its fingerprint is an incomplete
     # record, not a different source: treat it as unknown.
+    if strict and not fingerprint:
+        raise _SourceUnknown
     return PluginSource(entry.channel, fingerprint) if fingerprint else None
 
 
 def current_source(plugin_id: str) -> PluginSource | None:
     """Return the plugin's install source, or ``None`` when it is unknown."""
-    try:
-        return read_source(plugin_id)
-    except SourceUnreadable:
-        return None
-
-
-def read_source(plugin_id: str) -> PluginSource | None:
-    """Like :func:`current_source`, but raises ``SourceUnreadable`` when it
-    cannot be told right now; ``None`` is a plugin recorded without one."""
     from plugin.server.application.install_source import get_install_source_manager
 
-    if not plugin_id:
-        return None
     manager = get_install_source_manager()
-    if manager is None or manager.is_degraded:
-        raise SourceUnreadable
-    candidates = _registered_candidates(plugin_id)
+    if manager is None or manager.is_degraded or not plugin_id:
+        return None
+    try:
+        candidates = _registered_candidates(plugin_id)
+    except _SourceUnknown:
+        return None
     host_store = getattr(manager, "host_state_store", None)
     if host_store is not None:
         refresh = getattr(host_store, "refresh_if_changed", None)
@@ -193,7 +187,7 @@ def read_source(plugin_id: str) -> PluginSource | None:
             except Exception:
                 pass
         if manager.is_degraded:
-            raise SourceUnreadable
+            return None
     state_rev: int | None = host_store.state_rev if host_store is not None else None
     snapshot_epoch: int | None = (
         getattr(host_store, "snapshot_epoch", None) if host_store is not None else None
@@ -229,8 +223,10 @@ def read_source(plugin_id: str) -> PluginSource | None:
         and cached[3] == key
     ):
         return cached[4]
-    # Raises without caching: a busy registry or lock error is not an answer.
-    source = _resolve_source(plugin_id, manager, resolved, snapshot)
+    try:
+        source = _resolve_source(plugin_id, manager, resolved, snapshot)
+    except _SourceUnknown:
+        return None  # not cached: a busy registry or lock error is not an answer
     if snapshot is None:
         return source
     if host_store is not None and (
@@ -245,12 +241,39 @@ def read_source(plugin_id: str) -> PluginSource | None:
     return source
 
 
+def read_source(plugin_id: str) -> PluginSource | None:
+    """The install source for something kept for it. ``None`` is a plugin
+    recorded without one; when it cannot be told right now, raises
+    ``ServerDomainError`` with ``SOURCE_UNKNOWN`` (409), where
+    :func:`current_source` answers ``None`` as well. Not cached."""
+    from plugin.server.application.install_source import get_install_source_manager
+
+    manager = get_install_source_manager()
+    try:
+        if manager is None:
+            raise _SourceUnknown
+        snapshot = manager.snapshot()
+        # Taking it may be what finds the records unreadable.
+        if manager.is_degraded:
+            raise _SourceUnknown
+        paths = _candidates_key(_registered_candidates(plugin_id))[1]
+        return _resolve_source(
+            plugin_id, manager, tuple(path for path in paths if path is not None), snapshot, strict=True
+        )
+    except Exception as exc:
+        raise ServerDomainError(
+            SOURCE_UNKNOWN, "the plugin's install source cannot be read right now", 409,
+            details={"plugin_id": plugin_id, "error": type(exc).__name__},
+        ) from exc
+
+
 def _resolve_user_gen_source(
     plugin_id: str,
     directory: Path,
     catalog: PluginCodeCatalog,
     manager,
     pinned: dict[str, object],
+    strict: bool = False,
 ) -> PluginSource | None:
     try:
         _root_id, rel_code_path = catalog.rel_code_path_for(directory)
@@ -271,12 +294,12 @@ def _resolve_user_gen_source(
     for entry in user_entries:
         if entry.directory_name.replace("\\", "/").strip("/") == rel_posix:
             if entry.plugin_id in ("", plugin_id):
-                return _source_of(entry)
+                return _source_of(entry, strict=strict)
             return None
     for entry in user_entries:
         if normalize_rel_key(entry.directory_name) == target_rel_key:
             if entry.plugin_id in ("", plugin_id):
-                return _source_of(entry)
+                return _source_of(entry, strict=strict)
             return None
     return None
 
@@ -286,9 +309,14 @@ def _resolve_source(
     manager,
     candidates: tuple[object, ...],
     snapshot: object = None,
+    *,
+    strict: bool = False,
 ) -> PluginSource | None:
     """The source from ``snapshot`` (the one the cache entry is keyed by),
-    never a later state of the manager; the current one when it is None."""
+    never a later state of the manager; the current one when it is None.
+
+    ``strict`` raises ``_SourceUnknown`` for an incomplete record or several
+    that match, instead of answering as for a plugin without one."""
     from plugin.server.application.install_source import InstallSourceError
 
     pinned = {"snapshot": snapshot} if snapshot is not None else {}
@@ -302,6 +330,7 @@ def _resolve_source(
                 catalog,
                 manager,
                 pinned,
+                strict,
             )
         try:
             # The directory comes from the key's resolved paths: classify it
@@ -310,13 +339,13 @@ def _resolve_source(
                 directory, **pinned, **({"path_resolved": True} if pinned else {})
             )
         except InstallSourceError as exc:
-            raise SourceUnreadable from exc
+            raise _SourceUnknown from exc
         # The directory key is exact; an empty plugin_id only means the
         # metadata was unreadable when the lock entry was written. A known
         # directory without an entry must not fall back to another root's
         # entry with the same plugin_id.
         if entry is not None and entry.plugin_id in ("", plugin_id):
-            return _source_of(entry)
+            return _source_of(entry, strict=strict)
         return None
     # LockEntry is keyed by directory, so a plugin_id lookup scans every
     # active entry and only trusts a unique match.
@@ -326,8 +355,10 @@ def _resolve_source(
         if entry.plugin_id == plugin_id
     ]
     if len(matches) != 1:
+        if strict and matches:
+            raise _SourceUnknown
         return None
-    return _source_of(matches[0])
+    return _source_of(matches[0], strict=strict)
 
 
 permission_store = PluginPermissionStore(source_resolver=current_source)
