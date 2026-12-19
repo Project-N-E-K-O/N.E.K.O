@@ -741,8 +741,8 @@ class ToolRegistry:
         tool_token = _safe_log_token(call.name)
         call_id_token = _safe_log_token(call.call_id)
         tool = self._tools.get(call.name)
-        if tool is not None and call.may_run is not None and not call.may_run(call.name):
-            # The one this turn may use is gone, and another took its name.
+        if call.may_run is not None and not call.may_run(call.name):
+            # The one this turn may use is gone; another may have taken its name.
             tool = None
         if tool is None:
             msg = f"tool '{call.name}' is not registered"

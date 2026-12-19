@@ -38,7 +38,14 @@ from fastapi import HTTPException
 
 from plugin.core.registry import is_builtin_plugin_dir
 from plugin.logging_config import get_logger
-from plugin.server.application.plugins.permission_service import current_source, permission_store
+from plugin.server.application.plugins.permission_service import (
+    SOURCE_UNKNOWN,
+    SourceUnreadable,
+    current_source,
+    permission_store,
+    read_source,
+)
+from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.config_paths import (
     _registered_plugin_config_candidates,
     get_plugin_config_path,
@@ -157,8 +164,18 @@ def set_exempt(plugin_id: str, value: bool) -> None:
         _keep(lambda kept: replace(kept, limited=tuple(
             name for name in BUNDLED_EXEMPT if (not value if name == plugin_id else name in kept.limited)
         )))
+    elif value:
+        try:
+            source = read_source(plugin_id)
+        except SourceUnreadable as exc:
+            # Kept as given to a plugin without a source, it would show as on and lapse later.
+            raise ServerDomainError(
+                SOURCE_UNKNOWN, "the plugin's install source cannot be read right now", 409,
+                details={"plugin_id": plugin_id},
+            ) from exc
+        permission_store.set_push_every_tool(plugin_id, True, source=source)
     else:
-        permission_store.set_push_every_tool(plugin_id, value, source=current_source(plugin_id))
+        permission_store.set_push_every_tool(plugin_id, False, source=None)
 
 
 def every_tool(plugin_id: str) -> bool:

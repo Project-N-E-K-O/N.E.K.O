@@ -1846,7 +1846,7 @@ class _ToolingMixin(_TurnContextMixin):
         parallel calls and refuses a saved round whose first call is unsigned;
         a signature cannot move to another call. So when the signed one goes
         and an unsigned one would lead the round, all of them go."""
-        may_call, dropped = call_gate
+        may_call, dropped, _may_run = call_gate
         names = [name for name, _extra in calls]
         kept = [(name, extra) for name, extra in calls if may_call(name)]
         if kept and not kept[0][1] and any(extra for _name, extra in calls):
@@ -2121,7 +2121,7 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_bus_frames=tool_bus_frames,
                     generation_is_active=generation_is_active,
                     tool_rounds=tool_rounds,
-                    may_run=call_gate[0] if call_gate is not None else None,
+                    may_run=call_gate[2] if call_gate is not None else None,
                 )
                 if not generation_is_active():
                     # Calls that ran before the cancellation stay in history

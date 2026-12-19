@@ -603,7 +603,7 @@ class _GenaiMixin:
                         arguments=tc_args,
                         call_id=tc_id or f"call_{i}",
                         raw_arguments=tc_raw,
-                        may_run=call_gate[0] if call_gate is not None else None,
+                        may_run=call_gate[2] if call_gate is not None else None,
                     )
                     for i, (tc_id, tc_name, tc_args, tc_raw, _tc_extra)
                     in enumerate(collected_tool_calls)

@@ -65,8 +65,8 @@ UNUSABLE_STORE_CODES = (
 SOURCE_UNKNOWN = "PLUGIN_PERMISSION_SOURCE_UNKNOWN"
 
 
-class _SourceUnknown(Exception):
-    pass
+class SourceUnreadable(Exception):
+    """The install source cannot be told right now; that is not "it has none"."""
 
 
 def _registered_candidates(plugin_id: str) -> tuple[object, ...]:
@@ -78,7 +78,7 @@ def _registered_candidates(plugin_id: str) -> tuple[object, ...]:
         return _registered_plugin_config_candidates(plugin_id)
     except TimeoutError as exc:
         # The registry is busy; an unknown source keeps the last known one.
-        raise _SourceUnknown from exc
+        raise SourceUnreadable from exc
 
 
 def _plugin_directory(plugin_id: str, candidates: tuple[str, ...] | None = None) -> Path | None:
@@ -102,7 +102,7 @@ def _plugin_directory(plugin_id: str, candidates: tuple[str, ...] | None = None)
     try:
         path = _resolve_registered_plugin_config_path(plugin_id)
     except TimeoutError as exc:
-        raise _SourceUnknown from exc
+        raise SourceUnreadable from exc
     return path.parent if path is not None else None
 
 
@@ -167,15 +167,23 @@ def _source_of(entry) -> PluginSource | None:
 
 def current_source(plugin_id: str) -> PluginSource | None:
     """Return the plugin's install source, or ``None`` when it is unknown."""
+    try:
+        return read_source(plugin_id)
+    except SourceUnreadable:
+        return None
+
+
+def read_source(plugin_id: str) -> PluginSource | None:
+    """Like :func:`current_source`, but raises ``SourceUnreadable`` when it
+    cannot be told right now; ``None`` is a plugin recorded without one."""
     from plugin.server.application.install_source import get_install_source_manager
 
+    if not plugin_id:
+        return None
     manager = get_install_source_manager()
-    if manager is None or manager.is_degraded or not plugin_id:
-        return None
-    try:
-        candidates = _registered_candidates(plugin_id)
-    except _SourceUnknown:
-        return None
+    if manager is None or manager.is_degraded:
+        raise SourceUnreadable
+    candidates = _registered_candidates(plugin_id)
     host_store = getattr(manager, "host_state_store", None)
     if host_store is not None:
         refresh = getattr(host_store, "refresh_if_changed", None)
@@ -185,7 +193,7 @@ def current_source(plugin_id: str) -> PluginSource | None:
             except Exception:
                 pass
         if manager.is_degraded:
-            return None
+            raise SourceUnreadable
     state_rev: int | None = host_store.state_rev if host_store is not None else None
     snapshot_epoch: int | None = (
         getattr(host_store, "snapshot_epoch", None) if host_store is not None else None
@@ -221,10 +229,8 @@ def current_source(plugin_id: str) -> PluginSource | None:
         and cached[3] == key
     ):
         return cached[4]
-    try:
-        source = _resolve_source(plugin_id, manager, resolved, snapshot)
-    except _SourceUnknown:
-        return None  # not cached: a busy registry or lock error is not an answer
+    # Raises without caching: a busy registry or lock error is not an answer.
+    source = _resolve_source(plugin_id, manager, resolved, snapshot)
     if snapshot is None:
         return source
     if host_store is not None and (
@@ -304,7 +310,7 @@ def _resolve_source(
                 directory, **pinned, **({"path_resolved": True} if pinned else {})
             )
         except InstallSourceError as exc:
-            raise _SourceUnknown from exc
+            raise SourceUnreadable from exc
         # The directory key is exact; an empty plugin_id only means the
         # metadata was unreadable when the lock entry was written. A known
         # directory without an entry must not fall back to another root's
