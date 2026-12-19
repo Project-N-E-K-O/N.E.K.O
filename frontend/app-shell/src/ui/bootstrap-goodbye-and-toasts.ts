@@ -650,6 +650,40 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
     //  1. Status toast  (app.js lines 86-145)
     // ================================================================
 
+    // 提示条左边那颗圆记号：有种类时放登记表的图标，没有种类（或登记表没加载）时是样式表画的粉肉垫
+    const NOTICE_MARK_ICONS: Record<string, string> = {
+        success: 'check-circle',
+        warn: 'warning',
+        error: 'x-circle',
+        busy: 'spinner',
+    };
+
+    function setNoticeMark(mark: HTMLElement | null, kind?: string, iconName?: string) {
+        if (!mark) return;
+        mark.textContent = '';
+        mark.removeAttribute('data-kind');
+        const name = iconName || (kind ? NOTICE_MARK_ICONS[kind] : '');
+        if (!kind || !name) return;
+        if (!window.NekoIcons || typeof window.NekoIcons.create !== 'function') return;
+        mark.setAttribute('data-kind', kind);
+        mark.appendChild(window.NekoIcons.create(name));
+    }
+
+    function createNoticeMark(kind?: string, iconName?: string) {
+        const mark = document.createElement('span');
+        mark.className = 'neko-notice-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        setNoticeMark(mark, kind, iconName);
+        return mark;
+    }
+
+    function createVoiceToastLabel(text: string) {
+        const label = document.createElement('span');
+        label.className = 'voice-status-label';
+        label.textContent = text;
+        return label;
+    }
+
     /**
      * Show / hide the floating status toast bubble.
      * @param {string} message  Text to display (empty string hides)
@@ -657,6 +691,8 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
      * @param {object} [options]  Additional options
      * @param {number} [options.priority=0]  Priority level (higher = more important, won't be overwritten by lower priority)
      * @param {boolean} [options.important=false]  Whether this is an important message (same as priority=100)
+     * @param {string} [options.kind]  'success' | 'warn' | 'error': which mark sits in front of the text.
+     *   Left out, the mark is the plain paw. It only changes the look, never the priority.
      */
     rt.showStatusToast = function showStatusToast(message, duration, options = {}) {
         if (duration == null) duration = 3000;
@@ -812,7 +848,7 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             closeBtn.setAttribute('aria-label', 'close');
             statusToast.appendChild(closeBtn);
         }
-        // 关闭叉走图标登记表（x）；登记表没加载时钮里是空的，样式表里也没有兜底的叉
+        // 关闭叉走图标登记表（x）；登记表没加载时钮里是空的
         if (window.NekoIcons && typeof window.NekoIcons.create === 'function' && !closeBtn.querySelector('svg')) {
             closeBtn.appendChild(window.NekoIcons.create('x'));
         }
@@ -824,6 +860,7 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
         const copyRevision = (Number(statusToast._copyRevision) || 0) + 1;
         statusToast._copyRevision = copyRevision;
         textEl.classList.remove('status-toast-copy-success');
+        setNoticeMark(statusToast.querySelector('.neko-notice-mark'), options && options.kind);
         textEl.textContent = message;
         textEl.title = typeof window.t === 'function'
             ? (window.t as any)('chat.copyToClipboard', { defaultValue: 'Copy to clipboard' })
@@ -853,8 +890,6 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
         closeBtn.onclick = (e: MouseEvent) => { e.stopPropagation(); hideNow(); };
         if (rt.mod.api && rt.mod.api.setMouseThrough) rt.mod.api.setMouseThrough(false);
         rt.S._statusToastPriority = priority;
-        statusToast.style.display = 'block';
-        statusToast.style.visibility = 'visible';
         statusToast.classList.remove('hide');
         rt.S._statusToastShowTimer = setTimeout(() => {
             statusToast.classList.add('show');
@@ -963,87 +998,17 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             document.body.appendChild(toast);
         }
 
-        // 确保样式始终一致（每次更新时都重新设置）
-        toast.style.cssText = `
-            position: fixed;
-            bottom: 18%;
-            left: 50%;
-            transform: translateX(-50%);
-            background-image: url('/static/icons/reminder_blue.png');
-            background-size: 100% 100%;
-            background-position: center;
-            background-repeat: no-repeat;
-            background-color: transparent;
-            color: white;
-            padding: 20px 32px;
-            border-radius: 16px;
-            font-size: 16px;
-            font-weight: 600;
-            z-index: 10000;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            animation: voiceToastFadeIn 0.3s ease;
-            pointer-events: none;
-            width: 320px;
-            box-sizing: border-box;
-            justify-content: center;
-        `;
-
-        // 添加动画样式（只添加一次）
-        if (!document.querySelector('style[data-voice-toast-animation]')) {
-            const style = document.createElement('style');
-            style.setAttribute('data-voice-toast-animation', 'true');
-            style.textContent = `
-                @keyframes voiceToastFadeIn {
-                    from {
-                        opacity: 0;
-                        transform: translateX(-50%) scale(0.8);
-                    }
-                    to {
-                        opacity: 1;
-                        transform: translateX(-50%) scale(1);
-                    }
-                }
-                @keyframes voiceToastPulse {
-                    0%, 100% {
-                        transform: scale(1);
-                    }
-                    50% {
-                        transform: scale(1.1);
-                    }
-                }
-            `;
-            document.head.appendChild(style);
-        }
-
         // 更新消息内容（使用 DOM API 避免 innerHTML 注入风险）
         toast.innerHTML = '';
-        var spinner = document.createElement('div');
-        spinner.style.cssText = 'width:20px;height:20px;border:3px solid rgba(255,255,255,0.3);border-top-color:white;border-radius:50%;animation:spin 1s linear infinite;';
-        var msgSpan = document.createElement('span');
-        msgSpan.textContent = normalizeVoiceToastMessage(message);
-        toast.appendChild(spinner);
-        toast.appendChild(msgSpan);
-
-        // 添加旋转动画
-        const spinStyle = document.createElement('style');
-        spinStyle.textContent = `
-            @keyframes spin {
-                to { transform: rotate(360deg); }
-            }
-        `;
-        if (!document.querySelector('style[data-spin-animation]')) {
-            spinStyle.setAttribute('data-spin-animation', 'true');
-            document.head.appendChild(spinStyle);
-        }
+        toast.appendChild(createNoticeMark('busy'));
+        toast.appendChild(createVoiceToastLabel(normalizeVoiceToastMessage(message)));
 
         // 之前一次隐藏的淡出还没走完：取消它，别把刚显示的提示又藏掉。
         if (rt._voicePreparingHideTimer) {
             clearTimeout(rt._voicePreparingHideTimer);
             rt._voicePreparingHideTimer = null;
         }
-        toast.style.animation = '';
+        toast.className = 'nk-glass--sky';
         toast.style.display = 'flex';
     }
 
@@ -1062,7 +1027,7 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
         if (rt.S) rt.S.localAsrPreparingMessage = null;
         const toast = document.getElementById('voice-preparing-toast');
         if (toast) {
-            toast.style.animation = 'voiceToastFadeIn 0.3s ease reverse';
+            toast.className = 'nk-glass--sky is-leaving';
             if (rt._voicePreparingHideTimer) clearTimeout(rt._voicePreparingHideTimer);
             rt._voicePreparingHideTimer = setTimeout(() => {
                 rt._voicePreparingHideTimer = null;
@@ -1126,6 +1091,7 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             .trim();
     }
 
+    // 更新说明的标题和版本号交给弹窗的标题行，返回出去；正文卡片里只放一条一条的更新
     function _renderChangelogNoticeContent(container: any, notice: any, displayText: any) {
         const lines = String(displayText || '')
             .split(/\r?\n/)
@@ -1161,14 +1127,11 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
         }).join('');
 
         container.innerHTML = [
-            '<div class="prominent-notice-changelog-head">',
-            version ? '<span class="prominent-notice-changelog-version">v' + _escapeProminentNoticeHtml(version) + '</span>' : '',
-            '<h2>', _escapeProminentNoticeHtml(title), '</h2>',
-            '</div>',
             '<ul class="prominent-notice-changelog-list">',
             itemsHtml || '<li class="prominent-notice-changelog-item"><span class="prominent-notice-changelog-copy"><span>' + _escapeProminentNoticeHtml(_stripProminentMarkdown(displayText)) + '</span></span></li>',
             '</ul>',
         ].join('');
+        return { version: String(version || ''), title: String(title) };
     }
 
     function _drainProminentNoticeQueue() {
@@ -1202,282 +1165,75 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
 
         const overlay = document.createElement('div');
         overlay.id = 'prominent-notice-overlay';
-        overlay.style.cssText = `
-            position: fixed; inset: 0;
-            background: rgba(0,0,0,0.55);
-            z-index: 2147483647;
-            display: flex; align-items: center; justify-content: center;
-            pointer-events: auto;
-            animation: pnOverlayIn 0.25s ease;
-        `;
 
         const box = document.createElement('div');
         box.setAttribute('role', 'dialog');
         box.setAttribute('aria-modal', 'true');
         box.setAttribute('aria-label', displayText || 'Notice');
         box.tabIndex = -1;
-        box.className = isChangelogNotice
-            ? 'prominent-notice-box prominent-notice-box-changelog'
-            : 'prominent-notice-box';
-        box.style.cssText = isChangelogNotice
-            ? `
-                position: relative;
-                background: linear-gradient(180deg, #fffafd 0%, #f1f8ff 100%);
-                color: #334155;
-                border: 1px solid rgba(255,255,255,0.92);
-                border-radius: 26px;
-                padding: 28px 30px 24px;
-                width: min(640px, calc(100vw - 44px));
-                max-height: min(82vh, 720px);
-                box-sizing: border-box;
-                box-shadow: 0 24px 70px rgba(92,132,184,0.28), inset 0 1px 0 rgba(255,255,255,0.95);
-                text-align: left;
-                pointer-events: auto;
-                display: flex;
-                flex-direction: column;
-                align-items: stretch;
-                animation: pnBoxIn 0.3s ease;
-            `
-            : `
-                position: relative;
-                background: #1e293b;
-                color: #f1f5f9;
-                border: 1px solid rgba(255,255,255,0.12);
-                border-radius: 16px;
-                padding: 32px 28px 24px;
-                width: 370px; max-width: 88vw;
-                max-height: min(82vh, 720px);
-                box-sizing: border-box;
-                box-shadow: 0 12px 40px rgba(0,0,0,0.5);
-                text-align: center;
-                pointer-events: auto;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                animation: pnBoxIn 0.3s ease;
-            `;
+        box.className = 'prominent-notice-dialog nk-glass--sky' + (isChangelogNotice ? ' is-changelog' : '');
 
-        const btn = document.createElement('button');
-        const _hasMore = _prominentNoticeQueue.length > 0;
-        btn.textContent = _hasMore
-            ? _prominentNoticeText('common.next', '下一个')
-            : _prominentNoticeText('common.confirm', '确认');
-        btn.style.cssText = isChangelogNotice
-            ? `
-                align-self: center;
-                min-width: 150px;
-                background: linear-gradient(180deg, #8dccff 0%, #65aef4 100%);
-                color: #fff;
-                border: none;
-                border-radius: 999px;
-                padding: 12px 42px;
-                font-size: 15px;
-                font-weight: 700;
-                cursor: pointer;
-                pointer-events: auto;
-                transition: transform 0.15s ease, filter 0.15s ease;
-                box-shadow: 0 14px 30px rgba(101,174,244,0.34), inset 0 3px 6px rgba(255,255,255,0.36);
-                flex-shrink: 0;
-            `
-            : `
-                background: #3b82f6; color: #fff; border: none;
-                border-radius: 10px; padding: 10px 48px;
-                font-size: 15px; font-weight: 600; cursor: pointer;
-                pointer-events: auto;
-                transition: background 0.15s;
-                flex-shrink: 0;
-            `;
-
-        // 标题前的记号是产品自己的形象（带「!」的小猫脸），不换成通用的警告图标
-        const icon = document.createElement('img');
-        if (!isChangelogNotice) {
-            icon.src = '/static/icons/exclamation.png';
-            icon.alt = '';
-            icon.style.cssText = 'width:36px;height:36px;margin-bottom:14px;flex-shrink:0;';
-        }
+        const header = document.createElement('div');
+        header.className = 'prominent-notice-header';
+        const titleEl = document.createElement('h2');
+        titleEl.className = 'prominent-notice-title';
 
         const textDiv = document.createElement('div');
-        textDiv.className = isChangelogNotice
-            ? 'prominent-notice-body prominent-notice-body-changelog'
-            : 'prominent-notice-body';
-        textDiv.style.cssText = [
-            isChangelogNotice ? 'font-size:14px' : 'font-size:16px',
-            isChangelogNotice ? 'font-weight:500' : 'font-weight:600',
-            isChangelogNotice ? 'line-height:1.55' : 'line-height:1.7',
-            isChangelogNotice ? 'margin-bottom:20px' : 'margin-bottom:22px',
-            'text-align:left',
-            'width:100%',
-            'min-height:0',
-            'flex:1 1 auto',
-            isChangelogNotice ? 'max-height:min(56vh,460px)' : 'max-height:min(54vh,420px)',
-            'overflow-y:auto',
-            'overflow-x:hidden',
-            'overflow-wrap:anywhere',
-            'scrollbar-gutter:stable',
-            'scrollbar-width:thin',
-            'scrollbar-color:rgba(148,163,184,0.62) rgba(15,23,42,0.18)',
-            'padding-right:8px',
-            'overscroll-behavior:contain',
-            'box-sizing:border-box',
-        ].join(';');
+        textDiv.className = 'prominent-notice-body nk-card';
+
         if (isChangelogNotice) {
-            _renderChangelogNoticeContent(textDiv, notice, displayText);
-        } else if (typeof window.renderMiniMarkdown === 'function') {
-            textDiv.innerHTML = window.renderMiniMarkdown(displayText);
+            const star = document.createElement('i');
+            star.className = 'nk-star nk-star--mark';
+            star.setAttribute('aria-hidden', 'true');
+            const head = _renderChangelogNoticeContent(textDiv, notice, displayText);
+            titleEl.textContent = head.title;
+            header.append(star, titleEl);
+            if (head.version) {
+                const versionEl = document.createElement('span');
+                versionEl.className = 'prominent-notice-version';
+                versionEl.textContent = 'v' + head.version;
+                header.appendChild(versionEl);
+            }
         } else {
-            textDiv.textContent = displayText;
+            // 标题前的记号是产品自己的形象（带「!」的小猫脸），不换成通用的警告图标
+            const face = document.createElement('img');
+            face.className = 'prominent-notice-face';
+            face.src = '/static/icons/exclamation.png';
+            face.alt = '';
+            titleEl.textContent = (notice && notice.title && String(notice.title).trim())
+                || _prominentNoticeText('common.alert', '提示');
+            header.append(face, titleEl);
+            if (typeof window.renderMiniMarkdown === 'function') {
+                textDiv.innerHTML = window.renderMiniMarkdown(displayText);
+            } else {
+                textDiv.textContent = displayText;
+            }
         }
 
-        if (!isChangelogNotice) {
-            box.appendChild(icon);
-        }
-        box.appendChild(textDiv);
-        box.appendChild(btn);
+        const footer = document.createElement('div');
+        footer.className = 'prominent-notice-footer';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nk-btn nk-btn--primary prominent-notice-confirm-btn';
+        const btnLabel = document.createElement('span');
+        btnLabel.textContent = _prominentNoticeQueue.length > 0
+            ? _prominentNoticeText('common.next', '下一个')
+            : _prominentNoticeText('common.confirm', '确认');
+        btn.appendChild(btnLabel);
+        footer.appendChild(btn);
+
+        box.append(header, textDiv, footer);
         overlay.appendChild(box);
         const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         let dismissed = false;
         document.body.appendChild(overlay);
-        if (!dismissed) {
-            btn.focus();
-        }
-
-        if (!document.querySelector('style[data-prominent-notice-animation]')) {
-            const s = document.createElement('style');
-            s.setAttribute('data-prominent-notice-animation', 'true');
-            s.textContent = `
-                @keyframes pnOverlayIn { from{opacity:0} to{opacity:1} }
-                @keyframes pnBoxIn    { from{opacity:0;transform:scale(0.85)} to{opacity:1;transform:scale(1)} }
-                @keyframes pnOverlayOut { from{opacity:1} to{opacity:0} }
-                .prominent-notice-body::-webkit-scrollbar {
-                    width: 8px;
-                }
-                .prominent-notice-body::-webkit-scrollbar-track {
-                    background: transparent;
-                }
-                .prominent-notice-body::-webkit-scrollbar-thumb {
-                    background: rgba(148, 163, 184, 0.42);
-                    border-radius: 999px;
-                    border: 2px solid transparent;
-                    background-clip: padding-box;
-                }
-                .prominent-notice-body::-webkit-scrollbar-thumb:hover {
-                    background: rgba(148, 163, 184, 0.62);
-                    border: 2px solid transparent;
-                    background-clip: padding-box;
-                }
-                .prominent-notice-box-changelog .prominent-notice-body::-webkit-scrollbar-thumb {
-                    background: rgba(126, 166, 211, 0.36);
-                }
-                .prominent-notice-box-changelog .prominent-notice-body::-webkit-scrollbar-thumb:hover {
-                    background: rgba(126, 166, 211, 0.58);
-                }
-                .prominent-notice-changelog-head {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 12px;
-                    margin: 0 0 18px;
-                    text-align: center;
-                }
-                .prominent-notice-changelog-version {
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    min-width: 64px;
-                    height: 32px;
-                    padding: 0 12px;
-                    border-radius: 999px;
-                    background: rgba(107, 176, 242, 0.14);
-                    color: #4f91d6;
-                    font-size: 14px;
-                    font-weight: 800;
-                    box-shadow: inset 0 0 0 1px rgba(107,176,242,0.18);
-                }
-                .prominent-notice-changelog-head h2 {
-                    margin: 0;
-                    color: #334155;
-                    font-size: 24px;
-                    line-height: 1.25;
-                    font-weight: 800;
-                    letter-spacing: 0;
-                }
-                .prominent-notice-changelog-list {
-                    display: grid;
-                    grid-template-columns: 1fr;
-                    gap: 10px;
-                    margin: 0;
-                    padding: 0;
-                    list-style: none;
-                }
-                .prominent-notice-changelog-item {
-                    display: grid;
-                    grid-template-columns: 10px 1fr;
-                    gap: 12px;
-                    align-items: start;
-                    margin: 0 !important;
-                    padding: 12px 14px;
-                    list-style: none !important;
-                    border-radius: 14px;
-                    background: rgba(255,255,255,0.62);
-                    box-shadow: inset 0 0 0 1px rgba(148,163,184,0.13);
-                    text-align: left !important;
-                }
-                .prominent-notice-changelog-dot {
-                    width: 8px;
-                    height: 8px;
-                    margin-top: 7px;
-                    border-radius: 999px;
-                    background: #8dccff;
-                    box-shadow: 0 0 0 4px rgba(141,204,255,0.18);
-                }
-                .prominent-notice-changelog-copy {
-                    display: flex;
-                    flex-direction: column;
-                    gap: 3px;
-                    min-width: 0;
-                }
-                .prominent-notice-changelog-copy strong {
-                    color: #475569;
-                    font-size: 15px;
-                    line-height: 1.35;
-                    font-weight: 800;
-                }
-                .prominent-notice-changelog-copy span {
-                    color: #64748b;
-                    font-size: 13px;
-                    line-height: 1.55;
-                    font-weight: 600;
-                }
-                .prominent-notice-box-changelog button:hover,
-                .prominent-notice-box-changelog button:focus-visible {
-                    transform: translateY(-2px);
-                    filter: brightness(1.03);
-                    outline: none;
-                }
-                .prominent-notice-box-changelog button:active {
-                    transform: translateY(0) scale(0.98);
-                }
-                @media (max-width: 560px) {
-                    .prominent-notice-changelog-head {
-                        flex-direction: column;
-                        gap: 8px;
-                    }
-                    .prominent-notice-changelog-head h2 {
-                        font-size: 20px;
-                    }
-                    .prominent-notice-changelog-item {
-                        padding: 11px 12px;
-                    }
-                }
-            `;
-            document.head.appendChild(s);
-        }
+        btn.focus();
 
         const dismiss = () => {
             if (dismissed) return;
             dismissed = true;
             btn.removeEventListener('click', dismiss);
-            overlay.style.animation = 'pnOverlayOut 0.2s ease forwards';
+            overlay.classList.add('is-leaving');
             setTimeout(() => {
                 overlay.remove();
                 // 恢复 body pointer-events
@@ -1862,50 +1618,15 @@ export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
             document.body.appendChild(toast);
         }
 
-        // 确保样式始终一致（和前两个弹窗一样的大小）
-        toast.style.cssText = `
-            position: fixed;
-            bottom: 18%;
-            left: 50%;
-            transform: translateX(-50%);
-            background-image: url('/static/icons/reminder_midori.png');
-            background-size: 100% 100%;
-            background-position: center;
-            background-repeat: no-repeat;
-            background-color: transparent;
-            color: white;
-            padding: 20px 32px;
-            border-radius: 16px;
-            font-size: 16px;
-            font-weight: 600;
-            box-shadow: none;
-            z-index: 10000;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            animation: voiceToastFadeIn 0.3s ease;
-            pointer-events: none;
-            width: 320px;
-            box-sizing: border-box;
-            justify-content: center;
-        `;
-
-        // 前面的记号走图标登记表（wave，一道声波，和原图同一个意思；跟文字色）；登记表没加载时退回原来的图片
-        const readyIcons = window.NekoIcons;
-        const useReadyIcon = !!(readyIcons && typeof readyIcons.create === 'function');
-        toast.innerHTML = `
-            ${useReadyIcon ? '' : '<img src="/static/icons/ready_to_talk.png" style="width: 36px; height: 36px; object-fit: contain; display: block; flex-shrink: 0;" alt="ready">'}
-            <span style="display: flex; align-items: center;">${window.t ? window.t('app.readyToSpeak') : '可以开始说话了！'}</span>
-        `;
-        if (useReadyIcon) {
-            const readyIcon = readyIcons.create('wave');
-            readyIcon.style.cssText = 'display:block;width:36px;height:36px;flex-shrink:0;';
-            toast.insertBefore(readyIcon, toast.firstChild);
-        }
+        toast.innerHTML = '';
+        toast.appendChild(createNoticeMark('success', 'check'));
+        toast.appendChild(createVoiceToastLabel(window.t ? window.t('app.readyToSpeak') : '可以开始说话了！'));
+        toast.className = 'nk-glass--sky';
+        toast.style.display = 'flex';
 
         // 2秒后自动消失
         setTimeout(() => {
-            toast.style.animation = 'voiceToastFadeIn 0.3s ease reverse';
+            toast.className = 'nk-glass--sky is-leaving';
             setTimeout(() => {
                 toast.style.display = 'none';
             }, 300);

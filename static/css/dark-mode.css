@@ -313,12 +313,6 @@ html #vrm-canvas {
   filter: brightness(0.82);
 }
 
-/* ===== 暗色模式：Status Toast ===== */
-[data-theme="dark"] #status-toast {
-  /* Toast 保持原有样式，仅微调 */
-  color: #fff;
-}
-
 /* ===== 暗色模式：焦点可见性覆盖 ===== */
 [data-theme="dark"] a:focus-visible,
 [data-theme="dark"] button:focus-visible,

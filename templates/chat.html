@@ -30,6 +30,7 @@
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
     <!-- 「星辉」设计变量和通用组件（开关、滑块、按钮）。要排在 dark-mode.css 后面 -->
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-notices.css?v={{ static_asset_version }}">
     <!-- 任务悬浮窗：要排在样式库后面（它在样式库的控件上改几处） -->
     <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
@@ -380,7 +381,7 @@
         } catch (e) { /* 检测失败按非 Electron 处理，full 退回浏览器 base 居中 */ }
     })();</script>
 
-    <div id="status-toast"></div>
+    <div id="status-toast" class="nk-glass--sky"><span class="neko-notice-mark" aria-hidden="true"></span><span id="status-toast-text" aria-hidden="true"></span></div>
     <!-- 空壳 DOM：防止 app-ui / websocket 中 getElementById 返回 null -->
     <div id="live2d-container" style="display:none;"><canvas id="live2d-canvas"></canvas></div>
     <div id="vrm-container" style="display:none;"><canvas id="vrm-canvas"></canvas></div>

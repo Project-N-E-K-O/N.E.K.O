@@ -12,6 +12,7 @@
     <script defer src="/static/avatar/avatar-multiscreen-drag-hint.js?v={{ static_asset_version }}"></script>
     {% else %}
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/neko-notices.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/toast_window.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0') }}"></script>
@@ -23,8 +24,8 @@
 </head>
 <body{% if not is_avatar_drag_hint %} class="nk toast-window-host"{% endif %}>
     {% if not is_avatar_drag_hint %}
-    <!-- Status toast（晴窗与星辉晴空玻璃胶囊） -->
-    <div id="status-toast" class="nk-glass--sky"></div>
+    <!-- 状态提示条：样子和首页共用 static/css/neko-notices.css -->
+    <div id="status-toast" class="nk-glass--sky"><span class="neko-notice-mark" aria-hidden="true"></span><span id="status-toast-text" aria-hidden="true"></span></div>
 
     <script>
     (function() {
@@ -70,6 +71,25 @@
             blank.className = className;
             blank.setAttribute('aria-hidden', 'true');
             return blank;
+        }
+
+        // 提示条左边那颗圆记号：有种类时放登记表的图标，没有种类（或登记表没加载）时是样式表画的粉肉垫
+        var NOTICE_MARK_ICONS = { success: 'check-circle', warn: 'warning', error: 'x-circle', busy: 'spinner' };
+        function setNoticeMark(mark, kind, iconName) {
+            if (!mark) return;
+            mark.textContent = '';
+            mark.removeAttribute('data-kind');
+            var name = iconName || NOTICE_MARK_ICONS[kind];
+            if (!kind || !name || !window.NekoIcons || typeof window.NekoIcons.create !== 'function') return;
+            mark.setAttribute('data-kind', kind);
+            mark.appendChild(window.NekoIcons.create(name));
+        }
+        function createNoticeMark(kind, iconName) {
+            var mark = document.createElement('span');
+            mark.className = 'neko-notice-mark';
+            mark.setAttribute('aria-hidden', 'true');
+            setNoticeMark(mark, kind, iconName);
+            return mark;
         }
 
         // ===== Status Toast =====
@@ -425,7 +445,7 @@
             } catch (_) {}
         }
 
-        function showStatusToast(message, duration) {
+        function showStatusToast(message, duration, kind) {
             if (duration == null) duration = 3000;
             if (!message || !message.trim()) {
                 statusCopyRevision += 1;
@@ -461,6 +481,7 @@
             statusCopyRevision += 1;
             var copyRevision = statusCopyRevision;
             textEl.classList.remove('status-toast-copy-success');
+            setNoticeMark(statusToast.querySelector('.neko-notice-mark'), kind);
             textEl.textContent = message;
             textEl.title = (typeof window.t === 'function')
                 ? window.t('chat.copyToClipboard', { defaultValue: 'Copy to clipboard' })
@@ -491,6 +512,7 @@
                 closeBtn = document.createElement('button');
                 closeBtn.id = 'status-toast-close';
                 closeBtn.type = 'button';
+                closeBtn.appendChild(toastIcon('x', ''));
                 statusToast.appendChild(closeBtn);
             }
             closeBtn.setAttribute('aria-label', translateText('common.close', 'Close'));
@@ -564,11 +586,10 @@
             toast.classList.remove('is-hidden');
             toast.innerHTML = '';
 
-            var spinner = toastIcon('spinner', 'voice-status-spinner');
             var span = document.createElement('span');
             span.className = 'voice-status-label';
             span.textContent = message || '';
-            toast.appendChild(spinner);
+            toast.appendChild(createNoticeMark('busy'));
             toast.appendChild(span);
         }
 
@@ -618,14 +639,10 @@
             toast.classList.remove('is-hidden');
             toast.innerHTML = '';
 
-            var badge = document.createElement('span');
-            badge.className = 'voice-status-badge';
-            badge.setAttribute('aria-hidden', 'true');
-            badge.appendChild(toastIcon('check', 'nk-icon--bold'));
             var span = document.createElement('span');
             span.className = 'voice-status-label';
             span.textContent = message || translateText('app.readyToSpeak', '可以开始说话了！');
-            toast.appendChild(badge);
+            toast.appendChild(createNoticeMark('success', 'check'));
             toast.appendChild(span);
 
             voiceReadyHideTimer = setTimeout(function() {
@@ -697,7 +714,7 @@
             overlay.id = 'prominent-notice-overlay';
 
             var box = document.createElement('div');
-            box.className = 'prominent-notice-dialog';
+            box.className = 'prominent-notice-dialog nk-glass--sky';
             box.setAttribute('role', 'dialog');
             box.setAttribute('aria-modal', 'true');
             box.setAttribute('aria-labelledby', 'prominent-notice-title');
@@ -721,7 +738,7 @@
             header.appendChild(titleEl);
 
             var textDiv = document.createElement('div');
-            textDiv.className = 'prominent-notice-body';
+            textDiv.className = 'prominent-notice-body nk-card';
             textDiv.innerHTML = miniMarkdown(displayText);
 
             var footer = document.createElement('div');
@@ -786,7 +803,7 @@
         if (api) {
             // status toast / voice preparing：文本由调用方传入，不依赖 i18n
             api.onShowStatusToast(function(data) {
-                showStatusToast(data.message, data.duration);
+                showStatusToast(data.message, data.duration, data.kind);
             });
             api.onShowVoicePreparing(function(data) {
                 showVoicePreparing(data.message);
