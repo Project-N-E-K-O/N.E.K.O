@@ -1433,12 +1433,13 @@ async def update_core_config(request: Request):
         try:
             import httpx
             from config import TOOL_SERVER_PORT
-            from utils.internal_http_client import internal_service_event_hooks
+            from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
             async with httpx.AsyncClient(
                 timeout=5,
                 proxy=None,
                 trust_env=False,
+                transport=internal_service_transport(trust_env=False),
                 event_hooks=internal_service_event_hooks(),
             ) as client:
                 notify_resp = await client.post(f"http://127.0.0.1:{TOOL_SERVER_PORT}/notify_config_changed")

@@ -86,6 +86,9 @@ async def test_ack_session_broadcast_and_external_plugin_coexist(monkeypatch, mo
             assert not await main.publish_analyze_request({"event_type": "before-peer"})
             await agent.start()
             assert (main.analyze_push is None) == (mode == "inprocess")
+            assert (agent.sub is None) == (mode == "inprocess")
+            assert (agent._recv_thread is None) == (mode == "inprocess")
+            assert (agent._analyze_recv_thread is None) == (mode == "inprocess")
             assert (agent.analyze_pull is None) == (mode == "inprocess")
             assert (agent.push is None) == (mode == "inprocess")
             # Wait for subscriptions and the reliable receiver independently.
@@ -130,19 +133,143 @@ async def test_ack_session_broadcast_and_external_plugin_coexist(monkeypatch, mo
         assert not await agent.emit_to_main({})
 
 
-async def test_local_transport_needs_launcher_and_selects_once_per_run(monkeypatch):
-    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+@pytest.mark.parametrize(
+    ("mode", "local"),
+    [(None, True), ("", True), (" auto ", True), ("inprocess", True), ("zmq", False), ("unknown", False)],
+)
+async def test_local_transport_needs_launcher_and_selects_once_per_run(monkeypatch, mode, local):
+    if mode is None:
+        monkeypatch.delenv("NEKO_AGENT_EVENT_TRANSPORT", raising=False)
+    else:
+        monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", mode)
     assert transport.merged_event_bus() is None
     with _merged():
-        direct = transport.merged_event_bus()
-        assert direct is not None
-        monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "zmq")
-        assert transport.merged_event_bus() is direct
+        selected = transport.merged_event_bus()
+        assert (selected is not None) is local
+        monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "zmq" if local else "inprocess")
+        assert transport.merged_event_bus() is selected
     with _merged():
-        assert transport.merged_event_bus() is None
-    monkeypatch.delenv("NEKO_AGENT_EVENT_TRANSPORT")
+        assert (transport.merged_event_bus() is None) is local
+
+
+@pytest.mark.parametrize("pub_ok", [True, False])
+@pytest.mark.parametrize("local", ["accept", "refuse", "raise"])
+async def test_broadcast_attempts_each_lane_once_with_one_wire_snapshot(monkeypatch, pub_ok, local):
+    event = {"event_type": "conversation_turn_observed", "metadata": {"keys": (1, 2)}}
+    wire = orjson.dumps(event)
+    sends, admissions = [], []
+
+    def publish(payload, flags):
+        sends.append((payload, flags))
+        if not pub_ok:
+            raise BlockingIOError
+
+    async def admit(value, *, wire):
+        admissions.append((value, wire))
+        if local == "raise":
+            raise RuntimeError("peer closed")
+        return local == "accept"
+
+    monkeypatch.setattr(bus, "zmq", SimpleNamespace(NOBLOCK=1))
+    main = bus.MainServerAgentBridge(None)
+    main.pub = SimpleNamespace(send=publish)
+    main._direct = SimpleNamespace(send=admit)
+    assert not await main.publish_session_event(event)
+    main.ready = True
+    assert not await main.publish_session_event({"invalid": object()})
+    assert await main.publish_session_event(event) is (pub_ok or local == "accept")
+    assert sends == [(wire, bus.zmq.NOBLOCK)]
+    assert admissions == [(event, wire)]
+    assert admissions[0][1] is sends[0][0]
+
+
+async def test_broadcast_stays_on_the_snapshot_sent_to_external_subscribers(monkeypatch):
+    monkeypatch.delenv("NEKO_AGENT_EVENT_TRANSPORT", raising=False)
+    monkeypatch.setattr(bus, "zmq", SimpleNamespace(NOBLOCK=1))
+    event = {"event_type": "voice_transcript_observed", "transcript": "before"}
+    external, local = [], []
+
+    def publish(payload, flags):
+        external.append(orjson.loads(payload))
+        # The socket can release the GIL while a producer updates its own dict.
+        event["transcript"] = "after"
+
+    main = bus.MainServerAgentBridge(None)
     with _merged():
-        assert transport.merged_event_bus() is None
+        channel = transport.merged_event_bus()
+        main._direct = channel.connect("main", main._receive_direct)
+        agent = channel.connect("agent", lambda item, submit: local.append(item) is None)
+        main.pub = SimpleNamespace(send=publish, close=lambda **kwargs: None)
+        main.ready = True
+        try:
+            assert await main.publish_session_event(event)
+            assert local == external == [{"event_type": "voice_transcript_observed", "transcript": "before"}]
+        finally:
+            agent.close()
+            await main.stop()
+
+
+async def test_merged_session_broadcast_preserves_external_delivery_when_agent_is_unavailable(monkeypatch):
+    monkeypatch.delenv("NEKO_AGENT_EVENT_TRANSPORT", raising=False)
+    monkeypatch.setattr(bus, "zmq", SimpleNamespace(NOBLOCK=1))
+    monkeypatch.setattr(bus, "AGENT_FRAME_HANDOFF_MAX_IN_FLIGHT", 1)
+    monkeypatch.setattr(transport, "_MAX_PENDING", 2)
+    external, received = [], []
+    release = asyncio.Event()
+    stopping = False
+
+    async def consume(event):
+        received.append(event)
+        await release.wait()
+
+    def publish(payload, flags):
+        external.append(orjson.loads(payload)["id"])
+
+    main = bus.MainServerAgentBridge(None)
+    agent = bus.AgentServerEventBridge(consume)
+    with _merged(stopping=lambda: stopping) as runtime:
+        channel = transport.merged_event_bus()
+        main._direct = channel.connect("main", main._receive_direct)
+        main.pub = SimpleNamespace(send=publish, close=lambda **kwargs: None)
+        main.ready = True
+        draining = runtime.services["agent"][2].server_state.tasks
+        try:
+            # Before the peer joins, the external PUB is already usable. No replay on connect.
+            assert await main.publish_session_event({"id": 0})
+            await agent.start()
+            frame = {"event_type": bus.PROVIDER_FRAME_OBSERVED_EVENT, "image_base64": "x" * 65536}
+            assert await main.publish_session_event({**frame, "id": 1})
+            assert await main.publish_session_event({**frame, "id": 2})
+            assert agent.frame_handoff_drops == 1
+            event = {"event_type": "conversation_turn_observed", "id": 3, "metadata": {"keys": (1, 2)}}
+            assert await main.publish_session_event(event)
+            event["metadata"].clear()
+            assert await main.publish_session_event({"id": 4})  # Local admission is full.
+            await asyncio.sleep(0)
+            assert [message["id"] for message in received] == [1, 3]
+            assert received[1]["metadata"] == {"keys": [1, 2]}
+            release.set()
+            await asyncio.gather(*draining)
+
+            # After the backlog clears, a new frame joins the service drain.
+            # Closing the bridge refuses new work but must not cancel that frame.
+            release.clear()
+            assert await main.publish_session_event({**frame, "id": 5})
+            await asyncio.sleep(0)
+            stopping = True
+            assert await main.publish_session_event({"id": 6})
+            await agent.stop()
+            assert await main.publish_session_event({"id": 7})
+            assert len(draining) == 1
+            release.set()
+            await asyncio.gather(*draining)
+            assert external == list(range(8))
+            assert [message["id"] for message in received] == [1, 3, 5]
+        finally:
+            release.set()
+            await asyncio.gather(*draining)
+            await asyncio.gather(main.stop(), agent.stop())
+        assert not await main.publish_session_event({"id": 8})
 
 
 def _receiver(callback):
@@ -150,6 +277,40 @@ def _receiver(callback):
         submit(callback(event))
         return True
     return receive
+
+
+async def test_broadcast_and_analysis_bursts_have_independent_capacity_and_recover(monkeypatch):
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    monkeypatch.setattr(transport, "_MAX_PENDING", 1)
+    received = []
+
+    async def consume(event):
+        received.append(event["id"])
+
+    with _merged() as runtime:
+        channel = transport.merged_event_bus()
+        main = bus.MainServerAgentBridge(consume)
+        main._direct = channel.connect("main", main._receive_direct)
+        main.ready = True
+        agent = channel.connect("agent", _receiver(consume))
+        # No external PUB in this test, so the result reports local admission alone.
+        broadcast = main.publish_session_event
+        analyze = main.publish_analyze_request
+        draining = runtime.services["agent"][2].server_state.tasks
+        try:
+            for first, second in ((broadcast, analyze), (analyze, broadcast)):
+                assert await first({"id": 1})
+                assert not await first({"id": 2})
+                assert await second({"id": 3})
+                assert not await second({"id": 4})
+                assert not received
+                await asyncio.gather(*draining)
+                assert received == [1, 3]
+                received.clear()
+        finally:
+            await asyncio.gather(*draining)
+            agent.close()
+            await main.stop()
 
 
 async def test_direct_snapshot_context_order_pressure_and_worker_handoff(monkeypatch):

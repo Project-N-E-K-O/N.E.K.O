@@ -277,6 +277,16 @@ def _build_internal_service_request_hook(*, sync: bool, extra_trusted_ports: fro
     return _async_hook
 
 
+async def _pin_service_owner(request: httpx.Request) -> None:
+    # The next hook can suspend. Do not let a request prepared for one
+    # launcher run enter a replacement service on the very same port.
+    from utils.merged_runtime import current_merged_runtime
+
+    owner = current_merged_runtime()
+    if owner is not None and request.url.host == "127.0.0.1":
+        request.extensions.setdefault("neko.owner", weakref.ref(owner))
+
+
 def internal_service_event_hooks(
     *,
     sync: bool = False,
@@ -285,7 +295,7 @@ def internal_service_event_hooks(
     """Return an httpx event_hooks mapping that signs loopback internal requests."""
     normalized_extra = _normalize_extra_trusted_ports(extra_trusted_ports)
     hook = _build_internal_service_request_hook(sync=sync, extra_trusted_ports=normalized_extra)
-    return {"request": [hook]}
+    return {"request": [hook] if sync else [_pin_service_owner, hook]}
 
 
 def merge_internal_service_event_hooks(
@@ -301,9 +311,27 @@ def merge_internal_service_event_hooks(
         key: list(value) for key, value in (event_hooks or {}).items()
     }
     request_hooks = merged.setdefault("request", [])
+    if not sync and _pin_service_owner not in request_hooks:
+        request_hooks.insert(0, _pin_service_owner)
     if hook not in request_hooks:
         request_hooks.append(hook)
     return merged
+
+
+# HTTPX exposes the stream flag on the client, before building the
+# transport call. Keep the socket's bounded reads for downloads and SSE.
+class _InternalAsyncClient(httpx.AsyncClient):
+    async def send(self, request: httpx.Request, *, stream: bool = False, **kwargs) -> httpx.Response:
+        if stream:
+            request.extensions["neko.stream"] = True
+        return await super().send(request, stream=stream, **kwargs)
+
+
+def internal_service_transport(**options) -> httpx.AsyncBaseTransport:
+    """Route owned, ready services locally. Preserve the original HTTP pool otherwise."""
+    from utils.http.merged_transport import InternalServiceTransport
+
+    return InternalServiceTransport(**options)
 
 
 def _create_internal_http_client() -> httpx.AsyncClient:
@@ -311,8 +339,8 @@ def _create_internal_http_client() -> httpx.AsyncClient:
     # verify=False skips SSLContext initialization entirely: we access only
     # internal 127.0.0.1 services over plain HTTP, without TLS.
     # trust_env=False ignores HTTP_PROXY/NO_PROXY and similar environment variables.
-    transport = httpx.AsyncHTTPTransport(verify=False, retries=0)
-    return httpx.AsyncClient(
+    transport = internal_service_transport(verify=False, retries=0)
+    return _InternalAsyncClient(
         timeout=_DEFAULT_TIMEOUT,
         proxy=None,
         trust_env=False,
