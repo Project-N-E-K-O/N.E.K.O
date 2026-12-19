@@ -20,7 +20,16 @@ try {
     http.listen(0, '127.0.0.1', ok);
   });
   const origin = 'http://127.0.0.1:' + http.address().port;
-  for (const url of ['/static/icons/chat_icon.png', '/static/assets/neko-idle/chat-minimized-yarn-ball-body.png']) {
+  const catalog = readFileSync(resolve(root, 'src/avatar-tools/catalog.ts'), 'utf8');
+  const tools = new Set(catalog.match(/\/static\/assets\/avatar-tools\/[a-z0-9-]+\/[a-z0-9-]+\.png/g));
+  assert.ok(tools.size, 'the preview must include images from the actual tool catalog');
+  for (const url of [
+    '/static/icons/chat_icon.png',
+    '/static/icons/meme-image-load-failed-sticker.png',
+    '/static/assets/music/music-cover-placeholder.png',
+    '/static/assets/neko-idle/chat-minimized-yarn-ball-body.png',
+    ...tools,
+  ]) {
     const response = await fetch(origin + url + '?v=fixture');
     assert.equal(response.status, 200, url);
     assert.match(response.headers.get('content-type'), /^image\/png/);
@@ -30,6 +39,8 @@ try {
     assert.equal(await head.text(), '');
   }
   assert.equal((await fetch(origin + '/static/icons/chat_picture.png')).status, 404);
+  assert.equal((await fetch(origin + '/static/assets/avatar-tools/manual.txt')).status, 404);
+  assert.equal((await fetch(origin + '/static/assets/avatar-tools/%2e%2e/%2e%2e/icons/chat_picture.png')).status, 404);
   assert.equal((await fetch(origin + '/static/icons/chat_icon.png', { method: 'POST' })).status, 404);
   assert.equal(vite.config.server.fs.strict, true);
   const allow = vite.config.server.fs.allow.map(dir => resolve(dir));

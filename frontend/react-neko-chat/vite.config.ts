@@ -6,9 +6,18 @@ import { defineConfig } from 'vitest/config';
 const staticDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../static');
 // The standalone preview has no Python server for these absolute image URLs.
 const previewImages = new Map([
-  ['/static/icons/chat_icon.png', resolve(staticDir, 'icons/chat_icon.png')],
-  ['/static/assets/neko-idle/chat-minimized-yarn-ball-body.png', resolve(staticDir, 'assets/neko-idle/chat-minimized-yarn-ball-body.png')],
-]);
+  'icons/chat_icon.png',
+  'icons/meme-image-load-failed-sticker.png',
+  'assets/music/music-cover-placeholder.png',
+  'assets/neko-idle/chat-minimized-yarn-ball-body.png',
+].map(name => ['/static/' + name, resolve(staticDir, name)]));
+
+const toolImages = resolve(staticDir, 'assets/avatar-tools');
+
+function previewFile(url: string) {
+  const tool = /^\/static\/assets\/avatar-tools\/([a-z0-9-]+)\/([a-z0-9-]+\.png)$/.exec(url);
+  return tool ? resolve(toolImages, tool[1], tool[2]) : previewImages.get(url);
+}
 
 export default defineConfig({
   base: '/static/react/neko-chat/',
@@ -19,7 +28,7 @@ export default defineConfig({
       apply: 'serve',
       configureServer({ config, middlewares }) {
         middlewares.use((req, _res, next) => {
-          const file = previewImages.get(req.url?.split('?', 1)[0] ?? '');
+          const file = previewFile(req.url?.split('?', 1)[0] ?? '');
           if (file && (req.method === 'GET' || req.method === 'HEAD')) {
             // Keep Vite's own file checks, content type and cache handling.
             const pathname = pathToFileURL(file).pathname.replace(/^\/(?=[A-Za-z]:\/)/, '');
@@ -71,6 +80,7 @@ export default defineConfig({
         resolve(staticDir, 'css/neko-ui.css'),
         resolve(staticDir, 'avatar/avatar-ui-icons.js'),
         resolve(staticDir, 'assets/ui/refract-day.webp'),
+        toolImages,
         ...Array.from(previewImages.values()),
       ],
     },
