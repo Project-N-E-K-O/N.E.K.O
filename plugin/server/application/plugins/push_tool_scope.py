@@ -31,19 +31,14 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
 from plugin.core.registry import is_builtin_plugin_dir
 from plugin.logging_config import get_logger
-from plugin.server.application.plugins.permission_service import (
-    current_source,
-    permission_record,
-    permission_store,
-)
+from plugin.server.application.plugins.permission_service import current_source, permission_store
 from plugin.server.infrastructure.config_paths import get_plugin_config_path
-from plugin.server.infrastructure.plugin_permissions import PUSH_EVERY_TOOL
 
 logger = get_logger("server.plugins.push_tool_scope")
 
@@ -61,8 +56,6 @@ class _Kept:
     limited: tuple[str, ...] = ()
 
 
-_CLOSED = _Kept(limited=BUNDLED_EXEMPT)
-
 _lock = threading.Lock()
 _held: _Kept | None = None
 
@@ -74,7 +67,7 @@ def _config_manager() -> Any:
 
 
 def _load_locked() -> _Kept:
-    """Reads the file the first time. Raises ``OSError`` while it is there and cannot be read."""
+    """Call with ``_lock`` held. Reads the file the first time; raises ``OSError`` while it cannot."""
     global _held
     if _held is None:
         try:
@@ -94,23 +87,15 @@ def _load_locked() -> _Kept:
             )
         else:
             logger.warning("push tool scope file is damaged, the limit is on until it is set again")
-            _held = _CLOSED
+            _held = _Kept(limited=BUNDLED_EXEMPT)
     return _held
 
 
-def _kept() -> _Kept:
-    with _lock:
-        try:
-            return _load_locked()
-        except OSError as exc:
-            logger.warning("push tool scope could not be read, the limit is on: error={}", type(exc).__name__)
-            return _CLOSED  # read again next time
-
-
-def _keep(**change: Any) -> None:
+def _keep(change: Callable[[_Kept], _Kept]) -> None:
+    """Blocking. When the file cannot be read or written, raises and changes nothing."""
     global _held
     with _lock:
-        kept = replace(_load_locked(), **change)
+        kept = change(_load_locked())
         _config_manager().save_json_config(
             FILENAME, {"own_tools_only": kept.own_tools_only, "limited": list(kept.limited)},
         )
@@ -119,16 +104,20 @@ def _keep(**change: Any) -> None:
 
 def own_tools_only() -> bool:
     """Whether the limit is on. The first call reads a file: not for an event loop. Never raises."""
-    return _kept().own_tools_only
+    with _lock:
+        try:
+            return _load_locked().own_tools_only
+        except OSError as exc:
+            logger.warning("push tool scope could not be read, the limit is on: error={}", type(exc).__name__)
+            return True
 
 
 def set_own_tools_only(value: bool) -> None:
-    """Blocking. When the file cannot be read or written, raises and changes nothing."""
-    _keep(own_tools_only=value)
+    _keep(lambda kept: replace(kept, own_tools_only=value))
 
 
-def _bundled_exempt(plugin_id: str) -> bool:
-    """Whether this is one of ``BUNDLED_EXEMPT``, and the bundled copy of it.
+def _is_bundled_exempt(plugin_id: str) -> bool:
+    """Whether this is one of ``BUNDLED_EXEMPT``, and the bundled copy of it. Raises when the registry is busy.
 
     By the directory it runs from: the install source is not known yet while
     the first plugins start, when a reminder that is overdue is pushed.
@@ -137,24 +126,28 @@ def _bundled_exempt(plugin_id: str) -> bool:
         return False
     try:
         return is_builtin_plugin_dir(get_plugin_config_path(plugin_id).parent)
-    except (HTTPException, TimeoutError):  # not there, or the registry is busy
+    except HTTPException:  # not there
         return False
 
 
 def is_exempt(plugin_id: str) -> bool:
-    """Whether the user lets this plugin's pushes use every tool. Raises when the permission records cannot be read."""
-    if _bundled_exempt(plugin_id):
-        return plugin_id not in _kept().limited
-    return permission_record(plugin_id).get(PUSH_EVERY_TOOL) is True
+    """Whether the user lets this plugin's pushes use every tool. Raises when that cannot be read."""
+    if _is_bundled_exempt(plugin_id):
+        with _lock:
+            return plugin_id not in _load_locked().limited
+    return permission_store.pushes_every_tool(plugin_id, source=current_source(plugin_id))
 
 
 def set_exempt(plugin_id: str, value: bool) -> None:
-    """Blocking; call under the plugin operation lock. Raises when it cannot be read or saved."""
-    if is_exempt(plugin_id) == value:
-        return
-    if _bundled_exempt(plugin_id):
-        limited = set(_kept().limited) ^ {plugin_id}
-        _keep(limited=tuple(name for name in BUNDLED_EXEMPT if name in limited))
+    """Blocking; call under the plugin operation lock. Raises when it cannot be read or saved.
+
+    Written also when it seems to hold already: what cannot be told just now
+    reads as "not exempt", and the user's no would be lost.
+    """
+    if _is_bundled_exempt(plugin_id):
+        _keep(lambda kept: replace(kept, limited=tuple(
+            name for name in BUNDLED_EXEMPT if (not value if name == plugin_id else name in kept.limited)
+        )))
     else:
         permission_store.set_push_every_tool(plugin_id, value, source=current_source(plugin_id))
 
@@ -172,8 +165,7 @@ def every_tool(plugin_id: str) -> bool:
 
 def push_tool_scope() -> dict[str, Any]:
     """The whole setting, for the settings page. Never raises: ``exempt`` is
-    None when the permission records cannot be read, and the switch is still
-    there to be seen and set."""
+    None when it cannot be read, and the switch is still there to be seen and set."""
     try:
         ids = {*BUNDLED_EXEMPT, *permission_store.push_every_tool_ids()}
         exempt = [name for name in sorted(ids) if is_exempt(name)]

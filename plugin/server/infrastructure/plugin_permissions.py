@@ -139,10 +139,11 @@ KEPT_ON_SOURCE_CHANGE: frozenset[str] = frozenset(
     {LEGACY_DENIED, LEGACY_DENIAL_SUPERSEDED}
 )
 
-# True when the user lets the plugin's pushes use every tool (see
-# ``application.plugins.push_tool_scope``), else absent. Kept here so that it
-# goes when the grants go; no plugin can ask for it, so it is no permission of
-# the vocabulary.
+# There when the user lets the plugin's pushes use every tool (see
+# ``application.plugins.push_tool_scope``): the source that was said of, ``{}``
+# when it had none. The record's own source will not do, as it stays the last
+# known one. Kept here so that it goes when the grants go; no plugin can ask for
+# it, so it is no permission of the vocabulary.
 PUSH_EVERY_TOOL = "push_every_tool"
 
 GRANTS_RESET = "grants_reset"
@@ -811,6 +812,11 @@ class PluginPermissionStore:
             )
             return copy.deepcopy(result)
 
+    def pushes_every_tool(self, plugin_id: str, *, source: PluginSource | None) -> bool:
+        """Whether ``PUSH_EVERY_TOOL`` was given to the plugin as it comes from ``source``."""
+        given = self.read(plugin_id).get(PUSH_EVERY_TOOL)
+        return given == (source.to_dict() if source is not None else {})
+
     def set_push_every_tool(
         self, plugin_id: str, value: bool, *, source: PluginSource | None
     ) -> None:
@@ -825,7 +831,7 @@ class PluginPermissionStore:
                 if value:
                     record = record or make_default_permissions_entry()
                     self._apply_source(record, source)
-                    record[PUSH_EVERY_TOOL] = True
+                    record[PUSH_EVERY_TOOL] = source.to_dict() if source is not None else {}
                     record["updated_at"] = _now()
                 elif record is None or record.pop(PUSH_EVERY_TOOL, None) is None:
                     return
@@ -845,7 +851,7 @@ class PluginPermissionStore:
             plugin_id
             for plugin_id, entry in plugins.items()
             if isinstance(entry, dict)
-            and (entry.get("permissions") or {}).get(PUSH_EVERY_TOOL) is True
+            and PUSH_EVERY_TOOL in (entry.get("permissions") or {})
         ]
 
     def clear(

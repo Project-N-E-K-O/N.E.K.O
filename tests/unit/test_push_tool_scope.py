@@ -222,6 +222,24 @@ def test_an_exemption_given_without_a_known_source_ends_with_the_first_known_one
     assert not setting.every_tool("project")
 
 
+def test_an_exemption_is_not_filed_under_the_source_the_record_still_has(installed):
+    """The folder of a Market copy was deleted by hand, then a project of that id exempted."""
+    setting.permission_store.decide("diary", _PERMISSION, "granted", source=_MARKET)
+    installed["diary"] = None
+    setting.set_exempt("diary", True)
+    assert setting.every_tool("diary")
+    installed["diary"] = _MARKET
+    assert not setting.every_tool("diary")
+
+
+def test_an_exemption_rests_while_the_source_cannot_be_told(installed):
+    setting.set_exempt("diary", True)
+    installed["diary"] = None
+    assert not setting.every_tool("diary")
+    installed["diary"] = _MARKET
+    assert setting.every_tool("diary")
+
+
 def test_taking_it_off_does_not_make_the_record_look_newer(installed):
     """Grants of a plugin that is gone are dropped by age (``prune_uninstalled_plugin_grants``)."""
     setting.set_exempt("chat", True)
@@ -260,10 +278,28 @@ def test_a_switch_that_cannot_be_read_is_on_until_it_can(config):
     setting.reset_cache_for_testing()
     config.broken = PermissionError("locked")
     assert setting.own_tools_only() is True and not setting.every_tool("memo_reminder")
+    assert setting.push_tool_scope() == {"own_tools_only": True, "exempt": None}
     with pytest.raises(PermissionError):
         setting.set_own_tools_only(True)
     config.broken = None
     assert setting.push_tool_scope() == {"own_tools_only": False, "exempt": []}
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_an_answer_about_the_reminders_is_kept_or_refused_but_not_lost(config, monkeypatch, value):
+    setting.set_exempt("memo_reminder", not value)
+    for broken in ("file", "registry"):
+        setting.reset_cache_for_testing()
+        with monkeypatch.context() as patch:
+            if broken == "file":
+                patch.setattr(config, "broken", PermissionError("locked"))
+            else:
+                patch.setattr(setting, "get_plugin_config_path", MagicMock(side_effect=TimeoutError))
+            with pytest.raises(OSError):
+                setting.set_exempt("memo_reminder", value)
+        assert setting.every_tool("memo_reminder") is not value
+    setting.set_exempt("memo_reminder", value)
+    assert setting.every_tool("memo_reminder") is value
 
 
 def test_a_failed_write_of_the_switch_changes_nothing(config):
@@ -305,6 +341,8 @@ async def test_the_route_reads_and_changes_it_and_refuses_a_change_without_a_tok
         # One whose plugin is gone can still be taken off.
         installed["chat"] = None
         assert (await http.post(url, json={"remove": ["chat"]})).json()["exempt"] == []
+        installed["chat"] = PluginSource("manual")
+        assert (await http.get(url)).json()["exempt"] == []
         config.broken = PermissionError("locked")
         assert (await http.post(url, json={"own_tools_only": False})).status_code == 500
         config.broken = None
