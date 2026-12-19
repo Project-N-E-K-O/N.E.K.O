@@ -1020,6 +1020,8 @@
         "avatarPreviewRefreshing": "현재 아바타를 새로고침하는 중...",
         "avatarPreviewGenerating": "현재 아바타를 생성하는 중...",
         "avatarPreviewFailed": "아바타 생성 실패",
+        "avatarPreviewCropSourceTooLarge": "원본 이미지가 너무 커서 직접 자를 수 없어요.",
+        "avatarPreviewCropSourceUnavailable": "원본 이미지를 가져올 수 없어 직접 자를 수 없어요.",
         "avatarCropperTitle": "아바타 자르기 영역 조정",
         "avatarPreviewCropping": "자르기 영역을 조정하세요",
         "avatarCropRetake": "다시 촬영",

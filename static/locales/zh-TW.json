@@ -1020,6 +1020,8 @@
         "avatarPreviewRefreshing": "正在刷新當前頭像...",
         "avatarPreviewGenerating": "正在生成當前頭像...",
         "avatarPreviewFailed": "生成頭像失敗",
+        "avatarPreviewCropSourceTooLarge": "原圖過大，無法手動裁切。",
+        "avatarPreviewCropSourceUnavailable": "未取得原圖，無法手動裁切。",
         "avatarCropperTitle": "調整頭像裁剪區域",
         "avatarPreviewCropping": "請調整裁剪區域",
         "avatarCropRetake": "重新拍照",

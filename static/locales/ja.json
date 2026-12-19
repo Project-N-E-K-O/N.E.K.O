@@ -1020,6 +1020,8 @@
         "avatarPreviewRefreshing": "現在のアバターを更新しています...",
         "avatarPreviewGenerating": "現在のアバターを生成しています...",
         "avatarPreviewFailed": "アバターの生成に失敗しました",
+        "avatarPreviewCropSourceTooLarge": "元の画像が大きすぎるため、手動で切り抜けません。",
+        "avatarPreviewCropSourceUnavailable": "元の画像を取得できないため、手動で切り抜けません。",
         "avatarCropperTitle": "アバターの切り抜き範囲を調整",
         "avatarPreviewCropping": "切り抜き範囲を調整してください",
         "avatarCropRetake": "撮り直す",

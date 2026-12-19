@@ -1020,6 +1020,8 @@
         "avatarPreviewRefreshing": "Обновление текущего аватара...",
         "avatarPreviewGenerating": "Создание текущего аватара...",
         "avatarPreviewFailed": "Не удалось создать аватар",
+        "avatarPreviewCropSourceTooLarge": "Исходное изображение слишком большое для ручной обрезки.",
+        "avatarPreviewCropSourceUnavailable": "Ручная обрезка невозможна, так как исходное изображение недоступно.",
         "avatarCropperTitle": "Настройка области обрезки аватара",
         "avatarPreviewCropping": "Настройте область обрезки",
         "avatarCropRetake": "Снять заново",

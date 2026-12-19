@@ -1020,6 +1020,8 @@
         "avatarPreviewRefreshing": "Atualizando avatar atual...",
         "avatarPreviewGenerating": "Gerando avatar atual...",
         "avatarPreviewFailed": "Falha ao gerar avatar",
+        "avatarPreviewCropSourceTooLarge": "A imagem original é grande demais para o recorte manual.",
+        "avatarPreviewCropSourceUnavailable": "Não é possível recortar manualmente porque a imagem original não está disponível.",
         "avatarCropperTitle": "Ajustar a área de corte do avatar",
         "avatarPreviewCropping": "Ajuste a área de corte",
         "avatarCropRetake": "Tirar novamente",

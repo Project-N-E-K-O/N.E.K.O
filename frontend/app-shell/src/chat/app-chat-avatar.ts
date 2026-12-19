@@ -65,10 +65,11 @@ interface CaptureResult {
     cropRectPixels?: PortraitRect;
 }
 
-interface CaptureMessage extends CaptureResult {
+interface CaptureMessage extends Partial<CaptureResult> {
     action: string;
     requestId: string;
-    error?: string;
+    error?: boolean | string;
+    reason?: string;
 }
 
 interface CropSource {
@@ -164,6 +165,9 @@ export function init(): void {
     let pendingAutoCapture = false;
     let activeCaptureToken = 0;
     let activeCaptureCardVisible = false;
+    // A startup IPC thumbnail has no request ID. Keep manual crop feedback
+    // tied to this popup, role and model even after its source request settles.
+    let manualPreview: { token: number; modelRevision: number; identity: AvatarScope } | null = null;
     let cachedPreview: AvatarPreview | null = null;
     let cachedCharacterReference: AvatarSummary & { modelRevision: number } | null = null;
     let pendingCharacterReference: Promise<string> | null = null;
@@ -413,6 +417,9 @@ export function init(): void {
             window.appChatAvatarEditor?.cancel();
             // A running capture still finishes and caches in the background; it just stops driving the popup.
             activeCaptureCardVisible = false;
+            const resumeAuto = manualPreviewOwnsPopup() && !hasUsableCachedPreview();
+            manualPreview = null;
+            if (resumeAuto) scheduleAutoCapture('manual-preview-closed');
             // 已经隐藏或正在隐藏 → 幂等退出
             if (card.hidden) return;
             if (pendingHideHandler) return;
@@ -1082,6 +1089,18 @@ export function init(): void {
         });
     }
 
+    function cropSourceUnavailable() {
+        return translateLabel('chat.avatarPreviewCropSourceUnavailable', '未获取到原图，无法手动裁剪。');
+    }
+
+    class CropSourceError extends Error {
+        constructor(tooLarge = false) {
+            super(tooLarge
+                ? translateLabel('chat.avatarPreviewCropSourceTooLarge', '原图过大，无法手动裁剪。')
+                : cropSourceUnavailable());
+        }
+    }
+
     /**
      * 通过 BroadcastChannel 请求 Pet 窗口执行带源数据的截取。
      */
@@ -1089,49 +1108,56 @@ export function init(): void {
         return new Promise(function (resolve, reject) {
             const bc = window.appInterpage?.nekoBroadcastChannel;
             if (!bc) {
-                reject(new Error('BroadcastChannel unavailable'));
+                reject(includeSourceDataUrl ? new CropSourceError() : new Error('BroadcastChannel unavailable'));
                 return;
             }
-            var requestId = 'cap_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-            var finished = false;
-            let timerId: ReturnType<typeof setTimeout> | null = null;
-            function onMessage(event: MessageEvent<CaptureMessage>) {
-                if (!event.data || event.data.action !== 'avatar_capture_result') return;
-                if (event.data.requestId !== requestId) return;
+            const requestId = 'cap_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            let finished = false;
+            function finish(data?: CaptureMessage) {
                 if (finished) return;
                 finished = true;
                 bc?.removeEventListener('message', onMessage);
-                if (timerId) { clearTimeout(timerId); timerId = null; }
-                if (event.data.error) {
-                    reject(new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败')));
-                } else {
-                    const result: CaptureResult = {
-                        dataUrl: event.data.dataUrl || '',
-                        modelType: event.data.modelType || ''
-                    };
-                    if (event.data.sourceDataUrl) result.sourceDataUrl = event.data.sourceDataUrl;
-                    if (event.data.cropRectPixels) result.cropRectPixels = event.data.cropRectPixels;
-                    resolve(result);
+                clearTimeout(timerId);
+                if (!data || data.error) {
+                    reject(includeSourceDataUrl
+                        ? new CropSourceError(data?.reason === 'source-payload-too-large')
+                        : new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败')));
+                    return;
+                }
+                resolve({
+                    dataUrl: data.dataUrl || '',
+                    modelType: data.modelType || '',
+                    sourceDataUrl: data.sourceDataUrl,
+                    cropRectPixels: data.cropRectPixels,
+                });
+            }
+            function onMessage(event: MessageEvent<CaptureMessage>) {
+                if (event.data?.action === 'avatar_capture_result' && event.data.requestId === requestId) {
+                    finish(event.data);
                 }
             }
-            bc.addEventListener('message', onMessage);
-            timerId = setTimeout(function () {
-                if (finished) return;
-                finished = true;
-                bc?.removeEventListener('message', onMessage);
-                reject(new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败')));
-            }, 15000);
-            bc.postMessage({
-                action: 'request_avatar_capture',
-                requestId: requestId,
-                includeSourceDataUrl: !!includeSourceDataUrl,
-                lanlan_name: (window.lanlan_config && window.lanlan_config.lanlan_name) || '',
-                timestamp: Date.now()
-            });
+            const timerId = setTimeout(() => finish(), 15000);
+            try {
+                bc.addEventListener('message', onMessage);
+                // Native BroadcastChannel returns void. The interpage bus can
+                // explicitly reject delivery, in which case no reply will arrive.
+                const sent: unknown = bc.postMessage({
+                    action: 'request_avatar_capture',
+                    requestId,
+                    includeSourceDataUrl,
+                    lanlan_name: window.lanlan_config?.lanlan_name || '',
+                    timestamp: Date.now()
+                });
+                if (sent === false || (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false)) {
+                    finish();
+                }
+            } catch {
+                finish();
+            }
         });
     }
 
-    async function captureAvatarPreview(opts?: { includeSourceDataUrl?: boolean }): Promise<CaptureResult> {
+    async function captureAvatarPreview(opts?: { includeSourceDataUrl?: boolean }): Promise<CaptureResult & { previewOnly?: boolean }> {
         const extra = opts || {};
         if (window.avatarPortrait && typeof window.avatarPortrait.capture === 'function') {
             return window.avatarPortrait.capture({
@@ -1146,20 +1172,15 @@ export function init(): void {
             });
         }
         if (window.__NEKO_MULTI_WINDOW__) {
-            if (extra.includeSourceDataUrl) {
-                try {
-                    return await captureAvatarPreviewViaBroadcast(true);
-                } catch (_bcErr) {
-                    if (typeof window.__nekoRequestAvatarPreview === 'function') {
-                        return captureAvatarPreviewViaIpc();
-                    }
-                    throw _bcErr;
-                }
+            // IPC carries a thumbnail only. Use it for normal previews and older
+            // shells without a source channel, never to retry a failed crop request.
+            const wantSource = !!extra.includeSourceDataUrl;
+            if (typeof window.__nekoRequestAvatarPreview === 'function'
+                && (!wantSource || !window.appInterpage?.nekoBroadcastChannel)) {
+                const preview = await captureAvatarPreviewViaIpc();
+                return { ...preview, previewOnly: wantSource };
             }
-            if (typeof window.__nekoRequestAvatarPreview === 'function') {
-                return captureAvatarPreviewViaIpc();
-            }
-            return captureAvatarPreviewViaBroadcast(false);
+            return captureAvatarPreviewViaBroadcast(wantSource);
         }
         throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));
     }
@@ -1427,7 +1448,9 @@ export function init(): void {
                     setCropperStatus(translateLabel('chat.avatarPreviewCropping', '请调整裁剪区域'));
                 } catch (error) {
                     if (!settled) {
-                        setCropperStatus(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
+                        // The preview note is hidden while the cropper is open.
+                        setCropperStatus(error instanceof CropSourceError
+                            ? error.message : translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                         setPreviewNote(getErrorMessage(error));
                     }
                 } finally {
@@ -1562,12 +1585,20 @@ export function init(): void {
         });
     }
 
+    function manualPreviewOwnsPopup() {
+        return manualPreview !== null && manualPreview.token === activeCaptureToken &&
+            manualPreview.modelRevision === cardDropModelRevision &&
+            getExternalAvatarScope({ captureIdentity: manualPreview.identity }) !== 'stale';
+    }
+
     async function renderAvatarPreview(options: AvatarPopupOptions = {}) {
         const forceRefresh = options.forceRefresh === true;
         const showCard = options.showCard !== false;
         const silent = options.silent === true;
         const trigger = options.trigger || null;
         const manualCrop = options.manualCrop === true;
+        // A cold-start timer may have been queued before the user requested a crop.
+        if (!showCard && silent && manualPreviewOwnsPopup()) return;
 
         // The popup and upload controls remain available while a model is still loading.
         if (showCard) setPreviewVisible(true, trigger);
@@ -1616,6 +1647,9 @@ export function init(): void {
         let cacheKey = getCurrentModelCacheKey();
         let captureIdentity = getFollowerPreviewIdentity(cacheKey);
         const captureRevision = cardDropModelRevision;
+        manualPreview = manualCrop && showCard && captureIdentity && window.__NEKO_MULTI_WINDOW__ &&
+            window.appInterpage?.nekoBroadcastChannel && !window.avatarPortrait?.capture
+            ? { token, modelRevision: captureRevision, identity: captureIdentity } : null;
         const previewAtCaptureStart = cachedPreview;
         const prevCachedPreview = previewAtCaptureStart ? Object.assign({}, previewAtCaptureStart) : null;
         if (showCard) {
@@ -1692,6 +1726,7 @@ export function init(): void {
                 if (!isCaptureRoleCurrent(captureIdentity)) {
                     throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));
                 }
+                if (manualPreview?.token === token) manualPreview.identity = captureIdentity;
             }
             const result = await captureAvatarPreview({ includeSourceDataUrl: manualCrop });
             if (token !== activeCaptureToken) return;
@@ -1704,7 +1739,8 @@ export function init(): void {
                 return;
             }
 
-            if (manualCrop && result.sourceDataUrl) {
+            if (manualCrop && !result.previewOnly) {
+                if (!result.sourceDataUrl) throw new CropSourceError();
                 var srcDims = await measureImageDataUrl(result.sourceDataUrl);
                 if (isStaleCropCapture(captureRevision)) return;
                 setLoadingState(false);
@@ -1717,9 +1753,7 @@ export function init(): void {
                     if (freshRevision !== cardDropModelRevision || !isCaptureRoleCurrent(captureIdentity)) {
                         throw new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                     }
-                    if (!fresh || !fresh.sourceDataUrl) {
-                        throw new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
-                    }
+                    if (!fresh || !fresh.sourceDataUrl) throw new CropSourceError();
                     var dims = await measureImageDataUrl(fresh.sourceDataUrl);
                     if (token !== activeCaptureToken || freshRevision !== cardDropModelRevision ||
                         !isCaptureRoleCurrent(captureIdentity)) {
@@ -1776,9 +1810,11 @@ export function init(): void {
                 }
             } else {
                 applyPreviewResult(result, cacheKey, captureRevision, captureIdentity);
+                if (result.previewOnly) setPreviewNote(cropSourceUnavailable());
             }
         } catch (error) {
             if (token !== activeCaptureToken) return;
+            if (error instanceof CropSourceError && isStaleCropCapture(captureRevision)) return;
             // A fallback request may fail after IPC filled this same popup.
             // The model cache key alone can be shared by different characters.
             // For the Pet owner the late IPC completion can satisfy this capture.
@@ -1803,8 +1839,11 @@ export function init(): void {
                         .find(preview => !preview?.captureIdentity && getExternalAvatarScope(preview) === 'current')
                     : null;
                 const failed = translateLabel('chat.avatarPreviewFailed', '生成头像失败');
-                setPreviewImage(fallback?.dataUrl || '');
-                setPreviewStatus(fallback ? failed + ' · ' + normalizeModelLabel(fallback.modelType) : failed,
+                // A rejected manual crop must leave an existing local preview visible,
+                // even if an older portrait from the owner is still available.
+                const previous = error instanceof CropSourceError && hasUsableCachedPreview() ? cachedPreview : fallback;
+                setPreviewImage(previous?.dataUrl || '');
+                setPreviewStatus(previous ? failed + ' · ' + normalizeModelLabel(previous.modelType) : failed,
                     { background: !showCard });
                 setPreviewNote(getErrorMessage(error));
             }
@@ -2336,7 +2375,7 @@ export function init(): void {
             !isRasterImageDataUrl(dataUrl) || modelType !== getCurrentModelType()) return;
         if (externalAvatarPreview && getExternalAvatarScope(externalAvatarPreview) === 'current' &&
             externalAvatarPreview.dataUrl === dataUrl && externalAvatarPreview.modelType === modelType) return;
-        mod.setExternalAvatar(dataUrl, modelType);
+        applyExternalAvatar(dataUrl, modelType);
     };
 
     // The model avatar alone: never the tutorial override or the persisted custom image.
@@ -2383,7 +2422,14 @@ export function init(): void {
      * @param {string} dataUrl - base64 data URL
      * @param {string} [modelType] - 'live2d' | 'vrm' | 'mmd' | 'pngtuber'
      */
-    mod.setExternalAvatar = function setExternalAvatar(dataUrl, modelType, { displayOnly = false, isCurrentIdentity } = {}) {
+    mod.setExternalAvatar = function setExternalAvatar(dataUrl, modelType, options) {
+        // Uncorrelated thumbnails may fill an empty preview but cannot replace a
+        // manual result. Committed owner updates above have their own scope check.
+        if (dataUrl && !options?.isCurrentIdentity && manualPreviewOwnsPopup() && hasUsableCachedPreview()) return;
+        applyExternalAvatar(dataUrl, modelType, options);
+    };
+
+    const applyExternalAvatar: ChatAvatar['setExternalAvatar'] = (dataUrl, modelType, { displayOnly = false, isCurrentIdentity } = {}) => {
         externalAvatarDataUrl = dataUrl || '';
         externalAvatarModelType = modelType || '';
         externalAvatarPreview = null;
@@ -2416,11 +2462,13 @@ export function init(): void {
         const hasLocalPortrait = !!(window.avatarPortrait && typeof window.avatarPortrait.capture === 'function');
         if (externalAvatarDataUrl && card && !card.hidden && !hasLocalPortrait) {
             setPreviewImage(externalAvatarDataUrl);
-            setPreviewStatus(
-                translateLabel('chat.avatarPreviewReady', '头像已更新') + ' · ' + normalizeModelLabel(externalAvatarModelType),
-                { background: true }
-            );
-            setPreviewNote(translateLabel('chat.avatarPreviewReadyHint', '这是从当前模型画布实时提取的头像预览。'));
+            if (!manualPreviewOwnsPopup()) {
+                setPreviewStatus(
+                    translateLabel('chat.avatarPreviewReady', '头像已更新') + ' · ' + normalizeModelLabel(externalAvatarModelType),
+                    { background: true }
+                );
+                setPreviewNote(translateLabel('chat.avatarPreviewReadyHint', '这是从当前模型画布实时提取的头像预览。'));
+            }
         }
         window.dispatchEvent(new CustomEvent('chat-avatar-preview-updated', {
             detail: { dataUrl: externalAvatarDataUrl, modelType: externalAvatarModelType, source: 'ipc' }

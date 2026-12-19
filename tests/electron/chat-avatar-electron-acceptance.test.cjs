@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
+const http = require('node:http');
 const { spawn } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../..');
@@ -21,6 +22,25 @@ async function freePort() {
   const port = server.address().port;
   await new Promise(resolve => server.close(resolve));
   return port;
+}
+
+// The avatar host starts the character router without the full memory server.
+// Give all reconnecting windows the real prompt-locale HTTP contract, scoped
+// to this test's synthetic identities and never to the user's memory port.
+async function startPromptLocaleServer() {
+  const server = http.createServer((request, response) => {
+    if (request.method !== 'GET' || !/^\/prompt-locale\/[AB]$/.test(request.url)) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, {'Content-Type': 'application/json'});
+    response.end(JSON.stringify({success: true, language: null, order: 0, effective_language: 'zh-CN'}));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return server;
 }
 
 async function waitUntil(check, timeout = 30000) {
@@ -71,6 +91,151 @@ async function makeWindow(name, entry, partition) {
   await until(win, '!!appChatAvatarState.getRecord()', name+' initial record');
   return win;
 }
+// Only the model raster is synthetic. The real preload and interpage domains
+// transport both the manual source request and its reply across partitions.
+async function installManualCropFixture(pathname) {
+  history.replaceState(null, '', pathname);
+  window.cubism4Model = 'same-model';
+  function load(src, domain) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = src;
+      if (domain) script.dataset.initDomain = domain;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Failed to load ' + src));
+      document.head.appendChild(script);
+    });
+  }
+  await load('/static/dist/app-shell/init.js', 'cross-window-bus');
+  await load('/static/tutorial/core/guide-helpers.js');
+  await load('/static/tutorial/yui-guide/common.js');
+  await load('/static/dist/app-shell/init.js', 'interpage');
+  const channel = window.appInterpage?.nekoBroadcastChannel;
+  if (!channel || window.nekoCrossWindowBus?.getTransportMode() !== 'electron-ipc') {
+    throw new Error('Native cross-window bus unavailable on ' + pathname);
+  }
+  function raster(size, noise) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (noise) {
+      // Reproducible high-entropy pixels keep the encoded source above 512 KiB.
+      const pixels = ctx.createImageData(size, size);
+      let seed = 34259;
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        pixels.data[i] = seed >>> 24;
+        pixels.data[i + 1] = (seed >>> 16) & 255;
+        pixels.data[i + 2] = (seed >>> 8) & 255;
+        pixels.data[i + 3] = 255;
+      }
+      ctx.putImageData(pixels, 0, 0);
+    } else {
+      ctx.fillStyle = '#438dbe';
+      ctx.fillRect(0, 0, size, size);
+    }
+    return canvas.toDataURL('image/png');
+  }
+
+  const probe = window.__manualCrop = { sources: [], replies: [], thumbnails: 0 };
+  if (pathname === '/') {
+    const large = raster(512, true);
+    const small = raster(512, false);
+    const dataUrl = raster(320, false);
+    probe.thumbnail = dataUrl;
+    window.avatarPortrait = {
+      async capture({ includeSourceDataUrl }) {
+        const result = { dataUrl, modelType: 'live2d' };
+        if (includeSourceDataUrl) {
+          result.sourceDataUrl = probe.large ? large : small;
+          result.cropRectPixels = { x: 0, y: 0, width: 512, height: 512 };
+          probe.sources.push(result.sourceDataUrl.length);
+        }
+        return result;
+      },
+    };
+    return { large: large.length, small: small.length };
+  }
+
+  if (!window.__NEKO_MULTI_WINDOW__ || typeof window.__nekoRequestAvatarPreview !== 'function') {
+    throw new Error('Chat preload missing on ' + pathname);
+  }
+  channel.addEventListener('message', ({ data }) => {
+    if (data?.action === 'avatar_capture_result') {
+      probe.replies.push({ reason: data.reason || '', error: !!data.error, bytes: data.sourceDataUrl?.length || 0 });
+    }
+  });
+  window.addEventListener('neko:avatar-preview-ipc-result', () => { probe.thumbnails++; });
+  window.safeT = key => key;
+  // Use different pixels from the Pet thumbnail. A length-only comparison would
+  // miss a wrong replacement of the current portrait.
+  probe.original = raster(48, false);
+  appChatAvatar.setExternalAvatar(probe.original, 'live2d');
+  document.getElementById('avatarPreviewButton').click();
+  probe.refresh = document.getElementById('chatAvatarPreviewRefreshButton');
+  probe.image = document.getElementById('chat-avatar-preview-image');
+  probe.note = document.getElementById('chat-avatar-preview-note');
+  probe.popup = document.getElementById('chat-avatar-preview-popup');
+  probe.refreshSource = () => {
+    if (probe.refresh.hidden || probe.refresh.disabled) throw new Error('Refresh unavailable');
+    probe.replies.length = 0;
+    probe.thumbnails = 0;
+    probe.refresh.click();
+  };
+  probe.snapshot = () => ({
+    replies: probe.replies, thumbnails: probe.thumbnails,
+    cropping: probe.popup.classList.contains('is-cropping'),
+    note: probe.note.hidden ? '' : probe.note.textContent,
+    preserved: !probe.image.hidden && probe.image.src === probe.original &&
+      appChatAvatar.getCachedPreview()?.dataUrl === probe.original &&
+      appChatAvatar.getCurrentAvatarDataUrl() === probe.original,
+    saved: !!appChatAvatarState.getRecord()?.data_url,
+    errors: document.getElementById('acceptance-errors').textContent,
+  });
+}
+
+async function verifyManualCrop(pet, chats, previewChannel) {
+  const install = (win, route) => evaluate(win, '(' + installManualCropFixture.toString() + ')(' + JSON.stringify(route) + ')');
+  const sizes = await install(pet, '/');
+  assert.ok(sizes.large > 512 * 1024 && sizes.small < 512 * 1024);
+  for (const [chat, route] of chats) {
+    await install(chat, route);
+    await until(chat, '!__manualCrop.popup.hidden && !__manualCrop.refresh.disabled && __manualCrop.snapshot().preserved',
+      route + ' initial portrait');
+    await evaluate(pet, '__manualCrop.sources.length = 0; __manualCrop.large = true');
+    await evaluate(chat, '__manualCrop.refreshSource()');
+    await until(chat, '__manualCrop.replies.length > 0 && !__manualCrop.refresh.disabled', route + ' source rejection');
+    const rejected = await evaluate(chat, '__manualCrop.snapshot()');
+    assert.deepEqual(rejected, {
+      replies: [{ reason: 'source-payload-too-large', error: true, bytes: 0 }],
+      thumbnails: 0, cropping: false, note: 'chat.avatarPreviewCropSourceTooLarge',
+      preserved: true, saved: false, errors: '',
+    }, route + ' must explicitly reject the source without applying a thumbnail');
+
+    // Deliver the earlier automatic thumbnail *after* the source rejection,
+    // through the same result channel used by the production Chat preload.
+    chat.webContents.send(previewChannel, {
+      dataUrl: await evaluate(pet, '__manualCrop.thumbnail'), modelType: 'live2d',
+    });
+    await until(chat, '__manualCrop.thumbnails === 1', route + ' delayed startup preview');
+    assert.deepEqual(await evaluate(chat, '__manualCrop.snapshot()'), { ...rejected, thumbnails: 1 },
+      route + ' late startup result must not replace the manual error or previous portrait');
+
+    await evaluate(pet, '__manualCrop.large = false');
+    await evaluate(chat, '__manualCrop.refreshSource()');
+    await until(chat, '__manualCrop.popup.classList.contains("is-cropping") && document.getElementById("avatar-cropper-img").naturalWidth === 512',
+      route + ' normal source enters the cropper');
+    const accepted = await evaluate(chat, '__manualCrop.snapshot()');
+    assert.deepEqual(accepted.replies, [{ reason: '', error: false, bytes: sizes.small }]);
+    assert.equal(accepted.thumbnails, 0);
+    assert.equal(accepted.saved, false);
+    assert.equal(accepted.errors, '');
+    assert.deepEqual(await evaluate(pet, '__manualCrop.sources'), [sizes.large, sizes.small]);
+    await evaluate(chat, 'appChatAvatar.hidePopup()');
+    evidence.push(route + ' preserves the old preview on oversized source and accepts the next 512px crop over Electron IPC');
+  }
+}
+
 async function choose(win, width, height) {
   await evaluate(win, '(async()=>{ appChatAvatar.showPopup(document.getElementById("avatarPreviewButton")); const canvas=document.createElement("canvas");canvas.width='+width+';canvas.height='+height+';const ctx=canvas.getContext("2d");ctx.fillStyle="#d43256";ctx.fillRect(canvas.width/4,canvas.height/4,canvas.width/2,canvas.height/2);const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));const file=new File([blob],"transparent.png",{type:"image/png"}); const input=document.getElementById("chat-avatar-file-input");const dt=new DataTransfer();dt.items.add(file);input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true})); })()');
   await until(win, 'document.getElementById("chat-avatar-preview-popup").classList.contains("is-cropping")', 'crop opens');
@@ -82,6 +247,13 @@ async function cropAndSave(win) {
   await until(win, '!!appChatAvatarState.getRecord()?.data_url', 'upload saved');
   await until(win, '!appChatAvatarEditor.getState().busy && !appChatAvatarEditor.getState().editing && !document.getElementById("chat-avatar-preview-popup").classList.contains("is-cropping")', 'saved editor retires draft');
 }
+async function finishAcceptance() {
+  for (const [name, win] of Object.entries(windows)) {
+    assert.equal(await evaluate(win, 'document.getElementById("acceptance-errors").textContent'), '', 'uncaught script errors in ' + name);
+  }
+  console.log('NEKO_CHAT_AVATAR_ACCEPTANCE ' + JSON.stringify({electron:process.versions.electron,chromium:process.versions.chrome,checks:evidence}));
+  app.exit(0);
+}
 app.whenReady().then(async()=>{
   try {
     ipcMain.handle('get-dark-mode',()=>false);
@@ -92,7 +264,7 @@ app.whenReady().then(async()=>{
     // These synchronous boot queries normally belong to PC main.js and the
     // surface controller. The isolated avatar test only starts the IPC router,
     // so supply the multi-window defaults before any renderer can block on them.
-    const { SAME_WINDOW_CHAT_CHANNELS, PET_CHANNELS, DESKTOP_RUNTIME_CHANNELS,
+    const { CHAT_ACTION_CHANNELS, SAME_WINDOW_CHAT_CHANNELS, PET_CHANNELS, DESKTOP_RUNTIME_CHANNELS,
             WS_PROXY_CHANNELS, TUTORIAL_OVERLAY_CHANNELS } = require(path.join(pc,'src/ipc-channels'));
     let proxyEpoch = 0;
     ipcMain.on(SAME_WINDOW_CHAT_CHANNELS.STATE, event => { event.returnValue = { enabled: false }; });
@@ -100,9 +272,26 @@ app.whenReady().then(async()=>{
     ipcMain.on(DESKTOP_RUNTIME_CHANNELS.GET_ID, event => { event.returnValue = 'avatar-acceptance'; });
     ipcMain.on(WS_PROXY_CHANNELS.NEXT_SESSION_EPOCH, event => { event.returnValue = ++proxyEpoch; });
     ipcMain.on(TUTORIAL_OVERLAY_CHANNELS.GET_CAPABILITIES_SYNC, event => { event.returnValue = { supported: false }; });
+    const manualCrop = process.env.NEKO_AVATAR_SCENARIO === 'manual-crop';
+    const previewRequests = [];
+    if (manualCrop) {
+      ipcMain.on(CHAT_ACTION_CHANNELS.AVATAR_PREVIEW, event => previewRequests.push(event.sender.id));
+    }
     const compact = await makeWindow('chat','compact-chat','persist:neko-avatar-compact-acceptance');
     const full = await makeWindow('fullChat','full-chat','persist:neko-full-chat');
+    // Both preloads request one thumbnail on startup. Observe those requests
+    // before the Pet is ready so that their delayed delivery is deterministic.
+    if (manualCrop) {
+      const deadline = Date.now() + 15000;
+      while (previewRequests.length < 2 && Date.now() < deadline) await pause(50);
+      assert.deepEqual(previewRequests.slice().sort(), [compact.webContents.id, full.webContents.id].sort());
+    }
     const pet = await makeWindow('pet','pet','persist:neko-avatar-pet-acceptance');
+    if (manualCrop) {
+      await verifyManualCrop(pet, [[compact, '/chat'], [full, '/chat_full']], CHAT_ACTION_CHANNELS.AVATAR_PREVIEW_RESULT);
+      assert.equal(previewRequests.length, 2, 'manual capture must not initiate a thumbnail request');
+      return await finishAcceptance();
+    }
     const web = await makeWindow('web',null,'persist:neko-avatar-web-acceptance');
     await evaluate(web, 'document.getElementById("avatarPreviewButton").click()');
     await until(web, '!document.getElementById("chat-avatar-preview-popup").hidden', 'ordinary web trigger opens popup without a model');
@@ -195,20 +384,20 @@ app.whenReady().then(async()=>{
     const cancelledBeforeSend=await evaluate(web,'(async()=>{const before=appChatAvatarState.getRecord().revision;const security=nekoLocalMutationSecurity, original=security.getMutationHeaders;const headers=await original.call(security);let release;security.getMutationHeaders=()=>new Promise(resolve=>release=resolve);try{const saving=appChatAvatar.saveCustomAvatar();appChatAvatar.hidePopup();release(headers);await saving;const confirmed=await appChatAvatarState.refresh("cancel-before-send");return confirmed.revision===before;}finally{security.getMutationHeaders=original;}})()');
     assert.equal(cancelledBeforeSend,true,'closing while credentials are pending must not publish the draft');
     evidence.push('native renderer closing during credential preparation cancels the unsubmitted save and preserves the backend revision');
-    for (const [name,win] of Object.entries(windows)) {
-      assert.equal(await evaluate(win,'document.getElementById("acceptance-errors").textContent'),'','uncaught script errors in '+name);
-    }
-    console.log('NEKO_CHAT_AVATAR_ACCEPTANCE '+JSON.stringify({electron:process.versions.electron,chromium:process.versions.chrome,checks:evidence}));
-    app.exit(0);
+    await finishAcceptance();
   } catch(error) {console.error(error.stack);app.exit(1);}
 });
 setTimeout(()=>{console.error('Native acceptance deadline');app.exit(9);},90000);
 `;
 }
 
-test('native avatar upload, disk persistence and hidden Electron window synchronization', {
-  skip: process.env.NEKO_RUN_CHAT_AVATAR_ELECTRON !== '1', timeout: 150000,
-}, async () => {
+const nativeOptions = { skip: process.env.NEKO_RUN_CHAT_AVATAR_ELECTRON !== '1', timeout: 150000 };
+test('native avatar upload, disk persistence and hidden Electron window synchronization',
+  nativeOptions, () => runNativeAcceptance('upload'));
+test('native manual avatar crop rejects oversized sources and recovers in both chat windows',
+  nativeOptions, () => runNativeAcceptance('manual-crop'));
+
+async function runNativeAcceptance(scenario) {
   const pc = process.env.NEKO_PC_ROOT || path.resolve(root, '../N.E.K.O.-PC');
   const electron = require(path.join(pc, 'node_modules/electron'));
   for (const file of ['neko-chat-shell.iife.js', 'init.js']) {
@@ -216,17 +405,21 @@ test('native avatar upload, disk persistence and hidden Electron window synchron
       'Build the WebSocket host with npm --prefix frontend/app-shell run build before native acceptance');
   }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-chat-avatar-acceptance-'));
+  fs.mkdirSync(path.join(temp, 'profile'));
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const env = {...process.env};
   delete env.ELECTRON_RUN_AS_NODE;
   for (const key of Object.keys(env)) if (key.startsWith('NEKO_STORAGE_')) delete env[key];
+  env.NEKO_AVATAR_SCENARIO = scenario;
   env.NEKO_AVATAR_ACCEPTANCE_ROOT=path.join(temp,'backend');
+  const promptLocale = await startPromptLocaleServer();
+  const serverEnv = {...env, NEKO_MEMORY_SERVER_PORT: String(promptLocale.address().port)};
   let logs = '';
   let server;
   function startServer() {
     server=spawn('uv',['run','--no-sync','python','tests/support/chat_avatar_electron_server.py',String(port)],{
-      cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe'],
+      cwd:root,env:serverEnv,windowsHide:true,stdio:['ignore','pipe','pipe'],
     });
     server.stdout.on('data',chunk=>{logs+=chunk;});
     server.stderr.on('data',chunk=>{logs+=chunk;});
@@ -236,8 +429,8 @@ test('native avatar upload, disk persistence and hidden Electron window synchron
     await fetch(base+'/acceptance-shutdown',{method:'POST',signal:AbortSignal.timeout(3000)}).catch(()=>{});
     await waitUntil(()=>server.exitCode!==null,7000).catch(()=>server.kill());
   }
-  startServer();
   try {
+    startServer();
     await waitUntil(async()=> (await fetch(base+'/acceptance-ready')).ok);
     const main = path.join(temp, 'main.cjs');
     fs.writeFileSync(main, electronMain());
@@ -270,5 +463,6 @@ test('native avatar upload, disk persistence and hidden Electron window synchron
     console.log('Native acceptance artifacts: '+temp);
   } finally {
     await stopServer();
+    await new Promise(resolve => promptLocale.close(resolve));
   }
-});
+}
