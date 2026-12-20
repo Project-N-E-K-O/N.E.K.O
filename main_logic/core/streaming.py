@@ -702,11 +702,11 @@ class StreamingMixin:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
         return input_type in _LIVE_VISION_STREAM_INPUT_TYPES and self.is_goodbye_silent()
 
-    def pair_visual_input(self, message, *, waiting=None, websocket=None):
+    def pair_visual_input(self, message: dict, *, waiting=None, websocket=None) -> AttachmentRequest | None:
         """Share a receipt between photos and their caption before scheduling either."""
         key = message.get("_attachment_request_id", message.get("request_id"))
         if not key or AttachmentRequest in message:
-            return
+            return None
         if waiting is None:
             # Direct Core callers have no socket receive loop to pair their frames.
             waiting = self.__dict__.setdefault("_awaiting_caption", {})
